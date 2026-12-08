@@ -4190,13 +4190,359 @@ void register_list_stats(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
+// ── P4.F2.5 (Q359): list text ──────────────────────────────────────────────
+// The bodies follow Phlox's LSLSystemAPI.cs at the OpenSim-Tranquillity pin
+// in REFERENCES.md (7dbaf74dd6d4c520d31875b7e37a31fade29323a): llList2CSV at
+// 16136-16143, llCSV2List at 16151-16157, llDumpList2String at 16439-16447,
+// llParseString2List at 16449-16451, llParseStringKeepNulls at 16613-16615
+// and the shared ParseString2List at 19490-19515. The element string form is
+// LSLList.cs's GetLSLStringItem (437-463) over Encoding.cs's Fixed (128-138).
+// The C# sources are not copied.
+//
+// A list is read the way the engine's own list functions read one (lll.cpp):
+// lua_objlen is the public form of the luaH_getn that GetListLength uses, and
+// lua_rawgeti moves array elements without touching the rest of the table.
+// One element's string form is the engine's own element cast,
+// lsl_cast_list_elem_poszero (llsl.h), the same call the engine's
+// DumpList2String makes per element through lsl_list_to_string (llsl.cpp
+// 535-553, lll.cpp 391-402): in_list=true and without the negative-zero
+// sign, which is the pin's Fixed rule — a value that rounds to all zeros has
+// no sign (Encoding.cs 124-131), and the engine's own DumpList2String drops
+// the sign the same way. lsl_list_to_string itself takes the engine's
+// internal LuaTable handle, so it stays out of the shim and the joins below
+// run here over per-element casts; the engine's internal headers (ltable.h,
+// lapi.h, lgc.h) stay out, the rule Q358 recorded. Nothing here starts a
+// thread, keeps a handle, or reads anything outside the script's own data.
+//
+// The joins run in two passes: a null or error-typed element stops the
+// script in the first pass, before any result buffer exists, the way the
+// pin's NullReferenceException stops it (GetLSLStringItem calls ToString on
+// the member and a null member throws). The cast cannot fail on the element
+// types that remain, so no result buffer is ever live across a raised error.
+
+bool is_list_space(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+}
+
+// True when every element of the list has a string form: not null and not an
+// error-typed value. Phlox's GetLSLStringItem throws on a null member; an
+// error-typed value cannot come from an LSL script, and an SLua one that
+// smuggles in a lightuserdata stops here the way a bad value stops it.
+bool list_elements_stringable(lua_State *L, int list_index, int len) {
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, list_index, i + 1);
+        uint8_t type = luaSL_lsl_type(L, -1);
+        lua_pop(L, 1);
+        if (type == static_cast<uint8_t>(LSLIType::LST_NULL) ||
+            type == static_cast<uint8_t>(LSLIType::LST_ERROR)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Append element i's string form to out, which the caller accumulates across
+// the elements: append, not assign. The caller has checked every element and
+// reserved the stack; the cast is the engine's own, so the text a script sees
+// is the text the engine's (string) cast of a list element writes, minus the
+// negative-zero sign the pin does not keep either. lua_tolstring sets the
+// length to zero when it answers null (lapi.cpp 548-566), so the null arm
+// appends nothing.
+void append_list_element_string(lua_State *L, int list_index, int i, std::string *out) {
+    lua_pushcfunction(L, lsl_cast_list_elem_poszero, "lsl_cast_list_elem_poszero");
+    lua_rawgeti(L, list_index, i + 1);
+    luaSL_pushinteger(L, static_cast<int>(LSLIType::LST_STRING));
+    lua_call(L, 2, 1);
+    size_t text_len = 0;
+    const char *text = lua_tolstring(L, -1, &text_len);
+    out->append(text != nullptr ? text : "", text_len);
+    lua_pop(L, 1);
+}
+
+// Phlox 16136-16143: every element as GetLSLStringItem writes it — the
+// engine's element cast, the six-digit float and vector form the pin's
+// Fixed and Vector3ToStringWith6FractionalDigits write — joined with SL's
+// ", ". A null or empty list is "".
+int ll_list2csv(lua_State *L) {
+    if (lua_isnil(L, 1)) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    if (len == 0) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    if (!list_elements_stringable(L, 1, len)) {
+        luaL_error(L, "llList2CSV: a list element has no string form");
+    }
+    luaL_checkstack(L, 4, "llList2CSV");
+    std::string out;
+    for (int i = 0; i < len; i++) {
+        if (i != 0) {
+            out += ", ";
+        }
+        append_list_element_string(L, 1, i, &out);
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+// Phlox 16439-16447: the same strings joined with the separator; a null
+// separator is "" (separator ?? string.Empty). A null or empty list is "".
+int ll_dump_list2string(lua_State *L) {
+    if (lua_isnil(L, 1)) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    if (len == 0) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    const char *sep = nullptr;
+    size_t sep_len = 0;
+    if (!lua_isnil(L, 2)) {
+        if (lua_type(L, 2) != LUA_TSTRING) {
+            luaL_error(L, "llDumpList2String: expected a string separator");
+        }
+        sep = lua_tolstring(L, 2, &sep_len);
+    }
+    if (!list_elements_stringable(L, 1, len)) {
+        luaL_error(L, "llDumpList2String: a list element has no string form");
+    }
+    luaL_checkstack(L, 4, "llDumpList2String");
+    std::string out;
+    for (int i = 0; i < len; i++) {
+        if (i != 0) {
+            // A null separator is the empty string (separator ??
+            // string.Empty), so nothing joins.
+            out.append(sep != nullptr ? sep : "", sep_len);
+        }
+        append_list_element_string(L, 1, i, &out);
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+// Phlox 16151-16157: an empty or null source is an empty list; otherwise the
+// source splits on "," and every piece is trimmed. The pieces are strings.
+// The trim is the pin's string.Trim(), which trims Unicode whitespace; the
+// shim trims the ASCII whitespace set, the same closeness question 5 of the
+// plan leaves open (docs/found/Q359.md).
+int ll_csv2list(lua_State *L) {
+    if (lua_isnil(L, 1)) {
+        lua_newtable(L);
+        return 1;
+    }
+    if (lua_type(L, 1) != LUA_TSTRING) {
+        luaL_error(L, "llCSV2List: expected a string");
+    }
+    size_t len = 0;
+    const char *src = lua_tolstring(L, 1, &len);
+    if (len == 0) {
+        lua_newtable(L);
+        return 1;
+    }
+    // One part per piece between commas: one more than the commas.
+    int parts = 1;
+    for (size_t i = 0; i < len; i++) {
+        if (src[i] == ',') {
+            parts += 1;
+        }
+    }
+    lua_createtable(L, parts, 0);
+    int index = 1;
+    size_t begin = 0;
+    for (size_t i = 0; i <= len; i++) {
+        if (i != len && src[i] != ',') {
+            continue;
+        }
+        size_t begin_trim = begin;
+        size_t end_trim = i;
+        while (begin_trim < end_trim && is_list_space(src[begin_trim])) {
+            begin_trim += 1;
+        }
+        while (end_trim > begin_trim && is_list_space(src[end_trim - 1])) {
+            end_trim -= 1;
+        }
+        lua_pushlstring(L, src + begin_trim, end_trim - begin_trim);
+        lua_rawseti(L, -2, index);
+        index += 1;
+        begin = i + 1;
+    }
+    return 1;
+}
+
+// The separator and spacer lists of ParseString2List (19496-19499): nil is
+// no list at all, and every element goes through o?.ToString(), so a null
+// element is skipped and an element whose string form is empty is skipped
+// (string.IsNullOrEmpty). The caller has checked both lists are tables, so
+// nothing here raises; the engine's element cast writes a string element as
+// itself and an integer as the decimal text .NET's ToString writes. A float
+// or a vector element would take the six-digit cast form where .NET's
+// ToString writes its own shortest form; no recorded case is one of those
+// (docs/found/Q359.md).
+void collect_list_strings(lua_State *L, int index, std::vector<std::string> *out) {
+    int len = lua_objlen(L, index);
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, index, i + 1);
+        uint8_t type = luaSL_lsl_type(L, -1);
+        if (type == static_cast<uint8_t>(LSLIType::LST_NULL) ||
+            type == static_cast<uint8_t>(LSLIType::LST_ERROR)) {
+            lua_pop(L, 1);
+            continue;
+        }
+        lua_pushcfunction(L, lsl_cast_list_elem_poszero, "lsl_cast_list_elem_poszero");
+        // The element is under the function now; move it above so the call
+        // frame reads (function, element, type).
+        lua_insert(L, -2);
+        luaSL_pushinteger(L, static_cast<int>(LSLIType::LST_STRING));
+        lua_call(L, 2, 1);
+        size_t text_len = 0;
+        const char *text = lua_tolstring(L, -1, &text_len);
+        if (text != nullptr && text_len != 0) {
+            out->emplace_back(text, text_len);
+        }
+        lua_pop(L, 1);
+    }
+}
+
+// The ordinal IndexOf of `needle` in the bytes from `hay` + `from`, as a
+// position from the start of the haystack, or -1. UTF-8 bytes stand in for
+// .NET's UTF-16 code units: an ASCII needle finds the same occurrences, and
+// a multi-byte needle finds the same occurrences too, because no UTF-8
+// continuation byte equals an ASCII byte. Every position comparison stays
+// in one unit, so the walk below matches the pin's for any needle.
+ptrdiff_t ordinal_index_of(const char *hay, size_t hay_len, size_t from, const std::string &needle) {
+    if (from > hay_len || needle.empty() || needle.size() > hay_len - from) {
+        return -1;
+    }
+    for (size_t i = from; i + needle.size() <= hay_len; i++) {
+        if (hay[i] == needle[0] && std::memcmp(hay + i, needle.data(), needle.size()) == 0) {
+            return static_cast<ptrdiff_t>(i);
+        }
+    }
+    return -1;
+}
+
+// Phlox 19490-19515, the shared body of llParseString2List (16449-16451,
+// keepNulls false) and llParseStringKeepNulls (16613-16615, true). A null
+// source is an empty list. The earliest separator or spacer match from pos
+// wins; at one index a separator beats a spacer (the strict <), and within
+// one list the first entry wins. The token before the match is added when
+// keepNulls is true or the token is not empty; a spacer found at the match
+// is then added as an element of its own; the position moves past the match.
+// A separator is consumed; when nothing is found the last token is added and
+// the walk ends.
+void parse_string2list(lua_State *L, const char *name, bool keep_nulls) {
+    if (lua_isnil(L, 1)) {
+        lua_newtable(L);
+        return;
+    }
+    if (lua_type(L, 1) != LUA_TSTRING) {
+        luaL_error(L, "%s: expected a string", name);
+    }
+    if (!lua_isnil(L, 2)) {
+        luaL_checktype(L, 2, LUA_TTABLE);
+    }
+    if (!lua_isnil(L, 3)) {
+        luaL_checktype(L, 3, LUA_TTABLE);
+    }
+    size_t src_len = 0;
+    const char *src = lua_tolstring(L, 1, &src_len);
+    luaL_checkstack(L, 4, name);
+    std::vector<std::string> seps;
+    std::vector<std::string> spacs;
+    if (!lua_isnil(L, 2)) {
+        collect_list_strings(L, 2, &seps);
+    }
+    if (!lua_isnil(L, 3)) {
+        collect_list_strings(L, 3, &spacs);
+    }
+    std::vector<std::string> tokens;
+    size_t pos = 0;
+    while (pos <= src_len) {
+        size_t earliest = src_len;
+        const std::string *found = nullptr;
+        bool is_spacer = false;
+        for (const std::string &sep : seps) {
+            ptrdiff_t idx = ordinal_index_of(src, src_len, pos, sep);
+            if (idx >= 0 && static_cast<size_t>(idx) < earliest) {
+                earliest = static_cast<size_t>(idx);
+                found = &sep;
+                is_spacer = false;
+            }
+        }
+        for (const std::string &sp : spacs) {
+            ptrdiff_t idx = ordinal_index_of(src, src_len, pos, sp);
+            if (idx >= 0 && static_cast<size_t>(idx) < earliest) {
+                earliest = static_cast<size_t>(idx);
+                found = &sp;
+                is_spacer = true;
+            }
+        }
+        std::string token(src + pos, earliest - pos);
+        if (keep_nulls || !token.empty()) {
+            tokens.push_back(std::move(token));
+        }
+        if (found == nullptr) {
+            break;
+        }
+        if (is_spacer) {
+            tokens.push_back(*found);
+        }
+        pos = earliest + found->size();
+    }
+    lua_createtable(L, static_cast<int>(tokens.size()), 0);
+    for (size_t i = 0; i < tokens.size(); i++) {
+        lua_pushlstring(L, tokens[i].data(), tokens[i].size());
+        lua_rawseti(L, -2, static_cast<int>(i) + 1);
+    }
+}
+
+// Phlox 16449-16451: the shared body with keepNulls false — the empty
+// tokens are dropped.
+int ll_parse_string2list(lua_State *L) {
+    parse_string2list(L, "llParseString2List", false);
+    return 1;
+}
+
+// Phlox 16613-16615: the shared body with keepNulls true — the empty
+// tokens stay.
+int ll_parse_string_keep_nulls(lua_State *L) {
+    parse_string2list(L, "llParseStringKeepNulls", true);
+    return 1;
+}
+
+void register_list_text(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_list2csv, "List2CSV");
+        lua_rawsetfield(L, -2, "List2CSV");
+        lua_pushcfunction(L, ll_csv2list, "CSV2List");
+        lua_rawsetfield(L, -2, "CSV2List");
+        lua_pushcfunction(L, ll_dump_list2string, "DumpList2String");
+        lua_rawsetfield(L, -2, "DumpList2String");
+        lua_pushcfunction(L, ll_parse_string2list, "ParseString2List");
+        lua_rawsetfield(L, -2, "ParseString2List");
+        lua_pushcfunction(L, ll_parse_string_keep_nulls, "ParseStringKeepNulls");
+        lua_rawsetfield(L, -2, "ParseStringKeepNulls");
+    }
+    lua_pop(L, 1);
+}
+
 // A script run here sees the memory functions, the pure string functions of
 // P4.F1.7, the F1.2, F1.3, F1.5, F1.6 and F1.9 families, the five JSON
-// functions of P4.F2.6 and P4.F2.7 (Q360, Q361) and the list statistics and
-// randomize of P4.F2.4b (Q358) too, so LSL `llGetMemoryLimit` and SLua
+// functions of P4.F2.6 and P4.F2.7 (Q360, Q361), the list statistics and
+// randomize of P4.F2.4b (Q358) and the list text of P4.F2.5 (Q359) too, so LSL `llGetMemoryLimit` and SLua
 // `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
 // `GetRegionTimeDilation`, and every JSON function and the hashes work beside
-// them all. The pure string functions join on `ll` for the LSL scripts and on
+// them all. `DumpList2String` replaces the engine's
+// own, which the pin's body and the row's recording govern. The pure string
+// functions join on `ll` for the LSL scripts and on
 // `iw` for the SLua ones. The scene-call bindings join on `ll` in all three
 // environments (Q432c): a script the region did not start on a part is
 // refused by the Rust entry with its own text, so the registration is the
@@ -4216,6 +4562,8 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     populate_random(environment, L);
     register_list_stats(L, "ll");
     register_list_stats(L, "llcompat");
+    register_list_text(L, "ll");
+    register_list_text(L, "llcompat");
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
@@ -5075,6 +5423,8 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_random(environment, L);
     register_list_stats(L, "ll");
     register_list_stats(L, "llcompat");
+    register_list_text(L, "ll");
+    register_list_text(L, "llcompat");
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
@@ -7799,6 +8149,8 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     populate_random(environment, L);
     register_list_stats(L, "ll");
     register_list_stats(L, "llcompat");
+    register_list_text(L, "ll");
+    register_list_text(L, "llcompat");
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
     register_pure(L, "ll");
