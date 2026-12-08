@@ -156,6 +156,7 @@ pub const BOT_HOP_STILL: &str = "bot.hop-still";
 pub const SLUA_ARCHIVE_BYTES: &str = "slua.archive-bytes";
 pub const SLUA_EXPANDED_BYTES: &str = "slua.expanded-bytes";
 pub const SLUA_ARCHIVE_ENTRIES: &str = "slua.archive-entries";
+pub const SLUA_GLOBAL_HEADER_BYTES: &str = "slua.global-header-bytes";
 pub const SLUA_OUTPUT_BYTES: &str = "slua.output-bytes";
 pub const SLUA_SOURCE_FILE_BYTES: &str = "slua.source-file-bytes";
 pub const SLUA_TREE_ENTRIES: &str = "slua.tree-entries";

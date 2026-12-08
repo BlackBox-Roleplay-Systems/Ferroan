@@ -101,6 +101,10 @@ const EXPANDED_MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// The archive entry count is bounded before `tar` writes a member:
 /// `slua.archive-entries`. The pinned tree holds 2,956 files.
 const ARCHIVE_MAX_ENTRIES: u64 = 32_768;
+/// The archive-level extended header member's records are bounded before
+/// they are read into memory: `slua.global-header-bytes`. The pinned
+/// archive's header is 52 bytes (`comment=<pin>`).
+const GLOBAL_HEADER_MAX_BYTES: u64 = 4_096;
 /// One run's captured stdout and stderr are each bounded while the child
 /// writes and before the file is read: `slua.output-bytes`. The full doctest
 /// run writes under 1 KiB.
@@ -630,7 +634,8 @@ fn scan_archive(archive: &Path) -> Result<(), String> {
     let mut count = 0u64;
     let mut total = 0u64;
     for entry in entries {
-        let entry = entry.map_err(|error| format!("could not read an archive entry: {error}"))?;
+        let mut entry =
+            entry.map_err(|error| format!("could not read an archive entry: {error}"))?;
         count += 1;
         if count > ARCHIVE_MAX_ENTRIES {
             ferroan_diag::refuse(
@@ -647,7 +652,8 @@ fn scan_archive(archive: &Path) -> Result<(), String> {
         }
         let path = entry
             .path()
-            .map_err(|error| format!("could not read an archive entry path: {error}"))?;
+            .map_err(|error| format!("could not read an archive entry path: {error}"))?
+            .into_owned();
         if path.is_absolute()
             || path.components().any(|component| {
                 matches!(
@@ -714,6 +720,110 @@ fn scan_archive(archive: &Path) -> Result<(), String> {
             return Err(format!(
                 "the source archive would expand to {total} bytes, past the {EXPANDED_MAX_BYTES} byte limit {}; it is refused before unpacking",
                 ferroan_diag::SLUA_EXPANDED_BYTES
+            ));
+        }
+        // The extended header member's records are read and checked here,
+        // before `tar` runs: the unpack applies a global record to the
+        // members that follow it, so a record the scan does not read can
+        // move a member the path and type rules already accepted (Q293
+        // self-review of the extended-header acceptance).
+        if entry_type == tar::EntryType::XGlobalHeader {
+            let declared = entry.size();
+            validate_global_header(&mut entry, declared)?;
+        }
+    }
+    Ok(())
+}
+
+/// Read an archive-level extended header member's records and accept it
+/// only when every record is one the scan can prove inert (Q293
+/// self-review of the extended-header acceptance). The system `tar`
+/// applies a global record to the members that follow it: GNU tar 1.35 on
+/// the build host renames a following member under a global `path` record
+/// and retargets a following link under a global `linkpath` record
+/// (observed 2026-12-08; bsdtar refuses both attributes instead, and the
+/// host's behavior is exactly what this scan must not lean on). A record
+/// the scan does not read can therefore move bytes the path and type
+/// rules already accepted to a place the scan never saw, and the
+/// fingerprint check runs only after the bytes are written.
+///
+/// The header is read through `slua.global-header-bytes` before it is
+/// buffered, and its records are parsed in the locked reader's own
+/// convention — tar-rs 0.4.46's `PaxExtensions`, which the real GitHub
+/// archive also follows: each record is a decimal length covering the
+/// whole record, then `key=value`, then a newline. A record is accepted
+/// only under the `comment` key, the one record the pinned archive's
+/// header carries; a `path` or `linkpath` record, an unknown key, a
+/// length that disagrees with the record, a blank line inside the record
+/// block or a header past its bound is refused before `tar` runs. An
+/// empty record block carries no record and applies nothing, and is
+/// accepted.
+fn validate_global_header<R: Read>(
+    entry: &mut tar::Entry<'_, R>,
+    declared: u64,
+) -> Result<(), String> {
+    let mut content = Vec::new();
+    entry
+        .by_ref()
+        .take(GLOBAL_HEADER_MAX_BYTES + 1)
+        .read_to_end(&mut content)
+        .map_err(|error| format!("could not read the extended header member's records: {error}"))?;
+    if content.len() as u64 > GLOBAL_HEADER_MAX_BYTES {
+        ferroan_diag::refuse(
+            ferroan_diag::SLUA_GLOBAL_HEADER_BYTES,
+            ferroan_diag::Kind::Hard,
+            GLOBAL_HEADER_MAX_BYTES,
+            content.len() as u64,
+            "slua conformance source archive",
+        );
+        return Err(format!(
+            "the source archive's extended header member holds more than the {GLOBAL_HEADER_MAX_BYTES} byte limit {}; it is refused before unpacking",
+            ferroan_diag::SLUA_GLOBAL_HEADER_BYTES
+        ));
+    }
+    if content.len() as u64 != declared {
+        return Err(format!(
+            "the source archive's extended header member declares {declared} bytes of records but the archive holds {} of them; it is refused before unpacking",
+            content.len()
+        ));
+    }
+    if content.is_empty() {
+        return Ok(());
+    }
+    let records = content
+        .strip_suffix(b"\n")
+        .ok_or_else(|| "the source archive's extended header does not end its record block with a newline; it is refused".to_string())?;
+    for line in records.split(|byte| *byte == b'\n') {
+        if line.is_empty() {
+            return Err(
+                "the source archive's extended header holds a blank record line; it is refused"
+                    .to_string(),
+            );
+        }
+        let space = line
+            .iter()
+            .position(|byte| *byte == b' ')
+            .ok_or_else(|| "the source archive's extended header holds a record without a length field; it is refused".to_string())?;
+        let reported: usize = str::from_utf8(&line[..space])
+            .map_err(|_| "the source archive's extended header holds a record whose length field is not text; it is refused".to_string())?
+            .parse()
+            .map_err(|_| "the source archive's extended header holds a record whose length field is not a decimal number; it is refused".to_string())?;
+        if reported != line.len() + 1 {
+            return Err(format!(
+                "the source archive's extended header holds a record whose length field ({reported}) disagrees with the record itself ({} bytes); it is refused",
+                line.len() + 1
+            ));
+        }
+        let record = &line[space + 1..];
+        let equals = record
+            .iter()
+            .position(|byte| *byte == b'=')
+            .ok_or_else(|| "the source archive's extended header holds a record without a key=value pair; it is refused".to_string())?;
+        let key = str::from_utf8(&record[..equals])
+            .map_err(|_| "the source archive's extended header holds a record whose key is not text; it is refused".to_string())?;
+        if key != "comment" {
+            return Err(format!(
+                "the source archive's extended header holds the record key {key}, and only the comment record — the one the pinned archive carries — is accepted; it is refused before tar runs, because the unpack applies a global record to the members that follow it"
             ));
         }
     }
@@ -1368,17 +1478,37 @@ fn summary_cases(report: &RunReport) -> Result<usize, String> {
     Err("the run output has no doctest summary line".to_string())
 }
 
-/// The run's own `[doctest]` summary lines, kept as written, so the separate
-/// linked result carries the case and assertion counts.
+/// The run's own `[doctest]` summary lines, so the separate linked result
+/// carries the case and assertion counts. The captured stdout is outside
+/// input bounded only by `slua.output-bytes`, so the collection is bounded
+/// the way the failure excerpt's is (Q293 self-review): the first line of
+/// each of the three markers — a doctest run writes each once, and
+/// `summary_cases` reads the first `test cases:` line the same way — at
+/// most three lines, each cut at 160 characters like the excerpt's, and
+/// the scan stops once all three are in.
 fn summary_lines(report: &RunReport) -> Vec<String> {
-    let mut lines = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    let mut seen_cases = false;
+    let mut seen_assertions = false;
+    let mut seen_status = false;
     for line in report.stdout.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("[doctest] test cases:")
-            || trimmed.starts_with("[doctest] assertions:")
-            || trimmed.starts_with("[doctest] Status:")
-        {
-            lines.push(trimmed.to_string());
+        if trimmed.starts_with("[doctest] test cases:") {
+            if !seen_cases {
+                seen_cases = true;
+                lines.push(cut_line(trimmed));
+            }
+        } else if trimmed.starts_with("[doctest] assertions:") {
+            if !seen_assertions {
+                seen_assertions = true;
+                lines.push(cut_line(trimmed));
+            }
+        } else if trimmed.starts_with("[doctest] Status:") && !seen_status {
+            seen_status = true;
+            lines.push(cut_line(trimmed));
+        }
+        if seen_cases && seen_assertions && seen_status {
+            break;
         }
     }
     if lines.is_empty() {
@@ -1732,12 +1862,34 @@ mod tests {
             .unwrap_or_else(|error| panic!("could not finish the tar: {error}"));
     }
 
+    /// One record of an extended header member, in the convention the
+    /// locked reader parses and the real GitHub archive follows: a decimal
+    /// length covering the whole record, then the payload, then a newline
+    /// (the pinned archive's record is `52 comment=<pin>\n`, 52 bytes;
+    /// GNU tar 1.35 reads the prefix as decimal too — it rejected the same
+    /// record written octal-prefixed with "Extended header length 36 is
+    /// out of range" — so the prefix has to be the decimal record length)
+    /// (Q293 self-review of the extended-header acceptance).
+    fn global_header_record(payload: &str) -> Vec<u8> {
+        for width in 1..=8usize {
+            let total = width + 1 + payload.len() + 1;
+            let length = format!("{total:0width$}");
+            if length.len() == width {
+                return format!("{length} {payload}\n").into_bytes();
+            }
+        }
+        unreachable!("the record width always settles");
+    }
+
     /// Builds a tar archive in the shape the GitHub download route arrives
     /// in: an extended header member (`XGlobalHeader`, named
     /// `pax_global_header`, carrying `records`) ahead of regular files. The
     /// system `tar` applies the header's records to the following entries
-    /// and materialises nothing for it (Q293 first-pass review of the review
-    /// fixes, found by the full run on the real pinned archive).
+    /// and materialises nothing for the member itself (Q293 first-pass
+    /// review of the review fixes, found by the full run on the real pinned
+    /// archive); the scan accepts the header only under records it can
+    /// prove inert (Q293 self-review), so the test records decide what the
+    /// scan accepts.
     fn build_github_shaped_tar(gzip: bool, records: &[u8], files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut raw: Vec<u8> = Vec::new();
         if gzip {
@@ -1970,11 +2122,11 @@ mod tests {
         // archive is metadata `tar` applies to the following entries and
         // does not write, so an archive shaped like the download route's —
         // the header member ahead of regular files — is accepted. The scan
-        // does not parse the records; the shape is the real one so the test
-        // archive reads like the one the full run extracts.
-        let value = "comment=ferroan-test-conformance";
-        let mut records = format!("{:02o} {}\n", value.len() + 4, value).into_bytes();
-        records.resize(100, 0); // the pinned archive pads its record to 100 bytes the same way
+        // reads the records and accepts the header only under the comment
+        // key (Q293 self-review); the shape is the real one, down to the
+        // record's decimal length convention, so the test archive reads
+        // like the one the full run extracts.
+        let records = global_header_record("comment=ferroan-test-conformance");
         let files = [("a.txt", &b"hello"[..]), ("dir/b.txt", &b"world"[..])];
         for (gzip, tag) in [(false, "plain"), (true, "gz")] {
             let archive = scratch
@@ -1985,6 +2137,126 @@ mod tests {
             scan_archive(&archive)
                 .expect("the extended header member is metadata, not a tree member");
         }
+    }
+
+    /// The extended header member is accepted only under the records the
+    /// scan can prove inert (Q293 self-review of the extended-header
+    /// acceptance): the system `tar` applies a global record to the members
+    /// that follow it — GNU tar 1.35 on the build host renames a following
+    /// member under a global `path` record and retargets a following link
+    /// under a global `linkpath` record (observed 2026-12-08; bsdtar
+    /// refuses both attributes instead, and the host's behavior is exactly
+    /// what this scan must not lean on) — so a record the scan does not
+    /// read moves a member the path and type rules already accepted to a
+    /// place the scan never saw. Each refusal below names the offending
+    /// record or the bound it crossed.
+    #[test]
+    fn the_archive_scan_refuses_an_extended_header_record_it_cannot_prove_inert() {
+        let scratch = ScratchTree::new("scan-global-header");
+        let files = [("a.txt", &b"hello"[..]), ("dir/b.txt", &b"world"[..])];
+
+        // A global `path` record renames the members that follow it, a
+        // global `linkpath` record retargets the links that follow, and an
+        // unrecognised key is a record this scan has not proven inert.
+        let hostile: [(&str, Vec<u8>); 3] = [
+            ("path", global_header_record("path=../ferroan-evil")),
+            (
+                "linkpath",
+                global_header_record("linkpath=/etc/ferroan-evil"),
+            ),
+            ("mtime", global_header_record("mtime=0")),
+        ];
+        for (key, record) in hostile {
+            let archive = scratch.0.join(format!("hostile-{key}.tar"));
+            fs::write(&archive, build_github_shaped_tar(false, &record, &files))
+                .expect("write the hostile-header archive");
+            let error = scan_archive(&archive).expect_err("an archive with an applicable record");
+            assert!(
+                error.contains(key) && error.contains("only the comment record"),
+                "the refusal names the record key {key}: {error}"
+            );
+        }
+
+        // An acceptable record ahead of an applicable one does not carry
+        // it: the header is accepted only when every record is the comment
+        // the pinned archive carries.
+        let mut mixed = global_header_record("comment=ferroan-test-conformance");
+        mixed.extend(global_header_record("path=../ferroan-evil"));
+        let archive = scratch.0.join("mixed.tar");
+        fs::write(&archive, build_github_shaped_tar(false, &mixed, &files))
+            .expect("write the mixed-record archive");
+        let error = scan_archive(&archive).expect_err("an archive with an applicable record");
+        assert!(
+            error.contains("path") && error.contains("only the comment record"),
+            "the refusal names the applicable record: {error}"
+        );
+
+        // A length field that disagrees with the record is malformed: the
+        // real archive's lengths agree with the locked reader's parse, and
+        // GNU tar rejects a record whose declared length is not what the
+        // block holds.
+        let lying = b"99 comment=ferroan-test-conformance\n".to_vec();
+        let archive = scratch.0.join("lying-length.tar");
+        fs::write(&archive, build_github_shaped_tar(false, &lying, &files))
+            .expect("write the lying-length archive");
+        let error = scan_archive(&archive).expect_err("an archive with a disagreeing length");
+        assert!(
+            error.contains("disagrees"),
+            "the refusal names the malformed record: {error}"
+        );
+
+        // A header past its bound is refused with its own limit id, before
+        // the records are buffered whole.
+        let many: Vec<u8> = (0..300)
+            .flat_map(|index| global_header_record(&format!("comment=ferroan-record-{index}")))
+            .collect();
+        assert!(
+            many.len() as u64 > GLOBAL_HEADER_MAX_BYTES,
+            "the record block is past the bound"
+        );
+        let archive = scratch.0.join("oversized-header.tar");
+        fs::write(&archive, build_github_shaped_tar(false, &many, &files))
+            .expect("write the oversized-header archive");
+        let error = scan_archive(&archive).expect_err("an archive with a header past its bound");
+        assert!(
+            error.contains(ferroan_diag::SLUA_GLOBAL_HEADER_BYTES),
+            "the refusal names the limit: {error}"
+        );
+
+        // A record block that does not end with a newline, or holds a
+        // blank line, is malformed and refused.
+        let terminated = global_header_record("comment=ferroan-test-conformance");
+        let unterminated = terminated[..terminated.len() - 1].to_vec();
+        let archive = scratch.0.join("unterminated.tar");
+        fs::write(
+            &archive,
+            build_github_shaped_tar(false, &unterminated, &files),
+        )
+        .expect("write the unterminated archive");
+        let error = scan_archive(&archive).expect_err("an archive with an unterminated block");
+        assert!(
+            error.contains("newline"),
+            "the refusal names the unterminated block: {error}"
+        );
+
+        let mut blank = global_header_record("comment=ferroan-one");
+        blank.push(b'\n');
+        blank.extend(global_header_record("comment=ferroan-two"));
+        let archive = scratch.0.join("blank-line.tar");
+        fs::write(&archive, build_github_shaped_tar(false, &blank, &files))
+            .expect("write the blank-line archive");
+        let error = scan_archive(&archive).expect_err("an archive with a blank record line");
+        assert!(
+            error.contains("blank"),
+            "the refusal names the blank line: {error}"
+        );
+
+        // An empty record block carries no record and applies nothing: it
+        // is accepted like the pinned archive's comment-only header.
+        let archive = scratch.0.join("empty-header.tar");
+        fs::write(&archive, build_github_shaped_tar(false, &[], &files))
+            .expect("write the empty-header archive");
+        scan_archive(&archive).expect("an empty record block applies nothing");
     }
 
     /// A member declaring a size that would carry the summed sizes past
@@ -2164,5 +2436,80 @@ mod tests {
             vec!["tests/conformance/callthrough.lua:41: ERROR: boom"],
             "the failure line wins, with the source root dropped"
         );
+    }
+
+    /// The reported summary keeps one cut line per marker (Q293
+    /// self-review): the captured stdout is outside input bounded only by
+    /// `slua.output-bytes`, so a stream of short matching lines must not
+    /// turn into a collection of that many strings — the same class the
+    /// failure excerpt's tail path was fixed for — and one enormous
+    /// matching line must not be kept whole. The first line of each marker
+    /// is the one a doctest run writes once, and `summary_cases` reads the
+    /// first `test cases:` line the same way.
+    #[test]
+    fn the_reported_summary_keeps_one_line_per_marker() {
+        // A real exit status, portable across the CI hosts, as the output
+        // overrun test's is; each report carries its own.
+        let real_status = || {
+            std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .arg("--list")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .expect("the test binary runs")
+        };
+
+        // No summary line at all keeps the fallback the report shows.
+        let silent = RunReport {
+            status: real_status(),
+            stdout: "the run wrote nothing\n".to_string(),
+        };
+        assert_eq!(
+            summary_lines(&silent),
+            vec!["the run output has no doctest summary line".to_string()],
+            "the fallback stays"
+        );
+
+        // Thousands of matching lines keep one line per marker, in the
+        // order the markers first appear; later occurrences are dropped.
+        let mut stdout = String::new();
+        for index in 0..5_000 {
+            stdout.push_str(&format!("[doctest] Status: run {index}\n"));
+        }
+        stdout.push_str("[doctest] test cases:   494 |   494 passed | 0 failed | 0 skipped\n");
+        for index in 0..5_000 {
+            stdout.push_str(&format!("[doctest] Status: later {index}\n"));
+        }
+        stdout.push_str("[doctest] assertions: 22229 | 22225 passed | 4 failed |\n");
+        stdout.push_str("[doctest] Status: FAILURE!\n");
+        stdout.push_str("[doctest] test cases:   1 | 1 passed\n");
+        let repeated = RunReport {
+            status: real_status(),
+            stdout,
+        };
+        let lines = summary_lines(&repeated);
+        assert_eq!(
+            lines,
+            vec![
+                "[doctest] Status: run 0".to_string(),
+                "[doctest] test cases:   494 |   494 passed | 0 failed | 0 skipped".to_string(),
+                "[doctest] assertions: 22229 | 22225 passed | 4 failed |".to_string(),
+            ],
+            "one line per marker, in first-appearance order"
+        );
+
+        // One enormous matching line is cut like the excerpt's lines.
+        let enormous = RunReport {
+            status: real_status(),
+            stdout: format!("[doctest] Status: {}\n", "x".repeat(1_000_000)),
+        };
+        let lines = summary_lines(&enormous);
+        assert_eq!(lines.len(), 1, "the single marker stays one line");
+        assert!(
+            lines[0].len() <= 163 && lines[0].starts_with("[doctest] Status: "),
+            "the line is cut at the excerpt's width: {}",
+            lines[0].len()
+        );
+        assert!(lines[0].ends_with("..."), "the cut is marked");
     }
 }
