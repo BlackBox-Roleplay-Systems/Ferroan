@@ -219,29 +219,30 @@ mod tests {
                 }
                 ["probe", "evil", hex] => probe_evil = Some(unhex(hex)),
                 ["probe", "input", hex] => probe_input = Some(unhex(hex)),
-                ["probe", "chat", role, channel, hex] => probe_chats.push((
-                    (*role).to_owned(),
-                    channel.parse().unwrap(),
-                    unhex(hex),
-                )),
-                ["probe", "handles", message, name] => probe_handles = Some((
-                    message.parse().unwrap(),
-                    name.parse().unwrap(),
-                )),
-                ["probe", "far", m, m_state, n, n_state, "notices", refused] => probe_far = Some((
-                    m.parse().unwrap(),
-                    (*m_state).to_owned(),
-                    n.parse().unwrap(),
-                    (*n_state).to_owned(),
-                    refused.parse().unwrap(),
-                )),
-                ["probe", "near", m, m_state, n, n_state, "notices", refused] => probe_near = Some((
-                    m.parse().unwrap(),
-                    (*m_state).to_owned(),
-                    n.parse().unwrap(),
-                    (*n_state).to_owned(),
-                    refused.parse().unwrap(),
-                )),
+                ["probe", "chat", role, channel, hex] => {
+                    probe_chats.push(((*role).to_owned(), channel.parse().unwrap(), unhex(hex)))
+                }
+                ["probe", "handles", message, name] => {
+                    probe_handles = Some((message.parse().unwrap(), name.parse().unwrap()))
+                }
+                ["probe", "far", m, m_state, n, n_state, "notices", refused] => {
+                    probe_far = Some((
+                        m.parse().unwrap(),
+                        (*m_state).to_owned(),
+                        n.parse().unwrap(),
+                        (*n_state).to_owned(),
+                        refused.parse().unwrap(),
+                    ))
+                }
+                ["probe", "near", m, m_state, n, n_state, "notices", refused] => {
+                    probe_near = Some((
+                        m.parse().unwrap(),
+                        (*m_state).to_owned(),
+                        n.parse().unwrap(),
+                        (*n_state).to_owned(),
+                        refused.parse().unwrap(),
+                    ))
+                }
                 ["probe", "notice", hex] => probe_notices.push(unhex(hex)),
                 _ => panic!("unknown line in listens.txt: {line}"),
             }
@@ -433,8 +434,10 @@ mod tests {
         );
         // Each speaker said the input on both probe channels, and the scene
         // carried all four lines.
-        let mut probe_chat_keys: Vec<(String, i64)> =
-            probe_chats.iter().map(|(role, channel, _)| (role.clone(), *channel)).collect();
+        let mut probe_chat_keys: Vec<(String, i64)> = probe_chats
+            .iter()
+            .map(|(role, channel, _)| (role.clone(), *channel))
+            .collect();
         probe_chat_keys.sort();
         assert_eq!(
             probe_chat_keys,
@@ -449,7 +452,9 @@ mod tests {
         for (_, _, message) in &probe_chats {
             assert_eq!(
                 message,
-                probe_input.as_deref().expect("the recording has no probe input"),
+                probe_input
+                    .as_deref()
+                    .expect("the recording has no probe input"),
                 "a probe chat did not carry the pin's timing input"
             );
         }
@@ -458,7 +463,8 @@ mod tests {
         assert!(
             message_handle > 0 && name_handle > 0,
             "the probe registrations returned {} and {}",
-            message_handle, name_handle
+            message_handle,
+            name_handle
         );
         let (far_m, far_m_state, far_n, far_n_state, far_notices) =
             probe_far.expect("the recording has no probe far stage");
@@ -493,8 +499,7 @@ mod tests {
             // The pin's own texts: the shout's prefix (LSLSystemAPI.ShoutError)
             // over the manager's notice (PhloxListenManager 644).
             assert_eq!(
-                notice,
-                "Script error: osListenRegex: pattern timed out; listener disabled",
+                notice, "Script error: osListenRegex: pattern timed out; listener disabled",
                 "the probe notice is not the pin's"
             );
         }
