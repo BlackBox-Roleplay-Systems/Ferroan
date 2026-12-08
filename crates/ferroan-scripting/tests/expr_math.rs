@@ -117,14 +117,21 @@ fn the_math_cases_match_the_phlox_recording() {
 /// `1.000000`). The stock builtins say `0` and `NaN` there. A scheduled
 /// script — `begin_script`, the quanta setup both quanta entry points
 /// share — must resolve the twelve through the same replacements the
-/// default-script run installs.
+/// default-script run installs, in both builtin tables: the engine
+/// installs the twelve in `ll` and `llcompat` alike, and the stock
+/// `llcompat` builtins say `0` and `nan` for these two, so dropping the
+/// second registration would leave every other test green while
+/// `llcompat` scripts kept the differing builtins.
 #[test]
 fn a_scheduled_script_sees_the_phlox_math() {
     let mut worker = ScriptThread::start().unwrap();
     // The engine's `print` records only strings, so the values go through
-    // `tostring`. One quanta of window carries the two prints; the loop
+    // `tostring`. One quanta of window carries the four prints; the loop
     // still resumes a window that comes back preempted.
-    let source = b"print(tostring(ll.Log(0)))\nprint(tostring(ll.Pow(-1, math.huge)))\n";
+    let source = b"print(tostring(ll.Log(0)))\n\
+                   print(tostring(ll.Pow(-1, math.huge)))\n\
+                   print(tostring(llcompat.Log(0)))\n\
+                   print(tostring(llcompat.Pow(-1, math.huge)))\n";
     let mut slice = worker.begin_script(1, source, 0.001, 1.0).unwrap();
     let mut steps = 0;
     while slice.status == 1 && steps < 64 {
@@ -137,11 +144,21 @@ fn a_scheduled_script_sees_the_phlox_math() {
         slice.printed
     );
     let lines: Vec<&str> = slice.printed.lines().collect();
-    assert_eq!(lines.len(), 2, "printed: {:?}", slice.printed);
+    assert_eq!(lines.len(), 4, "printed: {:?}", slice.printed);
     // Luau prints -Infinity as "-inf"; the stock builtin would print "0".
     assert_eq!(lines[0], "-inf", "ll.Log(0) is not the recorded -Infinity");
     // Luau prints 1 as "1"; the stock builtin would print "nan".
     assert_eq!(lines[1], "1", "ll.Pow(-1, math.huge) is not the recorded 1");
+    // The same two values through the llcompat table: the stock builtin
+    // would print "0" and "nan" there.
+    assert_eq!(
+        lines[2], "-inf",
+        "llcompat.Log(0) is not the recorded -Infinity"
+    );
+    assert_eq!(
+        lines[3], "1",
+        "llcompat.Pow(-1, math.huge) is not the recorded 1"
+    );
     worker.stop().unwrap();
 }
 
