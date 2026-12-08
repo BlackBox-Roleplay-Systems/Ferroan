@@ -40,8 +40,8 @@
 //! does not change the command's exit code: the verdict is the doctest as
 //! the tree ships it, which is the row's subject and the only verdict a
 //! linked run could satisfy. A linked build or run that cannot be produced
-//! at all is still an error, because then the task cannot give the evidence
-//! at all.
+//! at all is reported as absent evidence with its reason, never an error,
+//! so no configuration outside the row's subject decides the exit code.
 //!
 //! The tree-default run passes only when the full doctest exits zero and
 //! each VM-only case the row names (`lljson`, `lljson_replacer`,
@@ -211,18 +211,17 @@ fn execute(source: Option<&Path>) -> Result<(), String> {
     // beside the tree-default verdict, and the tree-default verdict — the
     // doctest as the tree ships it, which is the row's subject — decides
     // this command's exit code (first-pass review, 2026-12-08). A linked
-    // build or run that cannot be produced is still an error, inside
-    // `linked_run`.
-    let linked = linked_run(&src, &scratch)?;
+    // build or run that cannot be produced is reported as absent evidence
+    // with its reason, so nothing outside the row's subject decides the
+    // exit code (self-review of that fix, 2026-12-08).
+    let linked = linked_run(&src, &scratch);
 
-    println!(
-        "{LABEL}: the tree-default run passed; the linked configuration {} (reported evidence)",
-        if linked.passed {
-            "passed"
-        } else {
-            "DID NOT PASS"
-        }
-    );
+    let verdict = match linked.outcome {
+        LinkedOutcome::Passed => "passed (reported evidence)",
+        LinkedOutcome::Failed => "DID NOT PASS (reported evidence)",
+        LinkedOutcome::Unavailable => "COULD NOT BE PRODUCED (evidence absent)",
+    };
+    println!("{LABEL}: the tree-default run passed; the linked configuration {verdict}");
     println!("  pin: {pin} (docs/REFERENCES.md)");
     println!("  sources: {origin}");
     println!("  fingerprint: {TREE_FINGERPRINT}, verified before the build");
@@ -874,36 +873,69 @@ fn configure_and_build(src: &Path, build: &Path, flags: &[String]) -> Result<(),
 }
 
 /// The linked run's reported result: the lines this task prints for it, and
-/// whether the unchanged doctest passed under the engine's error mode.
+/// what the linked configuration produced.
 struct LinkedRun {
     lines: Vec<String>,
-    passed: bool,
+    outcome: LinkedOutcome,
+}
+
+/// What the linked configuration produced. The row's subject is the doctest
+/// as the tree ships it, so no outcome here changes the command's exit code:
+/// the tree-default verdict decides it on every path (first-pass review,
+/// 2026-12-08, and the self-review of that fix, which traced the row's scope
+/// to the tree-default verdict alone).
+enum LinkedOutcome {
+    /// The unchanged doctest ran under the linked error mode and exited zero.
+    Passed,
+    /// The unchanged doctest ran under the linked error mode and failed —
+    /// the reported evidence at this pin (docs/found/Q293.md).
+    Failed,
+    /// The linked build or run could not be produced; the lines carry the
+    /// reason, and the reported evidence is absent.
+    Unavailable,
 }
 
 /// The same unchanged sources, built and run once under the linked error
-/// mode the engine build selects for this target (Q293 review). A build or a
-/// run that cannot be produced is an error: the task cannot give the
-/// evidence at all. A run that fails is *not* an error here: the shipped
-/// doctest tests the exception-mode behaviour the tree ships with and does
-/// not pass under the longjmp error mode at this pin, so the result is the
-/// reported evidence beside the tree-default verdict, and the tree-default
-/// verdict — the doctest as the tree ships it, the row's subject — decides
-/// the command's exit code.
-fn linked_run(src: &Path, scratch: &Path) -> Result<LinkedRun, String> {
+/// mode the engine build selects for this target (Q293 review). The result
+/// is the reported evidence beside the tree-default verdict. A build or a
+/// run that cannot be produced is reported as absent evidence with its
+/// reason, never an error: the tree-default verdict — the doctest as the
+/// tree ships it, the row's subject — decides the command's exit code, and
+/// failing here would let an out-of-scope configuration decide it instead
+/// (self-review of the first-pass fix, 2026-12-08). A run that fails is
+/// *not* an error here either: the shipped doctest tests the exception-mode
+/// behaviour the tree ships with and does not pass under the longjmp error
+/// mode at this pin, so the failure is the reported evidence.
+fn linked_run(src: &Path, scratch: &Path) -> LinkedRun {
     let build = scratch.join("build-linked");
-    configure_and_build(src, &build, &linked_flags())?;
-    let binary = find_binary(&build)?;
-    let report = run_one(&binary, &[], scratch, "linked", RUN_TIMEOUT)?;
     let mode = if windows_msvc() {
         "LUAU_EXTERN_C=OFF with LUA_USE_LONGJMP=1, the engine build's MSVC options"
     } else {
         "LUAU_EXTERN_C=ON, as the engine build configures this target"
     };
-    let passed = report.status.success();
     let mut lines = vec![
         format!("the engine's error mode ({mode})"),
         format!("build: {} ({TARGET}, out of source)", build.display()),
     ];
+    let report = configure_and_build(src, &build, &linked_flags())
+        .and_then(|()| find_binary(&build))
+        .and_then(|binary| run_one(&binary, &[], scratch, "linked", RUN_TIMEOUT));
+    let report = match report {
+        Err(reason) => {
+            lines.push(format!(
+                "the linked build or run could not be produced: {reason}"
+            ));
+            lines.push(
+                "the reported evidence is absent; the tree-default verdict stands".to_string(),
+            );
+            return LinkedRun {
+                lines,
+                outcome: LinkedOutcome::Unavailable,
+            };
+        }
+        Ok(report) => report,
+    };
+    let passed = report.status.success();
     if passed {
         lines.push("the unchanged doctest passed there: exit 0".to_string());
     } else {
@@ -920,7 +952,12 @@ fn linked_run(src: &Path, scratch: &Path) -> Result<LinkedRun, String> {
         "full output: {}",
         scratch.join("linked.stdout.txt").display()
     ));
-    Ok(LinkedRun { lines, passed })
+    let outcome = if passed {
+        LinkedOutcome::Passed
+    } else {
+        LinkedOutcome::Failed
+    };
+    LinkedRun { lines, outcome }
 }
 
 /// The one `Luau.Conformance` binary under the build directory.
@@ -1313,13 +1350,24 @@ fn failure_excerpt(stdout: &str, prefix: &str) -> Vec<String> {
         }
     }
     if lines.is_empty() {
-        let tail: Vec<&str> = stdout
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect();
-        for line in tail.iter().rev().take(4) {
-            lines.insert(0, cut_line(line));
+        // The last four non-empty lines, kept in a rolling buffer: the
+        // captured stdout is bounded by `slua.output-bytes`, but it can
+        // still be 64 MiB of short lines, and collecting every one of them
+        // would multiply that outside input into a several-hundred-megabyte
+        // Vec to show its tail (self-review, 2026-12-08).
+        let mut tail: Vec<&str> = Vec::with_capacity(5);
+        for line in stdout.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if tail.len() == 4 {
+                tail.remove(0);
+            }
+            tail.push(trimmed);
+        }
+        for line in tail {
+            lines.push(cut_line(line));
         }
     }
     lines
@@ -1813,6 +1861,66 @@ mod tests {
             stop_after_readers(&Stop::Timeout, false, OUTPUT_MAX_BYTES + 1),
             Stop::Timeout,
             "a timeout is not rewritten"
+        );
+    }
+
+    /// The linked configuration is reported evidence, so a build or run
+    /// that cannot be produced is reported with its reason and never fails
+    /// the command (Q293 self-review): an empty source directory cannot
+    /// configure, and the outcome carries the absence instead of an error.
+    /// The tree-default verdict — the row's subject — stands whatever the
+    /// linked side produces.
+    #[test]
+    fn the_linked_evidence_reports_a_build_that_cannot_be_produced() {
+        let scratch = ScratchTree::new("linked-unavailable");
+        let src = scratch.0.join("empty-tree");
+        fs::create_dir_all(&src).expect("create the empty source directory");
+        let linked = linked_run(&src, &scratch.0);
+        assert!(
+            matches!(linked.outcome, LinkedOutcome::Unavailable),
+            "an unbuildable source directory is absent evidence, not a pass or a failure"
+        );
+        let joined = linked.lines.join("\n");
+        assert!(
+            joined.contains("could not be produced"),
+            "the lines name the absent evidence: {joined}"
+        );
+        assert!(
+            joined.contains("tree-default verdict stands"),
+            "the lines say the row's verdict is unaffected: {joined}"
+        );
+    }
+
+    /// The excerpt's fallback shows the last four non-empty lines from a
+    /// rolling buffer instead of collecting the stream (Q293 self-review):
+    /// the captured stdout is bounded by `slua.output-bytes` but can still
+    /// be large, and the excerpt only ever shows its tail. The failure
+    /// markers still win over the tail, and the source root is still
+    /// dropped from the line it names.
+    #[test]
+    fn the_failure_excerpt_keeps_only_its_last_lines() {
+        // No failure marker anywhere: the fallback shows the tail, in order.
+        let stdout: String = (0..5_000).map(|i| format!("line {i}\n")).collect();
+        assert_eq!(
+            failure_excerpt(&stdout, ""),
+            vec!["line 4996", "line 4997", "line 4998", "line 4999"],
+            "the last four non-empty lines, in order"
+        );
+        // Empty lines between the tail lines do not displace them.
+        let gappy = "one\n\n  \ntwo\n\nthree\nfour\nfive\n";
+        assert_eq!(
+            failure_excerpt(gappy, ""),
+            vec!["two", "three", "four", "five"],
+            "the buffer skips the empty lines"
+        );
+        // A failure marker wins over the tail, and a marker line that
+        // starts with the source root has the root dropped from it.
+        let markers =
+            "start\n/tmp/tree/tests/conformance/callthrough.lua:41: ERROR: boom\nmiddle\n";
+        assert_eq!(
+            failure_excerpt(markers, "/tmp/tree"),
+            vec!["tests/conformance/callthrough.lua:41: ERROR: boom"],
+            "the failure line wins, with the source root dropped"
         );
     }
 }
