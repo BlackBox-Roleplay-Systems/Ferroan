@@ -274,6 +274,80 @@ const DIGIT_RANGES: [u16; 74] = [
 mod tests {
     use super::*;
 
+    /// The full comparison of the two tables against the pin's recorded runs
+    /// (`fixtures/framework-char-classes/runs.txt`, derived from the pin's
+    /// `framework-char-classes.txt`). Every code unit the runs cover must answer as the
+    /// run says and every code unit outside them must answer false, so a wrong run
+    /// boundary — a shifted endpoint, a dropped or merged run — goes red in the default
+    /// suite, not only in the spot set below.
+    #[test]
+    fn the_char_class_tables_match_the_recorded_runs() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/framework-char-classes/runs.txt");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let mut lod: Vec<(u16, u16)> = Vec::new();
+        let mut dig: Vec<(u16, u16)> = Vec::new();
+        let mut lod_count = None;
+        let mut dig_count = None;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut words = line.split_whitespace();
+            match (words.next(), words.next(), words.next()) {
+                (Some("lod-runs"), Some(n), None) => lod_count = Some(n.parse().unwrap()),
+                (Some("dig-runs"), Some(n), None) => dig_count = Some(n.parse().unwrap()),
+                (Some("lod"), Some(a), Some(b)) => lod.push((
+                    u16::from_str_radix(a, 16).unwrap(),
+                    u16::from_str_radix(b, 16).unwrap(),
+                )),
+                (Some("dig"), Some(a), Some(b)) => dig.push((
+                    u16::from_str_radix(a, 16).unwrap(),
+                    u16::from_str_radix(b, 16).unwrap(),
+                )),
+                _ => panic!("unrecognised line in runs.txt: {line}"),
+            }
+        }
+        assert_eq!(
+            lod_count,
+            Some(lod.len()),
+            "the lod count header matches its runs"
+        );
+        assert_eq!(
+            dig_count,
+            Some(dig.len()),
+            "the dig count header matches its runs"
+        );
+        assert_eq!(
+            lod.len(),
+            LETTER_OR_DIGIT_RANGES.len() / 2,
+            "lod run count matches the table"
+        );
+        assert_eq!(
+            dig.len(),
+            DIGIT_RANGES.len() / 2,
+            "dig run count matches the table"
+        );
+        // Every code unit: the tables must agree with the recorded runs on all of them.
+        for unit in 0u32..=0xFFFF {
+            let unit = unit as u16;
+            let in_lod = lod.iter().any(|&(a, b)| a <= unit && unit <= b);
+            let in_dig = dig.iter().any(|&(a, b)| a <= unit && unit <= b);
+            assert_eq!(
+                is_letter_or_digit(unit),
+                in_lod,
+                "is_letter_or_digit({unit:#06X}) disagrees with the recorded runs"
+            );
+            assert_eq!(
+                is_digit(unit),
+                in_dig,
+                "is_digit({unit:#06X}) disagrees with the recorded runs"
+            );
+        }
+    }
+
     #[test]
     fn the_char_classes_match_the_framework_tables() {
         // A spot set across the runs and the gaps, including the astral-adjacent units

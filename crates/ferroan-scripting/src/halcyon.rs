@@ -258,7 +258,22 @@ fn check_result_units(units: usize) -> Result<(), CodecError> {
     Ok(())
 }
 
+/// The code points where .NET's `ToLowerInvariant` keeps the character but Rust's
+/// `to_lowercase` changes it (docs/found/Q349.md). The invariant map is the identity on
+/// each of them, so they are returned as they are; a codec name carrying one is lowered
+/// to the same text the pin's shouts carry.
+const INVARIANT_KEEPS: [u32; 21] = [
+    0x0130, 0x0A7DD, 0x0A7E2, 0x0AB6C, 0x0AB6D, 0x1DF40, 0x1DF48, 0x1DF4A, 0x1DF4D, 0x1DF51,
+    0x1DF68, 0x1DF6A, 0x1DF6C, 0x1DF6E, 0x1DF72, 0x1DF74, 0x1DF76, 0x1DF78, 0x1DF7A, 0x1DF7C,
+    0x1DF7E,
+];
+
 fn push_lowered(out: &mut Vec<u16>, c: char) {
+    if INVARIANT_KEEPS.contains(&(c as u32)) {
+        let mut buf = [0u16; 2];
+        out.extend_from_slice(c.encode_utf16(&mut buf));
+        return;
+    }
     for lower in c.to_lowercase() {
         let mut buf = [0u16; 2];
         out.extend_from_slice(lower.encode_utf16(&mut buf));
@@ -268,10 +283,12 @@ fn push_lowered(out: &mut Vec<u16>, c: char) {
 /// Halcyon's `Lower` (HalcyonStringCodec.cs 400-402): `string.ToLowerInvariant` over
 /// UTF-16 code units. Halcyon ran en-US, where that matches the invariant culture. The
 /// codec names and input-codec keys this row lowers are ASCII in every recorded and
-/// vector case, where Rust's mapping equals the invariant one; the code points where the
-/// invariant culture keeps a character Rust would change (U+0130, and the U+1DF40..
-/// U+1DF7E series, docs/found/Q349.md) cannot reach a codec name, so they are not
-/// carried. A lone surrogate unit is not a character and is kept as it is.
+/// vector case, where Rust's mapping equals the invariant one. A lowered name is echoed
+/// into the "Invalid input codec: " shout (HalcyonStringCodec.cs 116), so the 21 code
+/// points where the invariant culture keeps a character Rust's `to_lowercase` would
+/// change (U+0130, U+0A7DD, U+0A7E2, U+0AB6C..U+0AB6D and the U+1DF40..U+1DF7E series,
+/// docs/found/Q349.md) are returned as they are in `push_lowered`, not mapped. A lone
+/// surrogate unit is not a character and is kept as it is.
 fn lower(units: &[u16]) -> Vec<u16> {
     let mut out = Vec::with_capacity(units.len());
     let mut i = 0;
@@ -625,7 +642,7 @@ fn encode_bytes(bytes: Option<&[u8]>, codec: &[u16]) -> Result<Option<Vec<u16>>,
     } else if eq_ascii(&c, b"base64-safe") {
         bytes.map(|b| base64_safe(&to_base64_string(b)))
     } else if eq_ascii(&c, b"base4k") || eq_ascii(&c, b"base4096") {
-        Some(encode_base4k(null_or(bytes)?))
+        Some(encode_base4k(null_or(bytes)?)?)
     } else {
         None
     };
@@ -926,8 +943,11 @@ fn decode_one_utf8(bytes: &[u8], i: usize) -> (u32, usize) {
 /// code (Wozniak and Zemlja): each byte becomes two nibbles, the nibbles are taken in
 /// groups of three, and each group emits `%E{A}%{D}{B}%B{C}` with A remapped (0, D and F
 /// become E, carrying 8, 9 and A in D) and a trailing group padding `%3D`. The result is
-/// `Uri.UnescapeDataString` of that text.
-fn encode_base4k(in_bytes: &[u8]) -> Vec<u16> {
+/// `Uri.UnescapeDataString` of that text. This is the one alphabet whose escaped text grows
+/// about twelve times the input, so the loop refuses once the running length passes
+/// `CODEC_RESULT_UNITS` instead of building the whole text and checking it afterwards; a
+/// source under the source cap can still build a result past the result cap here.
+fn encode_base4k(in_bytes: &[u8]) -> Result<Vec<u16>, CodecError> {
     let mut nibbles: Vec<u8> = Vec::with_capacity(in_bytes.len() * 2);
     for &b in in_bytes {
         nibbles.push((b & 0xf0) >> 4);
@@ -938,6 +958,13 @@ fn encode_base4k(in_bytes: &[u8]) -> Vec<u16> {
     let mut extra: u8 = 0;
     let mut i = 0;
     while i < len {
+        if ret.len() as u64 > CODEC_RESULT_UNITS {
+            return Err(over_budget(
+                SCRIPT_CODEC_RESULT_UNITS,
+                CODEC_RESULT_UNITS,
+                ret.len() as u64,
+            ));
+        }
         let first = nibbles[i];
         let mut second: u8 = 0;
         let mut third: u8 = 0;
@@ -984,7 +1011,9 @@ fn encode_base4k(in_bytes: &[u8]) -> Vec<u16> {
         ret.push(b'3' as u16);
         ret.push(b'D' as u16);
     }
-    unescape_data_string(&ret)
+    let text = unescape_data_string(&ret);
+    check_result_units(text.len())?;
+    Ok(text)
 }
 
 /// `DecodeBase4k` (HalcyonStringCodec.cs 669-704): the trailing `=` count, the string
@@ -1655,5 +1684,39 @@ mod tests {
             host.errors.is_empty(),
             "encoding a surrogate does not shout"
         );
+    }
+
+    #[test]
+    fn an_invariant_kept_character_is_not_lowered() {
+        // .NET's ToLowerInvariant keeps U+0130 (LATIN CAPITAL LETTER I WITH DOT ABOVE);
+        // Rust's to_lowercase would map it to "i" + U+0307. The lowered name is echoed
+        // into the unknown-codec shout, so the walk must keep it. An unknown codec name
+        // carrying U+0130 forces that shout.
+        let input: Vec<u16> = "a".encode_utf16().collect();
+        let codec: Vec<u16> = "\u{0130}base16".encode_utf16().collect();
+        let mut host = RecordingHost::default();
+        // operation 1 is OP_ENCODE; the codec is unknown, so the call shouts and returns empty.
+        let got = iw_string_codec(&mut host, &input, &codec, 1, &[]);
+        assert!(got.is_ok(), "the unknown codec does not throw");
+        assert_eq!(
+            got.unwrap(),
+            Vec::<u16>::new(),
+            "an unknown codec returns empty"
+        );
+        // The shout carries the lowered name. The pin's invariant lowering keeps U+0130,
+        // so the echoed name is U+0130 followed by "base16", not "i" + U+0307 + "base16".
+        let want: Vec<u16> =
+            "Script error: LSL Runtime Error: Error: \"\u{0130}base16\" is not a valid codec for iwStringCodec!"
+                .encode_utf16()
+                .collect();
+        assert_eq!(
+            host.errors,
+            vec![want],
+            "the echoed codec name keeps U+0130 as the invariant culture does"
+        );
+        // And the 21 kept code points are exactly the invariant-identity set.
+        assert_eq!(INVARIANT_KEEPS.len(), 21);
+        assert!(INVARIANT_KEEPS.contains(&0x0130));
+        assert!(INVARIANT_KEEPS.contains(&0x1DF7E));
     }
 }
