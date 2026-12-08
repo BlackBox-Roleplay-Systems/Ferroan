@@ -162,6 +162,44 @@ fn a_scheduled_script_sees_the_phlox_math() {
     worker.stop().unwrap();
 }
 
+/// The second quanta entry point sees the same twelve (Q335): run_quanta
+/// builds its environment from the same populate_print setup as the
+/// scheduled sessions, so a quanta run observes the install too.
+#[test]
+fn a_quanta_script_sees_the_phlox_math() {
+    let mut worker = ScriptThread::start().unwrap();
+    // The engine's `print` records only strings, so the values go through
+    // `tostring`. The script neither sleeps nor shouts, so the first
+    // resume finishes the slice.
+    let source = b"print(tostring(ll.Log(0)))\n\
+                   print(tostring(ll.Pow(-1, math.huge)))\n\
+                   print(tostring(llcompat.Log(0)))\n\
+                   print(tostring(llcompat.Pow(-1, math.huge)))\n";
+    let run = worker.run_quanta(source, 0.001, 1.0).unwrap();
+    assert_eq!(
+        run.first_status, 0,
+        "the script did not finish: {}",
+        run.printed
+    );
+    let lines: Vec<&str> = run.printed.lines().collect();
+    assert_eq!(lines.len(), 4, "printed: {:?}", run.printed);
+    // Luau prints -Infinity as "-inf"; the stock builtin would print "0".
+    assert_eq!(lines[0], "-inf", "ll.Log(0) is not the recorded -Infinity");
+    // Luau prints 1 as "1"; the stock builtin would print "nan".
+    assert_eq!(lines[1], "1", "ll.Pow(-1, math.huge) is not the recorded 1");
+    // The same two values through the llcompat table: the stock builtin
+    // would print "0" and "nan" there.
+    assert_eq!(
+        lines[2], "-inf",
+        "llcompat.Log(0) is not the recorded -Infinity"
+    );
+    assert_eq!(
+        lines[3], "1",
+        "llcompat.Pow(-1, math.huge) is not the recorded 1"
+    );
+    worker.stop().unwrap();
+}
+
 /// The float32 bits of the ten cases the reviews name (Q335), through the
 /// scheduled entry, compared on Linux x86-64 — the platform the review
 /// compares bits on and the platform `expr-bits.txt` was taken on. The
