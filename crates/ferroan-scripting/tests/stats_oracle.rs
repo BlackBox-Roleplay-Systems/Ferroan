@@ -279,28 +279,33 @@ fn the_stride_guard_makes_zero_and_negative_strides_safe() {
 /// culture, and the word compare must reject them without indexing past the
 /// word's terminator (docs/found/Q358.md carries the probe). The control
 /// element "nan" still parses, so the drops are the NULs' doing and not the
-/// string path's; the llcompat call covers the second table.
+/// string path's; the llcompat call covers the second table. The decimal
+/// case "3\0" pins the port's own drop where the pin accepts: the probe
+/// shows .NET reads "3\0" as 3 (the decimal path takes a trailing NUL as a
+/// terminator) while this parser refuses it — the third recorded divergence
+/// inside question 5 of the plan, and this assertion is what a future
+/// match-or-change must update together with docs/found/Q358.md.
 #[test]
 fn an_embedded_nul_in_a_string_element_is_dropped() {
     const SLUA: &[u8] = b"local nanul = string.char(110, 97, 110, 0)\n\
         local infnul = string.char(105, 110, 102, 105, 110, 105, 116, 121, 0)\n\
         local nanulx = string.char(110, 97, 110, 0, 120)\n\
         local infnulx = string.char(73, 110, 102, 105, 110, 105, 116, 121, 0, 120)\n\
+        local threeul = string.char(51, 0)\n\
         local a = ll.ListStatistics(6, {nanul})\n\
         local b = ll.ListStatistics(6, {infnul})\n\
         local c = llcompat.ListStatistics(6, {nanul})\n\
         local e = ll.ListStatistics(6, {nanulx})\n\
         local f = ll.ListStatistics(6, {infnulx})\n\
+        local g = ll.ListStatistics(6, {threeul})\n\
         local d = ll.ListStatistics(6, {\"nan\"})\n\
-        if a == 0 and b == 0 and c == 0 and e == 0 and f == 0 and d ~= d then\n\
+        if a == 0 and b == 0 and c == 0 and e == 0 and f == 0 and g == 0 and d ~= d then\n\
             ll.Say(0, \"nul-ok\")\n\
         else\n\
-            ll.Say(0, \"nul-bad \" .. tostring(a) .. \" \" .. tostring(b) .. \" \" .. tostring(c) .. \" \" .. tostring(e) .. \" \" .. tostring(f) .. \" \" .. tostring(d))\n\
+            ll.Say(0, \"nul-bad \" .. tostring(a) .. \" \" .. tostring(b) .. \" \" .. tostring(c) .. \" \" .. tostring(e) .. \" \" .. tostring(f) .. \" \" .. tostring(g) .. \" \" .. tostring(d))\n\
         end";
     let mut worker = ScriptThread::start().unwrap();
-    let (said, _) = worker
-        .run_script(SLUA, false)
-        .expect("the NUL script ran");
+    let (said, _) = worker.run_script(SLUA, false).expect("the NUL script ran");
     assert_eq!(said.channel, 0);
     let message = String::from_utf8(said.message).unwrap();
     assert_eq!(message, "nul-ok", "the NUL forms differ from the probe");
