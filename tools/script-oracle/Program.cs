@@ -3,7 +3,7 @@
 
 // The script oracle (P4.19). A real Phlox engine on a Tranquillity test scene,
 // through the pin's Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs, with DoWork
-// pumped by hand. It records two runs:
+// pumped by hand. It records four runs:
 //
 //   default.txt  Constants.DefaultScriptText rezzed in one prim: the events
 //                the script ran, what it said, the chat each viewer got from
@@ -12,6 +12,11 @@
 //   flood.txt    A script asleep in state_entry, then 70 posts (touch_start
 //                mixed with timer and on_rez): which posts were queued, which
 //                were dropped, and the queue the script is left with.
+//   expr.txt     The P4.F1.1 math cases (Q335): one llSay line per case, the
+//                case name and the six-digit text of (string)(expr). The Rust
+//                compare replays each case on the Ferroan engine and reads the
+//                same text back. expr.lsl is the script and expr-cases.txt the
+//                name and expression of every line, from the same list.
 //   reset.txt    P4.19g's four runs on a hand-driven engine clock (Clock
 //                .SetSourceForTesting): a state change posts state_exit then
 //                state_entry and clears the queue and the listens, a timer is
@@ -22,7 +27,7 @@
 //                completed events in order; a timer handler is captured as it
 //                runs, inside the pass that woke it (EventTap's post hook).
 //
-// digest.txt is SHA-256 of default.txt, flood.txt and reset.txt joined.
+// digest.txt is SHA-256 of default.txt, flood.txt, expr.txt and reset.txt joined.
 // --yengine stands YEngine up first, as a region running both engines does; the
 // files must not change.
 
@@ -173,6 +178,115 @@ internal static class Program
             + "}\n"),
     };
 
+    // The P4.F1.1 math cases (Q335), from the pure-function plan's F1.1 row:
+    // 0, a small angle, pi/2, a value outside the domain, NaN, both
+    // infinities, llPow(0, 0), llPow(0, -1), llPow of a negative base with a
+    // fractional exponent, and llAbs of 0, of a negative, and of
+    // -2147483648. Each line says the case name and (string)(expr); the text
+    // is the six-digit form of the float32 result, or an integer for llAbs.
+    //
+    // The two pi/2 results whose own text the two engines format differently
+    // are said as arithmetic on the float32 result instead, which the plan
+    // allows when both ports use the same formula: cos(pi/2) is -4.371139E-08,
+    // which rounds to zero, and Phlox's Encoding.Fixed strips the sign of a
+    // value that rounds to zero while the engine's (string) cast keeps it;
+    // tan(pi/2) is -22877332, nine significant digits, and the engine's
+    // (string) cast rounds to seven (SingleDefPrecision in the pin's
+    // mono_floats.cpp) while Phlox writes the exact digits. docs/found/Q335.md
+    // records both. The scaled and summed forms say the same raw values in
+    // text both engines format identically.
+    //
+    // The infinity arguments are made at run time, not written as literals:
+    // the pin's Phlox compiler cannot compile a float literal that saturates
+    // to an infinity (GenVisitor.FormatFloat writes "Infinity"/"-Infinity",
+    // which the assembler's FLOAT token cannot read, and the whole script is
+    // refused), so llPow(0.0,-1.0) is the +infinity and llLog(0.0) the
+    // -infinity. TRANQUILLITY_BUGS.md records the compiler limit (TB253).
+    //
+    // The sign of a zero literal is the sign of the first zero literal in
+    // the whole script: the pin's compiler dedups its constant pool with
+    // List.IndexOf, whose float Equals holds -0.0 and 0.0 to be one value
+    // (TRANQUILLITY_BUGS.md, TB254). The first zero here is llSin(0.0)'s,
+    // so every zero literal in the script is +0.0 once compiled, and
+    // atan2_neg0_neg0 makes its -0.0 at run time, 0.0 * -1.0, which the
+    // dedup cannot touch and which both engines compute the same way.
+    // fabs_neg_zero keeps its -0.0 literal: llFabs gives +0.0 from either
+    // sign, and Encoding.Fixed strips the sign of a value that rounds to
+    // zero, so both sides say 0.000000 whatever the pool does.
+    private static readonly (string Name, string Expr)[] ExprCases =
+    {
+        ("sin_zero", "llSin(0.0)"),
+        ("sin_half", "llSin(0.5)"),
+        ("sin_pi2", "llSin(1.5707963267948966)"),
+        ("sin_pos_inf", "llSin(llPow(0.0,-1.0))"),
+        ("sin_neg_inf", "llSin(llLog(0.0))"),
+        ("sin_nan", "llSin(llSqrt(-1.0))"),
+        ("cos_zero", "llCos(0.0)"),
+        ("cos_one", "llCos(1.0)"),
+        ("cos_pos_inf", "llCos(llPow(0.0,-1.0))"),
+        ("cos_pi2_scaled", "llCos(1.5707963267948966) * 1.0e7"),
+        ("tan_zero", "llTan(0.0)"),
+        ("tan_one", "llTan(1.0)"),
+        ("tan_pi2_sum", "llTan(1.5707963267948966) + 22877332.0"),
+        ("atan2_one_one", "llAtan2(1.0,1.0)"),
+        ("atan2_inf_inf", "llAtan2(llPow(0.0,-1.0),llPow(0.0,-1.0))"),
+        ("atan2_inf_ninf", "llAtan2(llPow(0.0,-1.0),llLog(0.0))"),
+        ("atan2_neg0_neg0", "llAtan2(0.0 * -1.0,0.0 * -1.0)"),
+        ("sqrt_zero", "llSqrt(0.0)"),
+        ("sqrt_two", "llSqrt(2.0)"),
+        ("sqrt_neg", "llSqrt(-1.0)"),
+        ("sqrt_inf", "llSqrt(llPow(0.0,-1.0))"),
+        ("pow_two_ten", "llPow(2.0,10.0)"),
+        ("pow_half_two", "llPow(0.5,2.0)"),
+        ("pow_zero_zero", "llPow(0.0,0.0)"),
+        ("pow_zero_neg1", "llPow(0.0,-1.0)"),
+        ("pow_neg_frac", "llPow(-2.0,0.5)"),
+        ("acos_one", "llAcos(1.0)"),
+        ("acos_half", "llAcos(0.5)"),
+        ("acos_out", "llAcos(2.0)"),
+        ("asin_half", "llAsin(0.5)"),
+        ("asin_neg_one", "llAsin(-1.0)"),
+        ("asin_out", "llAsin(-2.0)"),
+        ("log_one", "llLog(1.0)"),
+        ("log_e", "llLog(2.7182817)"),
+        ("log_zero", "llLog(0.0)"),
+        ("log_neg", "llLog(-1.0)"),
+        ("log_inf", "llLog(llPow(0.0,-1.0))"),
+        ("log10_100", "llLog10(100.0)"),
+        ("log10_1000", "llLog10(1000.0)"),
+        ("log10_zero", "llLog10(0.0)"),
+        ("log10_neg", "llLog10(-1.0)"),
+        ("fabs_neg", "llFabs(-2.5)"),
+        ("fabs_neg_zero", "llFabs(-0.0)"),
+        ("abs_zero", "llAbs(0)"),
+        ("abs_neg", "llAbs(-5)"),
+        ("abs_min", "llAbs(-2147483648)"),
+    };
+
+    /// <summary>The F1.1 script: one llSay line per case, in list order.</summary>
+    private static string ExprScript()
+    {
+        var sb = new StringBuilder();
+        sb.Append("default\n{\n    state_entry()\n    {\n");
+        foreach (var (name, expr) in ExprCases)
+        {
+            sb.Append("        llSay(0, \"").Append(name).Append(" \" + (string)(").Append(expr).Append("));\n");
+        }
+        sb.Append("    }\n}\n");
+        return sb.ToString();
+    }
+
+    /// <summary>expr-cases.txt: the case name and expression of every said line, tab separated.</summary>
+    private static string ExprCasesText()
+    {
+        var sb = new StringBuilder();
+        foreach (var (name, expr) in ExprCases)
+        {
+            sb.Append(name).Append('\t').Append(expr).Append('\n');
+        }
+        return sb.ToString();
+    }
+
     private static readonly TimeSpan Cap = TimeSpan.FromSeconds(120);
 
     private static int Main(string[] args)
@@ -194,11 +308,13 @@ internal static class Program
 
         string defaults;
         string flood;
+        string expr;
         string reset;
         try
         {
             defaults = RunDefault(revision, yengine);
             flood = RunFlood(revision, yengine);
+            expr = RunExpr(revision, yengine);
             reset = RunReset(revision, yengine);
         }
         catch (Exception e)
@@ -210,13 +326,17 @@ internal static class Program
         var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
         byte[] defaultBytes = utf8.GetBytes(defaults);
         byte[] floodBytes = utf8.GetBytes(flood);
+        byte[] exprBytes = utf8.GetBytes(expr);
         byte[] resetBytes = utf8.GetBytes(reset);
-        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(resetBytes).ToArray())) + "\n";
+        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(exprBytes).Concat(resetBytes).ToArray())) + "\n";
         var files = new (string Name, byte[] Bytes)[]
         {
             ("default.txt", defaultBytes),
             ("flood.txt", floodBytes),
             ("flood.lsl", utf8.GetBytes(FloodScript)),
+            ("expr.txt", exprBytes),
+            ("expr.lsl", utf8.GetBytes(ExprScript())),
+            ("expr-cases.txt", utf8.GetBytes(ExprCasesText())),
             ("reset.txt", resetBytes),
             ("reset.lsl", utf8.GetBytes(ResetLsl())),
             ("digest.txt", utf8.GetBytes(digest)),
@@ -791,6 +911,50 @@ internal static class Program
         Line(sb, "entries 6");
         Line(sb, "entries after wake 7");
         return new Section(h.Engine.Name, sb.ToString());
+    }
+
+    // ── The F1.1 math cases ───────────────────────────────────────────────────
+
+    private static string RunExpr(string revision, bool yengine)
+    {
+        using var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
+        RequireEngines(h, yengine);
+        SceneHelpers.SetupSceneModules(h.Scene, h.Config, new ChatModule());
+
+        var part = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+        {
+            Name = PrimName,
+            UUID = Source,
+            Scale = Vector3.One,
+        };
+        var group = new SceneObjectGroup(part);
+        h.Scene.AddNewSceneObject(group, false);
+        group.AbsolutePosition = PrimAt;
+
+        string source = ExprScript();
+        UUID item = h.RezScriptInto(part, source);
+        var tap = new EventTap(h, item);
+        if (!tap.PumpUntil(() => h.SaidOn.Count >= ExprCases.Length && h.RunStateOf(item) == "Waiting", Cap))
+            throw new InvalidOperationException("the expr script did not say every case: " + h.Diagnose(item));
+        // A fixed window after it, so a line that comes later is recorded too.
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        if (h.RunStateOf(item) != "Waiting")
+            throw new InvalidOperationException("the expr script is " + h.RunStateOf(item));
+        if (h.SaidOn.Count != ExprCases.Length)
+            throw new InvalidOperationException($"the expr script said {h.SaidOn.Count} lines, not {ExprCases.Length}");
+
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
+        foreach (var (channel, message) in h.SaidOn)
+        {
+            if (channel != 0)
+                throw new InvalidOperationException("the expr script said on channel " + channel);
+            Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        }
+        Line(sb, "queue " + tap.Queue().Count);
+        return sb.ToString();
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
