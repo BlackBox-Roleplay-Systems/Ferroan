@@ -193,22 +193,28 @@ internal static class Program
         return sb.ToString();
     }
 
-    // The cap fill: 65 llListen calls, one over the 64 the shipped ini sets.
-    // Scripts 1 to 15 take all 64 and are refused the 65th by the per-script
-    // cap; the 16th meets the region cap first, at 1000 listens. The shape is
-    // the pin's own ListenLimitTests fill: the loop and handle variables are
-    // declared at the top of the block, the for clause assigns the declared i,
-    // and the counts are pre-incremented.
+    // The cap fill: 64 llListen calls, one over the 64 the shipped ini sets,
+    // then a 65th whose own return the file keeps. Scripts 1 to 15 take all
+    // 64 and are refused the 65th by the per-script cap; the 16th meets the
+    // region cap first, starting at the 960 the first fifteen hold and ending
+    // at 1000. The shape is the pin's own: ListenCapConfigTests'
+    // AConfigured64GivesAScript64ListensAndThe65thReturnsMinusOne fills 64,
+    // then makes the call over the cap separately and checks its return is
+    // -1, and ListenLimitTests' fill declares the loop and handle variables
+    // at the top of the block, assigns the declared i in the for clause and
+    // pre-increments the counts. Keeping the 65th's return apart keeps a
+    // refusal that came earlier, and a 65th that succeeded, out of the totals.
     private const string FillScript =
-        "// P4.19c's cap fill: 65 llListen calls, one over the cap.\n"
+        "// P4.19c's cap fill: 64 llListen calls, then one over the cap, its return kept.\n"
         + "default\n{\n    state_entry()\n    {\n"
         + "        integer i;\n        integer h;\n"
         + "        integer accepted = 0;\n        integer refused = 0;\n"
-        + "        for (i = 1; i <= 65; ++i)\n        {\n"
+        + "        for (i = 1; i <= 64; ++i)\n        {\n"
         + "            h = llListen(2000 + i, \"\", NULL_KEY, \"\");\n"
         + "            if (h > 0) ++accepted;\n"
         + "            if (h <= 0) ++refused;\n        }\n"
-        + "        llSay(0, (string)accepted + \" \" + (string)refused);\n    }\n}\n";
+        + "        integer over = llListen(2065, \"\", NULL_KEY, \"\");\n"
+        + "        llSay(0, (string)accepted + \" \" + (string)refused + \" \" + (string)over);\n    }\n}\n";
 
     // The flood: 70 posts while the script sleeps. 63 touch_start and one
     // timer fill the queue to 64. The next touch_start meets a queue of
@@ -660,8 +666,10 @@ internal static class Program
     // filter each over the plain channel; four speaker prims speak at it in
     // turn (the listener's own say on its own channel is the self case); then
     // the rate cap, with the manager's own test seam pinning the rate window.
-    // The second fills the region cap: sixteen scripts of 65 llListen calls,
-    // the last meeting a region already at 1000.
+    // The second fills the region cap: sixteen scripts of 64 llListen calls
+    // plus one over the cap, the last starting at the 960 the first fifteen
+    // hold and ending at 1000, and each script's report carries the 65th
+    // call's own return.
     private static string RunListens(string revision, bool yengine)
     {
         string engine;
@@ -785,8 +793,9 @@ internal static class Program
         foreach (string line in listenLines) Line(sb, line);
         Line(sb, "rate " + BurstMessages + " " + PhloxListenManager.DefaultMaxListenEventsPerSecond + " " + dropped);
 
-        // The region cap, on a harness of its own: sixteen scripts of 65
-        // llListen calls, the region already holding nothing.
+        // The region cap, on a harness of its own: sixteen scripts of 64
+        // llListen calls plus one over the cap, the region already holding
+        // nothing.
         using (var filled = new SchedulerHarness(ShippedListenCaps, withYEngine: yengine))
         {
             RequireEngines(filled, yengine);
@@ -800,11 +809,15 @@ internal static class Program
                     throw new InvalidOperationException($"fill script {k} did not finish: " + filled.Diagnose(fillItem));
                 var (channel, message) = filled.SaidOn[mark];
                 string[] parts = message.Split(' ');
-                if (channel != 0 || parts.Length != 2
+                // The 65th call's own return is recorded as it comes: a broken
+                // engine that refuses earlier and takes the 65th still reports
+                // 64 in total, and the file must carry the difference.
+                if (channel != 0 || parts.Length != 3
                     || !int.TryParse(parts[0], out int accepted) || !int.TryParse(parts[1], out int refused)
-                    || accepted + refused != 65)
+                    || !int.TryParse(parts[2], out int over)
+                    || accepted + refused != 64)
                     throw new InvalidOperationException($"fill script {k} reported '{message}'");
-                Line(sb, $"fill {k} {accepted} {refused}");
+                Line(sb, $"fill {k} {accepted} {refused} {over}");
             }
             if (fillListen.ListenCount != 1000)
                 throw new InvalidOperationException("the region holds " + fillListen.ListenCount + " listens, not 1000");

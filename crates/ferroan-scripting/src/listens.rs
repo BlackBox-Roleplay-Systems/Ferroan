@@ -16,10 +16,12 @@
 //! covers it, the script hash ties it to `listens.lsl`, the heard lines are
 //! exactly the five the filters let through, every refused line is a chat the
 //! scene carried and the listener did not get, the caps are the shipped 64,
-//! 1000 and 20, the 65th listen is refused, the region fills at 1000, the
-//! rate window delivers 20 of 25, and the speaker exactly at the 20 m say
-//! range is the one not heard. Ferroan's own listen delivery comes with
-//! P4.7; until then this is the recording side of the match.
+//! 1000 and 20, the 65th listen is refused by the -1 its own call returns -
+//! kept beside the 64 successes, as the pin's ListenCapConfigTests check that
+//! return - the region fills at 1000, the rate window delivers 20 of 25, and
+//! the speaker exactly at the 20 m say range is the one not heard. Ferroan's
+//! own listen delivery comes with P4.7; until then this is the recording side
+//! of the match.
 
 #![cfg(test)]
 
@@ -112,7 +114,7 @@ mod tests {
         let mut chats: Vec<Chat> = Vec::new();
         let mut heard: Vec<Heard> = Vec::new();
         let mut rate = None;
-        let mut fills: Vec<(i64, i64, i64)> = Vec::new();
+        let mut fills: Vec<(i64, i64, i64, i64)> = Vec::new();
         let mut listens = None;
         let mut queue = None;
         for line in text.lines() {
@@ -171,10 +173,14 @@ mod tests {
                         refused.parse().unwrap(),
                     ));
                 }
-                ["fill", script, accepted, refused] => fills.push((
+                // The 65th call's own return, kept apart from the totals: the
+                // pin's ListenCapConfigTests check it is -1, and a totals-only
+                // line would also accept an earlier refusal with a 65th taken.
+                ["fill", script, accepted, refused, over] => fills.push((
                     script.parse().unwrap(),
                     accepted.parse().unwrap(),
                     refused.parse().unwrap(),
+                    over.parse().unwrap(),
                 )),
                 ["listens", total] => listens = Some(*total),
                 ["queue", left] => queue = Some(*left),
@@ -333,28 +339,32 @@ mod tests {
             "the delivered count is not the rate cap"
         );
 
-        // The per-script cap: every fill script takes its 64 and is refused
-        // the 65th; the 16th meets the region cap first and the region stands
-        // at 1000.
+        // The per-script cap: every fill script takes its 64 and the 65th,
+        // made apart, returns -1 - the pin's own ListenCapConfigTests check
+        // (AConfigured64GivesAScript64ListensAndThe65thReturnsMinusOne), kept
+        // here beside the 64 successes so an earlier refusal with a 65th taken
+        // cannot pass as these totals. The 16th meets the region cap first,
+        // starting at the 960 the first fifteen hold, and the region stands at
+        // 1000.
         assert_eq!(fills.len(), 16, "the recording fills neither cap");
         for (index, fill) in fills.iter().enumerate() {
-            let (script, accepted, refused) = *fill;
+            let (script, accepted, refused, over) = *fill;
             assert_eq!(script, index as i64 + 1);
             assert_eq!(
                 accepted + refused,
-                65,
-                "fill {script} did not try 65 listens"
+                64,
+                "fill {script} did not try 64 listens"
             );
             if script < 16 {
                 assert_eq!(
-                    (accepted, refused),
-                    (64, 1),
+                    (accepted, refused, over),
+                    (64, 0, -1),
                     "fill {script} was not refused the 65th listen"
                 );
             } else {
                 assert_eq!(
-                    (accepted, refused),
-                    (40, 25),
+                    (accepted, refused, over),
+                    (40, 24, -1),
                     "fill {script} did not meet the region cap at 1000"
                 );
             }
