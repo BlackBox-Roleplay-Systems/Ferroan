@@ -232,3 +232,43 @@ fn the_randomize_verdicts_hold_for_every_seed() {
     }
     worker.stop().unwrap();
 }
+
+/// The stride guard: a stride of 0 or less becomes 1 (LSLSystemAPI.cs 16192),
+/// and without it the call would divide the length by zero or build a vector
+/// of a negative chunk count, both straight from script input. The
+/// normalized stride divides every length, so the calls come back as a
+/// shuffled copy of the six elements for every seed: length six, every
+/// element exactly once, on the `ll` and `llcompat` tables. The recording
+/// keeps the plan's two randomize cases; this is the guard's own coverage,
+/// and deleting the guard fails it.
+#[test]
+fn the_stride_guard_makes_zero_and_negative_strides_safe() {
+    const SLUA: &[u8] = b"local function perm6(t)\n\
+        if #t ~= 6 then return false end\n\
+        local s = {10, 20, 30, 40, 50, 60}\n\
+        for j = 1, 6 do\n\
+            local n = 0\n\
+            for i = 1, 6 do\n\
+                if t[i] == s[j] then n = n + 1 end\n\
+            end\n\
+            if n ~= 1 then return false end\n\
+        end\n\
+        return true\n\
+        end\n\
+        local z0 = ll.ListRandomize({10, 20, 30, 40, 50, 60}, 0)\n\
+        local z1 = ll.ListRandomize({10, 20, 30, 40, 50, 60}, -2)\n\
+        local c0 = llcompat.ListRandomize({10, 20, 30, 40, 50, 60}, 0)\n\
+        if perm6(z0) and perm6(z1) and perm6(c0) then\n\
+            ll.Say(0, \"guard-ok\")\n\
+        else\n\
+            ll.Say(0, \"guard-bad \" .. tostring(#z0) .. \" \" .. tostring(#z1) .. \" \" .. tostring(#c0))\n\
+        end";
+    let mut worker = ScriptThread::start().unwrap();
+    let (said, _) = worker
+        .run_script(SLUA, false)
+        .expect("the stride-guard script ran");
+    assert_eq!(said.channel, 0);
+    let message = String::from_utf8(said.message).unwrap();
+    assert_eq!(message, "guard-ok", "the stride guard did not normalize");
+    worker.stop().unwrap();
+}
