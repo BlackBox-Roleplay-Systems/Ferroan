@@ -635,6 +635,13 @@ fn scan_archive(archive: &Path) -> Result<(), String> {
                 path.display()
             ));
         }
+        // The sum cannot overflow: the reader's own checked offset
+        // accounting (tar 0.4.46 `archive.rs` 376-381) refuses any entry
+        // whose declared size would carry the running offset past
+        // `u64::MAX`, and the offset accumulator is at least this sum plus
+        // the headers, so an entry that would overflow the sum here is
+        // refused during iteration, before it reaches this line (Q293
+        // first-pass review, checked and rejected).
         total += entry.size();
         if total > EXPANDED_MAX_BYTES {
             ferroan_diag::refuse(
@@ -660,6 +667,14 @@ fn extract(archive: &Path, dest: &Path) -> Result<(), String> {
     if stage.exists() {
         fs::remove_dir_all(&stage)
             .map_err(|error| format!("could not clear {}: {error}", stage.display()))?;
+    }
+    // The acquisition routes create `dest` before they call this, and a
+    // rename onto an existing directory fails on Windows, where the rename
+    // cannot replace a directory; clear it here so the rename below lands
+    // on a path that does not exist (Q293 first-pass review).
+    if dest.exists() {
+        fs::remove_dir_all(dest)
+            .map_err(|error| format!("could not clear {}: {error}", dest.display()))?;
     }
     fs::create_dir_all(&stage)
         .map_err(|error| format!("could not create {}: {error}", stage.display()))?;
@@ -1000,6 +1015,7 @@ fn list_cases(binary: &Path, scratch: &Path) -> Result<Vec<String>, String> {
 }
 
 /// Why a run stopped.
+#[derive(Clone, Debug, PartialEq)]
 enum Stop {
     /// The child exited; the carried status is the run's.
     Exited(ExitStatus),
@@ -1013,6 +1029,22 @@ enum Stop {
     Wait(String),
 }
 
+/// The stop reason after the readers are joined. A capture failure outranks
+/// the exit, and the exit does not hide an overrun the readers recorded: a
+/// child that wrote past the output limit and exited before a poll noticed
+/// it still owes the refusal the `slua.output-bytes` row in LIMITS.md
+/// promises, so the cap is reported on every exit path (Q293 first-pass
+/// review).
+fn stop_after_readers(stop: &Stop, capture_failed: bool, consumed: u64) -> Stop {
+    if capture_failed && matches!(stop, Stop::Exited(_)) {
+        return Stop::Capture;
+    }
+    if matches!(stop, Stop::Exited(_)) && consumed > OUTPUT_MAX_BYTES {
+        return Stop::Overrun;
+    }
+    stop.clone()
+}
+
 /// One run of the doctest binary, its output in files under `scratch`.
 ///
 /// Neither stream is handed to the child as a file descriptor: both are read
@@ -1020,9 +1052,12 @@ enum Stop {
 /// enforced while the bytes arrive and neither output file can grow past
 /// `slua.output-bytes`, and a child that exits between two polls is still
 /// caught because its streams are drained to the end (Q293 review). A reader
-/// that passes the cap raises `overrun`; the run is then stopped by handle.
-/// The two readers are scoped threads joined before this function returns, so
-/// no thread outlives the run.
+/// that passes the cap raises `overrun`; the run is stopped by handle while
+/// the child runs, and an exit does not hide the overrun —
+/// `stop_after_readers` turns that exit into the overrun, so the cap is
+/// reported on every exit path (Q293 first-pass review). The two readers are
+/// scoped threads joined before this function returns, so no thread outlives
+/// the run.
 fn run_one(
     binary: &Path,
     args: &[&str],
@@ -1107,17 +1142,16 @@ fn run_one(
         }
         // The child has exited or been stopped, so both pipes are closed and
         // both readers finish; joining them here is what drains the last
-        // bytes a child that exited between two polls wrote. A capture that
-        // failed outranks an exit the readers could not finish.
+        // bytes a child that exited between two polls wrote.
         let mut capture_failed = failed.load(Ordering::Relaxed);
         for reader in readers {
             if reader.join().is_err() {
                 capture_failed = true;
             }
         }
-        if capture_failed && matches!(stop, Stop::Exited(_)) {
-            stop = Stop::Capture;
-        }
+        // The exit does not hide an overrun the readers recorded, and a
+        // capture failure outranks the exit (Q293 first-pass review).
+        stop = stop_after_readers(&stop, capture_failed, consumed.load(Ordering::Relaxed));
     });
     match stop {
         Stop::Exited(status) => Ok(RunReport {
@@ -1140,7 +1174,7 @@ fn run_one(
                 "slua conformance run output",
             );
             Err(format!(
-                "{} wrote past the {OUTPUT_MAX_BYTES} byte output limit {} with {observed} bytes consumed; it was stopped. See {}",
+                "{} wrote past the {OUTPUT_MAX_BYTES} byte output limit {} with {observed} bytes consumed; the run stopped at the cap. See {}",
                 binary.display(),
                 ferroan_diag::SLUA_OUTPUT_BYTES,
                 stdout_path.display()
@@ -1685,5 +1719,100 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A member declaring a size that would carry the summed sizes past
+    /// 2^64 must never be accepted and must never wrap the sum (Q293
+    /// first-pass review, checked: the overflow itself is unreachable with
+    /// the locked tar 0.4.46, whose checked offset accounting refuses such
+    /// an entry during iteration — the entry read fails with `size
+    /// overflow`, which `scan_archive` turns into a structured refusal).
+    /// The test pins the end-to-end property on every reader version: the
+    /// hostile archive is refused with a structured error, never wrapped
+    /// past `slua.expanded-bytes` and never accepted. It would go red if a
+    /// future reader yielded the entry and the sum wrapped to an accepted
+    /// archive in release, or panicked in debug.
+    #[test]
+    fn the_archive_scan_refuses_a_sum_that_overflows() {
+        let scratch = ScratchTree::new("scan-overflow");
+        let members = vec![
+            ("first.txt", 1u64, &b"x"[..]),
+            ("liar.bin", u64::MAX, &[][..]),
+        ];
+        for (gzip, tag) in [(false, "plain"), (true, "gz")] {
+            let archive = scratch.0.join(format!(
+                "overflow-{tag}.tar{}",
+                if gzip { ".gz" } else { "" }
+            ));
+            fs::write(&archive, build_tar(gzip, &members)).expect("write the overflow archive");
+            let error =
+                scan_archive(&archive).expect_err("an archive whose sizes overflow the sum");
+            assert!(
+                error.contains("size overflow")
+                    || error.contains(ferroan_diag::SLUA_EXPANDED_BYTES),
+                "the refusal is structured, not a wrap: {error}"
+            );
+        }
+    }
+
+    /// The walk's aggregate byte bound is checked while it enumerates: the
+    /// summed lengths cross `slua.tree-bytes` at the 33rd 16 MiB file, and
+    /// the refusal names the limit before any file is read. The files are
+    /// sparse — the walk sums the lengths the stat reports, not the bytes
+    /// on disk (Q293 first-pass review).
+    #[test]
+    fn the_walk_refuses_a_tree_past_its_byte_bound() {
+        let tree = ScratchTree::new("walk-bytes");
+        for index in 0..=TREE_MAX_BYTES / SOURCE_FILE_MAX_BYTES {
+            let path = tree.0.join(format!("big{index:02}.bin"));
+            let file = fs::File::create(&path).expect("create the sparse file");
+            file.set_len(SOURCE_FILE_MAX_BYTES)
+                .expect("size the sparse file");
+        }
+        let error = tree_fingerprint(&tree.0).expect_err("a tree past the byte bound");
+        assert!(
+            error.contains(ferroan_diag::SLUA_TREE_BYTES),
+            "the refusal names the limit: {error}"
+        );
+    }
+
+    /// The exit path does not hide an overrun (Q293 first-pass review): a
+    /// child that wrote past the output cap and exited before a poll
+    /// noticed it still owes the refusal, while a capture failure outranks
+    /// the exit, a stop at the cap is not past it, and a stop that was not
+    /// an exit is unchanged.
+    #[test]
+    fn the_exit_does_not_hide_an_output_overrun() {
+        // A real exit status, portable across the CI hosts: the test binary
+        // listing its own cases exits zero. There is no portable
+        // constructor for an `ExitStatus` otherwise.
+        let status = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("the test binary runs");
+        assert!(status.success(), "the listing child exits zero");
+        let exited = Stop::Exited(status);
+        assert_eq!(
+            stop_after_readers(&exited, false, OUTPUT_MAX_BYTES + 1),
+            Stop::Overrun,
+            "an exit past the cap becomes the overrun report"
+        );
+        assert_eq!(
+            stop_after_readers(&exited, false, OUTPUT_MAX_BYTES),
+            Stop::Exited(status),
+            "a stop at the cap is not past it"
+        );
+        assert_eq!(
+            stop_after_readers(&exited, true, OUTPUT_MAX_BYTES + 1),
+            Stop::Capture,
+            "a capture failure outranks the exit"
+        );
+        assert_eq!(
+            stop_after_readers(&Stop::Timeout, false, OUTPUT_MAX_BYTES + 1),
+            Stop::Timeout,
+            "a timeout is not rewritten"
+        );
     }
 }
