@@ -1,0 +1,83 @@
+// Q358 (P4.F2.4b): llListStatistics and llListRandomize, recorded on
+// the pin. Every result is one say on channel 0 as "label value"
+// lines; the statistics values are the six-digit text of the float.
+
+default
+{
+    state_entry()
+    {
+        string verdicts = "";
+
+        // The statistics list: four ints and a float, all positive,
+        // so the geometric mean has a positive product. Sorted it is
+        // [1, 1.5, 2, 3, 4].
+        list stats = [3, 1, 4, 1.5, 2];
+        verdicts = verdicts + "stat.range " + (string)llListStatistics(LIST_STAT_RANGE, stats) + "\n";
+        verdicts = verdicts + "stat.min " + (string)llListStatistics(LIST_STAT_MIN, stats) + "\n";
+        verdicts = verdicts + "stat.max " + (string)llListStatistics(LIST_STAT_MAX, stats) + "\n";
+        verdicts = verdicts + "stat.mean " + (string)llListStatistics(LIST_STAT_MEAN, stats) + "\n";
+        verdicts = verdicts + "stat.median " + (string)llListStatistics(LIST_STAT_MEDIAN, stats) + "\n";
+        verdicts = verdicts + "stat.stddev " + (string)llListStatistics(LIST_STAT_STD_DEV, stats) + "\n";
+        verdicts = verdicts + "stat.sum " + (string)llListStatistics(LIST_STAT_SUM, stats) + "\n";
+        verdicts = verdicts + "stat.sumsquares " + (string)llListStatistics(LIST_STAT_SUM_SQUARES, stats) + "\n";
+        verdicts = verdicts + "stat.numcount " + (string)llListStatistics(LIST_STAT_NUM_COUNT, stats) + "\n";
+        verdicts = verdicts + "stat.geomean " + (string)llListStatistics(LIST_STAT_GEOMETRIC_MEAN, stats) + "\n";
+        // LIST_STAT_HARMONIC_MEAN compiles to 100 (DefaultConstants.cs
+        // 577-587); the engine's builtins carry no name for it, so
+        // the value is spelled here. Operation 10 would be unknown.
+        verdicts = verdicts + "stat.harmonic " + (string)llListStatistics(100, stats) + "\n";
+        verdicts = verdicts + "stat.unknown " + (string)llListStatistics(42, stats) + "\n";
+        verdicts = verdicts + "stat.stddevone " + (string)llListStatistics(LIST_STAT_STD_DEV, [7]) + "\n";
+        // A negative product: Math.Log of it is NaN, and the mean
+        // stays NaN.
+        verdicts = verdicts + "stat.geoneg " + (string)llListStatistics(LIST_STAT_GEOMETRIC_MEAN, [-2, 3]) + "\n";
+        // The string "3" is counted, so the mean of [1, "3"] is 2.
+        verdicts = verdicts + "stat.stringthree " + (string)llListStatistics(LIST_STAT_MEAN, [1, "3"]) + "\n";
+        // "1,000" parses under the harness culture and counts as 1000.
+        verdicts = verdicts + "stat.thousands " + (string)llListStatistics(LIST_STAT_SUM, ["1,000"]) + "\n";
+        // "abc" does not parse; the catch drops it and the sum is 2.
+        verdicts = verdicts + "stat.unparsable " + (string)llListStatistics(LIST_STAT_SUM, ["abc", 2]);
+
+        // A stride that does not divide the length: a copy in the
+        // same order (LSLSystemAPI.cs 16193-16194).
+        list rs = [10, 20, 30, 40, 50];
+        list rd = llListRandomize(rs, 3);
+        integer same = 1;
+        integer i = 0;
+        for (; i < 5; i = i + 1)
+        {
+            if (llList2Integer(rd, i) != llList2Integer(rs, i)) same = 0;
+        }
+        string sv = "diff";
+        if (same == 1) sv = "same";
+        integer rt = llGetListEntryType(rd, 0);
+        string rv = "type" + (string)rt;
+        if (rt == 1) rv = "int";
+        verdicts = verdicts + "\n" + "rand.nondiv " + rv + " " + (string)llGetListLength(rd) + " " + sv;
+
+        // A stride that divides: the three chunks come back as a
+        // permutation of themselves, the type and the length exact.
+        // Each chunk counted once is true for every seed.
+        list pd = [10, 20, 30, 40, 50, 60];
+        list rd2 = llListRandomize(pd, 2);
+        integer c0 = 0;
+        integer c1 = 0;
+        integer c2 = 0;
+        integer k = 0;
+        for (; k < 3; k = k + 1)
+        {
+            integer a = llList2Integer(rd2, 2 * k);
+            integer b = llList2Integer(rd2, 2 * k + 1);
+            if (a == 10 && b == 20) c0 = c0 + 1;
+            else if (a == 30 && b == 40) c1 = c1 + 1;
+            else if (a == 50 && b == 60) c2 = c2 + 1;
+        }
+        integer perm = 0;
+        if (c0 == 1 && c1 == 1 && c2 == 1) perm = 1;
+        string pv = "notperm";
+        if (perm == 1) pv = "perm";
+        verdicts = verdicts + "\n" + "rand.div " + rv + " " + (string)llGetListLength(rd2) + " " + pv;
+
+        llSay(0, verdicts);
+    }
+}

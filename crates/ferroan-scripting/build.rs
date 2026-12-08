@@ -583,10 +583,16 @@ fn compile_unix(
     let object = out.join("executor.o");
     let archive = out.join(shim);
     let mut cmd = Command::new(compiler);
+    // -ffp-contract=off keeps the shim's arithmetic on the platform's own
+    // rounding: the statistics bodies (Q358) must land on the same double as
+    // the C# reference on every host, and a host whose default compiler
+    // fuses a multiply into an add (Clang on AArch64 does) would otherwise
+    // move the last bit. MSVC's default /fp:precise does not contract.
     cmd.arg("-std=c++17")
         .arg("-O2")
         .arg("-fPIC")
         .arg("-DNDEBUG")
+        .arg("-ffp-contract=off")
         .arg("-c")
         .arg(manifest.join("src/executor.cpp"))
         .arg("-o")

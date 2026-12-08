@@ -32,6 +32,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include "Luau/LSLBuiltins.h"
 #include "Luau/Script.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -43,6 +44,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <random>
 #include <string>
 #include <thread>
+#include <vector>
 
 using Luau::Executor::HandlerRunStatus;
 using Luau::Executor::HostCallbacks;
@@ -542,18 +544,425 @@ void register_iw(lua_State *L) {
     lua_pop(L, 1);
 }
 
+// ── P4.F2.4b (Q358): list statistics and randomize ────────────────────────
+// The bodies follow Phlox's LSLSystemAPI.cs at the OpenSim-Tranquillity pin
+// in REFERENCES.md (7dbaf74dd6d4c520d31875b7e37a31fade29323a):
+// llListStatistics at 16401-16437 and llListRandomize at 16189-16208, with
+// the operation constants from DefaultConstants.cs 577-587 and the copies at
+// LSLSystemAPI.cs 16391-16393. The C# sources are not copied.
+//
+// A list is read the way the engine's own list functions read one (lll.cpp):
+// a table whose array part holds the elements. lua_objlen is the public form
+// of the luaH_getn that GetListLength uses (lapi.cpp 626-640), and
+// lua_rawgeti/lua_rawseti move array elements without touching the rest of
+// the table. Nothing here starts a thread, keeps a handle, or reads anything
+// outside the script's own data; the randomize stream is Q340's thread-local
+// splitmix64, and the row compares the type and the length, not the
+// permutation, so the stream is Ferroan's own and not Phlox's Random.
+//
+// The statistics arithmetic stays in double and casts to float once at the
+// push, as the C# method does, and the sums run over the sorted list in the
+// order .NET's Sum walks it. The shim compiles with -ffp-contract=off
+// (build.rs), so no platform fuses a multiply into the variance add and
+// moves the last bit away from the pin's.
+
+// The LIST_STAT operations, as DefaultConstants.cs 577-587 numbers them.
+// LIST_STAT_HARMONIC_MEAN is 100, not 10. The engine's builtins text carries
+// no name for it, so the recording spells the value and the comment there
+// names the constant (docs/found/Q358.md).
+constexpr int kListStatRange = 0;
+constexpr int kListStatMin = 1;
+constexpr int kListStatMax = 2;
+constexpr int kListStatMean = 3;
+constexpr int kListStatMedian = 4;
+constexpr int kListStatStdDev = 5;
+constexpr int kListStatSum = 6;
+constexpr int kListStatSumSquares = 7;
+constexpr int kListStatNumCount = 8;
+constexpr int kListStatGeometricMean = 9;
+constexpr int kListStatHarmonicMean = 100;
+
+bool is_stat_space(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+}
+
+// Case-insensitive compare of the whole remaining text against a lowercase
+// word, for the NaN and Infinity forms Convert accepts.
+bool stat_word(const char *text, size_t len, const char *word) {
+    for (size_t i = 0; i < len; i++) {
+        char c = text[i];
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+        if (c != word[i]) {
+            return false;
+        }
+    }
+    return word[len] == '\0';
+}
+
+bool is_stat_digit(char c) { return c >= '0' && c <= '9'; }
+
+// Convert.ToDouble of one string element. The grammar is the .NET 10 probe
+// under the culture the oracle harness runs, recorded in docs/found/Q358.md:
+// surrounding ASCII whitespace is trimmed (.NET trims Unicode whitespace;
+// question 5 of the plan leaves the closeness open), an optional sign, then
+// NaN or Infinity case-insensitively, or a decimal number in which a comma
+// may follow a digit in the integer part — .NET accepted "1,000", "1,2,3",
+// "1,,2", "1," and "3," and refused ",5", "1a000", "1 000", "1,2.3,4",
+// "1..2", "1e" and "1.5e3.5". A string that does not parse returns false,
+// and the caller drops it the way the pin's catch drops it. The digit run
+// accumulates in a double, so a mantissa past 2^53 rounds where .NET rounds
+// from the full digit string; no recorded case is near that, and question 5
+// leaves the closeness open.
+bool parse_stat_double(const char *text, size_t len, double *out) {
+    size_t begin = 0;
+    while (begin < len && is_stat_space(text[begin])) {
+        begin += 1;
+    }
+    size_t end = len;
+    while (end > begin && is_stat_space(text[end - 1])) {
+        end -= 1;
+    }
+    const char *s = text + begin;
+    size_t n = end - begin;
+    if (n == 0) {
+        return false;
+    }
+    size_t p = 0;
+    bool negative = false;
+    if (s[p] == '+' || s[p] == '-') {
+        negative = s[p] == '-';
+        p += 1;
+    }
+    size_t rest = n - p;
+    if (rest >= 3 && stat_word(s + p, rest, "nan")) {
+        *out = std::nan("");
+        return true;
+    }
+    if (rest >= 8 && stat_word(s + p, rest, "infinity")) {
+        *out = negative ? -INFINITY : INFINITY;
+        return true;
+    }
+    double value = 0.0;
+    bool saw_digit = false;
+    int scale = 0;
+    if (p < n && is_stat_digit(s[p])) {
+        while (p < n) {
+            if (is_stat_digit(s[p])) {
+                value = value * 10.0 + static_cast<double>(s[p] - '0');
+                saw_digit = true;
+                p += 1;
+            } else if (s[p] == ',') {
+                // A comma after a digit: between digits, in a run, or last.
+                p += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    if (p < n && s[p] == '.') {
+        p += 1;
+        bool fraction_digit = false;
+        while (p < n && is_stat_digit(s[p])) {
+            value = value * 10.0 + static_cast<double>(s[p] - '0');
+            scale -= 1;
+            saw_digit = true;
+            fraction_digit = true;
+            p += 1;
+        }
+        if (!fraction_digit && !saw_digit) {
+            // "." alone, and ".e5", are not numbers.
+            return false;
+        }
+    }
+    if (p < n && (s[p] == 'e' || s[p] == 'E')) {
+        p += 1;
+        int exponent_sign = 1;
+        if (p < n && (s[p] == '+' || s[p] == '-')) {
+            exponent_sign = s[p] == '-' ? -1 : 1;
+            p += 1;
+        }
+        if (p >= n || !is_stat_digit(s[p])) {
+            // "1e" and "1e+" are not numbers.
+            return false;
+        }
+        int exponent = 0;
+        while (p < n && is_stat_digit(s[p])) {
+            // Clamped: an exponent past the double range scales to the
+            // infinity or zero .NET gives, and the clamp keeps the count
+            // itself from overflowing.
+            if (exponent < 10000) {
+                exponent = exponent * 10 + (s[p] - '0');
+            }
+            p += 1;
+        }
+        scale += exponent_sign * exponent;
+    }
+    if (p != n || !saw_digit) {
+        // Trailing junk ("1 000", "1;000", "0x10") or no digit at all.
+        return false;
+    }
+    // 1e22 is the largest exact power of ten in a double; beyond it, and for
+    // a negative scale, the factor rounds, and an exponent past the range
+    // gives the infinity the pin's runtime gives ("1e400" is +Infinity).
+    double result = value * std::pow(10.0, static_cast<double>(scale));
+    *out = negative ? -result : result;
+    return true;
+}
+
+// .NET's Comparer<double>.Default order for the sorted list: NaN sorts
+// before every number, and -0.0 sorts before +0.0 (Double.Compare breaks the
+// tie by bits). The sorted sequence is the same whatever the algorithm.
+bool stat_double_less(double a, double b) {
+    bool a_nan = std::isnan(a);
+    bool b_nan = std::isnan(b);
+    if (a_nan || b_nan) {
+        return a_nan && !b_nan;
+    }
+    if (a == b) {
+        return std::signbit(a) && !std::signbit(b);
+    }
+    return a < b;
+}
+
+// The length of an LSL list, or -1 when the argument is not one. Phlox's
+// parameter is an LSLList; an SLua script that passes anything else stops the
+// script here the way a bad argument stops one on the pin.
+int stat_list_length(lua_State *L, int index) {
+    if (lua_isnil(L, index)) {
+        return -1;
+    }
+    luaL_checktype(L, index, LUA_TTABLE);
+    return lua_objlen(L, index);
+}
+
+// Phlox 16401-16437. Every element goes through Convert.ToDouble (16405-
+// 16406): an int or a float is counted, a string that parses is counted, a
+// string that does not throws and the catch drops it, a null is 0, and a key,
+// a vector or a rotation throws and is dropped. An empty list or a list with
+// no numbers is 0 (16403 and 16407). The list is sorted before the operations
+// (16408), and the sums walk it in that order. An unknown operation is 0
+// (16436). The result casts to float once, at the push.
+int ll_list_statistics(lua_State *L) {
+    int32_t operation = check_int(L, 1, "llListStatistics");
+    int len = stat_list_length(L, 2);
+    if (len <= 0) {
+        // A null list is 0, and so is a zero-length one.
+        luaSL_pushfloat(L, 0.0f);
+        return 1;
+    }
+    std::vector<double> nums;
+    nums.reserve(static_cast<size_t>(len));
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, 2, i + 1);
+        uint8_t type = luaSL_lsl_type(L, -1);
+        if (type == static_cast<uint8_t>(LSLIType::LST_INTEGER)) {
+            int is_number = 0;
+            int value = lua_tointegerx(L, -1, &is_number);
+            if (is_number != 0) {
+                nums.push_back(static_cast<double>(value));
+            }
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT)) {
+            int is_number = 0;
+            double value = lua_tonumberx(L, -1, &is_number);
+            if (is_number != 0) {
+                nums.push_back(value);
+            }
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_STRING)) {
+            size_t text_len = 0;
+            const char *text = lua_tolstring(L, -1, &text_len);
+            double value = 0.0;
+            if (text != nullptr && parse_stat_double(text, text_len, &value)) {
+                nums.push_back(value);
+            }
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_NULL)) {
+            // Convert.ToDouble(null) is 0, so a null element counts as zero.
+            nums.push_back(0.0);
+        }
+        // A key, a vector, a rotation or anything else throws inside
+        // Convert.ToDouble, and the catch drops it.
+        lua_pop(L, 1);
+    }
+    if (nums.empty()) {
+        luaSL_pushfloat(L, 0.0f);
+        return 1;
+    }
+    std::sort(nums.begin(), nums.end(), stat_double_less);
+    size_t count = nums.size();
+    double result = 0.0;
+    switch (operation) {
+        case kListStatRange:
+            result = nums[count - 1] - nums[0];
+            break;
+        case kListStatMin:
+            result = nums[0];
+            break;
+        case kListStatMax:
+            result = nums[count - 1];
+            break;
+        case kListStatMean: {
+            double sum = 0.0;
+            for (double n : nums) {
+                sum += n;
+            }
+            result = sum / static_cast<double>(count);
+            break;
+        }
+        case kListStatMedian: {
+            size_t m = count / 2;
+            result = (count % 2 == 0) ? (nums[m - 1] + nums[m]) / 2.0 : nums[m];
+            break;
+        }
+        case kListStatStdDev: {
+            // Phlox 16416-16422: the sample deviation, and 0 for fewer than
+            // two numbers, where the formula would divide 0 by 0.
+            if (count >= 2) {
+                double sum = 0.0;
+                for (double n : nums) {
+                    sum += n;
+                }
+                double mean = sum / static_cast<double>(count);
+                double variance = 0.0;
+                for (double n : nums) {
+                    variance += (n - mean) * (n - mean);
+                }
+                result = std::sqrt(variance / static_cast<double>(count - 1));
+            }
+            break;
+        }
+        case kListStatSum: {
+            double sum = 0.0;
+            for (double n : nums) {
+                sum += n;
+            }
+            result = sum;
+            break;
+        }
+        case kListStatSumSquares: {
+            double squares = 0.0;
+            for (double n : nums) {
+                squares += n * n;
+            }
+            result = squares;
+            break;
+        }
+        case kListStatNumCount:
+            result = static_cast<double>(count);
+            break;
+        case kListStatGeometricMean: {
+            // Phlox 16426-16430: exp(log(product) / n). Math.Log of a
+            // negative product is NaN, and NaN stays NaN through the exp.
+            double product = 1.0;
+            for (double n : nums) {
+                product *= n;
+            }
+            result = std::exp(std::log(product) / static_cast<double>(count));
+            break;
+        }
+        case kListStatHarmonicMean: {
+            // Phlox 16431-16435: n / sum(1/x). A zero element makes the sum
+            // infinite and the mean 0; a sum of zero gives the infinity a
+            // double division gives.
+            double reciprocals = 0.0;
+            for (double n : nums) {
+                reciprocals += 1.0 / n;
+            }
+            result = static_cast<double>(count) / reciprocals;
+            break;
+        }
+        default:
+            // An unknown operation is 0.
+            break;
+    }
+    luaSL_pushfloat(L, static_cast<float>(result));
+    return 1;
+}
+
+// A new table with the same elements in the same order. Phlox 16193-16194
+// copies the data into a new list; the engine's own list functions clone for
+// the same reason (lll.cpp 349-353).
+void copy_list_elements(lua_State *L, int src, int len) {
+    lua_createtable(L, len, 0);
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, src, i + 1);
+        lua_rawseti(L, -2, i + 1);
+    }
+}
+
+// Phlox 16189-16208. A null source is an empty list and a zero-length source
+// is returned as it is (16191). A stride of 0 or less becomes 1 (16192). A
+// length that equals the stride, or that the stride does not divide, is a
+// copy in the same order (16193-16194). Otherwise the stride chunks take a
+// Fisher-Yates shuffle on a fresh Random (16198-16203) and the result is
+// rebuilt chunk by chunk (16204-16208); the stream is Q340's thread-local
+// splitmix64, because the row compares the type and the length, not the
+// permutation.
+int ll_list_randomize(lua_State *L) {
+    int32_t stride = check_int(L, 2, "llListRandomize");
+    int len = stat_list_length(L, 1);
+    if (len < 0) {
+        lua_newtable(L);
+        return 1;
+    }
+    if (len == 0) {
+        lua_pushvalue(L, 1);
+        return 1;
+    }
+    if (stride <= 0) {
+        stride = 1;
+    }
+    if (len == stride || len % stride != 0) {
+        copy_list_elements(L, 1, len);
+        return 1;
+    }
+    int chunks = len / stride;
+    std::vector<int32_t> order(static_cast<size_t>(chunks));
+    for (int32_t i = 0; i < chunks; i++) {
+        order[static_cast<size_t>(i)] = i;
+    }
+    for (int32_t i = chunks - 1; i >= 1; i--) {
+        int32_t idx = static_cast<int32_t>(random_below(static_cast<uint32_t>(i + 1)));
+        int32_t swap = order[static_cast<size_t>(i)];
+        order[static_cast<size_t>(i)] = order[static_cast<size_t>(idx)];
+        order[static_cast<size_t>(idx)] = swap;
+    }
+    lua_createtable(L, len, 0);
+    for (int32_t i = 0; i < chunks; i++) {
+        for (int32_t j = 0; j < stride; j++) {
+            lua_rawgeti(L, 1, order[static_cast<size_t>(i)] * stride + j + 1);
+            lua_rawseti(L, -2, i * stride + j + 1);
+        }
+    }
+    return 1;
+}
+
+void register_list_stats(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_list_statistics, "ListStatistics");
+        lua_rawsetfield(L, -2, "ListStatistics");
+        lua_pushcfunction(L, ll_list_randomize, "ListRandomize");
+        lua_rawsetfield(L, -2, "ListRandomize");
+    }
+    lua_pop(L, 1);
+}
+
 // A script run here sees the memory functions too, so LSL `llGetMemoryLimit`
 // and SLua `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
 // `GetRegionTimeDilation`. The random numbers and keys (P4.F1.6) join them,
-// and the `iw` table exists for the SLua scripts that call it. An LSL script
-// cannot call an `iw*` name: the engine's builtins table declares only the
-// `ll` family, and an undeclared name is a parse error.
+// the list statistics and randomize (P4.F2.4b) join them, and the `iw` table
+// exists for the SLua scripts that call it. An LSL script cannot call an
+// `iw*` name: the engine's builtins table declares only the `ll` family, and
+// an undeclared name is a parse error.
 void populate_say(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_say(L, "ll");
     register_say(L, "llcompat");
     register_random(L, "ll");
     register_random(L, "llcompat");
+    register_list_stats(L, "ll");
+    register_list_stats(L, "llcompat");
     register_iw(L);
 }
 
