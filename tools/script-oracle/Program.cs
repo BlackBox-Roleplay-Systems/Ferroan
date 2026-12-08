@@ -891,34 +891,38 @@ internal static class Program
             probeLines.Add("probe speaker near " + ProbeNearId + " at " + V(ProbeNearAt));
             probeLines.Add("probe evil " + Hex(Encoding.UTF8.GetBytes(ProbeEvil)));
             probeLines.Add("probe input " + Hex(Encoding.UTF8.GetBytes(ProbeInput)));
-            probeLines.Add("probe chat far " + ProbeMessageChannel + " " + Hex(Encoding.UTF8.GetBytes(ProbeInput)));
-            probeLines.Add("probe chat far " + ProbeNameChannel + " " + Hex(Encoding.UTF8.GetBytes(ProbeInput)));
-            probeLines.Add("probe chat near " + ProbeMessageChannel + " " + Hex(Encoding.UTF8.GetBytes(ProbeInput)));
-            probeLines.Add("probe chat near " + ProbeNameChannel + " " + Hex(Encoding.UTF8.GetBytes(ProbeInput)));
             probeLines.Add("probe handles " + probeMessageHandle + " " + probeNameHandle);
 
             // The far speaker, beyond the say range: if the distance check runs
             // first, neither regex runs, both listeners stay active and nothing
             // is shouted.
+            int farMark = probe.SaidOn.Count;
             var farPart = AddPrim(probe, ProbeInput, ProbeFarId, ProbeFarAt);
             UUID farItem = probe.RezScriptInto(farPart, ProbeSpeakerScript());
             if (!probeTap.PumpUntil(() => probe.RunStateOf(farItem) == "Waiting", Cap))
                 throw new InvalidOperationException("the far speaker did not finish: " + probe.Diagnose(farItem));
             // A fixed window: a refused far line stays refused and unshouted.
             probeTap.PumpFor(TimeSpan.FromMilliseconds(250));
-            int farNotices = probe.SaidOn.Count(s => s.Channel == DebugChannel);
+            // The far speaker's says, observed from the scene.
+            foreach (var said in probe.SaidOn.Skip(farMark).Where(s => s.Channel != DebugChannel))
+                probeLines.Add("probe chat far " + said.Channel + " " + Hex(Encoding.UTF8.GetBytes(said.Message ?? string.Empty)));
+            int farNotices = probe.SaidOn.Skip(farMark).Count(s => s.Channel == DebugChannel);
             probeLines.Add("probe far " + probeMessageHandle + " " + ProbeState(probeListen.IsActive(probeItem, probeMessageHandle))
                 + " " + probeNameHandle + " " + ProbeState(probeListen.IsActive(probeItem, probeNameHandle))
                 + " notices " + farNotices);
 
             // The near speaker, inside the say range: both regexes run and time
             // out, each switch off its listener and shout the pin's notice.
+            int nearMark = probe.SaidOn.Count;
             var nearPart = AddPrim(probe, ProbeInput, ProbeNearId, ProbeNearAt);
             UUID nearItem = probe.RezScriptInto(nearPart, ProbeSpeakerScript());
             if (!probeTap.PumpUntil(() => probe.RunStateOf(nearItem) == "Waiting", Cap))
                 throw new InvalidOperationException("the near speaker did not finish: " + probe.Diagnose(nearItem));
             probeTap.PumpFor(TimeSpan.FromMilliseconds(250));
-            var notices = probe.SaidOn.Where(s => s.Channel == DebugChannel).Select(s => s.Message).ToArray();
+            // The near speaker's says, observed from the scene.
+            foreach (var said in probe.SaidOn.Skip(nearMark).Where(s => s.Channel != DebugChannel))
+                probeLines.Add("probe chat near " + said.Channel + " " + Hex(Encoding.UTF8.GetBytes(said.Message ?? string.Empty)));
+            var notices = probe.SaidOn.Skip(nearMark).Where(s => s.Channel == DebugChannel).Select(s => s.Message).ToArray();
             probeLines.Add("probe near " + probeMessageHandle + " " + ProbeState(probeListen.IsActive(probeItem, probeMessageHandle))
                 + " " + probeNameHandle + " " + ProbeState(probeListen.IsActive(probeItem, probeNameHandle))
                 + " notices " + notices.Length);
