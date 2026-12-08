@@ -68,7 +68,8 @@
 //! `fixtures/script-oracle/stringcodec.txt`.
 
 use ferroan_diag::{
-    Kind, SCRIPT_CODEC_LIST_ENTRIES, SCRIPT_CODEC_RESULT_UNITS, SCRIPT_CODEC_SOURCE_UNITS, refuse,
+    Kind, SCRIPT_CODEC_LIST_ENTRIES, SCRIPT_CODEC_NAME_UNITS, SCRIPT_CODEC_RESULT_UNITS,
+    SCRIPT_CODEC_SOURCE_UNITS, refuse,
 };
 
 use crate::framework_text::{self, UriEscapeError};
@@ -81,6 +82,9 @@ use crate::framework_text::{self, UriEscapeError};
 /// through ferroan-diag at the `script.codec` route. The refusals are not part of the
 /// recording.
 const CODEC_SOURCE_UNITS: u64 = 524_288;
+/// See [`CODEC_SOURCE_UNITS`]; the codec name, which `lower` copies and the unknown-codec
+/// shout echoes verbatim.
+const CODEC_NAME_UNITS: u64 = 524_288;
 /// See [`CODEC_SOURCE_UNITS`].
 const CODEC_LIST_ENTRIES: u64 = 131_072;
 /// See [`CODEC_SOURCE_UNITS`]; the result the codec builds, which the base4096 and
@@ -225,6 +229,21 @@ fn check_source_units(input: &[u16]) -> Result<(), CodecError> {
         return Err(over_budget(
             SCRIPT_CODEC_SOURCE_UNITS,
             CODEC_SOURCE_UNITS,
+            units,
+        ));
+    }
+    Ok(())
+}
+
+/// The codec-name bound, before the first `lower(codec)` copies it: the name is equally
+/// script-supplied, is lowered into every codec match and is echoed verbatim into the
+/// unknown-codec shout, so an arbitrarily long name would allocate and be spoken uncapped.
+fn check_name_units(codec: &[u16]) -> Result<(), CodecError> {
+    let units = codec.len() as u64;
+    if units > CODEC_NAME_UNITS {
+        return Err(over_budget(
+            SCRIPT_CODEC_NAME_UNITS,
+            CODEC_NAME_UNITS,
             units,
         ));
     }
@@ -1170,6 +1189,7 @@ pub fn iw_string_codec(
     const OP_VALIDATE: i32 = 2;
 
     check_source_units(input)?;
+    check_name_units(codec)?;
 
     // 99-101: the length sleep, before the work. A later sleep replaces an earlier one,
     // so the shout's 15 ms chat pause overwrites a length sleep that came before it.
@@ -1576,6 +1596,37 @@ mod tests {
         let mut host = RecordingHost::default();
         let _ = iw_string_codec(&mut host, &cap, &ascii_units("base16"), 2, &[]);
         assert!(host.errors.is_empty(), "the source at the cap was refused");
+
+        // The codec name is equally script-supplied: one unit past its cap is refused, and
+        // the cap itself is taken.
+        let name = vec![0x61u16; CODEC_NAME_UNITS as usize + 1];
+        match iw_string_codec(
+            &mut RecordingHost::default(),
+            &ascii_units("a"),
+            &name,
+            2,
+            &[],
+        ) {
+            Err(CodecError::OverBudget { id, observed }) => {
+                assert_eq!(id, ferroan_diag::SCRIPT_CODEC_NAME_UNITS);
+                assert_eq!(observed, CODEC_NAME_UNITS + 1);
+            }
+            other => panic!("the codec name over the cap answered {other:?}"),
+        }
+        let name = vec![0x61u16; CODEC_NAME_UNITS as usize];
+        // At the cap the name is taken, not refused for length: the call answers (the
+        // unknown codec validates to INVALID CODEC), never an over-budget refusal.
+        let got = iw_string_codec(
+            &mut RecordingHost::default(),
+            &ascii_units("a"),
+            &name,
+            2,
+            &[],
+        );
+        assert!(
+            got.is_ok(),
+            "the codec name at the cap was refused for length: {got:?}"
+        );
 
         let params: Vec<CodecParam> = (0..=CODEC_LIST_ENTRIES)
             .map(|_| CodecParam::Str(Vec::new()))
