@@ -1,0 +1,31 @@
+# The code points where .NET's string.ToLowerInvariant keeps the character but
+# Rust's char::to_lowercase changes it, so HalcyonStringCodec's Lower (which is
+# ToLowerInvariant, HalcyonStringCodec.cs 400-402) and Rust's lowering differ and the
+# lowered codec name is echoed differently. Derived from the pin's Phlox engine at
+# OpenSim-Tranquillity 7dbaf74dd6d4c520d31875b7e37a31fade29323a (Pin10): each line is
+# the code point and the UTF-16 code units ToLowerInvariant answers for it, as hex
+# (one unit for a BMP code point, a high and a low surrogate for an astral one).
+# crates/ferroan-scripting/src/halcyon.rs INVARIANT_KEEPS must be exactly these code
+# points, and the_invariant_keeps_table_matches_the_pin compares them.
+kept 21
+keep 00130 0130
+keep 0A7DD A7DD
+keep 0A7E2 A7E2
+keep 0AB6C AB6C
+keep 0AB6D AB6D
+keep 1DF40 D837 DF40
+keep 1DF48 D837 DF48
+keep 1DF4A D837 DF4A
+keep 1DF4D D837 DF4D
+keep 1DF51 D837 DF51
+keep 1DF68 D837 DF68
+keep 1DF6A D837 DF6A
+keep 1DF6C D837 DF6C
+keep 1DF6E D837 DF6E
+keep 1DF72 D837 DF72
+keep 1DF74 D837 DF74
+keep 1DF76 D837 DF76
+keep 1DF78 D837 DF78
+keep 1DF7A D837 DF7A
+keep 1DF7C D837 DF7C
+keep 1DF7E D837 DF7E

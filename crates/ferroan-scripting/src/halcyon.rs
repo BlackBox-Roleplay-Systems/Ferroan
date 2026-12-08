@@ -1719,4 +1719,68 @@ mod tests {
         assert!(INVARIANT_KEEPS.contains(&0x0130));
         assert!(INVARIANT_KEEPS.contains(&0x1DF7E));
     }
+
+    #[test]
+    fn the_invariant_keeps_table_matches_the_pin() {
+        // The pin's Phlox engine lowers every code point with string.ToLowerInvariant
+        // (HalcyonStringCodec.cs 400-402). The 21 code points where that keeps the
+        // character but Rust's to_lowercase changes it are committed as
+        // fixtures/framework-lowering/kept.txt; INVARIANT_KEEPS must be exactly that set,
+        // so a missing or extra code point goes red in the default suite.
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/framework-lowering/kept.txt");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let mut kept: Vec<u32> = Vec::new();
+        let mut count = None;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut words = line.split_whitespace();
+            let head = (words.next(), words.next());
+            match head {
+                (Some("kept"), Some(n)) => {
+                    assert!(words.next().is_none(), "a kept line carries only its count");
+                    count = Some(n.parse().unwrap());
+                }
+                (Some("keep"), Some(cp)) => {
+                    let cp = u32::from_str_radix(cp, 16).unwrap();
+                    // The rest of the line is the UTF-16 code units ToLowerInvariant answers
+                    // for it: one for a BMP code point, a high and a low surrogate for an
+                    // astral one. The pin keeps the character, so they re-form it.
+                    let units: Vec<u16> =
+                        words.map(|w| u16::from_str_radix(w, 16).unwrap()).collect();
+                    let reformed = match units.as_slice() {
+                        [u] => *u as u32,
+                        [hi, lo]
+                            if (0xD800..=0xDBFF).contains(hi) && (0xDC00..=0xDFFF).contains(lo) =>
+                        {
+                            0x10000 + ((*hi as u32 - 0xD800) << 10) + (*lo as u32 - 0xDC00)
+                        }
+                        _ => panic!("U+{cp:05X} lowers to the unexpected units {units:?}"),
+                    };
+                    assert_eq!(
+                        reformed, cp,
+                        "the pin lowers U+{cp:05X} to {units:?}, not to itself"
+                    );
+                    kept.push(cp);
+                }
+                _ => panic!("unrecognised line in kept.txt: {line}"),
+            }
+        }
+        kept.sort_unstable();
+        let mut table = INVARIANT_KEEPS.to_vec();
+        table.sort_unstable();
+        assert_eq!(
+            count,
+            Some(kept.len()),
+            "the kept count header matches its lines"
+        );
+        assert_eq!(
+            table, kept,
+            "INVARIANT_KEEPS is exactly the code points the pin's ToLowerInvariant keeps"
+        );
+    }
 }
