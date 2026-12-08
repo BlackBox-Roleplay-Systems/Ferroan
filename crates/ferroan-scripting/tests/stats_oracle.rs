@@ -277,6 +277,92 @@ fn the_stride_guard_makes_zero_and_negative_strides_safe() {
     worker.stop().unwrap();
 }
 
+/// The pin's null branches: `llListStatistics` of a null list is 0
+/// (LSLSystemAPI.cs 16403, `src == null || src.Length == 0` returns 0f
+/// before the switch) and `llListRandomize` of a null list is a new empty
+/// list (16191, `src ?? new LSLList()`). The engine reaches them through
+/// `stat_list_length`'s nil arm, and deleting that arm turns both calls
+/// into a script error through `luaL_checktype` instead of an answer —
+/// this test is the guard's red, the nil counterpart of the stride guard
+/// above. Anchored on the pin's literal port run on .NET 10.0.114 under
+/// the harness culture (the probe recorded in docs/found/Q358.md):
+/// statistics of null is float 0 for the sum and the mean, and
+/// randomize of null is a zero-count list for stride 2 and stride 0.
+/// Both tables, the same registration the stride-guard test covers.
+#[test]
+fn the_nil_list_follows_the_pins_null_branches() {
+    const SLUA: &[u8] = b"local a = ll.ListStatistics(6, nil)\n\
+        local b = llcompat.ListStatistics(3, nil)\n\
+        local r1 = ll.ListRandomize(nil, 2)\n\
+        local r2 = llcompat.ListRandomize(nil, 0)\n\
+        if a == 0 and b == 0 and #r1 == 0 and #r2 == 0 then\n\
+            ll.Say(0, \"nil-ok\")\n\
+        else\n\
+            ll.Say(0, \"nil-bad \" .. tostring(a) .. \" \" .. tostring(b) .. \" \" .. tostring(#r1) .. \" \" .. tostring(#r2))\n\
+        end";
+    let mut worker = ScriptThread::start().unwrap();
+    let (said, _) = worker.run_script(SLUA, false).expect("the nil script ran");
+    assert_eq!(said.channel, 0);
+    let message = String::from_utf8(said.message).unwrap();
+    assert_eq!(message, "nil-ok", "the nil list did not follow the pin");
+    worker.stop().unwrap();
+}
+
+/// The decimal conversion's divergences where the row's float cast does not
+/// hide them, each anchored on the pin's literal port run on .NET 10.0.114
+/// under the harness culture (the probe and its table are in
+/// docs/found/Q358.md): a zero mantissa with an overflowing exponent is the
+/// pin's zero, not the old code's 0 * infinity = NaN — "0e999999" sums to 0,
+/// "-0e999999" and "0.0e999999" sum to 0, and the mean of "0e999999" and 2
+/// is 1 because the element parses as 0 and is counted (16405-16407), while
+/// its NUM_COUNT is 1; the smallest subnormal survives the conversion
+/// ("5e-324" is 0x0000000000000001), which the geometric mean of
+/// ["5e-324", "1e300"] shows — the pin's product is a normal double and its
+/// mean is float 0x2c1c69a9 = 2.2227587E-12 where a zero element would give
+/// exp(-inf) = 0, so the assertion is the pin's magnitude band; and the
+/// conversion rounds the full digit string the way the pin's runtime does —
+/// "1.000000178813934326171875" is exactly 1 + 3*2^-24, the midpoint of two
+/// floats, so the pin's cast is the tie-to-even one up, float 0x3f800002 =
+/// 1 + 2^-22, where the old pow-multiply landed an ulp below and cast to
+/// 0x3f800001. The expected tie value is built in the script from exact
+/// IEEE arithmetic (1 + 1/4194304), never from a float literal, so the
+/// comparison does not depend on Luau's number parser. The llcompat call
+/// covers the second table. The simple fractions the old code also got wrong
+/// ("2.9", "0.3") are not observable through this row's float-cast return —
+/// the cast erases the last double bits — which is why the tie point, the
+/// only short observable rounding case the 142-case probe search found,
+/// carries that coverage; docs/found/Q358.md records the whole table.
+#[test]
+fn the_conversion_forms_match_the_net_probe() {
+    const SLUA: &[u8] = b"local z1 = ll.ListStatistics(6, {\"0e999999\"})\n\
+        local z2 = ll.ListStatistics(6, {\"-0e999999\"})\n\
+        local z3 = ll.ListStatistics(6, {\"0.0e999999\"})\n\
+        local z4 = ll.ListStatistics(3, {\"0e999999\", 2})\n\
+        local z5 = ll.ListStatistics(8, {\"0e999999\"})\n\
+        local g1 = ll.ListStatistics(9, {\"5e-324\", \"1e300\"})\n\
+        local t1 = ll.ListStatistics(6, {\"1.000000178813934326171875\"})\n\
+        local t2 = llcompat.ListStatistics(6, {\"1.000000178813934326171875\"})\n\
+        local tie = 1 + 1/4194304\n\
+        if z1 == 0 and z2 == 0 and z3 == 0 and z4 == 1 and z5 == 1\n\
+            and g1 > 1e-12 and g1 < 1e-11\n\
+            and t1 == tie and t2 == tie then\n\
+            ll.Say(0, \"conv-ok\")\n\
+        else\n\
+            ll.Say(0, \"conv-bad \" .. tostring(z1) .. \" \" .. tostring(z4) .. \" \" .. tostring(z5) .. \" \" .. tostring(g1) .. \" \" .. tostring(t1) .. \" \" .. tostring(t2))\n\
+        end";
+    let mut worker = ScriptThread::start().unwrap();
+    let (said, _) = worker
+        .run_script(SLUA, false)
+        .expect("the conversion script ran");
+    assert_eq!(said.channel, 0);
+    let message = String::from_utf8(said.message).unwrap();
+    assert_eq!(
+        message, "conv-ok",
+        "the conversion forms differ from the probe"
+    );
+    worker.stop().unwrap();
+}
+
 /// An embedded NUL in a keyword string element: the pin's catch drops
 /// "nan\0", "infinity\0", "nan\0x", "Infinity\0x" and "\0nan" — .NET
 /// 10.0.114's Convert.ToDouble throws a FormatException on all five under
