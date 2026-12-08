@@ -24,6 +24,7 @@ default
         llSay(0, "rotbetween_zero_pair " + (string)(llRotBetween(<0, 0, 0>, <0, 0, 0>)));
         llSay(0, "rotbetween_parallel " + (string)(llRotBetween(<1, 0, 0>, <2, 0, 0>)));
         llSay(0, "rotbetween_nan_cross " + (string)(llRotBetween(<1e30, 1e30, 1e30>, <1e30, 1e30, 1e30>)));
+        llSay(0, "rotbetween_inf_cross " + (string)(llRotBetween(<0, 1e30, 0>, <0, 0, 1e30>)));
         llSay(0, "axisangle_zero_axis " + (string)(llAxisAngle2Rot(<0, 0, 0>, 1.5707963267948966)));
         llSay(0, "axisangle_z90 " + (string)(llAxisAngle2Rot(<0, 0, 1>, 1.5707963267948966)));
     }

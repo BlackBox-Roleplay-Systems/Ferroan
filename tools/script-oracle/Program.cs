@@ -36,22 +36,36 @@
 //                the case name and the five-digit vector or rotation text of
 //                (string)(expr). rot.lsl and rot-cases.txt come from the same
 //                list, as for expr.
-//   rot-bits.txt The float32 bits of the twenty-two rotation cases (Q338 fix):
-//                every component of the Vector3 or Quaternion the pinned Phlox
-//                methods return, direct calls, no scene and no script. The
-//                five-digit said text cannot see an ulp, so this is what makes
-//                the port's summation orders and its divide-not-reciprocal
-//                normalize checkable, and it pins the -0 X angle the summed
-//                text cases hide. The Rust compare matches them through the
-//                scheduled entry on Linux x86-64.
+//   rot-bits-sse41.txt and
+//   rot-bits-scalar.txt
+//                The float32 bits of the twenty-four rotation cases (Q338
+//                fix): every component of the Vector3 or Quaternion the
+//                pinned Phlox methods return, direct calls, no scene and no
+//                script — one file per arithmetic path the pin's
+//                Sse41.IsSupported branch decides. The five-digit said text
+//                cannot see an ulp, so these are what make the port's
+//                summation orders and its divide-versus-reciprocal
+//                normalize checkable, and they pin the -0 X angle the
+//                summed text cases hide. Each file's second line records
+//                the arithmetic path it recorded (sse41 or scalar); generate
+//                writes the file of the path this host answers and keeps the
+//                other committed file, and verify compares the host's file
+//                byte for byte and checks the other file's header. The
+//                scalar file was recorded under qemu-x86_64 user-mode
+//                emulation with a core2duo CPU, which answers
+//                Sse41.IsSupported false the way an SSE4.1-less host does
+//                (docs/found/Q338.md). The Rust compare matches them through
+//                the scheduled entry on Linux x86-64.
 //
 // digest.txt is SHA-256 of default.txt, flood.txt, expr.txt, reset.txt and
 // rot.txt joined.
-// expr-bits.txt and rot-bits.txt are not in the digest; verify compares them
-// byte for byte. expr-bits.txt's second line records the platform it was
-// taken on (linux-x86_64): the hardware sqrt's NaN sign is the platform's,
-// so on another platform generate keeps the committed file and verify skips
-// the comparison.
+// expr-bits.txt and the two rot-bits files are not in the digest; verify
+// compares the files of this host's paths byte for byte. expr-bits.txt's
+// second line records the platform it was taken on (linux-x86_64): the
+// hardware sqrt's NaN sign is the platform's, so on another platform
+// generate keeps the committed file and verify skips the comparison.
+// --bits-only runs just the rotation bits recording, for a host or an
+// emulator that cannot run the scene recordings — the QEMU run above.
 // --yengine stands YEngine up first, as a region running both engines does;
 // the files must not change.
 
@@ -62,6 +76,7 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
 using System.Security.Cryptography;
 using System.Text;
 using InWorldz.Phlox.Tests;
@@ -421,8 +436,10 @@ internal static class Program
     // row: identity, a 90-degree turn about Z, a zero quaternion into
     // llRot2Euler, Euler of the zero vector, axes that are not orthonormal
     // (and the trace branches of llAxes2Rot), llRotBetween of two zero
-    // vectors, of a pair whose cross product has a NaN X, and of two parallel
-    // vectors, and llAxisAngle2Rot of a zero axis. Each line says the case
+    // vectors, of a pair whose cross product has a NaN X, of the pair whose
+    // cross overflows to an infinite X — the reachable NaN-axis branch of
+    // LSLSystemAPI.cs 1470 — and of two parallel vectors, and llAxisAngle2Rot
+    // of a zero axis. Each line says the case
     // name and (string)(expr); the text is the five-digit vector or rotation
     // form, Vector3ToStringWith5FractionalDigits and
     // QuaternionToStringWith5FractionalDigits (Encoding.cs 140-152 at Pin10).
@@ -471,6 +488,7 @@ internal static class Program
         ("rotbetween_zero_pair", "llRotBetween(<0, 0, 0>, <0, 0, 0>)"),
         ("rotbetween_parallel", "llRotBetween(<1, 0, 0>, <2, 0, 0>)"),
         ("rotbetween_nan_cross", "llRotBetween(<1e30, 1e30, 1e30>, <1e30, 1e30, 1e30>)"),
+        ("rotbetween_inf_cross", "llRotBetween(<0, 1e30, 0>, <0, 0, 1e30>)"),
         ("axisangle_zero_axis", "llAxisAngle2Rot(<0, 0, 0>, 1.5707963267948966)"),
         ("axisangle_z90", "llAxisAngle2Rot(<0, 0, 1>, 1.5707963267948966)"),
     };
@@ -499,20 +517,33 @@ internal static class Program
         return sb.ToString();
     }
 
-    // The twenty-two rotation cases as the float32 bits the pinned Phlox
-    // methods return (rot-bits.txt), as expr-bits.txt does for the math
-    // family. The calls are direct and the instance uninitialized: the bodies
-    // at LSLSystemAPI.cs 1389-1478 build their values from the static
-    // Vector3 and Quaternion operators and from Math/MathF and touch no
-    // instance state.
+    // The twenty-four rotation cases as the float32 bits the pinned Phlox
+    // methods return, one recording per arithmetic path (rot-bits-sse41.txt
+    // and rot-bits-scalar.txt), as expr-bits.txt does for the math family.
+    // The calls are direct and the instance uninitialized: the bodies at
+    // LSLSystemAPI.cs 1389-1478 build their values from the static Vector3
+    // and Quaternion operators and from Math/MathF and touch no instance
+    // state. The path a recording carries is the host's Sse41.IsSupported
+    // answer, which RunRotBits writes into the file's second line.
     //
     // The five-digit said text cannot see any of this. A one-ulp difference in
     // the quaternion square sum, in a normalize that multiplies a reciprocal
     // instead of dividing, or in the sign of a zero component leaves every
     // said line unchanged, so the bits are the only recording that makes the
-    // port's three SSE decisions checkable (docs/found/Q338.md). The three
-    // llRot2Euler cases whose X angle is -0 also pin that sign: the summed
-    // text form turns -0 into +0 and cannot show it.
+    // port's normalize decisions checkable on both paths (docs/found/
+    // Q338.md). The three llRot2Euler cases whose X angle is -0 also pin
+    // that sign: the summed text form turns -0 into +0 and cannot show it.
+    //
+    // Two cases the review names are here. rot2fwd_pathsplit is the input
+    // whose five-digit text the two branches spell differently
+    // (<-0.80934, 0.04679, 0.58548> on the SSE4.1 path and
+    // <-0.80934, 0.04679, 0.58547> on the scalar one), so it stays out of
+    // rot.txt, whose text must be path-independent, and is in both bits
+    // files. rotbetween_inf_cross
+    // is the pair whose cross product overflows to <inf, 0, 0>: the
+    // normalize guard passes on the infinite length squared and answers
+    // <NaN, 0, 0>, so the NaN-axis branch of llRotBetween (LSLSystemAPI.cs
+    // 1470) answers Identity on both paths.
     //
     // No case answers a NaN. .NET's Atan2 and Acos carry the opposite NaN
     // payload sign from glibc's on those inputs (docs/found/Q338.md), both
@@ -541,6 +572,9 @@ internal static class Program
         // The vector normalize: an input quaternion of no unit length, so the
         // length guard, the divide and the left-to-right square sum all run.
         ("rot2fwd_scaled", api => Xyz(api.llRot2Fwd(new Quaternion(0.3f, -0.4f, 0.15f, 0.86f)))),
+        // The review's input: the two branches' five-digit texts differ here,
+        // so both bits files carry it.
+        ("rot2fwd_pathsplit", api => Xyz(api.llRot2Fwd(new Quaternion(0.1f, -0.87f, 0.38f, 0.29f)))),
         ("rot2left_z90", api => Xyz(api.llRot2Left(new Quaternion(0f, 0f, Sqrt2Half, Sqrt2Half)))),
         ("rot2up_identity", api => Xyz(api.llRot2Up(new Quaternion(0f, 0f, 0f, 1f)))),
         // llRotBetween: the magnitude product of two lengths, the clamp and
@@ -548,6 +582,11 @@ internal static class Program
         ("rotbetween_zero_pair", api => Xyzw(api.llRotBetween(Vector3.Zero, Vector3.Zero))),
         ("rotbetween_parallel", api => Xyzw(api.llRotBetween(new Vector3(1f, 0f, 0f), new Vector3(2f, 0f, 0f)))),
         ("rotbetween_generic", api => Xyzw(api.llRotBetween(new Vector3(1f, 2f, 3f), new Vector3(-0.5f, 0.25f, 2f)))),
+        // The cross of <0, 1e30, 0> and <0, 0, 1e30> overflows to <inf, 0,
+        // 0>: the guard passes on the infinite length squared, the normalize
+        // answers <NaN, 0, 0>, and the NaN-axis branch answers Identity on
+        // both paths.
+        ("rotbetween_inf_cross", api => Xyzw(api.llRotBetween(new Vector3(0f, 1e30f, 0f), new Vector3(0f, 0f, 1e30f)))),
         // llEuler2Rot ends in Quaternion.Normalize, the one pairwise square
         // sum of the four, on a rotation of no unit length.
         ("euler2rot_z90", api => Xyzw(api.llEuler2Rot(new Vector3(0f, 0f, PiHalf)))),
@@ -574,8 +613,16 @@ internal static class Program
     };
 
     /// <summary>
-    /// rot-bits.txt: the pin and one case name with the lowercase hex float32
-    /// bits of every component, in list order. No scene is started.
+    /// The arithmetic path this host records: the pin's OpenMetaverse types
+    /// branch on Sse41.IsSupported, and the recorded bits are of the branch
+    /// it answers.
+    /// </summary>
+    private static string RotArithmetic() => Sse41.IsSupported ? "sse41" : "scalar";
+
+    /// <summary>
+    /// rot-bits-<path>.txt: the pin, the arithmetic path and one case name
+    /// with the lowercase hex float32 bits of every component, in list order.
+    /// No scene is started.
     /// </summary>
     private static string RunRotBits(string revision)
     {
@@ -583,6 +630,7 @@ internal static class Program
             typeof(Phlox.ScriptEngine.LSLSystemAPI));
         var sb = new StringBuilder();
         Line(sb, "pin " + revision);
+        Line(sb, "arithmetic " + RotArithmetic());
         foreach (var (name, call) in RotBitCases)
         {
             var words = call(api).Select(bit => BitConverter.SingleToUInt32Bits(bit).ToString("x8"));
@@ -591,15 +639,42 @@ internal static class Program
         return sb.ToString();
     }
 
+    /// <summary>
+    /// The pin and the arithmetic path the bits file at <paramref name="path"/>
+    /// records on its first two lines, or null when the file is missing or its
+    /// lines are not the bits header.
+    /// </summary>
+    private static (string Pin, string Arithmetic)? RecordedBitsHeader(string path)
+    {
+        try
+        {
+            using var reader = new StreamReader(path);
+            string pin = reader.ReadLine();
+            string arithmetic = reader.ReadLine();
+            if (pin != null && pin.StartsWith("pin ") && arithmetic != null && arithmetic.StartsWith("arithmetic "))
+            {
+                return (pin.Substring("pin ".Length), arithmetic.Substring("arithmetic ".Length));
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+        return null;
+    }
+
     private static readonly TimeSpan Cap = TimeSpan.FromSeconds(120);
 
     private static int Main(string[] args)
     {
         bool yengine = args.Contains("--yengine");
-        string[] rest = args.Where(a => a != "--yengine").ToArray();
+        bool bitsOnly = args.Contains("--bits-only");
+        string[] rest = args.Where(a => a != "--yengine" && a != "--bits-only").ToArray();
         if (rest.Length != 4 || (rest[0] != "generate" && rest[0] != "verify") || rest[2] != "--revision")
         {
-            Console.Error.WriteLine("usage: ScriptOracle generate|verify <directory> --revision <sha> [--yengine]");
+            Console.Error.WriteLine("usage: ScriptOracle generate|verify <directory> --revision <sha> [--yengine] [--bits-only]");
             return 2;
         }
         string action = rest[0];
@@ -610,22 +685,32 @@ internal static class Program
         // SceneHelpers loads the simulator service assemblies relative to the working directory.
         Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 
-        string defaults;
-        string flood;
-        string expr;
-        string reset;
-        string rot;
-        string exprBits;
+        // The rotation bits the host's Sse41.IsSupported answer records; the
+        // other path's file is kept, as expr-bits.txt is on another platform.
+        string rotArithmetic = RotArithmetic();
+        string hostBitsFile = "rot-bits-" + rotArithmetic + ".txt";
+        string otherBitsFile = "rot-bits-" + (rotArithmetic == "sse41" ? "scalar" : "sse41") + ".txt";
+        string otherArithmetic = rotArithmetic == "sse41" ? "scalar" : "sse41";
+
+        string defaults = null;
+        string flood = null;
+        string expr = null;
+        string reset = null;
+        string rot = null;
+        string exprBits = null;
         string rotBits;
         try
         {
-            defaults = RunDefault(revision, yengine);
-            flood = RunFlood(revision, yengine);
-            expr = RunExpr(revision, yengine);
-            reset = RunReset(revision, yengine);
-            rot = RunRot(revision, yengine);
-            exprBits = RunExprBits(revision);
             rotBits = RunRotBits(revision);
+            if (!bitsOnly)
+            {
+                defaults = RunDefault(revision, yengine);
+                flood = RunFlood(revision, yengine);
+                expr = RunExpr(revision, yengine);
+                reset = RunReset(revision, yengine);
+                rot = RunRot(revision, yengine);
+                exprBits = RunExprBits(revision);
+            }
         }
         catch (Exception e)
         {
@@ -634,29 +719,37 @@ internal static class Program
         }
 
         var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-        byte[] defaultBytes = utf8.GetBytes(defaults);
-        byte[] floodBytes = utf8.GetBytes(flood);
-        byte[] exprBytes = utf8.GetBytes(expr);
-        byte[] resetBytes = utf8.GetBytes(reset);
-        byte[] rotBytes = utf8.GetBytes(rot);
-        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(exprBytes).Concat(resetBytes).Concat(rotBytes).ToArray())) + "\n";
-        var files = new (string Name, byte[] Bytes)[]
+        var files = new List<(string Name, byte[] Bytes)>();
+        string digest = null;
+        if (!bitsOnly)
         {
-            ("default.txt", defaultBytes),
-            ("flood.txt", floodBytes),
-            ("flood.lsl", utf8.GetBytes(FloodScript)),
-            ("expr.txt", exprBytes),
-            ("expr.lsl", utf8.GetBytes(ExprScript())),
-            ("expr-cases.txt", utf8.GetBytes(ExprCasesText())),
-            ("reset.txt", resetBytes),
-            ("reset.lsl", utf8.GetBytes(ResetLsl())),
-            ("expr-bits.txt", utf8.GetBytes(exprBits)),
-            ("rot.txt", rotBytes),
-            ("rot.lsl", utf8.GetBytes(RotScript())),
-            ("rot-cases.txt", utf8.GetBytes(RotCasesText())),
-            ("rot-bits.txt", utf8.GetBytes(rotBits)),
-            ("digest.txt", utf8.GetBytes(digest)),
-        };
+            byte[] defaultBytes = utf8.GetBytes(defaults);
+            byte[] floodBytes = utf8.GetBytes(flood);
+            byte[] exprBytes = utf8.GetBytes(expr);
+            byte[] resetBytes = utf8.GetBytes(reset);
+            byte[] rotBytes = utf8.GetBytes(rot);
+            digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(exprBytes).Concat(resetBytes).Concat(rotBytes).ToArray())) + "\n";
+            files.AddRange(new (string Name, byte[] Bytes)[]
+            {
+                ("default.txt", defaultBytes),
+                ("flood.txt", floodBytes),
+                ("flood.lsl", utf8.GetBytes(FloodScript)),
+                ("expr.txt", exprBytes),
+                ("expr.lsl", utf8.GetBytes(ExprScript())),
+                ("expr-cases.txt", utf8.GetBytes(ExprCasesText())),
+                ("reset.txt", resetBytes),
+                ("reset.lsl", utf8.GetBytes(ResetLsl())),
+                ("expr-bits.txt", utf8.GetBytes(exprBits)),
+                ("rot.txt", rotBytes),
+                ("rot.lsl", utf8.GetBytes(RotScript())),
+                ("rot-cases.txt", utf8.GetBytes(RotCasesText())),
+            });
+        }
+        files.Add((hostBitsFile, utf8.GetBytes(rotBits)));
+        if (!bitsOnly)
+        {
+            files.Add(("digest.txt", utf8.GetBytes(digest)));
+        }
 
         if (action == "generate")
         {
@@ -674,7 +767,27 @@ internal static class Program
                 }
                 File.WriteAllBytes(Path.Combine(directory, name), bytes);
             }
-            Console.WriteLine($"script oracle: wrote {directory} ({digest.Trim()})");
+            var header = RecordedBitsHeader(Path.Combine(directory, otherBitsFile));
+            if (header == null)
+            {
+                Console.WriteLine($"script oracle: {otherBitsFile} is missing; regenerate it on a host that answers the {otherArithmetic} path (the QEMU run in docs/found/Q338.md)");
+            }
+            else if (header.Value.Arithmetic == rotArithmetic)
+            {
+                Console.WriteLine($"script oracle: {otherBitsFile} is mislabeled: it records the {header.Value.Arithmetic} path — leaving it for a human");
+            }
+            else
+            {
+                Console.WriteLine($"script oracle: keeping the committed {otherBitsFile} recorded on the {header.Value.Arithmetic} path");
+            }
+            if (bitsOnly)
+            {
+                Console.WriteLine($"script oracle: wrote {directory} ({hostBitsFile}, {rotArithmetic} path)");
+            }
+            else
+            {
+                Console.WriteLine($"script oracle: wrote {directory} ({digest.Trim()})");
+            }
             return 0;
         }
         int failures = 0;
@@ -696,8 +809,33 @@ internal static class Program
                 failures++;
             }
         }
+        // The other path's recording: this host cannot take it, so verify its
+        // header and skip its bytes, as it does for expr-bits.txt on another
+        // platform.
+        var other = RecordedBitsHeader(Path.Combine(directory, otherBitsFile));
+        if (other == null)
+        {
+            Console.Error.WriteLine($"script oracle: {otherBitsFile} is missing or carries no bits header");
+            failures++;
+        }
+        else if (other.Value.Pin != revision || other.Value.Arithmetic != otherArithmetic)
+        {
+            Console.Error.WriteLine($"script oracle: {otherBitsFile} records {other.Value.Pin} on the {other.Value.Arithmetic} path; expected {revision} on the {otherArithmetic} path");
+            failures++;
+        }
+        else
+        {
+            Console.WriteLine($"script oracle: {otherBitsFile} records the {otherArithmetic} path at the pin; this host answers {rotArithmetic} — skipping its bytes comparison");
+        }
         if (failures != 0) return 1;
-        Console.WriteLine($"script oracle: {directory} matches ({digest.Trim()})");
+        if (bitsOnly)
+        {
+            Console.WriteLine($"script oracle: {directory} matches ({hostBitsFile}, {rotArithmetic} path)");
+        }
+        else
+        {
+            Console.WriteLine($"script oracle: {directory} matches ({digest.Trim()})");
+        }
         return 0;
     }
 
