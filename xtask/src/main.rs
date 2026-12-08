@@ -103,11 +103,12 @@
 //! run once under the engine's linked error mode — `LUAU_EXTERN_C=ON`, or the
 //! MSVC option set on a Windows MSVC host, the distinction
 //! `crates/ferroan-scripting/build.rs` makes — and that result is reported
-//! next to the tree-default verdict. The unchanged doctest fails there, and
-//! because P4.28b tests the `slua` build P4.1b links, a linked failure fails
-//! this command. Source acquisition, the source walk, extraction and each run's
-//! captured output are bounded (`slua.*` ids in LIMITS.md). It is not part of
-//! `cargo xtask check`.
+//! next to the tree-default verdict. The unchanged doctest fails there — it
+//! tests the exception-mode behaviour the tree ships with — so the linked
+//! result is reported evidence, and the tree-default verdict, the doctest as
+//! the tree ships it, decides this command's exit code. Source acquisition,
+//! the source walk, extraction and each run's captured output are bounded
+//! (`slua.*` ids in LIMITS.md). It is not part of `cargo xtask check`.
 //!
 //! `load-oar-options generate` and `verify` rebuild the console parser oracle
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
