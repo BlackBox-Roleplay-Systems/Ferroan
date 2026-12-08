@@ -51,6 +51,36 @@ fn hex_decode(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// The probe answers the host's CPU independently of the replays (Q338
+/// review). The bits replays compare the recording of whichever path
+/// `rotation_arithmetic` answers, so a probe that answered the wrong way
+/// would still pass them; this check reads the same CPUID bit through
+/// `is_x86_feature_detected!` and holds the probe to it on every x86-64
+/// target. It is what catches the MSVC x64 build: MSVC defines `_M_X64`
+/// and not `_M_IX86` there, and a probe gated on `_M_IX86` alone ran the
+/// x64 build scalar while the pinned C# on the same CPU took its SSE4.1
+/// branch — the review's `llRot2Fwd(<0.1, -0.87, 0.38, 0.29>)`, a ulp
+/// apart between the two branches. The windows-latest CI job runs it.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_rotation_probe_answers_the_hosts_sse41() {
+    use std::arch::is_x86_feature_detected;
+    let host = ferroan_scripting::rotation_arithmetic();
+    if is_x86_feature_detected!("sse4.1") {
+        assert_eq!(
+            host,
+            ferroan_scripting::RotationArithmetic::Sse41,
+            "the host's CPU reports SSE4.1 and the port's probe answered {host:?}"
+        );
+    } else {
+        assert_eq!(
+            host,
+            ferroan_scripting::RotationArithmetic::Scalar,
+            "the host's CPU reports no SSE4.1 and the port's probe answered {host:?}"
+        );
+    }
+}
+
 #[test]
 fn the_rotation_cases_match_the_phlox_recording() {
     let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
