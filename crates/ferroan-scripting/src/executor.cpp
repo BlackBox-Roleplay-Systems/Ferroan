@@ -112,9 +112,10 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include "Luau/LSLBuiltins.h"
 #include "Luau/Script.h"
 
-#if defined(_M_IX86)
-// MSVC's CPUID for the rotation arithmetic probe below; MSVC defines
-// _M_IX86 on both the x86 and the x64 targets and not on ARM64.
+#if defined(_M_IX86) || defined(_M_X64)
+// MSVC's CPUID for the rotation arithmetic probe below. MSVC defines
+// _M_IX86 on the x86 target only; the x64 target defines _M_X64 (and
+// _M_AMD64), and ARM64 defines neither, where the probe answers false.
 #include <intrin.h>
 #endif
 
@@ -653,8 +654,11 @@ bool rot_detect_sse41() {
     // GCC and Clang, the Linux, macOS and Windows Gnu builds: the CPU
     // indicator answers; its constructor initializes it.
     return __builtin_cpu_supports("sse4.1") != 0;
-#elif defined(_M_IX86)
-    // MSVC: CPUID leaf 1, ECX bit 19, the bit Sse41.IsSupported reads.
+#elif defined(_M_IX86) || defined(_M_X64)
+    // MSVC, the x86 and the x64 target: CPUID leaf 1, ECX bit 19, the bit
+    // Sse41.IsSupported reads. The x64 target defines _M_X64 and not
+    // _M_IX86, so a probe gated on _M_IX86 alone ran the x64 build scalar
+    // while the pinned C# on the same CPU took its SSE4.1 branch.
     int info[4] = {0, 0, 0, 0};
     __cpuid(info, 1);
     return (info[2] & (1 << 19)) != 0;
