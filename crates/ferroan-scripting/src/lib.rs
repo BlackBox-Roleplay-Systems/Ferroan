@@ -99,6 +99,7 @@ mod slots;
 mod stats;
 mod thread;
 mod tokenize;
+mod touchcollision;
 mod write;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
