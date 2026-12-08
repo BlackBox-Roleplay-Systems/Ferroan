@@ -587,8 +587,17 @@ bool is_stat_space(char c) {
 }
 
 // Case-insensitive compare of the whole remaining text against a lowercase
-// word, for the NaN and Infinity forms Convert accepts.
+// word, for the NaN and Infinity forms Convert accepts. The length is the
+// element's own, and an embedded NUL makes the text longer than the word:
+// comparing past the word's terminator would read the literal's neighbours
+// in the object file, and .NET rejects "nan\0", "NaN\0", "NaN\0\0" and
+// "infinity\0" anyway (the probe in docs/found/Q358.md), so a length that
+// is not the word's rejects and neither index can leave the literal.
 bool stat_word(const char *text, size_t len, const char *word) {
+    size_t word_len = strlen(word);
+    if (len != word_len) {
+        return false;
+    }
     for (size_t i = 0; i < len; i++) {
         char c = text[i];
         if (c >= 'A' && c <= 'Z') {
@@ -598,7 +607,7 @@ bool stat_word(const char *text, size_t len, const char *word) {
             return false;
         }
     }
-    return word[len] == '\0';
+    return true;
 }
 
 bool is_stat_digit(char c) { return c >= '0' && c <= '9'; }
