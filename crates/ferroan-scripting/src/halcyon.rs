@@ -258,6 +258,23 @@ fn check_result_units(units: usize) -> Result<(), CodecError> {
     Ok(())
 }
 
+/// The running-length half of the result bound, called from inside an encoder's build
+/// loop: once the text already built passes `CODEC_RESULT_UNITS` the encoder stops and
+/// the call is refused, instead of building the whole text and checking it afterwards.
+/// The growing alphabets (base16 doubles, base64 grows by four thirds, ascii by up to
+/// six, base4k by about twelve) all refuse here, so a source under the source cap never
+/// materialises a result far past the cap before the refusal.
+fn ensure_result_room(built: usize) -> Result<(), CodecError> {
+    if built as u64 > CODEC_RESULT_UNITS {
+        return Err(over_budget(
+            SCRIPT_CODEC_RESULT_UNITS,
+            CODEC_RESULT_UNITS,
+            built as u64,
+        ));
+    }
+    Ok(())
+}
+
 /// The code points where .NET's `ToLowerInvariant` keeps the character but Rust's
 /// `to_lowercase` changes it (docs/found/Q349.md). The invariant map is the identity on
 /// each of them, so they are returned as they are; a codec name carrying one is lowered
@@ -464,10 +481,11 @@ fn base64_value(unit: u16) -> Option<u8> {
 
 /// `Convert.ToBase64String` (HalcyonStringCodec.cs 459): the standard alphabet, padded
 /// to a multiple of four with `=`.
-fn to_base64_string(bytes: &[u8]) -> Vec<u16> {
+fn to_base64_string(bytes: &[u8]) -> Result<Vec<u16>, CodecError> {
     let mut out = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
     let mut i = 0;
     while i + 2 < bytes.len() {
+        ensure_result_room(out.len())?;
         let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8) | (bytes[i + 2] as u32);
         out.push(BASE64_ALPHA[(n >> 18) as usize & 63] as u16);
         out.push(BASE64_ALPHA[(n >> 12) as usize & 63] as u16);
@@ -477,6 +495,7 @@ fn to_base64_string(bytes: &[u8]) -> Vec<u16> {
     }
     match bytes.len() - i {
         1 => {
+            ensure_result_room(out.len())?;
             let n = (bytes[i] as u32) << 16;
             out.push(BASE64_ALPHA[(n >> 18) as usize & 63] as u16);
             out.push(BASE64_ALPHA[(n >> 12) as usize & 63] as u16);
@@ -484,6 +503,7 @@ fn to_base64_string(bytes: &[u8]) -> Vec<u16> {
             out.push(b'=' as u16);
         }
         2 => {
+            ensure_result_room(out.len())?;
             let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8);
             out.push(BASE64_ALPHA[(n >> 18) as usize & 63] as u16);
             out.push(BASE64_ALPHA[(n >> 12) as usize & 63] as u16);
@@ -492,7 +512,7 @@ fn to_base64_string(bytes: &[u8]) -> Vec<u16> {
         }
         _ => {}
     }
-    out
+    Ok(out)
 }
 
 /// `Convert.FromBase64String` (HalcyonStringCodec.cs 493, 502): spaces, tabs and the two
@@ -629,18 +649,20 @@ fn base64_safe_decode(s: &[u16]) -> Vec<u16> {
 fn encode_bytes(bytes: Option<&[u8]>, codec: &[u16]) -> Result<Option<Vec<u16>>, CodecError> {
     let c = lower(codec);
     let result = if eq_ascii(&c, b"base16") {
-        Some(encode_base16(null_or(bytes)?))
+        Some(encode_base16(null_or(bytes)?)?)
     } else if eq_ascii(&c, b"uuid") {
-        let text = encode_base16(null_or(bytes)?);
+        let text = encode_base16(null_or(bytes)?)?;
         if text.len() == 32 {
             Some(pad_dashes(&text)?)
         } else {
             Some(text)
         }
     } else if eq_ascii(&c, b"base64") {
-        bytes.map(to_base64_string)
+        bytes.map(to_base64_string).transpose()?
     } else if eq_ascii(&c, b"base64-safe") {
-        bytes.map(|b| base64_safe(&to_base64_string(b)))
+        bytes
+            .map(|b| to_base64_string(b).map(|t| base64_safe(&t)))
+            .transpose()?
     } else if eq_ascii(&c, b"base4k") || eq_ascii(&c, b"base4096") {
         Some(encode_base4k(null_or(bytes)?)?)
     } else {
@@ -741,13 +763,14 @@ fn decode_base16(s: &[u16]) -> Result<Vec<u8>, CodecError> {
 
 /// `EncodeBase16` (564-572): `{0:X2}` per byte then `ToLowerInvariant`, so lower-case
 /// hex.
-fn encode_base16(bytes: &[u8]) -> Vec<u16> {
+fn encode_base16(bytes: &[u8]) -> Result<Vec<u16>, CodecError> {
     let mut out = Vec::with_capacity(bytes.len() * 2);
     for &b in bytes {
+        ensure_result_room(out.len())?;
         out.push(HEX_LOWER[(b >> 4) as usize] as u16);
         out.push(HEX_LOWER[(b & 0xF) as usize] as u16);
     }
-    out
+    Ok(out)
 }
 
 /// `ValidateBase16` (576-591): an optional lower-case `0x` prefix, an even length, and
@@ -799,9 +822,10 @@ fn validate_base4k() -> i32 {
 /// `StringToAscii` (777-786): each code unit above 127 becomes `\u` and its four lower-
 /// case hex digits, every other unit stays. A surrogate pair becomes two escapes, its
 /// halves in order.
-fn string_to_ascii(s: &[u16]) -> Vec<u16> {
+fn string_to_ascii(s: &[u16]) -> Result<Vec<u16>, CodecError> {
     let mut out = Vec::with_capacity(s.len());
     for &c in s {
+        ensure_result_room(out.len())?;
         if c > 127 {
             out.push(92);
             out.push(b'u' as u16);
@@ -813,7 +837,7 @@ fn string_to_ascii(s: &[u16]) -> Vec<u16> {
             out.push(c);
         }
     }
-    out
+    Ok(out)
 }
 
 /// `int.Parse(value, NumberStyles.HexNumber)` over the four characters the `ascii`
@@ -1192,7 +1216,7 @@ pub fn iw_string_codec(
             return Ok(input.to_vec());
         }
         if operation == OP_ENCODE {
-            let text = string_to_ascii(input);
+            let text = string_to_ascii(input)?;
             check_result_units(text.len())?;
             return Ok(text);
         } else if operation == OP_DECODE {
@@ -1427,7 +1451,16 @@ mod tests {
                             "params" => {
                                 let count: usize = t.next().unwrap().parse().unwrap();
                                 for _ in 0..count {
-                                    case.params.push(CodecParam::Str(units(t.next().unwrap())));
+                                    // A string param is its UTF-16LE hex; an integer param is
+                                    // marked "int" and carries its decimal text, as the pin's
+                                    // GetLSLStringItem renders it (.ToString()).
+                                    match t.next().unwrap() {
+                                        "int" => {
+                                            let n: i64 = t.next().unwrap().parse().unwrap();
+                                            case.params.push(CodecParam::Int(n));
+                                        }
+                                        hex => case.params.push(CodecParam::Str(units(hex))),
+                                    }
                                 }
                             }
                             other => panic!("unknown input field {other}"),
@@ -1458,7 +1491,7 @@ mod tests {
     #[test]
     fn the_codec_cases_match_the_phlox_recording() {
         let cases = parse_recording(&fixture_text());
-        assert_eq!(cases.len(), 31, "the recording carries the row's cases");
+        assert_eq!(cases.len(), 33, "the recording carries the row's cases");
         for case in &cases {
             let mut host = RecordingHost::default();
             let result =
@@ -1575,6 +1608,74 @@ mod tests {
                 assert_eq!(id, ferroan_diag::SCRIPT_CODEC_RESULT_UNITS);
             }
             other => panic!("the result over the cap answered {other:?}"),
+        }
+
+        // base64 encode grows by four thirds, so a source at the source cap builds a
+        // result past the result cap; the ascii encode grows each unit above 127 to six
+        // units, so a source of such units does too. Every growing encoder refuses inside
+        // its loop, not after building the text.
+        let src = vec![0x61u16; CODEC_SOURCE_UNITS as usize];
+        match iw_string_codec(
+            &mut RecordingHost::default(),
+            &src,
+            &ascii_units("base64"),
+            1,
+            &[],
+        ) {
+            Err(CodecError::OverBudget { id, .. }) => {
+                assert_eq!(id, ferroan_diag::SCRIPT_CODEC_RESULT_UNITS);
+            }
+            other => panic!("the base64 result over the cap answered {other:?}"),
+        }
+        let src = vec![0x0100u16; CODEC_SOURCE_UNITS as usize];
+        match iw_string_codec(
+            &mut RecordingHost::default(),
+            &src,
+            &ascii_units("ascii"),
+            1,
+            &[],
+        ) {
+            Err(CodecError::OverBudget { id, .. }) => {
+                assert_eq!(id, ferroan_diag::SCRIPT_CODEC_RESULT_UNITS);
+            }
+            other => panic!("the ascii result over the cap answered {other:?}"),
+        }
+    }
+
+    #[test]
+    fn each_growing_encoder_refuses_inside_its_loop() {
+        // base16, base64 and ascii build their result unit for unit with no unescaping, so
+        // each refuses once the text it has built passes the result cap and never
+        // materialises more than one iteration past it. Each is called directly with the
+        // smallest input whose result passes the cap; removing the in-loop check would let
+        // the encoder build the whole text and only the caller's post-check would refuse,
+        // so these calls would answer Ok here. (base4k builds escaped text that unescapes
+        // to a third of its length, so its post-check bounds the result and its in-loop
+        // check bounds the escaped build; the recording and the vector sweep cover it.)
+        let cap = CODEC_RESULT_UNITS as usize;
+        // base16 doubles per byte; one iteration past the cap is cap/2 + 2 bytes.
+        let src = vec![0x61u8; cap / 2 + 2];
+        match encode_base16(&src) {
+            Err(CodecError::OverBudget { id, .. }) => {
+                assert_eq!(id, ferroan_diag::SCRIPT_CODEC_RESULT_UNITS);
+            }
+            other => panic!("encode_base16 over the cap answered {other:?}"),
+        }
+        // base64 grows by four thirds, three bytes per group.
+        let src = vec![0x61u8; 3 * (cap / 4 + 2)];
+        match to_base64_string(&src) {
+            Err(CodecError::OverBudget { id, .. }) => {
+                assert_eq!(id, ferroan_diag::SCRIPT_CODEC_RESULT_UNITS);
+            }
+            other => panic!("to_base64_string over the cap answered {other:?}"),
+        }
+        // ascii grows each unit above 127 to six units.
+        let src = vec![0x0100u16; cap / 6 + 2];
+        match string_to_ascii(&src) {
+            Err(CodecError::OverBudget { id, .. }) => {
+                assert_eq!(id, ferroan_diag::SCRIPT_CODEC_RESULT_UNITS);
+            }
+            other => panic!("string_to_ascii over the cap answered {other:?}"),
         }
     }
 
