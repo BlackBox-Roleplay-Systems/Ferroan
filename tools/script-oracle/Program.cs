@@ -394,7 +394,10 @@ internal static class Program
                 if (c0 == 1 && c1 == 1 && c2 == 1) perm = 1;
                 string pv = "notperm";
                 if (perm == 1) pv = "perm";
-                verdicts = verdicts + "\n" + "rand.div " + rv + " " + (string)llGetListLength(rd2) + " " + pv;
+                integer rt2 = llGetListEntryType(rd2, 0);
+                string rv2 = "type" + (string)rt2;
+                if (rt2 == 1) rv2 = "int";
+                verdicts = verdicts + "\n" + "rand.div " + rv2 + " " + (string)llGetListLength(rd2) + " " + pv;
 
                 llSay(0, verdicts);
             }
