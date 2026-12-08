@@ -736,6 +736,7 @@ internal static class Program
         int say;
         int shout;
         int queue;
+        int delivered;
         long dropped;
         var chats = new List<(string Speaker, int Channel, string Message)>();
         var listenLines = new List<string>();
@@ -805,18 +806,22 @@ internal static class Program
             if (!rateeTap.PumpUntil(() => h.RunStateOf(burstItem) == "Waiting", Cap))
                 throw new InvalidOperationException("the burst did not finish state_entry: " + h.Diagnose(burstItem));
             if (!rateeTap.PumpUntil(() => rateeTap.Log.Count(e => e == "LISTEN ran")
-                    == PhloxListenManager.DefaultMaxListenEventsPerSecond && h.RunStateOf(rateeItem) == "Waiting", Cap))
+                    == rate && h.RunStateOf(rateeItem) == "Waiting", Cap))
                 throw new InvalidOperationException("the burst did not fill the rate window");
-            // A fixed window: the refused says must stay refused.
+            // A fixed window: the refused says must stay refused. The number
+            // the file carries is the delivery the engine observed, checked
+            // against the cap read back from it, not the code's constant.
             rateeTap.PumpFor(TimeSpan.FromMilliseconds(250));
-            if (SeenListens(rateeTap) != PhloxListenManager.DefaultMaxListenEventsPerSecond)
-                throw new InvalidOperationException("the rate listener heard more than the cap allows");
+            delivered = SeenListens(rateeTap);
+            if (delivered != rate)
+                throw new InvalidOperationException("the rate listener heard " + delivered
+                    + " listens, not the cap's " + rate);
             if (rateeTap.Queue().Count != 0)
                 throw new InvalidOperationException("the rate listener's queue is not empty");
             dropped = listen.DroppedListenEvents - droppedBefore;
-            if (BurstMessages != PhloxListenManager.DefaultMaxListenEventsPerSecond + dropped)
+            if (BurstMessages != delivered + dropped)
                 throw new InvalidOperationException("the burst's " + BurstMessages
-                    + " says are not 20 delivered and " + dropped + " refused");
+                    + " says are not " + delivered + " delivered and " + dropped + " refused");
             queue = tap.Queue().Count;
             foreach (PostedEvent evt in tap.Seen())
             {
@@ -846,7 +851,7 @@ internal static class Program
         foreach (var (speaker, channel, message) in chats)
             Line(sb, "chat " + speaker + " " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
         foreach (string line in listenLines) Line(sb, line);
-        Line(sb, "rate " + BurstMessages + " " + PhloxListenManager.DefaultMaxListenEventsPerSecond + " " + dropped);
+        Line(sb, "rate " + BurstMessages + " " + delivered + " " + dropped);
 
         // The order probe, on a harness of its own: the listener holds the
         // pin's own timing case as a message regex on 41 and a name regex on
