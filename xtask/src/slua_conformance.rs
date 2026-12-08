@@ -9,10 +9,10 @@
 //! `Luau.Conformance` builds that file with the tree's other test files into
 //! one binary. This task obtains the pinned sources the way the scripting
 //! build does (D151: `FERROAN_SLUA_ARCHIVE`, a clean `$FERROAN_REF/slua`
-//! checkout at the pin, or the GitHub archive of the pin), checks the
-//! whole-tree fingerprint against the pin before it builds anything (D151's
-//! source-integrity rule, quoted in `build.rs` of the scripting crate),
-//! configures an out-of-source CMake build under `.scratch/slua-conformance`
+//! checkout at the pin, or the GitHub archive of the pin), checks a sorted
+//! per-file manifest fingerprint of the whole tree against the pin before it
+//! builds anything (D151's source-integrity rule), configures an out-of-source
+//! CMake build under `.scratch/slua-conformance`
 //! with `LUAU_BUILD_TESTS=ON`, builds `Luau.Conformance` and runs the binary
 //! with no arguments, as shipped. The reference checkout is only read;
 //! nothing is ever built inside it.
@@ -27,29 +27,38 @@
 //! The sources are the same pinned commit the scripting build links.
 //!
 //! The same unchanged sources are also built and run once under the linked
-//! configuration, the error mode the engine build selects for the host
-//! (`LUAU_EXTERN_C=ON` on every non-Windows host, which PUBLIC-defines
-//! `LUA_USE_LONGJMP=1` on `Luau.VM`, `CMakeLists.txt` 254–257 of the pin;
-//! the MSVC option set on Windows). The unchanged doctest does not pass
-//! there; that result is reported separately and kept visible for the P4.28b
-//! gate, and it does not change the tree-default verdict this task reports.
+//! configuration, the error mode the engine build selects for this target:
+//! the MSVC option set on a Windows MSVC host, and `LUAU_EXTERN_C=ON` —
+//! which PUBLIC-defines `LUA_USE_LONGJMP=1` on `Luau.VM`, `CMakeLists.txt`
+//! 254–257 of the pin — on every other host, Windows GNU included. That is
+//! the distinction `crates/ferroan-scripting/build.rs` `host_layout` makes,
+//! and this task makes the same one, because P4.28b tests the `slua` build
+//! P4.1b links. The unchanged doctest does not pass there; the result is
+//! reported next to the tree-default verdict and, because the row tests the
+//! linked build, a linked failure fails this command.
 //!
-//! The run passes only when the full doctest exits zero and each VM-only
-//! case the row names (`lljson`, `lljson_replacer`, `LyieldableCheck` and
-//! `Weak Table Clearing`) is a `TEST_CASE` in the shipped
-//! `tests/SLConformance.test.cpp`, appears in the binary's own case list,
-//! and passes on its own in a filtered run. The tree is never edited.
+//! The tree-default run passes only when the full doctest exits zero and
+//! each VM-only case the row names (`lljson`, `lljson_replacer`,
+//! `LyieldableCheck` and `Weak Table Clearing`) is a `TEST_CASE` in the
+//! shipped `tests/SLConformance.test.cpp`, appears in the binary's own case
+//! list, and passes on its own in a filtered run. The tree is never edited.
 //!
-//! Source acquisition, extraction and each run's captured output are
-//! bounded before they consume disk or memory, through the `slua.*` limit
-//! ids in `docs/LIMITS.md`. The build-program availability check is a
-//! version query, never the program's default build in the caller's
-//! directory. This command is not part of `cargo xtask check`.
+//! Source acquisition, the source walk, extraction and each run's captured
+//! output are bounded before they consume disk or memory, through the
+//! `slua.*` limit ids in `docs/LIMITS.md`: the walk counts entries and sums
+//! file sizes while it enumerates, and a run's two streams are read through
+//! a capped reader as the child writes them, so neither a large tree nor a
+//! noisy child can grow this task's memory or its output files without
+//! bounds. The build-program availability check is a version query, never
+//! the program's default build in the caller's directory. This command is
+//! not part of `cargo xtask check`.
 
 use std::env;
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -65,14 +74,17 @@ const SUITE: &str = "SLConformance";
 const RUN_TIMEOUT: Duration = Duration::from_secs(3600);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// SHA-256 over the sorted relative paths and contents of every file of the
-/// pinned tree, `.git` excluded: for each path, in order, the path's UTF-8
-/// bytes, a zero byte, then the file's bytes — the scheme `build.rs` of the
-/// scripting crate uses for the engine sources (D151). A git archive, a
-/// GitHub archive and a clean checkout of the same pin hold the same bytes,
+/// SHA-256 over a sorted manifest of every file of the pinned tree, `.git`
+/// excluded: for each relative path, in sorted order, the path's UTF-8 bytes,
+/// a zero byte, the file's length as eight little-endian bytes, and the
+/// SHA-256 of the file's bytes. The zero byte ends the path — no path on any
+/// supported host contains one — and the two fields after it have fixed
+/// widths, so no two different sets of files produce the same byte stream and
+/// one file's bytes cannot stand in for the next file's path. A git archive,
+/// a GitHub archive and a clean checkout of the same pin hold the same bytes,
 /// so one value covers every source route. Moving the slua pin changes this;
 /// recompute it from a clean checkout at the new pin with the same walk.
-const TREE_FINGERPRINT: &str = "ec04974146cae43c0316bc1d6c46674e547b0f0292a8a69e032dc825227069fe";
+const TREE_FINGERPRINT: &str = "9ebd59bcd0dd341bb602c0312431a01a914152a705293237bb432fd05cff7a08";
 
 /// The source archive (the download, `FERROAN_SLUA_ARCHIVE` or the git
 /// archive of the checkout) is bounded before it is unpacked: `slua.archive-bytes`.
@@ -91,6 +103,13 @@ const OUTPUT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// it into memory: `slua.source-file-bytes`. The largest file in the pinned
 /// tree is 1,273,247 bytes.
 const SOURCE_FILE_MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// The number of directory entries the fingerprint walk visits, files and
+/// directories alike, is bounded while it enumerates: `slua.tree-entries`.
+/// The pinned tree holds 2,956 files in 193 directories.
+const TREE_MAX_ENTRIES: u64 = 32_768;
+/// The bytes of the given tree are summed while the walk enumerates, before
+/// any file is read: `slua.tree-bytes`. The pinned tree is 23,917,162 bytes.
+const TREE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 
 /// The VM-only cases the row names. Each is a `TEST_CASE` in the
 /// `SLConformance` suite of `tests/SLConformance.test.cpp` at the pin:
@@ -180,16 +199,25 @@ fn execute(source: Option<&Path>) -> Result<(), String> {
     }
 
     // The same unchanged sources under the linked error mode the engine
-    // build selects (Q293 review). The result is reported separately and
-    // does not change the verdict above.
+    // build selects for this target (Q293 review). P4.28b tests the `slua`
+    // build P4.1b links, so a linked failure fails this command; the
+    // tree-default result above is reported next to it and stays its own
+    // verdict.
     let linked = linked_run(&src, &scratch)?;
 
-    println!("{LABEL}: the pinned tree's own conformance doctest passed");
+    println!(
+        "{LABEL}: the tree-default run passed; the linked configuration {}",
+        if linked.passed {
+            "passed"
+        } else {
+            "DID NOT PASS"
+        }
+    );
     println!("  pin: {pin} (docs/REFERENCES.md)");
     println!("  sources: {origin}");
     println!("  fingerprint: {TREE_FINGERPRINT}, verified before the build");
     println!(
-        "  build: {} ({TARGET}, out of source, tree defaults)",
+        "  tree-default build: {} ({TARGET}, out of source, tree defaults)",
         build.display()
     );
     println!("  case list: {} cases", listed.len());
@@ -198,8 +226,8 @@ fn execute(source: Option<&Path>) -> Result<(), String> {
         "  named cases: {} each listed and passing on its own",
         NAMED_CASES.join(", ")
     );
-    println!("  linked configuration (reported separately, not the pass rule):");
-    for line in &linked {
+    println!("  linked configuration (the build P4.1b links):");
+    for line in &linked.lines {
         println!("    {line}");
     }
     println!(
@@ -207,6 +235,12 @@ fn execute(source: Option<&Path>) -> Result<(), String> {
         scratch.join("run.stdout.txt").display(),
         scratch.display()
     );
+    if !linked.passed {
+        return Err(format!(
+            "the unchanged doctest did not pass under the linked error mode P4.1b builds with; the tree-default run above passed, but P4.28b tests the linked build. See {}",
+            scratch.join("linked.stdout.txt").display()
+        ));
+    }
     Ok(())
 }
 
@@ -362,40 +396,29 @@ fn verify_sources(src: &Path, pin: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// SHA-256 over the sorted relative paths and contents of every file of the
-/// tree, `.git` excluded, the scheme quoted in the scripting build's
-/// `build.rs` (D151). A symlink or any other entry type is refused: the
-/// pinned tree holds only files and directories, and one value must cover
-/// every source route.
+/// SHA-256 over a sorted manifest of every file of the tree, `.git` excluded:
+/// for each relative path, in sorted order, the path's UTF-8 bytes, a zero
+/// byte, the file's length as eight little-endian bytes, and the SHA-256 of
+/// the file's bytes. The zero byte ends the path and the two fields after it
+/// have fixed widths, so no two different sets of files produce the same byte
+/// stream and one file's bytes cannot stand in for the next file's path.
+///
+/// The walk is bounded while it enumerates (`slua.tree-entries`,
+/// `slua.tree-bytes`, `slua.source-file-bytes`) and is iterative, so a tree
+/// that is not the pin cannot grow this task's memory, its entry list or its
+/// stack before the check refuses it. A symlink or any other entry type is
+/// refused: the pinned tree holds only files and directories, and one value
+/// must cover every source route.
 fn tree_fingerprint(root: &Path) -> Result<String, String> {
-    let mut files = Vec::new();
-    collect_files(root, "", &mut files)?;
-    files.sort();
+    let files = collect_files(root)?;
     let mut hasher = Sha256::new();
-    for relative in &files {
+    for (relative, _len) in &files {
+        let path = root.join(relative);
+        let bytes = read_source_file(&path)?;
         hasher.update(relative.as_bytes());
         hasher.update([0]);
-        let path = root.join(relative);
-        let len = fs::metadata(&path)
-            .map_err(|error| format!("could not stat {}: {error}", path.display()))?
-            .len();
-        if len > SOURCE_FILE_MAX_BYTES {
-            ferroan_diag::refuse(
-                ferroan_diag::SLUA_SOURCE_FILE_BYTES,
-                ferroan_diag::Kind::Hard,
-                SOURCE_FILE_MAX_BYTES,
-                len,
-                "slua conformance source file",
-            );
-            return Err(format!(
-                "{} is {len} bytes, past the {SOURCE_FILE_MAX_BYTES} byte per-file limit {}; the walk is refused before it reads further",
-                path.display(),
-                ferroan_diag::SLUA_SOURCE_FILE_BYTES
-            ));
-        }
-        let bytes = fs::read(&path)
-            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-        hasher.update(&bytes);
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(Sha256::digest(&bytes));
     }
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(digest.len() * 2);
@@ -405,35 +428,122 @@ fn tree_fingerprint(root: &Path) -> Result<String, String> {
     Ok(hex)
 }
 
-fn collect_files(root: &Path, prefix: &str, files: &mut Vec<String>) -> Result<(), String> {
-    let dir = root.join(prefix);
-    for entry in
-        fs::read_dir(&dir).map_err(|error| format!("could not read {}: {error}", dir.display()))?
-    {
-        let entry = entry
-            .map_err(|error| format!("could not read an entry of {}: {error}", dir.display()))?;
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|name| format!("{} is not valid UTF-8", name.to_string_lossy()))?;
-        if name == ".git" {
-            continue;
-        }
-        let file_type = entry
-            .file_type()
-            .map_err(|error| format!("could not stat {}: {error}", entry.path().display()))?;
-        if file_type.is_dir() {
-            collect_files(root, &format!("{prefix}{name}/"), files)?;
-        } else if file_type.is_file() {
-            files.push(format!("{prefix}{name}"));
-        } else {
-            return Err(format!(
-                "{} is not a file or a directory; the pinned tree holds neither links nor other entry types",
-                entry.path().display()
-            ));
+/// Read one file of the given tree, bounded by `slua.source-file-bytes` while
+/// it is read and not only by the size the walk stat'ed: a file that grows
+/// between the two is refused rather than read past the cap.
+fn read_source_file(path: &Path) -> Result<Vec<u8>, String> {
+    let file = fs::File::open(path)
+        .map_err(|error| format!("could not open {}: {error}", path.display()))?;
+    let mut bytes = Vec::new();
+    let mut limited = file.take(SOURCE_FILE_MAX_BYTES + 1);
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if bytes.len() as u64 > SOURCE_FILE_MAX_BYTES {
+        ferroan_diag::refuse(
+            ferroan_diag::SLUA_SOURCE_FILE_BYTES,
+            ferroan_diag::Kind::Hard,
+            SOURCE_FILE_MAX_BYTES,
+            bytes.len() as u64,
+            "slua conformance source file",
+        );
+        return Err(format!(
+            "{} is past the {SOURCE_FILE_MAX_BYTES} byte per-file limit {}; it is refused before its bytes are hashed",
+            path.display(),
+            ferroan_diag::SLUA_SOURCE_FILE_BYTES
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Every file of the tree as a sorted `(relative path, length)` list. The
+/// entry count and the summed file lengths are checked while the walk
+/// enumerates, so a tree that is not the pin is refused before its files are
+/// read. The walk is iterative: the entry cap bounds the stack it would
+/// otherwise need for a deeply nested tree.
+fn collect_files(root: &Path) -> Result<Vec<(String, u64)>, String> {
+    let mut files: Vec<(String, u64)> = Vec::new();
+    let mut entries = 0u64;
+    let mut total = 0u64;
+    let mut pending = vec![String::new()];
+    while let Some(prefix) = pending.pop() {
+        let dir = root.join(&prefix);
+        for entry in fs::read_dir(&dir)
+            .map_err(|error| format!("could not read {}: {error}", dir.display()))?
+        {
+            let entry = entry.map_err(|error| {
+                format!("could not read an entry of {}: {error}", dir.display())
+            })?;
+            entries += 1;
+            if entries > TREE_MAX_ENTRIES {
+                ferroan_diag::refuse(
+                    ferroan_diag::SLUA_TREE_ENTRIES,
+                    ferroan_diag::Kind::Hard,
+                    TREE_MAX_ENTRIES,
+                    entries,
+                    "slua conformance source tree",
+                );
+                return Err(format!(
+                    "the source tree holds more than {TREE_MAX_ENTRIES} entries, past the limit {}; the walk is refused before it reads further",
+                    ferroan_diag::SLUA_TREE_ENTRIES
+                ));
+            }
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|name| format!("{} is not valid UTF-8", name.to_string_lossy()))?;
+            if name == ".git" {
+                continue;
+            }
+            let file_type = entry
+                .file_type()
+                .map_err(|error| format!("could not stat {}: {error}", entry.path().display()))?;
+            if file_type.is_dir() {
+                pending.push(format!("{prefix}{name}/"));
+            } else if file_type.is_file() {
+                let len = entry
+                    .metadata()
+                    .map_err(|error| format!("could not stat {}: {error}", entry.path().display()))?
+                    .len();
+                if len > SOURCE_FILE_MAX_BYTES {
+                    ferroan_diag::refuse(
+                        ferroan_diag::SLUA_SOURCE_FILE_BYTES,
+                        ferroan_diag::Kind::Hard,
+                        SOURCE_FILE_MAX_BYTES,
+                        len,
+                        "slua conformance source file",
+                    );
+                    return Err(format!(
+                        "{} is {len} bytes, past the {SOURCE_FILE_MAX_BYTES} byte per-file limit {}; the walk is refused before it reads further",
+                        entry.path().display(),
+                        ferroan_diag::SLUA_SOURCE_FILE_BYTES
+                    ));
+                }
+                total += len;
+                if total > TREE_MAX_BYTES {
+                    ferroan_diag::refuse(
+                        ferroan_diag::SLUA_TREE_BYTES,
+                        ferroan_diag::Kind::Hard,
+                        TREE_MAX_BYTES,
+                        total,
+                        "slua conformance source tree",
+                    );
+                    return Err(format!(
+                        "the source tree holds more than {TREE_MAX_BYTES} bytes of files, past the limit {}; the walk is refused before it reads further",
+                        ferroan_diag::SLUA_TREE_BYTES
+                    ));
+                }
+                files.push((format!("{prefix}{name}"), len));
+            } else {
+                return Err(format!(
+                    "{} is not a file or a directory; the pinned tree holds neither links nor other entry types",
+                    entry.path().display()
+                ));
+            }
         }
     }
-    Ok(())
+    files.sort();
+    Ok(files)
 }
 
 fn refresh(dir: &Path) -> Result<(), String> {
@@ -585,7 +695,6 @@ fn extract(archive: &Path, dest: &Path) -> Result<(), String> {
 }
 
 fn is_gzip(path: &Path) -> Result<bool, String> {
-    use std::io::Read;
     let mut file = fs::File::open(path)
         .map_err(|error| format!("could not open {}: {error}", path.display()))?;
     let mut magic = [0u8; 2];
@@ -614,17 +723,31 @@ fn default_flags() -> Vec<String> {
     .collect()
 }
 
+/// True on a Windows MSVC host, the only Windows host the engine build
+/// configures with `cl`, `LUAU_EXTERN_C=OFF` and `/DLUA_USE_LONGJMP=1`
+/// (`crates/ferroan-scripting/build.rs` `host_layout`, the
+/// `("windows", "msvc")` arm). A Windows GNU host falls in that build's
+/// `("windows", _)` arm and takes `LUAU_EXTERN_C=ON` like every other host.
+///
+/// This task configures and runs CMake on the host it is built for, so the
+/// compile-time target environment is the distinction that applies here; the
+/// engine build reads the same two values from its build-script environment.
+fn windows_msvc() -> bool {
+    cfg!(all(target_os = "windows", target_env = "msvc"))
+}
+
 /// The flags the linked run adds to the primary set: the error-mode options
-/// the scripting build passes for the engine (D151). On Windows the engine
-/// build configures MSVC with `LUA_USE_LONGJMP=1` and `LUAU_EXTERN_C=OFF`;
-/// every other host gets `LUAU_EXTERN_C=ON`, which PUBLIC-defines
-/// `LUA_USE_LONGJMP=1` on `Luau.VM` (`CMakeLists.txt` 254–257 of the pin).
-/// The engine build also distinguishes a Windows GNU host, which its target
-/// environment reports and this host task does not; it gets the MSVC option
-/// set here, the common Windows configuration.
+/// the scripting build passes for the engine (D151). On a Windows MSVC host
+/// the engine build configures MSVC with `LUA_USE_LONGJMP=1` and
+/// `LUAU_EXTERN_C=OFF`; every other host, Windows GNU included, gets
+/// `LUAU_EXTERN_C=ON`, which PUBLIC-defines `LUA_USE_LONGJMP=1` on
+/// `Luau.VM` (`CMakeLists.txt` 254–257 of the pin). Forcing the MSVC option
+/// set on a GNU-only Windows host would ask CMake for a compiler that host
+/// does not have, and with both compilers installed it would check a
+/// configuration the engine build never produces (Q293 review).
 fn linked_flags() -> Vec<String> {
     let mut flags = default_flags();
-    if env::consts::OS == "windows" {
+    if windows_msvc() {
         flags.extend(
             [
                 "-DCMAKE_C_COMPILER=cl",
@@ -675,7 +798,17 @@ fn configure_and_build(src: &Path, build: &Path, flags: &[String]) -> Result<(),
     let jobs = std::thread::available_parallelism()
         .map(|n| n.get().to_string())
         .unwrap_or_else(|_| "1".to_string());
-    let marker = format!("{:?}\n{}\n{}", generator(), src.display(), flags.join("\n"));
+    // The marker names the generator CMake will actually use: `generator()`
+    // is `None` both when `CMAKE_GENERATOR` names one and when CMake's own
+    // default applies, so the environment value belongs in the marker too or
+    // two different configurations share one cache (Q293 review follow-up).
+    let marker = format!(
+        "{:?}\n{}\n{}\n{}",
+        generator(),
+        env::var("CMAKE_GENERATOR").unwrap_or_default(),
+        src.display(),
+        flags.join("\n")
+    );
     let marker_path = build.join(".ferroan-slua-conformance");
     let recorded = fs::read_to_string(&marker_path).ok();
     if recorded.as_deref() != Some(marker.as_str()) && build.exists() {
@@ -721,27 +854,36 @@ fn configure_and_build(src: &Path, build: &Path, flags: &[String]) -> Result<(),
     Ok(())
 }
 
+/// The linked run's reported result: the lines this task prints for it, and
+/// whether the unchanged doctest passed under the engine's error mode.
+struct LinkedRun {
+    lines: Vec<String>,
+    passed: bool,
+}
+
 /// The same unchanged sources, built and run once under the linked error
-/// mode the engine build selects for this host (Q293 review). A build or a
-/// run that cannot be produced is an error; a run that fails is the
-/// reported result, not this task's failure, because the unchanged doctest
-/// does not pass under the engine's error mode and the P4.28b gate must see
-/// that.
-fn linked_run(src: &Path, scratch: &Path) -> Result<Vec<String>, String> {
+/// mode the engine build selects for this target (Q293 review). A build or a
+/// run that cannot be produced is an error. A run that fails is *not* an
+/// error here: it is the reported result, kept separate from the tree-default
+/// verdict so the P4.28b gate can see both. `execute` is what turns a failed
+/// linked run into a failing command, because that row tests the `slua`
+/// build P4.1b links.
+fn linked_run(src: &Path, scratch: &Path) -> Result<LinkedRun, String> {
     let build = scratch.join("build-linked");
     configure_and_build(src, &build, &linked_flags())?;
     let binary = find_binary(&build)?;
     let report = run_one(&binary, &[], scratch, "linked", RUN_TIMEOUT)?;
-    let mode = if env::consts::OS == "windows" {
+    let mode = if windows_msvc() {
         "LUAU_EXTERN_C=OFF with LUA_USE_LONGJMP=1, the engine build's MSVC options"
     } else {
-        "LUAU_EXTERN_C=ON, as the engine build configures this host"
+        "LUAU_EXTERN_C=ON, as the engine build configures this target"
     };
+    let passed = report.status.success();
     let mut lines = vec![
         format!("the engine's error mode ({mode})"),
         format!("build: {} ({TARGET}, out of source)", build.display()),
     ];
-    if report.status.success() {
+    if passed {
         lines.push("the unchanged doctest passed there: exit 0".to_string());
     } else {
         lines.push(format!(
@@ -750,14 +892,14 @@ fn linked_run(src: &Path, scratch: &Path) -> Result<Vec<String>, String> {
         ));
     }
     lines.extend(summary_lines(&report));
-    if !report.status.success() {
+    if !passed {
         lines.extend(failure_excerpt(&report.stdout, &src.display().to_string()));
     }
     lines.push(format!(
         "full output: {}",
         scratch.join("linked.stdout.txt").display()
     ));
-    Ok(lines)
+    Ok(LinkedRun { lines, passed })
 }
 
 /// The one `Luau.Conformance` binary under the build directory.
@@ -851,10 +993,30 @@ fn list_cases(binary: &Path, scratch: &Path) -> Result<Vec<String>, String> {
     Ok(listed)
 }
 
-/// One run of the doctest binary, its output in files under `scratch`. Both
-/// captured streams are bounded while the child writes (`slua.output-bytes`):
-/// a run past the cap is stopped by handle, and the stdout file is checked
-/// again before it is read into memory.
+/// Why a run stopped.
+enum Stop {
+    /// The child exited; the carried status is the run's.
+    Exited(ExitStatus),
+    /// The run passed its wall-clock cap.
+    Timeout,
+    /// A captured stream passed `slua.output-bytes` while being consumed.
+    Overrun,
+    /// A captured stream could not be read or written.
+    Capture,
+    /// Waiting for the child failed.
+    Wait(String),
+}
+
+/// One run of the doctest binary, its output in files under `scratch`.
+///
+/// Neither stream is handed to the child as a file descriptor: both are read
+/// through `consume_capped` as the child writes them, so the byte cap is
+/// enforced while the bytes arrive and neither output file can grow past
+/// `slua.output-bytes`, and a child that exits between two polls is still
+/// caught because its streams are drained to the end (Q293 review). A reader
+/// that passes the cap raises `overrun`; the run is then stopped by handle.
+/// The two readers are scoped threads joined before this function returns, so
+/// no thread outlives the run.
 fn run_one(
     binary: &Path,
     args: &[&str],
@@ -871,65 +1033,156 @@ fn run_one(
     let mut child = Command::new(binary)
         .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::from(out_file))
-        .stderr(Stdio::from(err_file))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("could not start {}: {error}", binary.display()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| format!("{} started without a stdout pipe", binary.display()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| format!("{} started without a stderr pipe", binary.display()))?;
+    // The larger of the two streams' consumed bytes, so the refusal reads
+    // out what the child actually wrote rather than a fixed number.
+    let consumed = AtomicU64::new(0);
+    let failed = AtomicBool::new(false);
     let start = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if start.elapsed() > cap {
-                    // The child is this process's own; stop it by handle.
+    let mut stop = Stop::Capture;
+    std::thread::scope(|scope| {
+        let mut readers = Vec::new();
+        // The counters are borrowed, so both readers can raise them while the
+        // pipes and files they own are moved in.
+        let consumed_ref = &consumed;
+        let failed_ref = &failed;
+        readers.push(scope.spawn(move || {
+            consume_capped(stdout, out_file, consumed_ref, failed_ref, OUTPUT_MAX_BYTES)
+        }));
+        readers.push(scope.spawn(move || {
+            consume_capped(stderr, err_file, consumed_ref, failed_ref, OUTPUT_MAX_BYTES)
+        }));
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    stop = Stop::Exited(status);
+                    break;
+                }
+                Ok(None) => {
+                    if start.elapsed() > cap {
+                        // The child is this process's own; stop it by handle.
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        stop = Stop::Timeout;
+                        break;
+                    }
+                    if consumed.load(Ordering::Relaxed) > OUTPUT_MAX_BYTES
+                        || failed.load(Ordering::Relaxed)
+                    {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        stop = if failed.load(Ordering::Relaxed) {
+                            Stop::Capture
+                        } else {
+                            Stop::Overrun
+                        };
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(error) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!(
-                        "{} ran past {} seconds; it was stopped. See {}",
-                        binary.display(),
-                        cap.as_secs(),
-                        stdout_path.display()
-                    ));
+                    stop = Stop::Wait(format!("could not wait for {}: {error}", binary.display()));
+                    break;
                 }
-                if past_output_limit(&stdout_path)? || past_output_limit(&stderr_path)? {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!(
-                        "{} wrote past the {OUTPUT_MAX_BYTES} byte output limit {}; it was stopped. See {}",
-                        binary.display(),
-                        ferroan_diag::SLUA_OUTPUT_BYTES,
-                        stdout_path.display()
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(200));
             }
-            Err(error) => return Err(format!("could not wait for {}: {error}", binary.display())),
         }
-    };
-    Ok(RunReport {
-        status,
-        stdout: read_capped(&stdout_path)?,
-    })
-}
-
-/// True when a captured stream file is past the output limit; the limit is
-/// reported through ferroan-diag when it is. The check runs while the child
-/// writes, so the file stops growing near the cap.
-fn past_output_limit(path: &Path) -> Result<bool, String> {
-    match fs::metadata(path) {
-        Ok(meta) if meta.len() > OUTPUT_MAX_BYTES => {
+        // The child has exited or been stopped, so both pipes are closed and
+        // both readers finish; joining them here is what drains the last
+        // bytes a child that exited between two polls wrote. A capture that
+        // failed outranks an exit the readers could not finish.
+        let mut capture_failed = failed.load(Ordering::Relaxed);
+        for reader in readers {
+            if reader.join().is_err() {
+                capture_failed = true;
+            }
+        }
+        if capture_failed && matches!(stop, Stop::Exited(_)) {
+            stop = Stop::Capture;
+        }
+    });
+    match stop {
+        Stop::Exited(status) => Ok(RunReport {
+            status,
+            stdout: read_capped(&stdout_path)?,
+        }),
+        Stop::Timeout => Err(format!(
+            "{} ran past {} seconds; it was stopped. See {}",
+            binary.display(),
+            cap.as_secs(),
+            stdout_path.display()
+        )),
+        Stop::Overrun => {
+            let observed = consumed.load(Ordering::Relaxed);
             ferroan_diag::refuse(
                 ferroan_diag::SLUA_OUTPUT_BYTES,
                 ferroan_diag::Kind::Hard,
                 OUTPUT_MAX_BYTES,
-                meta.len(),
+                observed,
                 "slua conformance run output",
             );
-            Ok(true)
+            Err(format!(
+                "{} wrote past the {OUTPUT_MAX_BYTES} byte output limit {} with {observed} bytes consumed; it was stopped. See {}",
+                binary.display(),
+                ferroan_diag::SLUA_OUTPUT_BYTES,
+                stdout_path.display()
+            ))
         }
-        Ok(_) => Ok(false),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!("could not stat {}: {error}", path.display())),
+        Stop::Capture => Err(format!(
+            "could not capture the output of {}; see {} and {}",
+            binary.display(),
+            stdout_path.display(),
+            stderr_path.display()
+        )),
+        Stop::Wait(text) => Err(text),
+    }
+}
+
+/// Copy one captured stream into its file until the child closes it, stopping
+/// at `limit` bytes (`slua.output-bytes` in a run): the bytes past the cap are
+/// never written, and the stream's consumed count is folded into `consumed` so
+/// the caller stops the child and reads out what it wrote. A read or write
+/// error raises `failed` instead. Neither flag is set on the normal path.
+fn consume_capped<R: Read>(
+    mut pipe: R,
+    mut file: fs::File,
+    consumed: &AtomicU64,
+    failed: &AtomicBool,
+    limit: u64,
+) {
+    let mut buffer = [0u8; 8192];
+    let mut total: u64 = 0;
+    loop {
+        let read = match pipe.read(&mut buffer) {
+            Ok(0) => return,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                failed.store(true, Ordering::Relaxed);
+                return;
+            }
+        };
+        total += read as u64;
+        consumed.fetch_max(total, Ordering::Relaxed);
+        if total > limit {
+            return;
+        }
+        if file.write_all(&buffer[..read]).is_err() {
+            failed.store(true, Ordering::Relaxed);
+            return;
+        }
     }
 }
 
@@ -1038,4 +1291,193 @@ fn cut_line(line: &str) -> String {
         cut.push_str("...");
     }
     cut
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scratch tree under the system temporary directory, removed on the
+    /// way out. The name carries the process id and a counter so two tests
+    /// in one run cannot share it.
+    struct ScratchTree(PathBuf);
+
+    impl ScratchTree {
+        fn new(tag: &str) -> ScratchTree {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let index = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "ferroan-slua-conformance-{tag}-{}-{index}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path)
+                .unwrap_or_else(|error| panic!("could not create {}: {error}", path.display()));
+            ScratchTree(path)
+        }
+
+        fn write(&self, relative: &str, bytes: &[u8]) {
+            let path = self.0.join(relative);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap_or_else(|error| {
+                    panic!("could not create {}: {error}", parent.display())
+                });
+            }
+            fs::write(&path, bytes)
+                .unwrap_or_else(|error| panic!("could not write {}: {error}", path.display()));
+        }
+    }
+
+    impl Drop for ScratchTree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The scheme the previous fingerprint used: each file's path, a zero
+    /// byte, then its bytes, concatenated. Kept here only to show what the
+    /// review found wrong with it.
+    fn unframed_digest(files: &[(String, Vec<u8>)]) -> String {
+        let mut hasher = Sha256::new();
+        for (relative, bytes) in files {
+            hasher.update(relative.as_bytes());
+            hasher.update([0]);
+            hasher.update(bytes);
+        }
+        let digest = hasher.finalize();
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// Two different trees whose files the old scheme hashed to one byte
+    /// stream: two files `a`=`b` and `c`=`d`, against the single file `a`
+    /// whose bytes are `b`, `c`, a zero byte and `d`. The manifest records
+    /// each file's length and its own digest, so the two now differ
+    /// (Q293 review).
+    #[test]
+    fn the_manifest_separates_layouts_the_old_scheme_conflated() {
+        let old = [
+            ("a".to_string(), b"b".to_vec()),
+            ("c".to_string(), b"d".to_vec()),
+        ];
+        let other = [("a".to_string(), b"bc\0d".to_vec())];
+        assert_eq!(
+            unframed_digest(&old),
+            unframed_digest(&other),
+            "the two layouts are meant to share one byte stream"
+        );
+
+        let first = ScratchTree::new("layout-a");
+        first.write("a", b"b");
+        first.write("c", b"d");
+        let second = ScratchTree::new("layout-b");
+        second.write("a", b"bc\0d");
+
+        let first_fingerprint = tree_fingerprint(&first.0).expect("fingerprint of the first tree");
+        let second_fingerprint =
+            tree_fingerprint(&second.0).expect("fingerprint of the second tree");
+        assert_ne!(first_fingerprint, second_fingerprint);
+    }
+
+    /// One changed byte of one file changes the fingerprint, and moving a
+    /// file into a subdirectory changes it too: the manifest covers the whole
+    /// tree, not only the doctest file the row names.
+    #[test]
+    fn the_manifest_covers_every_file_of_the_tree() {
+        let base = ScratchTree::new("manifest-base");
+        base.write("CMakeLists.txt", b"cmake");
+        base.write(TEST_FILE, b"TEST_CASE(\"lljson\")");
+        let before = tree_fingerprint(&base.0).expect("fingerprint of the base tree");
+
+        let edited = ScratchTree::new("manifest-edited");
+        edited.write("CMakeLists.txt", b"cmake");
+        edited.write(TEST_FILE, b"TEST_CASE(\"lljson\")X");
+        let after = tree_fingerprint(&edited.0).expect("fingerprint of the edited tree");
+        assert_ne!(before, after);
+
+        let moved = ScratchTree::new("manifest-moved");
+        moved.write("tests/CMakeLists.txt", b"cmake");
+        moved.write("tests/SLConformance.test.cpp", b"TEST_CASE(\"lljson\")");
+        let relocated = tree_fingerprint(&moved.0).expect("fingerprint of the moved tree");
+        assert_ne!(before, relocated);
+    }
+
+    /// A stream is bounded while it is consumed, not after the child has
+    /// written it: the reader stops at the chunk that crosses the limit, the
+    /// captured file never grows past the limit, and the readout carries what
+    /// the stream had produced by then (Q293 review).
+    #[test]
+    fn a_captured_stream_stops_at_its_limit_while_it_is_read() {
+        let scratch = ScratchTree::new("stream");
+        let path = scratch.0.join("stream.txt");
+        let file = fs::File::create(&path).expect("create the captured file");
+        let consumed = AtomicU64::new(0);
+        let failed = AtomicBool::new(false);
+        // Twenty thousand bytes of source against a limit just past one
+        // 8192-byte chunk: the reader writes the first chunk, stops at the
+        // second, and never sees the rest of the stream.
+        let source = std::io::repeat(b'x').take(20_000);
+        consume_capped(source, file, &consumed, &failed, 8_200);
+        assert!(
+            !failed.load(Ordering::Relaxed),
+            "a stream past its limit is not a capture failure"
+        );
+        assert_eq!(
+            consumed.load(Ordering::Relaxed),
+            16_384,
+            "the reader stopped at the chunk that crossed the limit"
+        );
+        let written = fs::metadata(&path).expect("stat the captured file").len();
+        assert_eq!(
+            written, 8_192,
+            "the captured file holds the chunks under the limit"
+        );
+    }
+
+    /// A stream that ends inside its limit is captured whole and raises
+    /// nothing.
+    #[test]
+    fn a_captured_stream_under_its_limit_is_read_to_the_end() {
+        let scratch = ScratchTree::new("stream-under");
+        let path = scratch.0.join("stream.txt");
+        let file = fs::File::create(&path).expect("create the captured file");
+        let consumed = AtomicU64::new(0);
+        let failed = AtomicBool::new(false);
+        consume_capped(
+            std::io::repeat(b'y').take(100),
+            file,
+            &consumed,
+            &failed,
+            OUTPUT_MAX_BYTES,
+        );
+        assert!(!failed.load(Ordering::Relaxed));
+        assert_eq!(consumed.load(Ordering::Relaxed), 100);
+        assert_eq!(
+            fs::metadata(&path).expect("stat the captured file").len(),
+            100
+        );
+    }
+
+    /// The walk refuses a tree with more entries than `slua.tree-entries`
+    /// allows, and one file past `slua.source-file-bytes`, before it reads
+    /// anything: both bounds are checked while the tree is enumerated.
+    #[test]
+    fn the_walk_refuses_a_tree_past_its_bounds() {
+        let wide = ScratchTree::new("walk-wide");
+        for index in 0..=TREE_MAX_ENTRIES {
+            wide.write(&format!("f{index:05}"), b"x");
+        }
+        let error = tree_fingerprint(&wide.0).expect_err("a tree past the entry limit");
+        assert!(
+            error.contains(ferroan_diag::SLUA_TREE_ENTRIES),
+            "the refusal names the limit: {error}"
+        );
+
+        let tall = ScratchTree::new("walk-tall");
+        tall.write("big.bin", &vec![b'x'; SOURCE_FILE_MAX_BYTES as usize + 1]);
+        let error = tree_fingerprint(&tall.0).expect_err("a file past the per-file limit");
+        assert!(
+            error.contains(ferroan_diag::SLUA_SOURCE_FILE_BYTES),
+            "the refusal names the limit: {error}"
+        );
+    }
 }
