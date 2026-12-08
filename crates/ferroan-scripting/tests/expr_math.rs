@@ -50,11 +50,12 @@ fn the_math_cases_match_the_phlox_recording() {
     let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
     let text = include_str!("../../../fixtures/script-oracle/expr.txt");
     let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
+    let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
     let script = include_str!("../../../fixtures/script-oracle/expr.lsl");
     let cases = include_str!("../../../fixtures/script-oracle/expr-cases.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
 
-    // The recording is of this script, and the digest covers all four
+    // The recording is of this script, and the digest covers all five
     // recordings.
     let mut script_hash: Option<String> = None;
     let mut queue: Option<usize> = None;
@@ -92,9 +93,9 @@ fn the_math_cases_match_the_phlox_recording() {
     );
     assert_eq!(queue, Some(0), "the recording left events in the queue");
     assert_eq!(
-        sha256_hex(format!("{defaults}{flood}{text}{reset}").as_bytes()),
+        sha256_hex(format!("{defaults}{flood}{text}{reset}{permissions}").as_bytes()),
         digest.trim(),
-        "the digest does not cover the four recordings"
+        "the digest does not cover the five recordings"
     );
 
     let case_lines: Vec<(&str, &str)> = cases
