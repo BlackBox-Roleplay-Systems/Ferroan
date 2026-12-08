@@ -956,6 +956,10 @@ internal static class Program
     /// behavior the recording must tell apart: the six alphabets in both directions and validate,
     /// the caught <c>ascii</c> decode error, the empty codec, an unknown codec, the length sleeps and
     /// a length sleep a shout replaces, and the input-codec path including the null it leaves. The
+    /// uuid validate cases also pin the permissive group prefixes the pin's golden vectors record
+    /// (<c>0x</c> and <c>+</c> accepted inside a fixed-width group, <c>-</c> and a 32-character
+    /// <c>0X</c> refused), the 32-hex uuid decode the <c>pad_dashes</c> slice throws on, the base64
+    /// whitespace skip with its odd trailing byte, and a lone lower surrogate's substitution. The
     /// inputs and the throws that leave the call are the pin's own golden vectors where one matches.
     /// </summary>
     private static readonly CodecCase[] CodecCases =
@@ -993,6 +997,14 @@ internal static class Program
         new(31, "b4k-decode", "base4096", 0, "日本", null, 0, Array.Empty<object>()),
         new(32, "inp-int-value", "base64", 1, "48656c6c6f", null, 0, new object[] { "input codec", 7 }),
         new(33, "length-16000", "base16", 1, null, "ascii", 16000, Array.Empty<object>()),
+        new(34, "uuid-validate-0x-prefix", "uuid", 2, "0x000000-0000-0000-0000-000000000000", null, 0, Array.Empty<object>()), // golden 336
+        new(35, "uuid-validate-plus-prefix", "uuid", 2, "+0000000-0000-0000-0000-000000000000", null, 0, Array.Empty<object>()), // golden 337
+        new(36, "uuid-validate-minus-prefix", "uuid", 2, "-0000000-0000-0000-0000-000000000000", null, 0, Array.Empty<object>()), // golden 338
+        new(37, "uuid-validate-32hex", "uuid", 2, "abcdefABCDEF0123456789abcdefABCD", null, 0, Array.Empty<object>()), // golden 341
+        new(38, "uuid-validate-0x-32", "uuid", 2, "0X000000000000000000000000000000", null, 0, Array.Empty<object>()), // golden 335
+        new(39, "uuid-decode-32hex", "uuid", 0, "61006200630064006500660067006800", null, 0, Array.Empty<object>()), // golden 287
+        new(40, "b64-decode-whitespace", "base64", 0, " Zm9v\n", null, 0, Array.Empty<object>()), // golden 368
+        new(41, "b64-decode-lone-low", "base64", 0, "ANw=", null, 0, Array.Empty<object>()), // the bytes 00 DC: a lone U+DC00, no golden vector
     };
 
     /// <summary>

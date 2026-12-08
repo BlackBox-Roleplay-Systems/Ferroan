@@ -1553,7 +1553,7 @@ mod tests {
             "the recording was captured on the Phlox engine"
         );
         let cases = parse_recording(&text);
-        assert_eq!(cases.len(), 33, "the recording carries the row's cases");
+        assert_eq!(cases.len(), 41, "the recording carries the row's cases");
         for case in &cases {
             let mut host = RecordingHost::default();
             let result =
