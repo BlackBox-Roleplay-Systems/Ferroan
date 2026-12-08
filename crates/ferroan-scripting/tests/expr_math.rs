@@ -271,6 +271,13 @@ fn the_scheduled_script_float_bits_match_the_pinned_methods() {
             );
             continue;
         }
+        if let Some(platform) = line.strip_prefix("platform ") {
+            assert_eq!(
+                platform, "linux-x86_64",
+                "the bits recording is not of this platform"
+            );
+            continue;
+        }
         let mut words = line.split(' ');
         let name = words.next().unwrap();
         let bits = words.next().unwrap();

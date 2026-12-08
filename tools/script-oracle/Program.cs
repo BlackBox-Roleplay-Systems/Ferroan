@@ -34,7 +34,10 @@
 //                Linux x86-64, the platform the review compares bits on.
 //
 // digest.txt is SHA-256 of default.txt, flood.txt, expr.txt and reset.txt joined.
-// expr-bits.txt is not in the digest; verify compares it byte for byte.
+// expr-bits.txt is not in the digest; verify compares it byte for byte. The
+// file's second line records the platform it was taken on (linux-x86_64):
+// the hardware sqrt's NaN sign is the platform's, so on another platform
+// generate keeps the committed file and verify skips the comparison.
 // --yengine stands YEngine up first, as a region running both engines does; the
 // files must not change.
 
@@ -44,6 +47,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using InWorldz.Phlox.Tests;
@@ -336,12 +340,62 @@ internal static class Program
     /// expr-bits.txt: the pin and one case name with the ten lowercase hex
     /// float32 bits, in list order. No scene is started.
     /// </summary>
+    /// <summary>
+    /// This host in the form the bits recording names it. The hardware
+    /// sqrt's NaN sign is the platform's — .NET's Math.Sqrt is the hardware
+    /// sqrt with no domain check — so expr-bits.txt records where it was
+    /// taken and the tool guards that file on any other platform.
+    /// </summary>
+    private static string HostPlatform()
+    {
+        string os = RuntimeInformation.IsOSPlatform(OSPlatform.Linux)
+            ? "linux"
+            : RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+                ? "osx"
+                : RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+                    ? "windows"
+                    : RuntimeInformation.OSDescription;
+        string arch = RuntimeInformation.OSArchitecture switch
+        {
+            Architecture.X64 => "x86_64",
+            Architecture.Arm64 => "aarch64",
+            _ => RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant(),
+        };
+        return os + "-" + arch;
+    }
+
+    /// <summary>
+    /// The platform the expr-bits.txt already on disk records on its second
+    /// line, or null when the file is missing or carries no platform line.
+    /// </summary>
+    private static string RecordedPlatform(string path)
+    {
+        try
+        {
+            using var reader = new StreamReader(path);
+            string pin = reader.ReadLine();
+            string platform = reader.ReadLine();
+            if (pin != null && pin.StartsWith("pin ") && platform != null && platform.StartsWith("platform "))
+            {
+                return platform.Substring("platform ".Length);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+        return null;
+    }
+
     private static string RunExprBits(string revision)
     {
         var api = (Phlox.ScriptEngine.ILSLSystemAPI)RuntimeHelpers.GetUninitializedObject(
             typeof(Phlox.ScriptEngine.LSLSystemAPI));
         var sb = new StringBuilder();
         Line(sb, "pin " + revision);
+        Line(sb, "platform " + HostPlatform());
         foreach (var (name, call) in ExprBitCases)
         {
             Line(sb, name + " " + BitConverter.SingleToUInt32Bits(call(api)).ToString("x8"));
@@ -410,7 +464,19 @@ internal static class Program
         if (action == "generate")
         {
             Directory.CreateDirectory(directory);
-            foreach (var (name, bytes) in files) File.WriteAllBytes(Path.Combine(directory, name), bytes);
+            foreach (var (name, bytes) in files)
+            {
+                if (name == "expr-bits.txt")
+                {
+                    string recorded = RecordedPlatform(Path.Combine(directory, name));
+                    if (recorded != null && recorded != HostPlatform())
+                    {
+                        Console.WriteLine($"script oracle: expr-bits.txt was recorded on {recorded}; this host is {HostPlatform()} — keeping the committed file");
+                        continue;
+                    }
+                }
+                File.WriteAllBytes(Path.Combine(directory, name), bytes);
+            }
             Console.WriteLine($"script oracle: wrote {directory} ({digest.Trim()})");
             return 0;
         }
@@ -418,6 +484,15 @@ internal static class Program
         foreach (var (name, bytes) in files)
         {
             string path = Path.Combine(directory, name);
+            if (name == "expr-bits.txt")
+            {
+                string recorded = RecordedPlatform(path);
+                if (recorded != null && recorded != HostPlatform())
+                {
+                    Console.WriteLine($"script oracle: expr-bits.txt was recorded on {recorded}; this host is {HostPlatform()} — skipping the bits comparison");
+                    continue;
+                }
+            }
             if (!SameBytes(path, bytes))
             {
                 Console.Error.WriteLine($"script oracle: {name} differs from this run");
