@@ -17,9 +17,12 @@
 //                record each posted event carries, beside what the script's
 //                llDetected* getters read of it.
 //   listens.txt  P4.19c's listen recording: the filter chain Phlox applies in
-//                order (channel, then distance, then name, key and message), a
-//                prim not hearing itself, the 64, 1000 and 20 caps, a refused
-//                65th listen, and a speaker exactly at the range not heard.
+//                order (channel, then distance, then name, key and message) -
+//                its order shown by the timeout probe, since the checks'
+//                deliveries alone are the same under any order - a prim not
+//                hearing itself, the 64, 1000 and 20 caps, a refused 65th
+//                listen kept as its own return, and a speaker exactly at the
+//                range not heard.
 //
 // digest.txt is SHA-256 of default.txt, flood.txt, detect.txt and listens.txt joined.
 // --yengine stands YEngine up first, as a region running both engines does; the
@@ -192,6 +195,55 @@ internal static class Program
         sb.Append("    }\n}\n");
         return sb.ToString();
     }
+
+    // The order probe (P4.19c): the checks in DeliverChat are pure predicates
+    // and delivery is their conjunction, so every permutation of channel,
+    // distance, name, key and message predicts the same deliveries - the
+    // recording's five heard lines cannot show the order. The name and message
+    // checks do leave a side effect when their osListenRegex times out:
+    // RegexMatches switches the listener off and the owner is told once
+    // (PhloxListenManager 619-642). So the probe holds the pin's own timing
+    // case (ListenRegexTimeoutTests' Evil pattern and its 30-a Victim input)
+    // as a message regex and a name regex, and speaks it from one speaker
+    // beyond the say range and one inside it: the far speaker's lines refused
+    // at the distance check leave both probe listeners active and unshouted -
+    // the distance check ran before them - and the near speaker's lines time
+    // both regexes out. The speakers are named with the input and say it, so
+    // either check that runs times out on them. The key check and the exact
+    // comparisons are pure: no recording can order them, and the probe does
+    // not try.
+    private const string ProbeEvil = "(a+)+$";
+    private static readonly string ProbeInput = new string('a', 30) + "!";
+    private const int ProbeMessageChannel = 41;
+    private const int ProbeNameChannel = 42;
+    private const int DebugChannel = 0x7FFFFFFF;
+
+    private static readonly UUID ProbeListenerId = new("00000000-0000-0000-0000-00000000dddd");
+    private static readonly UUID ProbeFarId = new("00000000-0000-0000-0000-00000000eeee");
+    private static readonly UUID ProbeNearId = new("00000000-0000-0000-0000-00000000ffff");
+    private static readonly Vector3 ProbeFarAt = new(12.5f, 65f, 23f);
+    private static readonly Vector3 ProbeNearAt = new(12.5f, 45f, 23f);
+
+    // The probe listener's script: a message regex on 41 and a name regex on
+    // 42, and the handles it reports. The probe speakers - one beyond the say
+    // range, one inside it - are each named with the input and say it on both
+    // channels.
+    private static string ProbeScript() =>
+        "// P4.19c's order probe: the name and message regexes that time out.\n"
+        + "default\n{\n    state_entry()\n    {\n"
+        + "        integer m = osListenRegex(" + ProbeMessageChannel + ", \"\", NULL_KEY, \"" + ProbeEvil + "\", OS_LISTEN_REGEX_MESSAGE);\n"
+        + "        integer n = osListenRegex(" + ProbeNameChannel + ", \"" + ProbeEvil + "\", NULL_KEY, \"\", OS_LISTEN_REGEX_NAME);\n"
+        + "        llSay(0, \"probe m=\" + (string)m + \" n=\" + (string)n);\n"
+        + "    }\n"
+        + "    listen(integer channel, string name, key id, string message)\n    {\n    }\n"
+        + "}\n";
+
+    private static string ProbeSpeakerScript() =>
+        "default\n{\n    state_entry()\n    {\n"
+        + "        llSay(" + ProbeMessageChannel + ", \"" + ProbeInput + "\");\n"
+        + "        llSay(" + ProbeNameChannel + ", \"" + ProbeInput + "\");\n"
+        + "    }\n"
+        + "}\n";
 
     // The cap fill: 64 llListen calls, one over the 64 the shipped ini sets,
     // then a 65th whose own return the file keeps. Scripts 1 to 15 take all
@@ -662,14 +714,17 @@ internal static class Program
     // at the code defaults (whisper 10, say 20, shout 100), so the harness
     // leaves that section out and the run reads the effective numbers back.
     //
-    // Two harnesses. The first: the listener prim holds four listens, one
+    // Three harnesses. The first: the listener prim holds four listens, one
     // filter each over the plain channel; four speaker prims speak at it in
     // turn (the listener's own say on its own channel is the self case); then
     // the rate cap, with the manager's own test seam pinning the rate window.
-    // The second fills the region cap: sixteen scripts of 64 llListen calls
-    // plus one over the cap, the last starting at the 960 the first fifteen
-    // hold and ending at 1000, and each script's report carries the 65th
-    // call's own return.
+    // The second is the order probe: a listener holding the pin's timing case
+    // as regexes on the name and message checks, a speaker beyond the say
+    // range whose lines the distance check refuses before them, and one inside
+    // the range whose lines time them out. The third fills the region cap:
+    // sixteen scripts of 64 llListen calls plus one over the cap, the last
+    // starting at the 960 the first fifteen hold and ending at 1000, and each
+    // script's report carries the 65th call's own return.
     private static string RunListens(string revision, bool yengine)
     {
         string engine;
@@ -793,6 +848,85 @@ internal static class Program
         foreach (string line in listenLines) Line(sb, line);
         Line(sb, "rate " + BurstMessages + " " + PhloxListenManager.DefaultMaxListenEventsPerSecond + " " + dropped);
 
+        // The order probe, on a harness of its own: the listener holds the
+        // pin's own timing case as a message regex on 41 and a name regex on
+        // 42, the far speaker is beyond the say range and the near speaker
+        // inside it, and both are named with the input and say it. The
+        // delivery is synchronous on the speaking thread, so each listener's
+        // state is final when its speaker waits: if the engine reached the
+        // name or message check before the distance check, the far speaker's
+        // lines would time a regex out.
+        var probeLines = new List<string>();
+        using (var probe = new SchedulerHarness(ProbeListenCaps, withYEngine: yengine))
+        {
+            RequireEngines(probe, yengine);
+            var probeListen = probe.Engine.ListenManager;
+            var probePart = AddPrim(probe, "Regexe", ProbeListenerId, ListenerAt);
+            UUID probeItem = probe.RezScriptInto(probePart, ProbeScript());
+            var probeTap = new EventTap(probe, probeItem);
+            if (!probeTap.PumpUntil(() => probeTap.Finished(SupportedEventList.Events.STATE_ENTRY)
+                    && probe.RunStateOf(probeItem) == "Waiting", Cap))
+                throw new InvalidOperationException("the probe script did not finish state_entry: " + probe.Diagnose(probeItem));
+            if (probeListen.ListenCount != 2)
+                throw new InvalidOperationException("the probe holds " + probeListen.ListenCount + " listens, not 2");
+            // The handles the probe script reports, kept as they come.
+            string report = null;
+            foreach (var said in probe.SaidOn)
+                if (said.Channel == 0 && said.Message != null && said.Message.StartsWith("probe m="))
+                {
+                    report = said.Message;
+                    break;
+                }
+            int probeMessageHandle;
+            int probeNameHandle;
+            string[] handles = report?.Split(' ') ?? Array.Empty<string>();
+            if (handles.Length != 3 || !handles[1].StartsWith("m=") || !handles[2].StartsWith("n=")
+                || !int.TryParse(handles[1].Substring(2), out probeMessageHandle)
+                || !int.TryParse(handles[2].Substring(2), out probeNameHandle)
+                || probeMessageHandle <= 0 || probeNameHandle <= 0)
+                throw new InvalidOperationException("the probe script reported '" + (report ?? "nothing") + "'");
+
+            probeLines.Add("probe listener Regexe " + ProbeListenerId + " at " + V(ListenerAt));
+            probeLines.Add("probe speaker far " + ProbeFarId + " at " + V(ProbeFarAt));
+            probeLines.Add("probe speaker near " + ProbeNearId + " at " + V(ProbeNearAt));
+            probeLines.Add("probe evil " + Hex(Encoding.UTF8.GetBytes(ProbeEvil)));
+            probeLines.Add("probe input " + Hex(Encoding.UTF8.GetBytes(ProbeInput)));
+            probeLines.Add("probe chat far " + ProbeMessageChannel + " " + Hex(Encoding.UTF8.GetBytes(ProbeInput)));
+            probeLines.Add("probe chat far " + ProbeNameChannel + " " + Hex(Encoding.UTF8.GetBytes(ProbeInput)));
+            probeLines.Add("probe chat near " + ProbeMessageChannel + " " + Hex(Encoding.UTF8.GetBytes(ProbeInput)));
+            probeLines.Add("probe chat near " + ProbeNameChannel + " " + Hex(Encoding.UTF8.GetBytes(ProbeInput)));
+            probeLines.Add("probe handles " + probeMessageHandle + " " + probeNameHandle);
+
+            // The far speaker, beyond the say range: if the distance check runs
+            // first, neither regex runs, both listeners stay active and nothing
+            // is shouted.
+            var farPart = AddPrim(probe, ProbeInput, ProbeFarId, ProbeFarAt);
+            UUID farItem = probe.RezScriptInto(farPart, ProbeSpeakerScript());
+            if (!probeTap.PumpUntil(() => probe.RunStateOf(farItem) == "Waiting", Cap))
+                throw new InvalidOperationException("the far speaker did not finish: " + probe.Diagnose(farItem));
+            // A fixed window: a refused far line stays refused and unshouted.
+            probeTap.PumpFor(TimeSpan.FromMilliseconds(250));
+            int farNotices = probe.SaidOn.Count(s => s.Channel == DebugChannel);
+            probeLines.Add("probe far " + probeMessageHandle + " " + ProbeState(probeListen.IsActive(probeItem, probeMessageHandle))
+                + " " + probeNameHandle + " " + ProbeState(probeListen.IsActive(probeItem, probeNameHandle))
+                + " notices " + farNotices);
+
+            // The near speaker, inside the say range: both regexes run and time
+            // out, each switch off its listener and shout the pin's notice.
+            var nearPart = AddPrim(probe, ProbeInput, ProbeNearId, ProbeNearAt);
+            UUID nearItem = probe.RezScriptInto(nearPart, ProbeSpeakerScript());
+            if (!probeTap.PumpUntil(() => probe.RunStateOf(nearItem) == "Waiting", Cap))
+                throw new InvalidOperationException("the near speaker did not finish: " + probe.Diagnose(nearItem));
+            probeTap.PumpFor(TimeSpan.FromMilliseconds(250));
+            var notices = probe.SaidOn.Where(s => s.Channel == DebugChannel).Select(s => s.Message).ToArray();
+            probeLines.Add("probe near " + probeMessageHandle + " " + ProbeState(probeListen.IsActive(probeItem, probeMessageHandle))
+                + " " + probeNameHandle + " " + ProbeState(probeListen.IsActive(probeItem, probeNameHandle))
+                + " notices " + notices.Length);
+            foreach (string notice in notices)
+                probeLines.Add("probe notice " + Hex(Encoding.UTF8.GetBytes(notice ?? string.Empty)));
+        }
+        foreach (string line in probeLines) Line(sb, line);
+
         // The region cap, on a harness of its own: sixteen scripts of 64
         // llListen calls plus one over the cap, the region already holding
         // nothing.
@@ -837,12 +971,25 @@ internal static class Program
         ll.Set("max_listens_per_script", "64");
     }
 
+    /// <summary>The shipped caps, plus the OSSL level the probe's osListenRegex
+    /// needs: it is a Low-threat function and the shipped gate (VeryLow) refuses
+    /// it, which the pin's own ListenRegexTimeoutTests raises the level for.</summary>
+    private static void ProbeListenCaps(IConfigSource config)
+    {
+        ShippedListenCaps(config);
+        config.AddConfig("OSSL").Set("OSFunctionThreatLevel", "Severe");
+    }
+
     private static void RequireShippedCaps(PhloxListenManager listen)
     {
         if (listen.MaxListensPerScript != 64 || listen.MaxListensPerRegion != 1000
             || listen.MaxListenEventsPerSecond != PhloxListenManager.DefaultMaxListenEventsPerSecond)
             throw new InvalidOperationException("the engine's listen caps are not the shipped 64, 1000 and 20");
     }
+
+    /// <summary>What the manager says a probe listen is: active, switched off, or gone.</summary>
+    private static string ProbeState(bool? active)
+        => active == null ? "gone" : active.Value ? "active" : "disabled";
 
     private static int Distance(PhloxEngine engine, string field)
         => (int)engine.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(engine)!;

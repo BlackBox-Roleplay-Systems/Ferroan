@@ -9,7 +9,13 @@
 //! order - channel, then distance, then name, key and message
 //! (`PhloxListenManager.DeliverChat`) - a prim not hearing itself, the 64,
 //! 1000 and 20 caps, a refused 65th listen, and a speaker exactly at the
-//! range not heard (the range test is `>=` on the squared distance).
+//! range not heard (the range test is `>=` on the squared distance). The
+//! chain's order is shown from the side effects the checks leave: the order
+//! probe's far speaker says what would time out the probe's name and message
+//! regexes, and both probe listeners staying active with no notice shows the
+//! distance check ran before them, while the same speakers from inside the
+//! range time both out (`PhloxListenManager.RegexMatches`). The key check and
+//! the exact comparisons are pure, and no recording can order them.
 //!
 //! P4.7 (Q241) implements the listens against this file, and its expected
 //! values are the recording. This test matches the file now: the digest
@@ -87,8 +93,10 @@ mod tests {
 
     /// P4.19c's listens recording against the row: what Phlox delivered under
     /// the shipped caps, and the numbers the row names. The expected numbers
-    /// are the recording; the row itself gives the filter order, the caps,
-    /// the refused 65th listen and the exact-range refusal.
+    /// are the recording; the row itself gives the filter order - shown by the
+    /// order probe's timeouts, since the checks' delivery alone is the same
+    /// under any order - the caps, the refused 65th listen and its kept -1,
+    /// and the exact-range refusal.
     #[test]
     fn the_listens_recording_matches_the_p4_19c_row() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
@@ -117,6 +125,19 @@ mod tests {
         let mut fills: Vec<(i64, i64, i64, i64)> = Vec::new();
         let mut listens = None;
         let mut queue = None;
+        // The order probe's recording: the prims, the pin's timing case, the
+        // chats it carried, the handles the registrations returned, what each
+        // stage left the two probe listeners, and the notices they shouted.
+        let mut probe_listener_at = None;
+        let mut probe_far_at = None;
+        let mut probe_near_at = None;
+        let mut probe_evil: Option<String> = None;
+        let mut probe_input: Option<String> = None;
+        let mut probe_chats: Vec<(String, i64, String)> = Vec::new();
+        let mut probe_handles: Option<(i64, i64)> = None;
+        let mut probe_far: Option<(i64, String, i64, String, i64)> = None;
+        let mut probe_near: Option<(i64, String, i64, String, i64)> = None;
+        let mut probe_notices: Vec<String> = Vec::new();
         for line in text.lines() {
             let words: Vec<&str> = line.split(' ').collect();
             match words.as_slice() {
@@ -184,6 +205,44 @@ mod tests {
                 )),
                 ["listens", total] => listens = Some(*total),
                 ["queue", left] => queue = Some(*left),
+                // The order probe: the pin's own timing case (a name and a
+                // message regex that time out) shows which checks the engine
+                // reaches, from the side effects they leave.
+                ["probe", "listener", _name, _id, "at", ..] => {
+                    probe_listener_at = Some(position(&words[5..]));
+                }
+                ["probe", "speaker", "far", _id, "at", ..] => {
+                    probe_far_at = Some(position(&words[5..]));
+                }
+                ["probe", "speaker", "near", _id, "at", ..] => {
+                    probe_near_at = Some(position(&words[5..]));
+                }
+                ["probe", "evil", hex] => probe_evil = Some(unhex(hex)),
+                ["probe", "input", hex] => probe_input = Some(unhex(hex)),
+                ["probe", "chat", role, channel, hex] => probe_chats.push((
+                    (*role).to_owned(),
+                    channel.parse().unwrap(),
+                    unhex(hex),
+                )),
+                ["probe", "handles", message, name] => probe_handles = Some((
+                    message.parse().unwrap(),
+                    name.parse().unwrap(),
+                )),
+                ["probe", "far", m, m_state, n, n_state, "notices", refused] => probe_far = Some((
+                    m.parse().unwrap(),
+                    (*m_state).to_owned(),
+                    n.parse().unwrap(),
+                    (*n_state).to_owned(),
+                    refused.parse().unwrap(),
+                )),
+                ["probe", "near", m, m_state, n, n_state, "notices", refused] => probe_near = Some((
+                    m.parse().unwrap(),
+                    (*m_state).to_owned(),
+                    n.parse().unwrap(),
+                    (*n_state).to_owned(),
+                    refused.parse().unwrap(),
+                )),
+                ["probe", "notice", hex] => probe_notices.push(unhex(hex)),
                 _ => panic!("unknown line in listens.txt: {line}"),
             }
         }
@@ -237,7 +296,9 @@ mod tests {
 
         // The filter chain, in the order Phlox applies it: channel, then
         // distance, then name, key and message. The five heard lines are
-        // exactly the lines the filters let through, in delivery order.
+        // exactly the lines the filters let through, in delivery order; the
+        // order itself is the order probe's evidence below, since these lines
+        // alone are the same under any order of the checks.
         assert_eq!(
             heard,
             vec![
@@ -329,6 +390,107 @@ mod tests {
             distance(inside.2, listener_at) < say_range,
             "the Inside speaker is not inside the range"
         );
+
+        // The order probe: the distance check is the chain's check whose order
+        // the recording can show, because the name and message checks leave a
+        // side effect when their regex times out (PhloxListenManager.RegexMatches
+        // switches the listener off and the owner is told once). The far speaker
+        // is beyond the say range and the near speaker inside it, both named with
+        // the input the pin's own timing case uses (ListenRegexTimeoutTests' Evil
+        // pattern and its 30-a Victim input). If the engine reached the name or
+        // message check before the distance check, the far speaker's say would
+        // time a regex out; the far stage shows both probe listeners still active
+        // and no notice, and the near stage times both out with the pin's notice.
+        // The key check and the exact name and message comparisons are pure, and
+        // no recording can order them.
+        assert_eq!(
+            probe_evil.as_deref(),
+            Some("(a+)+$"),
+            "the probe does not run the pin's timing pattern"
+        );
+        assert_eq!(
+            probe_input.as_deref(),
+            Some(format!("{}!", "a".repeat(30)).as_str()),
+            "the probe does not run the pin's timing input"
+        );
+        let probe_at = probe_listener_at.expect("the recording has no probe listener");
+        let probe_far_at = probe_far_at.expect("the recording has no probe far speaker");
+        let probe_near_at = probe_near_at.expect("the recording has no probe near speaker");
+        assert!(
+            distance(probe_far_at, probe_at) >= say_range,
+            "the probe far speaker is not beyond the say range"
+        );
+        assert!(
+            distance(probe_near_at, probe_at) < say_range,
+            "the probe near speaker is not inside the say range"
+        );
+        // Each speaker said the input on both probe channels, and the scene
+        // carried all four lines.
+        let mut probe_chat_keys: Vec<(String, i64)> =
+            probe_chats.iter().map(|(role, channel, _)| (role.clone(), *channel)).collect();
+        probe_chat_keys.sort();
+        assert_eq!(
+            probe_chat_keys,
+            vec![
+                ("far".to_owned(), 41),
+                ("far".to_owned(), 42),
+                ("near".to_owned(), 41),
+                ("near".to_owned(), 42),
+            ],
+            "the probe speakers did not each say on the message and name channels"
+        );
+        for (_, _, message) in &probe_chats {
+            assert_eq!(
+                message,
+                probe_input.as_deref().expect("the recording has no probe input"),
+                "a probe chat did not carry the pin's timing input"
+            );
+        }
+        let (message_handle, name_handle) =
+            probe_handles.expect("the recording has no probe handles");
+        assert!(
+            message_handle > 0 && name_handle > 0,
+            "the probe registrations returned {} and {}",
+            message_handle, name_handle
+        );
+        let (far_m, far_m_state, far_n, far_n_state, far_notices) =
+            probe_far.expect("the recording has no probe far stage");
+        let (near_m, near_m_state, near_n, near_n_state, near_notices) =
+            probe_near.expect("the recording has no probe near stage");
+        assert_eq!(
+            (far_m, far_n),
+            (message_handle, name_handle),
+            "the far stage does not name the probe handles"
+        );
+        assert_eq!(
+            (near_m, near_n),
+            (message_handle, name_handle),
+            "the near stage does not name the probe handles"
+        );
+        assert_eq!(
+            (far_m_state.as_str(), far_n_state.as_str(), far_notices),
+            ("active", "active", 0),
+            "the far speaker reached the name or message check although it is beyond the range"
+        );
+        assert_eq!(
+            (near_m_state.as_str(), near_n_state.as_str(), near_notices),
+            ("disabled", "disabled", 2),
+            "the near speaker did not time both probe regexes out"
+        );
+        assert_eq!(
+            probe_notices.len(),
+            near_notices as usize,
+            "the recording does not carry one notice per shouted timeout"
+        );
+        for notice in &probe_notices {
+            // The pin's own texts: the shout's prefix (LSLSystemAPI.ShoutError)
+            // over the manager's notice (PhloxListenManager 644).
+            assert_eq!(
+                notice,
+                "Script error: osListenRegex: pattern timed out; listener disabled",
+                "the probe notice is not the pin's"
+            );
+        }
 
         // The rate cap: the burst of 25 meets one window, 20 are delivered and
         // the rest refused.
