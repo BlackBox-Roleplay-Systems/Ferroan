@@ -1009,11 +1009,14 @@ int ll_rotbetween(lua_State *L) {
     RotVec b{bv[0], bv[1], bv[2]};
     // Phlox (LSLSystemAPI.cs 1462-1472): the dot is a float32 dot widened;
     // the magnitude product is the product of two float32 lengths widened;
-    // a zero product and a NaN axis answer Quaternion.Identity (the NaN
-    // axis branch is unreachable through Normalize, which answers the zero
-    // vector for a NaN length squared, and it stays as written). The angle
-    // clamps in double, the axis normalizes in float32 and narrows with the
-    // C# cast.
+    // a zero product and a NaN axis answer Quaternion.Identity. The NaN
+    // axis branch is reachable: a cross product that overflows to
+    // <inf, 0, 0> passes the 1e-6 guard on the infinite length squared,
+    // and the normalize answers <NaN, 0, 0> — inf/inf on the SSE4.1
+    // branch, inf * (1/inf) on the scalar one — and the branch answers
+    // Identity. The recording's rotbetween_inf_cross pins it on both
+    // branches. The angle clamps in double, the axis normalizes in float32
+    // and narrows with the C# cast.
     float p1 = a.x * b.x;
     float p2 = a.y * b.y;
     float p3 = a.z * b.z;
