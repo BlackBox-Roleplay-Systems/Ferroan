@@ -289,7 +289,11 @@ fn the_scheduled_script_float_bits_match_the_pinned_methods() {
         );
         expected.push((name, bits));
     }
-    assert_eq!(expected.len(), 12, "the bits recording has the twelve cases");
+    assert_eq!(
+        expected.len(),
+        12,
+        "the bits recording has the twelve cases"
+    );
 
     let source = r#"
 local function hexbytes(s)
