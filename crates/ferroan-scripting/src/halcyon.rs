@@ -2038,6 +2038,67 @@ mod tests {
         );
     }
 
+    /// The five pin golden vectors the committed recording does not reach: `base64-safe`'s
+    /// alphabet mapping and a real surrogate pair. `fixtures/script-oracle/stringcodec.txt`
+    /// records `base64-safe` from `"Hello, World!"`, whose base64 holds neither `+` nor `/`,
+    /// so both mapping arms run as the identity in every recorded case, and its inputs are
+    /// all BMP or ASCII, so neither surrogate-pair arm is taken. Each expected answer here is
+    /// the pin's own, from Halcyon's code on .NET Framework 4.8.1, not this port's, so
+    /// neutering either mapping arm of `base64_safe` or `base64_safe_decode`, or either
+    /// surrogate-pair arm, turns this red where the recording stays green. Each line also
+    /// asserts the host heard nothing and slept nothing, which is what lets the fixture
+    /// carry no empty error or sleep fields.
+    #[test]
+    fn the_golden_vectors_the_recording_does_not_reach_match_the_pin() {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/codec-golden/cases.txt");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let mut checked = 0;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let f: Vec<&str> = line.split_whitespace().collect();
+            assert_eq!(f.len(), 6, "a cases.txt line is not six fields: {line}");
+            assert_eq!(
+                f[0], "case",
+                "a cases.txt line does not open with case: {line}"
+            );
+            let id = f[1];
+            let codec = units(f[2]);
+            let op: i32 = f[3]
+                .parse()
+                .unwrap_or_else(|e| panic!("golden vector {id} op {:?}: {e}", f[3]));
+            let input = units(f[4]);
+            let want = units(f[5]);
+            let mut host = RecordingHost::default();
+            let got = iw_string_codec(&mut host, &input, &codec, op, &[]);
+            assert_eq!(
+                got.ok(),
+                Some(want),
+                "golden vector {id} answered differently"
+            );
+            assert!(
+                host.errors.is_empty(),
+                "golden vector {id} shouted {:?}, the pin said nothing",
+                host.errors
+            );
+            assert!(
+                host.sleeps.is_empty(),
+                "golden vector {id} slept {:?}, the pin slept nothing",
+                host.sleeps
+            );
+            checked += 1;
+        }
+        // A dropped or extra line would silently thin the coverage this fixture exists for.
+        assert_eq!(
+            checked, 5,
+            "cases.txt read {checked} vectors, the fixture holds five"
+        );
+    }
+
     /// The dev-time full comparison (docs/found/Q349.md). Every simple in-scope golden vector —
     /// a literal input and no `extraParams`, which is all of the enc, b16, uuid, uuidv, b64,
     /// b64v, b4k and ascii groups — runs through the walk and is compared with the pin's own
