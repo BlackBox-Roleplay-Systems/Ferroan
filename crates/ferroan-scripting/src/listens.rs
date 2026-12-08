@@ -37,9 +37,11 @@
 //! region (`[LL-Functions]`; the code defaults are 65 and 1000), and 20
 //! listen events a second per script (the code default; the ini key ships
 //! commented, and 0 or below delivers them all as YEngine does with no
-//! per-script rate). A cap below 1 means no limit, and a region cap below
-//! the script cap is raised to it, as the constructor does. Every refusal
-//! and every drop reports through `ferroan_diag`
+//! per-script rate). A cap below 1 means no limit — normalised to the
+//! reference's signed maximum 2,147,483,647, the domain the signed handle
+//! lives in — and a region cap below the script cap is raised to it, as
+//! the constructor does. Every refusal and every drop reports through
+//! `ferroan_diag`
 //! (`script.listen-per-script`, `script.listen-per-region`,
 //! `script.listen-rate`).
 //!
@@ -115,10 +117,13 @@ pub const DEFAULT_SHOUT_DISTANCE: i64 = 100;
 /// the `[Chat]` keys give them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListenLimits {
-    /// `[LL-Functions] max_listens_per_script`. Below 1 means no limit.
+    /// `[LL-Functions] max_listens_per_script`. Below 1 means no limit,
+    /// normalised to 2,147,483,647 — the reference's signed maximum, the
+    /// domain the handle lives in — and a larger value clamps to it.
     pub max_listens_per_script: i64,
-    /// `[LL-Functions] max_listens_per_region`. Below 1 means no limit, and
-    /// a region cap below the script cap is raised to it.
+    /// `[LL-Functions] max_listens_per_region`. Below 1 means no limit,
+    /// normalised the same way, and a region cap below the script cap is
+    /// raised to it.
     pub max_listens_per_region: i64,
     /// `[InWorldz.Phlox] MaxListenEventsPerSecond`. 0 or below delivers them
     /// all.
@@ -233,16 +238,19 @@ pub struct ListenManager {
 
 impl ListenManager {
     /// A manager with the caps and ranges given, as Phlox's constructor takes
-    /// them: a cap below 1 means no limit, and a region cap below the script
-    /// cap is raised to it. [`ListenLimits::default`] is the code defaults;
-    /// the shipped region passes 64, 1000, 20 and the 10, 20, 100 ranges.
+    /// them: a cap below 1 means no limit, normalised to the reference's
+    /// signed maximum 2,147,483,647 — the domain the signed handle lives in
+    /// (`PhloxListenManager.cs` 169–171, 205–208) — and a region cap below
+    /// the script cap is raised to it. [`ListenLimits::default`] is the code
+    /// defaults; the shipped region passes 64, 1000, 20 and the 10, 20, 100
+    /// ranges.
     pub fn new(limits: ListenLimits) -> Self {
         let per_script = cap(limits.max_listens_per_script);
         let per_region = cap(limits.max_listens_per_region).max(per_script);
         Self {
             limits,
-            per_script,
-            per_region,
+            per_script: per_script as usize,
+            per_region: per_region as usize,
             by_item: HashMap::new(),
             by_channel: HashMap::new(),
             rate_tracker: HashMap::new(),
@@ -315,14 +323,36 @@ impl ListenManager {
             );
             return -1;
         }
-        // Each script numbers its own listens. The per-script cap bounds the
-        // scan.
-        let mut handle = 1;
-        if let Some(existing) = self.by_item.get(&item) {
-            while existing.contains_key(&handle) {
-                handle += 1;
+        // Each script numbers its own listens: the lowest handle at least 1
+        // it does not hold, as the core WorldCommModule's ListenerManager
+        // .GetNewHandle and Halcyon's do (PhloxListenManager.cs 272–276).
+        // The handle is signed, and the cap normalisation keeps an
+        // unlimited cap inside that domain; a script holding every handle
+        // of the domain is refused like a full cap, and the scan never
+        // increments past the boundary.
+        let handle = match next_free_handle(1, |candidate| {
+            self.by_item
+                .get(&item)
+                .is_some_and(|held| held.contains_key(&candidate))
+        }) {
+            Some(handle) => handle,
+            // Unreachable while the per-script cap normalises to i32::MAX:
+            // the cap check above refuses once the script holds that many,
+            // so the scan always finds a free handle below it. The
+            // boundary is checked anyway, so the increment cannot leave
+            // the signed domain.
+            None => {
+                let maximum = u64::try_from(i32::MAX).unwrap_or(u64::MAX);
+                refuse(
+                    SCRIPT_LISTEN_PER_SCRIPT,
+                    Kind::Hard,
+                    maximum,
+                    maximum + 1,
+                    "script listen",
+                );
+                return -1;
             }
-        }
+        };
         self.by_item.entry(item).or_default().insert(
             handle,
             ListenEntry {
@@ -484,13 +514,30 @@ impl ListenManager {
     }
 }
 
-/// A cap as the constructor normalises it: below 1 means no limit.
-fn cap(value: i64) -> usize {
+/// A cap as the constructor normalises it: below 1 means no limit, the
+/// reference's signed maximum (`PhloxListenManager.cs` 169–171 and
+/// 205–208), and a larger positive value clamps to the same maximum —
+/// the handle a registration gets is signed, and the reference's config
+/// reader cannot represent a cap beyond it.
+fn cap(value: i64) -> i32 {
     if value < 1 {
-        usize::MAX
+        i32::MAX
     } else {
-        usize::try_from(value).unwrap_or(usize::MAX)
+        i32::try_from(value).unwrap_or(i32::MAX)
     }
+}
+
+/// The lowest handle at least 1 a script does not hold, or `None` when
+/// every handle of the signed domain is held: the increment would leave
+/// the domain the cap normalisation keeps registration in. The pin's scan
+/// (`PhloxListenManager.cs` 272–276) cannot reach that point, because the
+/// cap it checks first is the same domain; Ferroan checks the boundary
+/// itself instead of trusting the order.
+fn next_free_handle(mut handle: i32, held: impl Fn(i32) -> bool) -> Option<i32> {
+    while held(handle) {
+        handle = handle.checked_add(1)?;
+    }
+    Some(handle)
 }
 
 /// `Vector3.DistanceSquared`, in the same float arithmetic.
@@ -1198,5 +1245,34 @@ mod tests {
             rec.listens.parse::<usize>().unwrap(),
             "the region does not stand at the recorded count"
         );
+    }
+
+    /// The cap normalisation: below 1 means no limit, the reference's signed
+    /// maximum (`PhloxListenManager.cs` 169–171 and 205–208), which is also
+    /// the domain the signed handle lives in; a cap the reference's reader
+    /// cannot represent clamps to the same maximum.
+    #[test]
+    fn the_unlimited_cap_normalises_to_the_signed_maximum() {
+        assert_eq!(cap(0), i32::MAX);
+        assert_eq!(cap(-1), i32::MAX);
+        assert_eq!(cap(i64::MIN), i32::MAX);
+        assert_eq!(cap(1), 1);
+        assert_eq!(cap(64), 64);
+        assert_eq!(cap(i64::from(i32::MAX) + 1), i32::MAX);
+        assert_eq!(cap(i64::MAX), i32::MAX);
+    }
+
+    /// The handle scan's boundary, checked without allocating registrations:
+    /// a predicate that answers "held" for every handle stops at the domain
+    /// boundary instead of incrementing past it, the last handle of the
+    /// domain is still handed out, and a hole below the boundary is found.
+    #[test]
+    fn the_handle_scan_stops_at_the_domain_boundary() {
+        assert_eq!(next_free_handle(1, |_| true), None);
+        assert_eq!(
+            next_free_handle(i32::MAX - 1, |candidate| candidate < i32::MAX),
+            Some(i32::MAX)
+        );
+        assert_eq!(next_free_handle(1, |candidate| candidate != 3), Some(3));
     }
 }
