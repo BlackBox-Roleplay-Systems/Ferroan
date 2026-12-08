@@ -331,9 +331,11 @@ void register_say(lua_State *L, const char *table) {
 // for a non-positive argument instead of -Infinity and NaN; Atan2 maps every
 // infinity pair to NaN and a -0 result to +0; Pow maps a base of -1 with an
 // infinite exponent to NaN and a -0 result to +0; and Fabs keeps the sign of
-// -0 where Math.Abs(float) returns +0. These replacements follow Phlox.
-// .NET 10 and the platform libm agree bit for bit on every case the
-// recording in fixtures/script-oracle/expr.txt names (docs/found/Q335.md).
+// -0 where Math.Abs(float) returns +0. These replacements follow Phlox, and
+// each is the plain platform call, which is what .NET's Math.X runs. .NET 10
+// and the platform libm agree bit for bit on every case the recordings in
+// fixtures/script-oracle name, except the sign of llLog(-1)'s NaN, which is
+// the .NET build's (ll_log below; docs/found/Q335.md).
 // luaSL_pushfloat narrows the double result to float before the push
 // (llsl.h 111), which is the (float) cast of the C# line. The argument is
 // narrowed with (float)luaL_checknumber, the same narrowing the engine's own
@@ -407,53 +409,44 @@ int ll_pow(lua_State *L) {
 }
 
 int ll_acos(lua_State *L) {
-    // Phlox: (float)Math.Acos(f). Outside [-1, 1] the result is NaN, as
-    // .NET and the C99 domain rules agree.
+    // Phlox: (float)Math.Acos(f). Outside [-1, 1] the result is NaN and a
+    // NaN argument stays NaN. Math.Acos calls the platform acos, so the
+    // plain call is the port, NaN bits included (docs/found/Q335.md).
     float f = (float)luaL_checknumber(L, 1);
-    double result = (f < -1.0f || f > 1.0f) ? std::numeric_limits<double>::quiet_NaN()
-                                            : std::acos((double)f);
-    luaSL_pushfloat(L, result);
+    luaSL_pushfloat(L, std::acos((double)f));
     return 1;
 }
 
 int ll_asin(lua_State *L) {
-    // Phlox: (float)Math.Asin(f). Outside [-1, 1] the result is NaN, as
-    // .NET and the C99 domain rules agree.
+    // Phlox: (float)Math.Asin(f). The same domain rules as Acos, and the
+    // plain call for the same reason.
     float f = (float)luaL_checknumber(L, 1);
-    double result = (f < -1.0f || f > 1.0f) ? std::numeric_limits<double>::quiet_NaN()
-                                            : std::asin((double)f);
-    luaSL_pushfloat(L, result);
+    luaSL_pushfloat(L, std::asin((double)f));
     return 1;
 }
 
 int ll_log(lua_State *L) {
     // Phlox: (float)Math.Log(f). log(0) is -Infinity, a negative argument
-    // is NaN, and NaN stays NaN. The negative branch keeps the NaN the pin
-    // returns instead of the platform call's: .NET's Math.Log answers a
-    // negative argument with its own positive quiet NaN (double
-    // 0x7ff8000000000000, float32 0x7fc00000) — not the managed Double.NaN
-    // constant, which is the sign-set 0xfff8000000000000 on these runtimes —
-    // while glibc's log on Linux x86-64 returns the sign-set NaN (float32
-    // 0xffc00000). The pinned llLog(-1) returns 0x7fc00000, measured against
-    // the built pin's LSLSystemAPI with constant and runtime arguments on
-    // runtimes 10.0.14 and 10.0.15 (docs/found/Q335.md fifth pass,
-    // fixtures/script-oracle/expr-bits.txt), so a direct std::log would
-    // diverge from Phlox here and the substitution is the port.
+    // is NaN, and a NaN argument keeps its sign. Math.Log calls the
+    // platform log, so the plain call is the port. The sign of the NaN for
+    // a negative argument is not the pin's to give: on Linux it is the
+    // .NET build's. Microsoft's builds bind log@GLIBC_2.2.5, the compat
+    // wrapper, which answers the positive NaN (float32 0x7fc00000); a
+    // runtime built against a current glibc binds log@GLIBC_2.29, which
+    // answers the sign-set NaN (0xffc00000), as this call does. Both were
+    // measured with the same glibc, CPU and pin (docs/found/Q335.md). A
+    // substituted constant would follow one build and also lose a NaN
+    // argument's sign, which both builds keep.
     float f = (float)luaL_checknumber(L, 1);
-    double result = (f > 0.0f) ? std::log((double)f)
-                               : ((f == 0.0f) ? -std::numeric_limits<double>::infinity()
-                                              : std::numeric_limits<double>::quiet_NaN());
-    luaSL_pushfloat(L, result);
+    luaSL_pushfloat(L, std::log((double)f));
     return 1;
 }
 
 int ll_log10(lua_State *L) {
-    // Phlox: (float)Math.Log10(f). The same domain rules as Log.
+    // Phlox: (float)Math.Log10(f). The same domain rules as Log. glibc has
+    // one log10 symbol, so .NET and this call bind the same function.
     float f = (float)luaL_checknumber(L, 1);
-    double result = (f > 0.0f) ? std::log10((double)f)
-                               : ((f == 0.0f) ? -std::numeric_limits<double>::infinity()
-                                              : std::numeric_limits<double>::quiet_NaN());
-    luaSL_pushfloat(L, result);
+    luaSL_pushfloat(L, std::log10((double)f));
     return 1;
 }
 

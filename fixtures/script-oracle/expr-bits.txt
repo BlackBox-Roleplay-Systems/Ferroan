@@ -1,11 +1,13 @@
 pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 platform linux-x86_64
 sqrt_neg ffc00000
-log_neg 7fc00000
+log_neg nan
 log10_neg 7fc00000
 acos_out 7fc00000
 asin_out 7fc00000
 log_zero ff800000
+log_nan ffc00000
+log10_nan ffc00000
 pow_neg1_inf 3f800000
 pow_neg1_ninf 3f800000
 cos_pi2 b33bbd2e

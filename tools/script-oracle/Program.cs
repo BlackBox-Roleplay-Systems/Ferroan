@@ -26,12 +26,16 @@
 //                "// == <name> ==" marker line. Every run's event list is the
 //                completed events in order; a timer handler is captured as it
 //                runs, inside the pass that woke it (EventTap's post hook).
-//   expr-bits.txt The float32 bits of the ten cases the Q335 reviews name
-//                (Q335 fix): the eight out-of-domain and infinity cases and
-//                the two pi/2 pole cases the said text cannot pin, direct
-//                calls to the pinned Phlox methods, no scene and no script.
-//                The Rust compare matches them through the scheduled entry on
-//                Linux x86-64, the platform the review compares bits on.
+//   expr-bits.txt The float32 bits of the twelve cases the Q335 reviews
+//                name (Q335 fix): the eight out-of-domain and infinity cases,
+//                the two NaN-argument cases and the two pi/2 pole cases the
+//                said text cannot pin, direct calls to the pinned Phlox
+//                methods, no scene and no script. log_neg is written as
+//                "nan": the sign of Math.Log(-1)'s NaN is the .NET build's
+//                (the glibc log symbol version libcoreclr binds), not the
+//                pin's. The Rust compare matches them through the scheduled
+//                entry on Linux x86-64, the platform the review compares
+//                bits on.
 //
 // digest.txt is SHA-256 of default.txt, flood.txt, expr.txt and reset.txt joined.
 // expr-bits.txt is not in the digest; verify compares it byte for byte. The
@@ -309,18 +313,17 @@ internal static class Program
         return sb.ToString();
     }
 
-    // The ten cases the Q335 reviews name, as the float32 bits the pinned
+    // The twelve cases the Q335 reviews name, as the float32 bits the pinned
     // Phlox methods return (expr-bits.txt). The calls are direct and the
     // instance uninitialized: the bodies at LSLSystemAPI.cs 1365-1383 are
     // pure (float)Math.X expressions and touch no instance state. The bits
     // are the review's evidence: llSqrt(-1) is the sign-set NaN 0xffc00000
-    // the hardware sqrt returns, llLog(-1) is the positive NaN 0x7fc00000
-    // .NET's Math.Log answers a negative argument with, llPow(-1, both
-    // infinities) is 1, and the two pi/2 pole cases pin llCos and llTan by
-    // value where the said text reaches them only through the arithmetic
-    // forms the engine's (string) cast forces (docs/found/Q335.md). The
-    // Rust compare matches them through the scheduled entry on Linux
-    // x86-64 (docs/found/Q335.md).
+    // the hardware sqrt returns, llLog and llLog10 pass a NaN argument's
+    // sign through, llPow(-1, both infinities) is 1, and the two pi/2 pole
+    // cases pin llCos and llTan by value where the said text reaches them
+    // only through the arithmetic forms the engine's (string) cast forces
+    // (docs/found/Q335.md). The Rust compare matches them through the
+    // scheduled entry on Linux x86-64 (docs/found/Q335.md).
     private static readonly (string Name, Func<Phlox.ScriptEngine.ILSLSystemAPI, float> Call)[]
         ExprBitCases =
     {
@@ -330,16 +333,30 @@ internal static class Program
         ("acos_out", api => api.llAcos(2.0f)),
         ("asin_out", api => api.llAsin(-2.0f)),
         ("log_zero", api => api.llLog(0.0f)),
+        ("log_nan", api => api.llLog(SignSetNaN)),
+        ("log10_nan", api => api.llLog10(SignSetNaN)),
         ("pow_neg1_inf", api => api.llPow(-1.0f, float.PositiveInfinity)),
         ("pow_neg1_ninf", api => api.llPow(-1.0f, float.NegativeInfinity)),
         ("cos_pi2", api => api.llCos(1.5707963267948966f)),
         ("tan_pi2", api => api.llTan(1.5707963267948966f)),
     };
 
-    /// <summary>
-    /// expr-bits.txt: the pin and one case name with the ten lowercase hex
-    /// float32 bits, in list order. No scene is started.
-    /// </summary>
+    // The NaN argument of log_nan and log10_nan: the sign-set quiet NaN
+    // (float32 0xffc00000), the one llSqrt(-1) returns on x86-64. A plain
+    // static field, so the JIT reads it at run time and cannot fold the call.
+    private static float SignSetNaN = BitConverter.UInt32BitsToSingle(0xffc00000u);
+
+    // Cases whose NaN sign belongs to the .NET build, not to the pin: they
+    // are written as "nan" when the result is a NaN, and as bits otherwise.
+    // Math.Log calls the platform log. Microsoft's Linux builds of .NET 10
+    // link libcoreclr against log@GLIBC_2.2.5, the SVID compat wrapper,
+    // which answers a negative argument with the positive NaN 0x7fc00000;
+    // a runtime built against a current glibc (Arch's dotnet-runtime) binds
+    // log@GLIBC_2.29, which answers with the sign-set 0xffc00000. The glibc
+    // (2.44), the CPU and the pin were the same on the two hosts measured
+    // (docs/found/Q335.md).
+    private static readonly HashSet<string> BuildDependentNaNSign = new() { "log_neg" };
+
     /// <summary>
     /// This host in the form the bits recording names it. The hardware
     /// sqrt's NaN sign is the platform's — .NET's Math.Sqrt is the hardware
@@ -389,6 +406,11 @@ internal static class Program
         return null;
     }
 
+    /// <summary>
+    /// expr-bits.txt: the pin, the platform and one case name with its
+    /// lowercase hex float32 bits per case, in list order ("nan" for a NaN
+    /// in BuildDependentNaNSign). No scene is started.
+    /// </summary>
     private static string RunExprBits(string revision)
     {
         var api = (Phlox.ScriptEngine.ILSLSystemAPI)RuntimeHelpers.GetUninitializedObject(
@@ -398,7 +420,11 @@ internal static class Program
         Line(sb, "platform " + HostPlatform());
         foreach (var (name, call) in ExprBitCases)
         {
-            Line(sb, name + " " + BitConverter.SingleToUInt32Bits(call(api)).ToString("x8"));
+            float value = call(api);
+            string bits = BuildDependentNaNSign.Contains(name) && float.IsNaN(value)
+                ? "nan"
+                : BitConverter.SingleToUInt32Bits(value).ToString("x8");
+            Line(sb, name + " " + bits);
         }
         return sb.ToString();
     }

@@ -13,11 +13,11 @@
 //! Two later tests cover the review's two fixes on the scheduled entry
 //! (`begin_script`, the quanta setup both quanta entry points share): the
 //! recorded `-Infinity` and `1` values a scheduled script must see, and the
-//! float32 bits of the ten cases the reviews name — the eight out-of-domain
-//! and infinity cases and the two pi/2 pole cases the said text reaches only
-//! through arithmetic — against `fixtures/script-oracle/expr-bits.txt`, the
-//! bits the pinned Phlox methods return, compared on the platform the review
-//! names.
+//! float32 bits of the twelve cases the reviews name — the eight
+//! out-of-domain and infinity cases, the two NaN-argument cases and the two
+//! pi/2 pole cases the said text reaches only through arithmetic — against
+//! `fixtures/script-oracle/expr-bits.txt`, the bits the pinned Phlox methods
+//! return, compared on the platform the review names.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -242,14 +242,16 @@ fn a_region_start_sees_the_phlox_math() {
     worker.stop().unwrap();
 }
 
-/// The float32 bits of the ten cases the reviews name (Q335), through the
-/// scheduled entry, compared on Linux x86-64 — the platform the review
+/// The float32 bits of the twelve cases the reviews name (Q335), through
+/// the scheduled entry, compared on Linux x86-64 — the platform the review
 /// compares bits on and the platform `expr-bits.txt` was taken on. The
 /// recording holds the bits the pinned Phlox methods return
 /// (`tools/script-oracle`, direct calls at the pin): `llSqrt(-1)` is the
-/// sign-set NaN `0xffc00000` and `llLog(-1)` is the positive NaN
-/// `0x7fc00000` .NET's `Math.Log` answers, so a substituted positive NaN
-/// would pass the text recording but differ from the pin on `Sqrt`. The two
+/// sign-set NaN `0xffc00000`, and `llLog` and `llLog10` keep the sign of a
+/// sign-set NaN argument, so a substituted positive NaN would pass the text
+/// recording but differ from the pin. `log_neg` is recorded as `nan`: the
+/// sign of `llLog(-1)`'s NaN is the .NET build's (the glibc `log` symbol
+/// version it binds), not the pin's, so only NaN-ness is compared. The two
 /// pi/2 pole cases pin `llCos` and `llTan` by value: their said text reaches
 /// the two functions only through the arithmetic forms the engine's
 /// `(string)` cast forces (docs/found/Q335.md), so a regression that moves
@@ -287,7 +289,7 @@ fn the_scheduled_script_float_bits_match_the_pinned_methods() {
         );
         expected.push((name, bits));
     }
-    assert_eq!(expected.len(), 10, "the bits recording has the ten cases");
+    assert_eq!(expected.len(), 12, "the bits recording has the twelve cases");
 
     let source = r#"
 local function hexbytes(s)
@@ -306,6 +308,9 @@ print("log10_neg " .. bits(ll.Log10(-1)))
 print("acos_out " .. bits(ll.Acos(2)))
 print("asin_out " .. bits(ll.Asin(-2)))
 print("log_zero " .. bits(ll.Log(0)))
+local signset_nan = string.unpack(">f", "\255\192\0\0")
+print("log_nan " .. bits(ll.Log(signset_nan)))
+print("log10_nan " .. bits(ll.Log10(signset_nan)))
 print("pow_neg1_inf " .. bits(ll.Pow(-1, math.huge)))
 print("pow_neg1_ninf " .. bits(ll.Pow(-1, -math.huge)))
 print("cos_pi2 " .. bits(ll.Cos(1.5707963267948966)))
@@ -334,11 +339,23 @@ print("tan_pi2 " .. bits(ll.Tan(1.5707963267948966)))
             Some(*name),
             "the script did not print {name} first: {line}"
         );
-        assert_eq!(
-            words.next(),
-            Some(*bits),
-            "case {name}: the scheduled script's bits differ from the pinned methods"
-        );
+        let got = words.next();
+        if *bits == "nan" {
+            let got = got.unwrap_or_default();
+            let value = u32::from_str_radix(got, 16)
+                .map(f32::from_bits)
+                .unwrap_or_else(|_| panic!("case {name}: not hex bits: {line}"));
+            assert!(
+                value.is_nan(),
+                "case {name}: the pinned methods answer a NaN, the scheduled script {got}"
+            );
+        } else {
+            assert_eq!(
+                got,
+                Some(*bits),
+                "case {name}: the scheduled script's bits differ from the pinned methods"
+            );
+        }
         assert!(
             words.next().is_none(),
             "a printed line has extra words: {line}"
