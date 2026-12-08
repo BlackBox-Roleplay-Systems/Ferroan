@@ -1408,9 +1408,13 @@ mod tests {
     }
 
     /// A stream is bounded while it is consumed, not after the child has
-    /// written it: the reader stops at the chunk that crosses the limit, the
-    /// captured file never grows past the limit, and the readout carries what
-    /// the stream had produced by then (Q293 review).
+    /// written it (Q293 review). The assertions are the properties the
+    /// bound owes, not the reader's chunk arithmetic: whatever the buffer
+    /// inside `consume_capped` is, the captured file stays at or under the
+    /// limit and is a prefix of the source, the consumed count is past the
+    /// limit, and the reader stops before draining the stream — so the
+    /// test holds when the buffer size changes and fails when the bound
+    /// itself breaks (Q293 first-pass review).
     #[test]
     fn a_captured_stream_stops_at_its_limit_while_it_is_read() {
         let scratch = ScratchTree::new("stream");
@@ -1418,24 +1422,40 @@ mod tests {
         let file = fs::File::create(&path).expect("create the captured file");
         let consumed = AtomicU64::new(0);
         let failed = AtomicBool::new(false);
-        // Twenty thousand bytes of source against a limit just past one
-        // 8192-byte chunk: the reader writes the first chunk, stops at the
-        // second, and never sees the rest of the stream.
-        let source = std::io::repeat(b'x').take(20_000);
-        consume_capped(source, file, &consumed, &failed, 8_200);
+        // Twenty thousand distinguishable bytes against a limit of 8,200:
+        // the prefix check below reads the bytes the source actually
+        // carries, so a captured file that cut or repeated them fails.
+        let source: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+        consume_capped(
+            std::io::Cursor::new(source.clone()),
+            file,
+            &consumed,
+            &failed,
+            8_200,
+        );
         assert!(
             !failed.load(Ordering::Relaxed),
             "a stream past its limit is not a capture failure"
         );
-        assert_eq!(
-            consumed.load(Ordering::Relaxed),
-            16_384,
-            "the reader stopped at the chunk that crossed the limit"
+        let read = consumed.load(Ordering::Relaxed);
+        assert!(
+            read > 8_200,
+            "the reader crossed the limit before it stopped: {read}"
         );
-        let written = fs::metadata(&path).expect("stat the captured file").len();
+        assert!(
+            read < 20_000,
+            "the reader stopped before draining the source: {read}"
+        );
+        let written = fs::read(&path).expect("read the captured file");
+        assert!(
+            written.len() <= 8_200,
+            "the captured file stays at the limit: {}",
+            written.len()
+        );
         assert_eq!(
-            written, 8_192,
-            "the captured file holds the chunks under the limit"
+            written,
+            source[..written.len()],
+            "the captured file is a prefix of the source"
         );
     }
 
