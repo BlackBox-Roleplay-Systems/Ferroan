@@ -119,15 +119,28 @@ fn the_slua_mode_functions_answer_the_same_values() {
     worker.stop().unwrap();
 }
 
-/// The parser and the zero forms the recording does not carry. The expected
-/// values are anchored in compiled .NET, not in a Ferroan round trip: the
-/// string forms are the .NET 10 probe under the culture the harness runs,
-/// recorded case by case in docs/found/Q358.md ("2.5" parses, "1e3" is 1000,
-/// "  +1,234.56e-7  " is 0.000123456, ".5" and "5." and "1,234" parse, "NaN"
-/// parses and sums to NaN, a zero element makes the harmonic mean 0), and the
-/// empty and no-number lists are 0 as the pin's body returns (16403 and
-/// 16407). The six-digit text is the engine's own cast, the same one the
-/// recording compares.
+/// The parser and the zero forms the recording does not carry, plus the three
+/// branches a wrong implementation would otherwise match the recording on:
+/// the even-count median (the recorded list has five elements, so its median
+/// takes the odd branch), the NUM_COUNT of a list whose only element does not
+/// parse (a SUM cannot tell "dropped by the catch" from "counted as zero",
+/// 16405-16407 can), and the randomize whose length equals the stride (the
+/// recording's two cases are a non-dividing stride and a dividing one). The
+/// expected values are anchored in compiled .NET, not in a Ferroan round
+/// trip: the string forms are the .NET 10 probe under the culture the harness
+/// runs, recorded case by case in docs/found/Q358.md ("2.5" parses, "1e3" is
+/// 1000, "  +1,234.56e-7  " is 0.000123456, ".5" and "5." and "1,234" parse,
+/// "NaN" parses and sums to NaN, a zero element makes the harmonic mean 0),
+/// and the empty and no-number lists are 0 as the pin's body returns (16403
+/// and 16407). The median, NUM_COUNT and randomize anchors come from a
+/// literal port of the pin's two bodies (16401-16437 and 16189-16208) with
+/// its FloatToStringWith6FractionalDigits (Util/Encoding.cs 128-160), run on
+/// .NET 10.0.114 under the invariant culture; the same port reproduces the
+/// recording's mean, median, standard deviation, geometric and harmonic
+/// means, and docs/found/Q358.md carries the outputs. The len==stride
+/// randomize is a same-order copy, so its verdict holds for every seed. The
+/// six-digit text is the engine's own cast, the same one the recording
+/// compares.
 #[test]
 fn the_parser_forms_match_the_net_probe() {
     const SOURCE: &[u8] = b"default\n\
@@ -144,7 +157,23 @@ fn the_parser_forms_match_the_net_probe() {
                 verdicts = verdicts + \"pnansum \" + (string)llListStatistics(LIST_STAT_MEAN, [\"NaN\", 2]) + \"\\n\";\n\
                 verdicts = verdicts + \"pzeroharmonic \" + (string)llListStatistics(100, [0, 2]) + \"\\n\";\n\
                 verdicts = verdicts + \"pnonumbers \" + (string)llListStatistics(LIST_STAT_SUM, [\"abc\"]) + \"\\n\";\n\
-                verdicts = verdicts + \"pempty \" + (string)llListStatistics(LIST_STAT_SUM, []);\n\
+                verdicts = verdicts + \"pempty \" + (string)llListStatistics(LIST_STAT_SUM, []) + \"\\n\";\n\
+                verdicts = verdicts + \"pmedianeven \" + (string)llListStatistics(LIST_STAT_MEDIAN, [1, 2, 3, 4]) + \"\\n\";\n\
+                verdicts = verdicts + \"pnumcountnone \" + (string)llListStatistics(LIST_STAT_NUM_COUNT, [\"abc\"]) + \"\\n\";\n\
+                list eq = [10, 20, 30, 40, 50, 60];\n\
+                list rq = llListRandomize(eq, 6);\n\
+                integer es = 1;\n\
+                integer q = 0;\n\
+                for (; q < 6; q = q + 1)\n\
+                {\n\
+                    if (llList2Integer(rq, q) != llList2Integer(eq, q)) es = 0;\n\
+                }\n\
+                string eqv = \"diff\";\n\
+                if (es == 1) eqv = \"same\";\n\
+                integer rt2 = llGetListEntryType(rq, 0);\n\
+                string rtv = \"type\" + (string)rt2;\n\
+                if (rt2 == 1) rtv = \"int\";\n\
+                verdicts = verdicts + \"rand.eqstride \" + rtv + \" \" + (string)llGetListLength(rq) + \" \" + eqv;\n\
                 llSay(0, verdicts);\n\
             }\n\
         }";
@@ -157,7 +186,10 @@ fn the_parser_forms_match_the_net_probe() {
         pnansum NaN\n\
         pzeroharmonic 0.000000\n\
         pnonumbers 0.000000\n\
-        pempty 0.000000";
+        pempty 0.000000\n\
+        pmedianeven 2.500000\n\
+        pnumcountnone 0.000000\n\
+        rand.eqstride int 6 same";
     let mut worker = ScriptThread::start().unwrap();
     let (said, _) = worker
         .run_script(SOURCE, true)
