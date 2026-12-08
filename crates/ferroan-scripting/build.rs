@@ -583,8 +583,18 @@ fn compile_unix(
     let object = out.join("executor.o");
     let archive = out.join(shim);
     let mut cmd = Command::new(compiler);
+    // -ffp-contract=off, not the compilers' default. `executor.cpp` rounds
+    // every step of the ported float arithmetic into its own statement so the
+    // pin's float32 and double widths survive, and separate statements do not
+    // by themselves stop a contraction: GCC's default -ffp-contract=fast fuses
+    // `float p = x * x; float q = y * y; return p + q;` into one FMA whenever
+    // the target has the instruction, which an aarch64 host does. The port's
+    // bits are compared against the pinned C# bit for bit, so the flag makes
+    // the guarantee the code's shape only claims. MSVC's default /fp:precise
+    // does not contract across statements, so the MSVC path needs no flag.
     cmd.arg("-std=c++17")
         .arg("-O2")
+        .arg("-ffp-contract=off")
         .arg("-fPIC")
         .arg("-DNDEBUG")
         .arg("-c")
