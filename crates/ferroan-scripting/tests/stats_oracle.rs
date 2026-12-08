@@ -273,41 +273,96 @@ fn the_stride_guard_makes_zero_and_negative_strides_safe() {
     worker.stop().unwrap();
 }
 
-/// An embedded NUL in a string element: the pin's catch drops "nan\0",
-/// "infinity\0", "nan\0x" and "Infinity\0" — .NET 10.0.114's
+/// An embedded NUL in a keyword string element: the pin's catch drops
+/// "nan\0", "infinity\0", "nan\0x" and "Infinity\0x" — .NET 10.0.114's
 /// Convert.ToDouble throws a FormatException on all four under the harness
 /// culture, and the word compare must reject them without indexing past the
 /// word's terminator (docs/found/Q358.md carries the probe). The control
 /// element "nan" still parses, so the drops are the NULs' doing and not the
 /// string path's; the llcompat call covers the second table. The decimal
-/// case "3\0" pins the port's own drop where the pin accepts: the probe
-/// shows .NET reads "3\0" as 3 (the decimal path takes a trailing NUL as a
-/// terminator) while this parser refuses it — the third recorded divergence
-/// inside question 5 of the plan, and this assertion is what a future
-/// match-or-change must update together with docs/found/Q358.md.
+/// forms the probe accepts ("3\0" is 3 and "3 \0" is 3) are pinned against
+/// the probe's own values by the next test, not by a drop of the port's.
 #[test]
 fn an_embedded_nul_in_a_string_element_is_dropped() {
     const SLUA: &[u8] = b"local nanul = string.char(110, 97, 110, 0)\n\
         local infnul = string.char(105, 110, 102, 105, 110, 105, 116, 121, 0)\n\
         local nanulx = string.char(110, 97, 110, 0, 120)\n\
         local infnulx = string.char(73, 110, 102, 105, 110, 105, 116, 121, 0, 120)\n\
-        local threeul = string.char(51, 0)\n\
         local a = ll.ListStatistics(6, {nanul})\n\
         local b = ll.ListStatistics(6, {infnul})\n\
         local c = llcompat.ListStatistics(6, {nanul})\n\
         local e = ll.ListStatistics(6, {nanulx})\n\
         local f = ll.ListStatistics(6, {infnulx})\n\
-        local g = ll.ListStatistics(6, {threeul})\n\
         local d = ll.ListStatistics(6, {\"nan\"})\n\
-        if a == 0 and b == 0 and c == 0 and e == 0 and f == 0 and g == 0 and d ~= d then\n\
+        if a == 0 and b == 0 and c == 0 and e == 0 and f == 0 and d ~= d then\n\
             ll.Say(0, \"nul-ok\")\n\
         else\n\
-            ll.Say(0, \"nul-bad \" .. tostring(a) .. \" \" .. tostring(b) .. \" \" .. tostring(c) .. \" \" .. tostring(e) .. \" \" .. tostring(f) .. \" \" .. tostring(g) .. \" \" .. tostring(d))\n\
+            ll.Say(0, \"nul-bad \" .. tostring(a) .. \" \" .. tostring(b) .. \" \" .. tostring(c) .. \" \" .. tostring(e) .. \" \" .. tostring(f) .. \" \" .. tostring(d))\n\
         end";
     let mut worker = ScriptThread::start().unwrap();
     let (said, _) = worker.run_script(SLUA, false).expect("the NUL script ran");
     assert_eq!(said.channel, 0);
     let message = String::from_utf8(said.message).unwrap();
     assert_eq!(message, "nul-ok", "the NUL forms differ from the probe");
+    worker.stop().unwrap();
+}
+
+/// The probe's trailing-NUL decimal forms, each asserted against the value
+/// .NET 10.0.114's Convert.ToDouble returned for it under the harness
+/// culture (docs/found/Q358.md carries the table): the pin's decimal path
+/// takes a trailing NUL as a terminator, so "3\0", "3\0\0", "3.5\0",
+/// "1e3\0", "-3\0", "+3\0", ".5\0", "5.\0", "1,234\0", " 3\0" and "3 \0"
+/// are the number, while "3\0x", "1,234x", "0x10\0", "\03" and "abc\0"
+/// throw and the catch drops them, so their list sums to 0. Operation 6 is
+/// LIST_STAT_SUM; every accepted value is exact in a double, so the
+/// tolerance is only the SLua scripts' usual float-text guard. The
+/// llcompat call covers the second table on one accepted form.
+#[test]
+fn the_nul_decimal_forms_match_the_net_probe() {
+    const SLUA: &[u8] = b"local forms = {\n\
+        {\"pnultail\", string.char(51, 0), 3},\n\
+        {\"pnultails\", string.char(51, 0, 0), 3},\n\
+        {\"pnulfrac\", string.char(51, 46, 53, 0), 3.5},\n\
+        {\"pnulexp\", string.char(49, 101, 51, 0), 1000},\n\
+        {\"pnulneg\", string.char(45, 51, 0), -3},\n\
+        {\"pnulplus\", string.char(43, 51, 0), 3},\n\
+        {\"pnuleaddot\", string.char(46, 53, 0), 0.5},\n\
+        {\"pnultraildot\", string.char(53, 46, 0), 5},\n\
+        {\"pnulcomma\", string.char(49, 44, 50, 51, 52, 0), 1234},\n\
+        {\"pnulspacenu\", string.char(32, 51, 0), 3},\n\
+        {\"pnulnulspace\", string.char(51, 32, 0), 3},\n\
+        {\"pnuljunk\", string.char(51, 0, 120), 0},\n\
+        {\"pnulcommax\", string.char(49, 44, 50, 51, 52, 120), 0},\n\
+        {\"pnulhex\", string.char(48, 120, 49, 48, 0), 0},\n\
+        {\"pnulleadnul\", string.char(0, 51), 0},\n\
+        {\"pnulabc\", string.char(97, 98, 99, 0), 0},\n\
+        }\n\
+        local bad = \"\"\n\
+        for i = 1, #forms do\n\
+            local f = forms[i]\n\
+            local v = ll.ListStatistics(6, {f[2]})\n\
+            if math.abs(v - f[3]) >= 0.000001 then\n\
+                bad = bad .. \" \" .. f[1]\n\
+            end\n\
+        end\n\
+        local c = llcompat.ListStatistics(6, {string.char(51, 0)})\n\
+        if math.abs(c - 3) >= 0.000001 then\n\
+            bad = bad .. \" pnulcompat\"\n\
+        end\n\
+        if bad == \"\" then\n\
+            ll.Say(0, \"nuldec-ok\")\n\
+        else\n\
+            ll.Say(0, \"nuldec-bad\" .. bad)\n\
+        end";
+    let mut worker = ScriptThread::start().unwrap();
+    let (said, _) = worker
+        .run_script(SLUA, false)
+        .expect("the NUL-decimal script ran");
+    assert_eq!(said.channel, 0);
+    let message = String::from_utf8(said.message).unwrap();
+    assert_eq!(
+        message, "nuldec-ok",
+        "the NUL decimal forms differ from the probe"
+    );
     worker.stop().unwrap();
 }

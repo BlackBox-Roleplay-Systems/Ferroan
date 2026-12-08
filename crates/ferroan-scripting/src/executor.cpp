@@ -619,11 +619,14 @@ bool is_stat_digit(char c) { return c >= '0' && c <= '9'; }
 // NaN or Infinity case-insensitively, or a decimal number in which a comma
 // may follow a digit in the integer part — .NET accepted "1,000", "1,2,3",
 // "1,,2", "1," and "3," and refused ",5", "1a000", "1 000", "1,2.3,4",
-// "1..2", "1e" and "1.5e3.5". A string that does not parse returns false,
-// and the caller drops it the way the pin's catch drops it. The digit run
-// accumulates in a double, so a mantissa past 2^53 rounds where .NET rounds
-// from the full digit string; no recorded case is near that, and question 5
-// leaves the closeness open.
+// "1..2", "1e" and "1.5e3.5". After a number, a trailing run of ASCII
+// whitespace and NUL bytes is accepted and nothing else is: the probe's
+// "3\0" and "3 \0" are the number, its "3\0x" and "0x10\0" are not, and the
+// keyword path above refuses every NUL form the probe lists. A string that
+// does not parse returns false, and the caller drops it the way the pin's
+// catch drops it. The digit run accumulates in a double, so a mantissa past
+// 2^53 rounds where .NET rounds from the full digit string; no recorded case
+// is near that, and question 5 leaves the closeness open.
 bool parse_stat_double(const char *text, size_t len, double *out) {
     size_t begin = 0;
     while (begin < len && is_stat_space(text[begin])) {
@@ -707,6 +710,14 @@ bool parse_stat_double(const char *text, size_t len, double *out) {
             p += 1;
         }
         scale += exponent_sign * exponent;
+    }
+    // The probe's trailing forms: after the number, a run of ASCII
+    // whitespace and NUL bytes is the whole remainder ("3\0" is 3, "3 \0"
+    // is 3, "3\0\0" is 3). A digit after the run still fails the length
+    // check below ("1 000", "3\0x"), and a string without a digit was
+    // already refused by the saw_digit check.
+    while (p < n && (s[p] == '\0' || is_stat_space(s[p]))) {
+        p += 1;
     }
     if (p != n || !saw_digit) {
         // Trailing junk ("1 000", "1;000", "0x10") or no digit at all.
