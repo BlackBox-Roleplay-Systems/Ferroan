@@ -989,6 +989,8 @@ internal static class Program
         new(27, "length-sleep-then-shout", "rot13", 1, null, "ascii", 1000, Array.Empty<object>()),
         new(28, "inp-encode", "base64", 1, "48656c6c6f", null, 0, new object[] { "input codec", "base16" }),
         new(29, "inp-null-reference", "base16", 1, "@@@", null, 0, new object[] { "input codec", "base64" }),
+        new(30, "inp-bad-codec", "base64", 1, "48656c6c6f", null, 0, new object[] { "input codec", "rot13" }),
+        new(31, "b4k-decode", "base4096", 0, "日本", null, 0, Array.Empty<object>()),
     };
 
     /// <summary>

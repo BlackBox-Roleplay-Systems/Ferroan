@@ -1458,7 +1458,7 @@ mod tests {
     #[test]
     fn the_codec_cases_match_the_phlox_recording() {
         let cases = parse_recording(&fixture_text());
-        assert_eq!(cases.len(), 29, "the recording carries the row's cases");
+        assert_eq!(cases.len(), 31, "the recording carries the row's cases");
         for case in &cases {
             let mut host = RecordingHost::default();
             let result =
