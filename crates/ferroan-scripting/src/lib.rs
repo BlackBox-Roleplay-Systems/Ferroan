@@ -83,6 +83,8 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod executor;
+mod framework_text;
+mod halcyon;
 mod number;
 mod object;
 mod permissions;
@@ -98,6 +100,7 @@ pub use executor::{
     MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RegionStart, START_SAY_BYTES, START_SAYS,
     admit_source_len,
 };
+pub use halcyon::{CodecError, CodecHost, CodecParam, iw_string_codec};
 
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};

@@ -240,6 +240,13 @@ pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
 
+/// UTF-16 code units in an `iwStringCodec` input string.
+pub const SCRIPT_CODEC_SOURCE_UNITS: &str = "script.codec-source-units";
+/// Entries in an `iwStringCodec` `extraParams` list.
+pub const SCRIPT_CODEC_LIST_ENTRIES: &str = "script.codec-list-entries";
+/// UTF-16 code units in the string an `iwStringCodec` alphabet or `ascii` encode builds.
+pub const SCRIPT_CODEC_RESULT_UNITS: &str = "script.codec-result-units";
+
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
 

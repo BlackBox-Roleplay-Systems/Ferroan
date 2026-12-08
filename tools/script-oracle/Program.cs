@@ -3,7 +3,7 @@
 
 // The script oracle (P4.19). A real Phlox engine on a Tranquillity test scene,
 // through the pin's Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs, with DoWork
-// pumped by hand. It records four runs:
+// pumped by hand. It records five runs:
 //
 //   default.txt      Constants.DefaultScriptText rezzed in one prim: the events
 //                    the script ran, what it said, the chat each viewer got from
@@ -26,8 +26,13 @@
 //                    then the owner answers the pin's llRequestPermissions
 //                    question with the bit asked for and the call proceeds,
 //                    leaving the Control record the take writes.
+//   stringcodec.txt  P4.F1.14's iwStringCodec recording: each case is one call made on a
+//                    loaded idle script's own API object from this thread with the clock
+//                    frozen, as the pin's golden tests do, and holds the result (or its
+//                    length and SHA-256 when long), the exception, every DEBUG_CHANNEL shout
+//                    and the effective sleep. String payloads are hex of UTF-16LE.
 //
-// digest.txt is SHA-256 of default.txt, flood.txt, reset.txt and permissions.txt
+// digest.txt is SHA-256 of default.txt, flood.txt, reset.txt, permissions.txt and stringcodec.txt
 // joined in that order.
 // --yengine stands YEngine up first, as a region running both engines does; the
 // files must not change.
@@ -218,12 +223,14 @@ internal static class Program
         string flood;
         string reset;
         string permissions;
+        string stringcodec;
         try
         {
             defaults = RunDefault(revision, yengine);
             flood = RunFlood(revision, yengine);
             reset = RunReset(revision, yengine);
             permissions = RunPermissions(revision, yengine);
+            stringcodec = RunStringCodec(revision, yengine);
         }
         catch (Exception e)
         {
@@ -236,7 +243,10 @@ internal static class Program
         byte[] floodBytes = utf8.GetBytes(flood);
         byte[] resetBytes = utf8.GetBytes(reset);
         byte[] permissionsBytes = utf8.GetBytes(permissions);
-        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(resetBytes).Concat(permissionsBytes).ToArray())) + "\n";
+        byte[] stringcodecBytes = utf8.GetBytes(stringcodec);
+        string digest =
+            Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(resetBytes).Concat(permissionsBytes).Concat(stringcodecBytes).ToArray()))
+            + "\n";
         var files = new (string Name, byte[] Bytes)[]
         {
             ("default.txt", defaultBytes),
@@ -246,6 +256,7 @@ internal static class Program
             ("reset.lsl", utf8.GetBytes(ResetLsl())),
             ("permissions.txt", permissionsBytes),
             ("permissions.lsl", utf8.GetBytes(PermissionsScript)),
+            ("stringcodec.txt", stringcodecBytes),
             ("digest.txt", utf8.GetBytes(digest)),
         };
 
@@ -921,6 +932,169 @@ internal static class Program
     {
         lock (client.ScriptQuestions) return client.ScriptQuestions.ToList();
     }
+
+    // ── P4.F1.14: iwStringCodec ─────────────────────────────────────────────────
+
+    /// <summary>
+    /// One recorded <c>iwStringCodec</c> call. <see cref="GenKind"/> is set for a generated input
+    /// (the length sleeps need a long string the recording does not spell out); otherwise
+    /// <see cref="Input"/> is the literal string. <see cref="Params"/> is the <c>extraParams</c>
+    /// list, empty for every case but the two input-codec ones.
+    /// </summary>
+    private readonly record struct CodecCase(
+        int N,
+        string Name,
+        string Codec,
+        int Op,
+        string Input,
+        string GenKind,
+        int GenN,
+        object[] Params);
+
+    /// <summary>
+    /// The cases the row names (docs/plans/PHASE4-FUNCTIONS-PURE.md, P4.F1.14's Oracle), each a
+    /// behavior the recording must tell apart: the six alphabets in both directions and validate,
+    /// the caught <c>ascii</c> decode error, the empty codec, an unknown codec, the length sleeps and
+    /// a length sleep a shout replaces, and the input-codec path including the null it leaves. The
+    /// inputs and the throws that leave the call are the pin's own golden vectors where one matches.
+    /// </summary>
+    private static readonly CodecCase[] CodecCases =
+    {
+        new(1, "b16-encode", "base16", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(2, "b16-decode", "base16", 0, "480065006c006c006f002c00200057006f0072006c0064002100", null, 0, Array.Empty<object>()),
+        new(3, "b16-validate-pass", "base16", 2, "6100", null, 0, Array.Empty<object>()),
+        new(4, "b16-validate-fail", "base16", 2, "abcdef", null, 0, Array.Empty<object>()),
+        new(5, "b16-decode-no-digits", "base16", 0, "zz", null, 0, Array.Empty<object>()),
+        new(6, "b64-encode", "base64", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(7, "b64-decode", "base64", 0, "SABlAGwAbABvACwAIABXAG8AcgBsAGQAIQA=", null, 0, Array.Empty<object>()),
+        new(8, "b64-validate-pass", "base64", 2, "SABlAGwAbABvACwAIABXAG8AcgBsAGQAIQA=", null, 0, Array.Empty<object>()),
+        new(9, "b64-validate-fail", "base64", 2, "!!", null, 0, Array.Empty<object>()),
+        new(10, "b64safe-encode", "base64-safe", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(11, "b64safe-decode", "base64-safe", 0, "SABlAGwAbABvACwAIABXAG8AcgBsAGQAIQA=", null, 0, Array.Empty<object>()),
+        new(12, "b4k-encode", "base4096", 1, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(13, "b4k-validate", "base4k", 2, "Hello", null, 0, Array.Empty<object>()),
+        new(14, "b4k-decode-length-negative", "base4096", 0, "=", null, 0, Array.Empty<object>()),
+        new(15, "uuid-encode", "uuid", 1, "ABCDEFGH", null, 0, Array.Empty<object>()),
+        new(16, "uuid-validate-pass", "uuid", 2, "0F8B4C9A-1234-5678-9ABC-DEF012345678", null, 0, Array.Empty<object>()),
+        new(17, "uuid-validate-fail", "uuid", 2, "(00000000-0000-0000-0000-000000000000)", null, 0, Array.Empty<object>()),
+        new(18, "uuid-decode-minus", "uuid", 0, "00000000-0000-0000-0000-000000000000", null, 0, Array.Empty<object>()),
+        new(19, "ascii-encode", "ascii", 1, "héllo", null, 0, Array.Empty<object>()),
+        new(20, "ascii-decode-error", "ascii", 0, (char)92 + "uzzzz", null, 0, Array.Empty<object>()),
+        new(21, "ascii-validate-valid", "ascii", 2, "Hello, World!", null, 0, Array.Empty<object>()),
+        new(22, "ascii-validate-invalid", "ascii", 2, (char)92 + "uzzzz", null, 0, Array.Empty<object>()),
+        new(23, "empty-codec", "", 0, "Hello", null, 0, Array.Empty<object>()),
+        new(24, "bad-codec", "rot13", 0, "Hello", null, 0, Array.Empty<object>()),
+        new(25, "length-1000", "base16", 1, null, "ascii", 1000, Array.Empty<object>()),
+        new(26, "length-8000", "base16", 1, null, "ascii", 8000, Array.Empty<object>()),
+        new(27, "length-sleep-then-shout", "rot13", 1, null, "ascii", 1000, Array.Empty<object>()),
+        new(28, "inp-encode", "base64", 1, "48656c6c6f", null, 0, new object[] { "input codec", "base16" }),
+        new(29, "inp-null-reference", "base16", 1, "@@@", null, 0, new object[] { "input codec", "base64" }),
+    };
+
+    /// <summary>
+    /// P4.F1.14's recording. Each call is made on a loaded, idle script's own API object from this
+    /// thread, as the script thread makes it, with the engine clock frozen so the sleep a call sets
+    /// reads exactly as <c>NextWakeup - now</c> (the pin's golden tests do the same). The chat
+    /// throttle is on, so an error's shout takes its 15 ms and, a later sleep replacing an earlier
+    /// one, replaces any length sleep before it. Every case records the result (or its length and
+    /// SHA-256 when it is long), the exception that left the call, every DEBUG_CHANNEL shout and the
+    /// effective sleep; the Rust walk in <c>halcyon.rs</c> must reproduce all of it.
+    /// </summary>
+    private static string RunStringCodec(string revision, bool yengine)
+    {
+        bool frozen = true;
+        ulong now = (ulong)Environment.TickCount64;
+        InWorldz.Phlox.Util.Clock.SetSourceForTesting(() => frozen ? now : (ulong)Environment.TickCount64);
+        try
+        {
+            using var h = new SchedulerHarness(withYEngine: yengine);
+            RequireEngines(h, yengine);
+            Require(h.Engine.Name == "InWorldz.Phlox", "the codec run engine is " + h.Engine.Name);
+            UUID item = h.RezScript("default { state_entry() { } }");
+            var until = DateTime.UtcNow.AddSeconds(30);
+            while (h.RunStateOf(item) != "Waiting")
+            {
+                if (DateTime.UtcNow >= until)
+                    throw new InvalidOperationException("the codec script never loaded: " + h.RunStateOf(item));
+                if (!h.PumpOnceBusy()) Thread.Sleep(1);
+            }
+            now = (ulong)Environment.TickCount64;
+            Phlox.ScriptEngine.LSLSystemAPI api = h.ApiFor(item);
+            var state = (RuntimeState)h.StateOf(item);
+
+            var sb = new StringBuilder();
+            Line(sb, "pin " + revision);
+            Line(sb, "engine " + h.Engine.Name);
+            foreach (CodecCase c in CodecCases)
+            {
+                Line(sb, "case " + c.N + " " + c.Name);
+                string input = c.GenKind != null ? CodecGen(c.GenKind, c.GenN) : c.Input;
+                string inputSpec =
+                    c.GenKind != null
+                        ? "gen " + c.GenKind + " " + c.GenN
+                        : CodecHexOrDash(c.Input);
+                var paramHex = c.Params.Select(p => " " + CodecHex((string)p));
+                Line(
+                    sb,
+                    "case " + c.N + " in codec " + CodecHexOrDash(c.Codec) + " op " + c.Op + " input "
+                        + inputSpec + " params " + c.Params.Length + string.Concat(paramHex));
+
+                state.RunState = RuntimeState.Status.Waiting;
+                state.NextWakeup = 0;
+                h.ClearSaid(item);
+                string ret = null;
+                Exception ex = null;
+                try
+                {
+                    ret = api.iwStringCodec(input, c.Codec, c.Op, new LSLList(c.Params));
+                }
+                catch (Exception e)
+                {
+                    ex = e;
+                }
+                var errors = h.SaidOn.Where(m => m.Channel == 0x7FFFFFFF).Select(m => m.Message).ToList();
+                int sleep = state.RunState == RuntimeState.Status.Sleeping ? (int)((long)state.NextWakeup - (long)now) : 0;
+
+                // A P4.F1.14 call either throws out or answers a string; it never answers null
+                // (the shout arms answer ""), so the result and the exception are exact opposites.
+                Require(
+                    (ex == null) == (ret != null),
+                    "case " + c.N + " threw and returned " + (ret == null ? "null" : "a string"));
+                if (ex != null)
+                    Line(sb, "case " + c.N + " exc " + ex.GetType().FullName + " " + CodecHex(ex.Message));
+                else if (ret!.Length > 400)
+                    Line(sb, "case " + c.N + " retlen " + ret.Length + " retsha " + CodecSha(ret));
+                else
+                    Line(sb, "case " + c.N + " ret " + CodecHexOrDash(ret));
+                foreach (string error in errors)
+                    Line(sb, "case " + c.N + " err " + CodecHex(error));
+                Line(sb, "case " + c.N + " sleep " + sleep);
+            }
+            return sb.ToString();
+        }
+        finally
+        {
+            frozen = false;
+            InWorldz.Phlox.Util.Clock.SetSourceForTesting(null);
+        }
+    }
+
+    /// <summary>The generator's <c>ascii</c> text (Golden/generator/Harness.cs Gen), rebuilt here.</summary>
+    private static string CodecGen(string kind, int n)
+    {
+        Require(kind == "ascii", "the codec recording generates only the ascii text, not " + kind);
+        const string pat = "The quick brown fox jumps over the lazy dog 0123456789. ";
+        var sb = new StringBuilder(n + pat.Length);
+        while (sb.Length < n) sb.Append(pat);
+        return sb.ToString(0, n);
+    }
+
+    private static string CodecHex(string s) => Hex(Encoding.Unicode.GetBytes(s));
+
+    private static string CodecHexOrDash(string s) => s.Length == 0 ? "-" : CodecHex(s);
+
+    private static string CodecSha(string s) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.Unicode.GetBytes(s))).ToLowerInvariant();
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
