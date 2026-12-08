@@ -62,10 +62,14 @@
 //! `llListenRemove` and `osListenRegex` are P4.F3.3 (Q366); removal and the
 //! reset release are P4.11 (Q245); the saved-listen restore is P4.13c
 //! (Q249); `llRegionSayTo`'s destination is P4.F3.2 (Q365); the scene wiring
-//! that feeds chat and positions here is P4.F3.1 (Q364); the rate cap's log
-//! runs (`CapRun`) are the diag readout's. The manager has one owner and is
-//! not `Send`; the wiring row places it on its thread under
-//! [D6](../../docs/DECISIONS.md).
+//! that feeds the builtins' chat and the scene's positions here, including
+//! the worn-attachment fold, is P4.F3.1 (Q364); the rate cap's log runs
+//! (`CapRun`) are the diag readout's. This row adds [`ListenRouter`], the
+//! region-owned manager and the per-script event queues the channel-0
+//! object say path (`deliver_script_say` in `ferroan-client`) delivers
+//! through: the router has one owner and is `Send` so the say path moves it
+//! to the script thread under [D6](../../docs/DECISIONS.md), and stays
+//! single-owner and not `Sync`.
 //!
 //! `fixtures/script-oracle/listens.txt` is written by `tools/script-oracle`
 //! (P4.19c, Q259): a real Phlox engine at the pin delivered chat to listens
@@ -79,8 +83,10 @@
 //! filter order, the caps, the refused 65th listen and the exact-range
 //! refusal.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::events::{EventQueue, Posted};
 
 use ferroan_diag::{
     Kind, SCRIPT_LISTEN_FILTER_BYTES, SCRIPT_LISTEN_PER_REGION, SCRIPT_LISTEN_PER_SCRIPT,
@@ -216,8 +222,8 @@ pub struct ListenEvent {
 /// queues it for the listening script under the manager's lock; a listen
 /// removed before the post lands is not posted, and that check comes with
 /// removal (P4.11, P4.F3.3). `listen` is not an overflow event, so it counts
-/// toward the script's 64. Ferroan's wiring (P4.F3.1) implements this over
-/// the script thread.
+/// toward the script's 64. [`ListenRouter`] implements this over the script
+/// thread; P4.F3.1 (Q364) extends it over the builtins' chat.
 pub trait ListenSink {
     /// Queue one matched listen for the script that holds it.
     fn post(&mut self, event: ListenEvent);
@@ -242,9 +248,11 @@ struct ListenEntry {
 
 /// The region's listens: `PhloxListenManager`. One manager belongs to one
 /// owner. Phlox's lock is the caller's thread discipline here: `add` and
-/// `deliver_chat` run on the thread that owns the manager, and the wiring
-/// row (P4.F3.1) decides which that is under
-/// [D6](../../docs/DECISIONS.md).
+/// `deliver_chat` run on the thread that owns the manager. The
+/// [`ListenRouter`] below is the owner's unit: it is `Send` so the
+/// channel-0 object say path can move it to the script thread under
+/// [D6](../../docs/DECISIONS.md), and it stays single-owner and not `Sync`.
+/// P4.F3.1 (Q364) extends it over the full chat builtins.
 pub struct ListenManager {
     limits: ListenLimits,
     per_script: usize,
@@ -261,8 +269,10 @@ pub struct ListenManager {
     listen_count: usize,
     /// Listen events the rate cap has dropped.
     dropped: u64,
-    /// The wall-clock second the rate cap counts in.
-    current_second: Box<dyn Fn() -> i64>,
+    /// The wall-clock second the rate cap counts in. `Send` so the
+    /// [`ListenRouter`] can carry the manager to the script thread; the
+    /// closure itself stays on the one owner.
+    current_second: Box<dyn Fn() -> i64 + Send>,
 }
 
 impl ListenManager {
@@ -553,7 +563,7 @@ impl ListenManager {
     /// clock.
     pub fn set_current_second<F>(&mut self, current_second: F)
     where
-        F: Fn() -> i64 + 'static,
+        F: Fn() -> i64 + Send + 'static,
     {
         self.current_second = Box::new(current_second);
     }
@@ -587,6 +597,119 @@ impl ListenManager {
         // A new second: the count starts again.
         self.rate_tracker.insert(item, (1, now));
         false
+    }
+}
+
+/// The region's listen wiring: a region-owned [`ListenManager`] and the
+/// per-script [`EventQueue`] a delivered listen posts to. One owner, on the
+/// script thread under [D6](../../docs/DECISIONS.md): the channel-0 object
+/// say path (`deliver_script_say` in `ferroan-client`) moves the router
+/// there once, and the script thread delivers and takes. The queues are the
+/// P4.2 ones: `listen` is not an overflow event, so it counts toward the
+/// script's 64, and a drop reports through `script.event-queue`. The
+/// contents wait behind the queue entries, as the pin's queue holds the
+/// posted event, and a take moves them with it. P4.F3.1 (Q364) extends this
+/// over the builtins' chat and the scene's positions, including the
+/// worn-attachment fold.
+pub struct ListenRouter {
+    manager: ListenManager,
+    /// The queues the delivered listens post to, per listening script item.
+    queues: HashMap<Uuid, EventQueue>,
+    /// The matched listens behind the queues, per item: the four arguments
+    /// the `listen` handler takes, in queue order.
+    pending: HashMap<Uuid, VecDeque<ListenEvent>>,
+}
+
+impl ListenRouter {
+    /// A router with the caps and ranges given, as [`ListenManager::new`]
+    /// takes them: the shipped region passes 64, 1000, 20 and the 10, 20,
+    /// 100 ranges.
+    pub fn new(limits: ListenLimits) -> Self {
+        Self {
+            manager: ListenManager::new(limits),
+            queues: HashMap::new(),
+            pending: HashMap::new(),
+        }
+    }
+
+    /// The region's manager: the caps, the counts and the rate window.
+    pub fn manager(&mut self) -> &mut ListenManager {
+        &mut self.manager
+    }
+
+    /// Register one listen for a script, as [`ListenManager::add`] does: the
+    /// handle, or -1 at a cap or over the text bound.
+    pub fn add(
+        &mut self,
+        item: Uuid,
+        host: Uuid,
+        channel: i32,
+        name: &str,
+        key: Uuid,
+        msg: &str,
+    ) -> i32 {
+        self.manager.add(item, host, channel, name, key, msg)
+    }
+
+    /// Deliver one line of object chat — the channel-0 say path's text —
+    /// through the manager with this router as the sink. The kind is
+    /// [`CHAT_SAY`]: object chat is a say, and the whisper, shout and
+    /// region builtins are later rows (Q364, Q365).
+    pub fn deliver_object_say(
+        &mut self,
+        source: Uuid,
+        channel: i32,
+        name: &str,
+        message: &str,
+        position: [f32; 3],
+        positions: &dyn Fn(Uuid) -> Option<[f32; 3]>,
+    ) {
+        let chat = Chat {
+            kind: CHAT_SAY,
+            channel,
+            speaker_name: name,
+            speaker_key: source,
+            message,
+            speaker_position: position,
+        };
+        let mut sink = RouterSink {
+            queues: &mut self.queues,
+            pending: &mut self.pending,
+        };
+        self.manager.deliver_chat(&chat, positions, &mut sink);
+    }
+
+    /// The listening script's next queued listen, with its four arguments,
+    /// or `None` when its queue is empty. A take moves the contents with
+    /// the queue entry, as a queue pop frees the slot.
+    pub fn take(&mut self, item: Uuid) -> Option<ListenEvent> {
+        let queue = self.queues.get_mut(&item)?;
+        queue.pop()?;
+        self.pending.get_mut(&item)?.pop_front()
+    }
+
+    /// How many events the script's queue holds.
+    pub fn queue_len(&self, item: Uuid) -> usize {
+        self.queues.get(&item).map_or(0, EventQueue::len)
+    }
+}
+
+/// The router's sink: the queues and the pending contents, borrowed apart
+/// so `deliver_object_say` can hold the manager and the sink at once.
+struct RouterSink<'a> {
+    queues: &'a mut HashMap<Uuid, EventQueue>,
+    pending: &'a mut HashMap<Uuid, VecDeque<ListenEvent>>,
+}
+
+impl ListenSink for RouterSink<'_> {
+    fn post(&mut self, event: ListenEvent) {
+        // `listen` is not an overflow event: it counts toward the
+        // script's 64, and the queue reports a drop. The contents wait
+        // with the queue entry only when it queued.
+        let queue = self.queues.entry(event.item).or_default();
+        if queue.push(Posted::Ordinary) {
+            self.pending.entry(event.item).or_default().push_back(event);
+        }
     }
 }
 
