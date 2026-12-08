@@ -1517,7 +1517,31 @@ mod tests {
     /// must reproduce all of it for all twenty-nine cases.
     #[test]
     fn the_codec_cases_match_the_phlox_recording() {
-        let cases = parse_recording(&fixture_text());
+        let text = fixture_text();
+        // The recording is named for the pin and the engine it was captured on, so the
+        // header is checked before any case: a recording from another pin or engine would
+        // otherwise compare green. The revision is the Pin10 row of docs/REFERENCES.md.
+        let mut pin = None;
+        let mut engine = None;
+        for line in text.lines() {
+            let mut w = line.split_whitespace();
+            match (w.next(), w.next()) {
+                (Some("pin"), Some(rev)) => pin = Some(rev),
+                (Some("engine"), Some(name)) => engine = Some(name),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            pin,
+            Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
+            "the recording was captured on Pin10"
+        );
+        assert_eq!(
+            engine,
+            Some("InWorldz.Phlox"),
+            "the recording was captured on the Phlox engine"
+        );
+        let cases = parse_recording(&text);
         assert_eq!(cases.len(), 33, "the recording carries the row's cases");
         for case in &cases {
             let mut host = RecordingHost::default();
