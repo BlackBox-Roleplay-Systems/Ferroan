@@ -1214,8 +1214,15 @@ pub fn iw_string_codec(
     let codec = lower(codec);
     let mut i = 0;
     while i < p_len {
-        let k = lower(&get_lsl_string_item(extra, i));
-        let v = lower(&get_lsl_string_item(extra, i + 1));
+        let key = get_lsl_string_item(extra, i);
+        let value = get_lsl_string_item(extra, i + 1);
+        // The key and value are script-supplied and the value is echoed verbatim into the
+        // "Invalid input codec: " shout, so each is bounded like the codec name before it
+        // is lowered or copied into the shout.
+        check_name_units(&key)?;
+        check_name_units(&value)?;
+        let k = lower(&key);
+        let v = lower(&value);
         if eq_ascii(&k, b"input codec") {
             if !has_codec(&v) {
                 let mut message = ascii_units("Invalid input codec: ");
@@ -1627,6 +1634,26 @@ mod tests {
             got.is_ok(),
             "the codec name at the cap was refused for length: {got:?}"
         );
+
+        // An `input codec` value is echoed into its own shout, so it is bounded too: one
+        // unit past the cap is refused before the value is lowered.
+        let long = vec![0x61u16; CODEC_NAME_UNITS as usize + 1];
+        match iw_string_codec(
+            &mut RecordingHost::default(),
+            &ascii_units("a"),
+            &ascii_units("base64"),
+            1,
+            &[
+                CodecParam::Str(ascii_units("input codec")),
+                CodecParam::Str(long),
+            ],
+        ) {
+            Err(CodecError::OverBudget { id, observed }) => {
+                assert_eq!(id, ferroan_diag::SCRIPT_CODEC_NAME_UNITS);
+                assert_eq!(observed, CODEC_NAME_UNITS + 1);
+            }
+            other => panic!("the input codec value over the cap answered {other:?}"),
+        }
 
         let params: Vec<CodecParam> = (0..=CODEC_LIST_ENTRIES)
             .map(|_| CodecParam::Str(Vec::new()))
