@@ -661,20 +661,33 @@ fn scan_archive(archive: &Path) -> Result<(), String> {
                 path.display()
             ));
         }
-        // Only regular files and directories are accepted. The unpack is the
-        // system `tar`, which writes a later member through an earlier
-        // symlink or hard link member, so a link whose target the path check
-        // above cannot see — an absolute target, or a `..` step in the
-        // link name — reaches outside the tree even when every member path
-        // is inside it, and the fingerprint check runs only after the bytes
-        // are written (Q293 first-pass review of the review fixes).
+        // Only members the unpack can write as tree members are accepted:
+        // regular files, directories, and the archive-level extended header
+        // member. The unpack is the system `tar`, which writes a later
+        // member through an earlier symlink or hard link member, so a link
+        // whose target the path check above cannot see — an absolute target,
+        // or a `..` step in the link name — reaches outside the tree even
+        // when every member path is inside it, and the fingerprint check
+        // runs only after the bytes are written (Q293 first-pass review of
+        // the review fixes). The extended header member (`XGlobalHeader`,
+        // typeflag `g`, named `pax_global_header` in a GitHub archive) is
+        // not a member `tar` writes: the system `tar` applies its records
+        // to the following entries and materialises nothing for it — the
+        // pinned archive carries the pin as its `comment` — and tar-rs
+        // yields it instead of consuming it the way it consumes GNU long
+        // names and PAX local headers, so the download route of the pinned
+        // archive would otherwise be refused by this very rule (found by
+        // the full run, which extracts the real archive). Every other type
+        // — a link, a device, a FIFO, a continuous or sparse file — is
+        // refused: the pinned tree and a git archive of it hold none, and
+        // an unknown type fails closed.
         let entry_type = entry.header().entry_type();
         if !matches!(
             entry_type,
-            tar::EntryType::Regular | tar::EntryType::Directory
+            tar::EntryType::Regular | tar::EntryType::Directory | tar::EntryType::XGlobalHeader
         ) {
             return Err(format!(
-                "the source archive holds the member {} as {:?}, and only regular files and directories are accepted; it is refused",
+                "the source archive holds the member {} as {:?}, and only regular files, directories and the extended header member are accepted; it is refused",
                 path.display(),
                 entry_type
             ));
@@ -1719,6 +1732,60 @@ mod tests {
             .unwrap_or_else(|error| panic!("could not finish the tar: {error}"));
     }
 
+    /// Builds a tar archive in the shape the GitHub download route arrives
+    /// in: an extended header member (`XGlobalHeader`, named
+    /// `pax_global_header`, carrying `records`) ahead of regular files. The
+    /// system `tar` applies the header's records to the following entries
+    /// and materialises nothing for it (Q293 first-pass review of the review
+    /// fixes, found by the full run on the real pinned archive).
+    fn build_github_shaped_tar(gzip: bool, records: &[u8], files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut raw: Vec<u8> = Vec::new();
+        if gzip {
+            let mut encoder = flate2::write::GzEncoder::new(&mut raw, flate2::Compression::fast());
+            append_github_shaped_members(&mut encoder, records, files);
+            encoder
+                .finish()
+                .unwrap_or_else(|error| panic!("could not finish the gzip stream: {error}"));
+        } else {
+            append_github_shaped_members(&mut raw, records, files);
+        }
+        raw
+    }
+
+    fn append_github_shaped_members<W: Write>(
+        mut writer: W,
+        records: &[u8],
+        files: &[(&str, &[u8])],
+    ) {
+        let mut builder = tar::Builder::new(&mut writer);
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::XGlobalHeader);
+        header
+            .set_path("pax_global_header")
+            .unwrap_or_else(|error| panic!("could not set the header member path: {error}"));
+        header.set_size(records.len() as u64);
+        header.set_mtime(0);
+        header.set_cksum();
+        builder
+            .append(&header, records)
+            .unwrap_or_else(|error| panic!("could not append the extended header member: {error}"));
+        for (path, bytes) in files {
+            let mut header = tar::Header::new_gnu();
+            header
+                .set_path(path)
+                .unwrap_or_else(|error| panic!("could not set the member path {path}: {error}"));
+            header.set_size(bytes.len() as u64);
+            header.set_mtime(0);
+            header.set_cksum();
+            builder
+                .append(&header, *bytes)
+                .unwrap_or_else(|error| panic!("could not append the member {path}: {error}"));
+        }
+        builder
+            .finish()
+            .unwrap_or_else(|error| panic!("could not finish the tar: {error}"));
+    }
+
     /// Sets the member path of a test archive. tar-rs refuses to write a
     /// `..` member through its validated setters — right for an archive
     /// builder, wrong for this test — so the `..` case patches the name
@@ -1835,11 +1902,16 @@ mod tests {
     /// the front. The same tree escape through a link member is refused too:
     /// `tar` writes a later member through an earlier symlink or hard link,
     /// so a link whose target leaves the tree reaches outside even when its
-    /// own path does not, and the scan refuses every member that is not a
-    /// regular file or a directory. The refusal names the offending member;
-    /// the path and type rules are the ones `slua.archive-entries`' row in
-    /// LIMITS.md carries, so they have no limit id of their own (Q293
-    /// first-pass review, and its review of the review fixes).
+    /// own path does not, and the scan refuses every member the unpack would
+    /// write as a link or special file. The boundary of the rule is pinned
+    /// by the same test's last block: the extended header member a GitHub
+    /// archive carries ahead of its files is metadata `tar` applies to the
+    /// following entries and does not write, so the download route's archive
+    /// is accepted — the first version of the rule refused it and the full
+    /// run caught it on the real pinned archive (Q293 first-pass review, and
+    /// its review of the review fixes). The refusal names the offending
+    /// member; the path and type rules are the ones `slua.archive-entries`'
+    /// row in LIMITS.md carries, so they have no limit id of their own.
     #[test]
     fn the_archive_scan_refuses_members_outside_the_tree() {
         let scratch = ScratchTree::new("scan-outside");
@@ -1887,11 +1959,31 @@ mod tests {
                 let error = scan_archive(&archive).expect_err("an archive with a link member");
                 assert!(
                     error.contains(link.0)
-                        && error.contains("only regular files and directories are accepted"),
+                        && error.contains("only regular files, directories and the extended header member are accepted"),
                     "the refusal names the member {}: {error}",
                     link.0
                 );
             }
+        }
+
+        // The boundary of the rule: the extended header member of a GitHub
+        // archive is metadata `tar` applies to the following entries and
+        // does not write, so an archive shaped like the download route's —
+        // the header member ahead of regular files — is accepted. The scan
+        // does not parse the records; the shape is the real one so the test
+        // archive reads like the one the full run extracts.
+        let value = "comment=ferroan-test-conformance";
+        let mut records = format!("{:02o} {}\n", value.len() + 4, value).into_bytes();
+        records.resize(100, 0); // the pinned archive pads its record to 100 bytes the same way
+        let files = [("a.txt", &b"hello"[..]), ("dir/b.txt", &b"world"[..])];
+        for (gzip, tag) in [(false, "plain"), (true, "gz")] {
+            let archive = scratch
+                .0
+                .join(format!("global-{tag}.tar{}", if gzip { ".gz" } else { "" }));
+            fs::write(&archive, build_github_shaped_tar(gzip, &records, &files))
+                .expect("write the GitHub-shaped archive");
+            scan_archive(&archive)
+                .expect("the extended header member is metadata, not a tree member");
         }
     }
 
