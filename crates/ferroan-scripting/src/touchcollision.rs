@@ -245,11 +245,12 @@ mod tests {
             }
         }
         // The recording is of the project's Pin10, the checkout the oracle
-        // runs. The literal is bound to the reference record itself, the way
-        // the OAR asset tests bind theirs: the fixture's pin equals the
-        // literal, and the literal is the OpenSim-Tranquillity row of
-        // docs/REFERENCES.md, so the match does not rest on the test author's
-        // transcription alone.
+        // runs. The literal is bound to the reference record itself: the
+        // fixture's pin equals the literal, and the literal is the revision of
+        // the pin table's OpenSim-Tranquillity row in docs/REFERENCES.md. The
+        // match is against that row alone, so a prose note about another pin
+        // cannot gate the fixture green, and the match does not rest on the
+        // test author's transcription either.
         let literal = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
         assert_eq!(pin, Some(literal));
         let references = std::fs::read_to_string(concat!(
@@ -257,9 +258,13 @@ mod tests {
             "/../../docs/REFERENCES.md"
         ))
         .expect("REFERENCES.md");
+        let row = references
+            .lines()
+            .find(|line| line.starts_with("| `OpenSim-Tranquillity` "))
+            .expect("REFERENCES.md has no OpenSim-Tranquillity row");
         assert!(
-            references.contains(&format!("`{literal}`")),
-            "{literal} missing from REFERENCES.md"
+            row.contains(&format!("`{literal}`")),
+            "the OpenSim-Tranquillity row of REFERENCES.md does not carry {literal}: {row}"
         );
         assert_eq!(engine, Some("InWorldz.Phlox"));
 
