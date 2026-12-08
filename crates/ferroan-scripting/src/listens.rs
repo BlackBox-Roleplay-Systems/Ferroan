@@ -1,46 +1,519 @@
-// Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Legion Builds
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/PhloxListenManager.cs
+//   (the rate constants and fields, the constructor's cap normalisation,
+//   Add, DeliverChat, IsRateLimited and PostListenEvent)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
+// This port remains available under MPL-2.0 and forms part of Ferroan's
+// GPL-3.0-or-later work. The recording and the replay below are new Ferroan
+// code; the recording side of the tests is Q259's.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors.
+// SPDX-License-Identifier: MPL-2.0
 
-//! The P4.19c listens recording and the P4.7 match against it.
+//! The P4.7 listen manager and the P4.19c recording it is checked against.
+//!
+//! [`ListenManager`] is `PhloxListenManager`. [`ListenManager::add`] is
+//! `Add`: it registers one listen with its filters, hands back the lowest
+//! handle the script does not hold, returns the handle an active listen of
+//! the same filters already holds, and refuses with -1 at the caps.
+//! [`ListenManager::deliver_chat`] is `DeliverChat`, and the chain a
+//! delivered chat runs is the order Phlox applies it: the listen is active,
+//! the channel, the speaker's prim (a prim does not hear its own chat), the
+//! distance when the chat is ranged, then the ordinal-exact name, key and
+//! message filters (an empty name, an empty message and the zero key are
+//! wildcards), then the rate cap, and only then the post. The exact range is
+//! outside it: the range test is `>=` on the squared distance, so a speaker
+//! exactly at the range is not heard. A matched listen is queued as a
+//! `listen` event carrying the channel, the speaker's name, key and message,
+//! and `listen` is not an overflow event, so it counts toward the script's
+//! 64.
+//!
+//! The caps are the shipped ones the row names: 64 per script and 1000 per
+//! region (`[LL-Functions]`; the code defaults are 65 and 1000), and 20
+//! listen events a second per script (the code default; the ini key ships
+//! commented, and 0 or below delivers them all as YEngine does with no
+//! per-script rate). A cap below 1 means no limit, and a region cap below
+//! the script cap is raised to it, as the constructor does. Every refusal
+//! and every drop reports through `ferroan_diag`
+//! (`script.listen-per-script`, `script.listen-per-region`,
+//! `script.listen-rate`).
+//!
+//! YEngine's `WorldCommModule.TryEnqueueMessage` compares the name and
+//! message before the distance and has no per-script rate. That order is
+//! recorded on P4.7 and is not ported; the two engines agree that a speaker
+//! exactly at the range is not heard. The viewer path still delivers at that
+//! distance (`ChatModule.cs` 451); that difference is pin behaviour to keep
+//! and is not a script-listen tolerance.
+//!
+//! What is not here, and where it comes from: `llListen`, `llListenControl`,
+//! `llListenRemove` and `osListenRegex` are P4.F3.3 (Q366); removal and the
+//! reset release are P4.11 (Q245); the saved-listen restore is P4.13c
+//! (Q249); `llRegionSayTo`'s destination is P4.F3.2 (Q365); the scene wiring
+//! that feeds chat and positions here is P4.F3.1 (Q364); the rate cap's log
+//! runs (`CapRun`) are the diag readout's. The manager has one owner and is
+//! not `Send`; the wiring row places it on its thread under
+//! [D6](../../docs/DECISIONS.md).
 //!
 //! `fixtures/script-oracle/listens.txt` is written by `tools/script-oracle`
-//! (P4.19): a real Phlox engine at the pin delivered chat to listens under
-//! the shipped caps. The file carries the filter chain Phlox applies in
-//! order - channel, then distance, then name, key and message
-//! (`PhloxListenManager.DeliverChat`) - a prim not hearing itself, the 64,
-//! 1000 and 20 caps, a refused 65th listen, and a speaker exactly at the
-//! range not heard (the range test is `>=` on the squared distance).
-//!
-//! P4.7 (Q241) implements the listens against this file, and its expected
-//! values are the recording. This test matches the file now: the digest
-//! covers it, the script hash ties it to `listens.lsl`, the heard lines are
-//! exactly the five the filters let through, every refused line is a chat the
-//! scene carried and the listener did not get, the caps are the shipped 64,
-//! 1000 and 20, the 65th listen is refused, the region fills at 1000, the
-//! rate window delivers 20 of 25, and the speaker exactly at the 20 m say
-//! range is the one not heard. Ferroan's own listen delivery comes with
-//! P4.7; until then this is the recording side of the match.
+//! (P4.19c, Q259): a real Phlox engine at the pin delivered chat to listens
+//! under the shipped caps. The file carries the filter chain Phlox applies -
+//! channel, then distance, then name, key and message - a prim not hearing
+//! itself, the 64, 1000 and 20 caps, a refused 65th listen, and a speaker
+//! exactly at the range not heard. `the_listens_recording_matches_the_p4_19c_row`
+//! matches the file against the row; `the_listens_recording_replays_through_ferroan_listens`
+//! replays the file through [`ListenManager`] and compares every recorded
+//! number. The expected values are the recording; the row itself gives the
+//! filter order, the caps, the refused 65th listen and the exact-range
+//! refusal.
 
-#![cfg(test)]
+use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use ferroan_diag::{
+    Kind, SCRIPT_LISTEN_PER_REGION, SCRIPT_LISTEN_PER_SCRIPT, SCRIPT_LISTEN_RATE, drop_bound,
+    refuse,
+};
+use uuid::Uuid;
+
+/// `ChatTypeEnum.Whisper`: the whisper range applies.
+pub const CHAT_WHISPER: u8 = 0;
+/// `ChatTypeEnum.Say`: the say range applies.
+pub const CHAT_SAY: u8 = 1;
+/// `ChatTypeEnum.Shout`: the shout range applies.
+pub const CHAT_SHOUT: u8 = 2;
+/// `ChatTypeEnum.Region`: no range; every listen on the channel hears it.
+pub const CHAT_REGION: u8 = 7;
+/// `ChatTypeEnum.Direct` (`llRegionSayTo`): no range on this row; the
+/// destination filter is P4.F3.2.
+pub const CHAT_DIRECT: u8 = 9;
+
+/// The most listens one script may hold with no
+/// `[LL-Functions] max_listens_per_script`: SL's 65, and the core
+/// `WorldCommModule`'s default (`m_maxhandles`). The shipped ini sets 64.
+pub const DEFAULT_MAX_LISTENS_PER_SCRIPT: i64 = 65;
+/// The most listens all of one region's scripts may hold with no
+/// `[LL-Functions] max_listens_per_region`: `WorldCommModule`'s default
+/// (`m_maxlisteners`). The shipped ini sets the same.
+pub const DEFAULT_MAX_LISTENS_PER_REGION: i64 = 1000;
+/// The listen events per second one script may receive with no
+/// `[InWorldz.Phlox] MaxListenEventsPerSecond`. The key ships commented, so
+/// 20 stands. 0 or below delivers them all.
+pub const DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND: i64 = 20;
+/// The default `[Chat] whisper_distance`.
+pub const DEFAULT_WHISPER_DISTANCE: i64 = 10;
+/// The default `[Chat] say_distance`.
+pub const DEFAULT_SAY_DISTANCE: i64 = 20;
+/// The default `[Chat] shout_distance`.
+pub const DEFAULT_SHOUT_DISTANCE: i64 = 100;
+
+/// The caps and ranges a [`ListenManager`] carries, as `ReadListenCaps` and
+/// the `[Chat]` keys give them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListenLimits {
+    /// `[LL-Functions] max_listens_per_script`. Below 1 means no limit.
+    pub max_listens_per_script: i64,
+    /// `[LL-Functions] max_listens_per_region`. Below 1 means no limit, and
+    /// a region cap below the script cap is raised to it.
+    pub max_listens_per_region: i64,
+    /// `[InWorldz.Phlox] MaxListenEventsPerSecond`. 0 or below delivers them
+    /// all.
+    pub max_listen_events_per_second: i64,
+    /// `[Chat] whisper_distance`.
+    pub whisper_distance: i64,
+    /// `[Chat] say_distance`.
+    pub say_distance: i64,
+    /// `[Chat] shout_distance`.
+    pub shout_distance: i64,
+}
+
+impl Default for ListenLimits {
+    /// The code defaults: 65 per script, 1000 per region, 20 a second, and
+    /// the `[Chat]` distances 10, 20 and 100. The shipped region overrides
+    /// the script cap to 64 (`RegionServerDefaults.ini` 2184).
+    fn default() -> Self {
+        Self {
+            max_listens_per_script: DEFAULT_MAX_LISTENS_PER_SCRIPT,
+            max_listens_per_region: DEFAULT_MAX_LISTENS_PER_REGION,
+            max_listen_events_per_second: DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND,
+            whisper_distance: DEFAULT_WHISPER_DISTANCE,
+            say_distance: DEFAULT_SAY_DISTANCE,
+            shout_distance: DEFAULT_SHOUT_DISTANCE,
+        }
+    }
+}
+
+/// One line of chat as `DeliverChat` takes it: the type, the channel, the
+/// speaker and the message. `speaker_position` is where the chat says it was
+/// spoken from; a ranged chat re-reads the speaker's position through the
+/// resolver when the source knows the speaker.
+#[derive(Debug, Clone, Copy)]
+pub struct Chat<'a> {
+    /// A `ChatTypeEnum` value: [`CHAT_WHISPER`], [`CHAT_SAY`], [`CHAT_SHOUT`],
+    /// [`CHAT_REGION`] or [`CHAT_DIRECT`]. Every other value reaches no
+    /// listen, as Phlox's `default: return` does.
+    pub kind: u8,
+    pub channel: i32,
+    pub speaker_name: &'a str,
+    pub speaker_key: Uuid,
+    pub message: &'a str,
+    pub speaker_position: [f32; 3],
+}
+
+/// One matched listen, as `PostListenEvent` builds it: the four arguments
+/// the `listen` handler takes, and the script that holds the listen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListenEvent {
+    /// The listening script's item.
+    pub item: Uuid,
+    pub channel: i32,
+    /// The speaker's name.
+    pub name: String,
+    /// The speaker's key, as the handler's `key id` argument.
+    pub key: String,
+    pub message: String,
+}
+
+/// Where matched listen events go. Phlox posts each to the scheduler, which
+/// queues it for the listening script under the manager's lock; a listen
+/// removed before the post lands is not posted, and that check comes with
+/// removal (P4.11, P4.F3.3). `listen` is not an overflow event, so it counts
+/// toward the script's 64. Ferroan's wiring (P4.F3.1) implements this over
+/// the script thread.
+pub trait ListenSink {
+    /// Queue one matched listen for the script that holds it.
+    fn post(&mut self, event: ListenEvent);
+}
+
+/// One registered listen. Mirrors the LSL `llListen()` parameters plus the
+/// prim identity delivery needs; the script's item is the key of the map the
+/// manager holds them in. The saved record, the regex bitfield and the
+/// removed flag come with P4.13c, P4.F3.3 and P4.11.
+#[derive(Debug, Clone)]
+struct ListenEntry {
+    handle: i32,
+    host: Uuid,
+    channel: i32,
+    name: String,
+    key: Uuid,
+    msg: String,
+    /// Always true until `llListenControl` (P4.F3.3) arrives; the chain
+    /// checks it as Phlox's does.
+    active: bool,
+}
+
+/// The region's listens: `PhloxListenManager`. One manager belongs to one
+/// owner. Phlox's lock is the caller's thread discipline here: `add` and
+/// `deliver_chat` run on the thread that owns the manager, and the wiring
+/// row (P4.F3.1) decides which that is under
+/// [D6](../../docs/DECISIONS.md).
+pub struct ListenManager {
+    limits: ListenLimits,
+    per_script: usize,
+    per_region: usize,
+    /// All listens, keyed by (item, handle) for the caps and the reuse rule,
+    /// and by channel for delivery: a line of chat looks only at the listens
+    /// on its channel instead of every listen in the region.
+    by_item: HashMap<Uuid, HashMap<i32, ListenEntry>>,
+    by_channel: HashMap<i32, Vec<(Uuid, i32)>>,
+    /// A script's listen delivery count in the current one-second window.
+    rate_tracker: HashMap<Uuid, (i64, i64)>,
+    /// Every listen this manager's scripts hold in the region, active or
+    /// switched off, for the per-region cap.
+    listen_count: usize,
+    /// Listen events the rate cap has dropped.
+    dropped: u64,
+    /// The wall-clock second the rate cap counts in.
+    current_second: Box<dyn Fn() -> i64>,
+}
+
+impl ListenManager {
+    /// A manager with the caps and ranges given, as Phlox's constructor takes
+    /// them: a cap below 1 means no limit, and a region cap below the script
+    /// cap is raised to it. [`ListenLimits::default`] is the code defaults;
+    /// the shipped region passes 64, 1000, 20 and the 10, 20, 100 ranges.
+    pub fn new(limits: ListenLimits) -> Self {
+        let per_script = cap(limits.max_listens_per_script);
+        let per_region = cap(limits.max_listens_per_region).max(per_script);
+        Self {
+            limits,
+            per_script,
+            per_region,
+            by_item: HashMap::new(),
+            by_channel: HashMap::new(),
+            rate_tracker: HashMap::new(),
+            listen_count: 0,
+            dropped: 0,
+            current_second: Box::new(system_second),
+        }
+    }
+
+    /// `Add`: register one listen and hand back its handle, the lowest
+    /// integer at least 1 this script does not hold (0 is never a handle). An
+    /// active listen of this script already holding the same channel, host,
+    /// key and ordinal-equal name and message returns its handle; one
+    /// switched off with `llListenControl` is not reused. -1 when a cap
+    /// refuses, with no script error and no shout.
+    pub fn add(
+        &mut self,
+        item: Uuid,
+        host: Uuid,
+        channel: i32,
+        name: &str,
+        key: Uuid,
+        msg: &str,
+    ) -> i32 {
+        // Halcyon's AddListener reuse rule: same filter settings, same handle.
+        if let Some(handle) = self
+            .by_item
+            .get(&item)
+            .and_then(|by_handle| {
+                by_handle.values().find(|held| {
+                    held.active
+                        && held.channel == channel
+                        && held.host == host
+                        && held.key == key
+                        && held.name == name
+                        && held.msg == msg
+                })
+            })
+            .map(|held| held.handle)
+        {
+            return handle;
+        }
+        // The per-script cap counts every listen the script holds, active or
+        // switched off.
+        if let Some(existing) = self.by_item.get(&item)
+            && existing.len() >= self.per_script
+        {
+            refuse(
+                SCRIPT_LISTEN_PER_SCRIPT,
+                Kind::Hard,
+                u64::try_from(self.per_script).unwrap_or(u64::MAX),
+                u64::try_from(existing.len())
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(1),
+                "script listen",
+            );
+            return -1;
+        }
+        // WorldCommModule.Listen: `if (m_curlisteners < m_maxlisteners)`,
+        // after the reuse check; -1 otherwise.
+        if self.listen_count >= self.per_region {
+            refuse(
+                SCRIPT_LISTEN_PER_REGION,
+                Kind::Hard,
+                u64::try_from(self.per_region).unwrap_or(u64::MAX),
+                u64::try_from(self.listen_count)
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(1),
+                "script listen",
+            );
+            return -1;
+        }
+        // Each script numbers its own listens. The per-script cap bounds the
+        // scan.
+        let mut handle = 1;
+        if let Some(existing) = self.by_item.get(&item) {
+            while existing.contains_key(&handle) {
+                handle += 1;
+            }
+        }
+        self.by_item.entry(item).or_default().insert(
+            handle,
+            ListenEntry {
+                handle,
+                host,
+                channel,
+                name: name.to_owned(),
+                key,
+                msg: msg.to_owned(),
+                active: true,
+            },
+        );
+        self.by_channel
+            .entry(channel)
+            .or_default()
+            .push((item, handle));
+        self.listen_count += 1;
+        handle
+    }
+
+    /// `DeliverChat`: evaluate every registered listen against one line of
+    /// chat, and post the matches to their scripts through `sink`, in the
+    /// channel index's order.
+    ///
+    /// `positions` answers where a key speaks and listens from - the prim's
+    /// position, or for a worn attachment its avatar's, as `ChatPosition`
+    /// does - and `None` when the source does not know the key. A key it does
+    /// not know hears nothing ranged; a speaker it does know speaks from the
+    /// position it answers, over the chat's own.
+    pub fn deliver_chat(
+        &mut self,
+        chat: &Chat<'_>,
+        positions: &dyn Fn(Uuid) -> Option<[f32; 3]>,
+        sink: &mut dyn ListenSink,
+    ) {
+        let (range, ranged) = match chat.kind {
+            CHAT_WHISPER => (self.limits.whisper_distance as f32, true),
+            CHAT_SAY => (self.limits.say_distance as f32, true),
+            CHAT_SHOUT => (self.limits.shout_distance as f32, true),
+            // Region and Direct reach the whole region: Phlox gives them an
+            // unlimited range, and YEngine's squared ranges deliver them with
+            // no distance test.
+            CHAT_REGION | CHAT_DIRECT => (0.0, false),
+            // Every other ChatTypeEnum reaches no listen. The DebugChannel
+            // rewrite the engine makes around a script's own chat
+            // (`SpokenType`) belongs to the wiring, a later row.
+            _ => return,
+        };
+        // Where the speaker is now: the source knows the speaker, so the
+        // scene's position replaces the chat's own, as DeliverChat re-reads
+        // it for a ranged chat.
+        let mut speaker_position = chat.speaker_position;
+        if ranged && let Some(position) = positions(chat.speaker_key) {
+            speaker_position = position;
+        }
+        let range_sq = range * range;
+        // A snapshot so delivery does not hold the index, as Phlox's does.
+        let candidates: Vec<(Uuid, i32)> = self
+            .by_channel
+            .get(&chat.channel)
+            .cloned()
+            .unwrap_or_default();
+        for (item, handle) in candidates {
+            // The chain, in the order Phlox applies it: active, channel, the
+            // speaker's prim, the distance when ranged, then name, key and
+            // message. The entry borrow ends before the rate check.
+            let matched = self
+                .by_item
+                .get(&item)
+                .and_then(|by_handle| by_handle.get(&handle))
+                .is_some_and(|entry| {
+                    entry.active
+                        && entry.channel == chat.channel
+                        // A prim does not hear its own chat.
+                        && entry.host != chat.speaker_key
+                        && (!ranged
+                            || positions(entry.host).is_some_and(|host_position| {
+                                // The exact range is outside it: a speaker
+                                // exactly at the range is not heard.
+                                distance_squared(host_position, speaker_position) < range_sq
+                            }))
+                        // The name filter (empty = wildcard), ordinal-exact.
+                        && (entry.name.is_empty() || entry.name == chat.speaker_name)
+                        // The key filter (the zero key = wildcard).
+                        && (entry.key.is_nil() || entry.key == chat.speaker_key)
+                        // The message filter (empty = wildcard).
+                        && (entry.msg.is_empty() || entry.msg == chat.message)
+                });
+            if !matched {
+                continue;
+            }
+            // Rate limit: drop if this script has received too many listens
+            // this second.
+            if self.is_rate_limited(item) {
+                continue;
+            }
+            // Match — build and queue the event (PostListenEvent): the four
+            // arguments the VM hands the handler.
+            sink.post(ListenEvent {
+                item,
+                channel: chat.channel,
+                name: chat.speaker_name.to_owned(),
+                key: chat.speaker_key.to_string(),
+                message: chat.message.to_owned(),
+            });
+        }
+    }
+
+    /// How many listens this manager's scripts hold in the region.
+    pub fn listen_count(&self) -> usize {
+        self.listen_count
+    }
+
+    /// Listen events the rate cap has dropped.
+    pub fn dropped_listen_events(&self) -> u64 {
+        self.dropped
+    }
+
+    /// The wall-clock second the rate cap counts in. Phlox's seam is
+    /// internal, "a test sets its own"; the replay pins it so a burst meets
+    /// one second however long the run takes. The default is the system
+    /// clock.
+    pub fn set_current_second<F>(&mut self, current_second: F)
+    where
+        F: Fn() -> i64 + 'static,
+    {
+        self.current_second = Box::new(current_second);
+    }
+
+    /// `IsRateLimited`: the count for one script in the current one-second
+    /// window. True when the cap refuses the event; the refusal is counted
+    /// and reported.
+    fn is_rate_limited(&mut self, item: Uuid) -> bool {
+        let cap = self.limits.max_listen_events_per_second;
+        if cap <= 0 {
+            return false;
+        }
+        let now = (self.current_second)();
+        if let Some((held, window)) = self.rate_tracker.get(&item).copied()
+            && window == now
+        {
+            if held < cap {
+                self.rate_tracker.insert(item, (held + 1, now));
+                return false;
+            }
+            self.dropped = self.dropped.saturating_add(1);
+            drop_bound(
+                SCRIPT_LISTEN_RATE,
+                Kind::Hard,
+                u64::try_from(cap).unwrap_or(u64::MAX),
+                u64::try_from(held).unwrap_or(u64::MAX).saturating_add(1),
+                "script listen",
+            );
+            return true;
+        }
+        // A new second: the count starts again.
+        self.rate_tracker.insert(item, (1, now));
+        false
+    }
+}
+
+/// A cap as the constructor normalises it: below 1 means no limit.
+fn cap(value: i64) -> usize {
+    if value < 1 {
+        usize::MAX
+    } else {
+        usize::try_from(value).unwrap_or(usize::MAX)
+    }
+}
+
+/// `Vector3.DistanceSquared`, in the same float arithmetic.
+fn distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    dx * dx + dy * dy + dz * dz
+}
+
+/// The system clock's second, the rate cap's default window.
+fn system_second() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
 mod tests {
-    /// One chat line: the speaker, the channel and the message, as the scene
-    /// carried it.
-    struct Chat {
-        speaker: String,
-        channel: i64,
-        message: String,
-    }
+    use std::collections::HashMap;
 
-    /// One listen line: what Phlox posted to the listener, the four arguments
-    /// the VM hands the handler.
-    #[derive(PartialEq, Debug)]
-    struct Heard {
-        channel: i64,
-        name: String,
-        key: String,
-        message: String,
-    }
+    use crate::events::{EventQueue, Posted};
+
+    use super::*;
 
     fn sha256(bytes: &[u8]) -> String {
         use sha2::{Digest, Sha256};
@@ -67,7 +540,7 @@ mod tests {
     }
 
     /// A position triple as the recording writes it (`12.5 40 23`).
-    fn position(words: &[&str]) -> (f64, f64, f64) {
+    fn position(words: &[&str]) -> [f64; 3] {
         let mut parts = words.iter();
         let mut value = || {
             parts
@@ -75,41 +548,89 @@ mod tests {
                 .and_then(|word| word.parse::<f64>().ok())
                 .unwrap_or_else(|| panic!("not a position: {words:?}"))
         };
-        (value(), value(), value())
+        [value(), value(), value()]
     }
 
-    fn distance(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 {
-        let (dx, dy, dz) = (a.0 - b.0, a.1 - b.1, a.2 - b.2);
+    fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+        let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
         (dx * dx + dy * dy + dz * dz).sqrt()
     }
 
-    /// P4.19c's listens recording against the row: what Phlox delivered under
-    /// the shipped caps, and the numbers the row names. The expected numbers
-    /// are the recording; the row itself gives the filter order, the caps,
-    /// the refused 65th listen and the exact-range refusal.
-    #[test]
-    fn the_listens_recording_matches_the_p4_19c_row() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-        let detect = include_str!("../../../fixtures/script-oracle/detect.txt");
-        let text = include_str!("../../../fixtures/script-oracle/listens.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
-        let script = include_str!("../../../fixtures/script-oracle/listens.lsl");
+    /// One participant the run places: the listener, a speaker, the rate
+    /// listener or the burst prim.
+    struct Placed {
+        name: String,
+        id: Uuid,
+        at: [f64; 3],
+    }
 
-        // The digest covers the whole recording set, and the run is of this script.
-        assert_eq!(
-            sha256(format!("{defaults}{flood}{detect}{text}").as_bytes()),
-            digest.trim()
-        );
+    impl Placed {
+        /// The position as the manager measures with: the run places its
+        /// prims at values `f32` holds exactly.
+        fn position(&self) -> [f32; 3] {
+            [self.at[0] as f32, self.at[1] as f32, self.at[2] as f32]
+        }
+    }
 
+    /// One chat line: the speaker, the channel and the message, as the scene
+    /// carried it.
+    struct ChatLine {
+        speaker: String,
+        channel: i32,
+        message: String,
+    }
+
+    /// One listen line: what Phlox posted to the listener, the four arguments
+    /// the VM hands the handler.
+    #[derive(PartialEq, Debug)]
+    struct Heard {
+        channel: i32,
+        name: String,
+        key: String,
+        message: String,
+    }
+
+    /// `fixtures/script-oracle/listens.txt`, parsed once for both tests.
+    struct Recording {
+        engine: String,
+        script_hash: String,
+        caps: (i64, i64, i64),
+        ranges: (i64, i64, i64),
+        listener: Placed,
+        speakers: Vec<Placed>,
+        ratee: Placed,
+        burst: Placed,
+        chats: Vec<ChatLine>,
+        heard: Vec<Heard>,
+        rate: (i64, i64, i64),
+        fills: Vec<(i64, i64, i64)>,
+        listens: String,
+        queue: String,
+    }
+
+    impl Recording {
+        /// A speaker or the listener by name.
+        fn participant(&self, name: &str) -> &Placed {
+            if self.listener.name == name {
+                return &self.listener;
+            }
+            self.speakers
+                .iter()
+                .find(|speaker| speaker.name == name)
+                .unwrap_or_else(|| panic!("the recording has no {name}"))
+        }
+    }
+
+    fn parse(text: &str) -> Recording {
         let mut engine = None;
         let mut script_hash = None;
         let mut caps = None;
         let mut ranges = None;
         let mut listener = None;
-        let mut listener_at = None;
-        let mut speakers: Vec<(String, String, (f64, f64, f64))> = Vec::new();
-        let mut chats: Vec<Chat> = Vec::new();
+        let mut speakers: Vec<Placed> = Vec::new();
+        let mut ratee = None;
+        let mut burst = None;
+        let mut chats: Vec<ChatLine> = Vec::new();
         let mut heard: Vec<Heard> = Vec::new();
         let mut rate = None;
         let mut fills: Vec<(i64, i64, i64)> = Vec::new();
@@ -119,8 +640,8 @@ mod tests {
             let words: Vec<&str> = line.split(' ').collect();
             match words.as_slice() {
                 ["pin", _] => {}
-                ["engine", name] => engine = Some(*name),
-                ["script", hash] => script_hash = Some(*hash),
+                ["engine", name] => engine = Some((*name).to_owned()),
+                ["script", hash] => script_hash = Some((*hash).to_owned()),
                 [
                     "caps",
                     "per-script",
@@ -144,16 +665,33 @@ mod tests {
                     ));
                 }
                 ["listener", name, id, "owner", _owner, "at", ..] => {
-                    assert_eq!(*name, "Listener");
-                    listener = Some(*id);
-                    listener_at = Some(position(&words[6..]));
+                    listener = Some(Placed {
+                        name: (*name).to_owned(),
+                        id: id.parse().unwrap(),
+                        at: position(&words[6..]),
+                    });
                 }
-                ["speaker", name, id, "at", ..] => {
-                    speakers.push(((*name).to_owned(), (*id).to_owned(), position(&words[4..])));
-                }
+                ["speaker", name, id, "at", ..] => speakers.push(Placed {
+                    name: (*name).to_owned(),
+                    id: id.parse().unwrap(),
+                    at: position(&words[4..]),
+                }),
                 // The rate run's own prims; the rate line carries the result.
-                ["ratee", ..] | ["burst", ..] => {}
-                ["chat", speaker, channel, hex] => chats.push(Chat {
+                ["ratee", name, id, "at", ..] => {
+                    ratee = Some(Placed {
+                        name: (*name).to_owned(),
+                        id: id.parse().unwrap(),
+                        at: position(&words[4..]),
+                    })
+                }
+                ["burst", name, id, "at", ..] => {
+                    burst = Some(Placed {
+                        name: (*name).to_owned(),
+                        id: id.parse().unwrap(),
+                        at: position(&words[4..]),
+                    })
+                }
+                ["chat", speaker, channel, hex] => chats.push(ChatLine {
                     speaker: (*speaker).to_owned(),
                     channel: channel.parse().unwrap(),
                     message: unhex(hex),
@@ -176,33 +714,70 @@ mod tests {
                     accepted.parse().unwrap(),
                     refused.parse().unwrap(),
                 )),
-                ["listens", total] => listens = Some(*total),
-                ["queue", left] => queue = Some(*left),
+                ["listens", total] => listens = Some((*total).to_owned()),
+                ["queue", left] => queue = Some((*left).to_owned()),
                 _ => panic!("unknown line in listens.txt: {line}"),
             }
         }
+        Recording {
+            engine: engine.expect("the recording has no engine"),
+            script_hash: script_hash.expect("the recording has no script hash"),
+            caps: caps.expect("the recording has no caps"),
+            ranges: ranges.expect("the recording has no ranges"),
+            listener: listener.expect("the recording has no listener"),
+            speakers,
+            ratee: ratee.expect("the recording has no rate listener"),
+            burst: burst.expect("the recording has no burst prim"),
+            chats,
+            heard,
+            rate: rate.expect("the recording has no rate result"),
+            fills,
+            listens: listens.expect("the recording has no listen count"),
+            queue: queue.expect("the recording has no queue result"),
+        }
+    }
+
+    /// The digest and the script hash that tie a test's file to the run the
+    /// recording carries.
+    fn recorded_run(listens: &str) -> Recording {
+        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
+        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let detect = include_str!("../../../fixtures/script-oracle/detect.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        let script = include_str!("../../../fixtures/script-oracle/listens.lsl");
+        assert_eq!(
+            sha256(format!("{defaults}{flood}{detect}{listens}").as_bytes()),
+            digest.trim()
+        );
+        let rec = parse(listens);
+        assert_eq!(rec.script_hash, sha256(script.as_bytes()));
+        rec
+    }
+
+    /// P4.19c's listens recording against the row: what Phlox delivered under
+    /// the shipped caps, and the numbers the row names. The expected numbers
+    /// are the recording; the row itself gives the filter order, the caps,
+    /// the refused 65th listen and the exact-range refusal.
+    #[test]
+    fn the_listens_recording_matches_the_p4_19c_row() {
+        let text = include_str!("../../../fixtures/script-oracle/listens.txt");
+        let rec = recorded_run(text);
+        let script = include_str!("../../../fixtures/script-oracle/listens.lsl");
 
         // The run is the pin's Phlox on the listener script.
-        assert_eq!(engine, Some("InWorldz.Phlox"));
-        assert_eq!(script_hash, Some(sha256(script.as_bytes()).as_str()));
+        assert_eq!(rec.engine, "InWorldz.Phlox");
 
         // The caps the row names: 64 per script, 1000 per region, 20 a second.
-        assert_eq!(caps, Some((64, 1000, 20)));
+        assert_eq!(rec.caps, (64, 1000, 20));
         // The ranges are the shipped defaults, so the say range the exact-range
         // case turns on is 20 m.
-        assert_eq!(ranges, Some((10, 20, 100)));
+        assert_eq!(rec.ranges, (10, 20, 100));
 
-        assert!(listener.is_some(), "the recording has no listener");
-        let listener_at = listener_at.expect("the recording has no listener position");
-        let speaker = |name: &str| {
-            speakers
-                .iter()
-                .find(|(speaker, _, _)| speaker == name)
-                .unwrap_or_else(|| panic!("the recording has no speaker {name}"))
-        };
-        let named = speaker("Named");
-        let inside = speaker("Inside");
-        let edge = speaker("Edge");
+        assert_eq!(rec.listener.name, "Listener");
+        let listener_at = rec.listener.at;
+        let named = rec.participant("Named");
+        let inside = rec.participant("Inside");
+        let edge = rec.participant("Edge");
         // The Other speaker needs no binding: its refusals are checked against
         // the chat lines by name below.
 
@@ -220,7 +795,7 @@ mod tests {
         assert!(
             script.contains(&format!(
                 "llListen(13, \"\", \"{id}\", \"\");",
-                id = named.1
+                id = named.id
             )),
             "the script does not register the key filter on the Named speaker"
         );
@@ -233,36 +808,36 @@ mod tests {
         // distance, then name, key and message. The five heard lines are
         // exactly the lines the filters let through, in delivery order.
         assert_eq!(
-            heard,
+            rec.heard,
             vec![
                 Heard {
                     channel: 11,
                     name: "Named".to_owned(),
-                    key: named.1.clone(),
+                    key: named.id.to_string(),
                     message: "hello there".to_owned(),
                 },
                 Heard {
                     channel: 12,
                     name: "Named".to_owned(),
-                    key: named.1.clone(),
+                    key: named.id.to_string(),
                     message: "hi".to_owned(),
                 },
                 Heard {
                     channel: 13,
                     name: "Named".to_owned(),
-                    key: named.1.clone(),
+                    key: named.id.to_string(),
                     message: "keyed".to_owned(),
                 },
                 Heard {
                     channel: 14,
                     name: "Named".to_owned(),
-                    key: named.1.clone(),
+                    key: named.id.to_string(),
                     message: "exact words".to_owned(),
                 },
                 Heard {
                     channel: 11,
                     name: "Inside".to_owned(),
-                    key: inside.1.clone(),
+                    key: inside.id.to_string(),
                     message: "nearby".to_owned(),
                 },
             ],
@@ -271,9 +846,9 @@ mod tests {
 
         // Every heard line is a chat the scene carried, from the speaker whose
         // key the line holds.
-        for line in &heard {
+        for line in &rec.heard {
             assert!(
-                chats.iter().any(|chat| chat.speaker == line.name
+                rec.chats.iter().any(|chat| chat.speaker == line.name
                     && chat.channel == line.channel
                     && chat.message == line.message),
                 "the listener heard {} {:?} which the scene never carried",
@@ -284,15 +859,15 @@ mod tests {
 
         // The refusals, one per filter and the self case: each is a chat the
         // scene carried and the listener did not get.
-        let refused = |speaker: &str, channel: i64, message: &str| {
+        let refused = |speaker: &str, channel: i32, message: &str| {
             assert!(
-                chats.iter().any(|chat| chat.speaker == speaker
+                rec.chats.iter().any(|chat| chat.speaker == speaker
                     && chat.channel == channel
                     && chat.message == message),
                 "the scene never carried {speaker}'s {message:?} on {channel}"
             );
             assert!(
-                !heard.iter().any(|line| line.channel == channel
+                !rec.heard.iter().any(|line| line.channel == channel
                     && line.message == message
                     && line.name == speaker),
                 "{speaker}'s {message:?} on {channel} was heard although the row refuses it"
@@ -312,32 +887,31 @@ mod tests {
         // Distance: the speaker exactly at the say range is not heard, and the
         // speaker just inside it is. The positions are the recording's, and
         // the range is the recording's say range.
-        let say_range = ranges.expect("the recording has no ranges").1 as f64;
+        let say_range = rec.ranges.1 as f64;
         assert_eq!(
-            distance(edge.2, listener_at),
+            distance(edge.at, listener_at),
             say_range,
             "the Edge speaker is not exactly at the range"
         );
         refused("Edge", 11, "at the edge");
         assert!(
-            distance(inside.2, listener_at) < say_range,
+            distance(inside.at, listener_at) < say_range,
             "the Inside speaker is not inside the range"
         );
 
         // The rate cap: the burst of 25 meets one window, 20 are delivered and
         // the rest refused.
-        assert_eq!(rate, Some((25, 20, 5)));
+        assert_eq!(rec.rate, (25, 20, 5));
         assert_eq!(
-            rate.expect("no rate").1,
-            caps.expect("no caps").2,
+            rec.rate.1, rec.caps.2,
             "the delivered count is not the rate cap"
         );
 
         // The per-script cap: every fill script takes its 64 and is refused
         // the 65th; the 16th meets the region cap first and the region stands
         // at 1000.
-        assert_eq!(fills.len(), 16, "the recording fills neither cap");
-        for (index, fill) in fills.iter().enumerate() {
+        assert_eq!(rec.fills.len(), 16, "the recording fills neither cap");
+        for (index, fill) in rec.fills.iter().enumerate() {
             let (script, accepted, refused) = *fill;
             assert_eq!(script, index as i64 + 1);
             assert_eq!(
@@ -359,9 +933,270 @@ mod tests {
                 );
             }
         }
-        assert_eq!(listens, Some("1000"), "the region does not stand at 1000");
+        assert_eq!(rec.listens, "1000", "the region does not stand at 1000");
 
         // The listener's queue is empty at the end of the run.
-        assert_eq!(queue, Some("0"));
+        assert_eq!(rec.queue, "0");
+    }
+
+    /// The replay's sink: every event Phlox would post goes into the
+    /// listening script's queue, as `listen` counts toward the script's 64,
+    /// and is recorded for the comparison.
+    struct ReplaySink {
+        queues: HashMap<Uuid, EventQueue>,
+        delivered: Vec<ListenEvent>,
+    }
+
+    impl ReplaySink {
+        fn new() -> Self {
+            Self {
+                queues: HashMap::new(),
+                delivered: Vec::new(),
+            }
+        }
+    }
+
+    impl ListenSink for ReplaySink {
+        fn post(&mut self, event: ListenEvent) {
+            let queue = self.queues.entry(event.item).or_default();
+            // A drop here would mean the script never ran the event; the run
+            // below compares every recorded number.
+            assert!(
+                queue.push(Posted::Ordinary),
+                "the queue dropped a listen event"
+            );
+            self.delivered.push(event);
+        }
+    }
+
+    /// The script runs its queued events: pop them all, as the scheduler runs
+    /// a queued event when the script is runnable.
+    fn drain(queue: &mut EventQueue) -> usize {
+        let mut ran = 0;
+        while queue.pop().is_some() {
+            ran += 1;
+        }
+        ran
+    }
+
+    /// One fixed second for the whole replay, so the burst meets one window
+    /// however long the run takes. The harness pins the manager's seam to its
+    /// own; the recording does not carry the value.
+    const RATE_WINDOW: i64 = 1_764_806_400;
+
+    /// P4.7's pass: the P4.19c recording replayed through Ferroan's listen
+    /// manager. Every number compared is the recording's. The manager carries
+    /// the recorded caps and ranges; the recorded chats go through
+    /// `deliver_chat` in the order the scene carried them, and the five heard
+    /// lines come back exactly, in delivery order, which is also every
+    /// refusal: the self case, the wrong channel, the name, key and message
+    /// filters and the speaker exactly at the say range each leave no event.
+    /// The listener runs its five listens and its queue holds what the
+    /// recording's last line carries. The rate burst meets the pinned window:
+    /// the recorded delivered and refused counts come back from the manager.
+    /// The region cap runs on a manager of its own, as the recording's second
+    /// harness does: sixteen scripts of 65 listens, each script's accepted
+    /// and refused counts the recording carries, and the region standing at
+    /// the recorded total.
+    #[test]
+    fn the_listens_recording_replays_through_ferroan_listens() {
+        let text = include_str!("../../../fixtures/script-oracle/listens.txt");
+        let rec = recorded_run(text);
+
+        // The manager carries the recorded caps and ranges.
+        let limits = ListenLimits {
+            max_listens_per_script: rec.caps.0,
+            max_listens_per_region: rec.caps.1,
+            max_listen_events_per_second: rec.caps.2,
+            whisper_distance: rec.ranges.0,
+            say_distance: rec.ranges.1,
+            shout_distance: rec.ranges.2,
+        };
+        let mut manager = ListenManager::new(limits);
+        // The rate window, pinned as the harness pins the manager's seam, so
+        // the burst meets one second. One window serves the whole replay.
+        manager.set_current_second(|| RATE_WINDOW);
+
+        // The positions the run places, from the recording. The resolver
+        // answers the prim's own position; the worn-attachment fold is the
+        // scene's, and the wiring row supplies it.
+        let mut places: HashMap<Uuid, [f32; 3]> = HashMap::new();
+        places.insert(rec.listener.id, rec.listener.position());
+        for speaker in &rec.speakers {
+            places.insert(speaker.id, speaker.position());
+        }
+        places.insert(rec.ratee.id, rec.ratee.position());
+        places.insert(rec.burst.id, rec.burst.position());
+        let positions = |key: Uuid| places.get(&key).copied();
+
+        // The queues and the deliveries, as the scheduler holds them.
+        let mut sink = ReplaySink::new();
+
+        // The run's own scripts. The recording places prims, not the items
+        // their scripts hold.
+        let listener_item = Uuid::from_u128(0x100);
+        let ratee_item = Uuid::from_u128(0x101);
+
+        // The listener's four listens, the registrations the recording's
+        // script source carries; the recording-side test above ties the
+        // script hash to those calls.
+        let named = rec.participant("Named");
+        for (channel, name, key, msg) in [
+            (11, "", Uuid::nil(), ""),
+            (12, "Named", Uuid::nil(), ""),
+            (13, "", named.id, ""),
+            (14, "", Uuid::nil(), "exact words"),
+        ] {
+            assert!(
+                manager.add(listener_item, rec.listener.id, channel, name, key, msg) > 0,
+                "the listener's own listen on {channel} was refused"
+            );
+        }
+        assert_eq!(
+            manager.listen_count(),
+            4,
+            "the listener does not hold the four listens"
+        );
+
+        // The recorded chats, in the order the scene carried them, each a
+        // say from the recorded speaker at the recorded position.
+        for chat in &rec.chats {
+            let speaker = rec.participant(&chat.speaker);
+            manager.deliver_chat(
+                &Chat {
+                    kind: CHAT_SAY,
+                    channel: chat.channel,
+                    speaker_name: &chat.speaker,
+                    speaker_key: speaker.id,
+                    message: &chat.message,
+                    speaker_position: speaker.position(),
+                },
+                &positions,
+                &mut sink,
+            );
+        }
+
+        // The five heard lines, exactly, in delivery order, all to the
+        // listener. Every refusal is a recorded chat that left no event here.
+        assert_eq!(
+            sink.delivered.len(),
+            rec.heard.len(),
+            "the manager delivered more or fewer than the recording heard"
+        );
+        for (event, heard) in sink.delivered.iter().zip(&rec.heard) {
+            assert_eq!(event.item, listener_item);
+            assert_eq!(event.channel, heard.channel);
+            assert_eq!(event.name, heard.name);
+            assert_eq!(event.key, heard.key);
+            assert_eq!(event.message, heard.message);
+        }
+
+        // The listener runs the listens it heard; its queue is what the
+        // recording's last line carries at the end of the run.
+        let listener_queue = sink
+            .queues
+            .get_mut(&listener_item)
+            .expect("the listener queued nothing");
+        assert_eq!(
+            drain(listener_queue),
+            rec.heard.len(),
+            "the listener did not run the listens it heard"
+        );
+
+        // The rate run, on the same manager: the second listener on the
+        // channel the harness's rate script registers, and the burst of the
+        // recorded number of says from 5 m away. The burst's message text is
+        // the harness's; the filters are wildcards, so the recording does not
+        // carry it.
+        assert!(
+            manager.add(ratee_item, rec.ratee.id, 31, "", Uuid::nil(), "") > 0,
+            "the rate listener's own listen was refused"
+        );
+        assert_eq!(manager.listen_count(), 5);
+        let heard_before = sink.delivered.len();
+        for index in 1..=rec.rate.0 {
+            manager.deliver_chat(
+                &Chat {
+                    kind: CHAT_SAY,
+                    channel: 31,
+                    speaker_name: &rec.burst.name,
+                    speaker_key: rec.burst.id,
+                    message: &format!("burst {index}"),
+                    speaker_position: rec.burst.position(),
+                },
+                &positions,
+                &mut sink,
+            );
+        }
+        assert_eq!(
+            sink.delivered.len() - heard_before,
+            rec.rate.1 as usize,
+            "the burst did not fill the rate window"
+        );
+        assert_eq!(
+            manager.dropped_listen_events(),
+            rec.rate.2 as u64,
+            "the burst's says are not the recorded delivered and refused counts"
+        );
+        // A fixed window: the refused says stay refused. The rate listener
+        // runs its delivered listens and its queue is left empty.
+        assert_eq!(sink.delivered.len(), heard_before + rec.rate.1 as usize);
+        let ratee_queue = sink
+            .queues
+            .get_mut(&ratee_item)
+            .expect("the rate listener queued nothing");
+        assert_eq!(drain(ratee_queue), rec.rate.1 as usize);
+        assert!(ratee_queue.is_empty());
+        assert_eq!(
+            manager.dropped_listen_events(),
+            rec.rate.2 as u64,
+            "the fixed window delivered more than the cap allows"
+        );
+
+        // The recording's queue line: the listener's queue at the end.
+        assert_eq!(
+            sink.queues.get(&listener_item).map_or(0, EventQueue::len),
+            rec.queue.parse::<usize>().unwrap(),
+            "the listener's queue is not what the recording left"
+        );
+
+        // The region cap, on a manager of its own, as the recording's second
+        // harness does: the region already holding nothing. Each fill script
+        // makes the recorded number of 65 `llListen` calls on the channels
+        // the harness's fill script uses, and reports what the recording
+        // carries back.
+        let mut filled = ListenManager::new(limits);
+        assert_eq!(filled.listen_count(), 0);
+        assert_eq!(rec.fills.len(), 16);
+        for (index, fill) in rec.fills.iter().enumerate() {
+            let script = index as i64 + 1;
+            assert_eq!(fill.0, script);
+            let item = Uuid::from_u128(0x200 + script as u128);
+            let host = Uuid::from_u128(0x300 + script as u128);
+            let mut accepted = 0;
+            let mut refused = 0;
+            for call in 1..=65 {
+                if filled.add(item, host, 2000 + call, "", Uuid::nil(), "") > 0 {
+                    accepted += 1;
+                } else {
+                    refused += 1;
+                }
+            }
+            assert_eq!(
+                accepted + refused,
+                65,
+                "fill {script} did not try 65 listens"
+            );
+            assert_eq!(
+                (accepted as i64, refused as i64),
+                (fill.1, fill.2),
+                "fill {script} does not match the recording"
+            );
+        }
+        assert_eq!(
+            filled.listen_count(),
+            rec.listens.parse::<usize>().unwrap(),
+            "the region does not stand at the recorded count"
+        );
     }
 }

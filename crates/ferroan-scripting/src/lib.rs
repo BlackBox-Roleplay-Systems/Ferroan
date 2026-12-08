@@ -57,7 +57,9 @@
 //! injected wake passes.
 //! [`ScriptThread::run_quanta`] runs one slice on that thread.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
-//! oldest first.
+//! oldest first. [`ListenManager`] holds the region's listens and delivers
+//! chat to them under the shipped caps (P4.7), and the P4.19c recording is
+//! its pass.
 //! The memory account runs on that thread. Ordinary evaluation installs the
 //! memory functions, and the mailbox copies a source only after its one slot
 //! is free. The script stats account runs there too:
@@ -91,6 +93,12 @@ pub use executor::{
 
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
+pub use listens::{
+    CHAT_DIRECT, CHAT_REGION, CHAT_SAY, CHAT_SHOUT, CHAT_WHISPER, Chat,
+    DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND, DEFAULT_MAX_LISTENS_PER_REGION,
+    DEFAULT_MAX_LISTENS_PER_SCRIPT, DEFAULT_SAY_DISTANCE, DEFAULT_SHOUT_DISTANCE,
+    DEFAULT_WHISPER_DISTANCE, ListenEvent, ListenLimits, ListenManager, ListenSink,
+};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use slots::{GlobalArray, assign_global_slots};
 pub use stats::{

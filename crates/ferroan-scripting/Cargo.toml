@@ -1,6 +1,6 @@
 [package]
 name = "ferroan-scripting"
-description = "YEngine token stream, source hash, object-file header, global slots, MigrateOut values, script thread, script stats and the C interface over Executor"
+description = "YEngine token stream, source hash, object-file header, global slots, MigrateOut values, script thread, listen manager, script stats and the C interface over Executor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,7 @@ publish.workspace = true
 ferroan-diag = { path = "../ferroan-diag" }
 ferroan-protocol = { path = "../ferroan-protocol" }
 md-5 = "0.10.6"
+uuid = { version = "1.27.0" }
 
 [dev-dependencies]
 ferroan-physics = { path = "../ferroan-physics" }

@@ -233,6 +233,9 @@ pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
 pub const SCRIPT_EVENT_RETAIN: &str = "script.event-retain";
 pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
+pub const SCRIPT_LISTEN_PER_SCRIPT: &str = "script.listen-per-script";
+pub const SCRIPT_LISTEN_PER_REGION: &str = "script.listen-per-region";
+pub const SCRIPT_LISTEN_RATE: &str = "script.listen-rate";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
