@@ -90,8 +90,13 @@ pub const CHAT_SAY: u8 = 1;
 pub const CHAT_SHOUT: u8 = 2;
 /// `ChatTypeEnum.Region`: no range; every listen on the channel hears it.
 pub const CHAT_REGION: u8 = 7;
-/// `ChatTypeEnum.Direct` (`llRegionSayTo`): no range on this row; the
-/// destination filter is P4.F3.2.
+/// `ChatTypeEnum.Direct` (`llRegionSayTo`): reaches no listen until the
+/// wiring row (P4.F3.2, Q365) supplies the destination. Phlox delivers an
+/// addressed chat to the destination prim's listens, or to the listens in
+/// the destination avatar's attachments (`PhloxListenManager.cs` 540–557,
+/// `DestIdMatches` 589–596); this record carries no destination to filter
+/// on, and a region-wide delivery would reach listeners the chat was never
+/// addressed to.
 pub const CHAT_DIRECT: u8 = 9;
 
 /// The most listens one script may hold with no
@@ -158,9 +163,10 @@ impl Default for ListenLimits {
 /// resolver when the source knows the speaker.
 #[derive(Debug, Clone, Copy)]
 pub struct Chat<'a> {
-    /// A `ChatTypeEnum` value: [`CHAT_WHISPER`], [`CHAT_SAY`], [`CHAT_SHOUT`],
-    /// [`CHAT_REGION`] or [`CHAT_DIRECT`]. Every other value reaches no
-    /// listen, as Phlox's `default: return` does.
+    /// A `ChatTypeEnum` value: [`CHAT_WHISPER`], [`CHAT_SAY`], [`CHAT_SHOUT`]
+    /// or [`CHAT_REGION`]. [`CHAT_DIRECT`] and every other value reach no
+    /// listen: Direct waits for the destination (Q365), and the rest reach
+    /// no listen as Phlox's `default: return` does.
     pub kind: u8,
     pub channel: i32,
     pub speaker_name: &'a str,
@@ -392,10 +398,19 @@ impl ListenManager {
             CHAT_WHISPER => (self.limits.whisper_distance as f32, true),
             CHAT_SAY => (self.limits.say_distance as f32, true),
             CHAT_SHOUT => (self.limits.shout_distance as f32, true),
-            // Region and Direct reach the whole region: Phlox gives them an
-            // unlimited range, and YEngine's squared ranges deliver them with
-            // no distance test.
-            CHAT_REGION | CHAT_DIRECT => (0.0, false),
+            // Region reaches the whole region: Phlox gives it an unlimited
+            // range, and YEngine's squared ranges deliver it with no
+            // distance test.
+            CHAT_REGION => (0.0, false),
+            // Direct (llRegionSayTo) reaches no listen until the wiring row
+            // (P4.F3.2, Q365) supplies the destination: Phlox delivers an
+            // addressed chat to the destination prim's listens, or to the
+            // listens in the destination avatar's attachments
+            // (`PhloxListenManager.cs` 540–557, `DestIdMatches` 589–596),
+            // and this record carries no destination. Delivering it
+            // region-wide would reach listeners the chat was never
+            // addressed to.
+            CHAT_DIRECT => return,
             // Every other ChatTypeEnum reaches no listen. The DebugChannel
             // rewrite the engine makes around a script's own chat
             // (`SpokenType`) belongs to the wiring, a later row.
@@ -1274,5 +1289,37 @@ mod tests {
             Some(i32::MAX)
         );
         assert_eq!(next_free_handle(1, |candidate| candidate != 3), Some(3));
+    }
+
+    /// An addressed chat (`llRegionSayTo`) reaches no listen until the
+    /// destination arrives with Q365: Phlox delivers an addressed chat only
+    /// to the destination prim's listens, or to the listens in the
+    /// destination avatar's attachments (`PhloxListenManager.cs` 540–557,
+    /// `DestIdMatches` 589–596), and this record carries no destination;
+    /// delivering it region-wide would reach listeners it was never
+    /// addressed to. Region chat still reaches the whole region.
+    #[test]
+    fn an_addressed_chat_reaches_no_listen_until_the_destination_arrives() {
+        let mut manager = ListenManager::new(ListenLimits::default());
+        let item = Uuid::from_u128(0x400);
+        let host = Uuid::from_u128(0x500);
+        let speaker = Uuid::from_u128(0x600);
+        assert!(manager.add(item, host, 5, "", Uuid::nil(), "") > 0);
+        let mut sink = ReplaySink::new();
+        let chat = |kind| Chat {
+            kind,
+            channel: 5,
+            speaker_name: "Named",
+            speaker_key: speaker,
+            message: "addressed",
+            speaker_position: [0.0, 0.0, 0.0],
+        };
+        manager.deliver_chat(&chat(CHAT_DIRECT), &|_| None, &mut sink);
+        assert!(
+            sink.delivered.is_empty(),
+            "an addressed chat reached a listen without its destination"
+        );
+        manager.deliver_chat(&chat(CHAT_REGION), &|_| None, &mut sink);
+        assert_eq!(sink.delivered.len(), 1, "region chat reached no listen");
     }
 }
