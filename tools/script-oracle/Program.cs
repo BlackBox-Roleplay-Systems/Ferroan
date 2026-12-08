@@ -1212,6 +1212,10 @@ internal static class Program
     /// <c>0X</c> refused), the 32-hex uuid decode the <c>pad_dashes</c> slice throws on, the base64
     /// whitespace skip with its odd trailing byte, and a lone lower surrogate's substitution. The
     /// inputs and the throws that leave the call are the pin's own golden vectors where one matches.
+    /// Cases 42-44 record the three Framework message texts the first forty-one cases left
+    /// uncompare: <c>Convert.ToByte</c>'s hex-digit-then-junk throw, the escape routine's 65,520-unit
+    /// length limit and its run-ending-in-a-lone-high-surrogate refusal, so every message the codec
+    /// throws out is compared against the engine rather than only the six the first cases reached.
     /// </summary>
     private static readonly CodecCase[] CodecCases =
     {
@@ -1256,6 +1260,9 @@ internal static class Program
         new(39, "uuid-decode-32hex", "uuid", 0, "61006200630064006500660067006800", null, 0, Array.Empty<object>()), // golden 287
         new(40, "b64-decode-whitespace", "base64", 0, " Zm9v\n", null, 0, Array.Empty<object>()), // golden 368
         new(41, "b64-decode-lone-low", "base64", 0, "ANw=", null, 0, Array.Empty<object>()), // the bytes 00 DC: a lone U+DC00, no golden vector
+        new(42, "b16-decode-non-parsable-at-end", "base16", 0, "0z", null, 0, Array.Empty<object>()), // golden 303's throw through base16: a hex digit then a character that is not
+        new(43, "b4k-decode-too-long", "base4096", 0, null, "ascii", 65520, Array.Empty<object>()), // the escape's 0xFFF0-unit limit, the size group's throws
+        new(44, "b4k-decode-bad-string", "base4096", 0, "é" + (char)0xD83D, null, 0, Array.Empty<object>()), // a run above U+007F ending in a lone high surrogate; golden 448's bare U+D800 is the count==1 arm
     };
 
     /// <summary>
@@ -1359,7 +1366,23 @@ internal static class Program
         return sb.ToString(0, n);
     }
 
-    private static string CodecHex(string s) => Hex(Encoding.Unicode.GetBytes(s));
+    /// <summary>
+    /// The recording's hex is the string's raw UTF-16 code units, little-endian — the same bytes
+    /// <see cref="Encoding.Unicode"/> writes for a string holding no lone surrogate, but unlike
+    /// <see cref="Encoding.Unicode.GetBytes(string)"/> it keeps a lone surrogate an input carries,
+    /// which GetBytes replaces with U+FFFD and the Rust replay could not turn back into the throw
+    /// it caused. <c>fixtures/codec-golden/cases.txt</c> stores its lone U+D800 input the same way.
+    /// </summary>
+    private static string CodecHex(string s)
+    {
+        var bytes = new byte[s.Length * 2];
+        for (int i = 0; i < s.Length; i++)
+        {
+            bytes[2 * i] = (byte)s[i];
+            bytes[2 * i + 1] = (byte)(s[i] >> 8);
+        }
+        return Hex(bytes);
+    }
 
     private static string CodecHexOrDash(string s) => s.Length == 0 ? "-" : CodecHex(s);
 
