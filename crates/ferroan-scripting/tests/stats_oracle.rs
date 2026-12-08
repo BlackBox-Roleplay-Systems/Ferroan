@@ -130,7 +130,9 @@ fn the_slua_mode_functions_answer_the_same_values() {
 /// trip: the string forms are the .NET 10 probe under the culture the harness
 /// runs, recorded case by case in docs/found/Q358.md ("2.5" parses, "1e3" is
 /// 1000, "  +1,234.56e-7  " is 0.000123456, ".5" and "5." and "1,234" parse,
-/// "NaN" parses and sums to NaN, a zero element makes the harmonic mean 0),
+/// "NaN" parses and sums to NaN, "nan " parses the same after the
+/// trailing-space trim the probe records, a zero element makes the harmonic
+/// mean 0),
 /// and the empty and no-number lists are 0 as the pin's body returns (16403
 /// and 16407). The median, NUM_COUNT and randomize anchors come from a
 /// literal port of the pin's two bodies (16401-16437 and 16189-16208) with
@@ -155,6 +157,7 @@ fn the_parser_forms_match_the_net_probe() {
                 verdicts = verdicts + \"ptrailingdot \" + (string)llListStatistics(LIST_STAT_SUM, [\"5.\"]) + \"\\n\";\n\
                 verdicts = verdicts + \"pcomma \" + (string)llListStatistics(LIST_STAT_SUM, [\"1,234\"]) + \"\\n\";\n\
                 verdicts = verdicts + \"pnansum \" + (string)llListStatistics(LIST_STAT_MEAN, [\"NaN\", 2]) + \"\\n\";\n\
+                verdicts = verdicts + \"pnanspace \" + (string)llListStatistics(LIST_STAT_MEAN, [\"nan \", 2]) + \"\\n\";\n\
                 verdicts = verdicts + \"pzeroharmonic \" + (string)llListStatistics(100, [0, 2]) + \"\\n\";\n\
                 verdicts = verdicts + \"pnonumbers \" + (string)llListStatistics(LIST_STAT_SUM, [\"abc\"]) + \"\\n\";\n\
                 verdicts = verdicts + \"pempty \" + (string)llListStatistics(LIST_STAT_SUM, []) + \"\\n\";\n\
@@ -184,6 +187,7 @@ fn the_parser_forms_match_the_net_probe() {
         ptrailingdot 5.000000\n\
         pcomma 1234.000000\n\
         pnansum NaN\n\
+        pnanspace NaN\n\
         pzeroharmonic 0.000000\n\
         pnonumbers 0.000000\n\
         pempty 0.000000\n\
@@ -274,30 +278,33 @@ fn the_stride_guard_makes_zero_and_negative_strides_safe() {
 }
 
 /// An embedded NUL in a keyword string element: the pin's catch drops
-/// "nan\0", "infinity\0", "nan\0x" and "Infinity\0x" — .NET 10.0.114's
-/// Convert.ToDouble throws a FormatException on all four under the harness
-/// culture, and the word compare must reject them without indexing past the
-/// word's terminator (docs/found/Q358.md carries the probe). The control
-/// element "nan" still parses, so the drops are the NULs' doing and not the
-/// string path's; the llcompat call covers the second table. The decimal
-/// forms the probe accepts ("3\0" is 3 and "3 \0" is 3) are pinned against
-/// the probe's own values by the next test, not by a drop of the port's.
+/// "nan\0", "infinity\0", "nan\0x", "Infinity\0x" and "\0nan" — .NET
+/// 10.0.114's Convert.ToDouble throws a FormatException on all five under
+/// the harness culture, and the word compare must reject them without
+/// indexing past the word's terminator (docs/found/Q358.md carries the
+/// probe). The control element "nan" still parses, so the drops are the
+/// NULs' doing and not the string path's; the llcompat call covers the
+/// second table. The decimal forms the probe accepts ("3\0" is 3 and
+/// "3 \0" is 3) are pinned against the probe's own values by the next
+/// test, not by a drop of the port's.
 #[test]
 fn an_embedded_nul_in_a_string_element_is_dropped() {
     const SLUA: &[u8] = b"local nanul = string.char(110, 97, 110, 0)\n\
         local infnul = string.char(105, 110, 102, 105, 110, 105, 116, 121, 0)\n\
         local nanulx = string.char(110, 97, 110, 0, 120)\n\
         local infnulx = string.char(73, 110, 102, 105, 110, 105, 116, 121, 0, 120)\n\
+        local leadnul = string.char(0, 110, 97, 110)\n\
         local a = ll.ListStatistics(6, {nanul})\n\
         local b = ll.ListStatistics(6, {infnul})\n\
         local c = llcompat.ListStatistics(6, {nanul})\n\
         local e = ll.ListStatistics(6, {nanulx})\n\
         local f = ll.ListStatistics(6, {infnulx})\n\
+        local h = ll.ListStatistics(6, {leadnul})\n\
         local d = ll.ListStatistics(6, {\"nan\"})\n\
-        if a == 0 and b == 0 and c == 0 and e == 0 and f == 0 and d ~= d then\n\
+        if a == 0 and b == 0 and c == 0 and e == 0 and f == 0 and h == 0 and d ~= d then\n\
             ll.Say(0, \"nul-ok\")\n\
         else\n\
-            ll.Say(0, \"nul-bad \" .. tostring(a) .. \" \" .. tostring(b) .. \" \" .. tostring(c) .. \" \" .. tostring(e) .. \" \" .. tostring(f) .. \" \" .. tostring(d))\n\
+            ll.Say(0, \"nul-bad \" .. tostring(a) .. \" \" .. tostring(b) .. \" \" .. tostring(c) .. \" \" .. tostring(e) .. \" \" .. tostring(f) .. \" \" .. tostring(h) .. \" \" .. tostring(d))\n\
         end";
     let mut worker = ScriptThread::start().unwrap();
     let (said, _) = worker.run_script(SLUA, false).expect("the NUL script ran");
