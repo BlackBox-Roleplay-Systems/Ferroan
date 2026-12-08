@@ -244,6 +244,8 @@ pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
 pub const SCRIPT_CODEC_SOURCE_UNITS: &str = "script.codec-source-units";
 /// UTF-16 code units in an `iwStringCodec` codec name.
 pub const SCRIPT_CODEC_NAME_UNITS: &str = "script.codec-name-units";
+/// Source units one `iwStringCodec` call decodes across every `input codec` pair.
+pub const SCRIPT_CODEC_DECODE_UNITS: &str = "script.codec-decode-units";
 /// Entries in an `iwStringCodec` `extraParams` list.
 pub const SCRIPT_CODEC_LIST_ENTRIES: &str = "script.codec-list-entries";
 /// UTF-16 code units in the string an `iwStringCodec` alphabet or `ascii` encode builds.

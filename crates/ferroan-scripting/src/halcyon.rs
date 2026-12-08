@@ -68,13 +68,13 @@
 //! `fixtures/script-oracle/stringcodec.txt`.
 
 use ferroan_diag::{
-    Kind, SCRIPT_CODEC_LIST_ENTRIES, SCRIPT_CODEC_NAME_UNITS, SCRIPT_CODEC_RESULT_UNITS,
-    SCRIPT_CODEC_SOURCE_UNITS, refuse,
+    Kind, SCRIPT_CODEC_DECODE_UNITS, SCRIPT_CODEC_LIST_ENTRIES, SCRIPT_CODEC_NAME_UNITS,
+    SCRIPT_CODEC_RESULT_UNITS, SCRIPT_CODEC_SOURCE_UNITS, refuse,
 };
 
 use crate::framework_text::{self, UriEscapeError};
 
-/// The three bounds (the docs/LIMITS.md rows `script.codec-*`). The default script heap
+/// The bounds (the docs/LIMITS.md rows `script.codec-*`). The default script heap
 /// is 1024 KiB (`XMREngine.cs` 219) and a heap string costs 2 bytes per UTF-16 unit
 /// (`XMRHeapTracker.cs` 300-303), so 524,288 units is the largest string the heap holds
 /// whole; a list entry costs 8 heap bytes (`LSL_Types.cs` 825), so 131,072 entries. Phlox
@@ -90,6 +90,19 @@ const CODEC_LIST_ENTRIES: u64 = 131_072;
 /// See [`CODEC_SOURCE_UNITS`]; the result the codec builds, which the base4096 and
 /// base16 encoders grow past the source.
 const CODEC_RESULT_UNITS: u64 = 524_288;
+/// The source units one call decodes across every matching `input codec` pair, which is
+/// eight full passes of [`CODEC_SOURCE_UNITS`]. The scan re-decodes the whole input once
+/// per pair and keeps only the last result (`HalcyonStringCodec.cs` 103-122), so the work
+/// is the pair count times the source length and neither bound above limits the product:
+/// 65,536 pairs of a 524,288-unit input is 3.4e10 code-unit conversions on the one script
+/// thread. The pin's heap cannot hold both maxima at once (a pair costs 8 bytes per slot
+/// plus 2 bytes per character of its key and value, `LSL_Types.cs` 825, 836-837 and
+/// 848-849), but it still admits some 13,800 pairs of a 262,144-unit input. This cap
+/// bounds the work one
+/// call can spend to about one drive's script time, as `script.quanta-resumes` bounds a
+/// quanta test; the scan keeps the pin's order, its last-result-wins answer and an
+/// earlier pair's throw, and the largest recorded input-codec case decodes 8 units.
+const CODEC_DECODE_UNITS: u64 = 4_194_304;
 
 /// The route every `script.codec` refusal reports on.
 const ROUTE: &str = "script.codec";
@@ -130,6 +143,30 @@ impl CodecParam {
             Self::Int(n) => n.to_string().encode_utf16().collect(),
         }
     }
+
+    /// The item's text length in UTF-16 units, the same count [`Self::as_units`] would
+    /// copy, without copying it. The `script.codec-name-units` bound is charged on the
+    /// resident item through this, so an over-cap entry is refused before the clone the
+    /// bound exists to prevent.
+    fn text_len(&self) -> u64 {
+        match self {
+            Self::Str(units) => units.len() as u64,
+            Self::Int(n) => decimal_units(*n),
+        }
+    }
+}
+
+/// The UTF-16 units `n.to_string()` holds: the decimal digits, plus one for a minus sign.
+/// `i64::MIN` is 20 units. Counted without building the text, so charging the bound costs
+/// no allocation of its own.
+fn decimal_units(n: i64) -> u64 {
+    let magnitude = n.unsigned_abs();
+    let digits = if magnitude == 0 {
+        1
+    } else {
+        u64::from(magnitude.ilog10()) + 1
+    };
+    digits + u64::from(n < 0)
 }
 
 /// `GetLSLStringItem` at index `i`: the item's text, or the empty string past the end.
@@ -138,6 +175,12 @@ fn get_lsl_string_item(extra: &[CodecParam], i: usize) -> Vec<u16> {
         Some(param) => param.as_units(),
         None => Vec::new(),
     }
+}
+
+/// The text length `GetLSLStringItem` at index `i` would copy, or 0 past the end, where
+/// the reference reads the empty string.
+fn param_text_len(extra: &[CodecParam], i: usize) -> u64 {
+    extra.get(i).map_or(0, CodecParam::text_len)
 }
 
 /// A throw that leaves `iwStringCodec`, or a Ferroan refusal. Each variant's `Display`
@@ -239,12 +282,33 @@ fn check_source_units(input: &[u16]) -> Result<(), CodecError> {
 /// script-supplied, is lowered into every codec match and is echoed verbatim into the
 /// unknown-codec shout, so an arbitrarily long name would allocate and be spoken uncapped.
 fn check_name_units(codec: &[u16]) -> Result<(), CodecError> {
-    let units = codec.len() as u64;
+    check_name_unit_count(codec.len() as u64)
+}
+
+/// The same bound on a count already read, so a caller can charge it on text it has not
+/// copied yet (`CodecParam::text_len`).
+fn check_name_unit_count(units: u64) -> Result<(), CodecError> {
     if units > CODEC_NAME_UNITS {
         return Err(over_budget(
             SCRIPT_CODEC_NAME_UNITS,
             CODEC_NAME_UNITS,
             units,
+        ));
+    }
+    Ok(())
+}
+
+/// The cumulative decode bound, charged on the units the call has decoded plus the source
+/// the next `input codec` pair would decode, before that decode runs. The scan answers
+/// with the last pair's bytes only, so every earlier decode is work the script thread
+/// spends and nothing bounds the pair count against the source length on its own.
+fn check_decode_units(decoded: u64, next: usize) -> Result<(), CodecError> {
+    let total = decoded.saturating_add(next as u64);
+    if total > CODEC_DECODE_UNITS {
+        return Err(over_budget(
+            SCRIPT_CODEC_DECODE_UNITS,
+            CODEC_DECODE_UNITS,
+            total,
         ));
     }
     Ok(())
@@ -1222,16 +1286,19 @@ pub fn iw_string_codec(
     let p_len = extra.len();
     let mut c_bytes: Option<Vec<u8>> = None;
     let mut use_bytes = false;
+    let mut decoded: u64 = 0;
     let codec = lower(codec);
     let mut i = 0;
     while i < p_len {
-        let key = get_lsl_string_item(extra, i);
-        let value = get_lsl_string_item(extra, i + 1);
         // The key and value are script-supplied and the value is echoed verbatim into the
         // "Invalid input codec: " shout, so each is bounded like the codec name before it
-        // is lowered or copied into the shout.
-        check_name_units(&key)?;
-        check_name_units(&value)?;
+        // is lowered or copied into the shout. The bound is charged on the resident item
+        // first, because `get_lsl_string_item` copies it and that copy is what the bound
+        // exists to prevent: an over-cap entry is refused before the copy runs.
+        check_name_unit_count(param_text_len(extra, i))?;
+        check_name_unit_count(param_text_len(extra, i + 1))?;
+        let key = get_lsl_string_item(extra, i);
+        let value = get_lsl_string_item(extra, i + 1);
         let k = lower(&key);
         let v = lower(&value);
         if eq_ascii(&k, b"input codec") {
@@ -1241,6 +1308,12 @@ pub fn iw_string_codec(
                 host.ls_error(&message);
                 return Ok(Vec::new());
             }
+            // 119: the scan decodes the whole input once per matching pair and keeps only
+            // the last result, so the work is the pair count times the source length.
+            // Charge the source against the cumulative cap before the decode runs, so one
+            // call cannot repeat an O(source) decode per list entry.
+            check_decode_units(decoded, input.len())?;
+            decoded = decoded.saturating_add(input.len() as u64);
             c_bytes = decode(input, &v)?;
             use_bytes = true;
         }
@@ -1690,6 +1763,27 @@ mod tests {
             other => panic!("the input codec value over the cap answered {other:?}"),
         }
 
+        // The key is charged on the resident item the same way, before the scan copies
+        // either item: an over-cap key is refused under the same id with a value that is
+        // itself in bounds, so the charge cannot have come from the value.
+        let long = vec![0x61u16; CODEC_NAME_UNITS as usize + 1];
+        match iw_string_codec(
+            &mut RecordingHost::default(),
+            &ascii_units("a"),
+            &ascii_units("base64"),
+            1,
+            &[
+                CodecParam::Str(long),
+                CodecParam::Str(ascii_units("base16")),
+            ],
+        ) {
+            Err(CodecError::OverBudget { id, observed }) => {
+                assert_eq!(id, ferroan_diag::SCRIPT_CODEC_NAME_UNITS);
+                assert_eq!(observed, CODEC_NAME_UNITS + 1);
+            }
+            other => panic!("the input codec key over the cap answered {other:?}"),
+        }
+
         let params: Vec<CodecParam> = (0..=CODEC_LIST_ENTRIES)
             .map(|_| CodecParam::Str(Vec::new()))
             .collect();
@@ -1790,6 +1884,158 @@ mod tests {
             }
             other => panic!("string_to_ascii over the cap answered {other:?}"),
         }
+    }
+
+    /// The bound is charged on the resident item and the copy happens after it, so the two
+    /// counts must be the same one: [`CodecParam::text_len`] is what
+    /// [`CodecParam::as_units`] copies, for every shape an `extraParams` item takes. An
+    /// integer renders as its decimal text, and `i64::MIN` is the widest at 20 units, so no
+    /// integer can reach the name cap; the strings do. A wrong count here would charge the
+    /// bound on a length the call never copies, refusing a resident item that is in bounds.
+    #[test]
+    fn the_charged_length_is_the_copied_length() {
+        let ints = [
+            0,
+            1,
+            -1,
+            9,
+            10,
+            -10,
+            99,
+            100,
+            -99,
+            1_000_000_000,
+            -1_000_000_000,
+            i64::MAX,
+            i64::MIN,
+            i64::MIN + 1,
+            -9_223_372_036_854_775_807,
+        ];
+        for n in ints {
+            let param = CodecParam::Int(n);
+            let one = std::slice::from_ref(&param);
+            let charged = param_text_len(one, 0);
+            let copied = get_lsl_string_item(one, 0).len() as u64;
+            assert_eq!(
+                charged, copied,
+                "the integer {n} was charged {charged} units"
+            );
+            assert_eq!(charged, decimal_units(n), "decimal_units is wrong for {n}");
+        }
+        assert_eq!(decimal_units(0), 1);
+        assert_eq!(decimal_units(-1), 2);
+        assert_eq!(decimal_units(i64::MIN), 20);
+        // An index past the end reads the empty string, and is charged nothing.
+        assert_eq!(param_text_len(&[], 0), 0);
+        assert!(get_lsl_string_item(&[], 0).is_empty());
+        // A string is its own text, charged as it copies.
+        let param = CodecParam::Str(ascii_units("input codec"));
+        let one = std::slice::from_ref(&param);
+        assert_eq!(param_text_len(one, 0), 11);
+        assert_eq!(get_lsl_string_item(one, 0).len(), 11);
+    }
+
+    /// The `input codec` scan re-decodes the whole input once per matching pair and keeps
+    /// only the last result, so one call's work is the pair count times the source length.
+    /// Neither `script.codec-list-entries` nor `script.codec-source-units` limits that
+    /// product, so the scan charges each decode against its own cap before it runs. These
+    /// calls drive the real scan through the public entry point: a list of pairs that would
+    /// decode past the cap is refused at the pair that crosses it, under its own id and the
+    /// cumulative count, and the same list one pair shorter is taken.
+    #[test]
+    fn the_input_codec_scan_bounds_its_cumulative_decode() {
+        // A source of 8,192 units takes 512 pairs to reach the cap exactly.
+        let per_pair = 8_192u64;
+        let pairs_at_cap = (CODEC_DECODE_UNITS / per_pair) as usize;
+        assert_eq!(
+            pairs_at_cap * per_pair as usize,
+            CODEC_DECODE_UNITS as usize,
+            "the cap is not a whole number of pairs"
+        );
+        // Valid base16 text, so every pair's decode succeeds and the scan really decodes.
+        let input = vec![0x30u16; per_pair as usize];
+        let params = |pairs: usize| -> Vec<CodecParam> {
+            let mut list = Vec::with_capacity(pairs * 2);
+            for _ in 0..pairs {
+                list.push(CodecParam::Str(ascii_units("input codec")));
+                list.push(CodecParam::Str(ascii_units("base16")));
+            }
+            list
+        };
+
+        // At the cap the 512 pairs decode exactly the cap and the call answers.
+        let got = iw_string_codec(
+            &mut RecordingHost::default(),
+            &input,
+            &ascii_units("base16"),
+            2,
+            &params(pairs_at_cap),
+        );
+        assert!(
+            got.is_ok(),
+            "the scan at the decode cap was refused: {got:?}"
+        );
+
+        // One pair past, the 513th decode would take the total past the cap and is refused
+        // before it runs, reporting what the call asked to decode.
+        match iw_string_codec(
+            &mut RecordingHost::default(),
+            &input,
+            &ascii_units("base16"),
+            2,
+            &params(pairs_at_cap + 1),
+        ) {
+            Err(CodecError::OverBudget { id, observed }) => {
+                assert_eq!(id, ferroan_diag::SCRIPT_CODEC_DECODE_UNITS);
+                assert_eq!(observed, CODEC_DECODE_UNITS + per_pair);
+            }
+            other => panic!("the scan one pair past the cap answered {other:?}"),
+        }
+
+        // The scan still keeps the pin's last-result-wins answer, which the cap must not
+        // disturb: each pair's decode replaces the last, so a two-pair list answers what the
+        // pair that came last answers on its own, and not what the first one answers. Each
+        // expected value here is a one-pair call through the same entry point, so the
+        // comparison is between two real answers and no literal is hand-computed. An
+        // implementation that kept the first pair, or that skipped a re-decode because the
+        // source had not changed, answers the other value and goes red.
+        let input = ascii_units("0000");
+        let pair = |value: &str| -> Vec<CodecParam> {
+            vec![
+                CodecParam::Str(ascii_units("input codec")),
+                CodecParam::Str(ascii_units(value)),
+            ]
+        };
+        let call = |params: &[CodecParam]| {
+            iw_string_codec(
+                &mut RecordingHost::default(),
+                &input,
+                &ascii_units("base16"),
+                1,
+                params,
+            )
+            .expect("the input codec call threw")
+        };
+        let b16 = call(&pair("base16"));
+        let b64 = call(&pair("base64"));
+        assert_ne!(
+            b16, b64,
+            "the two input codec values answered the same, so the order test proves nothing"
+        );
+        let mut base64_first = pair("base64");
+        base64_first.extend(pair("base16"));
+        assert_eq!(
+            call(&base64_first),
+            b16,
+            "the scan did not keep the last input codec pair"
+        );
+        let mut base16_first = pair("base16");
+        base16_first.extend(pair("base64"));
+        assert_eq!(
+            call(&base16_first),
+            b64,
+            "the scan did not keep the last input codec pair"
+        );
     }
 
     /// The dev-time full comparison (docs/found/Q349.md). Every simple in-scope golden vector —
