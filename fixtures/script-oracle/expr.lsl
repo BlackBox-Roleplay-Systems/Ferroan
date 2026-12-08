@@ -28,6 +28,8 @@ default
         llSay(0, "pow_zero_zero " + (string)(llPow(0.0,0.0)));
         llSay(0, "pow_zero_neg1 " + (string)(llPow(0.0,-1.0)));
         llSay(0, "pow_neg_frac " + (string)(llPow(-2.0,0.5)));
+        llSay(0, "pow_neg1_inf " + (string)(llPow(-1.0,llPow(0.0,-1.0))));
+        llSay(0, "pow_neg1_ninf " + (string)(llPow(-1.0,llLog(0.0))));
         llSay(0, "acos_one " + (string)(llAcos(1.0)));
         llSay(0, "acos_half " + (string)(llAcos(0.5)));
         llSay(0, "acos_out " + (string)(llAcos(2.0)));

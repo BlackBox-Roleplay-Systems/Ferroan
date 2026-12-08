@@ -181,9 +181,18 @@ internal static class Program
     // The P4.F1.1 math cases (Q335), from the pure-function plan's F1.1 row:
     // 0, a small angle, pi/2, a value outside the domain, NaN, both
     // infinities, llPow(0, 0), llPow(0, -1), llPow of a negative base with a
-    // fractional exponent, and llAbs of 0, of a negative, and of
-    // -2147483648. Each line says the case name and (string)(expr); the text
-    // is the six-digit form of the float32 result, or an integer for llAbs.
+    // fractional exponent, llPow(-1, both infinities), and llAbs of 0, of a
+    // negative, and of -2147483648. Each line says the case name and
+    // (string)(expr); the text is the six-digit form of the float32 result,
+    // or an integer for llAbs.
+    //
+    // llPow(-1, +-inf) pins the one engine difference the recording would
+    // otherwise miss: the engine's own Pow builtin (VM/src/lll.cpp 718-722)
+    // maps a base of -1 with an infinite exponent to NaN, while Phlox is the
+    // plain (float)Math.Pow (LSLSystemAPI.cs 1371), which .NET 10 and the
+    // C99 libm both give 1. Ferroan replaces the builtin (executor.cpp
+    // ll_pow), so a port that returned NaN there would say NaN where the
+    // recording says 1.000000 and fail the replay.
     //
     // The two pi/2 results whose own text the two engines format differently
     // are said as arithmetic on the float32 result instead, which the plan
@@ -241,6 +250,8 @@ internal static class Program
         ("pow_zero_zero", "llPow(0.0,0.0)"),
         ("pow_zero_neg1", "llPow(0.0,-1.0)"),
         ("pow_neg_frac", "llPow(-2.0,0.5)"),
+        ("pow_neg1_inf", "llPow(-1.0,llPow(0.0,-1.0))"),
+        ("pow_neg1_ninf", "llPow(-1.0,llLog(0.0))"),
         ("acos_one", "llAcos(1.0)"),
         ("acos_half", "llAcos(0.5)"),
         ("acos_out", "llAcos(2.0)"),
