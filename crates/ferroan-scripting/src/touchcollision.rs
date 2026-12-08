@@ -218,13 +218,14 @@ mod tests {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
+        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let text = include_str!("../../../fixtures/script-oracle/touchcollision.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/touchcollision.lsl");
 
         // The digest covers the whole recording set.
         assert_eq!(
-            sha256(format!("{defaults}{flood}{reset}{text}").as_bytes()),
+            sha256(format!("{defaults}{flood}{reset}{permissions}{text}").as_bytes()),
             digest.trim()
         );
 
