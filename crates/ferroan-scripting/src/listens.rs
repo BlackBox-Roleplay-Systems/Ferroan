@@ -10,12 +10,19 @@
 //! (`PhloxListenManager.DeliverChat`) - a prim not hearing itself, the 64,
 //! 1000 and 20 caps, a refused 65th listen, and a speaker exactly at the
 //! range not heard (the range test is `>=` on the squared distance). The
-//! chain's order is shown from the side effects the checks leave: the order
-//! probe's far speaker says what would time out the probe's name and message
-//! regexes, and both probe listeners staying active with no notice shows the
-//! distance check ran before them, while the same speakers from inside the
-//! range time both out (`PhloxListenManager.RegexMatches`). The key check and
-//! the exact comparisons are pure, and no recording can order them.
+//! chain's order is shown from the side effects the checks leave, because the
+//! checks themselves are pure predicates and their deliveries are the same
+//! under any order. The distance probe's far speaker says what would time out
+//! the probe's name and message regexes, and both probe listeners staying
+//! active with no notice shows the distance check ran before them, while the
+//! same speakers from inside the range time both out
+//! (`PhloxListenManager.RegexMatches`). The three order probes do the same
+//! for the name, key and message checks against each other: each pairs a
+//! check that refuses with a later regex that times out, so the pin's order -
+//! name (563), key (568), message (572) - is the only one that leaves the
+//! first listener switched off and the other two active. The key check and
+//! the exact comparisons are pure, but ordering one against a regex check is
+//! observable through that regex's timeout side effect.
 //!
 //! P4.7 (Q241) implements the listens against this file, and its expected
 //! values are the recording. This test matches the file now: the digest
@@ -138,6 +145,19 @@ mod tests {
         let mut probe_far: Option<(i64, String, i64, String, i64)> = None;
         let mut probe_near: Option<(i64, String, i64, String, i64)> = None;
         let mut probe_notices: Vec<String> = Vec::new();
+        // The name, key and message order probe's recording: the listener, the
+        // exact name and the timing case, each probe's registration as the
+        // engine holds it, its speaker, the line the scene carried, what the
+        // listener is left with and the notices it shouted.
+        let mut order_listener_at = None;
+        let mut order_exact: Option<String> = None;
+        let mut order_evil: Option<String> = None;
+        let mut order_input: Option<String> = None;
+        let mut order_listens: Vec<(String, i64, String, String, String, i64, i64)> = Vec::new();
+        let mut order_speakers: Vec<(String, String, (f64, f64, f64), String)> = Vec::new();
+        let mut order_chats: Vec<(String, i64, String)> = Vec::new();
+        let mut order_states: Vec<(String, i64, String, i64)> = Vec::new();
+        let mut order_notices: Vec<String> = Vec::new();
         for line in text.lines() {
             let words: Vec<&str> = line.split(' ').collect();
             match words.as_slice() {
@@ -244,6 +264,56 @@ mod tests {
                     ))
                 }
                 ["probe", "notice", hex] => probe_notices.push(unhex(hex)),
+                // The name, key and message order probes. The registration
+                // line carries what the engine holds for the handle the call
+                // returned, so the pairing of a refusing check with a timing
+                // regex is in the file and not only in the tool.
+                ["order", "listener", _name, _id, "at", ..] => {
+                    order_listener_at = Some(position(&words[5..]));
+                }
+                ["order", "exact", hex] => order_exact = Some(unhex(hex)),
+                ["order", "evil", hex] => order_evil = Some(unhex(hex)),
+                ["order", "input", hex] => order_input = Some(unhex(hex)),
+                [
+                    "order",
+                    "listen",
+                    role,
+                    channel,
+                    "name",
+                    name,
+                    "key",
+                    key,
+                    "msg",
+                    msg,
+                    "bits",
+                    bits,
+                    "handle",
+                    handle,
+                ] => order_listens.push((
+                    (*role).to_owned(),
+                    channel.parse().unwrap(),
+                    unhex(name),
+                    (*key).to_owned(),
+                    unhex(msg),
+                    bits.parse().unwrap(),
+                    handle.parse().unwrap(),
+                )),
+                ["order", "speaker", role, id, "at", .., "name", name] => order_speakers.push((
+                    (*role).to_owned(),
+                    (*id).to_owned(),
+                    position(&words[5..words.len() - 2]),
+                    unhex(name),
+                )),
+                ["order", "chat", role, channel, hex] => {
+                    order_chats.push(((*role).to_owned(), channel.parse().unwrap(), unhex(hex)))
+                }
+                ["order", role, handle, state, "notices", count] => order_states.push((
+                    (*role).to_owned(),
+                    handle.parse().unwrap(),
+                    (*state).to_owned(),
+                    count.parse().unwrap(),
+                )),
+                ["order", "notice", hex] => order_notices.push(unhex(hex)),
                 _ => panic!("unknown line in listens.txt: {line}"),
             }
         }
@@ -399,18 +469,20 @@ mod tests {
             "the Other speaker is not inside the range, so its refusals show no filter"
         );
 
-        // The order probe: the distance check is the chain's check whose order
-        // the recording can show, because the name and message checks leave a
-        // side effect when their regex times out (PhloxListenManager.RegexMatches
-        // switches the listener off and the owner is told once). The far speaker
-        // is beyond the say range and the near speaker inside it, both named with
-        // the input the pin's own timing case uses (ListenRegexTimeoutTests' Evil
-        // pattern and its 30-a Victim input). If the engine reached the name or
-        // message check before the distance check, the far speaker's say would
-        // time a regex out; the far stage shows both probe listeners still active
-        // and no notice, and the near stage times both out with the pin's notice.
-        // The key check and the exact name and message comparisons are pure, and
-        // no recording can order them.
+        // The distance probe: the distance check is one of the chain's checks
+        // whose order the recording can show, because the name and message
+        // checks leave a side effect when their regex times out
+        // (PhloxListenManager.RegexMatches switches the listener off and the
+        // owner is told once). The far speaker is beyond the say range and the
+        // near speaker inside it, both named with the input the pin's own
+        // timing case uses (ListenRegexTimeoutTests' Evil pattern and its 30-a
+        // Victim input). If the engine reached the name or message check before
+        // the distance check, the far speaker's say would time a regex out; the
+        // far stage shows both probe listeners still active and no notice, and
+        // the near stage times both out with the pin's notice. That orders the
+        // distance check against the two regex checks; the three order probes
+        // below order the name, key and message checks against each other, the
+        // same side effect reaching the pure checks.
         assert_eq!(
             probe_evil.as_deref(),
             Some("(a+)+$"),
@@ -503,6 +575,223 @@ mod tests {
                 "the probe notice is not the pin's"
             );
         }
+
+        // The name, key and message order probes. The key check and the exact
+        // name and message comparisons are pure, so a delivery alone cannot
+        // order them - but RegexMatches leaves a side effect when its regex
+        // times out (PhloxListenManager 619-642: the listener is switched off
+        // and the owner is told once), and ordering a regex check against a
+        // pure check is observable through it. Each probe below pairs a check
+        // that refuses with a later regex that times out, and the pin's order -
+        // name (563), key (568), message (572) - is the only one that leaves
+        // the first listener switched off with one notice and the other two
+        // active with none:
+        //
+        //   a key ahead of the name leaves all three active with no notice,
+        //   because the first probe's key refuses before its name regex runs;
+        //   a message ahead of the key switches the second probe's listener
+        //   off as well, and a message ahead of the name switches the third
+        //   one off.
+        //
+        // The registrations are the engine's own, read back out of the manager,
+        // so the pairing is in the file: the first probe's name filter is the
+        // timing pattern behind a key no speaker carries, and the other two
+        // hold their pattern as the message filter.
+        assert_eq!(
+            order_evil.as_deref(),
+            Some("(a+)+$"),
+            "the order probes do not run the pin's timing pattern"
+        );
+        assert_eq!(
+            order_input.as_deref(),
+            Some(format!("{}!", "a".repeat(30)).as_str()),
+            "the order probes do not run the pin's timing input"
+        );
+        let order_at = order_listener_at.expect("the recording has no order probe listener");
+        let order_input = order_input
+            .clone()
+            .expect("the recording has no order probe input");
+        let order_exact = order_exact.expect("the recording has no order probe exact name");
+        // The third probe's exact name matches none of the speakers, so that
+        // check refuses before the message regex can run.
+        assert_ne!(
+            order_exact, order_input,
+            "the order probe's exact name is the speaker's name, so the name check cannot refuse"
+        );
+        assert_eq!(
+            order_listens.len(),
+            3,
+            "the recording does not carry three registrations"
+        );
+        assert_eq!(
+            order_speakers.len(),
+            3,
+            "the recording does not carry three speakers"
+        );
+        assert_eq!(
+            order_chats.len(),
+            3,
+            "the recording does not carry three probe lines"
+        );
+        assert_eq!(
+            order_states.len(),
+            3,
+            "the recording does not carry three probe stages"
+        );
+        let order_role = |role: &str| {
+            let listen = order_listens
+                .iter()
+                .find(|(found, ..)| found == role)
+                .unwrap_or_else(|| panic!("the recording has no {role} registration"));
+            let speaker = order_speakers
+                .iter()
+                .find(|(found, ..)| found == role)
+                .unwrap_or_else(|| panic!("the recording has no {role} speaker"));
+            let chat = order_chats
+                .iter()
+                .find(|(found, ..)| found == role)
+                .unwrap_or_else(|| panic!("the recording has no {role} chat line"));
+            let state = order_states
+                .iter()
+                .find(|(found, ..)| found == role)
+                .unwrap_or_else(|| panic!("the recording has no {role} stage"));
+            (listen, speaker, chat, state)
+        };
+        let mut seen_handles = Vec::new();
+        let mut seen_channels = Vec::new();
+        for role in ["name-key", "key-msg", "name-msg"] {
+            let (listen, speaker, chat, state) = order_role(role);
+            let (_role, channel, _name, _key, _msg, _bits, handle) = listen;
+            let (_role, _id, speaker_at, speaker_name) = speaker;
+            // Each probe's speaker stands inside the say range, so the distance
+            // check lets its line through and the probe's own checks are met.
+            assert!(
+                distance(*speaker_at, order_at) < say_range,
+                "the {role} speaker is not inside the say range, so its probe shows no check"
+            );
+            // Every speaker is named with the input and says it, so whichever
+            // of the two regex checks runs first runs on the pin's timing case.
+            assert_eq!(
+                speaker_name.as_str(),
+                order_input.as_str(),
+                "the {role} speaker is not named with the pin's timing input"
+            );
+            assert_eq!(
+                chat.2, order_input,
+                "the {role} probe line does not carry the pin's timing input"
+            );
+            assert_eq!(
+                chat.1, *channel,
+                "the {role} line is not on its own channel"
+            );
+            // One script numbers its own listens from 1, so the three handles
+            // and the three channels are distinct: two alike would mean two
+            // probes described one listener and the recording would prove less.
+            assert!(
+                !seen_handles.contains(handle),
+                "the {role} probe shares handle {handle} with another"
+            );
+            assert!(
+                !seen_channels.contains(channel),
+                "the {role} probe shares channel {channel} with another"
+            );
+            seen_handles.push(*handle);
+            seen_channels.push(*channel);
+            // The state line names the handle its registration returned.
+            assert_eq!(
+                state.1, *handle,
+                "the {role} stage does not name its handle"
+            );
+        }
+        // The first probe: the timing pattern as the name filter, behind a key
+        // no speaker carries. The name runs first at the pin and times out.
+        let (listen, speaker, _, state) = order_role("name-key");
+        assert_eq!(
+            listen.2, "(a+)+$",
+            "the name-key probe does not hold the pattern as its name filter"
+        );
+        assert_eq!(
+            listen.4, "",
+            "the name-key probe holds a message filter as well"
+        );
+        assert_eq!(
+            listen.5, 1,
+            "the name-key probe is not registered as a name regex"
+        );
+        assert_ne!(
+            listen.3, speaker.1,
+            "the name-key probe's key filter is the speaker's key, so the key check cannot refuse"
+        );
+        assert_eq!(
+            (state.2.as_str(), state.3),
+            ("disabled", 1),
+            "the name check did not run before the key check"
+        );
+        // The second probe: a key no speaker carries ahead of the timing
+        // pattern as the message filter. The key refuses first at the pin.
+        let (listen, speaker, _, state) = order_role("key-msg");
+        assert_eq!(
+            listen.2, "",
+            "the key-msg probe holds a name filter as well"
+        );
+        assert_eq!(
+            listen.4, "(a+)+$",
+            "the key-msg probe does not hold the pattern as its message filter"
+        );
+        assert_eq!(
+            listen.5, 2,
+            "the key-msg probe is not registered as a message regex"
+        );
+        assert_ne!(
+            listen.3, speaker.1,
+            "the key-msg probe's key filter is the speaker's key, so the key check cannot refuse"
+        );
+        assert_eq!(
+            (state.2.as_str(), state.3),
+            ("active", 0),
+            "the key check did not run before the message check"
+        );
+        // The third probe: an exact name no speaker carries ahead of the timing
+        // pattern as the message filter. The name refuses first at the pin.
+        let (listen, _, _, state) = order_role("name-msg");
+        assert_eq!(
+            listen.2, order_exact,
+            "the name-msg probe does not hold the recorded exact name"
+        );
+        assert_eq!(
+            listen.4, "(a+)+$",
+            "the name-msg probe does not hold the pattern as its message filter"
+        );
+        assert_eq!(
+            listen.5, 2,
+            "the name-msg probe is not registered as a message regex"
+        );
+        assert_eq!(
+            listen.3, "00000000-0000-0000-0000-000000000000",
+            "the name-msg probe holds a key filter, so the name check is not what refuses it"
+        );
+        assert_eq!(
+            (state.2.as_str(), state.3),
+            ("active", 0),
+            "the name check did not run before the message check"
+        );
+        // One notice for the one timeout, and it is the pin's text. The count
+        // is the stages' own: a stage that counted a notice the file does not
+        // carry, or the file carrying one no stage counted, fails here.
+        let counted: i64 = order_states.iter().map(|(_, _, _, count)| *count).sum();
+        assert_eq!(
+            order_notices.len() as i64,
+            counted,
+            "the recording does not carry one notice per shouted timeout"
+        );
+        assert_eq!(
+            counted, 1,
+            "the three probes did not time exactly one regex out"
+        );
+        assert_eq!(
+            order_notices[0], "Script error: osListenRegex: pattern timed out; listener disabled",
+            "the order probe notice is not the pin's"
+        );
 
         // The rate cap: the burst of 25 meets one window, 20 are delivered and
         // the rest refused.

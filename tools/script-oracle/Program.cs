@@ -18,11 +18,13 @@
 //                llDetected* getters read of it.
 //   listens.txt  P4.19c's listen recording: the filter chain Phlox applies in
 //                order (channel, then distance, then name, key and message) -
-//                its order shown by the timeout probe, since the checks'
-//                deliveries alone are the same under any order - a prim not
-//                hearing itself, the 64, 1000 and 20 caps, a refused 65th
-//                listen kept as its own return, and a speaker exactly at the
-//                range not heard.
+//                its order shown by the timeout probes, since the checks'
+//                deliveries alone are the same under any order: one probe
+//                orders the distance check against the two regex checks, and
+//                three order the name, key and message checks against each
+//                other - a prim not hearing itself, the 64, 1000 and 20 caps,
+//                a refused 65th listen kept as its own return, and a speaker
+//                exactly at the range not heard.
 //
 // digest.txt is SHA-256 of default.txt, flood.txt, detect.txt and listens.txt joined.
 // --yengine stands YEngine up first, as a region running both engines does; the
@@ -196,22 +198,22 @@ internal static class Program
         return sb.ToString();
     }
 
-    // The order probe (P4.19c): the checks in DeliverChat are pure predicates
-    // and delivery is their conjunction, so every permutation of channel,
-    // distance, name, key and message predicts the same deliveries - the
-    // recording's five heard lines cannot show the order. The name and message
-    // checks do leave a side effect when their osListenRegex times out:
-    // RegexMatches switches the listener off and the owner is told once
-    // (PhloxListenManager 619-642). So the probe holds the pin's own timing
+    // The distance probe (P4.19c): the checks in DeliverChat are pure
+    // predicates and delivery is their conjunction, so every permutation of
+    // channel, distance, name, key and message predicts the same deliveries -
+    // the recording's five heard lines cannot show the order. The name and
+    // message checks do leave a side effect when their osListenRegex times
+    // out: RegexMatches switches the listener off and the owner is told once
+    // (PhloxListenManager 619-642). So this probe holds the pin's own timing
     // case (ListenRegexTimeoutTests' Evil pattern and its 30-a Victim input)
     // as a message regex and a name regex, and speaks it from one speaker
     // beyond the say range and one inside it: the far speaker's lines refused
     // at the distance check leave both probe listeners active and unshouted -
     // the distance check ran before them - and the near speaker's lines time
     // both regexes out. The speakers are named with the input and say it, so
-    // either check that runs times out on them. The key check and the exact
-    // comparisons are pure: no recording can order them, and the probe does
-    // not try.
+    // either check that runs times out on them. That orders the distance
+    // check against the two regex checks; the three order probes below order
+    // the name, key and message checks against each other.
     private const string ProbeEvil = "(a+)+$";
     private static readonly string ProbeInput = new string('a', 30) + "!";
     private const int ProbeMessageChannel = 41;
@@ -242,6 +244,74 @@ internal static class Program
         "default\n{\n    state_entry()\n    {\n"
         + "        llSay(" + ProbeMessageChannel + ", \"" + ProbeInput + "\");\n"
         + "        llSay(" + ProbeNameChannel + ", \"" + ProbeInput + "\");\n"
+        + "    }\n"
+        + "}\n";
+
+    // The name, key and message order probes (P4.19c). The key check and the
+    // exact name and message comparisons are pure, so a delivery alone cannot
+    // order them - but RegexMatches leaves a side effect when a regex times
+    // out, and ordering any regex check against a pure check is observable
+    // through that side effect. At the pin the order is name (PhloxListenManager
+    // 563), key (568), then message (572), and each probe below pairs a check
+    // that refuses with a later regex that times out, so that order is the only
+    // one that leaves the recorded states:
+    //
+    //   name before key: an evil name regex behind a key no speaker carries,
+    //     spoken to by a speaker named with the input. The name runs first and
+    //     times out, which switches the listener off and shouts the pin's
+    //     notice; a key first would refuse and leave the listener active with
+    //     nothing shouted.
+    //   key before message: a key no speaker carries ahead of an evil message
+    //     regex. The key refuses first, so the listener stays active and
+    //     nothing is shouted; a message first would time out and disable it.
+    //   name before message: an exact name no speaker carries ahead of an evil
+    //     message regex. The name refuses first and the listener stays active;
+    //     a message first would time out and disable it.
+    //
+    // The three speakers stand inside the say range, so the distance check
+    // (557) lets each line through and the probe's own checks are reached;
+    // the distance check against the two regex checks is the probe above.
+    private const int OrderNameKeyChannel = 43;
+    private const int OrderKeyMessageChannel = 44;
+    private const int OrderNameMessageChannel = 45;
+
+    // The exact name the third probe's listener holds. No speaker carries it,
+    // so that check refuses before the message regex can run.
+    private const string OrderExactName = "NotTheSpeaker";
+
+    private static readonly UUID OrderListenerId = new("00000000-0000-0000-0000-00000000a001");
+    private static readonly UUID OrderNameKeySpeakerId = new("00000000-0000-0000-0000-00000000a002");
+    private static readonly UUID OrderKeyMessageSpeakerId = new("00000000-0000-0000-0000-00000000a003");
+    private static readonly UUID OrderNameMessageSpeakerId = new("00000000-0000-0000-0000-00000000a004");
+
+    // A key no speaker carries: the first two probes' key filter.
+    private static readonly UUID OrderWrongKey = new("00000000-0000-0000-0000-00000000a005");
+    private static readonly Vector3 OrderListenerAt = new(12.5f, 40f, 23f);
+    private static readonly Vector3 OrderNameKeyAt = new(12.5f, 45f, 23f);
+    private static readonly Vector3 OrderKeyMessageAt = new(12.5f, 46f, 23f);
+    private static readonly Vector3 OrderNameMessageAt = new(12.5f, 47f, 23f);
+
+    // The order probe listener: one listen per pair, each pairing a check that
+    // refuses with a later regex that times out, and the three registrations'
+    // own returns.
+    private static string OrderScript() =>
+        "// P4.19c's name/key/message order probes: each listen pairs a check\n"
+        + "// that refuses with a later regex that times out.\n"
+        + "default\n{\n    state_entry()\n    {\n"
+        + "        integer a = osListenRegex(" + OrderNameKeyChannel + ", \"" + ProbeEvil + "\", \"" + OrderWrongKey + "\", \"\", OS_LISTEN_REGEX_NAME);\n"
+        + "        integer b = osListenRegex(" + OrderKeyMessageChannel + ", \"\", \"" + OrderWrongKey + "\", \"" + ProbeEvil + "\", OS_LISTEN_REGEX_MESSAGE);\n"
+        + "        integer c = osListenRegex(" + OrderNameMessageChannel + ", \"" + OrderExactName + "\", NULL_KEY, \"" + ProbeEvil + "\", OS_LISTEN_REGEX_MESSAGE);\n"
+        + "        llSay(0, \"order a=\" + (string)a + \" b=\" + (string)b + \" c=\" + (string)c);\n"
+        + "    }\n"
+        + "    listen(integer channel, string name, key id, string message)\n    {\n    }\n"
+        + "}\n";
+
+    // One speaker per probe, each named with the input and saying it on the
+    // channel its probe holds, so whichever of the two regex checks runs first
+    // runs on the pin's own timing input.
+    private static string OrderSpeakerScript(int channel) =>
+        "default\n{\n    state_entry()\n    {\n"
+        + "        llSay(" + channel + ", \"" + ProbeInput + "\");\n"
         + "    }\n"
         + "}\n";
 
@@ -714,17 +784,20 @@ internal static class Program
     // at the code defaults (whisper 10, say 20, shout 100), so the harness
     // leaves that section out and the run reads the effective numbers back.
     //
-    // Three harnesses. The first: the listener prim holds four listens, one
+    // Four harnesses. The first: the listener prim holds four listens, one
     // filter each over the plain channel; four speaker prims speak at it in
     // turn (the listener's own say on its own channel is the self case); then
     // the rate cap, with the manager's own test seam pinning the rate window.
-    // The second is the order probe: a listener holding the pin's timing case
-    // as regexes on the name and message checks, a speaker beyond the say
+    // The second is the distance probe: a listener holding the pin's timing
+    // case as regexes on the name and message checks, a speaker beyond the say
     // range whose lines the distance check refuses before them, and one inside
-    // the range whose lines time them out. The third fills the region cap:
-    // sixteen scripts of 64 llListen calls plus one over the cap, the last
-    // starting at the 960 the first fifteen hold and ending at 1000, and each
-    // script's report carries the 65th call's own return.
+    // the range whose lines time them out. The third is the name, key and
+    // message order probe: three listeners, each pairing a check that refuses
+    // with a later regex that times out, and one speaker per listener inside
+    // the range. The fourth fills the region cap: sixteen scripts of 64
+    // llListen calls plus one over the cap, the last starting at the 960 the
+    // first fifteen hold and ending at 1000, and each script's report carries
+    // the 65th call's own return.
     private static string RunListens(string revision, bool yengine)
     {
         string engine;
@@ -936,6 +1009,103 @@ internal static class Program
         }
         foreach (string line in probeLines) Line(sb, line);
 
+        // The name, key and message order probe, on a harness of its own: three
+        // listeners, each pairing a check that refuses with a later regex that
+        // times out, and one speaker per listener inside the say range. The
+        // pin's order - name, then key, then message - is the only order that
+        // leaves the first listener switched off and the other two active: a
+        // key ahead of the name leaves all three active, and a message ahead of
+        // either check switches a second or a third one off as well.
+        var orderLines = new List<string>();
+        using (var ordered = new SchedulerHarness(ProbeListenCaps, withYEngine: yengine))
+        {
+            RequireEngines(ordered, yengine);
+            var orderListen = ordered.Engine.ListenManager;
+            var orderPart = AddPrim(ordered, "Orderly", OrderListenerId, OrderListenerAt);
+            UUID orderItem = ordered.RezScriptInto(orderPart, OrderScript());
+            var orderTap = new EventTap(ordered, orderItem);
+            if (!orderTap.PumpUntil(() => orderTap.Finished(SupportedEventList.Events.STATE_ENTRY)
+                    && ordered.RunStateOf(orderItem) == "Waiting", Cap))
+                throw new InvalidOperationException("the order probe did not finish state_entry: " + ordered.Diagnose(orderItem));
+            if (orderListen.ListenCount != 3)
+                throw new InvalidOperationException("the order probe holds " + orderListen.ListenCount + " listens, not 3");
+            // The three registrations' own returns, kept as they come. One
+            // script numbers its own listens from 1, so the three handles are
+            // distinct; two of them equal would mean two of the three probes
+            // described the same listener and the recording would prove less.
+            string report = null;
+            foreach (var said in ordered.SaidOn)
+                if (said.Channel == 0 && said.Message != null && said.Message.StartsWith("order a="))
+                {
+                    report = said.Message;
+                    break;
+                }
+            int nameKeyHandle;
+            int keyMessageHandle;
+            int nameMessageHandle;
+            // The report reads "order a=<handle> b=<handle> c=<handle>", so the
+            // prefix takes the first word.
+            string[] handles = report?.Split(' ') ?? Array.Empty<string>();
+            if (handles.Length != 4 || !handles[1].StartsWith("a=") || !handles[2].StartsWith("b=")
+                || !handles[3].StartsWith("c=")
+                || !int.TryParse(handles[1].Substring(2), out nameKeyHandle)
+                || !int.TryParse(handles[2].Substring(2), out keyMessageHandle)
+                || !int.TryParse(handles[3].Substring(2), out nameMessageHandle)
+                || nameKeyHandle <= 0 || keyMessageHandle <= 0 || nameMessageHandle <= 0
+                || nameKeyHandle == keyMessageHandle || keyMessageHandle == nameMessageHandle
+                || nameKeyHandle == nameMessageHandle)
+                throw new InvalidOperationException("the order probe reported '" + (report ?? "nothing") + "'");
+
+            orderLines.Add("order listener Orderly " + OrderListenerId + " at " + V(OrderListenerAt));
+            orderLines.Add("order exact " + Hex(Encoding.UTF8.GetBytes(OrderExactName)));
+            orderLines.Add("order evil " + Hex(Encoding.UTF8.GetBytes(ProbeEvil)));
+            orderLines.Add("order input " + Hex(Encoding.UTF8.GetBytes(ProbeInput)));
+
+            // One speaker per probe, each its own stage so the notices it
+            // counted are its own: the delivery is synchronous on the speaking
+            // thread, so the listener's state is final when its speaker waits.
+            // The state of each probe's listener is read after its own stage,
+            // while only that stage could have changed it. Every speaker is
+            // named with the input and says it, so the name check of the first
+            // probe and the message check of the other two run on the pin's own
+            // timing input, and the third probe's exact name matches none.
+            var allNotices = new List<string>();
+            (string Role, UUID Id, Vector3 At, int Channel, int Handle)[] stages =
+            {
+                ("name-key", OrderNameKeySpeakerId, OrderNameKeyAt, OrderNameKeyChannel, nameKeyHandle),
+                ("key-msg", OrderKeyMessageSpeakerId, OrderKeyMessageAt, OrderKeyMessageChannel, keyMessageHandle),
+                ("name-msg", OrderNameMessageSpeakerId, OrderNameMessageAt, OrderNameMessageChannel, nameMessageHandle),
+            };
+            foreach (var (role, id, at, _, _) in stages)
+                orderLines.Add("order speaker " + role + " " + id + " at " + V(at)
+                    + " name " + Hex(Encoding.UTF8.GetBytes(ProbeInput)));
+            foreach (var (role, id, at, channel, handle) in stages)
+            {
+                // The registration the engine holds, read back out of the
+                // manager rather than written from this tool's constants: the
+                // channel, the name and message filters, the key filter and the
+                // osListenRegex bitfield the entry carries, beside the handle
+                // the call returned. A probe that held its pattern on the other
+                // filter, or that held no key filter at all, records a
+                // different line here.
+                var (heldChannel, name, key, msg, bits) = HeldListen(orderListen, orderItem, handle);
+                if (heldChannel != channel)
+                    throw new InvalidOperationException("the " + role + " probe's listen is on channel "
+                        + heldChannel + ", not " + channel);
+                orderLines.Add("order listen " + role + " " + heldChannel + " name " + Hex(Encoding.UTF8.GetBytes(name))
+                    + " key " + key + " msg " + Hex(Encoding.UTF8.GetBytes(msg)) + " bits " + bits
+                    + " handle " + handle);
+                var (stageChats, stageNotices) = OrderStage(ordered, orderTap, role, ProbeInput, id, at, channel);
+                orderLines.AddRange(stageChats);
+                orderLines.Add("order " + role + " " + handle + " "
+                    + ProbeState(orderListen.IsActive(orderItem, handle)) + " notices " + stageNotices.Length);
+                allNotices.AddRange(stageNotices);
+            }
+            foreach (string notice in allNotices)
+                orderLines.Add("order notice " + Hex(Encoding.UTF8.GetBytes(notice ?? string.Empty)));
+            foreach (string line in orderLines) Line(sb, line);
+        }
+
         // The region cap, on a harness of its own: sixteen scripts of 64
         // llListen calls plus one over the cap, the region already holding
         // nothing.
@@ -999,6 +1169,53 @@ internal static class Program
     /// <summary>What the manager says a probe listen is: active, switched off, or gone.</summary>
     private static string ProbeState(bool? active)
         => active == null ? "gone" : active.Value ? "active" : "disabled";
+
+    /// <summary>
+    /// The listen the manager holds for a handle, read back out of it under its
+    /// own lock: the channel, the name and message filters, the key filter and
+    /// the osListenRegex bitfield the entry carries (<c>ListenEntry</c>, which
+    /// the engine opens to this assembly name). The recording carries what the
+    /// engine registered, not what this tool asked for.
+    /// </summary>
+    private static (int Channel, string Name, UUID Key, string Msg, int Bits) HeldListen(
+        PhloxListenManager listen, UUID item, int handle)
+    {
+        var gate = typeof(PhloxListenManager)
+            .GetField("m_Lock", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(listen)!;
+        lock (gate)
+        {
+            var byItem = (Dictionary<UUID, Dictionary<int, ListenEntry>>)typeof(PhloxListenManager)
+                .GetField("m_ByItem", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .GetValue(listen)!;
+            if (!byItem.TryGetValue(item, out var held) || !held.TryGetValue(handle, out var entry))
+                throw new InvalidOperationException("the engine holds no listen " + handle + " of that script");
+            return (entry.Channel, entry.FilterName, entry.FilterKey, entry.FilterMsg, entry.RegexBitfield);
+        }
+    }
+
+    /// <summary>
+    /// One order-probe stage: rez a speaker prim, let its line cross the scene,
+    /// and report what the scene carried and what the probe listener shouted.
+    /// The delivery is synchronous on the speaking thread, so once the speaker
+    /// is waiting every check its line met has already run. The fixed window
+    /// after it: a line the checks refuse stays refused and unshouted.
+    /// </summary>
+    private static (List<string> Chats, string[] Notices) OrderStage(SchedulerHarness h, EventTap tap,
+                                                                     string role, string primName, UUID id, Vector3 at, int channel)
+    {
+        int mark = h.SaidOn.Count;
+        var part = AddPrim(h, primName, id, at);
+        UUID item = h.RezScriptInto(part, OrderSpeakerScript(channel));
+        if (!tap.PumpUntil(() => h.RunStateOf(item) == "Waiting", Cap))
+            throw new InvalidOperationException(role + " speaker did not finish state_entry: " + h.Diagnose(item));
+        tap.PumpFor(TimeSpan.FromMilliseconds(250));
+        var said = h.SaidOn.Skip(mark).ToArray();
+        var chats = new List<string>();
+        foreach (var (saidChannel, message) in said.Where(s => s.Channel != DebugChannel))
+            chats.Add("order chat " + role + " " + saidChannel + " " + Hex(Encoding.UTF8.GetBytes(message ?? string.Empty)));
+        return (chats, said.Where(s => s.Channel == DebugChannel).Select(s => s.Message).ToArray());
+    }
 
     private static int Distance(PhloxEngine engine, string field)
         => (int)engine.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(engine)!;
