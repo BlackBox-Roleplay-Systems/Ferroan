@@ -520,14 +520,406 @@ void populate_math(IEnvironment &, lua_State *L) {
     register_math(L, "llcompat");
 }
 
-// A script run here sees the memory functions and the F1.1 math family too,
-// so LSL `llGetMemoryLimit` and SLua `ll.GetMemoryLimit` work beside `Say`,
-// `GetRegionFPS` and `GetRegionTimeDilation`.
+// The F1.4 rotation family (Q338). Phlox declares the eight calls at
+// LSLSystemAPI.cs 1389-1478 of Pin10
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a, and the Vector3 and Quaternion
+// they use are the OpenMetaverse types of the build the pin ships
+// (libopenmetaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b, NuGet
+// UtopiaSkye.OpenMetaverse 1.2.9): Vector3.cs 1557-1583 (operator* with a
+// Quaternion), 195-222 (Length, LengthSquared), 816-846 (Normalize),
+// 708-713 (Cross) and 746-750 (Dot); Quaternion.cs 1077-1104 (Normalize),
+// 769-781 (CreateFromAxisAngle) and 1468 (Identity). The engine declares all
+// eight in builtins.txt but implements none of them, so these install into
+// the `ll` and `llcompat` tables.
+//
+// The arithmetic follows the C# line for line: float32 wherever the C# type
+// is float, double wherever the C# local is double, and the narrowing casts
+// where the C# casts. The pin's SSE paths (Sse41.IsSupported on the oracle
+// host and on the recorded fixtures) decide three details this port follows:
+// Vector3's length and normalize sum their squares left to right, because
+// their fourth lane is zero; Quaternion's Normalize sums the four squares
+// pairwise, as Sse41.DotProduct(0xff) does, which differs from a
+// left-to-right sum by an ulp near a unit length; and both normalize by
+// dividing by the square root, not by multiplying a reciprocal. Every
+// rounding point is its own statement so no compiler can contract a multiply
+// into an FMA add and change the bits. docs/found/Q338.md records the fuzz
+// compare of this port against compiled pinned C#: 4000 random inputs per
+// family, no value difference, NaN payloads the only exception (both engines
+// say "NaN" for every payload).
+
+struct RotVec {
+    float x;
+    float y;
+    float z;
+};
+
+struct RotQuat {
+    float x;
+    float y;
+    float z;
+    float w;
+};
+
+// Vector3 operator*(Vector3, Quaternion), Vector3.cs 1557-1583: every
+// product and sum is float32, left to right, and the quaternion is used as
+// it is, without normalizing.
+RotVec rot_vec_mul_quat(RotVec v, RotQuat r) {
+    float x2 = r.x + r.x;
+    float y2 = r.y + r.y;
+    float z2 = r.z + r.z;
+    float wx2 = r.w * x2;
+    float wy2 = r.w * y2;
+    float wz2 = r.w * z2;
+    float xx2 = r.x * x2;
+    float xy2 = r.x * y2;
+    float xz2 = r.x * z2;
+    float yy2 = r.y * y2;
+    float yz2 = r.y * z2;
+    float zz2 = r.z * z2;
+
+    float a = 1.0f - yy2;
+    a = a - zz2;
+    float t1 = v.x * a;
+    float b = xy2 - wz2;
+    float t2 = v.y * b;
+    float c = xz2 + wy2;
+    float t3 = v.z * c;
+    float rx = t1 + t2;
+    rx = rx + t3;
+
+    float d = xy2 + wz2;
+    float u1 = v.x * d;
+    float e = 1.0f - xx2;
+    e = e - zz2;
+    float u2 = v.y * e;
+    float g = yz2 - wx2;
+    float u3 = v.z * g;
+    float ry = u1 + u2;
+    ry = ry + u3;
+
+    float h = xz2 - wy2;
+    float w1 = v.x * h;
+    float i = yz2 + wx2;
+    float w2 = v.y * i;
+    float j = 1.0f - xx2;
+    j = j - yy2;
+    float w3 = v.z * j;
+    float rz = w1 + w2;
+    rz = rz + w3;
+
+    return RotVec{rx, ry, rz};
+}
+
+// Vector3.LengthSquared and Length (Vector3.cs 208-222): the squares sum
+// left to right in float32; the pin's SSE path loads a fourth zero lane, so
+// its pairwise sum is this same order.
+float rot_len_sq(RotVec v) {
+    float p = v.x * v.x;
+    float q = v.y * v.y;
+    float s = v.z * v.z;
+    return (p + q) + s;
+}
+
+float rot_len(RotVec v) {
+    return std::sqrt(rot_len_sq(v));
+}
+
+// Vector3.Normalize (Vector3.cs 816-846): the SSE path guards a length
+// squared above 1e-6 and divides each component by the square root; the
+// guard's failure, which a NaN length squared also takes, returns the zero
+// vector. Division, not a reciprocal multiply, is what the SSE path does.
+RotVec rot_vec_normalize(RotVec v) {
+    float ls = rot_len_sq(v);
+    if (ls > 1e-6f) {
+        float s = std::sqrt(ls);
+        return RotVec{v.x / s, v.y / s, v.z / s};
+    }
+    return RotVec{0.0f, 0.0f, 0.0f};
+}
+
+// Quaternion.Normalize (Quaternion.cs 1077-1104): the SSE path sums the four
+// squares pairwise, as Sse41.DotProduct(0xff) does, guards above 1e-6,
+// divides by the square root, and returns Identity (Quaternion.cs 1468) when
+// the guard fails.
+RotQuat rot_quat_normalize(RotQuat q) {
+    float px = q.x * q.x;
+    float py = q.y * q.y;
+    float pz = q.z * q.z;
+    float pw = q.w * q.w;
+    float ls = (px + py) + (pz + pw);
+    if (ls > 1e-6f) {
+        float s = std::sqrt(ls);
+        return RotQuat{q.x / s, q.y / s, q.z / s, q.w / s};
+    }
+    return RotQuat{0.0f, 0.0f, 0.0f, 1.0f};
+}
+
+// Quaternion.CreateFromAxisAngle (Quaternion.cs 769-781): the angle halves
+// in float32, the axis runs through the instance Normalize (Vector3.cs
+// 225-268: the same 1e-6 guard and division, the zero vector on failure),
+// the normalized axis scales by the sine of the half angle, and the cosine
+// of the half angle is the w. .NET's MathF and the platform sinf/cosf agree
+// bit for bit on the fuzz set (docs/found/Q338.md).
+RotQuat rot_create_from_axis_angle(RotVec axis, float angle) {
+    angle = angle * 0.5f;
+    float s = std::sinf(angle);
+    axis = rot_vec_normalize(axis);
+    float ax = axis.x * s;
+    float ay = axis.y * s;
+    float az = axis.z * s;
+    float c = std::cosf(angle);
+    return RotQuat{ax, ay, az, c};
+}
+
+// Math.Max(-1.0, Math.Min(1.0, x)) as llRotBetween writes it: .NET's
+// Math.Min and Math.Max answer NaN when either argument is NaN (measured on
+// .NET 10.0.114), which std::min and std::max do not - std::max(-1.0, NaN)
+// is -1.0 - so the clamp is written out to carry .NET's semantics.
+double rot_clamp_unit(double x) {
+    if (std::isnan(x)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    double smaller = (x < 1.0) ? x : 1.0;
+    return (smaller > -1.0) ? smaller : -1.0;
+}
+
+int ll_rot2euler(lua_State *L) {
+    const float *rq = luaSL_checkquaternion(L, 1);
+    RotQuat r{rq[0], rq[1], rq[2], rq[3]};
+    // Phlox (LSLSystemAPI.cs 1389-1401): rotate <0,0,1>; the length is a
+    // float32 square root widened to double; a zero length answers
+    // Vector3.Zero. The x angle clamps to 0 when the sine of the pitch is
+    // within 1e-6 of +-1, then the pitch and yaw come from the twice
+    // counter-rotated <1,0,0>. Every Math call runs on the double and the
+    // results narrow with the C# casts.
+    RotVec v = rot_vec_mul_quat(RotVec{0.0f, 0.0f, 1.0f}, r);
+    double m = rot_len(v);
+    if (m == 0.0) {
+        lua_pushvector(L, 0.0f, 0.0f, 0.0f);
+        return 1;
+    }
+    float neg_y = -v.y;
+    double x = std::atan2((double)neg_y, (double)v.z);
+    double sin = (double)v.x / m;
+    if (sin < -0.999999 || sin > 0.999999) {
+        x = 0.0;
+    }
+    double y = std::asin(sin);
+    RotQuat q1{(float)std::sin(-x / 2.0), 0.0f, 0.0f, (float)std::cos(-x / 2.0)};
+    RotQuat q2{0.0f, (float)std::sin(-y / 2.0), 0.0f, (float)std::cos(-y / 2.0)};
+    RotVec t = rot_vec_mul_quat(RotVec{1.0f, 0.0f, 0.0f}, r);
+    t = rot_vec_mul_quat(t, q1);
+    t = rot_vec_mul_quat(t, q2);
+    lua_pushvector(L, (float)x, (float)y, (float)std::atan2((double)t.y, (double)t.x));
+    return 1;
+}
+
+int ll_euler2rot(lua_State *L) {
+    const float *vv = luaL_checkvector(L, 1);
+    RotVec v{vv[0], vv[1], vv[2]};
+    // Phlox (LSLSystemAPI.cs 1404-1411): each half angle is a float32
+    // division widened to double, the cos and sin run on the double, the
+    // half-angle product sums in double and narrows per component, then
+    // Quaternion.Normalize.
+    double c1 = std::cos((double)(v.x / 2.0f));
+    double c2 = std::cos((double)(v.y / 2.0f));
+    double c3 = std::cos((double)(v.z / 2.0f));
+    double s1 = std::sin((double)(v.x / 2.0f));
+    double s2 = std::sin((double)(v.y / 2.0f));
+    double s3 = std::sin((double)(v.z / 2.0f));
+    double p = s1 * c2;
+    p = p * c3;
+    double q = c1 * s2;
+    q = q * s3;
+    double t0 = p + q;
+    p = c1 * s2;
+    p = p * c3;
+    q = s1 * c2;
+    q = q * s3;
+    double t1 = p - q;
+    p = s1 * s2;
+    p = p * c3;
+    q = c1 * c2;
+    q = q * s3;
+    double t2 = p + q;
+    p = c1 * c2;
+    p = p * c3;
+    q = s1 * s2;
+    q = q * s3;
+    double t3 = p - q;
+    RotQuat rot{(float)t0, (float)t1, (float)t2, (float)t3};
+    rot = rot_quat_normalize(rot);
+    luaSL_pushquaternion(L, rot.x, rot.y, rot.z, rot.w);
+    return 1;
+}
+
+int ll_axes2rot(lua_State *L) {
+    const float *fv = luaL_checkvector(L, 1);
+    RotVec fwd{fv[0], fv[1], fv[2]};
+    const float *lv = luaL_checkvector(L, 2);
+    RotVec left{lv[0], lv[1], lv[2]};
+    const float *uv = luaL_checkvector(L, 3);
+    RotVec up{uv[0], uv[1], uv[2]};
+    // Phlox (LSLSystemAPI.cs 1414-1442): the trace is the first two float
+    // sums widened and +1.0 added in double; the tr >= 1 branch and the
+    // three branch cuts below it are as written, with the 0.5/s and 0.25/s
+    // divisions in float32 and the square roots in double.
+    float sum = (fwd.x + left.y) + up.z;
+    double tr = (double)sum + 1.0;
+    if (tr >= 1.0) {
+        float s = 0.5f / (float)std::sqrt(tr);
+        float m1 = left.z - up.y;
+        float m2 = up.x - fwd.z;
+        float m3 = fwd.y - left.x;
+        luaSL_pushquaternion(L, m1 * s, m2 * s, m3 * s, 0.25f / s);
+        return 1;
+    }
+    float maxv = (left.y > up.z) ? left.y : up.z;
+    if ((double)maxv < (double)fwd.x) {
+        float inner = fwd.x - (left.y + up.z);
+        float s = (float)std::sqrt((double)inner + 1.0);
+        float x = s * 0.5f;
+        s = 0.5f / s;
+        float m1 = fwd.y + left.x;
+        float m2 = up.x + fwd.z;
+        float m3 = left.z - up.y;
+        luaSL_pushquaternion(L, x, m1 * s, m2 * s, m3 * s);
+        return 1;
+    }
+    if ((double)maxv == (double)left.y) {
+        float inner = left.y - (up.z + fwd.x);
+        float s = (float)std::sqrt((double)inner + 1.0);
+        float y = s * 0.5f;
+        s = 0.5f / s;
+        float m1 = fwd.y + left.x;
+        float m2 = left.z + up.y;
+        float m3 = up.x - fwd.z;
+        luaSL_pushquaternion(L, m1 * s, y, m2 * s, m3 * s);
+        return 1;
+    }
+    float inner = up.z - (fwd.x + left.y);
+    float s = (float)std::sqrt((double)inner + 1.0);
+    float z = s * 0.5f;
+    s = 0.5f / s;
+    float m1 = up.x + fwd.z;
+    float m2 = left.z + up.y;
+    float m3 = fwd.y - left.x;
+    luaSL_pushquaternion(L, m1 * s, m2 * s, z, m3 * s);
+    return 1;
+}
+
+int ll_rot2fwd(lua_State *L) {
+    const float *rq = luaSL_checkquaternion(L, 1);
+    RotQuat r{rq[0], rq[1], rq[2], rq[3]};
+    // Phlox (LSLSystemAPI.cs 1444-1448): rotate <1,0,0> and normalize. A
+    // zero quaternion leaves the vector unrotated, so this answers <1,0,0>.
+    RotVec d = rot_vec_normalize(rot_vec_mul_quat(RotVec{1.0f, 0.0f, 0.0f}, r));
+    lua_pushvector(L, d.x, d.y, d.z);
+    return 1;
+}
+
+int ll_rot2left(lua_State *L) {
+    const float *rq = luaSL_checkquaternion(L, 1);
+    RotQuat r{rq[0], rq[1], rq[2], rq[3]};
+    // Phlox (LSLSystemAPI.cs 1450-1454): rotate <0,1,0> and normalize.
+    RotVec d = rot_vec_normalize(rot_vec_mul_quat(RotVec{0.0f, 1.0f, 0.0f}, r));
+    lua_pushvector(L, d.x, d.y, d.z);
+    return 1;
+}
+
+int ll_rot2up(lua_State *L) {
+    const float *rq = luaSL_checkquaternion(L, 1);
+    RotQuat r{rq[0], rq[1], rq[2], rq[3]};
+    // Phlox (LSLSystemAPI.cs 1456-1460): rotate <0,0,1> and normalize.
+    RotVec d = rot_vec_normalize(rot_vec_mul_quat(RotVec{0.0f, 0.0f, 1.0f}, r));
+    lua_pushvector(L, d.x, d.y, d.z);
+    return 1;
+}
+
+int ll_rotbetween(lua_State *L) {
+    const float *av = luaL_checkvector(L, 1);
+    RotVec a{av[0], av[1], av[2]};
+    const float *bv = luaL_checkvector(L, 2);
+    RotVec b{bv[0], bv[1], bv[2]};
+    // Phlox (LSLSystemAPI.cs 1462-1472): the dot is a float32 dot widened;
+    // the magnitude product is the product of two float32 lengths widened;
+    // a zero product and a NaN axis answer Quaternion.Identity (the NaN
+    // axis branch is unreachable through Normalize, which answers the zero
+    // vector for a NaN length squared, and it stays as written). The angle
+    // clamps in double, the axis normalizes in float32 and narrows with the
+    // C# cast.
+    float p1 = a.x * b.x;
+    float p2 = a.y * b.y;
+    float p3 = a.z * b.z;
+    double dot_product = (double)((p1 + p2) + p3);
+    float q1 = a.y * b.z;
+    float q2 = b.y * a.z;
+    float q3 = a.z * b.x;
+    float q4 = b.z * a.x;
+    float q5 = a.x * b.y;
+    float q6 = b.x * a.y;
+    RotVec cross{(q1 - q2), (q3 - q4), (q5 - q6)};
+    double mag_product = (double)(rot_len(a) * rot_len(b));
+    if (mag_product == 0.0) {
+        luaSL_pushquaternion(L, 0.0, 0.0, 0.0, 1.0);
+        return 1;
+    }
+    double angle = std::acos(rot_clamp_unit(dot_product / mag_product));
+    RotVec axis = rot_vec_normalize(cross);
+    if (std::isnan(axis.x)) {
+        luaSL_pushquaternion(L, 0.0, 0.0, 0.0, 1.0);
+        return 1;
+    }
+    RotQuat r = rot_create_from_axis_angle(axis, (float)angle);
+    luaSL_pushquaternion(L, r.x, r.y, r.z, r.w);
+    return 1;
+}
+
+int ll_axisangle2rot(lua_State *L) {
+    const float *av = luaL_checkvector(L, 1);
+    RotVec axis{av[0], av[1], av[2]};
+    float angle = (float)luaL_checknumber(L, 2);
+    // Phlox (LSLSystemAPI.cs 1474-1478): the axis normalizes (the guard's
+    // failure, and a NaN axis, is the zero vector) and CreateFromAxisAngle
+    // runs on it. The angle narrows to float32 as the C# parameter does.
+    RotQuat r = rot_create_from_axis_angle(rot_vec_normalize(axis), angle);
+    luaSL_pushquaternion(L, r.x, r.y, r.z, r.w);
+    return 1;
+}
+
+void register_rotations(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_rot2euler, "Rot2Euler");
+        lua_rawsetfield(L, -2, "Rot2Euler");
+        lua_pushcfunction(L, ll_euler2rot, "Euler2Rot");
+        lua_rawsetfield(L, -2, "Euler2Rot");
+        lua_pushcfunction(L, ll_axes2rot, "Axes2Rot");
+        lua_rawsetfield(L, -2, "Axes2Rot");
+        lua_pushcfunction(L, ll_rot2fwd, "Rot2Fwd");
+        lua_rawsetfield(L, -2, "Rot2Fwd");
+        lua_pushcfunction(L, ll_rot2left, "Rot2Left");
+        lua_rawsetfield(L, -2, "Rot2Left");
+        lua_pushcfunction(L, ll_rot2up, "Rot2Up");
+        lua_rawsetfield(L, -2, "Rot2Up");
+        lua_pushcfunction(L, ll_rotbetween, "RotBetween");
+        lua_rawsetfield(L, -2, "RotBetween");
+        lua_pushcfunction(L, ll_axisangle2rot, "AxisAngle2Rot");
+        lua_rawsetfield(L, -2, "AxisAngle2Rot");
+    }
+    lua_pop(L, 1);
+}
+
+// A script run here sees the memory functions too, so LSL `llGetMemoryLimit`
+// and SLua `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS`,
+// `GetRegionTimeDilation`, the F1.1 math family and the F1.4 rotation family.
 void populate_say(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_say(L, "ll");
     register_say(L, "llcompat");
     populate_math(environment, L);
+    register_rotations(L, "ll");
+    register_rotations(L, "llcompat");
 }
 
 // Both builtin tables are process-global and their loaders are not
