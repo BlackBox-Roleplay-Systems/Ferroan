@@ -3,7 +3,7 @@
 
 // The script oracle (P4.19). A real Phlox engine on a Tranquillity test scene,
 // through the pin's Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs, with DoWork
-// pumped by hand. It records three runs:
+// pumped by hand. It records four runs:
 //
 //   default.txt  Constants.DefaultScriptText rezzed in one prim: the events
 //                the script ran, what it said, the chat each viewer got from
@@ -20,10 +20,19 @@
 //                and the say that never comes. The random values behind the
 //                verdicts are not recorded; the row compares their range,
 //                type and equal-bound results, not bits.
+//   stats.txt    The P4.F2.4b list statistics and randomize (Q358): a verdict
+//                script (stats.lsl, which the Rust consumer runs as it is, on
+//                the Ferroan engine) that says one line per case in a single
+//                llSay. The llListStatistics lines are the six-digit text of
+//                the float result and are deterministic; the llListRandomize
+//                lines compare the entry type and the length, and say whether
+//                the chunks came back in order (a stride that does not divide)
+//                or as a permutation of them (a stride that divides), not in
+//                which order.
 //
-// digest.txt is SHA-256 of default.txt and flood.txt joined; random.txt is
-// checked on its own lines. --yengine stands YEngine up first, as a region
-// running both engines does; the files must not change.
+// digest.txt is SHA-256 of default.txt, flood.txt and stats.txt joined;
+// random.txt is checked on its own lines. --yengine stands YEngine up first,
+// as a region running both engines does; the files must not change.
 
 using System.Collections;
 using System.Globalization;
@@ -283,6 +292,115 @@ internal static class Program
     private static readonly UUID ThrowAsset = new("00000000-0000-0000-0000-000000005555");
     private static readonly UUID ThrowItem = new("00000000-0000-0000-0000-000000006666");
 
+    // The statistics run (P4.F2.4b, Q358). One script, one say: the Rust
+    // consumer runs this same source on the Ferroan engine and compares every
+    // line with the recording, so the source stays inside both grammars — no
+    // user functions (the pin's grammar takes them only as top-level funcDefs,
+    // and the Ferroan engine's LSL compiler is a second compiler), no ternary,
+    // and a for loop whose counter is declared before it, because the pin's
+    // for init is an expression (docs/found/Q340.md).
+    //
+    // The statistics cases are the plan's list: each constant from RANGE
+    // through GEOMETRIC_MEAN, HARMONIC_MEAN, an unknown operation, a
+    // one-element STD_DEV, a negative product, the string "3" counted, the
+    // string "1,000" counted as 1000, and a string that does not parse
+    // skipped. The harmonic operation is the literal 100 with a comment:
+    // LIST_STAT_HARMONIC_MEAN is 100, not 10 (DefaultConstants.cs 577-587),
+    // but the engine's builtins text carries no name for it, so only the pin's
+    // compiler would accept the name (docs/found/Q358.md). The randomize
+    // cases are the plan's two: a stride that does not divide, which leaves
+    // the order, and a stride that divides, which comes back as a permutation
+    // of the chunks with the type and the length exact. The permutation is
+    // checked as "each chunk present exactly once", which holds for every
+    // seed; the order the seed gives is not compared, and neither is any
+    // random value.
+    private const string StatsScript =
+        """
+        // Q358 (P4.F2.4b): llListStatistics and llListRandomize, recorded on
+        // the pin. Every result is one say on channel 0 as "label value"
+        // lines; the statistics values are the six-digit text of the float.
+
+        default
+        {
+            state_entry()
+            {
+                string verdicts = "";
+
+                // The statistics list: four ints and a float, all positive,
+                // so the geometric mean has a positive product. Sorted it is
+                // [1, 1.5, 2, 3, 4].
+                list stats = [3, 1, 4, 1.5, 2];
+                verdicts = verdicts + "stat.range " + (string)llListStatistics(LIST_STAT_RANGE, stats) + "\n";
+                verdicts = verdicts + "stat.min " + (string)llListStatistics(LIST_STAT_MIN, stats) + "\n";
+                verdicts = verdicts + "stat.max " + (string)llListStatistics(LIST_STAT_MAX, stats) + "\n";
+                verdicts = verdicts + "stat.mean " + (string)llListStatistics(LIST_STAT_MEAN, stats) + "\n";
+                verdicts = verdicts + "stat.median " + (string)llListStatistics(LIST_STAT_MEDIAN, stats) + "\n";
+                verdicts = verdicts + "stat.stddev " + (string)llListStatistics(LIST_STAT_STD_DEV, stats) + "\n";
+                verdicts = verdicts + "stat.sum " + (string)llListStatistics(LIST_STAT_SUM, stats) + "\n";
+                verdicts = verdicts + "stat.sumsquares " + (string)llListStatistics(LIST_STAT_SUM_SQUARES, stats) + "\n";
+                verdicts = verdicts + "stat.numcount " + (string)llListStatistics(LIST_STAT_NUM_COUNT, stats) + "\n";
+                verdicts = verdicts + "stat.geomean " + (string)llListStatistics(LIST_STAT_GEOMETRIC_MEAN, stats) + "\n";
+                // LIST_STAT_HARMONIC_MEAN compiles to 100 (DefaultConstants.cs
+                // 577-587); the engine's builtins carry no name for it, so
+                // the value is spelled here. Operation 10 would be unknown.
+                verdicts = verdicts + "stat.harmonic " + (string)llListStatistics(100, stats) + "\n";
+                verdicts = verdicts + "stat.unknown " + (string)llListStatistics(42, stats) + "\n";
+                verdicts = verdicts + "stat.stddevone " + (string)llListStatistics(LIST_STAT_STD_DEV, [7]) + "\n";
+                // A negative product: Math.Log of it is NaN, and the mean
+                // stays NaN.
+                verdicts = verdicts + "stat.geoneg " + (string)llListStatistics(LIST_STAT_GEOMETRIC_MEAN, [-2, 3]) + "\n";
+                // The string "3" is counted, so the mean of [1, "3"] is 2.
+                verdicts = verdicts + "stat.stringthree " + (string)llListStatistics(LIST_STAT_MEAN, [1, "3"]) + "\n";
+                // "1,000" parses under the harness culture and counts as 1000.
+                verdicts = verdicts + "stat.thousands " + (string)llListStatistics(LIST_STAT_SUM, ["1,000"]) + "\n";
+                // "abc" does not parse; the catch drops it and the sum is 2.
+                verdicts = verdicts + "stat.unparsable " + (string)llListStatistics(LIST_STAT_SUM, ["abc", 2]);
+
+                // A stride that does not divide the length: a copy in the
+                // same order (LSLSystemAPI.cs 16193-16194).
+                list rs = [10, 20, 30, 40, 50];
+                list rd = llListRandomize(rs, 3);
+                integer same = 1;
+                integer i = 0;
+                for (; i < 5; i = i + 1)
+                {
+                    if (llList2Integer(rd, i) != llList2Integer(rs, i)) same = 0;
+                }
+                string sv = "diff";
+                if (same == 1) sv = "same";
+                integer rt = llGetListEntryType(rd, 0);
+                string rv = "type" + (string)rt;
+                if (rt == 1) rv = "int";
+                verdicts = verdicts + "\n" + "rand.nondiv " + rv + " " + (string)llGetListLength(rd) + " " + sv;
+
+                // A stride that divides: the three chunks come back as a
+                // permutation of themselves, the type and the length exact.
+                // Each chunk counted once is true for every seed.
+                list pd = [10, 20, 30, 40, 50, 60];
+                list rd2 = llListRandomize(pd, 2);
+                integer c0 = 0;
+                integer c1 = 0;
+                integer c2 = 0;
+                integer k = 0;
+                for (; k < 3; k = k + 1)
+                {
+                    integer a = llList2Integer(rd2, 2 * k);
+                    integer b = llList2Integer(rd2, 2 * k + 1);
+                    if (a == 10 && b == 20) c0 = c0 + 1;
+                    else if (a == 30 && b == 40) c1 = c1 + 1;
+                    else if (a == 50 && b == 60) c2 = c2 + 1;
+                }
+                integer perm = 0;
+                if (c0 == 1 && c1 == 1 && c2 == 1) perm = 1;
+                string pv = "notperm";
+                if (perm == 1) pv = "perm";
+                verdicts = verdicts + "\n" + "rand.div " + rv + " " + (string)llGetListLength(rd2) + " " + pv;
+
+                llSay(0, verdicts);
+            }
+        }
+        """;
+
     // The fourteen deterministic verdict lines the verdict script must say, in
     // order. A run that disagrees is a finding, not a recording.
     private static readonly string[] ExpectedVerdicts =
@@ -301,6 +419,35 @@ internal static class Program
         "frangequal float eq",
         "frangerev float in",
         "franorm float in",
+    };
+
+    // The nineteen deterministic verdict lines the statistics script must say,
+    // in order. Every one is fixed: the statistics values are pure arithmetic
+    // on the literals, and the randomize lines compare the type and the
+    // length and say whether the chunks came back in order or as a permutation
+    // of them, which holds for every seed. A run that disagrees is a finding,
+    // not a recording.
+    private static readonly string[] ExpectedStatsVerdicts =
+    {
+        "stat.range 3.000000",
+        "stat.min 1.000000",
+        "stat.max 4.000000",
+        "stat.mean 2.300000",
+        "stat.median 2.000000",
+        "stat.stddev 1.204159",
+        "stat.sum 11.500000",
+        "stat.sumsquares 32.250000",
+        "stat.numcount 5.000000",
+        "stat.geomean 2.047673",
+        "stat.harmonic 1.818182",
+        "stat.unknown 0.000000",
+        "stat.stddevone 0.000000",
+        "stat.geoneg NaN",
+        "stat.stringthree 2.000000",
+        "stat.thousands 1000.000000",
+        "stat.unparsable 2.000000",
+        "rand.nondiv int 5 same",
+        "rand.div int 6 perm",
     };
 
     // The flood: 70 posts while the script sleeps. 63 touch_start and one
@@ -340,11 +487,13 @@ internal static class Program
         string defaults;
         string flood;
         string random;
+        string stats;
         try
         {
             defaults = RunDefault(revision, yengine);
             flood = RunFlood(revision, yengine);
             random = RunRandom(revision, yengine);
+            stats = RunStats(revision, yengine);
         }
         catch (Exception e)
         {
@@ -356,7 +505,8 @@ internal static class Program
         byte[] defaultBytes = utf8.GetBytes(defaults);
         byte[] floodBytes = utf8.GetBytes(flood);
         byte[] randomBytes = utf8.GetBytes(random);
-        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).ToArray())) + "\n";
+        byte[] statsBytes = utf8.GetBytes(stats);
+        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(statsBytes).ToArray())) + "\n";
         var files = new (string Name, byte[] Bytes)[]
         {
             ("default.txt", defaultBytes),
@@ -366,6 +516,8 @@ internal static class Program
             ("random.lsl", utf8.GetBytes(RandomScript)),
             ("random.slua", utf8.GetBytes(RandomSluaScript)),
             ("random-throw.lsl", utf8.GetBytes(RandomThrowScript)),
+            ("stats.txt", statsBytes),
+            ("stats.lsl", utf8.GetBytes(StatsScript)),
             ("digest.txt", utf8.GetBytes(digest)),
         };
 
@@ -739,6 +891,72 @@ internal static class Program
         Line(sb, "throw state Killed");
         Line(sb, "throw shout 2147483647 " + Hex(Encoding.UTF8.GetBytes(shout)));
         return sb.ToString();
+    }
+
+    // ── List statistics and randomize (P4.F2.4b) ─────────────────────────────
+
+    /// <summary>
+    /// The statistics run. The verdict script says the nineteen deterministic
+    /// lines in one say on channel 0, and every line is checked against
+    /// <see cref="ExpectedStatsVerdicts"/>; a run that disagrees is a finding,
+    /// not a recording. The randomize lines compare the entry type and the
+    /// length and say whether the chunks came back in order or as a permutation
+    /// of them, which holds for every seed; the order a seed gives is not
+    /// recorded, and neither is any random value. The Rust consumer runs the
+    /// same source on the Ferroan engine and compares every line.
+    /// </summary>
+    private static string RunStats(string revision, bool yengine)
+    {
+        // A source that does not compile is a finding about this row's script
+        // itself, and the probe answers it in a second instead of a harness
+        // run.
+        string compile = CompileProbe(StatsScript);
+        if (compile != "compiled")
+            throw new InvalidOperationException("the stats script does not compile: " + compile);
+
+        using (var h = new SchedulerHarness(withYEngine: yengine))
+        {
+            RequireEngines(h, yengine);
+            UUID item = h.RezScript(StatsScript);
+            var tap = new EventTap(h, item);
+            // A compile that fails answers here at once, in the editor's form,
+            // instead of a pump that never sees the script start.
+            tap.PumpFor(TimeSpan.FromMilliseconds(300));
+            string compileErrors = CompileErrors(h, item);
+            if (compileErrors.Length > 0)
+                throw new InvalidOperationException("the stats script did not compile: " + compileErrors);
+            if (!tap.PumpUntil(() => tap.Finished(SupportedEventList.Events.STATE_ENTRY) && h.Said.Count > 0, Cap))
+                throw new InvalidOperationException(
+                    "the stats script did not finish state_entry: " + h.Diagnose(item)
+                    + ", compile: " + CompileErrors(h, item));
+            // A fixed window after it, so a line that comes later is seen too.
+            tap.PumpFor(TimeSpan.FromMilliseconds(500));
+            if (h.RunStateOf(item) != "Waiting")
+                throw new InvalidOperationException("the stats script is " + h.RunStateOf(item) + ": " + h.Diagnose(item));
+            var said = h.SaidOn;
+            if (said.Count != 1 || said[0].Channel != 0)
+                throw new InvalidOperationException(
+                    "the stats script said " + said.Count + " chat(s), first on channel "
+                    + (said.Count > 0 ? said[0].Channel.ToString() : "none"));
+
+            string[] lines = said[0].Message.Split('\n');
+            if (lines.Length != ExpectedStatsVerdicts.Length)
+                throw new InvalidOperationException(
+                    "the stats script said " + lines.Length + " lines, expected " + ExpectedStatsVerdicts.Length);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (lines[i] != ExpectedStatsVerdicts[i])
+                    throw new InvalidOperationException(
+                        "stats line " + (i + 1) + " is \"" + lines[i] + "\", expected \"" + ExpectedStatsVerdicts[i] + "\"");
+            }
+
+            var sb = new StringBuilder();
+            Line(sb, "pin " + revision);
+            Line(sb, "engine " + h.Engine.Name);
+            Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(StatsScript))));
+            foreach (string line in lines) Line(sb, "verdict " + line);
+            return sb.ToString();
+        }
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
