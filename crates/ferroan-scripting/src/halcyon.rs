@@ -1856,9 +1856,11 @@ mod tests {
         // materialises more than one iteration past it. Each is called directly with the
         // smallest input whose result passes the cap; removing the in-loop check would let
         // the encoder build the whole text and only the caller's post-check would refuse,
-        // so these calls would answer Ok here. (base4k builds escaped text that unescapes
-        // to a third of its length, so its post-check bounds the result and its in-loop
-        // check bounds the escaped build; the recording and the vector sweep cover it.)
+        // so these calls would answer Ok here. base4k escapes to three units per
+        // unescaped unit, so its in-loop check bounds the escaped build while its
+        // post-check bounds the result: an input past the cap on the escaped text
+        // unescapes to under it, so only the in-loop check refuses, and removing it
+        // would let encode_base4k answer Ok here.
         let cap = CODEC_RESULT_UNITS as usize;
         // base16 doubles per byte; one iteration past the cap is cap/2 + 2 bytes.
         let src = vec![0x61u8; cap / 2 + 2];
@@ -1883,6 +1885,16 @@ mod tests {
                 assert_eq!(id, ferroan_diag::SCRIPT_CODEC_RESULT_UNITS);
             }
             other => panic!("string_to_ascii over the cap answered {other:?}"),
+        }
+        // base4k escapes to three units per unescaped unit, so this input's escaped build
+        // passes the cap while its unescaped result stays under it and only the in-loop
+        // check refuses.
+        let src = vec![0x61u8; cap / 6 + 2];
+        match encode_base4k(&src) {
+            Err(CodecError::OverBudget { id, .. }) => {
+                assert_eq!(id, ferroan_diag::SCRIPT_CODEC_RESULT_UNITS);
+            }
+            other => panic!("encode_base4k over the cap answered {other:?}"),
         }
     }
 
