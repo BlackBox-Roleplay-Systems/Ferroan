@@ -1583,7 +1583,10 @@ internal static class Program
     /// subscription, which posts touch_start with the toucher's detect record to the scripts of
     /// the touched prim. The script has no touch() handler, so nothing repeats: the recording
     /// holds exactly one TOUCH_START, ran, with one detect record carrying the toucher's key,
-    /// name, type and position, a zero grab and the touched prim's link number.
+    /// name, type and position, a zero grab and the touched prim's link number. The frozen clock
+    /// moves past the repeat's interval before the trace is read, so the section also controls
+    /// for an implementation that arms a repeat for a handler-less script: its wake fires at the
+    /// interval and the trace would carry the TOUCH it posted, ran or dropped.
     /// </summary>
     private static Section RunTouchSection(bool yengine, ref ulong now)
     {
@@ -1598,7 +1601,8 @@ internal static class Program
         WaitPrimLane(h);
         if (!tap.PumpUntil(() => CountSaid(h, "tstart 1") == 1 && h.RunStateOf(item) == "Waiting", Cap))
             throw new InvalidOperationException("the touch never ran: " + h.Diagnose(item));
-        tap.PumpFor(TimeSpan.FromMilliseconds(300));   // a window for anything that should not come
+        now += 100;   // the repeat's interval, elapsed: a script without a touch() handler arms no repeat, so nothing comes
+        tap.PumpFor(TimeSpan.FromMilliseconds(300));   // a window for anything that should not come, inside and past the interval
 
         string[] log = tap.Log.ToArray();
         Require(log.SequenceEqual(new[] { "STATE_ENTRY ran", "TOUCH_START ran" }),
