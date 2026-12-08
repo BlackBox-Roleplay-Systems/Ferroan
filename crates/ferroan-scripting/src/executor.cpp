@@ -2180,14 +2180,19 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions and the F1.1 math family too,
-// the same bindings the default-script run installs, so a scheduled script
-// and a default script resolve `ll.Log` and the other eleven the same way
-// (Q335). The Say replacement is not installed here: the quanta host
-// context is the print record, not the say record `ll.Say` reads.
+// A quanta script sees the memory functions, the F1.1 math family and the
+// F1.4 rotation family too, the same bindings the default-script run
+// installs, so a scheduled script and a default script resolve `ll.Log`,
+// `ll.Rot2Euler` and their eleven and seven siblings the same way (Q335,
+// Q338). Both quanta entry points, `run_quanta` and the
+// `begin_script`/`resume_script` pair, build their environment here. The Say
+// replacement is not installed here: the quanta host context is the print
+// record, not the say record `ll.Say` reads.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     populate_math(environment, L);
+    register_rotations(L, "ll");
+    register_rotations(L, "llcompat");
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
 }
