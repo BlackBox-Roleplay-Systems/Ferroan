@@ -92,8 +92,8 @@ mod tokenize;
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
     CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow,
-    MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RegionStart, START_SAY_BYTES, START_SAYS,
-    admit_source_len,
+    MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RegionStart, RotationArithmetic,
+    START_SAY_BYTES, START_SAYS, admit_source_len, force_rotation_arithmetic, rotation_arithmetic,
 };
 
 pub use error::Failure;

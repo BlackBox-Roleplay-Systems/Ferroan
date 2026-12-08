@@ -32,6 +32,13 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include "Luau/LSLBuiltins.h"
 #include "Luau/Script.h"
 
+#if defined(_M_IX86)
+// MSVC's CPUID for the rotation arithmetic probe below; MSVC defines
+// _M_IX86 on both the x86 and the x64 targets and not on ARM64.
+#include <intrin.h>
+#endif
+
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -534,18 +541,72 @@ void populate_math(IEnvironment &, lua_State *L) {
 //
 // The arithmetic follows the C# line for line: float32 wherever the C# type
 // is float, double wherever the C# local is double, and the narrowing casts
-// where the C# casts. The pin's SSE paths (Sse41.IsSupported on the oracle
-// host and on the recorded fixtures) decide three details this port follows:
-// Vector3's length and normalize sum their squares left to right, because
-// their fourth lane is zero; Quaternion's Normalize sums the four squares
-// pairwise, as Sse41.DotProduct(0xff) does, which differs from a
-// left-to-right sum by an ulp near a unit length; and both normalize by
-// dividing by the square root, not by multiplying a reciprocal. Every
-// rounding point is its own statement so no compiler can contract a multiply
-// into an FMA add and change the bits. docs/found/Q338.md records the fuzz
-// compare of this port against compiled pinned C#: 4000 random inputs per
-// family, no value difference, NaN payloads the only exception (both engines
-// say "NaN" for every payload).
+// where the C# casts. The OpenMetaverse types the bodies call branch on
+// Sse41.IsSupported, and the branch decides the normalize arithmetic, so the
+// port answers the same question the same way and runs the branch the host
+// takes. The SSE4.1 path divides each component by the square root, and
+// Quaternion's Normalize sums the four squares pairwise, as
+// Sse41.DotProduct(0xff) does, which differs from a left-to-right sum by an
+// ulp near a unit length. The scalar path multiplies by 1/sqrt and sums the
+// squares left to right (Vector3.cs 835-844 and 251-267, Quaternion.cs
+// 1092-1102 and 256-257). Vector3's length sums (x*x + y*y) + z*z on both
+// paths: its fourth lane is zero, so the SSE4.1 dot product collapses to the
+// order the scalar expression reads. Both paths answer a failed guard the
+// same way, the zero vector for a Vector3 and Identity for a Quaternion.
+// The oracle records each branch from the pin into
+// fixtures/script-oracle/rot-bits-sse41.txt and rot-bits-scalar.txt, and
+// tests/expr_rot.rs compares against the recording of the branch the port
+// runs. Every rounding point is its own statement so no compiler can
+// contract a multiply into an FMA add and change the bits.
+// docs/found/Q338.md records the fuzz compare of this port against compiled
+// pinned C#: 4000 random inputs per family, no value difference, NaN
+// payloads the only exception (both engines say "NaN" for every payload).
+
+namespace {
+
+// The pin's Sse41.IsSupported answer for this host. C# reads it from the
+// CPU once per process; the port reads it the same way and caches it.
+// x86 and x86-64 probe the CPU; every other architecture answers false, as
+// Sse41.IsSupported does there, and the pin runs its scalar path.
+bool rot_detect_sse41() {
+#if defined(__x86_64__) || defined(__i386__)
+    // GCC and Clang, the Linux, macOS and Windows Gnu builds: the CPU
+    // indicator answers; its constructor initializes it.
+    return __builtin_cpu_supports("sse4.1") != 0;
+#elif defined(_M_IX86)
+    // MSVC: CPUID leaf 1, ECX bit 19, the bit Sse41.IsSupported reads.
+    int info[4] = {0, 0, 0, 0};
+    __cpuid(info, 1);
+    return (info[2] & (1 << 19)) != 0;
+#else
+    return false;
+#endif
+}
+
+// -1 answers from the host, 0 forces the scalar path and 1 forces the
+// SSE4.1 path, which tests/expr_rot_scalar.rs does so one host exercises
+// both recordings. Relaxed: every read answers one of the two valid
+// selections, and the selector is a plain int.
+std::atomic<int> rot_arithmetic_force{-1};
+
+bool rot_use_sse41() {
+    int forced = rot_arithmetic_force.load(std::memory_order_relaxed);
+    if (forced >= 0) {
+        return forced != 0;
+    }
+    // The magic static initializes the host answer once, on first use,
+    // whichever thread gets there first.
+    static const bool host = rot_detect_sse41();
+    return host;
+}
+
+}  // namespace
+
+extern "C" int ferroan_executor_rotation_arithmetic(void) { return rot_use_sse41() ? 1 : 0; }
+
+extern "C" void ferroan_executor_rotation_arithmetic_force(int path) {
+    rot_arithmetic_force.store((path == 0 || path == 1) ? path : -1, std::memory_order_relaxed);
+}
 
 struct RotVec {
     float x;
@@ -611,8 +672,9 @@ RotVec rot_vec_mul_quat(RotVec v, RotQuat r) {
 }
 
 // Vector3.LengthSquared and Length (Vector3.cs 208-222): the squares sum
-// left to right in float32; the pin's SSE path loads a fourth zero lane, so
-// its pairwise sum is this same order.
+// left to right in float32 on both branches. The SSE4.1 path loads a fourth
+// zero lane, so its pairwise sum is this same order, and the scalar path
+// (Vector3.cs 222) reads in this order.
 float rot_len_sq(RotVec v) {
     float p = v.x * v.x;
     float q = v.y * v.y;
@@ -624,42 +686,66 @@ float rot_len(RotVec v) {
     return std::sqrt(rot_len_sq(v));
 }
 
-// Vector3.Normalize (Vector3.cs 816-846): the SSE path guards a length
-// squared above 1e-6 and divides each component by the square root; the
-// guard's failure, which a NaN length squared also takes, returns the zero
-// vector. Division, not a reciprocal multiply, is what the SSE path does.
+// Vector3.Normalize (Vector3.cs 816-845), the static the bodies call and the
+// instance at 224-268 with the same arithmetic: both branches guard a length
+// squared above 1e-6 and answer the zero vector when it fails, which a NaN
+// length squared also takes. The SSE4.1 path (818-834) divides each
+// component by the square root; the scalar path (835-844) computes
+// 1/sqrt and multiplies it into each component, and the instance form
+// (251-267) multiplies the components in place. Which branch runs is the
+// host's Sse41 answer, as in C#.
 RotVec rot_vec_normalize(RotVec v) {
     float ls = rot_len_sq(v);
     if (ls > 1e-6f) {
         float s = std::sqrt(ls);
-        return RotVec{v.x / s, v.y / s, v.z / s};
+        if (rot_use_sse41()) {
+            return RotVec{v.x / s, v.y / s, v.z / s};
+        }
+        float f = 1.0f / s;
+        return RotVec{v.x * f, v.y * f, v.z * f};
     }
     return RotVec{0.0f, 0.0f, 0.0f};
 }
 
-// Quaternion.Normalize (Quaternion.cs 1077-1104): the SSE path sums the four
-// squares pairwise, as Sse41.DotProduct(0xff) does, guards above 1e-6,
-// divides by the square root, and returns Identity (Quaternion.cs 1468) when
-// the guard fails.
+// Quaternion.Normalize (Quaternion.cs 1077-1103): both branches guard above
+// 1e-6 and return Identity (Quaternion.cs 1468) when the guard fails. The
+// SSE4.1 path (1079-1090) sums the four squares pairwise, as
+// Sse41.DotProduct(0xff) does, and divides by the square root. The scalar
+// path (1092-1102) sums them left to right through LengthSquared
+// (Quaternion.cs 256-257) — ((x*x + y*y) + z*z) + w*w, an ulp from the
+// pairwise sum near a unit length — computes 1/sqrt and multiplies it into
+// each component.
 RotQuat rot_quat_normalize(RotQuat q) {
     float px = q.x * q.x;
     float py = q.y * q.y;
     float pz = q.z * q.z;
     float pw = q.w * q.w;
-    float ls = (px + py) + (pz + pw);
+    if (rot_use_sse41()) {
+        float ls = (px + py) + (pz + pw);
+        if (ls > 1e-6f) {
+            float s = std::sqrt(ls);
+            return RotQuat{q.x / s, q.y / s, q.z / s, q.w / s};
+        }
+        return RotQuat{0.0f, 0.0f, 0.0f, 1.0f};
+    }
+    float ls = ((px + py) + pz) + pw;
     if (ls > 1e-6f) {
-        float s = std::sqrt(ls);
-        return RotQuat{q.x / s, q.y / s, q.z / s, q.w / s};
+        float f = 1.0f / std::sqrt(ls);
+        return RotQuat{q.x * f, q.y * f, q.z * f, q.w * f};
     }
     return RotQuat{0.0f, 0.0f, 0.0f, 1.0f};
 }
 
 // Quaternion.CreateFromAxisAngle (Quaternion.cs 769-781): the angle halves
 // in float32, the axis runs through the instance Normalize (Vector3.cs
-// 225-268: the same 1e-6 guard and division, the zero vector on failure),
-// the normalized axis scales by the sine of the half angle, and the cosine
-// of the half angle is the w. .NET's MathF and the platform sin and cos agree
-// bit for bit on the fuzz set (docs/found/Q338.md).
+// 224-268: the same 1e-6 guard, the branch the host takes, and the zero
+// vector on failure), the normalized axis scales by the sine of the half
+// angle, and the cosine of the half angle is the w. .NET's MathF and the
+// platform sin and cos agree bit for bit on the fuzz set
+// (docs/found/Q338.md). The float arguments take <cmath>'s float
+// overloads: std::sin(float) and std::cos(float) are what the C++ standard
+// declares, where std::sinf and std::cosf are not, and the region image's
+// Bookworm headers reject them (docs/found/Q338.md).
 RotQuat rot_create_from_axis_angle(RotVec axis, float angle) {
     angle = angle * 0.5f;
     float s = std::sin(angle);
