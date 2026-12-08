@@ -57,6 +57,37 @@ mod tests {
         message: String,
     }
 
+    /// One order probe's registration, as the engine holds it for the handle
+    /// `osListenRegex` returned: the channel, the name and message filters, the
+    /// key filter and the `osListenRegex` bitfield.
+    struct OrderListen {
+        role: String,
+        channel: i64,
+        name: String,
+        key: String,
+        msg: String,
+        bits: i64,
+        handle: i64,
+    }
+
+    /// One order probe's speaker: its prim, where it stands and what it is
+    /// named, which is what the name check compares.
+    struct OrderSpeaker {
+        role: String,
+        id: String,
+        at: (f64, f64, f64),
+        name: String,
+    }
+
+    /// One order probe's stage: the handle its registration returned, what the
+    /// manager says the listener is now, and the notices that stage shouted.
+    struct OrderStage {
+        role: String,
+        handle: i64,
+        state: String,
+        notices: i64,
+    }
+
     fn sha256(bytes: &[u8]) -> String {
         use sha2::{Digest, Sha256};
         Sha256::digest(bytes)
@@ -153,10 +184,10 @@ mod tests {
         let mut order_exact: Option<String> = None;
         let mut order_evil: Option<String> = None;
         let mut order_input: Option<String> = None;
-        let mut order_listens: Vec<(String, i64, String, String, String, i64, i64)> = Vec::new();
-        let mut order_speakers: Vec<(String, String, (f64, f64, f64), String)> = Vec::new();
+        let mut order_listens: Vec<OrderListen> = Vec::new();
+        let mut order_speakers: Vec<OrderSpeaker> = Vec::new();
         let mut order_chats: Vec<(String, i64, String)> = Vec::new();
-        let mut order_states: Vec<(String, i64, String, i64)> = Vec::new();
+        let mut order_stages: Vec<OrderStage> = Vec::new();
         let mut order_notices: Vec<String> = Vec::new();
         for line in text.lines() {
             let words: Vec<&str> = line.split(' ').collect();
@@ -289,30 +320,32 @@ mod tests {
                     bits,
                     "handle",
                     handle,
-                ] => order_listens.push((
-                    (*role).to_owned(),
-                    channel.parse().unwrap(),
-                    unhex(name),
-                    (*key).to_owned(),
-                    unhex(msg),
-                    bits.parse().unwrap(),
-                    handle.parse().unwrap(),
-                )),
-                ["order", "speaker", role, id, "at", .., "name", name] => order_speakers.push((
-                    (*role).to_owned(),
-                    (*id).to_owned(),
-                    position(&words[5..words.len() - 2]),
-                    unhex(name),
-                )),
+                ] => order_listens.push(OrderListen {
+                    role: (*role).to_owned(),
+                    channel: channel.parse().unwrap(),
+                    name: unhex(name),
+                    key: (*key).to_owned(),
+                    msg: unhex(msg),
+                    bits: bits.parse().unwrap(),
+                    handle: handle.parse().unwrap(),
+                }),
+                ["order", "speaker", role, id, "at", .., "name", name] => {
+                    order_speakers.push(OrderSpeaker {
+                        role: (*role).to_owned(),
+                        id: (*id).to_owned(),
+                        at: position(&words[5..words.len() - 2]),
+                        name: unhex(name),
+                    })
+                }
                 ["order", "chat", role, channel, hex] => {
                     order_chats.push(((*role).to_owned(), channel.parse().unwrap(), unhex(hex)))
                 }
-                ["order", role, handle, state, "notices", count] => order_states.push((
-                    (*role).to_owned(),
-                    handle.parse().unwrap(),
-                    (*state).to_owned(),
-                    count.parse().unwrap(),
-                )),
+                ["order", role, handle, state, "notices", count] => order_stages.push(OrderStage {
+                    role: (*role).to_owned(),
+                    handle: handle.parse().unwrap(),
+                    state: (*state).to_owned(),
+                    notices: count.parse().unwrap(),
+                }),
                 ["order", "notice", hex] => order_notices.push(unhex(hex)),
                 _ => panic!("unknown line in listens.txt: {line}"),
             }
@@ -634,46 +667,43 @@ mod tests {
             "the recording does not carry three probe lines"
         );
         assert_eq!(
-            order_states.len(),
+            order_stages.len(),
             3,
             "the recording does not carry three probe stages"
         );
         let order_role = |role: &str| {
             let listen = order_listens
                 .iter()
-                .find(|(found, ..)| found == role)
+                .find(|found| found.role == role)
                 .unwrap_or_else(|| panic!("the recording has no {role} registration"));
             let speaker = order_speakers
                 .iter()
-                .find(|(found, ..)| found == role)
+                .find(|found| found.role == role)
                 .unwrap_or_else(|| panic!("the recording has no {role} speaker"));
             let chat = order_chats
                 .iter()
                 .find(|(found, ..)| found == role)
                 .unwrap_or_else(|| panic!("the recording has no {role} chat line"));
-            let state = order_states
+            let stage = order_stages
                 .iter()
-                .find(|(found, ..)| found == role)
+                .find(|found| found.role == role)
                 .unwrap_or_else(|| panic!("the recording has no {role} stage"));
-            (listen, speaker, chat, state)
+            (listen, speaker, chat, stage)
         };
         let mut seen_handles = Vec::new();
         let mut seen_channels = Vec::new();
         for role in ["name-key", "key-msg", "name-msg"] {
-            let (listen, speaker, chat, state) = order_role(role);
-            let (_role, channel, _name, _key, _msg, _bits, handle) = listen;
-            let (_role, _id, speaker_at, speaker_name) = speaker;
+            let (listen, speaker, chat, stage) = order_role(role);
             // Each probe's speaker stands inside the say range, so the distance
             // check lets its line through and the probe's own checks are met.
             assert!(
-                distance(*speaker_at, order_at) < say_range,
+                distance(speaker.at, order_at) < say_range,
                 "the {role} speaker is not inside the say range, so its probe shows no check"
             );
             // Every speaker is named with the input and says it, so whichever
             // of the two regex checks runs first runs on the pin's timing case.
             assert_eq!(
-                speaker_name.as_str(),
-                order_input.as_str(),
+                speaker.name, order_input,
                 "the {role} speaker is not named with the pin's timing input"
             );
             assert_eq!(
@@ -681,104 +711,106 @@ mod tests {
                 "the {role} probe line does not carry the pin's timing input"
             );
             assert_eq!(
-                chat.1, *channel,
+                chat.1, listen.channel,
                 "the {role} line is not on its own channel"
             );
             // One script numbers its own listens from 1, so the three handles
             // and the three channels are distinct: two alike would mean two
             // probes described one listener and the recording would prove less.
             assert!(
-                !seen_handles.contains(handle),
-                "the {role} probe shares handle {handle} with another"
+                !seen_handles.contains(&listen.handle),
+                "the {role} probe shares handle {} with another",
+                listen.handle
             );
             assert!(
-                !seen_channels.contains(channel),
-                "the {role} probe shares channel {channel} with another"
+                !seen_channels.contains(&listen.channel),
+                "the {role} probe shares channel {} with another",
+                listen.channel
             );
-            seen_handles.push(*handle);
-            seen_channels.push(*channel);
-            // The state line names the handle its registration returned.
+            seen_handles.push(listen.handle);
+            seen_channels.push(listen.channel);
+            // The stage line names the handle its registration returned.
             assert_eq!(
-                state.1, *handle,
+                stage.handle, listen.handle,
                 "the {role} stage does not name its handle"
             );
         }
         // The first probe: the timing pattern as the name filter, behind a key
         // no speaker carries. The name runs first at the pin and times out.
-        let (listen, speaker, _, state) = order_role("name-key");
+        let (listen, speaker, _, stage) = order_role("name-key");
         assert_eq!(
-            listen.2, "(a+)+$",
+            listen.name, "(a+)+$",
             "the name-key probe does not hold the pattern as its name filter"
         );
         assert_eq!(
-            listen.4, "",
+            listen.msg, "",
             "the name-key probe holds a message filter as well"
         );
         assert_eq!(
-            listen.5, 1,
+            listen.bits, 1,
             "the name-key probe is not registered as a name regex"
         );
         assert_ne!(
-            listen.3, speaker.1,
+            listen.key, speaker.id,
             "the name-key probe's key filter is the speaker's key, so the key check cannot refuse"
         );
         assert_eq!(
-            (state.2.as_str(), state.3),
+            (stage.state.as_str(), stage.notices),
             ("disabled", 1),
             "the name check did not run before the key check"
         );
         // The second probe: a key no speaker carries ahead of the timing
         // pattern as the message filter. The key refuses first at the pin.
-        let (listen, speaker, _, state) = order_role("key-msg");
+        let (listen, speaker, _, stage) = order_role("key-msg");
         assert_eq!(
-            listen.2, "",
+            listen.name, "",
             "the key-msg probe holds a name filter as well"
         );
         assert_eq!(
-            listen.4, "(a+)+$",
+            listen.msg, "(a+)+$",
             "the key-msg probe does not hold the pattern as its message filter"
         );
         assert_eq!(
-            listen.5, 2,
+            listen.bits, 2,
             "the key-msg probe is not registered as a message regex"
         );
         assert_ne!(
-            listen.3, speaker.1,
+            listen.key, speaker.id,
             "the key-msg probe's key filter is the speaker's key, so the key check cannot refuse"
         );
         assert_eq!(
-            (state.2.as_str(), state.3),
+            (stage.state.as_str(), stage.notices),
             ("active", 0),
             "the key check did not run before the message check"
         );
         // The third probe: an exact name no speaker carries ahead of the timing
         // pattern as the message filter. The name refuses first at the pin.
-        let (listen, _, _, state) = order_role("name-msg");
+        let (listen, _, _, stage) = order_role("name-msg");
         assert_eq!(
-            listen.2, order_exact,
+            listen.name, order_exact,
             "the name-msg probe does not hold the recorded exact name"
         );
         assert_eq!(
-            listen.4, "(a+)+$",
+            listen.msg, "(a+)+$",
             "the name-msg probe does not hold the pattern as its message filter"
         );
         assert_eq!(
-            listen.5, 2,
+            listen.bits, 2,
             "the name-msg probe is not registered as a message regex"
         );
         assert_eq!(
-            listen.3, "00000000-0000-0000-0000-000000000000",
+            listen.key, "00000000-0000-0000-0000-000000000000",
             "the name-msg probe holds a key filter, so the name check is not what refuses it"
         );
         assert_eq!(
-            (state.2.as_str(), state.3),
+            (stage.state.as_str(), stage.notices),
             ("active", 0),
             "the name check did not run before the message check"
         );
         // One notice for the one timeout, and it is the pin's text. The count
         // is the stages' own: a stage that counted a notice the file does not
         // carry, or the file carrying one no stage counted, fails here.
-        let counted: i64 = order_states.iter().map(|(_, _, _, count)| *count).sum();
+        let counted: i64 = order_stages.iter().map(|stage| stage.notices).sum();
         assert_eq!(
             order_notices.len() as i64,
             counted,
