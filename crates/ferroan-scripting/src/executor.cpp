@@ -658,16 +658,16 @@ RotQuat rot_quat_normalize(RotQuat q) {
 // in float32, the axis runs through the instance Normalize (Vector3.cs
 // 225-268: the same 1e-6 guard and division, the zero vector on failure),
 // the normalized axis scales by the sine of the half angle, and the cosine
-// of the half angle is the w. .NET's MathF and the platform sinf/cosf agree
+// of the half angle is the w. .NET's MathF and the platform sin and cos agree
 // bit for bit on the fuzz set (docs/found/Q338.md).
 RotQuat rot_create_from_axis_angle(RotVec axis, float angle) {
     angle = angle * 0.5f;
-    float s = std::sinf(angle);
+    float s = std::sin(angle);
     axis = rot_vec_normalize(axis);
     float ax = axis.x * s;
     float ay = axis.y * s;
     float az = axis.z * s;
-    float c = std::cosf(angle);
+    float c = std::cos(angle);
     return RotQuat{ax, ay, az, c};
 }
 
