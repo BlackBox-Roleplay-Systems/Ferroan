@@ -378,6 +378,18 @@ int ll_sqrt(lua_State *L) {
     // LSLSystemAPI on .NET 10.0.114; docs/found/Q335.md) and the positive
     // default NaN on ARM64. A substituted positive NaN would differ from
     // the pin on x86-64.
+    //
+    // The direct call has one side effect the pin's managed call does not
+    // expose: glibc's sqrt raises the masked FE_INVALID flag and leaves
+    // errno = EDOM on a negative argument (measured on this platform). The
+    // flag is masked by default, changes no computation, and the pin's own
+    // hardware sqrt on the same platform raises the same flag — the equal
+    // bits are the proof. errno is thread-local to this one script thread,
+    // and nothing on it — neither the pinned engine nor Ferroan's Rust host
+    // — reads errno except after a failing libc call, so the residue cannot
+    // change an observable result. A per-architecture NaN constant table
+    // that avoided the flag would restate the hardware's behaviour and be
+    // wrong wherever the two parts disagree; the call is the port.
     float f = (float)luaL_checknumber(L, 1);
     luaSL_pushfloat(L, std::sqrt((double)f));
     return 1;
