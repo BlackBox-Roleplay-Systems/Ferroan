@@ -63,7 +63,18 @@ fn the_rotation_cases_match_the_phlox_recording() {
     for line in text.lines() {
         let mut words = line.split(' ');
         match words.next() {
-            Some("pin") | Some("engine") => {}
+            Some("pin") => {
+                assert_eq!(
+                    words.next(),
+                    Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
+                    "rot.txt is not the recording at the pin"
+                );
+            }
+            Some("engine") => assert_eq!(
+                words.next(),
+                Some("InWorldz.Phlox"),
+                "rot.txt was not recorded on the pinned Phlox engine"
+            ),
             Some("script") => script_hash = words.next().map(str::to_owned),
             Some("said") => {
                 let channel: i32 = words.next().unwrap().parse().unwrap();
