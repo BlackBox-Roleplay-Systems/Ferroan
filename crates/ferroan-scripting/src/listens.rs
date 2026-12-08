@@ -41,9 +41,15 @@
 //! reference's signed maximum 2,147,483,647, the domain the signed handle
 //! lives in — and a region cap below the script cap is raised to it, as
 //! the constructor does. Every refusal and every drop reports through
-//! `ferroan_diag`
-//! (`script.listen-per-script`, `script.listen-per-region`,
+//! `ferroan_diag` (`script.listen-per-script`, `script.listen-per-region`,
 //! `script.listen-rate`).
+//!
+//! The pin caps no listen text: `Add` keeps the script's name and message
+//! filters as they are, and `PostListenEvent` copies the speaker name and
+//! message with no cap. Ferroan bounds both at the outbound object-chat
+//! limit — 1,024 UTF-8 bytes per filter argument
+//! (`script.listen-filter-bytes`) and per delivered speaker name or message
+//! (`script.listen-text-bytes`) — and reports every refusal and drop.
 //!
 //! YEngine's `WorldCommModule.TryEnqueueMessage` compares the name and
 //! message before the distance and has no per-script rate. That order is
@@ -77,10 +83,27 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ferroan_diag::{
-    Kind, SCRIPT_LISTEN_PER_REGION, SCRIPT_LISTEN_PER_SCRIPT, SCRIPT_LISTEN_RATE, drop_bound,
-    refuse,
+    Kind, SCRIPT_LISTEN_FILTER_BYTES, SCRIPT_LISTEN_PER_REGION, SCRIPT_LISTEN_PER_SCRIPT,
+    SCRIPT_LISTEN_RATE, SCRIPT_LISTEN_TEXT_BYTES, drop_bound, refuse,
 };
 use uuid::Uuid;
+
+/// UTF-8 bytes one registration filter argument (name or message) may hold.
+/// The pin caps no argument — `Add` takes the script's strings as they are
+/// (`PhloxListenManager.cs` 231–308) — so this is Ferroan's resource bound,
+/// set at the outbound object-chat limit: the object-chat text a filter can
+/// match is cut to `script.chat-bytes` (Phlox `CapChatBytes`,
+/// `LSLSystemAPI.cs` 1532–1581), and a longer filter can never match it.
+/// Region chat is a later row (Q365).
+pub const LISTEN_FILTER_BYTES: usize = 1024;
+
+/// UTF-8 bytes one delivered speaker name or message may hold. The pin's
+/// `PostListenEvent` copies the scene's text with no cap
+/// (`PhloxListenManager.cs` 751–778); the wired source cuts object chat to
+/// `script.chat-bytes` before a listener hears it, so this is the same
+/// resource bound as [`LISTEN_FILTER_BYTES`], checked once before the
+/// per-registration copies.
+pub const LISTEN_TEXT_BYTES: usize = 1024;
 
 /// `ChatTypeEnum.Whisper`: the whisper range applies.
 pub const CHAT_WHISPER: u8 = 0;
@@ -270,8 +293,8 @@ impl ListenManager {
     /// integer at least 1 this script does not hold (0 is never a handle). An
     /// active listen of this script already holding the same channel, host,
     /// key and ordinal-equal name and message returns its handle; one
-    /// switched off with `llListenControl` is not reused. -1 when a cap
-    /// refuses, with no script error and no shout.
+    /// switched off with `llListenControl` is not reused. -1 when a cap or
+    /// the text bound refuses, with no script error and no shout.
     pub fn add(
         &mut self,
         item: Uuid,
@@ -281,6 +304,23 @@ impl ListenManager {
         key: Uuid,
         msg: &str,
     ) -> i32 {
+        // The text bound: the pin caps no filter argument, and every
+        // registration compares and copies them. Ferroan bounds both before
+        // either, and refuses a longer filter with -1 like a full cap; the
+        // readout's observed value is the bytes that would have been stored.
+        let filter_cap = u64::try_from(LISTEN_FILTER_BYTES).unwrap_or(u64::MAX);
+        let name_bytes = u64::try_from(name.len()).unwrap_or(u64::MAX);
+        let msg_bytes = u64::try_from(msg.len()).unwrap_or(u64::MAX);
+        if name_bytes > filter_cap || msg_bytes > filter_cap {
+            refuse(
+                SCRIPT_LISTEN_FILTER_BYTES,
+                Kind::Hard,
+                filter_cap,
+                name_bytes.max(msg_bytes),
+                "script listen",
+            );
+            return -1;
+        }
         // Halcyon's AddListener reuse rule: same filter settings, same handle.
         if let Some(handle) = self
             .by_item
@@ -416,6 +456,27 @@ impl ListenManager {
             // (`SpokenType`) belongs to the wiring, a later row.
             _ => return,
         };
+        // The delivered-text bound: the pin's PostListenEvent copies the
+        // speaker name and message as the scene holds them, with no cap
+        // (751–778), and delivery makes a fresh owned copy of each for every
+        // matching registration. Ferroan bounds the name and the message
+        // once, before the copies, and drops a longer line with a readout
+        // rather than copy it; the wired source cuts object chat to
+        // `script.chat-bytes`, so a line that reaches this bound is a caller
+        // past the source's cut.
+        let text_cap = u64::try_from(LISTEN_TEXT_BYTES).unwrap_or(u64::MAX);
+        let name_bytes = u64::try_from(chat.speaker_name.len()).unwrap_or(u64::MAX);
+        let message_bytes = u64::try_from(chat.message.len()).unwrap_or(u64::MAX);
+        if name_bytes > text_cap || message_bytes > text_cap {
+            drop_bound(
+                SCRIPT_LISTEN_TEXT_BYTES,
+                Kind::Hard,
+                text_cap,
+                name_bytes.max(message_bytes),
+                "script listen",
+            );
+            return;
+        }
         // Where the speaker is now: the source knows the speaker, so the
         // scene's position replaces the chat's own, as DeliverChat re-reads
         // it for a ranged chat.
@@ -1321,5 +1382,73 @@ mod tests {
         );
         manager.deliver_chat(&chat(CHAT_REGION), &|_| None, &mut sink);
         assert_eq!(sink.delivered.len(), 1, "region chat reached no listen");
+    }
+
+    /// The registration text bound: the pin caps no filter argument, and
+    /// Ferroan refuses a longer one with -1 like a full cap, before the
+    /// comparison and the copy, and reports it. A filter at the bound still
+    /// registers.
+    #[test]
+    fn an_oversized_filter_is_refused_before_the_copy() {
+        let mut manager = ListenManager::new(ListenLimits::default());
+        let item = Uuid::from_u128(0x700);
+        let host = Uuid::from_u128(0x800);
+        let long = "a".repeat(LISTEN_FILTER_BYTES + 1);
+        assert_eq!(manager.add(item, host, 1, &long, Uuid::nil(), ""), -1);
+        assert_eq!(manager.add(item, host, 1, "", Uuid::nil(), &long), -1);
+        assert_eq!(manager.listen_count(), 0, "a refused filter registered");
+        let at_cap = "a".repeat(LISTEN_FILTER_BYTES);
+        assert!(
+            manager.add(item, host, 1, &at_cap, Uuid::nil(), "") > 0,
+            "a filter at the bound was refused"
+        );
+        assert!(
+            ferroan_diag::metrics()
+                .lines()
+                .any(|line| line.starts_with(
+                    r#"ferroan_limit_hits_total{limit="script.listen-filter-bytes""#)),
+            "the refusal left no readout"
+        );
+    }
+
+    /// The delivered-text bound: the name and the message are checked once,
+    /// before the per-registration copies, and a longer line is dropped with
+    /// a readout. A name or a message at the bound still delivers.
+    #[test]
+    fn an_oversized_delivered_line_is_dropped_before_the_copy() {
+        let mut manager = ListenManager::new(ListenLimits::default());
+        let item = Uuid::from_u128(0x900);
+        let host = Uuid::from_u128(0xa00);
+        let speaker = Uuid::from_u128(0xb00);
+        assert!(manager.add(item, host, 1, "", Uuid::nil(), "") > 0);
+        let places = |key: Uuid| if key == host { Some([0.0_f32; 3]) } else { None };
+        let mut sink = ReplaySink::new();
+        fn chat<'a>(name: &'a str, message: &'a str, speaker: Uuid) -> Chat<'a> {
+            Chat {
+                kind: CHAT_SAY,
+                channel: 1,
+                speaker_name: name,
+                speaker_key: speaker,
+                message,
+                speaker_position: [0.0, 0.0, 0.0],
+            }
+        }
+        let long = "a".repeat(LISTEN_TEXT_BYTES + 1);
+        manager.deliver_chat(&chat("Named", &long, speaker), &places, &mut sink);
+        manager.deliver_chat(&chat(&long, "hello", speaker), &places, &mut sink);
+        assert!(
+            sink.delivered.is_empty(),
+            "an oversized line was delivered"
+        );
+        let at_cap = "a".repeat(LISTEN_TEXT_BYTES);
+        manager.deliver_chat(&chat("Named", &at_cap, speaker), &places, &mut sink);
+        assert_eq!(sink.delivered.len(), 1, "a line at the bound was dropped");
+        assert!(
+            ferroan_diag::metrics()
+                .lines()
+                .any(|line| line.starts_with(
+                    r#"ferroan_limit_hits_total{limit="script.listen-text-bytes""#)),
+            "the drop left no readout"
+        );
     }
 }

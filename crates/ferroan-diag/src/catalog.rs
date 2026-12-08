@@ -236,6 +236,8 @@ pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
 pub const SCRIPT_LISTEN_PER_SCRIPT: &str = "script.listen-per-script";
 pub const SCRIPT_LISTEN_PER_REGION: &str = "script.listen-per-region";
 pub const SCRIPT_LISTEN_RATE: &str = "script.listen-rate";
+pub const SCRIPT_LISTEN_FILTER_BYTES: &str = "script.listen-filter-bytes";
+pub const SCRIPT_LISTEN_TEXT_BYTES: &str = "script.listen-text-bytes";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
