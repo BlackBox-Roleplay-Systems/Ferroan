@@ -16,8 +16,12 @@
 //                grab path and the script's own link message, and the detect
 //                record each posted event carries, beside what the script's
 //                llDetected* getters read of it.
+//   listens.txt  P4.19c's listen recording: the filter chain Phlox applies in
+//                order (channel, then distance, then name, key and message), a
+//                prim not hearing itself, the 64, 1000 and 20 caps, a refused
+//                65th listen, and a speaker exactly at the range not heard.
 //
-// digest.txt is SHA-256 of default.txt, flood.txt and detect.txt joined.
+// digest.txt is SHA-256 of default.txt, flood.txt, detect.txt and listens.txt joined.
 // --yengine stands YEngine up first, as a region running both engines does; the
 // files must not change.
 
@@ -39,6 +43,7 @@ using OpenSim.Region.ClientStack.LindenUDP;
 using OpenSim.Region.CoreModules.Avatar.Chat;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Tests.Common;
+using Phlox.ScriptEngine;
 using TokenBucket = OpenSim.Region.ClientStack.LindenUDP.TokenBucket;
 
 namespace Ferroan.ScriptOracle;
@@ -94,6 +99,117 @@ internal static class Program
         + "    }\n"
         + "}\n";
 
+    // ── The listens run (P4.19c) ──────────────────────────────────────────────
+
+    // The listener prim and the speakers. Every speaker is a scene object the
+    // listen manager can measure range from (DeliverChat re-reads the speaker's
+    // and the listener's positions from the scene), and the positions put the
+    // speakers at the distances the row names: Named and Other 5 m from the
+    // listener, Inside 19 m, Edge exactly the 20 m of the say range.
+    private static readonly UUID ListenerId = new("00000000-0000-0000-0000-000000006666");
+    private static readonly UUID NamedId = new("00000000-0000-0000-0000-000000007777");
+    private static readonly UUID OtherId = new("00000000-0000-0000-0000-000000008888");
+    private static readonly UUID InsideId = new("00000000-0000-0000-0000-000000009999");
+    private static readonly UUID EdgeId = new("00000000-0000-0000-0000-00000000aaaa");
+    private static readonly UUID RateeId = new("00000000-0000-0000-0000-00000000bbbb");
+    private static readonly UUID BurstId = new("00000000-0000-0000-0000-00000000cccc");
+    private const string ListenerName = "Listener";
+    private static readonly Vector3 ListenerAt = new(12.5f, 40f, 23f);
+    private static readonly Vector3 NamedAt = new(12.5f, 45f, 23f);
+    private static readonly Vector3 OtherAt = new(17.5f, 40f, 23f);
+    private static readonly Vector3 InsideAt = new(12.5f, 59f, 23f);
+    private static readonly Vector3 EdgeAt = new(12.5f, 60f, 23f);
+    private static readonly Vector3 RateeAt = new(100f, 200f, 23f);
+    private static readonly Vector3 BurstAt = new(100f, 205f, 23f);
+
+    // The rate window the manager's own test seam pins to (PhloxListenManager
+    // .CurrentSecond, "a test sets its own"), so the 25-say burst meets one
+    // second however long the run takes and the recording cannot straddle a
+    // wall-clock boundary.
+    private const long RateWindowSecond = 1764806400;
+    private const int BurstMessages = 25;
+
+    // The listener script (P4.19c): four listens, one filter each over the
+    // plain channel, and the script's own say on its own channel - the self
+    // case. The key filter carries the Named speaker's key as a literal, so
+    // the script hash ties the file to the registered filters.
+    private static string ListenerScript() =>
+        "// P4.19c's listen script: the filter chain Phlox applies, in order -\n"
+        + "// channel, then distance, then name, key and message. Each listen\n"
+        + "// adds one filter over the plain channel 11; the script's own say on\n"
+        + "// its own channel is the self case.\n"
+        + "default\n{\n"
+        + "    state_entry()\n    {\n"
+        + "        llListen(11, \"\", NULL_KEY, \"\");\n"
+        + "        llListen(12, \"Named\", NULL_KEY, \"\");\n"
+        + "        llListen(13, \"\", \"" + NamedId + "\", \"\");\n"
+        + "        llListen(14, \"\", NULL_KEY, \"exact words\");\n"
+        + "        llSay(11, \"myself\");\n"
+        + "    }\n"
+        + "    listen(integer channel, string name, key id, string message)\n    {\n    }\n"
+        + "}\n";
+
+    // The speakers, one at a time, each in its own prim. Named speaks six
+    // lines: one per filter case (a heard plain line, a wrong channel, a heard
+    // name, key and message line, and two refusals). Other speaks the two
+    // lines only its own identity can answer for. Inside is the speaker just
+    // inside the range; Edge is the speaker exactly at it.
+    private const string NamedScript =
+        "default\n{\n    state_entry()\n    {\n"
+        + "        llSay(11, \"hello there\");\n"
+        + "        llSay(21, \"wrong channel\");\n"
+        + "        llSay(12, \"hi\");\n"
+        + "        llSay(13, \"keyed\");\n"
+        + "        llSay(14, \"exact words\");\n"
+        + "        llSay(14, \"almost exact\");\n"
+        + "    }\n}\n";
+
+    private const string OtherScript =
+        "default\n{\n    state_entry()\n    {\n"
+        + "        llSay(12, \"hi\");\n"
+        + "        llSay(13, \"keyed\");\n"
+        + "    }\n}\n";
+
+    private const string InsideScript =
+        "default\n{\n    state_entry()\n    {\n        llSay(11, \"nearby\");\n    }\n}\n";
+
+    private const string EdgeScript =
+        "default\n{\n    state_entry()\n    {\n        llSay(11, \"at the edge\");\n    }\n}\n";
+
+    // The rate cap: a second listener on channel 31, and a burst of 25 says at
+    // it from 5 m away. The first 20 are delivered, the rest refused (the
+    // manager's 20-per-second cap, PhloxListenManager.IsRateLimited).
+    private const string RateeScript =
+        "default\n{\n    state_entry()\n    {\n        llListen(31, \"\", NULL_KEY, \"\");\n    }\n"
+        + "    listen(integer channel, string name, key id, string message)\n    {\n    }\n}\n";
+
+    private static string BurstScript()
+    {
+        var sb = new StringBuilder();
+        sb.Append("default\n{\n    state_entry()\n    {\n");
+        for (int i = 1; i <= BurstMessages; i++)
+            sb.Append("        llSay(31, \"burst " + i + "\");\n");
+        sb.Append("    }\n}\n");
+        return sb.ToString();
+    }
+
+    // The cap fill: 65 llListen calls, one over the 64 the shipped ini sets.
+    // Scripts 1 to 15 take all 64 and are refused the 65th by the per-script
+    // cap; the 16th meets the region cap first, at 1000 listens. The shape is
+    // the pin's own ListenLimitTests fill: the loop and handle variables are
+    // declared at the top of the block, the for clause assigns the declared i,
+    // and the counts are pre-incremented.
+    private const string FillScript =
+        "// P4.19c's cap fill: 65 llListen calls, one over the cap.\n"
+        + "default\n{\n    state_entry()\n    {\n"
+        + "        integer i;\n        integer h;\n"
+        + "        integer accepted = 0;\n        integer refused = 0;\n"
+        + "        for (i = 1; i <= 65; ++i)\n        {\n"
+        + "            h = llListen(2000 + i, \"\", NULL_KEY, \"\");\n"
+        + "            if (h > 0) ++accepted;\n"
+        + "            if (h <= 0) ++refused;\n        }\n"
+        + "        llSay(0, (string)accepted + \" \" + (string)refused);\n    }\n}\n";
+
     // The flood: 70 posts while the script sleeps. 63 touch_start and one
     // timer fill the queue to 64. The next touch_start meets a queue of
     // exactly 64; then on_rez, touch_start and timer go on past it.
@@ -131,11 +247,13 @@ internal static class Program
         string defaults;
         string flood;
         string detect;
+        string listens;
         try
         {
             defaults = RunDefault(revision, yengine);
             flood = RunFlood(revision, yengine);
             detect = RunDetect(revision, yengine);
+            listens = RunListens(revision, yengine);
         }
         catch (Exception e)
         {
@@ -147,7 +265,9 @@ internal static class Program
         byte[] defaultBytes = utf8.GetBytes(defaults);
         byte[] floodBytes = utf8.GetBytes(flood);
         byte[] detectBytes = utf8.GetBytes(detect);
-        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(detectBytes).ToArray())) + "\n";
+        byte[] listensBytes = utf8.GetBytes(listens);
+        string digest = Hex(SHA256.HashData(
+            defaultBytes.Concat(floodBytes).Concat(detectBytes).Concat(listensBytes).ToArray())) + "\n";
         var files = new (string Name, byte[] Bytes)[]
         {
             ("default.txt", defaultBytes),
@@ -155,6 +275,8 @@ internal static class Program
             ("flood.lsl", utf8.GetBytes(FloodScript)),
             ("detect.txt", detectBytes),
             ("detect.lsl", utf8.GetBytes(DetectScript)),
+            ("listens.txt", listensBytes),
+            ("listens.lsl", utf8.GetBytes(ListenerScript())),
             ("digest.txt", utf8.GetBytes(digest)),
         };
 
@@ -517,6 +639,249 @@ internal static class Program
         Line(sb, "queue " + tap.Queue().Count);
         return sb.ToString();
     }
+
+    // ── The listens ───────────────────────────────────────────────────────────
+
+    // P4.19c: Phlox's listen delivery, PhloxListenManager.DeliverChat
+    // (485-583): an active listen, then the channel, then the speaker's prim,
+    // then the distance when the chat is ranged, then the name, key and message
+    // filters, then the rate cap, and only then the post (PostListenEvent,
+    // 751-778). One equality is the row's: the range test is `>=` on the
+    // squared distance (557), so a speaker exactly at the range is not heard.
+    //
+    // The run carries the shipped caps: [LL-Functions] max_listens_per_script
+    // 64 and max_listens_per_region 1000 (RegionServerDefaults.ini 2180 and
+    // 2184); the rate key ships commented (2568), so the code default of 20
+    // per second stands (PhloxListenManager 69-77). The [Chat] distances ship
+    // at the code defaults (whisper 10, say 20, shout 100), so the harness
+    // leaves that section out and the run reads the effective numbers back.
+    //
+    // Two harnesses. The first: the listener prim holds four listens, one
+    // filter each over the plain channel; four speaker prims speak at it in
+    // turn (the listener's own say on its own channel is the self case); then
+    // the rate cap, with the manager's own test seam pinning the rate window.
+    // The second fills the region cap: sixteen scripts of 65 llListen calls,
+    // the last meeting a region already at 1000.
+    private static string RunListens(string revision, bool yengine)
+    {
+        string engine;
+        string source;
+        int perScript;
+        int perRegion;
+        int rate;
+        int whisper;
+        int say;
+        int shout;
+        int queue;
+        long dropped;
+        var chats = new List<(string Speaker, int Channel, string Message)>();
+        var listenLines = new List<string>();
+
+        // The filter chain, the self case, the range and the rate cap, on one
+        // harness. With YEngine registered first, this harness holds the
+        // process-wide YEngine gate, so it is disposed before the fill harness
+        // below is made.
+        using (var h = new SchedulerHarness(ShippedListenCaps, withYEngine: yengine))
+        {
+            RequireEngines(h, yengine);
+            var listen = h.Engine.ListenManager;
+            RequireShippedCaps(listen);
+            engine = h.Engine.Name;
+            source = ListenerScript();
+            perScript = listen.MaxListensPerScript;
+            perRegion = listen.MaxListensPerRegion;
+            rate = listen.MaxListenEventsPerSecond;
+            // The ranges the engine enforces, read back so the file carries
+            // the numbers the run used rather than the ones the ini names.
+            whisper = Distance(h.Engine, "m_WhisperDistance");
+            say = Distance(h.Engine, "m_SayDistance");
+            shout = Distance(h.Engine, "m_ShoutDistance");
+
+            // The listener prim and its script. Its own say on its own channel
+            // is the self case: a prim never hears its own chat (538).
+            var listenerPart = AddPrim(h, ListenerName, ListenerId, ListenerAt);
+            UUID item = h.RezScriptInto(listenerPart, source);
+            var tap = new EventTap(h, item);
+            if (!tap.PumpUntil(() => tap.Finished(SupportedEventList.Events.STATE_ENTRY)
+                    && h.RunStateOf(item) == "Waiting", Cap))
+                throw new InvalidOperationException("the listen script did not finish state_entry: " + h.Diagnose(item));
+            if (listen.ListenCount != 4)
+                throw new InvalidOperationException("the listener holds " + listen.ListenCount + " listens, not 4");
+            foreach (var (channel, message) in h.SaidOn) chats.Add((ListenerName, channel, message));
+
+            // Each speaker in turn, with the number of listens it must bring
+            // the listener to: Named answers the plain, name, key and message
+            // filters, Inside is just inside the range, Edge is exactly at it
+            // and Other is refused by the name and key filters.
+            Speak(h, tap, chats, "Named", NamedId, NamedAt, NamedScript, 4);
+            Speak(h, tap, chats, "Inside", InsideId, InsideAt, InsideScript, 5);
+            Speak(h, tap, chats, "Edge", EdgeId, EdgeAt, EdgeScript, 5);
+            Speak(h, tap, chats, "Other", OtherId, OtherAt, OtherScript, 5);
+
+            if (!tap.PumpUntil(() => tap.Log.Count(e => e == "LISTEN ran") == 5
+                    && h.RunStateOf(item) == "Waiting", Cap))
+                throw new InvalidOperationException("the listener did not run the five listens it heard");
+            if (SeenListens(tap) != 5)
+                throw new InvalidOperationException("the listener heard " + SeenListens(tap) + " listens, not 5");
+            if (tap.Queue().Count != 0)
+                throw new InvalidOperationException("the listener's queue is not empty");
+
+            // The rate cap: a second listener on channel 31, and the burst of
+            // 25 says at it. The manager's seam pins the window, so the burst
+            // meets one second however long the run takes.
+            listen.CurrentSecond = () => RateWindowSecond;
+            var rateePart = AddPrim(h, "Ratee", RateeId, RateeAt);
+            UUID rateeItem = h.RezScriptInto(rateePart, RateeScript);
+            var rateeTap = new EventTap(h, rateeItem);
+            if (!rateeTap.PumpUntil(() => rateeTap.Finished(SupportedEventList.Events.STATE_ENTRY)
+                    && h.RunStateOf(rateeItem) == "Waiting" && listen.ListenCount == 5, Cap))
+                throw new InvalidOperationException("the rate listener did not finish state_entry: " + h.Diagnose(rateeItem));
+            long droppedBefore = listen.DroppedListenEvents;
+            var burstPart = AddPrim(h, "Burst", BurstId, BurstAt);
+            UUID burstItem = h.RezScriptInto(burstPart, BurstScript());
+            if (!rateeTap.PumpUntil(() => h.RunStateOf(burstItem) == "Waiting", Cap))
+                throw new InvalidOperationException("the burst did not finish state_entry: " + h.Diagnose(burstItem));
+            if (!rateeTap.PumpUntil(() => rateeTap.Log.Count(e => e == "LISTEN ran")
+                    == PhloxListenManager.DefaultMaxListenEventsPerSecond && h.RunStateOf(rateeItem) == "Waiting", Cap))
+                throw new InvalidOperationException("the burst did not fill the rate window");
+            // A fixed window: the refused says must stay refused.
+            rateeTap.PumpFor(TimeSpan.FromMilliseconds(250));
+            if (SeenListens(rateeTap) != PhloxListenManager.DefaultMaxListenEventsPerSecond)
+                throw new InvalidOperationException("the rate listener heard more than the cap allows");
+            if (rateeTap.Queue().Count != 0)
+                throw new InvalidOperationException("the rate listener's queue is not empty");
+            dropped = listen.DroppedListenEvents - droppedBefore;
+            if (BurstMessages != PhloxListenManager.DefaultMaxListenEventsPerSecond + dropped)
+                throw new InvalidOperationException("the burst's " + BurstMessages
+                    + " says are not 20 delivered and " + dropped + " refused");
+            queue = tap.Queue().Count;
+            foreach (PostedEvent evt in tap.Seen())
+            {
+                if (evt.EventType != SupportedEventList.Events.LISTEN) continue;
+                object[] args = evt.Args;
+                if (args.Length != 4 || args[0] is not int channel || args[1] is not string speakerName
+                    || args[2] is not string speakerKey || args[3] is not string text)
+                    throw new InvalidOperationException("the listen event does not carry channel, name, key and message");
+                listenLines.Add("listen " + channel + " " + speakerName + " " + speakerKey
+                                + " " + Hex(Encoding.UTF8.GetBytes(text)));
+            }
+        }
+
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + engine);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
+        Line(sb, "caps per-script " + perScript + " per-region " + perRegion + " rate " + rate);
+        Line(sb, "ranges whisper " + whisper + " say " + say + " shout " + shout);
+        Line(sb, "listener " + ListenerName + " " + ListenerId + " owner " + Owner + " at " + V(ListenerAt));
+        Line(sb, "speaker Named " + NamedId + " at " + V(NamedAt));
+        Line(sb, "speaker Inside " + InsideId + " at " + V(InsideAt));
+        Line(sb, "speaker Edge " + EdgeId + " at " + V(EdgeAt));
+        Line(sb, "speaker Other " + OtherId + " at " + V(OtherAt));
+        Line(sb, "ratee Ratee " + RateeId + " at " + V(RateeAt));
+        Line(sb, "burst Burst " + BurstId + " at " + V(BurstAt));
+        foreach (var (speaker, channel, message) in chats)
+            Line(sb, "chat " + speaker + " " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        foreach (string line in listenLines) Line(sb, line);
+        Line(sb, "rate " + BurstMessages + " " + PhloxListenManager.DefaultMaxListenEventsPerSecond + " " + dropped);
+
+        // The region cap, on a harness of its own: sixteen scripts of 65
+        // llListen calls, the region already holding nothing.
+        using (var filled = new SchedulerHarness(ShippedListenCaps, withYEngine: yengine))
+        {
+            RequireEngines(filled, yengine);
+            var fillListen = filled.Engine.ListenManager;
+            RequireShippedCaps(fillListen);
+            for (int k = 1; k <= FillScripts; k++)
+            {
+                int mark = filled.SaidOn.Count;
+                UUID fillItem = filled.RezScript(FillScript);
+                if (!filled.PumpUntil(() => filled.RunStateOf(fillItem) == "Waiting" && filled.SaidOn.Count > mark, Cap))
+                    throw new InvalidOperationException($"fill script {k} did not finish: " + filled.Diagnose(fillItem));
+                var (channel, message) = filled.SaidOn[mark];
+                string[] parts = message.Split(' ');
+                if (channel != 0 || parts.Length != 2
+                    || !int.TryParse(parts[0], out int accepted) || !int.TryParse(parts[1], out int refused)
+                    || accepted + refused != 65)
+                    throw new InvalidOperationException($"fill script {k} reported '{message}'");
+                Line(sb, $"fill {k} {accepted} {refused}");
+            }
+            if (fillListen.ListenCount != 1000)
+                throw new InvalidOperationException("the region holds " + fillListen.ListenCount + " listens, not 1000");
+            Line(sb, "listens " + fillListen.ListenCount);
+        }
+        Line(sb, "queue " + queue);
+        return sb.ToString();
+    }
+
+    private const int FillScripts = 16;
+
+    /// <summary>The config the shipped ini gives the caps: the rate key stays out, as commented there.</summary>
+    private static void ShippedListenCaps(IConfigSource config)
+    {
+        var ll = config.AddConfig("LL-Functions");
+        ll.Set("max_listens_per_region", "1000");
+        ll.Set("max_listens_per_script", "64");
+    }
+
+    private static void RequireShippedCaps(PhloxListenManager listen)
+    {
+        if (listen.MaxListensPerScript != 64 || listen.MaxListensPerRegion != 1000
+            || listen.MaxListenEventsPerSecond != PhloxListenManager.DefaultMaxListenEventsPerSecond)
+            throw new InvalidOperationException("the engine's listen caps are not the shipped 64, 1000 and 20");
+    }
+
+    private static int Distance(PhloxEngine engine, string field)
+        => (int)engine.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(engine)!;
+
+    private static SceneObjectPart AddPrim(SchedulerHarness h, string name, UUID id, Vector3 at)
+    {
+        var part = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+        {
+            Name = name,
+            UUID = id,
+            Scale = Vector3.One,
+        };
+        var group = new SceneObjectGroup(part);
+        h.Scene.AddNewSceneObject(group, false);
+        group.AbsolutePosition = at;
+        if (Vector3.Distance(part.AbsolutePosition, at) > 0.01f)
+            throw new InvalidOperationException(name + " is at " + part.AbsolutePosition + ", not " + at);
+        return part;
+    }
+
+    /// <summary>
+    /// Rez one speaker prim and wait for its says to cross the scene. The says
+    /// deliver synchronously (llSay -> Scene.SimChat -> OnChatFromWorld ->
+    /// DeliverChat posts on the calling thread), so once the speaker is waiting
+    /// every listen its lines earned is already posted; the count after the
+    /// fixed window is the one the file carries. The speaker's chat lines are
+    /// attributed to it and appended to <paramref name="chats"/>.
+    /// </summary>
+    private static void Speak(SchedulerHarness h, EventTap tap, List<(string Speaker, int Channel, string Message)> chats,
+                              string name, UUID id, Vector3 at, string script, int expectedHeard)
+    {
+        int mark = h.SaidOn.Count;
+        var part = AddPrim(h, name, id, at);
+        UUID item = h.RezScriptInto(part, script);
+        if (!tap.PumpUntil(() => h.RunStateOf(item) == "Waiting", Cap))
+            throw new InvalidOperationException(name + " did not finish state_entry: " + h.Diagnose(item));
+        // The last say can post its listen in the same pass that finished the
+        // speaker, and the tap wraps a post on the pass after it, so wait for
+        // the count the speaker earned before the silence window below.
+        if (expectedHeard > SeenListens(tap)
+            && !tap.PumpUntil(() => SeenListens(tap) >= expectedHeard, Cap))
+            throw new InvalidOperationException(name + " brought the listener to only " + SeenListens(tap) + " listens, not " + expectedHeard);
+        // A fixed window: a speaker the filters refuse must stay refused.
+        tap.PumpFor(TimeSpan.FromMilliseconds(250));
+        if (SeenListens(tap) != expectedHeard)
+            throw new InvalidOperationException(name + " left the listener with " + SeenListens(tap) + " listens, not " + expectedHeard);
+        foreach (var (channel, message) in h.SaidOn.Skip(mark).ToArray())
+            chats.Add((name, channel, message));
+    }
+
+    private static int SeenListens(EventTap tap)
+        => tap.Seen().Count(e => e.EventType == SupportedEventList.Events.LISTEN);
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 

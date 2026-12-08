@@ -254,10 +254,11 @@ mod tests {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let text = include_str!("../../../fixtures/script-oracle/flood.txt");
         let detect = include_str!("../../../fixtures/script-oracle/detect.txt");
+        let listens = include_str!("../../../fixtures/script-oracle/listens.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{text}{detect}").as_bytes()),
+            sha256(format!("{defaults}{text}{detect}{listens}").as_bytes()),
             digest.trim()
         );
         let kind = |name: &str| match name {

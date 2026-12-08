@@ -78,12 +78,13 @@ mod tests {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let text = include_str!("../../../fixtures/script-oracle/detect.txt");
+        let listens = include_str!("../../../fixtures/script-oracle/listens.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/detect.lsl");
 
         // The digest covers the whole recording set, and the run is of this script.
         assert_eq!(
-            sha256(format!("{defaults}{flood}{text}").as_bytes()),
+            sha256(format!("{defaults}{flood}{text}{listens}").as_bytes()),
             digest.trim()
         );
 
