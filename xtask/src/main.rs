@@ -91,6 +91,15 @@
 //! prints with the fixture. None of them starts the live harness, and none is
 //! part of `cargo xtask check`.
 //!
+//! `slua-conformance` builds the pinned `slua` tree's own CMake target
+//! `Luau.Conformance`, which ships `tests/SLConformance.test.cpp`, and runs
+//! that doctest as the tree ships it: the full run must pass, and the VM-only
+//! cases the P4.28b row names are each listed and pass on their own. The
+//! sources come from `FERROAN_SLUA_ARCHIVE`, a clean `$FERROAN_REF/slua`
+//! checkout or the GitHub archive of the pin (D151), and the build stays
+//! out of source under `.scratch/slua-conformance`. It is not part of
+//! `cargo xtask check`.
+//!
 //! `load-oar-options generate` and `verify` rebuild the console parser oracle
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
 //! does not start the live harness.
@@ -183,6 +192,7 @@ mod regionstore;
 mod schema;
 mod session_zone;
 mod signal;
+mod slua_conformance;
 mod trailing_fixtures;
 mod twice;
 mod xasset_live;
@@ -265,6 +275,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
        cargo xtask yengine-values generate|verify|write-check   (MigrateOut value fixture; write-check hands the Rust writer's bytes to the pin)
+       cargo xtask slua-conformance [source-dir]   (the pinned slua tree's own doctest, as shipped)
        cargo xtask load-oar-options generate|verify
        cargo xtask terrain-member generate|verify
        cargo xtask regionstore scales
@@ -504,6 +515,8 @@ fn main() -> ExitCode {
         ["yengine-values", "generate"] => yengine_values::generate(),
         ["yengine-values", "verify"] => yengine_values::verify(),
         ["yengine-values", "write-check"] => yengine_values::write_check(),
+        ["slua-conformance"] => slua_conformance::run(None),
+        ["slua-conformance", dir] => slua_conformance::run(Some(Path::new(dir))),
         ["terrain-member", "generate"] => {
             access_oracle::run("terrain-member", "TerrainMemberOracle", true)
         }

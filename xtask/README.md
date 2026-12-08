@@ -10,6 +10,8 @@ Repository tasks: `cargo xtask check`, `oracle`, `schema`, `config`, `http`, `as
 
 The oracles build task-owned clones of the `docs/REFERENCES.md` pins under `.scratch/oracle-sources` (`oracle_reference`). The five `jolt` tasks build the `OpenSim-Tranquillity-jolt` row (Pin9) in `.scratch/oracle-sources/OpenSim-Tranquillity-jolt`; everything else builds the main `OpenSim-Tranquillity` row (Pin10, D157).
 
+`cargo xtask slua-conformance` builds the pinned `slua` tree's own CMake target `Luau.Conformance`, which ships `tests/SLConformance.test.cpp`, out of source under `.scratch/slua-conformance` and runs the doctest as the tree ships it (P4.28b). The sources arrive the way the scripting build obtains them (D151): `FERROAN_SLUA_ARCHIVE`, a clean `$FERROAN_REF/slua` checkout at the pin, or the GitHub archive of the pin. Nothing is built inside the reference checkout, and the full run plus the four VM-only cases the row names must pass. It is not part of `cargo xtask check`.
+
 ## Service comparisons
 
 `griduser cross` compares GridUser rows with the pinned plugins and does not start a server. `avatar cross` compares avatar rows with the pinned plugins. `avatar bakes-generate` and `avatar bakes-verify` capture and check XBakes HTTP, console replies and files. `appearance service-generate` and `appearance service-verify` capture and check the viewer bake GET on SQLite. `avatar service-verify` replays all five forms on the pinned loopback server. `avatar appearance-generate` records typed reads and writes from Pin8, and `avatar appearance-verify` compares them with the fixture.
