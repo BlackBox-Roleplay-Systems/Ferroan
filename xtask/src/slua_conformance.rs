@@ -1486,4 +1486,184 @@ mod tests {
             "the refusal names the limit: {error}"
         );
     }
+
+    /// Builds a tar archive in memory: each member gets a header declaring
+    /// `declared` bytes and then its `bytes`. A member whose declared size
+    /// is past its bytes is the truncated shape a hostile archive has when
+    /// it claims more than it carries, and `scan_archive` sums the declared
+    /// sizes from the listing, so the test never has to write them. `gzip`
+    /// wraps the archive the way a GitHub archive arrives (Q293
+    /// first-pass review).
+    fn build_tar(gzip: bool, members: &[(&str, u64, &[u8])]) -> Vec<u8> {
+        let mut raw: Vec<u8> = Vec::new();
+        if gzip {
+            let mut encoder = flate2::write::GzEncoder::new(&mut raw, flate2::Compression::fast());
+            append_tar_members(&mut encoder, members);
+            encoder
+                .finish()
+                .unwrap_or_else(|error| panic!("could not finish the gzip stream: {error}"));
+        } else {
+            append_tar_members(&mut raw, members);
+        }
+        raw
+    }
+
+    fn append_tar_members<W: Write>(mut writer: W, members: &[(&str, u64, &[u8])]) {
+        let mut builder = tar::Builder::new(&mut writer);
+        for (path, declared, bytes) in members {
+            let mut header = tar::Header::new_gnu();
+            set_member_path(&mut header, path);
+            header.set_size(*declared);
+            header.set_mtime(0);
+            header.set_cksum();
+            builder
+                .append(&header, *bytes)
+                .unwrap_or_else(|error| panic!("could not append the member {path}: {error}"));
+        }
+        builder
+            .finish()
+            .unwrap_or_else(|error| panic!("could not finish the tar: {error}"));
+    }
+
+    /// Sets the member path of a test archive. tar-rs refuses to write a
+    /// `..` member through its validated setters — right for an archive
+    /// builder, wrong for this test — so the `..` case patches the name
+    /// field the way a hostile archive carries it, and the caller's
+    /// `set_cksum` recomputes the checksum over the patched header.
+    fn set_member_path(header: &mut tar::Header, path: &str) {
+        if Path::new(path)
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+        {
+            let name = &mut header.as_old_mut().name;
+            let bytes = path.as_bytes();
+            assert!(
+                bytes.len() < name.len(),
+                "the test path must fit the name field: {path}"
+            );
+            name.fill(0);
+            name[..bytes.len()].copy_from_slice(bytes);
+        } else if path.starts_with('/') {
+            header.set_path_absolute(path).unwrap_or_else(|error| {
+                panic!("could not set the absolute member path {path}: {error}")
+            });
+        } else {
+            header
+                .set_path(path)
+                .unwrap_or_else(|error| panic!("could not set the member path {path}: {error}"));
+        }
+    }
+
+    /// `scan_archive` is the only bound on the archive file itself — the
+    /// `FERROAN_SLUA_ARCHIVE` copy and the download — and it was the one
+    /// bounded outside input without a test (Q293 first-pass review). Each
+    /// bound is exercised here on archives built in memory, plain and gzip,
+    /// and each past-limit refusal names its limit id.
+    #[test]
+    fn the_archive_scan_refuses_past_each_of_its_limits() {
+        let scratch = ScratchTree::new("scan-limits");
+        let small = vec![
+            ("a.txt", 5u64, &b"hello"[..]),
+            ("dir/b.txt", 5, &b"world"[..]),
+        ];
+
+        // An archive under every limit is accepted, in both forms.
+        for (gzip, tag) in [(false, "plain"), (true, "gz")] {
+            let archive = scratch
+                .0
+                .join(format!("small-{tag}.tar{}", if gzip { ".gz" } else { "" }));
+            fs::write(&archive, build_tar(gzip, &small)).expect("write the small archive");
+            scan_archive(&archive).expect("the small archive is under every limit");
+        }
+
+        // The archive file itself is bounded before it is unpacked: one
+        // byte past `slua.archive-bytes` is refused on its length alone, so
+        // the file need not be an archive at all.
+        let oversized = scratch.0.join("oversized.tar");
+        let file = fs::File::create(&oversized).expect("create the oversized archive");
+        file.set_len(ARCHIVE_MAX_BYTES + 1)
+            .expect("size the oversized archive");
+        drop(file);
+        let error = scan_archive(&oversized).expect_err("an archive past the byte limit");
+        assert!(
+            error.contains(ferroan_diag::SLUA_ARCHIVE_BYTES),
+            "the refusal names the limit: {error}"
+        );
+
+        // The entry count is bounded while the listing is read: the
+        // 32,769th entry is refused, in both forms, before any member is
+        // written.
+        let names: Vec<String> = (0..=ARCHIVE_MAX_ENTRIES)
+            .map(|index| format!("f{index:05}.txt"))
+            .collect();
+        let members: Vec<(&str, u64, &[u8])> = names
+            .iter()
+            .map(|name| (name.as_str(), 1u64, &b"x"[..]))
+            .collect();
+        for (gzip, tag) in [(false, "plain"), (true, "gz")] {
+            let archive = scratch.0.join(format!(
+                "entries-{tag}.tar{}",
+                if gzip { ".gz" } else { "" }
+            ));
+            fs::write(&archive, build_tar(gzip, &members)).expect("write the entry-count archive");
+            let error = scan_archive(&archive).expect_err("an archive past the entry limit");
+            assert!(
+                error.contains(ferroan_diag::SLUA_ARCHIVE_ENTRIES),
+                "the refusal names the limit: {error}"
+            );
+        }
+
+        // The summed expanded size is bounded from the listing alone: a
+        // member whose header declares one byte past `slua.expanded-bytes`
+        // is refused before `tar` writes it. The test declares the size and
+        // carries no member bytes — the hostile shape — because the listing
+        // sums the declared sizes.
+        let liars = vec![
+            ("first.txt", 5u64, &b"hello"[..]),
+            ("liar.bin", EXPANDED_MAX_BYTES + 1, &[][..]),
+        ];
+        for (gzip, tag) in [(false, "plain"), (true, "gz")] {
+            let archive = scratch.0.join(format!(
+                "expanded-{tag}.tar{}",
+                if gzip { ".gz" } else { "" }
+            ));
+            fs::write(&archive, build_tar(gzip, &liars)).expect("write the expanded-size archive");
+            let error = scan_archive(&archive).expect_err("an archive past the expanded limit");
+            assert!(
+                error.contains(ferroan_diag::SLUA_EXPANDED_BYTES),
+                "the refusal names the limit: {error}"
+            );
+        }
+    }
+
+    /// A member whose path names a place outside the tree is refused at any
+    /// count, in both forms: an absolute path and `..` steps, nested and at
+    /// the front. The refusal names the offending member; the path rule is
+    /// the one `slua.archive-entries`' row in LIMITS.md carries, so it has
+    /// no limit id of its own (Q293 first-pass review).
+    #[test]
+    fn the_archive_scan_refuses_members_outside_the_tree() {
+        let scratch = ScratchTree::new("scan-outside");
+        let members: [(&str, u64, &[u8]); 3] = [
+            ("/etc/ferroan-evil", 1, &b"x"[..]),
+            ("../ferroan-evil", 1, &b"x"[..]),
+            ("a/../../ferroan-evil", 1, &b"x"[..]),
+        ];
+        for (gzip, tag) in [(false, "plain"), (true, "gz")] {
+            for (index, member) in members.iter().enumerate() {
+                let archive = scratch.0.join(format!(
+                    "outside-{tag}-{index}.tar{}",
+                    if gzip { ".gz" } else { "" }
+                ));
+                fs::write(&archive, build_tar(gzip, &[*member]))
+                    .expect("write the outside-tree archive");
+                let error = scan_archive(&archive).expect_err("an archive with an outside member");
+                assert!(
+                    error.contains(member.0) && error.contains("outside the tree"),
+                    "the refusal names the member {}: {error}",
+                    member.0
+                );
+            }
+        }
+    }
 }
