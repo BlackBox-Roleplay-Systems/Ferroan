@@ -7,3 +7,5 @@ asin_out 7fc00000
 log_zero ff800000
 pow_neg1_inf 3f800000
 pow_neg1_ninf 3f800000
+cos_pi2 b33bbd2e
+tan_pi2 cbae8a4a

@@ -13,9 +13,11 @@
 //! Two later tests cover the review's two fixes on the scheduled entry
 //! (`begin_script`, the quanta setup both quanta entry points share): the
 //! recorded `-Infinity` and `1` values a scheduled script must see, and the
-//! float32 bits of the eight out-of-domain and infinity cases against
-//! `fixtures/script-oracle/expr-bits.txt`, the bits the pinned Phlox methods
-//! return, compared on the platform the review names.
+//! float32 bits of the ten cases the reviews name — the eight out-of-domain
+//! and infinity cases and the two pi/2 pole cases the said text reaches only
+//! through arithmetic — against `fixtures/script-oracle/expr-bits.txt`, the
+//! bits the pinned Phlox methods return, compared on the platform the review
+//! names.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -143,16 +145,20 @@ fn a_scheduled_script_sees_the_phlox_math() {
     worker.stop().unwrap();
 }
 
-/// The float32 bits of the eight cases the review names (Q335), through the
+/// The float32 bits of the ten cases the reviews name (Q335), through the
 /// scheduled entry, compared on Linux x86-64 — the platform the review
 /// compares bits on and the platform `expr-bits.txt` was taken on. The
 /// recording holds the bits the pinned Phlox methods return
 /// (`tools/script-oracle`, direct calls at the pin): `llSqrt(-1)` is the
 /// sign-set NaN `0xffc00000` and `llLog(-1)` is the positive NaN
 /// `0x7fc00000` .NET's `Math.Log` answers, so a substituted positive NaN
-/// would pass the text recording but differ from the pin on `Sqrt`. The
-/// script packs each result with `string.pack(">f", ...)`, the engine's
-/// four-byte float, which narrows with the same `(float)` cast
+/// would pass the text recording but differ from the pin on `Sqrt`. The two
+/// pi/2 pole cases pin `llCos` and `llTan` by value: their said text reaches
+/// the two functions only through the arithmetic forms the engine's
+/// `(string)` cast forces (docs/found/Q335.md), so a regression that moves
+/// the pole results inside the invisible band of those forms would otherwise
+/// pass. The script packs each result with `string.pack(">f", ...)`, the
+/// engine's four-byte float, which narrows with the same `(float)` cast
 /// `luaSL_pushfloat` applied, and prints the bytes as hex because the print
 /// record must stay UTF-8 and the engine's `print` records only strings.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -177,7 +183,7 @@ fn the_scheduled_script_float_bits_match_the_pinned_methods() {
         );
         expected.push((name, bits));
     }
-    assert_eq!(expected.len(), 8, "the bits recording has the eight cases");
+    assert_eq!(expected.len(), 10, "the bits recording has the ten cases");
 
     let source = r#"
 local function hexbytes(s)
@@ -198,6 +204,8 @@ print("asin_out " .. bits(ll.Asin(-2)))
 print("log_zero " .. bits(ll.Log(0)))
 print("pow_neg1_inf " .. bits(ll.Pow(-1, math.huge)))
 print("pow_neg1_ninf " .. bits(ll.Pow(-1, -math.huge)))
+print("cos_pi2 " .. bits(ll.Cos(1.5707963267948966)))
+print("tan_pi2 " .. bits(ll.Tan(1.5707963267948966)))
 "#;
     let mut worker = ScriptThread::start().unwrap();
     let mut slice = worker
