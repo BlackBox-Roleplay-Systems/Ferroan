@@ -567,10 +567,37 @@ fn remove_file(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Count and size-check an archive before `tar` unpacks it (Q293 review):
-/// the archive file itself, every member path, the entry count and the total
-/// expanded bytes are bounded against `docs/LIMITS.md`, and a member past a
-/// cap or naming a path outside the tree is refused before it is written.
+/// Adds one member's declared size to the expanded sum. `entry.size()` is a
+/// u64 the archive header declares, so the sum is checked with checked
+/// arithmetic and not through the reader's own offset accounting: a declared
+/// size that would carry the sum past `u64::MAX` is refused as past
+/// `slua.expanded-bytes`, and the bound holds whatever the reader does with
+/// its internals (Q293 first-pass review of the review fixes).
+fn add_expanded_bytes(total: u64, size: u64) -> Result<u64, String> {
+    match total.checked_add(size) {
+        Some(sum) => Ok(sum),
+        None => {
+            ferroan_diag::refuse(
+                ferroan_diag::SLUA_EXPANDED_BYTES,
+                ferroan_diag::Kind::Hard,
+                EXPANDED_MAX_BYTES,
+                u64::MAX,
+                "slua conformance source archive",
+            );
+            Err(format!(
+                "the source archive's declared member sizes would wrap the expanded sum, past the {EXPANDED_MAX_BYTES} byte limit {}; it is refused before unpacking",
+                ferroan_diag::SLUA_EXPANDED_BYTES
+            ))
+        }
+    }
+}
+
+/// Count, type-check and size-check an archive before `tar` unpacks it
+/// (Q293 review): the archive file itself, every member path, the entry
+/// count and the total expanded bytes are bounded against `docs/LIMITS.md`,
+/// every member must be a regular file or a directory, and a member past a
+/// cap or naming a path outside the tree or holding another member type is
+/// refused before it is written.
 fn scan_archive(archive: &Path) -> Result<(), String> {
     let file = fs::File::open(archive)
         .map_err(|error| format!("could not open {}: {error}", archive.display()))?;
@@ -634,14 +661,35 @@ fn scan_archive(archive: &Path) -> Result<(), String> {
                 path.display()
             ));
         }
-        // The sum cannot overflow: the reader's own checked offset
-        // accounting (tar 0.4.46 `archive.rs` 376-381) refuses any entry
-        // whose declared size would carry the running offset past
-        // `u64::MAX`, and the offset accumulator is at least this sum plus
-        // the headers, so an entry that would overflow the sum here is
-        // refused during iteration, before it reaches this line (Q293
-        // first-pass review, checked and rejected).
-        total += entry.size();
+        // Only regular files and directories are accepted. The unpack is the
+        // system `tar`, which writes a later member through an earlier
+        // symlink or hard link member, so a link whose target the path check
+        // above cannot see — an absolute target, or a `..` step in the
+        // link name — reaches outside the tree even when every member path
+        // is inside it, and the fingerprint check runs only after the bytes
+        // are written (Q293 first-pass review of the review fixes).
+        let entry_type = entry.header().entry_type();
+        if !matches!(
+            entry_type,
+            tar::EntryType::Regular | tar::EntryType::Directory
+        ) {
+            return Err(format!(
+                "the source archive holds the member {} as {:?}, and only regular files and directories are accepted; it is refused",
+                path.display(),
+                entry_type
+            ));
+        }
+        // The sum is checked here and not through the reader's own offset
+        // accounting: `entry.size()` is a u64 the archive header declares,
+        // and a bound this crate owns must hold whatever the reader does
+        // with its internals. A declared size that would carry the sum past
+        // `u64::MAX` is refused as past `slua.expanded-bytes`, so the bound
+        // never depends on tar-rs's offset invariant (Q293 first-pass review
+        // of the review fixes). With the locked tar 0.4.46 the reader
+        // refuses such an entry during iteration first (`size overflow`),
+        // which is the other arm of the same structured refusal; the check
+        // itself is pinned by `the_expanded_sum_is_checked_not_wrapped`.
+        total = add_expanded_bytes(total, entry.size())?;
         if total > EXPANDED_MAX_BYTES {
             ferroan_diag::refuse(
                 ferroan_diag::SLUA_EXPANDED_BYTES,
@@ -1627,6 +1675,50 @@ mod tests {
             .unwrap_or_else(|error| panic!("could not finish the tar: {error}"));
     }
 
+    /// Builds a tar archive in memory whose members are links and other
+    /// special files: each header carries the given entry type and, when
+    /// `target` is not empty, a link name, with no member bytes — the
+    /// hostile shape `tar` unpacks as a link, whose target the member path
+    /// check cannot see (Q293 first-pass review of the review fixes).
+    fn build_link_tar(gzip: bool, members: &[(&str, tar::EntryType, &str)]) -> Vec<u8> {
+        let mut raw: Vec<u8> = Vec::new();
+        if gzip {
+            let mut encoder = flate2::write::GzEncoder::new(&mut raw, flate2::Compression::fast());
+            append_link_members(&mut encoder, members);
+            encoder
+                .finish()
+                .unwrap_or_else(|error| panic!("could not finish the gzip stream: {error}"));
+        } else {
+            append_link_members(&mut raw, members);
+        }
+        raw
+    }
+
+    fn append_link_members<W: Write>(mut writer: W, members: &[(&str, tar::EntryType, &str)]) {
+        let mut builder = tar::Builder::new(&mut writer);
+        for (path, entry_type, target) in members {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(*entry_type);
+            header
+                .set_path(path)
+                .unwrap_or_else(|error| panic!("could not set the member path {path}: {error}"));
+            if !target.is_empty() {
+                header.set_link_name(*target).unwrap_or_else(|error| {
+                    panic!("could not set the link name for {path}: {error}")
+                });
+            }
+            header.set_size(0);
+            header.set_mtime(0);
+            header.set_cksum();
+            builder
+                .append(&header, &[][..])
+                .unwrap_or_else(|error| panic!("could not append the member {path}: {error}"));
+        }
+        builder
+            .finish()
+            .unwrap_or_else(|error| panic!("could not finish the tar: {error}"));
+    }
+
     /// Sets the member path of a test archive. tar-rs refuses to write a
     /// `..` member through its validated setters — right for an archive
     /// builder, wrong for this test — so the `..` case patches the name
@@ -1740,9 +1832,14 @@ mod tests {
 
     /// A member whose path names a place outside the tree is refused at any
     /// count, in both forms: an absolute path and `..` steps, nested and at
-    /// the front. The refusal names the offending member; the path rule is
-    /// the one `slua.archive-entries`' row in LIMITS.md carries, so it has
-    /// no limit id of its own (Q293 first-pass review).
+    /// the front. The same tree escape through a link member is refused too:
+    /// `tar` writes a later member through an earlier symlink or hard link,
+    /// so a link whose target leaves the tree reaches outside even when its
+    /// own path does not, and the scan refuses every member that is not a
+    /// regular file or a directory. The refusal names the offending member;
+    /// the path and type rules are the ones `slua.archive-entries`' row in
+    /// LIMITS.md carries, so they have no limit id of their own (Q293
+    /// first-pass review, and its review of the review fixes).
     #[test]
     fn the_archive_scan_refuses_members_outside_the_tree() {
         let scratch = ScratchTree::new("scan-outside");
@@ -1764,6 +1861,35 @@ mod tests {
                     error.contains(member.0) && error.contains("outside the tree"),
                     "the refusal names the member {}: {error}",
                     member.0
+                );
+            }
+        }
+
+        // The same escape through a link: a symlink to an absolute target,
+        // a hard link to a `..` target and a named pipe, each with an inside
+        // member path, are refused by the member-type rule.
+        let links: [(&str, tar::EntryType, &str); 3] = [
+            ("link", tar::EntryType::Symlink, "/etc/ferroan-evil"),
+            ("hard", tar::EntryType::Link, "../ferroan-evil"),
+            ("pipe", tar::EntryType::Fifo, ""),
+        ];
+        for (gzip, tag) in [(false, "plain"), (true, "gz")] {
+            for (index, link) in links.iter().enumerate() {
+                let archive = scratch.0.join(format!(
+                    "link-{tag}-{index}.tar{}",
+                    if gzip { ".gz" } else { "" }
+                ));
+                // One member per archive: the scan refuses the first member
+                // that is not a file or directory, so each archive must hold
+                // only the member the assertion names.
+                fs::write(&archive, build_link_tar(gzip, &[links[index]]))
+                    .expect("write the link archive");
+                let error = scan_archive(&archive).expect_err("an archive with a link member");
+                assert!(
+                    error.contains(link.0)
+                        && error.contains("only regular files and directories are accepted"),
+                    "the refusal names the member {}: {error}",
+                    link.0
                 );
             }
         }
@@ -1801,6 +1927,30 @@ mod tests {
                 "the refusal is structured, not a wrap: {error}"
             );
         }
+    }
+
+    /// The expanded sum is checked arithmetic, not the reader's offset
+    /// accounting: `add_expanded_bytes` refuses a declared size that would
+    /// carry the sum past `u64::MAX` as past `slua.expanded-bytes` (Q293
+    /// first-pass review of the review fixes). The helper is pinned directly
+    /// because the locked tar 0.4.46 refuses such an entry during iteration
+    /// before `scan_archive` sums it — the wrap itself is unreachable
+    /// through an archive on that reader — so this is the test that goes red
+    /// if the checked add is ever replaced with a wrapping one.
+    #[test]
+    fn the_expanded_sum_is_checked_not_wrapped() {
+        assert_eq!(add_expanded_bytes(10, 5).expect("the sum fits"), 15);
+        assert_eq!(
+            add_expanded_bytes(u64::MAX - 1, 1).expect("the sum fits exactly"),
+            u64::MAX
+        );
+        let error =
+            add_expanded_bytes(u64::MAX - 1, 2).expect_err("a size that would wrap the sum");
+        assert!(
+            error.contains(ferroan_diag::SLUA_EXPANDED_BYTES)
+                && error.contains("would wrap the expanded sum"),
+            "the refusal names the limit and is structured, not a wrap: {error}"
+        );
     }
 
     /// The walk's aggregate byte bound is checked while it enumerates: the
