@@ -26,8 +26,14 @@
 //                "// == <name> ==" marker line. Every run's event list is the
 //                completed events in order; a timer handler is captured as it
 //                runs, inside the pass that woke it (EventTap's post hook).
+//   expr-bits.txt The float32 bits of the eight out-of-domain and infinity
+//                cases the Q335 review names (Q335 fix): direct calls to the
+//                pinned Phlox methods, no scene and no script. The Rust
+//                compare matches them through the scheduled entry on Linux
+//                x86-64, the platform the review compares bits on.
 //
 // digest.txt is SHA-256 of default.txt, flood.txt, expr.txt and reset.txt joined.
+// expr-bits.txt is not in the digest; verify compares it byte for byte.
 // --yengine stands YEngine up first, as a region running both engines does; the
 // files must not change.
 
@@ -298,6 +304,45 @@ internal static class Program
         return sb.ToString();
     }
 
+    // The eight cases the Q335 review names, as the float32 bits the pinned
+    // Phlox methods return (expr-bits.txt). The calls are direct and the
+    // instance uninitialized: the bodies at LSLSystemAPI.cs 1365-1383 are
+    // pure (float)Math.X expressions and touch no instance state. The bits
+    // are the review's evidence: llSqrt(-1) is the sign-set NaN 0xffc00000
+    // the hardware sqrt returns, llLog(-1) is the positive NaN 0x7fc00000
+    // .NET's Math.Log answers a negative argument with, and llPow(-1, both
+    // infinities) is 1. The Rust compare matches them through the scheduled
+    // entry on Linux x86-64 (docs/found/Q335.md).
+    private static readonly (string Name, Func<Phlox.ScriptEngine.ILSLSystemAPI, float> Call)[]
+        ExprBitCases =
+    {
+        ("sqrt_neg", api => api.llSqrt(-1.0f)),
+        ("log_neg", api => api.llLog(-1.0f)),
+        ("log10_neg", api => api.llLog10(-1.0f)),
+        ("acos_out", api => api.llAcos(2.0f)),
+        ("asin_out", api => api.llAsin(-2.0f)),
+        ("log_zero", api => api.llLog(0.0f)),
+        ("pow_neg1_inf", api => api.llPow(-1.0f, float.PositiveInfinity)),
+        ("pow_neg1_ninf", api => api.llPow(-1.0f, float.NegativeInfinity)),
+    };
+
+    /// <summary>
+    /// expr-bits.txt: the pin and one case name with the eight lowercase hex
+    /// float32 bits, in list order. No scene is started.
+    /// </summary>
+    private static string RunExprBits(string revision)
+    {
+        var api = (Phlox.ScriptEngine.ILSLSystemAPI)RuntimeHelpers.GetUninitializedObject(
+            typeof(Phlox.ScriptEngine.LSLSystemAPI));
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        foreach (var (name, call) in ExprBitCases)
+        {
+            Line(sb, name + " " + BitConverter.SingleToUInt32Bits(call(api)).ToString("x8"));
+        }
+        return sb.ToString();
+    }
+
     private static readonly TimeSpan Cap = TimeSpan.FromSeconds(120);
 
     private static int Main(string[] args)
@@ -321,12 +366,14 @@ internal static class Program
         string flood;
         string expr;
         string reset;
+        string exprBits;
         try
         {
             defaults = RunDefault(revision, yengine);
             flood = RunFlood(revision, yengine);
             expr = RunExpr(revision, yengine);
             reset = RunReset(revision, yengine);
+            exprBits = RunExprBits(revision);
         }
         catch (Exception e)
         {
@@ -350,6 +397,7 @@ internal static class Program
             ("expr-cases.txt", utf8.GetBytes(ExprCasesText())),
             ("reset.txt", resetBytes),
             ("reset.lsl", utf8.GetBytes(ResetLsl())),
+            ("expr-bits.txt", utf8.GetBytes(exprBits)),
             ("digest.txt", utf8.GetBytes(digest)),
         };
 

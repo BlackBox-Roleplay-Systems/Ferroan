@@ -9,6 +9,13 @@
 //! expression, and the said text must match the recording byte for byte.
 //! `expr.lsl` is the script the recording is of, and `expr-cases.txt` the
 //! name and expression of every line, both from the tool's one case list.
+//!
+//! Two later tests cover the review's two fixes on the scheduled entry
+//! (`begin_script`, the quanta setup both quanta entry points share): the
+//! recorded `-Infinity` and `1` values a scheduled script must see, and the
+//! float32 bits of the eight out-of-domain and infinity cases against
+//! `fixtures/script-oracle/expr-bits.txt`, the bits the pinned Phlox methods
+//! return, compared on the platform the review names.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -97,6 +104,132 @@ fn the_math_cases_match_the_phlox_recording() {
             "case {name}: Ferroan says {:?}, the Phlox recording says {:?}",
             String::from_utf8_lossy(&run.message),
             String::from_utf8_lossy(&said[index].1)
+        );
+    }
+    worker.stop().unwrap();
+}
+
+/// The review's two scheduled-entry values (Q335). The recording says
+/// `llLog(0)` is `-Infinity` (`expr.txt` line 40, `log_zero`) and
+/// `llPow(-1, +inf)` is `1` (`expr.txt` line 30, `pow_neg1_inf`,
+/// `1.000000`). The stock builtins say `0` and `NaN` there. A scheduled
+/// script — `begin_script`, the quanta setup both quanta entry points
+/// share — must resolve the twelve through the same replacements the
+/// default-script run installs.
+#[test]
+fn a_scheduled_script_sees_the_phlox_math() {
+    let mut worker = ScriptThread::start().unwrap();
+    // The engine's `print` records only strings, so the values go through
+    // `tostring`. One quanta of window carries the two prints; the loop
+    // still resumes a window that comes back preempted.
+    let source = b"print(tostring(ll.Log(0)))\nprint(tostring(ll.Pow(-1, math.huge)))\n";
+    let mut slice = worker.begin_script(1, source, 0.001, 1.0).unwrap();
+    let mut steps = 0;
+    while slice.status == 1 && steps < 64 {
+        slice = worker.resume_script(1).unwrap();
+        steps += 1;
+    }
+    assert_eq!(
+        slice.status, 0,
+        "the script did not finish: {}",
+        slice.printed
+    );
+    let lines: Vec<&str> = slice.printed.lines().collect();
+    assert_eq!(lines.len(), 2, "printed: {:?}", slice.printed);
+    // Luau prints -Infinity as "-inf"; the stock builtin would print "0".
+    assert_eq!(lines[0], "-inf", "ll.Log(0) is not the recorded -Infinity");
+    // Luau prints 1 as "1"; the stock builtin would print "nan".
+    assert_eq!(lines[1], "1", "ll.Pow(-1, math.huge) is not the recorded 1");
+    worker.stop().unwrap();
+}
+
+/// The float32 bits of the eight cases the review names (Q335), through the
+/// scheduled entry, compared on Linux x86-64 — the platform the review
+/// compares bits on and the platform `expr-bits.txt` was taken on. The
+/// recording holds the bits the pinned Phlox methods return
+/// (`tools/script-oracle`, direct calls at the pin): `llSqrt(-1)` is the
+/// sign-set NaN `0xffc00000` and `llLog(-1)` is the positive NaN
+/// `0x7fc00000` .NET's `Math.Log` answers, so a substituted positive NaN
+/// would pass the text recording but differ from the pin on `Sqrt`. The
+/// script packs each result with `string.pack(">f", ...)`, the engine's
+/// four-byte float, which narrows with the same `(float)` cast
+/// `luaSL_pushfloat` applied, and prints the bytes as hex because the print
+/// record must stay UTF-8 and the engine's `print` records only strings.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn the_scheduled_script_float_bits_match_the_pinned_methods() {
+    let recording = include_str!("../../../fixtures/script-oracle/expr-bits.txt");
+    let mut expected: Vec<(&str, &str)> = Vec::new();
+    for line in recording.lines() {
+        if let Some(revision) = line.strip_prefix("pin ") {
+            assert_eq!(
+                revision, "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+                "the bits recording is not of the pin"
+            );
+            continue;
+        }
+        let mut words = line.split(' ');
+        let name = words.next().unwrap();
+        let bits = words.next().unwrap();
+        assert!(
+            words.next().is_none(),
+            "a bits line has extra words: {line}"
+        );
+        expected.push((name, bits));
+    }
+    assert_eq!(expected.len(), 8, "the bits recording has the eight cases");
+
+    let source = r#"
+local function hexbytes(s)
+    local out = {}
+    for i = 1, #s do
+        out[#out + 1] = string.format("%02x", string.byte(s, i))
+    end
+    return table.concat(out)
+end
+local function bits(v)
+    return hexbytes(string.pack(">f", v))
+end
+print("sqrt_neg " .. bits(ll.Sqrt(-1)))
+print("log_neg " .. bits(ll.Log(-1)))
+print("log10_neg " .. bits(ll.Log10(-1)))
+print("acos_out " .. bits(ll.Acos(2)))
+print("asin_out " .. bits(ll.Asin(-2)))
+print("log_zero " .. bits(ll.Log(0)))
+print("pow_neg1_inf " .. bits(ll.Pow(-1, math.huge)))
+print("pow_neg1_ninf " .. bits(ll.Pow(-1, -math.huge)))
+"#;
+    let mut worker = ScriptThread::start().unwrap();
+    let mut slice = worker
+        .begin_script(1, source.as_bytes(), 0.001, 1.0)
+        .unwrap();
+    let mut steps = 0;
+    while slice.status == 1 && steps < 64 {
+        slice = worker.resume_script(1).unwrap();
+        steps += 1;
+    }
+    assert_eq!(
+        slice.status, 0,
+        "the script did not finish: {}",
+        slice.printed
+    );
+    let lines: Vec<&str> = slice.printed.lines().collect();
+    assert_eq!(lines.len(), expected.len(), "printed: {:?}", slice.printed);
+    for (line, (name, bits)) in lines.iter().zip(expected.iter()) {
+        let mut words = line.split(' ');
+        assert_eq!(
+            words.next(),
+            Some(*name),
+            "the script did not print {name} first: {line}"
+        );
+        assert_eq!(
+            words.next(),
+            Some(*bits),
+            "case {name}: the scheduled script's bits differ from the pinned methods"
+        );
+        assert!(
+            words.next().is_none(),
+            "a printed line has extra words: {line}"
         );
     }
     worker.stop().unwrap();

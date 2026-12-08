@@ -370,10 +370,16 @@ int ll_atan2(lua_State *L) {
 
 int ll_sqrt(lua_State *L) {
     // Phlox: (float)Math.Sqrt(f). A negative argument is NaN and NaN stays
-    // NaN, as .NET and the C99 domain rules agree.
+    // NaN. The call is not substituted with a quiet NaN: .NET's Math.Sqrt
+    // runs the hardware sqrt with no domain check, and the platform call
+    // runs the same hardware, so the two return the same NaN bits on every
+    // platform — the sign-set one on Linux x86-64 (float32 0xffc00000, the
+    // bits the pinned llSqrt(-1) returns, measured against the built pin's
+    // LSLSystemAPI on .NET 10.0.114; docs/found/Q335.md) and the positive
+    // default NaN on ARM64. A substituted positive NaN would differ from
+    // the pin on x86-64.
     float f = (float)luaL_checknumber(L, 1);
-    double result = (f < 0.0f) ? std::numeric_limits<double>::quiet_NaN() : std::sqrt((double)f);
-    luaSL_pushfloat(L, result);
+    luaSL_pushfloat(L, std::sqrt((double)f));
     return 1;
 }
 
@@ -410,7 +416,15 @@ int ll_asin(lua_State *L) {
 
 int ll_log(lua_State *L) {
     // Phlox: (float)Math.Log(f). log(0) is -Infinity, a negative argument
-    // is NaN, and NaN stays NaN, as .NET and the C99 domain rules agree.
+    // is NaN, and NaN stays NaN. The negative branch keeps the NaN the pin
+    // returns instead of the platform call's: .NET's Math.Log answers a
+    // negative argument with the managed Double.NaN constant, the positive
+    // quiet NaN (float32 0x7fc00000), while glibc's log on Linux x86-64
+    // returns the sign-set NaN (float32 0xffc00000). The pinned llLog(-1)
+    // returns 0x7fc00000, measured against the built pin's LSLSystemAPI on
+    // .NET 10.0.114 (docs/found/Q335.md, fixtures/script-oracle/expr-bits.txt),
+    // so a direct std::log would diverge from Phlox here and the
+    // substitution is the port.
     float f = (float)luaL_checknumber(L, 1);
     double result = (f > 0.0f) ? std::log((double)f)
                                : ((f == 0.0f) ? -std::numeric_limits<double>::infinity()
@@ -482,15 +496,24 @@ void register_math(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
-// A script run here sees the memory functions too, so LSL `llGetMemoryLimit`
-// and SLua `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS`,
-// `GetRegionTimeDilation` and the F1.1 math family.
+// The F1.1 math family installs into both builtin tables from this one
+// setup (Q335). The default-script run (populate_say) and the scheduled
+// script run (populate_print, which both quanta entry points share) each
+// call it, so a scheduled script and a default script resolve the twelve
+// Phlox lines the same way and the installation sits in one place.
+void populate_math(IEnvironment &, lua_State *L) {
+    register_math(L, "ll");
+    register_math(L, "llcompat");
+}
+
+// A script run here sees the memory functions and the F1.1 math family too,
+// so LSL `llGetMemoryLimit` and SLua `ll.GetMemoryLimit` work beside `Say`,
+// `GetRegionFPS` and `GetRegionTimeDilation`.
 void populate_say(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_say(L, "ll");
     register_say(L, "llcompat");
-    register_math(L, "ll");
-    register_math(L, "llcompat");
+    populate_math(environment, L);
 }
 
 // Both builtin tables are process-global and their loaders are not
@@ -1750,10 +1773,14 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions too, the same bindings the
-// default script and ordinary evaluation install.
+// A quanta script sees the memory functions and the F1.1 math family too,
+// the same bindings the default-script run installs, so a scheduled script
+// and a default script resolve `ll.Log` and the other eleven the same way
+// (Q335). The Say replacement is not installed here: the quanta host
+// context is the print record, not the say record `ll.Say` reads.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
+    populate_math(environment, L);
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
 }
