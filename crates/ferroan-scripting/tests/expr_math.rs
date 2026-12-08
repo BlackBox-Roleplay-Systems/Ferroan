@@ -21,7 +21,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use ferroan_scripting::ScriptThread;
+use std::sync::mpsc;
+
+use ferroan_scripting::{CHANGED_REGION_START, RegionNote, RegionSink, ScriptThread};
+use uuid::Uuid;
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -196,6 +199,34 @@ fn a_quanta_script_sees_the_phlox_math() {
     assert_eq!(
         lines[3], "1",
         "llcompat.Pow(-1, math.huge) is not the recorded 1"
+    );
+    worker.stop().unwrap();
+}
+
+/// The region-start entry sees the same twelve (Q335): Q235's fresh region
+/// start runs user LSL from the prim's inventory item, and the rule the
+/// scheduled-entry fix recorded covers it — a future entry point that runs
+/// user LSL installs the twelve. The stock builtin would say `0` where the
+/// recording's log_zero says -Infinity.
+#[test]
+fn a_region_start_sees_the_phlox_math() {
+    let mut worker = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x33501);
+    let (tx, _rx) = mpsc::channel::<RegionNote>();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let source = b"default { state_entry() { llSay(0, \"log_zero \" + (string)(llLog(0.0))); } }";
+    let start = worker
+        .region_start(item, source, CHANGED_REGION_START, true, sink)
+        .unwrap();
+    assert!(start.finished, "the region start did not finish");
+    assert!(start.ran_state_entry, "state_entry did not run");
+    assert_eq!(start.says.len(), 1, "says: {:?}", start.says);
+    assert_eq!(start.says[0].channel, 0, "the say is not on channel 0");
+    assert_eq!(
+        start.says[0].message, b"log_zero -Infinity",
+        "llLog(0.0) is not the recorded -Infinity; the stock builtin says 0"
     );
     worker.stop().unwrap();
 }
