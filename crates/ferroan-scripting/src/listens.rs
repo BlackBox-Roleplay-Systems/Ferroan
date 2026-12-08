@@ -268,8 +268,7 @@ mod tests {
         let named = speaker("Named");
         let inside = speaker("Inside");
         let edge = speaker("Edge");
-        // The Other speaker needs no binding: its refusals are checked against
-        // the chat lines by name below.
+        let other = speaker("Other");
 
         // The script registers the four listens the chain turns on: the plain
         // channel, the name, the key and the message filters, with the Named
@@ -389,6 +388,14 @@ mod tests {
         assert!(
             distance(inside.2, listener_at) < say_range,
             "the Inside speaker is not inside the range"
+        );
+        // Other's two refusals above are the name and key filters' evidence,
+        // and that evidence holds only while Other stands inside the say
+        // range: beyond it the distance check would refuse the same two
+        // lines and the filters would show nothing.
+        assert!(
+            distance(other.2, listener_at) < say_range,
+            "the Other speaker is not inside the range, so its refusals show no filter"
         );
 
         // The order probe: the distance check is the chain's check whose order
