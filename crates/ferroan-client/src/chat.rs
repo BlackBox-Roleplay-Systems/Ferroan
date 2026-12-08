@@ -890,9 +890,10 @@ mod tests {
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let expr = include_str!("../../../fixtures/script-oracle/expr.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
+        let rot = include_str!("../../../fixtures/script-oracle/rot.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         assert_eq!(
-            sha256_hex(format!("{text}{flood}{expr}{reset}").as_bytes()),
+            sha256_hex(format!("{text}{flood}{expr}{reset}{rot}").as_bytes()),
             digest.trim()
         );
         let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");

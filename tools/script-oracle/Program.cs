@@ -3,7 +3,7 @@
 
 // The script oracle (P4.19). A real Phlox engine on a Tranquillity test scene,
 // through the pin's Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs, with DoWork
-// pumped by hand. It records four runs:
+// pumped by hand. It records five runs:
 //
 //   default.txt  Constants.DefaultScriptText rezzed in one prim: the events
 //                the script ran, what it said, the chat each viewer got from
@@ -32,8 +32,13 @@
 //                calls to the pinned Phlox methods, no scene and no script.
 //                The Rust compare matches them through the scheduled entry on
 //                Linux x86-64, the platform the review compares bits on.
+//   rot.txt      The P4.F1.4 rotation cases (Q338): one llSay line per case,
+//                the case name and the five-digit vector or rotation text of
+//                (string)(expr). rot.lsl and rot-cases.txt come from the same
+//                list, as for expr.
 //
-// digest.txt is SHA-256 of default.txt, flood.txt, expr.txt and reset.txt joined.
+// digest.txt is SHA-256 of default.txt, flood.txt, expr.txt, reset.txt and
+// rot.txt joined.
 // expr-bits.txt is not in the digest; verify compares it byte for byte. The
 // file's second line records the platform it was taken on (linux-x86_64):
 // the hardware sqrt's NaN sign is the platform's, so on another platform
@@ -403,6 +408,88 @@ internal static class Program
         return sb.ToString();
     }
 
+    // The P4.F1.4 rotation cases (Q338), from the pure-function plan's F1.4
+    // row: identity, a 90-degree turn about Z, a zero quaternion into
+    // llRot2Euler, Euler of the zero vector, axes that are not orthonormal
+    // (and the trace branches of llAxes2Rot), llRotBetween of two zero
+    // vectors, of a pair whose cross product has a NaN X, and of two parallel
+    // vectors, and llAxisAngle2Rot of a zero axis. Each line says the case
+    // name and (string)(expr); the text is the five-digit vector or rotation
+    // form, Vector3ToStringWith5FractionalDigits and
+    // QuaternionToStringWith5FractionalDigits (Encoding.cs 140-152 at Pin10).
+    //
+    // Three llRot2Euler cases say the result plus <0.0, 0.0, 0.0>. Their X
+    // angle is Math.Atan2(-0.0, 1.0), which is -0.0 on .NET 10, and the two
+    // engines' five-digit casts differ on a zero that keeps its sign: Phlox
+    // strips the minus of a value that rounds to zero (Encoding.Fixed), the
+    // engine keeps it (llsl.cpp neg_zero, measured in Q335). Adding the zero
+    // vector normalizes -0 to +0 in IEEE arithmetic on both engines, so the
+    // text matches and the other components are unchanged; docs/found/
+    // Q338.md records this the way docs/found/Q335.md records its two pi/2
+    // forms.
+    //
+    // rotbetween_nan_cross squares 1e30: the products overflow float32 to
+    // infinity, the cross product's X is infinity minus infinity, which is
+    // NaN, and the angle's dot product over its magnitude product is NaN
+    // over NaN. Both engines answer <NaN, NaN, NaN, NaN>. The literal 1e30
+    // stays inside float32, so the pin's compiler accepts it; TB253 blocks
+    // only literals that saturate to an infinity.
+    //
+    // The first zero literal in the script is the <0, 0, 0, 0> of the first
+    // case, so the pin's constant-pool dedup (TB254) gives every zero in the
+    // script the +0 sign the one-case replay scripts have.
+    private static readonly (string Name, string Expr)[] RotCases =
+    {
+        ("rot2euler_zero_quat", "llRot2Euler(<0, 0, 0, 0>) + <0.0, 0.0, 0.0>"),
+        ("rot2euler_identity", "llRot2Euler(<0, 0, 0, 1>) + <0.0, 0.0, 0.0>"),
+        ("rot2euler_x90", "llRot2Euler(llEuler2Rot(<1.5707963267948966, 0.0, 0.0>))"),
+        ("rot2euler_z90", "llRot2Euler(<0, 0, 0.7071067811865476, 0.7071067811865476>) + <0.0, 0.0, 0.0>"),
+        ("rot2euler_180diag", "llRot2Euler(<0.7071067811865476, 0.7071067811865476, 0, 0>)"),
+        ("rot2euler_m0", "llRot2Euler(<0.5, 0.5, 0, 0>)"),
+        ("euler2rot_zero", "llEuler2Rot(<0, 0, 0>)"),
+        ("euler2rot_z90", "llEuler2Rot(<0, 0, 1.5707963267948966>)"),
+        ("axes2rot_unit", "llAxes2Rot(<1, 0, 0>, <0, 1, 0>, <0, 0, 1>)"),
+        ("axes2rot_scaled", "llAxes2Rot(<2, 0, 0>, <0, 1, 0>, <0, 0, 1>)"),
+        ("axes2rot_180y", "llAxes2Rot(<-1, 0, 0>, <0, 1, 0>, <0, 0, -1>)"),
+        ("axes2rot_xbranch", "llAxes2Rot(<0.9, 0, 0>, <0, -0.5, 0>, <0, 0, -0.5>)"),
+        ("axes2rot_zbranch", "llAxes2Rot(<0.8, 0, 0>, <0, -1.7, 0>, <0, 0, 0.8>)"),
+        ("fwd_identity", "llRot2Fwd(<0, 0, 0, 1>)"),
+        ("fwd_z90", "llRot2Fwd(<0, 0, 0.7071067811865476, 0.7071067811865476>)"),
+        ("left_identity", "llRot2Left(<0, 0, 0, 1>)"),
+        ("left_z90", "llRot2Left(<0, 0, 0.7071067811865476, 0.7071067811865476>)"),
+        ("up_identity", "llRot2Up(<0, 0, 0, 1>)"),
+        ("up_z90", "llRot2Up(<0, 0, 0.7071067811865476, 0.7071067811865476>)"),
+        ("rotbetween_zero_pair", "llRotBetween(<0, 0, 0>, <0, 0, 0>)"),
+        ("rotbetween_parallel", "llRotBetween(<1, 0, 0>, <2, 0, 0>)"),
+        ("rotbetween_nan_cross", "llRotBetween(<1e30, 1e30, 1e30>, <1e30, 1e30, 1e30>)"),
+        ("axisangle_zero_axis", "llAxisAngle2Rot(<0, 0, 0>, 1.5707963267948966)"),
+        ("axisangle_z90", "llAxisAngle2Rot(<0, 0, 1>, 1.5707963267948966)"),
+    };
+
+    /// <summary>The F1.4 script: one llSay line per case, in list order.</summary>
+    private static string RotScript()
+    {
+        var sb = new StringBuilder();
+        sb.Append("default\n{\n    state_entry()\n    {\n");
+        foreach (var (name, expr) in RotCases)
+        {
+            sb.Append("        llSay(0, \"").Append(name).Append(" \" + (string)(").Append(expr).Append("));\n");
+        }
+        sb.Append("    }\n}\n");
+        return sb.ToString();
+    }
+
+    /// <summary>rot-cases.txt: the case name and expression of every said line, tab separated.</summary>
+    private static string RotCasesText()
+    {
+        var sb = new StringBuilder();
+        foreach (var (name, expr) in RotCases)
+        {
+            sb.Append(name).Append('\t').Append(expr).Append('\n');
+        }
+        return sb.ToString();
+    }
+
     private static readonly TimeSpan Cap = TimeSpan.FromSeconds(120);
 
     private static int Main(string[] args)
@@ -426,6 +513,7 @@ internal static class Program
         string flood;
         string expr;
         string reset;
+        string rot;
         string exprBits;
         try
         {
@@ -433,6 +521,7 @@ internal static class Program
             flood = RunFlood(revision, yengine);
             expr = RunExpr(revision, yengine);
             reset = RunReset(revision, yengine);
+            rot = RunRot(revision, yengine);
             exprBits = RunExprBits(revision);
         }
         catch (Exception e)
@@ -446,7 +535,8 @@ internal static class Program
         byte[] floodBytes = utf8.GetBytes(flood);
         byte[] exprBytes = utf8.GetBytes(expr);
         byte[] resetBytes = utf8.GetBytes(reset);
-        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(exprBytes).Concat(resetBytes).ToArray())) + "\n";
+        byte[] rotBytes = utf8.GetBytes(rot);
+        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(exprBytes).Concat(resetBytes).Concat(rotBytes).ToArray())) + "\n";
         var files = new (string Name, byte[] Bytes)[]
         {
             ("default.txt", defaultBytes),
@@ -458,6 +548,9 @@ internal static class Program
             ("reset.txt", resetBytes),
             ("reset.lsl", utf8.GetBytes(ResetLsl())),
             ("expr-bits.txt", utf8.GetBytes(exprBits)),
+            ("rot.txt", rotBytes),
+            ("rot.lsl", utf8.GetBytes(RotScript())),
+            ("rot-cases.txt", utf8.GetBytes(RotCasesText())),
             ("digest.txt", utf8.GetBytes(digest)),
         };
 
@@ -1091,6 +1184,50 @@ internal static class Program
         {
             if (channel != 0)
                 throw new InvalidOperationException("the expr script said on channel " + channel);
+            Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        }
+        Line(sb, "queue " + tap.Queue().Count);
+        return sb.ToString();
+    }
+
+    // ── The F1.4 rotation cases ──────────────────────────────────────────────
+
+    private static string RunRot(string revision, bool yengine)
+    {
+        using var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
+        RequireEngines(h, yengine);
+        SceneHelpers.SetupSceneModules(h.Scene, h.Config, new ChatModule());
+
+        var part = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+        {
+            Name = PrimName,
+            UUID = Source,
+            Scale = Vector3.One,
+        };
+        var group = new SceneObjectGroup(part);
+        h.Scene.AddNewSceneObject(group, false);
+        group.AbsolutePosition = PrimAt;
+
+        string source = RotScript();
+        UUID item = h.RezScriptInto(part, source);
+        var tap = new EventTap(h, item);
+        if (!tap.PumpUntil(() => h.SaidOn.Count >= RotCases.Length && h.RunStateOf(item) == "Waiting", Cap))
+            throw new InvalidOperationException("the rot script did not say every case: " + h.Diagnose(item));
+        // A fixed window after it, so a line that comes later is recorded too.
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        if (h.RunStateOf(item) != "Waiting")
+            throw new InvalidOperationException("the rot script is " + h.RunStateOf(item));
+        if (h.SaidOn.Count != RotCases.Length)
+            throw new InvalidOperationException($"the rot script said {h.SaidOn.Count} lines, not {RotCases.Length}");
+
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
+        foreach (var (channel, message) in h.SaidOn)
+        {
+            if (channel != 0)
+                throw new InvalidOperationException("the rot script said on channel " + channel);
             Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
         }
         Line(sb, "queue " + tap.Queue().Count);
