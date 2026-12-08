@@ -222,7 +222,7 @@ internal static class Program
     // The sign of a zero literal is the sign of the first zero literal in
     // the whole script: the pin's compiler dedups its constant pool with
     // List.IndexOf, whose float Equals holds -0.0 and 0.0 to be one value
-    // (TRANQUILLITY_BUGS.md, TB254). The first zero here is llSin(0.0)'s,
+    // (TRANQUILLITY_BUGS.md, TB255). The first zero here is llSin(0.0)'s,
     // so every zero literal in the script is +0.0 once compiled, and
     // atan2_neg0_neg0 makes its -0.0 at run time, 0.0 * -1.0, which the
     // dedup cannot touch and which both engines compute the same way.
