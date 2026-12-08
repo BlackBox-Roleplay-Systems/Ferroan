@@ -1174,9 +1174,16 @@ bool parse_stat_double(const char *text, size_t len, double *out) {
     return true;
 }
 
-// .NET's Comparer<double>.Default order for the sorted list: NaN sorts
-// before every number, and -0.0 sorts before +0.0 (Double.Compare breaks the
-// tie by bits). The sorted sequence is the same whatever the algorithm.
+// The order the pin's nums.Sort() gives (LSLSystemAPI.cs 16408,
+// Comparer<double>.Default, net10.0): the .NET 10.0.114 probe in
+// docs/found/Q358.md records NaN before every number — Double.CompareTo
+// treats NaN as less (NaN.CompareTo(1) = -1), ahead of -Infinity — then the
+// numbers ascending, so the sorted sequence is the same whatever the
+// algorithm. The one exception: the comparer calls -0.0 and +0.0 equal
+// (Compare(-0.0, +0.0) = 0), so the pin leaves the two zeros to the unstable
+// sort; the port breaks that tie -0.0 first, which the row's six-digit text
+// cannot show (the pin's Fixed prints a value that rounds to all zeros
+// without the minus, Encoding.cs 128-138).
 bool stat_double_less(double a, double b) {
     bool a_nan = std::isnan(a);
     bool b_nan = std::isnan(b);
