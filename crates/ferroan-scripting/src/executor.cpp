@@ -612,10 +612,10 @@ void populate_math(IEnvironment &, lua_State *L) {
 // 7dbaf74dd6d4c520d31875b7e37a31fade29323a, and the Vector3 and Quaternion
 // they use are the OpenMetaverse types of the build the pin ships
 // (libopenmetaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b, NuGet
-// UtopiaSkye.OpenMetaverse 1.2.9): Vector3.cs 1557-1583 (operator* with a
-// Quaternion), 195-222 (Length, LengthSquared), 816-846 (Normalize),
-// 708-713 (Cross) and 746-750 (Dot); Quaternion.cs 1077-1104 (Normalize),
-// 769-781 (CreateFromAxisAngle) and 1468 (Identity). The engine declares all
+// UtopiaSkye.OpenMetaverse 1.2.9): Vector3.cs 1557-1582 (operator* with a
+// Quaternion), 195-222 (Length, LengthSquared), 816-845 (Normalize),
+// 708-714 (Cross) and 746-749 (Dot); Quaternion.cs 1077-1103 (Normalize),
+// 769-779 (CreateFromAxisAngle) and 1468 (Identity). The engine declares all
 // eight in builtins.txt but implements none of them, so these install into
 // the `ll` and `llcompat` tables.
 //
@@ -701,7 +701,7 @@ struct RotQuat {
     float w;
 };
 
-// Vector3 operator*(Vector3, Quaternion), Vector3.cs 1557-1583: every
+// Vector3 operator*(Vector3, Quaternion), Vector3.cs 1557-1582: every
 // product and sum is float32, left to right, and the quaternion is used as
 // it is, without normalizing.
 RotVec rot_vec_mul_quat(RotVec v, RotQuat r) {
@@ -754,7 +754,7 @@ RotVec rot_vec_mul_quat(RotVec v, RotQuat r) {
 // Vector3.LengthSquared and Length (Vector3.cs 208-222): the squares sum
 // left to right in float32 on both branches. The SSE4.1 path loads a fourth
 // zero lane, so its pairwise sum is this same order, and the scalar path
-// (Vector3.cs 222) reads in this order.
+// (Vector3.cs 221) reads in this order.
 float rot_len_sq(RotVec v) {
     float p = v.x * v.x;
     float q = v.y * v.y;
@@ -767,7 +767,7 @@ float rot_len(RotVec v) {
 }
 
 // Vector3.Normalize (Vector3.cs 816-845), the static the bodies call and the
-// instance at 224-268 with the same arithmetic: both branches guard a length
+// instance at 225-268 with the same arithmetic: both branches guard a length
 // squared above 1e-6 and answer the zero vector when it fails, which a NaN
 // length squared also takes. The SSE4.1 path (818-834) divides each
 // component by the square root; the scalar path (835-844) computes
@@ -816,9 +816,9 @@ RotQuat rot_quat_normalize(RotQuat q) {
     return RotQuat{0.0f, 0.0f, 0.0f, 1.0f};
 }
 
-// Quaternion.CreateFromAxisAngle (Quaternion.cs 769-781): the angle halves
+// Quaternion.CreateFromAxisAngle (Quaternion.cs 769-779): the angle halves
 // in float32, the axis runs through the instance Normalize (Vector3.cs
-// 224-268: the same 1e-6 guard, the branch the host takes, and the zero
+// 225-268: the same 1e-6 guard, the branch the host takes, and the zero
 // vector on failure), the normalized axis scales by the sine of the half
 // angle, and the cosine of the half angle is the w. .NET's MathF and the
 // platform sin and cos agree bit for bit on the fuzz set
