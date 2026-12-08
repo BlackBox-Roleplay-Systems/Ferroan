@@ -160,11 +160,18 @@ pub fn run_bits(worker: &mut ScriptThread) -> Vec<String> {
     slice.printed.lines().map(str::to_owned).collect()
 }
 
-/// Compares the printed lines with one recording, case by case and in order.
+/// Compares every printed line with one recording. The script prints the
+/// cases through the `ll` table first and the `llcompat` table second, so
+/// each line's table is pinned by its half of the record, and each line's
+/// name and bits with the case of the same index in the recording. A zip
+/// against the cases alone would stop at the first half and leave every
+/// `llcompat` line unchecked but for the count, which a `llcompat`-only
+/// install regression would pass.
 pub fn compare(lines: &[String], recording: &BitsRecording) {
+    let half = recording.cases.len();
     assert_eq!(
         lines.len(),
-        recording.cases.len() * 2,
+        half * 2,
         "printed: {:?}",
         lines
             .iter()
@@ -173,12 +180,14 @@ pub fn compare(lines: &[String], recording: &BitsRecording) {
             .collect::<Vec<_>>()
             .join(" | ")
     );
-    for (line, (name, bits)) in lines.iter().zip(recording.cases.iter()) {
+    for (index, line) in lines.iter().enumerate() {
+        let (name, bits) = &recording.cases[index % half];
         let mut words = line.split(' ');
         let table = words.next().unwrap();
-        assert!(
-            table == "ll" || table == "llcompat",
-            "a printed line does not name a builtin table: {line}"
+        let expected_table = if index < half { "ll" } else { "llcompat" };
+        assert_eq!(
+            table, expected_table,
+            "line {index} is not the {expected_table} table: {line}"
         );
         assert_eq!(
             words.next(),
