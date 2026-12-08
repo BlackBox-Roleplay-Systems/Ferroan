@@ -38,6 +38,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -321,13 +322,175 @@ void register_say(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
+// The F1.1 math family (Q335). Phlox at Pin10 declares every call in
+// LSLSystemAPI.cs 1365-1383 as (float)Math.X of float arguments: the
+// argument narrows to float first, the math call runs on the widened double,
+// and the result narrows back to float. The engine's own builtins
+// (VM/src/lll.cpp) differ from that in five places: Sin, Cos and Tan pass
+// the raw double through without the float narrowing; Log and Log10 return 0
+// for a non-positive argument instead of -Infinity and NaN; Atan2 maps every
+// infinity pair to NaN and a -0 result to +0; Pow maps a base of -1 with an
+// infinite exponent to NaN and a -0 result to +0; and Fabs keeps the sign of
+// -0 where Math.Abs(float) returns +0. These replacements follow Phlox.
+// .NET 10 and the platform libm agree bit for bit on every case the
+// recording in fixtures/script-oracle/expr.txt names (docs/found/Q335.md).
+// luaSL_pushfloat narrows the double result to float before the push
+// (llsl.h 111), which is the (float) cast of the C# line. The argument is
+// narrowed with (float)luaL_checknumber, the same narrowing the engine's own
+// Atan2, Sqrt, Pow, Log, Log10, Acos, Asin and Fabs builtins apply.
+
+int ll_sin(lua_State *L) {
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::sin((double)f));
+    return 1;
+}
+
+int ll_cos(lua_State *L) {
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::cos((double)f));
+    return 1;
+}
+
+int ll_tan(lua_State *L) {
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::tan((double)f));
+    return 1;
+}
+
+int ll_atan2(lua_State *L) {
+    // Phlox: (float)Math.Atan2(y, x). A NaN argument is NaN, an infinity
+    // pair keeps the libm quadrant (atan2(+inf, +inf) is +pi/4), and
+    // atan2(-0, -0) stays -pi; .NET 10 and the platform libm agree on all
+    // three, so no special case is written here.
+    float y = (float)luaL_checknumber(L, 1);
+    float x = (float)luaL_checknumber(L, 2);
+    luaSL_pushfloat(L, std::atan2((double)y, (double)x));
+    return 1;
+}
+
+int ll_sqrt(lua_State *L) {
+    // Phlox: (float)Math.Sqrt(f). A negative argument is NaN and NaN stays
+    // NaN, as .NET and the C99 domain rules agree.
+    float f = (float)luaL_checknumber(L, 1);
+    double result = (f < 0.0f) ? std::numeric_limits<double>::quiet_NaN() : std::sqrt((double)f);
+    luaSL_pushfloat(L, result);
+    return 1;
+}
+
+int ll_pow(lua_State *L) {
+    // Phlox: (float)Math.Pow(b, e). pow(0, 0) is 1, pow(0, -1) is
+    // +Infinity, a negative base with a fractional exponent is NaN, and
+    // pow(-1, +-inf) is 1; .NET 10 follows the C99 rules the platform libm
+    // follows, so the plain call is the port.
+    float b = (float)luaL_checknumber(L, 1);
+    float e = (float)luaL_checknumber(L, 2);
+    luaSL_pushfloat(L, std::pow((double)b, (double)e));
+    return 1;
+}
+
+int ll_acos(lua_State *L) {
+    // Phlox: (float)Math.Acos(f). Outside [-1, 1] the result is NaN, as
+    // .NET and the C99 domain rules agree.
+    float f = (float)luaL_checknumber(L, 1);
+    double result = (f < -1.0f || f > 1.0f) ? std::numeric_limits<double>::quiet_NaN()
+                                            : std::acos((double)f);
+    luaSL_pushfloat(L, result);
+    return 1;
+}
+
+int ll_asin(lua_State *L) {
+    // Phlox: (float)Math.Asin(f). Outside [-1, 1] the result is NaN, as
+    // .NET and the C99 domain rules agree.
+    float f = (float)luaL_checknumber(L, 1);
+    double result = (f < -1.0f || f > 1.0f) ? std::numeric_limits<double>::quiet_NaN()
+                                            : std::asin((double)f);
+    luaSL_pushfloat(L, result);
+    return 1;
+}
+
+int ll_log(lua_State *L) {
+    // Phlox: (float)Math.Log(f). log(0) is -Infinity, a negative argument
+    // is NaN, and NaN stays NaN, as .NET and the C99 domain rules agree.
+    float f = (float)luaL_checknumber(L, 1);
+    double result = (f > 0.0f) ? std::log((double)f)
+                               : ((f == 0.0f) ? -std::numeric_limits<double>::infinity()
+                                              : std::numeric_limits<double>::quiet_NaN());
+    luaSL_pushfloat(L, result);
+    return 1;
+}
+
+int ll_log10(lua_State *L) {
+    // Phlox: (float)Math.Log10(f). The same domain rules as Log.
+    float f = (float)luaL_checknumber(L, 1);
+    double result = (f > 0.0f) ? std::log10((double)f)
+                               : ((f == 0.0f) ? -std::numeric_limits<double>::infinity()
+                                              : std::numeric_limits<double>::quiet_NaN());
+    luaSL_pushfloat(L, result);
+    return 1;
+}
+
+int ll_fabs(lua_State *L) {
+    // Phlox: Math.Abs(f) on the float. Math.Abs(-0.0f) is +0.0f on .NET 10,
+    // which is what fabs gives; fabs(NaN) is NaN.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushfloat(L, std::fabs((double)f));
+    return 1;
+}
+
+int ll_abs(lua_State *L) {
+    // Phlox: i == int.MinValue ? i : Math.Abs(i) (LSLSystemAPI.cs 1371).
+    // The engine's own Abs builtin already does this; the replacement keeps
+    // the one contract in one place. luaL_checkinteger returns an int, the
+    // LSL integer width, as the engine's builtin reads it.
+    int val = luaL_checkinteger(L, 1);
+    if (val == std::numeric_limits<int>::min()) {
+        luaSL_pushnativeinteger(L, val);
+        return 1;
+    }
+    luaSL_pushnativeinteger(L, val < 0 ? -val : val);
+    return 1;
+}
+
+void register_math(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_sin, "Sin");
+        lua_rawsetfield(L, -2, "Sin");
+        lua_pushcfunction(L, ll_cos, "Cos");
+        lua_rawsetfield(L, -2, "Cos");
+        lua_pushcfunction(L, ll_tan, "Tan");
+        lua_rawsetfield(L, -2, "Tan");
+        lua_pushcfunction(L, ll_atan2, "Atan2");
+        lua_rawsetfield(L, -2, "Atan2");
+        lua_pushcfunction(L, ll_sqrt, "Sqrt");
+        lua_rawsetfield(L, -2, "Sqrt");
+        lua_pushcfunction(L, ll_pow, "Pow");
+        lua_rawsetfield(L, -2, "Pow");
+        lua_pushcfunction(L, ll_acos, "Acos");
+        lua_rawsetfield(L, -2, "Acos");
+        lua_pushcfunction(L, ll_asin, "Asin");
+        lua_rawsetfield(L, -2, "Asin");
+        lua_pushcfunction(L, ll_log, "Log");
+        lua_rawsetfield(L, -2, "Log");
+        lua_pushcfunction(L, ll_log10, "Log10");
+        lua_rawsetfield(L, -2, "Log10");
+        lua_pushcfunction(L, ll_fabs, "Fabs");
+        lua_rawsetfield(L, -2, "Fabs");
+        lua_pushcfunction(L, ll_abs, "Abs");
+        lua_rawsetfield(L, -2, "Abs");
+    }
+    lua_pop(L, 1);
+}
+
 // A script run here sees the memory functions too, so LSL `llGetMemoryLimit`
-// and SLua `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
-// `GetRegionTimeDilation`.
+// and SLua `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS`,
+// `GetRegionTimeDilation` and the F1.1 math family.
 void populate_say(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_say(L, "ll");
     register_say(L, "llcompat");
+    register_math(L, "ll");
+    register_math(L, "llcompat");
 }
 
 // Both builtin tables are process-global and their loaders are not
