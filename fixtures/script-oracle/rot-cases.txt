@@ -4,6 +4,7 @@ rot2euler_x90	llRot2Euler(llEuler2Rot(<1.5707963267948966, 0.0, 0.0>))
 rot2euler_z90	llRot2Euler(<0, 0, 0.7071067811865476, 0.7071067811865476>) + <0.0, 0.0, 0.0>
 rot2euler_180diag	llRot2Euler(<0.7071067811865476, 0.7071067811865476, 0, 0>)
 rot2euler_m0	llRot2Euler(<0.5, 0.5, 0, 0>)
+rot2euler_ypole	llRot2Euler(<0, 0.7071067811865476, 0, 0.7071067811865476>) + <0.0, 0.0, 0.0>
 euler2rot_zero	llEuler2Rot(<0, 0, 0>)
 euler2rot_z90	llEuler2Rot(<0, 0, 1.5707963267948966>)
 axes2rot_unit	llAxes2Rot(<1, 0, 0>, <0, 1, 0>, <0, 0, 1>)

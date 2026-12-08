@@ -3,7 +3,7 @@
 
 //! The shared harness of the two rotation bits tests (Q338).
 //!
-//! `BITS_SCRIPT` is the one Luau source that runs the twenty-four recorded
+//! `BITS_SCRIPT` is the one Luau source that runs the twenty-five recorded
 //! cases through the engine's own `quaternion.create` and `vector.create`
 //! and reads every result component back as big-endian float32 hex, in both
 //! builtin tables. `tests/expr_rot.rs` compares the host's arithmetic path
@@ -12,7 +12,7 @@
 //! exercises both of the pin's recordings. The script and the recording
 //! parser live here so the two tests cannot drift.
 //!
-//! The script is not in the executor's print cap problem: 48 lines, the
+//! The script is not in the executor's print cap problem: 50 lines, the
 //! longest 65 characters, inside the 4096-byte cap docs/found/Q338.md
 //! records.
 
@@ -113,6 +113,7 @@ local cases = {
     { "rot2euler_x90", function(T)
         return vec(T.Rot2Euler(T.Euler2Rot(vector.create(PI_2, 0, 0))))
     end },
+    { "rot2euler_ypole", function(T) return vec(T.Rot2Euler(quaternion.create(0, SQ2, 0, SQ2))) end },
     { "rot2fwd_scaled", function(T) return vec(T.Rot2Fwd(quaternion.create(0.3, -0.4, 0.15, 0.86))) end },
     { "rot2fwd_pathsplit", function(T) return vec(T.Rot2Fwd(quaternion.create(0.1, -0.87, 0.38, 0.29))) end },
     { "rot2left_z90", function(T) return vec(T.Rot2Left(quaternion.create(0, 0, SQ2, SQ2))) end },

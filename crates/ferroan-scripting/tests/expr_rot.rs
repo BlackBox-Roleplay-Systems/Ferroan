@@ -133,7 +133,7 @@ fn the_rotation_cases_match_the_phlox_recording() {
     worker.stop().unwrap();
 }
 
-/// The float32 bits of the twenty-four rotation cases (Q338), through the
+/// The float32 bits of the twenty-five rotation cases (Q338), through the
 /// scheduled entry, compared on Linux x86-64 — the platform the recordings
 /// were taken on (the scalar one under QEMU user-mode emulation with the
 /// host's glibc, `docs/found/Q338.md`). The platform gate is the recording's,
@@ -179,13 +179,13 @@ fn the_scheduled_script_rotation_bits_match_the_pinned_methods() {
     );
     assert_eq!(
         sse41.cases.len(),
-        24,
-        "the SSE4.1 recording has the twenty-four cases"
+        25,
+        "the SSE4.1 recording has the twenty-five cases"
     );
     assert_eq!(
         scalar.cases.len(),
-        24,
-        "the scalar recording has the twenty-four cases"
+        25,
+        "the scalar recording has the twenty-five cases"
     );
 
     // The shim answers the path the port runs; the recording of that path is

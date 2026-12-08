@@ -8,6 +8,7 @@ default
         llSay(0, "rot2euler_z90 " + (string)(llRot2Euler(<0, 0, 0.7071067811865476, 0.7071067811865476>) + <0.0, 0.0, 0.0>));
         llSay(0, "rot2euler_180diag " + (string)(llRot2Euler(<0.7071067811865476, 0.7071067811865476, 0, 0>)));
         llSay(0, "rot2euler_m0 " + (string)(llRot2Euler(<0.5, 0.5, 0, 0>)));
+        llSay(0, "rot2euler_ypole " + (string)(llRot2Euler(<0, 0.7071067811865476, 0, 0.7071067811865476>) + <0.0, 0.0, 0.0>));
         llSay(0, "euler2rot_zero " + (string)(llEuler2Rot(<0, 0, 0>)));
         llSay(0, "euler2rot_z90 " + (string)(llEuler2Rot(<0, 0, 1.5707963267948966>)));
         llSay(0, "axes2rot_unit " + (string)(llAxes2Rot(<1, 0, 0>, <0, 1, 0>, <0, 0, 1>)));

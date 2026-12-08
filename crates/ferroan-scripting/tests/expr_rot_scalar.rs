@@ -42,8 +42,8 @@ fn the_forced_scalar_rotation_bits_match_the_pinned_methods() {
     );
     assert_eq!(
         recording.cases.len(),
-        24,
-        "the scalar recording has the twenty-four cases"
+        25,
+        "the scalar recording has the twenty-five cases"
     );
 
     let host = rotation_arithmetic();

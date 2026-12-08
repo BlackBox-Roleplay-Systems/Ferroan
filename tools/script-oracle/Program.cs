@@ -472,6 +472,7 @@ internal static class Program
         ("rot2euler_z90", "llRot2Euler(<0, 0, 0.7071067811865476, 0.7071067811865476>) + <0.0, 0.0, 0.0>"),
         ("rot2euler_180diag", "llRot2Euler(<0.7071067811865476, 0.7071067811865476, 0, 0>)"),
         ("rot2euler_m0", "llRot2Euler(<0.5, 0.5, 0, 0>)"),
+        ("rot2euler_ypole", "llRot2Euler(<0, 0.7071067811865476, 0, 0.7071067811865476>) + <0.0, 0.0, 0.0>"),
         ("euler2rot_zero", "llEuler2Rot(<0, 0, 0>)"),
         ("euler2rot_z90", "llEuler2Rot(<0, 0, 1.5707963267948966>)"),
         ("axes2rot_unit", "llAxes2Rot(<1, 0, 0>, <0, 1, 0>, <0, 0, 1>)"),
@@ -569,6 +570,10 @@ internal static class Program
         ("rot2euler_180diag", api => Xyz(api.llRot2Euler(new Quaternion(Sqrt2Half, Sqrt2Half, 0f, 0f)))),
         ("rot2euler_m0", api => Xyz(api.llRot2Euler(new Quaternion(0.5f, 0.5f, 0f, 0f)))),
         ("rot2euler_x90", api => Xyz(api.llRot2Euler(api.llEuler2Rot(new Vector3(PiHalf, 0f, 0f))))),
+        // The pitch-sine pole: a 90-degree turn about Y maps <0, 0, 1> onto
+        // <1, 0, 0>, so the sine reaches 1 and the clamp to x = 0 runs.
+        // Without this case the clamp is dead in every recording.
+        ("rot2euler_ypole", api => Xyz(api.llRot2Euler(new Quaternion(0f, Sqrt2Half, 0f, Sqrt2Half)))),
         // The vector normalize: an input quaternion of no unit length, so the
         // length guard, the divide and the left-to-right square sum all run.
         ("rot2fwd_scaled", api => Xyz(api.llRot2Fwd(new Quaternion(0.3f, -0.4f, 0.15f, 0.86f)))),
