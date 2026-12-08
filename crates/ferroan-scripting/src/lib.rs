@@ -95,6 +95,7 @@ mod number;
 mod object;
 mod ossl_gate;
 mod permissions;
+mod sleeps;
 mod slots;
 mod stats;
 mod thread;

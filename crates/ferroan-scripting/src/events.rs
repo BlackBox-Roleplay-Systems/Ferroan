@@ -260,12 +260,13 @@ mod tests {
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let touchcollision = include_str!("../../../fixtures/script-oracle/touchcollision.txt");
+        let sleeps = include_str!("../../../fixtures/script-oracle/sleeps.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{text}{strings}{overflow}{reset}{permissions}{int}{int_kill}{touchcollision}"
+                    "{defaults}{text}{strings}{overflow}{reset}{permissions}{int}{int_kill}{touchcollision}{sleeps}"
                 )
                 .as_bytes()
             ),
@@ -397,12 +398,13 @@ mod tests {
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let touchcollision = include_str!("../../../fixtures/script-oracle/touchcollision.txt");
+        let sleeps = include_str!("../../../fixtures/script-oracle/sleeps.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{strings}{overflow}{text}{permissions}{int}{int_kill}{touchcollision}"
+                    "{defaults}{flood}{strings}{overflow}{text}{permissions}{int}{int_kill}{touchcollision}{sleeps}"
                 )
                 .as_bytes()
             ),

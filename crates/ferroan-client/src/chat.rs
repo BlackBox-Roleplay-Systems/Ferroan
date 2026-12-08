@@ -945,11 +945,12 @@ mod tests {
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let touchcollision = include_str!("../../../fixtures/script-oracle/touchcollision.txt");
+        let sleeps = include_str!("../../../fixtures/script-oracle/sleeps.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         assert_eq!(
             sha256_hex(
                 format!(
-                    "{text}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{touchcollision}"
+                    "{text}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{touchcollision}{sleeps}"
                 )
                 .as_bytes()
             ),
