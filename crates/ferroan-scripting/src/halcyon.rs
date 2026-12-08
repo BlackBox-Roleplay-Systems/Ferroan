@@ -282,7 +282,11 @@ fn check_result_units(units: usize) -> Result<(), CodecError> {
 /// the call is refused, instead of building the whole text and checking it afterwards.
 /// The growing alphabets (base16 doubles, base64 grows by four thirds, ascii by up to
 /// six, base4k by about twelve) all refuse here, so a source under the source cap never
-/// materialises a result far past the cap before the refusal.
+/// materialises a result far past the cap before the refusal; each encoder's initial
+/// reservation is clamped to the same cap, so no call reserves more than the result the
+/// bound models. The post-loop `check_result_units` keeps the returned result strictly
+/// inside the cap: the in-loop check stops one growth step past it, and the refusal the
+/// caller sees never carries an over-cap string.
 fn ensure_result_room(built: usize) -> Result<(), CodecError> {
     if built as u64 > CODEC_RESULT_UNITS {
         return Err(over_budget(
@@ -501,7 +505,10 @@ fn base64_value(unit: u16) -> Option<u8> {
 /// `Convert.ToBase64String` (HalcyonStringCodec.cs 459): the standard alphabet, padded
 /// to a multiple of four with `=`.
 fn to_base64_string(bytes: &[u8]) -> Result<Vec<u16>, CodecError> {
-    let mut out = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
+    // Clamped like `encode_base16`: the four-per-three reservation never passes the
+    // result bound, and a call inside the bound reserves exactly what it builds.
+    let mut out =
+        Vec::with_capacity((bytes.len().div_ceil(3) * 4).min(CODEC_RESULT_UNITS as usize));
     let mut i = 0;
     while i + 2 < bytes.len() {
         ensure_result_room(out.len())?;
@@ -783,7 +790,11 @@ fn decode_base16(s: &[u16]) -> Result<Vec<u8>, CodecError> {
 /// `EncodeBase16` (564-572): `{0:X2}` per byte then `ToLowerInvariant`, so lower-case
 /// hex.
 fn encode_base16(bytes: &[u8]) -> Result<Vec<u16>, CodecError> {
-    let mut out = Vec::with_capacity(bytes.len() * 2);
+    // The reservation is clamped to the result bound: a source whose doubled text passes
+    // the bound is refused in the loop below, so no call reserves more than
+    // `script.codec-result-units` models, and a call inside the bound reserves exactly
+    // what it builds.
+    let mut out = Vec::with_capacity((bytes.len() * 2).min(CODEC_RESULT_UNITS as usize));
     for &b in bytes {
         ensure_result_room(out.len())?;
         out.push(HEX_LOWER[(b >> 4) as usize] as u16);
