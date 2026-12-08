@@ -800,7 +800,8 @@ mod tests {
         );
         assert_eq!(
             listen.key, "00000000-0000-0000-0000-000000000000",
-            "the name-msg probe holds a key filter, so the name check is not what refuses it"
+            "the name-msg probe's key filter is not NULL_KEY, so the key check \
+could be what refuses it and the name check would show nothing"
         );
         assert_eq!(
             (stage.state.as_str(), stage.notices),
