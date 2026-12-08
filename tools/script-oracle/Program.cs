@@ -510,7 +510,9 @@ internal static class Program
                      + " linknum " + d.LinkNumber
                      + " face " + d.TouchFace
                      + " st " + V3(d.TouchST)
-                     + " uv " + V3(d.TouchUV));
+                     + " uv " + V3(d.TouchUV)
+                     + " pos " + V3(d.Pos)
+                     + " touchpos " + V3(d.TouchPos));
             }
         }
         foreach (var (channel, message) in h.SaidOn) Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));

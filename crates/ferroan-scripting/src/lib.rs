@@ -57,10 +57,11 @@
 //! injected wake passes.
 //! [`ScriptThread::run_quanta`] runs one slice on that thread.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
-//! oldest first. [`DetectVars`] holds the detect records one posted event
-//! carries: a touch event carries one record and a link message the empty
-//! array, and an out-of-range read answers the invalid defaults, touch face
-//! −1 and touch ST and UV (−1, −1, 0) (P4.5).
+//! oldest first; each [`PostedEvent`] carries the detect array it posts, and
+//! the array survives the push and the pop. [`DetectVars`] holds the detect
+//! records one posted event carries: a touch event carries one record and a
+//! link message the empty array, and an out-of-range read answers the invalid
+//! defaults, touch face −1 and touch ST and UV (−1, −1, 0) (P4.5).
 //! The memory account runs on that thread. Ordinary evaluation installs the
 //! memory functions, and the mailbox copies a source only after its one slot
 //! is free. The script stats account runs there too:
@@ -97,7 +98,9 @@ pub use executor::{
 };
 
 pub use error::Failure;
-pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
+pub use events::{
+    EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted, PostedEvent,
+};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use slots::{GlobalArray, assign_global_slots};
 pub use stats::{

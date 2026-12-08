@@ -43,6 +43,14 @@
 
 //! One script's event queue.
 //!
+//! Each queued event carries the detect array it posts: Phlox's `PostedEvent`
+//! holds its `DetectVariables[]` beside the kind (`PostedEvent.cs` 22), the
+//! posting attaches the records when it posts the event (`PhloxEngine.cs`
+//! 1790) and the getters read them from the running event (`LSLSystemAPI.cs`
+//! 5198), so in Ferroan too the array rides the queued event and survives the
+//! push and the pop (P4.5). A touch carries its one record; a link message
+//! the empty array.
+//!
 //! Phlox drops an ordinary event once the queue holds
 //! [`EVENT_QUEUE_DEPTH`] events, and drops another script's answer once it
 //! holds [`OTHER_ANSWER_LIMIT`]. `on_rez`, `state_entry`, `state_exit` and
@@ -55,6 +63,8 @@
 //! that never takes cannot grow the vector. `llMinEventDelay` is a later row.
 
 use std::collections::VecDeque;
+
+use crate::detect::DetectVars;
 
 use ferroan_diag::{
     Kind, SCRIPT_EVENT_QUEUE, SCRIPT_EVENT_RETAIN, SCRIPT_OTHER_ANSWER, drop_bound,
@@ -72,7 +82,8 @@ pub const OTHER_ANSWER_LIMIT: usize = EVENT_QUEUE_DEPTH / 2;
 /// Pin9 has no such cap. This is the resource bound.
 pub const EVENT_RETAIN: usize = 256;
 
-/// One posted event.
+/// The kind of one posted event: what the admission rules act on. The event
+/// itself is a [`PostedEvent`], the kind beside the detect array it carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Posted {
     /// Anything that is not an overflow event or another script's answer.
@@ -102,10 +113,49 @@ impl Posted {
     }
 }
 
+/// One queued event: the kind the admission rules act on and the detect array
+/// the event carries. Phlox's `PostedEvent` holds its `DetectVariables[]`
+/// beside the kind (`PostedEvent.cs` 22): the posting attaches the records
+/// when it posts the event (`PhloxEngine.cs` 1790) and the getters read them
+/// from the running event (`LSLSystemAPI.cs` 5198), so in Ferroan the array
+/// travels with the queued event and survives the push and the pop. A touch
+/// carries its one record; a link message the empty array (P4.5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PostedEvent {
+    kind: Posted,
+    detect: DetectVars,
+}
+
+impl PostedEvent {
+    /// An event of `kind` carrying no detect records: the empty array a link
+    /// message posts (`ConvertDetectParams` of null, `PhloxEngine.cs` 2479).
+    pub fn new(kind: Posted) -> Self {
+        Self {
+            kind,
+            detect: DetectVars::empty(),
+        }
+    }
+
+    /// An event of `kind` carrying `detect`, the records the event posts.
+    pub fn with_detect(kind: Posted, detect: DetectVars) -> Self {
+        Self { kind, detect }
+    }
+
+    /// The event's kind.
+    pub fn kind(&self) -> Posted {
+        self.kind
+    }
+
+    /// The detect array the event carries.
+    pub fn detect(&self) -> &DetectVars {
+        &self.detect
+    }
+}
+
 /// The events still waiting for one script, in arrival order.
 #[derive(Debug, Default)]
 pub struct EventQueue {
-    items: VecDeque<Posted>,
+    items: VecDeque<PostedEvent>,
 }
 
 impl EventQueue {
@@ -127,13 +177,13 @@ impl EventQueue {
     }
 
     /// Take the oldest event. The next ordinary post can use that room.
-    pub fn pop(&mut self) -> Option<Posted> {
+    pub fn pop(&mut self) -> Option<PostedEvent> {
         self.items.pop_front()
     }
 
     /// Queue `event`. False when Phlox would drop it, or when the queue
     /// already holds [`EVENT_RETAIN`] events.
-    pub fn push(&mut self, event: Posted) -> bool {
+    pub fn push(&mut self, event: PostedEvent) -> bool {
         let depth = u64::try_from(self.items.len()).unwrap_or(u64::MAX);
         let retain = u64::try_from(EVENT_RETAIN).unwrap_or(u64::MAX);
         if depth >= retain {
@@ -146,7 +196,9 @@ impl EventQueue {
             );
             return false;
         }
-        if event.other_answer() && depth >= u64::try_from(OTHER_ANSWER_LIMIT).unwrap_or(u64::MAX) {
+        if event.kind().other_answer()
+            && depth >= u64::try_from(OTHER_ANSWER_LIMIT).unwrap_or(u64::MAX)
+        {
             drop_bound(
                 SCRIPT_OTHER_ANSWER,
                 Kind::Hard,
@@ -156,7 +208,9 @@ impl EventQueue {
             );
             return false;
         }
-        if depth >= u64::try_from(EVENT_QUEUE_DEPTH).unwrap_or(u64::MAX) && !event.overflows() {
+        if depth >= u64::try_from(EVENT_QUEUE_DEPTH).unwrap_or(u64::MAX)
+            && !event.kind().overflows()
+        {
             drop_bound(
                 SCRIPT_EVENT_QUEUE,
                 Kind::Hard,
@@ -174,6 +228,7 @@ impl EventQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detect::{DetectRecord, DetectVars};
 
     #[test]
     fn the_queue_matches_the_pin_extract() {
@@ -193,25 +248,25 @@ mod tests {
         // Source-derived from those two pin conditions, not from a second model.
         let mut queue = EventQueue::new();
         for _ in 0..parsed.depth {
-            assert!(queue.push(Posted::Ordinary));
+            assert!(queue.push(PostedEvent::new(Posted::Ordinary)));
         }
-        assert!(!queue.push(Posted::Ordinary));
+        assert!(!queue.push(PostedEvent::new(Posted::Ordinary)));
         for event in [
             Posted::OnRez,
             Posted::StateEntry,
             Posted::StateExit,
             Posted::Timer,
         ] {
-            assert!(queue.push(event));
+            assert!(queue.push(PostedEvent::new(event)));
         }
-        assert!(!queue.push(Posted::Ordinary));
+        assert!(!queue.push(PostedEvent::new(Posted::Ordinary)));
         assert_eq!(queue.len(), parsed.depth + 4);
 
         let mut other = EventQueue::new();
         for _ in 0..parsed.other {
-            assert!(other.push(Posted::OtherAnswer));
+            assert!(other.push(PostedEvent::new(Posted::OtherAnswer)));
         }
-        assert!(!other.push(Posted::OtherAnswer));
+        assert!(!other.push(PostedEvent::new(Posted::OtherAnswer)));
         assert_eq!(other.len(), parsed.other);
     }
 
@@ -219,11 +274,11 @@ mod tests {
     fn a_take_admits_the_next_ordinary_event() {
         let mut queue = EventQueue::new();
         for _ in 0..EVENT_QUEUE_DEPTH {
-            assert!(queue.push(Posted::Ordinary));
+            assert!(queue.push(PostedEvent::new(Posted::Ordinary)));
         }
-        assert!(!queue.push(Posted::Ordinary));
-        assert_eq!(queue.pop(), Some(Posted::Ordinary));
-        assert!(queue.push(Posted::Ordinary));
+        assert!(!queue.push(PostedEvent::new(Posted::Ordinary)));
+        assert_eq!(queue.pop(), Some(PostedEvent::new(Posted::Ordinary)));
+        assert!(queue.push(PostedEvent::new(Posted::Ordinary)));
         assert_eq!(queue.len(), EVENT_QUEUE_DEPTH);
     }
 
@@ -231,17 +286,49 @@ mod tests {
     fn exceptional_posts_stop_at_the_retention_cap() {
         let mut queue = EventQueue::new();
         for _ in 0..EVENT_QUEUE_DEPTH {
-            assert!(queue.push(Posted::Ordinary));
+            assert!(queue.push(PostedEvent::new(Posted::Ordinary)));
         }
-        assert!(queue.push(Posted::Timer));
+        assert!(queue.push(PostedEvent::new(Posted::Timer)));
         while queue.len() < EVENT_RETAIN {
-            assert!(queue.push(Posted::OnRez));
+            assert!(queue.push(PostedEvent::new(Posted::OnRez)));
         }
         assert_eq!(queue.len(), EVENT_RETAIN);
-        assert!(!queue.push(Posted::Timer));
-        assert!(!queue.push(Posted::StateEntry));
+        assert!(!queue.push(PostedEvent::new(Posted::Timer)));
+        assert!(!queue.push(PostedEvent::new(Posted::StateEntry)));
         assert!(queue.pop().is_some());
-        assert!(queue.push(Posted::Timer));
+        assert!(queue.push(PostedEvent::new(Posted::Timer)));
+    }
+
+    /// P4.5 (Q239): the detect array rides the queued event, as
+    /// `PostedEvent.DetectVars` does in Phlox, and comes out with the event
+    /// it was posted with, in arrival order: each event keeps its own array,
+    /// and an event posted without one carries the empty array.
+    #[test]
+    fn the_queue_carries_each_events_detect_array() {
+        let record = |link: i32| DetectRecord {
+            link_number: link,
+            ..DetectRecord::default()
+        };
+        let mut queue = EventQueue::new();
+        assert!(queue.push(PostedEvent::with_detect(
+            Posted::Ordinary,
+            DetectVars::one(record(7)),
+        )));
+        assert!(queue.push(PostedEvent::with_detect(
+            Posted::Ordinary,
+            DetectVars::one(record(9)),
+        )));
+        assert!(queue.push(PostedEvent::new(Posted::Ordinary)));
+
+        let first = queue.pop().expect("the first event is queued");
+        assert_eq!(first.kind(), Posted::Ordinary);
+        assert_eq!(first.detect().get(0).map(|r| r.link_number), Some(7));
+        let second = queue.pop().expect("the second event is queued");
+        assert_eq!(second.kind(), Posted::Ordinary);
+        assert_eq!(second.detect().get(0).map(|r| r.link_number), Some(9));
+        let third = queue.pop().expect("the third event is queued");
+        assert!(third.detect().is_empty());
+        assert!(queue.pop().is_none());
     }
 
     /// P4.2's flood against the Phlox recording (P4.19, `tools/script-oracle`).
@@ -279,7 +366,7 @@ mod tests {
                 ["post", index, name, outcome] => {
                     let index: usize = index.parse().unwrap();
                     assert_eq!(index, posts.len() + 1);
-                    let accepted = queue.push(kind(name));
+                    let accepted = queue.push(PostedEvent::new(kind(name)));
                     assert_eq!(
                         accepted,
                         *outcome == "queued",
@@ -305,7 +392,7 @@ mod tests {
         assert!(kept.len() > EVENT_QUEUE_DEPTH, "the flood passes the depth");
         let mut left = Vec::new();
         while let Some(event) = queue.pop() {
-            left.push(event);
+            left.push(event.kind());
         }
         assert_eq!(left, kept);
     }

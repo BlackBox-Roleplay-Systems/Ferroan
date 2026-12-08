@@ -18,11 +18,18 @@
 //! [`DetectRecord`] and a link message carries the empty array.
 //! [`DetectRecord`] holds the fields the row and the recording name, with the
 //! `DetectParams` defaults (`Helpers.cs` 95–164): nil keys, link number 0,
-//! and the invalid touch surface — face −1 and touch ST and UV (−1, −1, 0).
-//! The other `DetectParams` fields (name, position, rotation, velocity, grab,
-//! normal, binormal, touch position, type and damage) come with the rows that
-//! exercise them (P4.8, P4.20, stage 2); the five `Type` flag constants are
-//! here, but the `Type` field and the `llDetectedType` that reads it are not.
+//! the detected position and the touch position zero, and the invalid touch
+//! surface — face −1 and touch ST and UV (−1, −1, 0). The detected position
+//! is the record's `Pos`, which `ConvertDetectParams` stores from
+//! `DetectParams.Position` (`PhloxEngine.cs` 2491) — for a touch on a
+//! presence, the avatar's absolute position the `Populate` copy takes
+//! (`Helpers.cs` 203). The touch position is `TouchPos`, stored from
+//! `DetectParams.TouchPos` (`PhloxEngine.cs` 2499, `Helpers.cs` 161): the
+//! position the grab's surface data carried, zero when it carried none. The
+//! other `DetectParams` fields (name, rotation, velocity, grab, normal,
+//! binormal, type and damage) come with the rows that exercise them
+//! (P4.8, P4.20, stage 2); the five `Type` flag constants are here, but the
+//! `Type` field and the `llDetectedType` that reads it are not.
 //!
 //! The getters follow `GetDetect` (`LSLSystemAPI.cs` 5196–5211): an index
 //! outside `0 <= n < len` answers the invalid record — touch face −1 and
@@ -37,7 +44,10 @@
 //! `the_detect_recording_matches_the_p4_19a_row` (P4.19a, Q257) checks what
 //! Phlox posted and what the script read of it, and
 //! `the_ferroan_detect_parameters_match_the_p4_19a_recording` (P4.5, Q239)
-//! runs Ferroan's own records and getters against the same file.
+//! posts the two events through the script's event queue — the array rides
+//! the queued event, as `PostedEvent.DetectVars` does in Phlox — and runs
+//! Ferroan's own records and getters over the popped arrays against the same
+//! file.
 
 /// `UUID.Zero.ToString()`: the nil key. An out-of-range `llDetectedKey` and
 /// `llDetectedOwner` answer it — `GetDetect`'s invalid record has null keys,
@@ -78,6 +88,11 @@ pub struct DetectRecord {
     pub owner: String,
     /// The group captured with the event.
     pub group: String,
+    /// The detected object's or agent's world position: the record's `Pos`,
+    /// stored from `DetectParams.Position` (`PhloxEngine.cs` 2491). For a
+    /// touch on a presence this is the avatar's absolute position, which the
+    /// `Populate` copy takes (`Helpers.cs` 203). Zero in the default record.
+    pub pos: [f32; 3],
     /// The link number of the detected prim within its linkset.
     pub link_number: i32,
     /// The touched face, or [`TOUCH_INVALID_FACE`].
@@ -86,23 +101,30 @@ pub struct DetectRecord {
     pub touch_st: [f32; 3],
     /// The touch UV on that face, or [`TOUCH_INVALID_TEXCOORD`].
     pub touch_uv: [f32; 3],
+    /// The touch position the grab's surface data carried, stored from
+    /// `DetectParams.TouchPos` (`PhloxEngine.cs` 2499, `Helpers.cs` 161):
+    /// zero when the surface data carried none. Zero in the default record.
+    pub touch_pos: [f32; 3],
 }
 
 impl Default for DetectRecord {
     /// The `DetectParams` constructor (`Helpers.cs` 103–116) with
-    /// `initializeSurfaceTouch` (156–164): nil keys, link number 0, touch
-    /// face −1 and touch ST and UV (−1, −1, 0). The same values an
-    /// out-of-range read answers, `InvalidDetect` (`LSLSystemAPI.cs`
+    /// `initializeSurfaceTouch` (156–164): nil keys, link number 0, the
+    /// position and the touch position zero (`Position`, 111; `touchPos`,
+    /// 161), touch face −1 and touch ST and UV (−1, −1, 0). The same values
+    /// an out-of-range read answers, `InvalidDetect` (`LSLSystemAPI.cs`
     /// 5207–5214) and the getters' nil-key fallback together.
     fn default() -> Self {
         Self {
             key: NIL_KEY.to_owned(),
             owner: NIL_KEY.to_owned(),
             group: NIL_KEY.to_owned(),
+            pos: [0.0; 3],
             link_number: 0,
             touch_face: TOUCH_INVALID_FACE,
             touch_st: TOUCH_INVALID_TEXCOORD,
             touch_uv: TOUCH_INVALID_TEXCOORD,
+            touch_pos: [0.0; 3],
         }
     }
 }
@@ -188,6 +210,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{DetectRecord, DetectVars, NIL_KEY, TOUCH_INVALID_FACE, TOUCH_INVALID_TEXCOORD};
+    use crate::events::{EventQueue, Posted, PostedEvent};
 
     fn sha256(bytes: &[u8]) -> String {
         use sha2::{Digest, Sha256};
@@ -207,7 +230,10 @@ mod tests {
             })
     }
 
-    /// One detect record of the recording: the fields the row names.
+    /// One detect record of the recording: the fields the row names. The
+    /// touch position is not one of them — the row does not name it, and
+    /// `the_ferroan_detect_parameters_match_the_p4_19a_recording` compares
+    /// the record that carries it, field for field, with the recording.
     struct Record {
         key: String,
         owner: String,
@@ -216,6 +242,16 @@ mod tests {
         face: i64,
         st: [f32; 3],
         uv: [f32; 3],
+        pos: [f32; 3],
+    }
+
+    /// Three space-separated floats, from a `prim` or `toucher` line's `at`.
+    fn floats(x: &str, y: &str, z: &str) -> [f32; 3] {
+        [
+            x.parse().unwrap_or_else(|_| panic!("not a float: {x}")),
+            y.parse().unwrap_or_else(|_| panic!("not a float: {y}")),
+            z.parse().unwrap_or_else(|_| panic!("not a float: {z}")),
+        ]
     }
 
     /// A comma-separated triple, from the dump (`0.25,0.75,0`) or from the
@@ -270,10 +306,11 @@ mod tests {
 
     /// Section 4's float rule as this row applies it: a position float is
     /// compared as a named ulp count, never as a residual measured from
-    /// Ferroan. The recording's ST and UV are the harness's own `float`
-    /// literals dumped with "R", which round-trips an f32 exactly, and they
-    /// are parsed back here from the same text, so the named count is zero
-    /// and the compare is equality: the bits must be equal.
+    /// Ferroan. The recording's ST, UV and position floats are the harness's
+    /// own `float` literals dumped with "R", which round-trips an f32
+    /// exactly, and they are parsed back here from the same text, so the
+    /// named count is zero and the compare is equality: the bits must be
+    /// equal.
     const POSITION_ULPS: u32 = 0;
 
     fn position_matches(got: [f32; 3], want: [f32; 3]) -> bool {
@@ -307,10 +344,16 @@ mod tests {
         let mut records: BTreeMap<(&str, usize), Record> = BTreeMap::new();
         let mut said: Vec<(i64, String)> = Vec::new();
         let mut queue = None;
+        let mut prim_pos = None;
+        let mut toucher_pos = None;
         for line in text.lines() {
             let words: Vec<&str> = line.split(' ').collect();
             match words.as_slice() {
-                ["pin", _] | ["prim" | "toucher", ..] => {}
+                ["pin", _] => {}
+                ["prim", _name, _id, "owner", _owner, "at", x, y, z] => {
+                    prim_pos = Some(floats(x, y, z))
+                }
+                ["toucher", _id, "at", x, y, z] => toucher_pos = Some(floats(x, y, z)),
                 ["engine", name] => engine = Some(*name),
                 ["script", hash] => script_hash = Some(*hash),
                 ["event", name, outcome] => events.push(format!("{name} {outcome}")),
@@ -336,6 +379,10 @@ mod tests {
                     st,
                     "uv",
                     uv,
+                    "pos",
+                    pos,
+                    "touchpos",
+                    _,
                 ] => {
                     let record = Record {
                         key: (*key).to_owned(),
@@ -345,6 +392,7 @@ mod tests {
                         face: face.parse().unwrap(),
                         st: triple(st),
                         uv: triple(uv),
+                        pos: triple(pos),
                     };
                     let index: usize = index.parse().unwrap();
                     assert_eq!(
@@ -413,6 +461,23 @@ mod tests {
         assert!(looks_like_key(&touch.owner));
         assert!(looks_like_key(&touch.group));
 
+        // The record holds the detected avatar's absolute position: the
+        // `Populate` copy (`Helpers.cs` 203) that `ConvertDetectParams`
+        // stores as the record's `Pos` (`PhloxEngine.cs` 2491). The toucher
+        // and the prim stand at different places in this recording, so a
+        // match against the toucher line is a match against the avatar's
+        // position and not the prim's, under the section 4 float rule.
+        let toucher = toucher_pos.expect("the recording holds no toucher line");
+        assert!(
+            position_matches(touch.pos, toucher),
+            "the record's position is not the toucher's absolute position"
+        );
+        let prim = prim_pos.expect("the recording holds no prim line");
+        assert!(
+            !position_matches(touch.pos, prim),
+            "the record's position is the prim's, not the avatar's"
+        );
+
         // The script's touch reads are the record's fields: keys and link
         // numbers exactly, and the face, ST and UV it holds.
         for (channel, _) in &said {
@@ -467,10 +532,13 @@ mod tests {
     /// script, the touch came through the scene's own grab path, and the
     /// script said what its `llDetected*` getters read. This test builds the
     /// two events the row names — a touch with the one record the grab
-    /// carried, and a link message with the empty array — and runs Ferroan's
-    /// getters over them. The expected values are the recording's, not copied
-    /// out of the cited lines; the row itself states the out-of-range face,
-    /// ST and UV the recording's link reads carry.
+    /// carried, and a link message with the empty array — posts them through
+    /// the event queue the record rides on, as Phlox posts them with their
+    /// `DetectVars` attached, and runs Ferroan's getters over the popped
+    /// events' arrays, comparing those with the recording. The expected
+    /// values are the recording's, not copied out of the cited lines; the row
+    /// itself states the out-of-range face, ST and UV the recording's link
+    /// reads carry.
     #[test]
     fn the_ferroan_detect_parameters_match_the_p4_19a_recording() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
@@ -491,6 +559,7 @@ mod tests {
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         let mut recorded: Option<DetectRecord> = None;
         let mut said: Vec<(i64, String)> = Vec::new();
+        let mut toucher_pos = None;
         for line in text.lines() {
             let words: Vec<&str> = line.split(' ').collect();
             match words.as_slice() {
@@ -519,6 +588,10 @@ mod tests {
                     st,
                     "uv",
                     uv,
+                    "pos",
+                    pos,
+                    "touchpos",
+                    touchpos,
                 ] => {
                     // The one record of the run is the touch's; the link
                     // message holds none.
@@ -528,14 +601,17 @@ mod tests {
                         key: (*key).to_owned(),
                         owner: (*owner).to_owned(),
                         group: (*group).to_owned(),
+                        pos: triple(pos),
                         link_number: linknum.parse().unwrap(),
                         touch_face: face.parse().unwrap(),
                         touch_st: triple(st),
                         touch_uv: triple(uv),
+                        touch_pos: triple(touchpos),
                     });
                 }
                 ["said", channel, hex] => said.push((channel.parse().unwrap(), unhex(hex))),
-                ["prim" | "toucher" | "event" | "queue", ..] => {}
+                ["toucher", _id, "at", x, y, z] => toucher_pos = Some(floats(x, y, z)),
+                ["prim" | "event" | "queue", ..] => {}
                 _ => panic!("unknown line in detect.txt: {line}"),
             }
         }
@@ -556,10 +632,46 @@ mod tests {
             Some(&0),
             "the link message is not empty"
         );
-        let touch = DetectVars::one(recorded.expect("the recording's touch record"));
-        let link = DetectVars::empty();
+        // Phlox attaches the detect records when it posts the event
+        // (`PhloxEngine.cs` 1790) and the getters read them from the running
+        // event (`LSLSystemAPI.cs` 5198), so the two events the row names go
+        // through the queue the record rides on: the touch is posted with the
+        // one record the grab carried and the link message with the empty
+        // array, and the popped events are what is compared with the
+        // recording. A record that cannot survive the push and the pop fails
+        // here.
+        let fixture = recorded.expect("the recording's touch record");
+        let mut queue = EventQueue::new();
+        assert!(queue.push(PostedEvent::with_detect(
+            Posted::Ordinary,
+            DetectVars::one(fixture.clone()),
+        )));
+        assert!(queue.push(PostedEvent::with_detect(
+            Posted::Ordinary,
+            DetectVars::empty(),
+        )));
+        let touch_evt = queue.pop().expect("the touch event is queued");
+        let link_evt = queue.pop().expect("the link message event is queued");
+        assert!(queue.pop().is_none(), "the queue holds more events");
+        let touch = touch_evt.detect();
+        let link = link_evt.detect();
         assert_eq!(touch.len(), 1);
         assert!(link.is_empty());
+
+        // The popped touch record is the recording's record, field for field,
+        // and its position is the toucher's absolute position: the `Populate`
+        // copy (`Helpers.cs` 203) that `ConvertDetectParams` stores as the
+        // record's `Pos` (`PhloxEngine.cs` 2491), under the section 4 float
+        // rule. The toucher and the prim stand at different places in the
+        // recording, so the match is against the avatar's position and not
+        // the prim's.
+        let record = touch.get(0).expect("the popped touch carries its record");
+        assert_eq!(record, &fixture);
+        let toucher = toucher_pos.expect("the recording holds no toucher line");
+        assert!(
+            position_matches(record.pos, toucher),
+            "the touch record's position is not the toucher's absolute position"
+        );
 
         let read = |prefix: &str| -> String {
             let found = said
@@ -638,17 +750,20 @@ mod tests {
 
     /// The default record is the invalid read: the `DetectParams` constructor
     /// defaults and `GetDetect`'s out-of-range answer are the same numbers,
-    /// nil keys, 0, face −1 and ST and UV (−1, −1, 0).
+    /// nil keys, 0, the position and the touch position zero, face −1 and ST
+    /// and UV (−1, −1, 0).
     #[test]
     fn the_default_record_is_the_invalid_read() {
         let defaults = DetectRecord::default();
         assert_eq!(defaults.key, NIL_KEY);
         assert_eq!(defaults.owner, NIL_KEY);
         assert_eq!(defaults.group, NIL_KEY);
+        assert_eq!(defaults.pos, [0.0; 3]);
         assert_eq!(defaults.link_number, 0);
         assert_eq!(defaults.touch_face, TOUCH_INVALID_FACE);
         assert_eq!(defaults.touch_st, TOUCH_INVALID_TEXCOORD);
         assert_eq!(defaults.touch_uv, TOUCH_INVALID_TEXCOORD);
+        assert_eq!(defaults.touch_pos, [0.0; 3]);
 
         let empty = DetectVars::empty();
         assert_eq!(empty.get(0), None);
