@@ -19,7 +19,10 @@
 //   listens.txt  P4.19c's listen recording: the filter chain Phlox applies in
 //                order (channel, then distance, then name, key and message), a
 //                prim not hearing itself, the 64, 1000 and 20 caps, a refused
-//                65th listen, and a speaker exactly at the range not heard.
+//                65th listen, a speaker exactly at the range not heard, and —
+//                beside the Phlox run — an actual YEngine listener registered
+//                through the core WorldComm module hearing the just-inside say
+//                and missing the say at exactly the range.
 //
 // digest.txt is SHA-256 of default.txt, flood.txt, detect.txt and listens.txt joined.
 // --yengine stands YEngine up first, as a region running both engines does; the
@@ -122,6 +125,18 @@ internal static class Program
     private static readonly Vector3 RateeAt = new(100f, 200f, 23f);
     private static readonly Vector3 BurstAt = new(100f, 205f, 23f);
 
+    // The YEngine listener run: an actual YEngine listener, registered
+    // through the core WorldComm module the harness puts on the scene, and
+    // the two YEngine speakers. The listener stands where the Phlox run's
+    // listener stands; YInside is just inside the 20 m say range (19 m) and
+    // YEdge exactly at it — the geometry the row's exact-range case turns
+    // on, on both engines.
+    private static readonly UUID YListenerId = new("00000000-0000-0000-0000-00000000dddd");
+    private static readonly UUID YInsideId = new("00000000-0000-0000-0000-00000000eeee");
+    private static readonly UUID YEdgeId = new("00000000-0000-0000-0000-00000000ffff");
+    private const string YListenerName = "YListener";
+    private const int YListenChannel = 41;
+
     // The rate window the manager's own test seam pins to (PhloxListenManager
     // .CurrentSecond, "a test sets its own"), so the 25-say burst meets one
     // second however long the run takes and the recording cannot straddle a
@@ -175,6 +190,34 @@ internal static class Program
 
     private const string EdgeScript =
         "default\n{\n    state_entry()\n    {\n        llSay(11, \"at the edge\");\n    }\n}\n";
+
+    // The YEngine listener: one open listen on the YEngine channel. The listen
+    // handler relays the four arguments it was given on channel 0,
+    // pipe-separated, and the run records them in the file's own form. A
+    // speaker exactly at the say range is not heard: WorldCommModule
+    // .TryEnqueueMessage fires only when maxDistanceSQ is strictly greater than
+    // the squared distance (WorldCommModule.cs 737).
+    private static string YListenerScript() =>
+        "// P4.19c's YEngine listen script: the delivery predicate\n"
+        + "// WorldCommModule applies to a YEngine listener. The listen\n"
+        + "// handler relays the four arguments on channel 0, pipe-\n"
+        + "// separated; the run records them in the file's own form.\n"
+        + "default\n{\n"
+        + "    state_entry()\n    {\n"
+        + "        llListen(41, \"\", NULL_KEY, \"\");\n"
+        + "    }\n"
+        + "    listen(integer channel, string name, key id, string message)\n    {\n"
+        + "        llSay(0, \"y \" + (string)channel + \"|\" + name + \"|\" + id + \"|\" + message);\n"
+        + "    }\n"
+        + "}\n";
+
+    // The YEngine speakers, one just inside the range (19 m) and one exactly at
+    // it (20 m). Their say is on the YEngine listen channel.
+    private const string YInsideScript =
+        "default\n{\n    state_entry()\n    {\n        llSay(41, \"just inside\");\n    }\n}\n";
+
+    private const string YEdgeScript =
+        "default\n{\n    state_entry()\n    {\n        llSay(41, \"at the edge\");\n    }\n}\n";
 
     // The rate cap: a second listener on channel 31, and a burst of 25 says at
     // it from 5 m away. The first 20 are delivered, the rest refused (the
@@ -277,6 +320,7 @@ internal static class Program
             ("detect.lsl", utf8.GetBytes(DetectScript)),
             ("listens.txt", listensBytes),
             ("listens.lsl", utf8.GetBytes(ListenerScript())),
+            ("ylistens.lsl", utf8.GetBytes(YListenerScript())),
             ("digest.txt", utf8.GetBytes(digest)),
         };
 
@@ -785,6 +829,18 @@ internal static class Program
         foreach (string line in listenLines) Line(sb, line);
         Line(sb, "rate " + BurstMessages + " " + PhloxListenManager.DefaultMaxListenEventsPerSecond + " " + dropped);
 
+        // The YEngine listener run: an actual YEngine listener registered through
+        // the core WorldComm module hears the just-inside say and misses the say
+        // at exactly the range. This is the delivery predicate
+        // WorldCommModule.TryEnqueueMessage applies (WorldCommModule.cs 687-743):
+        // the listen is active, not the speaker's own prim, the key, name and
+        // message filters match, the host part is in the scene, and the say is
+        // heard only when maxDistanceSQ is strictly greater than the squared
+        // distance (737) - so a speaker exactly at the range is not heard, as
+        // the Phlox run's Edge case shows for the other engine.
+        foreach (string line in RunYEngineListens())
+            Line(sb, line);
+
         // The region cap, on a harness of its own: sixteen scripts of 65
         // llListen calls, the region already holding nothing.
         using (var filled = new SchedulerHarness(ShippedListenCaps, withYEngine: yengine))
@@ -813,6 +869,77 @@ internal static class Program
         Line(sb, "queue " + queue);
         return sb.ToString();
     }
+
+    /// <summary>
+    /// The YEngine listener run (the review's FIX 5): an actual YEngine listener,
+    /// registered through the core WorldComm module the harness puts on the scene,
+    /// hears a say just inside the 20 m say range and misses the say at exactly
+    /// it. The speakers are YEngine scripts: a YEngine llSay delivers to WorldComm
+    /// directly (LSL_Api.cs 1307-1328), the path an object say takes to a YEngine
+    /// listener, and the scene carries the say as the listener's relay shows. The
+    /// listener's listen handler relays the four arguments it was given on channel
+    /// 0, pipe-separated, and the run records them in the file's own form.
+    /// </summary>
+    private static List<string> RunYEngineListens()
+    {
+        var lines = new List<string>();
+        // YEngine holds the process-wide gate, so this harness is made after the
+        // chain harness is disposed and before the fill harness.
+        using var h = new SchedulerHarness(ShippedListenCaps, withYEngine: true);
+        RequireEngines(h, true);
+
+        // The listener prim and its YEngine script.
+        var listenerPart = AddPrim(h, YListenerName, YListenerId, ListenerAt);
+        UUID listenerItem = RezOnYEngine(h, listenerPart, YListenerScript(), "ylistens");
+        WaitUntil(h, () => h.WorldComm.ListenerCount == 1,
+            "the YEngine listener did not register its listen", listenerItem);
+
+        lines.Add("yscript " + Hex(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(YListenerScript()))));
+        lines.Add("ylistener " + YListenerName + " " + YListenerId + " owner " + Owner + " at " + V(ListenerAt));
+        lines.Add("yspeaker YInside " + YInsideId + " at " + V(InsideAt));
+        lines.Add("yspeaker YEdge " + YEdgeId + " at " + V(EdgeAt));
+
+        // The speaker just inside the range: 19 m, as the Phlox run's Inside.
+        // Its say crosses to WorldComm, the listener hears it and relays the
+        // four arguments on channel 0.
+        int mark = h.SaidOn.Count;
+        var insidePart = AddPrim(h, "YInside", YInsideId, InsideAt);
+        UUID insideItem = RezOnYEngine(h, insidePart, YInsideScript, "yinside");
+        WaitUntil(h, () => Relays(h).Count >= 1, "the YEngine listener did not hear the just-inside say", insideItem);
+        // The scene carried the say: record it.
+        foreach (var (channel, message) in h.SaidOn.Skip(mark).Where(s => s.Channel == YListenChannel))
+            lines.Add("ychat YInside " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+
+        // The speaker exactly at the range: 20 m, as the Phlox run's Edge. Wait
+        // for the scene to carry the say, then a fixed window: the listener must
+        // stay refusing it.
+        mark = h.SaidOn.Count;
+        int relaysBefore = Relays(h).Count;
+        var edgePart = AddPrim(h, "YEdge", YEdgeId, EdgeAt);
+        UUID edgeItem = RezOnYEngine(h, edgePart, YEdgeScript, "yedge");
+        WaitUntil(h, () => h.SaidOn.Skip(mark).Any(s => s.Channel == YListenChannel), "the YEdge say did not cross the scene", edgeItem);
+        Thread.Sleep(500);
+        if (Relays(h).Count != relaysBefore)
+            throw new InvalidOperationException("the YEngine listener heard the say at exactly the range");
+        foreach (var (channel, message) in h.SaidOn.Skip(mark).Where(s => s.Channel == YListenChannel))
+            lines.Add("ychat YEdge " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+
+        // What the listener heard, in the file's listen-line form.
+        foreach (string relay in Relays(h))
+        {
+            // "y <channel>|<name>|<key>|<message>"
+            string[] parts = relay.Split('|');
+            if (parts.Length != 4 || !parts[0].StartsWith("y "))
+                throw new InvalidOperationException("the YEngine relay is not the four arguments: " + relay);
+            int channel = int.Parse(parts[0].Substring(2), CultureInfo.InvariantCulture);
+            lines.Add("yheard " + channel + " " + parts[1] + " " + parts[2] + " " + Hex(Encoding.UTF8.GetBytes(parts[3])));
+        }
+        return lines;
+    }
+
+    /// <summary>The channel-0 relays the YEngine listener said, in order.</summary>
+    private static List<string> Relays(SchedulerHarness h)
+        => h.SaidOn.Where(s => s.Channel == 0 && s.Message.StartsWith("y ")).Select(s => s.Message).ToList();
 
     private const int FillScripts = 16;
 
@@ -882,6 +1009,52 @@ internal static class Program
 
     private static int SeenListens(EventTap tap)
         => tap.Seen().Count(e => e.EventType == SupportedEventList.Events.LISTEN);
+
+    // ── YEngine listener helpers ────────────────────────────────────────────
+
+    /// <summary>
+    /// Rez one script on YEngine, as the pin's cross-engine tests do: the item
+    /// is real, the instance is created with YEngine as its engine, and the
+    /// region resumes the object's scripts. YEngine compiles and runs on its own
+    /// threads, so the run waits for the effect and checks the engine's compile
+    /// errors when a wait times out.
+    /// </summary>
+    private static UUID RezOnYEngine(SchedulerHarness h, SceneObjectPart part, string source, string name)
+    {
+        var item = TaskInventoryHelpers.AddScript(
+            h.Scene.AssetService, part, UUID.Random(), UUID.Random(), name, source);
+        if (!part.Inventory.CreateScriptInstance(item.ItemID, 0, false, h.YEngine.ScriptEngineName, 1))
+            throw new InvalidOperationException("the YEngine script instance was not created");
+        part.ParentGroup.ResumeScripts();
+        return item.ItemID;
+    }
+
+    /// <summary>YEngine's compile errors for the item, if any landed yet.</summary>
+    private static string YEngineErrors(SchedulerHarness h, UUID item)
+    {
+        var errors = h.YEngine.GetScriptErrors(item);
+        return errors.Count == 0 ? string.Empty : string.Join(" | ", errors.Cast<object>());
+    }
+
+    /// <summary>
+    /// Poll until the condition holds or the cap passes. YEngine's worker
+    /// threads run the scripts, so a YEngine run waits on the wall clock the
+    /// way the pin's cross-engine tests do; the file carries the outcomes, not
+    /// the timing.
+    /// </summary>
+    private static void WaitUntil(SchedulerHarness h, Func<bool> condition, string what, UUID? compileItem = null)
+    {
+        var until = DateTime.UtcNow + Cap;
+        while (!condition())
+        {
+            if (DateTime.UtcNow >= until)
+            {
+                string errors = compileItem is { } item ? YEngineErrors(h, item) : string.Empty;
+                throw new InvalidOperationException(what + (errors.Length > 0 ? "; YEngine: " + errors : string.Empty));
+            }
+            Thread.Sleep(5);
+        }
+    }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 

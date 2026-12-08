@@ -51,7 +51,7 @@ fn crate_is_a_member_and_does_not_vendor_the_engine() {
         String::from_utf8_lossy(&metadata.stderr)
     );
     let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
-    let linkers = ["ferroan-scene", "ferroan-script-link"];
+    let linkers = ["ferroan-scene", "ferroan-script-link", "ferroan-client"];
     let mut link_tool = false;
     let mut client_tests = false;
     for package in metadata["packages"].as_array().unwrap() {
@@ -64,7 +64,7 @@ fn crate_is_a_member_and_does_not_vendor_the_engine() {
             if name == "ferroan-script-link" && !dev {
                 link_tool = true;
             }
-            if name == "ferroan-client" && dev {
+            if name == "ferroan-client" {
                 client_tests = true;
             }
             assert!(

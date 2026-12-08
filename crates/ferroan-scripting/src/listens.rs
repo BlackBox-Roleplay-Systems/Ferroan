@@ -53,10 +53,12 @@
 //!
 //! YEngine's `WorldCommModule.TryEnqueueMessage` compares the name and
 //! message before the distance and has no per-script rate. That order is
-//! recorded on P4.7 and is not ported; the two engines agree that a speaker
-//! exactly at the range is not heard. The viewer path still delivers at that
-//! distance (`ChatModule.cs` 451); that difference is pin behaviour to keep
-//! and is not a script-listen tolerance.
+//! recorded on P4.7 and is not ported. The recording carries an actual
+//! YEngine listener beside the Phlox one: it hears the just-inside say and
+//! misses the say at exactly the 20 m range, so both engines' agreement on
+//! the exact range is in the file, not only argued. The viewer path still
+//! delivers at that distance (`ChatModule.cs` 451); that difference is pin
+//! behaviour to keep and is not a script-listen tolerance.
 //!
 //! What is not here, and where it comes from: `llListen`, `llListenControl`,
 //! `llListenRemove` and `osListenRegex` are P4.F3.3 (Q366); removal and the
@@ -852,6 +854,14 @@ mod tests {
         fills: Vec<(i64, i64, i64)>,
         listens: String,
         queue: String,
+        // The YEngine listener observation (the review's FIX 5): an actual YEngine
+        // listener registered through the core WorldComm module heard the
+        // just-inside say and missed the say at exactly the range.
+        yscript_hash: String,
+        ylistener: Placed,
+        y_speakers: Vec<Placed>,
+        y_chats: Vec<ChatLine>,
+        y_heard: Vec<Heard>,
     }
 
     impl Recording {
@@ -882,6 +892,12 @@ mod tests {
         let mut fills: Vec<(i64, i64, i64)> = Vec::new();
         let mut listens = None;
         let mut queue = None;
+        // The YEngine listener observation (the review's FIX 5).
+        let mut yscript_hash = None;
+        let mut ylistener = None;
+        let mut y_speakers: Vec<Placed> = Vec::new();
+        let mut y_chats: Vec<ChatLine> = Vec::new();
+        let mut y_heard: Vec<Heard> = Vec::new();
         for line in text.lines() {
             let words: Vec<&str> = line.split(' ').collect();
             match words.as_slice() {
@@ -962,6 +978,31 @@ mod tests {
                 )),
                 ["listens", total] => listens = Some((*total).to_owned()),
                 ["queue", left] => queue = Some((*left).to_owned()),
+                // The YEngine listener observation (the review's FIX 5).
+                ["yscript", hash] => yscript_hash = Some((*hash).to_owned()),
+                ["ylistener", name, id, "owner", _owner, "at", ..] => {
+                    ylistener = Some(Placed {
+                        name: (*name).to_owned(),
+                        id: id.parse().unwrap(),
+                        at: position(&words[6..]),
+                    });
+                }
+                ["yspeaker", name, id, "at", ..] => y_speakers.push(Placed {
+                    name: (*name).to_owned(),
+                    id: id.parse().unwrap(),
+                    at: position(&words[4..]),
+                }),
+                ["ychat", speaker, channel, hex] => y_chats.push(ChatLine {
+                    speaker: (*speaker).to_owned(),
+                    channel: channel.parse().unwrap(),
+                    message: unhex(hex),
+                }),
+                ["yheard", channel, name, key, hex] => y_heard.push(Heard {
+                    channel: channel.parse().unwrap(),
+                    name: (*name).to_owned(),
+                    key: (*key).to_owned(),
+                    message: unhex(hex),
+                }),
                 _ => panic!("unknown line in listens.txt: {line}"),
             }
         }
@@ -980,6 +1021,12 @@ mod tests {
             fills,
             listens: listens.expect("the recording has no listen count"),
             queue: queue.expect("the recording has no queue result"),
+            // The YEngine listener observation (the review's FIX 5).
+            yscript_hash: yscript_hash.expect("the recording has no YEngine script hash"),
+            ylistener: ylistener.expect("the recording has no YEngine listener"),
+            y_speakers,
+            y_chats,
+            y_heard,
         }
     }
 
@@ -991,12 +1038,14 @@ mod tests {
         let detect = include_str!("../../../fixtures/script-oracle/detect.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/listens.lsl");
+        let yscript = include_str!("../../../fixtures/script-oracle/ylistens.lsl");
         assert_eq!(
             sha256(format!("{defaults}{flood}{detect}{listens}").as_bytes()),
             digest.trim()
         );
         let rec = parse(listens);
         assert_eq!(rec.script_hash, sha256(script.as_bytes()));
+        assert_eq!(rec.yscript_hash, sha256(yscript.as_bytes()));
         rec
     }
 
@@ -1143,6 +1192,76 @@ mod tests {
         assert!(
             distance(inside.at, listener_at) < say_range,
             "the Inside speaker is not inside the range"
+        );
+
+        // The YEngine observation: an actual YEngine listener, registered through
+        // the core WorldComm module, heard the just-inside say and missed the say
+        // at exactly the range - the delivery predicate WorldCommModule.TryEnqueueMessage
+        // applies (WorldCommModule.cs 687-743, the strict test at 737). Both
+        // engines agree a speaker exactly at the range is not heard, as the row
+        // requires.
+        assert_eq!(rec.ylistener.name, "YListener");
+        let yinside = rec
+            .y_speakers
+            .iter()
+            .find(|speaker| speaker.name == "YInside")
+            .expect("the recording has no YInside speaker");
+        let yedge = rec
+            .y_speakers
+            .iter()
+            .find(|speaker| speaker.name == "YEdge")
+            .expect("the recording has no YEdge speaker");
+        // The script registers the one open listen on the YEngine channel.
+        let yscript = include_str!("../../../fixtures/script-oracle/ylistens.lsl");
+        assert!(
+            yscript.contains("llListen(41, \"\", NULL_KEY, \"\");"),
+            "the YEngine script does not register the plain listen"
+        );
+        // The geometry is the Phlox run's: YInside just inside, YEdge exactly at
+        // the say range, from the YEngine listener.
+        assert_eq!(
+            distance(yedge.at, rec.ylistener.at),
+            say_range,
+            "the YEdge speaker is not exactly at the range"
+        );
+        assert!(
+            distance(yinside.at, rec.ylistener.at) < say_range,
+            "the YInside speaker is not inside the range"
+        );
+        // The scene carried both says.
+        assert!(
+            rec.y_chats.iter().any(|chat| chat.speaker == "YInside"
+                && chat.channel == 41
+                && chat.message == "just inside"),
+            "the scene never carried the YInside say"
+        );
+        assert!(
+            rec.y_chats.iter().any(|chat| chat.speaker == "YEdge"
+                && chat.channel == 41
+                && chat.message == "at the edge"),
+            "the scene never carried the YEdge say"
+        );
+        // The listener heard exactly the inside say, with the four arguments, and
+        // missed the say at exactly the range.
+        assert_eq!(
+            rec.y_heard.len(),
+            1,
+            "the YEngine listener heard more or fewer than the one say"
+        );
+        let yheard = &rec.y_heard[0];
+        assert_eq!(yheard.channel, 41);
+        assert_eq!(yheard.name, "YInside");
+        assert_eq!(yheard.key, yinside.id.to_string());
+        assert_eq!(yheard.message, "just inside");
+        assert!(
+            rec.y_chats.iter().any(|chat| chat.speaker == yheard.name
+                && chat.channel == yheard.channel
+                && chat.message == yheard.message),
+            "the YEngine listener heard a say the scene never carried"
+        );
+        assert!(
+            !rec.y_heard.iter().any(|line| line.name == "YEdge"),
+            "the YEngine listener heard the say at exactly the range"
         );
 
         // The rate cap: the burst of 25 meets one window, 20 are delivered and
@@ -1526,10 +1645,8 @@ mod tests {
             "a filter at the bound was refused"
         );
         assert!(
-            ferroan_diag::metrics()
-                .lines()
-                .any(|line| line.starts_with(
-                    r#"ferroan_limit_hits_total{limit="script.listen-filter-bytes""#)),
+            ferroan_diag::metrics().lines().any(|line| line
+                .starts_with(r#"ferroan_limit_hits_total{limit="script.listen-filter-bytes""#)),
             "the refusal left no readout"
         );
     }
@@ -1544,7 +1661,13 @@ mod tests {
         let host = Uuid::from_u128(0xa00);
         let speaker = Uuid::from_u128(0xb00);
         assert!(manager.add(item, host, 1, "", Uuid::nil(), "") > 0);
-        let places = |key: Uuid| if key == host { Some([0.0_f32; 3]) } else { None };
+        let places = |key: Uuid| {
+            if key == host {
+                Some([0.0_f32; 3])
+            } else {
+                None
+            }
+        };
         let mut sink = ReplaySink::new();
         fn chat<'a>(name: &'a str, message: &'a str, speaker: Uuid) -> Chat<'a> {
             Chat {
@@ -1559,18 +1682,13 @@ mod tests {
         let long = "a".repeat(LISTEN_TEXT_BYTES + 1);
         manager.deliver_chat(&chat("Named", &long, speaker), &places, &mut sink);
         manager.deliver_chat(&chat(&long, "hello", speaker), &places, &mut sink);
-        assert!(
-            sink.delivered.is_empty(),
-            "an oversized line was delivered"
-        );
+        assert!(sink.delivered.is_empty(), "an oversized line was delivered");
         let at_cap = "a".repeat(LISTEN_TEXT_BYTES);
         manager.deliver_chat(&chat("Named", &at_cap, speaker), &places, &mut sink);
         assert_eq!(sink.delivered.len(), 1, "a line at the bound was dropped");
         assert!(
-            ferroan_diag::metrics()
-                .lines()
-                .any(|line| line.starts_with(
-                    r#"ferroan_limit_hits_total{limit="script.listen-text-bytes""#)),
+            ferroan_diag::metrics().lines().any(|line| line
+                .starts_with(r#"ferroan_limit_hits_total{limit="script.listen-text-bytes""#)),
             "the drop left no readout"
         );
     }

@@ -330,14 +330,9 @@ pub fn deliver_script_say(
             packet.chat_data.position.y,
             packet.chat_data.position.z,
         ];
-        router.deliver_object_say(
-            source,
-            channel,
-            &name,
-            &text,
-            position,
-            &|key| places.get(&key).copied(),
-        );
+        router.deliver_object_say(source, channel, &name, &text, position, &|key| {
+            places.get(&key).copied()
+        });
     }
     Ok(packet)
 }
@@ -864,10 +859,8 @@ mod tests {
         }
         assert_eq!(router.add(item, host, 65, "", Uuid::nil(), ""), -1);
         assert!(
-            ferroan_diag::metrics()
-                .lines()
-                .any(|line| line.starts_with(
-                    r#"ferroan_limit_hits_total{limit="script.listen-per-script""#)),
+            ferroan_diag::metrics().lines().any(|line| line
+                .starts_with(r#"ferroan_limit_hits_total{limit="script.listen-per-script""#)),
             "the refusal left no readout"
         );
     }
