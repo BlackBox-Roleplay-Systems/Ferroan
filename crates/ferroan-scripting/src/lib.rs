@@ -57,7 +57,10 @@
 //! injected wake passes.
 //! [`ScriptThread::run_quanta`] runs one slice on that thread.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
-//! oldest first.
+//! oldest first. [`DetectVars`] holds the detect records one posted event
+//! carries: a touch event carries one record and a link message the empty
+//! array, and an out-of-range read answers the invalid defaults, touch face
+//! −1 and touch ST and UV (−1, −1, 0) (P4.5).
 //! The memory account runs on that thread. Ordinary evaluation installs the
 //! memory functions, and the mailbox copies a source only after its one slot
 //! is free. The script stats account runs there too:
@@ -83,6 +86,11 @@ mod thread;
 mod tokenize;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
+pub use detect::{
+    DETECT_TYPE_ACTIVE, DETECT_TYPE_AGENT, DETECT_TYPE_OS_NPC, DETECT_TYPE_PASSIVE,
+    DETECT_TYPE_SCRIPTED, DetectRecord, DetectVars, NIL_KEY, TOUCH_INVALID_FACE,
+    TOUCH_INVALID_TEXCOORD,
+};
 pub use executor::{
     CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost, MemoryPair,
     QUANTA_RESUMES, QuantaRun, admit_source_len,

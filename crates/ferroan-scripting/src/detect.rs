@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The P4.19a detect recording and the P4.5 match against it.
+//! The detect parameters of one posted event (P4.5) and the P4.19a recording
+//! they are matched against.
 //!
 //! `fixtures/script-oracle/detect.txt` is written by `tools/script-oracle`
 //! (P4.19): a real Phlox engine at the pin ran P4.5's detect script, a touch
@@ -10,17 +11,179 @@
 //! that one run: the detect record each posted event holds, and what the
 //! script's `llDetected*` getters read of it.
 //!
-//! P4.5 (Q239) implements the detect parameters against this file, and its
-//! expected values are the recording. This test matches the file now: the
-//! digest covers it, the script hash ties it to `detect.lsl`, one touch
-//! carries one detect record and the link message an empty array, the
-//! script's touch reads are the record's keys and link numbers exactly, and
-//! the out-of-range reads of the empty array are face −1 and touch ST and UV
-//! (−1, −1, 0). Ferroan's own detect records come with P4.5; until then this
-//! is the recording side of the match.
+//! [`DetectVars`] is the detect array one posted event carries: the
+//! `DetectVariables[]` Phlox stores on the posted event (`PostedEvent.cs` 22,
+//! filled by `ConvertDetectParams`, `PhloxEngine.cs` 2477–2510, under the
+//! `EventParams` shape at `Helpers.cs` 323). A touch event carries one
+//! [`DetectRecord`] and a link message carries the empty array.
+//! [`DetectRecord`] holds the fields the row and the recording name, with the
+//! `DetectParams` defaults (`Helpers.cs` 95–164): nil keys, link number 0,
+//! and the invalid touch surface — face −1 and touch ST and UV (−1, −1, 0).
+//! The other `DetectParams` fields (name, position, rotation, velocity, grab,
+//! normal, binormal, touch position, type and damage) come with the rows that
+//! exercise them (P4.8, P4.20, stage 2); the five `Type` flag constants are
+//! here, but the `Type` field and the `llDetectedType` that reads it are not.
+//!
+//! The getters follow `GetDetect` (`LSLSystemAPI.cs` 5196–5211): an index
+//! outside `0 <= n < len` answers the invalid record — touch face −1 and
+//! touch ST and UV (−1, −1, 0), nil keys, link number 0 — which is what the
+//! script read of the link message's empty array in the recording. The
+//! script-visible `llDetected*` functions are stage 2; this is the data and
+//! the read rule under them. The index comes from a script, so it is checked
+//! before it is used, and no read panics.
+//!
+//! The tests match the recording, and in both the expected values are the
+//! recording, not the cited lines:
+//! `the_detect_recording_matches_the_p4_19a_row` (P4.19a, Q257) checks what
+//! Phlox posted and what the script read of it, and
+//! `the_ferroan_detect_parameters_match_the_p4_19a_recording` (P4.5, Q239)
+//! runs Ferroan's own records and getters against the same file.
 
-#![cfg(test)]
+/// `UUID.Zero.ToString()`: the nil key. An out-of-range `llDetectedKey` and
+/// `llDetectedOwner` answer it — `GetDetect`'s invalid record has null keys,
+/// and the getters fall back to `UUID.Zero.ToString()`
+/// (`LSLSystemAPI.cs` 5207–5216).
+pub const NIL_KEY: &str = "00000000-0000-0000-0000-000000000000";
 
+/// `TOUCH_INVALID_FACE` (−1): the touch face of an out-of-range read, and the
+/// `DetectParams` default (`Helpers.cs` 163).
+pub const TOUCH_INVALID_FACE: i32 = -1;
+
+/// `TOUCH_INVALID_TEXCOORD`: the touch ST and UV of an out-of-range read, and
+/// the `DetectParams` default (`Helpers.cs` 158, 162).
+pub const TOUCH_INVALID_TEXCOORD: [f32; 3] = [-1.0, -1.0, 0.0];
+
+/// `DetectParams.Type` flags (`Helpers.cs` 97–101). `llDetectedType` reads
+/// them; the field and that getter come with the rows that exercise them.
+pub const DETECT_TYPE_AGENT: i32 = 1;
+/// `DetectParams.Type`, the prim is active.
+pub const DETECT_TYPE_ACTIVE: i32 = 2;
+/// `DetectParams.Type`, the prim is passive.
+pub const DETECT_TYPE_PASSIVE: i32 = 4;
+/// `DetectParams.Type`, the prim is scripted.
+pub const DETECT_TYPE_SCRIPTED: i32 = 8;
+/// `DetectParams.Type`, an OpenSimulator NPC.
+pub const DETECT_TYPE_OS_NPC: i32 = 0x0100_0000;
+
+/// One detect record: the fields the P4.5 row and the P4.19a recording name,
+/// from the Phlox `DetectVariables` that `ConvertDetectParams` fills
+/// (`PhloxEngine.cs` 2477–2510). The keys are the canonical UUID text Phlox
+/// stores (`Key.ToString()` and its two neighbours at 2486–2494), and the
+/// positions are the `float` triples the grab carried.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetectRecord {
+    /// The detected object's or agent's key.
+    pub key: String,
+    /// The owner of the detected object, or the touching agent's own key.
+    pub owner: String,
+    /// The group captured with the event.
+    pub group: String,
+    /// The link number of the detected prim within its linkset.
+    pub link_number: i32,
+    /// The touched face, or [`TOUCH_INVALID_FACE`].
+    pub touch_face: i32,
+    /// The touch ST on that face, or [`TOUCH_INVALID_TEXCOORD`].
+    pub touch_st: [f32; 3],
+    /// The touch UV on that face, or [`TOUCH_INVALID_TEXCOORD`].
+    pub touch_uv: [f32; 3],
+}
+
+impl Default for DetectRecord {
+    /// The `DetectParams` constructor (`Helpers.cs` 103–116) with
+    /// `initializeSurfaceTouch` (156–164): nil keys, link number 0, touch
+    /// face −1 and touch ST and UV (−1, −1, 0). The same values an
+    /// out-of-range read answers, `InvalidDetect` (`LSLSystemAPI.cs`
+    /// 5207–5214) and the getters' nil-key fallback together.
+    fn default() -> Self {
+        Self {
+            key: NIL_KEY.to_owned(),
+            owner: NIL_KEY.to_owned(),
+            group: NIL_KEY.to_owned(),
+            link_number: 0,
+            touch_face: TOUCH_INVALID_FACE,
+            touch_st: TOUCH_INVALID_TEXCOORD,
+            touch_uv: TOUCH_INVALID_TEXCOORD,
+        }
+    }
+}
+
+/// The detect records one posted event carries, the `DetectVariables[]` on
+/// Phlox's `PostedEvent` (`PostedEvent.cs` 22). A touch event carries one
+/// record and a link message the empty array (P4.5). The rows that post the
+/// other kinds (P4.8 sensors, P4.20 touch and collision) build what they
+/// carry from this type.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DetectVars(Vec<DetectRecord>);
+
+impl DetectVars {
+    /// The empty array: what a link message posts.
+    pub fn empty() -> Self {
+        Self(Vec::new())
+    }
+
+    /// The one-record array: what a touch posts.
+    pub fn one(record: DetectRecord) -> Self {
+        Self(vec![record])
+    }
+
+    /// How many records the event carries.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// The event carries no record, as a link message's array is empty.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The record at `n`, or `None` when `n` is outside the array. This is
+    /// `GetDetect`'s range (`LSLSystemAPI.cs` 5199): `0 <= n < len`. The
+    /// index comes from a script, so it is checked here and never used raw.
+    pub fn get(&self, n: i32) -> Option<&DetectRecord> {
+        usize::try_from(n).ok().and_then(|index| self.0.get(index))
+    }
+
+    /// `llDetectedKey` (`LSLSystemAPI.cs` 5215): the record's key, or
+    /// [`NIL_KEY`] out of range.
+    pub fn key(&self, n: i32) -> &str {
+        self.get(n).map_or(NIL_KEY, |record| record.key.as_str())
+    }
+
+    /// `llDetectedOwner` (`LSLSystemAPI.cs` 5216): the record's owner, or
+    /// [`NIL_KEY`] out of range.
+    pub fn owner(&self, n: i32) -> &str {
+        self.get(n).map_or(NIL_KEY, |record| record.owner.as_str())
+    }
+
+    /// `llDetectedLinkNumber` (`LSLSystemAPI.cs` 5247): the record's link
+    /// number, or 0 out of range.
+    pub fn link_number(&self, n: i32) -> i32 {
+        self.get(n).map_or(0, |record| record.link_number)
+    }
+
+    /// `llDetectedTouchFace` (`LSLSystemAPI.cs` 5249): the record's face, or
+    /// [`TOUCH_INVALID_FACE`] out of range.
+    pub fn touch_face(&self, n: i32) -> i32 {
+        self.get(n)
+            .map_or(TOUCH_INVALID_FACE, |record| record.touch_face)
+    }
+
+    /// `llDetectedTouchST` (`LSLSystemAPI.cs` 5252): the record's ST, or
+    /// [`TOUCH_INVALID_TEXCOORD`] out of range.
+    pub fn touch_st(&self, n: i32) -> [f32; 3] {
+        self.get(n)
+            .map_or(TOUCH_INVALID_TEXCOORD, |record| record.touch_st)
+    }
+
+    /// `llDetectedTouchUV` (`LSLSystemAPI.cs` 5253): the record's UV, or
+    /// [`TOUCH_INVALID_TEXCOORD`] out of range.
+    pub fn touch_uv(&self, n: i32) -> [f32; 3] {
+        self.get(n)
+            .map_or(TOUCH_INVALID_TEXCOORD, |record| record.touch_uv)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
