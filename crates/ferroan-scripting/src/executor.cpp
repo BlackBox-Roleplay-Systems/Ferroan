@@ -33,6 +33,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include "Luau/Script.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -102,6 +103,29 @@ void write_cstr(char *err, size_t cap, const char *msg) {
 // the default-script run all install it, so `ll.GetMemoryLimit` is the default
 // on a base state and on a running script.
 void populate_memory(IEnvironment &, lua_State *);
+
+} // namespace
+
+// The process-wide limit reporter (ferroan_executor.h). Rust installs it
+// before the first call that runs a script; the shim calls it on the thread
+// that runs the script when a native bound inside the shim refuses. The
+// atomic makes the store and the load defined even if the two ever overlap.
+static std::atomic<FerroanLimitReport> g_limit_report{nullptr};
+
+extern "C" void ferroan_executor_set_limit_report(FerroanLimitReport report) {
+    g_limit_report.store(report);
+}
+
+namespace {
+
+// Report one native bound refusal. A hit before the reporter is installed is
+// not reported; every Rust wrapper installs it before its first shim call.
+void report_native_limit(uint64_t configured, uint64_t observed) {
+    FerroanLimitReport report = g_limit_report.load();
+    if (report != nullptr) {
+        report(configured, observed);
+    }
+}
 
 } // namespace
 
@@ -623,9 +647,11 @@ bool is_stat_digit(char c) { return c >= '0' && c <= '9'; }
 // NaN ("0e999999" became 0 * infinity). The conversion here is exact: the
 // digits accumulate into a base-2^32 big integer, two magnitude
 // short-circuits (past 10^309 is infinity, below 10^-325 is zero, each with
-// a factor of five of margin) keep the exact work bounded by the digit
-// count — which the script's memory account bounds — and the round-half-even
+// a factor of five of margin) bound the value's work, and the round-half-even
 // decision, the subnormals and the overflow are exact integer comparisons.
+// The accumulation is quadratic in the digit count, so the count itself is
+// bounded before any of it runs: parse_stat_double refuses an element past
+// kStatDigitBudget digits and reports it on script.stat-digits.
 namespace stat_exact {
 
 struct bigint {
@@ -948,6 +974,14 @@ double bits_to_double(uint64_t bits) {
 
 }  // namespace stat_exact
 
+// The digit budget of one string element (script.stat-digits,
+// docs/LIMITS.md). The exact conversion is quadratic in the digit count, so
+// the count is bounded before the work starts: an element that would collect
+// more digits than this is refused and reported, not converted. 4,096 is the
+// same number as `yengine.string-chars`, so an element that came from a
+// source string literal can never reach it; only a runtime-built string can.
+constexpr size_t kStatDigitBudget = 4096;
+
 // Convert.ToDouble of one string element. The grammar is the .NET 10 probe
 // under the culture the oracle harness runs, recorded in docs/found/Q358.md:
 // surrounding ASCII whitespace is trimmed (.NET trims Unicode whitespace;
@@ -960,10 +994,11 @@ double bits_to_double(uint64_t bits) {
 // "3\0" and "3 \0" are the number, its "3\0x" and "0x10\0" are not, and the
 // keyword path above refuses every NUL form the probe lists. A string that
 // does not parse returns false, and the caller drops it the way the pin's
-// catch drops it. The digit run accumulates exactly into a big integer and
-// the conversion rounds it the way the pin's runtime rounds the full digit
-// string (the stat_exact block above; the 2026-12-08 probe in
-// docs/found/Q358.md).
+// catch drops it — which is also what an element past kStatDigitBudget
+// digits gets, after script.stat-digits reports it. The digit run accumulates
+// exactly into a big integer and the conversion rounds it the way the pin's
+// runtime rounds the full digit string (the stat_exact block above; the
+// 2026-12-08 probe in docs/found/Q358.md).
 bool parse_stat_double(const char *text, size_t len, double *out) {
     size_t begin = 0;
     while (begin < len && is_stat_space(text[begin])) {
@@ -996,10 +1031,19 @@ bool parse_stat_double(const char *text, size_t len, double *out) {
     std::vector<char> digits;
     bool saw_digit = false;
     int64_t scale = 0;
+    // Digits past the budget: counted, never collected. The walk still runs
+    // to the end so the report can name the element's full digit count, and
+    // the refusal happens after the grammar checks below, so a string that
+    // would not parse anyway is refused without a report.
+    size_t past_budget = 0;
     if (p < n && is_stat_digit(s[p])) {
         while (p < n) {
             if (is_stat_digit(s[p])) {
-                digits.push_back(s[p]);
+                if (digits.size() < kStatDigitBudget) {
+                    digits.push_back(s[p]);
+                } else {
+                    past_budget += 1;
+                }
                 saw_digit = true;
                 p += 1;
             } else if (s[p] == ',') {
@@ -1014,7 +1058,11 @@ bool parse_stat_double(const char *text, size_t len, double *out) {
         p += 1;
         bool fraction_digit = false;
         while (p < n && is_stat_digit(s[p])) {
-            digits.push_back(s[p]);
+            if (digits.size() < kStatDigitBudget) {
+                digits.push_back(s[p]);
+            } else {
+                past_budget += 1;
+            }
             scale -= 1;
             saw_digit = true;
             fraction_digit = true;
@@ -1058,6 +1106,17 @@ bool parse_stat_double(const char *text, size_t len, double *out) {
     }
     if (p != n || !saw_digit) {
         // Trailing junk ("1 000", "1;000", "0x10") or no digit at all.
+        return false;
+    }
+    if (past_budget != 0) {
+        // The element's digit count crossed kStatDigitBudget, so the exact
+        // conversion's quadratic work would run on a script-built string.
+        // Refuse it here — before any bigint work — the way an unparsable
+        // string is refused, and report the hit (script.stat-digits). The
+        // observed value is the full digit count the element collected.
+        report_native_limit(kStatDigitBudget,
+                            static_cast<uint64_t>(kStatDigitBudget) +
+                                static_cast<uint64_t>(past_budget));
         return false;
     }
     // The exact conversion. Leading zero digits do not change the value;

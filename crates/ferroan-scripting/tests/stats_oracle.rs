@@ -459,3 +459,62 @@ fn the_nul_decimal_forms_match_the_net_probe() {
     );
     worker.stop().unwrap();
 }
+
+/// The refusals `ferroan_diag::metrics` counts for one id, the shape the
+/// region tests read (simulation.rs). Zero when the id has no row yet.
+fn refuse_count(metrics: &str, id: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    for line in metrics.lines() {
+        if let Some(count) = line.strip_prefix(&prefix) {
+            return count.trim().parse().unwrap_or(0);
+        }
+    }
+    0
+}
+
+/// The digit budget of the exact conversion, `script.stat-digits`
+/// (kStatDigitBudget in executor.cpp, docs/LIMITS.md). The accumulation is
+/// quadratic in the collected digit count, so an element past the budget is
+/// refused before the work and reported; an element at the budget still
+/// converts. The two elements below sit either side of 4,096 digits and carry
+/// the same exponent, so the only difference the port can see is the budget.
+/// The exponent -4065 is inside the scale window both magnitude short-circuits
+/// leave at 4,096 digits (scale -4420 through -3787) and puts the value at
+/// about 2×10^30, inside the row's single float cast (LSLSystemAPI.cs 16436):
+/// the at-budget element converts to a finite ~2e30 (SUM over 1e29 and under
+/// 1e31, NUM_COUNT 2), the over-budget one is dropped the way an unparsable
+/// string is (SUM stays 2, NUM_COUNT 1) — an inf or a second magnitude would
+/// fail the band, and a drop would fail it too. Operation 6 is LIST_STAT_SUM
+/// and 8 is LIST_STAT_NUM_COUNT (DefaultConstants.cs 583 and 585 at the pin).
+/// The two calls that carry the over-budget element each refuse it once, so
+/// the counter rises by exactly 2 — the refusal leaves a readout, and the
+/// at-budget element leaves none.
+#[test]
+fn the_digit_budget_refuses_an_element_past_it_and_reports() {
+    const SLUA: &[u8] = b"local at = \"1\" .. string.rep(\"9\", 4095) .. \"e-4065\"\n\
+        local over = \"1\" .. string.rep(\"9\", 4096) .. \"e-4065\"\n\
+        local a = ll.ListStatistics(6, {at, 2})\n\
+        local o = ll.ListStatistics(6, {over, 2})\n\
+        local ca = ll.ListStatistics(8, {at, 2})\n\
+        local co = ll.ListStatistics(8, {over, 2})\n\
+        if a > 1e29 and a < 1e31 and o == 2 and ca == 2 and co == 1 then\n\
+            ll.Say(0, \"budget-ok\")\n\
+        else\n\
+            ll.Say(0, \"budget-bad \" .. tostring(a) .. \" \" .. tostring(o) .. \" \" .. tostring(ca) .. \" \" .. tostring(co))\n\
+        end";
+    let before = refuse_count(&ferroan_diag::metrics(), ferroan_diag::SCRIPT_STAT_DIGITS);
+    let mut worker = ScriptThread::start().unwrap();
+    let (said, _) = worker
+        .run_script(SLUA, false)
+        .expect("the digit-budget script ran");
+    assert_eq!(said.channel, 0);
+    let message = String::from_utf8(said.message).unwrap();
+    worker.stop().unwrap();
+    assert_eq!(message, "budget-ok", "the digit budget answers differ");
+    let after = refuse_count(&ferroan_diag::metrics(), ferroan_diag::SCRIPT_STAT_DIGITS);
+    assert_eq!(
+        after,
+        before + 2,
+        "the two over-budget refusals did not report script.stat-digits"
+    );
+}

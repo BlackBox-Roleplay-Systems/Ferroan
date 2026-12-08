@@ -128,6 +128,17 @@ int ferroan_executor_quanta_resume(FerroanQuanta *script, int *status, int *yiel
 /* Frees the script. A null pointer does nothing. */
 void ferroan_executor_quanta_close(FerroanQuanta *script);
 
+/*
+ * The process-wide limit reporter for the native bounds inside the shim.
+ * The shim calls it on the thread that runs a script when such a bound
+ * refuses; `configured` is the bound and `observed` the value that crossed
+ * it. Null until set; setting it again replaces the pointer. Set it before
+ * the first call that runs a script: a refusal before that is not reported.
+ * The reporter must be thread-safe and must not call back into the shim.
+ */
+typedef void (*FerroanLimitReport)(uint64_t configured, uint64_t observed);
+void ferroan_executor_set_limit_report(FerroanLimitReport report);
+
 #ifdef __cplusplus
 }
 #endif

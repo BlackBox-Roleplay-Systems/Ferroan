@@ -221,6 +221,7 @@ pub const LSL_HTTP_HOST_BYTES: &str = "lsl-http.host-bytes";
 pub const LSL_HTTP_URL_BYTES: &str = "lsl-http.url-bytes";
 pub const LSL_HTTP_QUERY_BYTES: &str = "lsl-http.query-bytes";
 pub const SCRIPT_CHUNK_BYTES: &str = "script.chunk-bytes";
+pub const SCRIPT_STAT_DIGITS: &str = "script.stat-digits";
 pub const SCRIPT_THREAD_MAILBOX: &str = "script.thread-mailbox";
 pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
 pub const SCRIPT_SLEEP_HEAP: &str = "script.sleep-heap";
