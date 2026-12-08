@@ -108,7 +108,10 @@ mod tests {
             name: hex_bytes(words[5]),
             kind: words[7].to_owned(),
             pos: words[9..12].iter().map(|word| (*word).to_owned()).collect(),
-            grab: words[13..16].iter().map(|word| (*word).to_owned()).collect(),
+            grab: words[13..16]
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect(),
             link: words[17].to_owned(),
         }
     }
@@ -150,11 +153,15 @@ mod tests {
                 let (kind, count) = strip_tag(rest, tagged)
                     .split_once(' ')
                     .unwrap_or_else(|| panic!("a detect line counts its records: {line}"));
-                let finished = current.as_mut().expect("a detect line follows an event line");
+                let finished = current
+                    .as_mut()
+                    .expect("a detect line follows an event line");
                 finished.detect = Some((kind.to_owned(), count.parse().expect("a count")));
             } else if let Some(rest) = line.strip_prefix("record ") {
                 let record = parse_record(&format!("record {}", strip_tag(rest, tagged)));
-                let finished = current.as_mut().expect("a record line follows an event line");
+                let finished = current
+                    .as_mut()
+                    .expect("a record line follows an event line");
                 finished.records.push(record);
             } else if let Some(rest) = line.strip_prefix("arg ") {
                 let finished = current.as_mut().expect("an arg line follows an event line");
@@ -225,7 +232,10 @@ mod tests {
         let mut pin = None;
         let mut engine = None;
         let mut scripts: Vec<(String, String)> = Vec::new();
-        for line in text.lines().take_while(|line| !line.starts_with("section ")) {
+        for line in text
+            .lines()
+            .take_while(|line| !line.starts_with("section "))
+        {
             let words: Vec<&str> = line.split(' ').collect();
             match words.as_slice() {
                 ["pin", revision] => pin = Some(*revision),
@@ -306,14 +316,26 @@ mod tests {
         let start = &touch.events[1];
         assert_eq!(start.detect, Some(("TOUCH_START".to_owned(), 1)));
         assert_eq!(start.records.len(), 1);
-        assert_eq!(start.args, ["TOUCH_START 1"], "touch_start was not posted with the count 1");
+        assert_eq!(
+            start.args,
+            ["TOUCH_START 1"],
+            "touch_start was not posted with the count 1"
+        );
         let record = &start.records[0];
         assert_eq!(record.index, "0");
         assert_eq!(record.key, toucher, "the touch did not detect the toucher");
         assert_eq!(record.name, toucher_name);
         assert_eq!(record.kind, "1", "the touch did not detect an agent");
-        assert_eq!(record.pos, ["12.5", "50", "23"], "the touch did not detect the position");
-        assert_eq!(record.grab, ["0", "0", "0"], "touch_start carries a grab offset");
+        assert_eq!(
+            record.pos,
+            ["12.5", "50", "23"],
+            "the touch did not detect the position"
+        );
+        assert_eq!(
+            record.grab,
+            ["0", "0", "0"],
+            "touch_start carries a grab offset"
+        );
         assert_eq!(record.link, "0");
         assert_eq!(touch.says, ["entry", "tstart 1"]);
         assert_eq!(touch.queues, ["after 0"]);
@@ -329,7 +351,10 @@ mod tests {
             ]
         );
         assert_eq!(
-            fold.events.iter().map(|event| event.line.as_str()).collect::<Vec<_>>(),
+            fold.events
+                .iter()
+                .map(|event| event.line.as_str())
+                .collect::<Vec<_>>(),
             [
                 "STATE_ENTRY ran",
                 "TOUCH_START ran",
@@ -366,7 +391,11 @@ mod tests {
             assert_eq!(event.records[0].key, toucher);
         }
         assert_eq!(fold.says, ["entry", "tstart", "touch", "touch"]);
-        assert_eq!(fold.queues, ["after 0"], "the folded grab update was queued");
+        assert_eq!(
+            fold.queues,
+            ["after 0"],
+            "the folded grab update was queued"
+        );
 
         // ── The repeated touch held for its interval ─────────────────────────
         let repeat = parse_section(&sections[2].1, false);
@@ -384,7 +413,11 @@ mod tests {
             "the repeats are not held for the 100 ms interval and stopped by touch_end"
         );
         assert_eq!(
-            repeat.events.iter().map(|event| event.line.as_str()).collect::<Vec<_>>(),
+            repeat
+                .events
+                .iter()
+                .map(|event| event.line.as_str())
+                .collect::<Vec<_>>(),
             [
                 "STATE_ENTRY ran",
                 "TOUCH_START ran",
@@ -394,7 +427,10 @@ mod tests {
             ]
         );
         for event in &repeat.events[1..] {
-            assert!(event.detect.is_some(), "an event the script ran carries no detect count");
+            assert!(
+                event.detect.is_some(),
+                "an event the script ran carries no detect count"
+            );
             assert_eq!(event.records.len(), 1);
             assert_eq!(event.records[0].key, toucher);
         }
@@ -451,11 +487,24 @@ mod tests {
         assert_eq!(no_handler.queues, ["collide after 0", "idle after 0"]);
 
         // ── The land collision with an empty detect array ────────────────────
+        // The harness rezzed the prim at the origin and the section requires it
+        // there, so the position the ground argument is pinned to is a setup
+        // literal, not a read-back of the recording's own header line.
         let land = parse_section(&sections[4].1, false);
-        assert_eq!(land.header.len(), 1, "the land section names no prim position");
-        let prim_at = land.header[0].strip_prefix("prim at ").expect("a prim position");
         assert_eq!(
-            land.events.iter().map(|event| event.line.as_str()).collect::<Vec<_>>(),
+            land.header.len(),
+            1,
+            "the land section names no prim position"
+        );
+        assert_eq!(
+            land.header[0], "prim at 0 0 0",
+            "the prim is not at the origin"
+        );
+        assert_eq!(
+            land.events
+                .iter()
+                .map(|event| event.line.as_str())
+                .collect::<Vec<_>>(),
             ["STATE_ENTRY ran", "LAND_COLLISION ran"]
         );
         assert!(land.events[0].detect.is_none());
@@ -468,7 +517,7 @@ mod tests {
         assert!(ground.records.is_empty());
         assert_eq!(
             ground.args,
-            [format!("LAND_COLLISION {prim_at}").as_str()],
+            ["LAND_COLLISION 0 0 0"],
             "the land collision was not posted with the ground position"
         );
         assert_eq!(land.says, ["entry", "land"]);

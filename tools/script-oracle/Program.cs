@@ -1825,6 +1825,8 @@ internal static class Program
     private static Section RunLandSection(bool yengine, ref ulong now)
     {
         using var h = TouchHarness(yengine);
+        Require(h.Prim.AbsolutePosition == Vector3.Zero,
+            "the land prim is at " + h.Prim.AbsolutePosition + ", not the origin the ground argument is pinned to");
         UUID item = h.RezScript(TouchScripts[5].Source);
         var tap = new EventTap(h, item);
         if (!tap.PumpUntil(() => CountSaid(h, "entry") == 1 && h.RunStateOf(item) == "Waiting", Cap))
