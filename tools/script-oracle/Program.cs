@@ -445,7 +445,7 @@ internal static class Program
     // only literals that saturate to an infinity.
     //
     // The first zero literal in the script is the <0, 0, 0, 0> of the first
-    // case, so the pin's constant-pool dedup (TB254) gives every zero in the
+    // case, so the pin's constant-pool dedup (TB255) gives every zero in the
     // script the +0 sign the one-case replay scripts have.
     private static readonly (string Name, string Expr)[] RotCases =
     {
