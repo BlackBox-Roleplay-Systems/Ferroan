@@ -97,11 +97,11 @@ const CODEC_RESULT_UNITS: u64 = 524_288;
 /// 65,536 pairs of a 524,288-unit input is 3.4e10 code-unit conversions on the one script
 /// thread. The pin's heap cannot hold both maxima at once (a pair costs 8 bytes per slot
 /// plus 2 bytes per character of its key and value, `LSL_Types.cs` 825, 836-837 and
-/// 848-849), but it still admits some 13,800 pairs of a 262,144-unit input. This cap
-/// bounds the work one
-/// call can spend to about one drive's script time, as `script.quanta-resumes` bounds a
-/// quanta test; the scan keeps the pin's order, its last-result-wins answer and an
-/// earlier pair's throw, and the largest recorded input-codec case decodes 8 units.
+/// 848-849), but it still admits 11,397 pairs of a 262,144-unit input, about 3e9
+/// conversions. This cap bounds the work one call can spend to about one drive's script
+/// time, as `script.quanta-resumes` bounds a quanta test; the scan keeps the pin's order,
+/// its last-result-wins answer and an earlier pair's throw, and the largest recorded
+/// input-codec case decodes 10 units.
 const CODEC_DECODE_UNITS: u64 = 4_194_304;
 
 /// The route every `script.codec` refusal reports on.
