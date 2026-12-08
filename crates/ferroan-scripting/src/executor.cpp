@@ -430,13 +430,15 @@ int ll_log(lua_State *L) {
     // Phlox: (float)Math.Log(f). log(0) is -Infinity, a negative argument
     // is NaN, and NaN stays NaN. The negative branch keeps the NaN the pin
     // returns instead of the platform call's: .NET's Math.Log answers a
-    // negative argument with the managed Double.NaN constant, the positive
-    // quiet NaN (float32 0x7fc00000), while glibc's log on Linux x86-64
-    // returns the sign-set NaN (float32 0xffc00000). The pinned llLog(-1)
-    // returns 0x7fc00000, measured against the built pin's LSLSystemAPI on
-    // .NET 10.0.114 (docs/found/Q335.md, fixtures/script-oracle/expr-bits.txt),
-    // so a direct std::log would diverge from Phlox here and the
-    // substitution is the port.
+    // negative argument with its own positive quiet NaN (double
+    // 0x7ff8000000000000, float32 0x7fc00000) — not the managed Double.NaN
+    // constant, which is the sign-set 0xfff8000000000000 on these runtimes —
+    // while glibc's log on Linux x86-64 returns the sign-set NaN (float32
+    // 0xffc00000). The pinned llLog(-1) returns 0x7fc00000, measured against
+    // the built pin's LSLSystemAPI with constant and runtime arguments on
+    // runtimes 10.0.14 and 10.0.15 (docs/found/Q335.md fifth pass,
+    // fixtures/script-oracle/expr-bits.txt), so a direct std::log would
+    // diverge from Phlox here and the substitution is the port.
     float f = (float)luaL_checknumber(L, 1);
     double result = (f > 0.0f) ? std::log((double)f)
                                : ((f == 0.0f) ? -std::numeric_limits<double>::infinity()
