@@ -244,10 +244,23 @@ mod tests {
                 _ => panic!("unknown header line in touchcollision.txt: {line}"),
             }
         }
-        // The recording is of the project's Pin10 (docs/REFERENCES.md), the
-        // checkout the oracle runs, so it is tied to the reference record and
-        // not only to its own shape.
-        assert_eq!(pin, Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"));
+        // The recording is of the project's Pin10, the checkout the oracle
+        // runs. The literal is bound to the reference record itself, the way
+        // the OAR asset tests bind theirs: the fixture's pin equals the
+        // literal, and the literal is the OpenSim-Tranquillity row of
+        // docs/REFERENCES.md, so the match does not rest on the test author's
+        // transcription alone.
+        let literal = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+        assert_eq!(pin, Some(literal));
+        let references = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/REFERENCES.md"
+        ))
+        .expect("REFERENCES.md");
+        assert!(
+            references.contains(&format!("`{literal}`")),
+            "{literal} missing from REFERENCES.md"
+        );
         assert_eq!(engine, Some("InWorldz.Phlox"));
 
         // The six scripts behind the touchcollision.lsl markers are the six the
