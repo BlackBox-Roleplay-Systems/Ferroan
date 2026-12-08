@@ -1,0 +1,14 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+script f6613c6271e8bcbe13214b117e74e57a779a34948145862e3c225966bf72344f
+verdict csv.mixed 7, 1.500000, <2.500000, -3.250000, 0.000000>
+verdict dump.mixed 7|1.500000|<2.500000, -3.250000, 0.000000>
+verdict csv.empty 
+verdict dump.empty 
+verdict csv2.empty 0
+verdict csv2.ab 2 3:a 3:b
+verdict csv2.trail 2 3:a 3:
+verdict parse.drop 2 3:a 3:b
+verdict parse.keep 3 3:a 3: 3:b
+verdict spacer.drop 3 3:a 3:- 3:b
+verdict spacer.keep 5 3:a 3: 3:- 3: 3:b
