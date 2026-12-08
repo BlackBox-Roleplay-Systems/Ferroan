@@ -36,15 +36,24 @@
 //                the case name and the five-digit vector or rotation text of
 //                (string)(expr). rot.lsl and rot-cases.txt come from the same
 //                list, as for expr.
+//   rot-bits.txt The float32 bits of the twenty-two rotation cases (Q338 fix):
+//                every component of the Vector3 or Quaternion the pinned Phlox
+//                methods return, direct calls, no scene and no script. The
+//                five-digit said text cannot see an ulp, so this is what makes
+//                the port's summation orders and its divide-not-reciprocal
+//                normalize checkable, and it pins the -0 X angle the summed
+//                text cases hide. The Rust compare matches them through the
+//                scheduled entry on Linux x86-64.
 //
 // digest.txt is SHA-256 of default.txt, flood.txt, expr.txt, reset.txt and
 // rot.txt joined.
-// expr-bits.txt is not in the digest; verify compares it byte for byte. The
-// file's second line records the platform it was taken on (linux-x86_64):
-// the hardware sqrt's NaN sign is the platform's, so on another platform
-// generate keeps the committed file and verify skips the comparison.
-// --yengine stands YEngine up first, as a region running both engines does; the
-// files must not change.
+// expr-bits.txt and rot-bits.txt are not in the digest; verify compares them
+// byte for byte. expr-bits.txt's second line records the platform it was
+// taken on (linux-x86_64): the hardware sqrt's NaN sign is the platform's,
+// so on another platform generate keeps the committed file and verify skips
+// the comparison.
+// --yengine stands YEngine up first, as a region running both engines does;
+// the files must not change.
 
 using System.Collections;
 using System.Globalization;
@@ -490,6 +499,98 @@ internal static class Program
         return sb.ToString();
     }
 
+    // The twenty-two rotation cases as the float32 bits the pinned Phlox
+    // methods return (rot-bits.txt), as expr-bits.txt does for the math
+    // family. The calls are direct and the instance uninitialized: the bodies
+    // at LSLSystemAPI.cs 1389-1478 build their values from the static
+    // Vector3 and Quaternion operators and from Math/MathF and touch no
+    // instance state.
+    //
+    // The five-digit said text cannot see any of this. A one-ulp difference in
+    // the quaternion square sum, in a normalize that multiplies a reciprocal
+    // instead of dividing, or in the sign of a zero component leaves every
+    // said line unchanged, so the bits are the only recording that makes the
+    // port's three SSE decisions checkable (docs/found/Q338.md). The three
+    // llRot2Euler cases whose X angle is -0 also pin that sign: the summed
+    // text form turns -0 into +0 and cannot show it.
+    //
+    // No case answers a NaN. .NET's Atan2 and Acos carry the opposite NaN
+    // payload sign from glibc's on those inputs (docs/found/Q338.md), both
+    // render as "NaN" in every text form either engine has, and a payload bit
+    // is therefore not a difference either engine can show; the NaN case stays
+    // in rot.txt, where the text is the observable.
+    private static float[] Xyz(Vector3 v) => new[] { v.X, v.Y, v.Z };
+
+    private static float[] Xyzw(Quaternion q) => new[] { q.X, q.Y, q.Z, q.W };
+
+    private const float Sqrt2Half = 0.7071067811865476f;
+    private const float PiHalf = 1.5707963267948966f;
+
+    private static readonly (string Name, Func<Phlox.ScriptEngine.ILSLSystemAPI, float[]> Call)[]
+        RotBitCases =
+    {
+        // The three -0 X angles the summed text hides, and the two other
+        // llRot2Euler paths: the zero quaternion that runs the full path, and
+        // the m == 0 rotation that answers Vector3.Zero.
+        ("rot2euler_zero_quat", api => Xyz(api.llRot2Euler(new Quaternion(0f, 0f, 0f, 0f)))),
+        ("rot2euler_identity", api => Xyz(api.llRot2Euler(new Quaternion(0f, 0f, 0f, 1f)))),
+        ("rot2euler_z90", api => Xyz(api.llRot2Euler(new Quaternion(0f, 0f, Sqrt2Half, Sqrt2Half)))),
+        ("rot2euler_180diag", api => Xyz(api.llRot2Euler(new Quaternion(Sqrt2Half, Sqrt2Half, 0f, 0f)))),
+        ("rot2euler_m0", api => Xyz(api.llRot2Euler(new Quaternion(0.5f, 0.5f, 0f, 0f)))),
+        ("rot2euler_x90", api => Xyz(api.llRot2Euler(api.llEuler2Rot(new Vector3(PiHalf, 0f, 0f))))),
+        // The vector normalize: an input quaternion of no unit length, so the
+        // length guard, the divide and the left-to-right square sum all run.
+        ("rot2fwd_scaled", api => Xyz(api.llRot2Fwd(new Quaternion(0.3f, -0.4f, 0.15f, 0.86f)))),
+        ("rot2left_z90", api => Xyz(api.llRot2Left(new Quaternion(0f, 0f, Sqrt2Half, Sqrt2Half)))),
+        ("rot2up_identity", api => Xyz(api.llRot2Up(new Quaternion(0f, 0f, 0f, 1f)))),
+        // llRotBetween: the magnitude product of two lengths, the clamp and
+        // the axis normalize, plus the two early answers.
+        ("rotbetween_zero_pair", api => Xyzw(api.llRotBetween(Vector3.Zero, Vector3.Zero))),
+        ("rotbetween_parallel", api => Xyzw(api.llRotBetween(new Vector3(1f, 0f, 0f), new Vector3(2f, 0f, 0f)))),
+        ("rotbetween_generic", api => Xyzw(api.llRotBetween(new Vector3(1f, 2f, 3f), new Vector3(-0.5f, 0.25f, 2f)))),
+        // llEuler2Rot ends in Quaternion.Normalize, the one pairwise square
+        // sum of the four, on a rotation of no unit length.
+        ("euler2rot_z90", api => Xyzw(api.llEuler2Rot(new Vector3(0f, 0f, PiHalf)))),
+        ("euler2rot_generic", api => Xyzw(api.llEuler2Rot(new Vector3(0.3f, -1.1f, 2.2f)))),
+        // The last four are the two normalizes' orders and their divide, each
+        // on an input the search found where the other choice moves a result
+        // bit. The first two pair: Quaternion.Normalize's (x²+y²)+(z²+w²)
+        // against ((x²+y²)+z²)+w², and its divide against a reciprocal
+        // multiply. The last two do the same for Vector3.Normalize's
+        // left-to-right sum over the zero fourth lane. Without these the two
+        // orders and the two forms agree on every other case here, and a
+        // reverted port would still match the recording.
+        ("euler2rot_pairwise", api => Xyzw(api.llEuler2Rot(new Vector3(0.12621915340423584f, 0.9259252548217773f, -0.0014971954515203834f)))),
+        ("euler2rot_reciprocal", api => Xyzw(api.llEuler2Rot(new Vector3(1.0158886909484863f, 0.7627138495445251f, -2.2605390548706055f)))),
+        // llAxes2Rot's three branches and its 0.5f / sqrt form.
+        ("axes2rot_scaled", api => Xyzw(api.llAxes2Rot(new Vector3(2f, 0f, 0f), new Vector3(0f, 1f, 0f), new Vector3(0f, 0f, 1f)))),
+        ("axes2rot_xbranch", api => Xyzw(api.llAxes2Rot(new Vector3(0.9f, 0f, 0f), new Vector3(0f, -0.5f, 0f), new Vector3(0f, 0f, -0.5f)))),
+        // CreateFromAxisAngle through the instance Normalize, and its zero
+        // axis, which takes the guard and answers the zero vector.
+        ("axisangle_z90", api => Xyzw(api.llAxisAngle2Rot(new Vector3(0f, 0f, 1f), PiHalf))),
+        ("axisangle_zero_axis", api => Xyzw(api.llAxisAngle2Rot(Vector3.Zero, PiHalf))),
+        ("axisangle_pairwise", api => Xyzw(api.llAxisAngle2Rot(new Vector3(0.8102707266807556f, -1.0263676643371582f, -0.3743351697921753f), PiHalf))),
+        ("axisangle_reciprocal", api => Xyzw(api.llAxisAngle2Rot(new Vector3(-3.664957284927368f, 3.8575472831726074f, 3.718062162399292f), PiHalf))),
+    };
+
+    /// <summary>
+    /// rot-bits.txt: the pin and one case name with the lowercase hex float32
+    /// bits of every component, in list order. No scene is started.
+    /// </summary>
+    private static string RunRotBits(string revision)
+    {
+        var api = (Phlox.ScriptEngine.ILSLSystemAPI)RuntimeHelpers.GetUninitializedObject(
+            typeof(Phlox.ScriptEngine.LSLSystemAPI));
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        foreach (var (name, call) in RotBitCases)
+        {
+            var words = call(api).Select(bit => BitConverter.SingleToUInt32Bits(bit).ToString("x8"));
+            Line(sb, name + " " + string.Join(' ', words));
+        }
+        return sb.ToString();
+    }
+
     private static readonly TimeSpan Cap = TimeSpan.FromSeconds(120);
 
     private static int Main(string[] args)
@@ -515,6 +616,7 @@ internal static class Program
         string reset;
         string rot;
         string exprBits;
+        string rotBits;
         try
         {
             defaults = RunDefault(revision, yengine);
@@ -523,6 +625,7 @@ internal static class Program
             reset = RunReset(revision, yengine);
             rot = RunRot(revision, yengine);
             exprBits = RunExprBits(revision);
+            rotBits = RunRotBits(revision);
         }
         catch (Exception e)
         {
@@ -551,6 +654,7 @@ internal static class Program
             ("rot.txt", rotBytes),
             ("rot.lsl", utf8.GetBytes(RotScript())),
             ("rot-cases.txt", utf8.GetBytes(RotCasesText())),
+            ("rot-bits.txt", utf8.GetBytes(rotBits)),
             ("digest.txt", utf8.GetBytes(digest)),
         };
 
