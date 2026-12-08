@@ -187,6 +187,8 @@ impl DetectVars {
 mod tests {
     use std::collections::BTreeMap;
 
+    use super::{DetectRecord, DetectVars, NIL_KEY, TOUCH_INVALID_FACE, TOUCH_INVALID_TEXCOORD};
+
     fn sha256(bytes: &[u8]) -> String {
         use sha2::{Digest, Sha256};
         Sha256::digest(bytes)
@@ -231,6 +233,54 @@ mod tests {
             value(parts.next()),
             value(parts.next()),
         ]
+    }
+
+    /// The message bytes of a `said` line.
+    fn unhex(hex: &str) -> String {
+        let bytes: Vec<u8> = hex
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| {
+                let digit = |c: u8| match c {
+                    b'0'..=b'9' => c - b'0',
+                    b'a'..=b'f' => c - b'a' + 10,
+                    _ => panic!("not hex: {}", String::from_utf8_lossy(pair)),
+                };
+                (digit(pair[0]) << 4) | digit(pair[1])
+            })
+            .collect();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    /// The distance in representable f32 steps between two floats, across the
+    /// sign boundary: the section 4 ulp compare.
+    fn ulps_between(got: f32, want: f32) -> u32 {
+        fn ordered(bits: u32) -> i64 {
+            // A negative float counts the other way, so flip its bits to keep
+            // the order monotonic, and place the positives above all of them.
+            if bits & 0x8000_0000 != 0 {
+                i64::from(!bits)
+            } else {
+                i64::from(bits) + (1_i64 << 31)
+            }
+        }
+        let difference = ordered(got.to_bits()) - ordered(want.to_bits());
+        difference.unsigned_abs() as u32
+    }
+
+    /// Section 4's float rule as this row applies it: a position float is
+    /// compared as a named ulp count, never as a residual measured from
+    /// Ferroan. The recording's ST and UV are the harness's own `float`
+    /// literals dumped with "R", which round-trips an f32 exactly, and they
+    /// are parsed back here from the same text, so the named count is zero
+    /// and the compare is equality: the bits must be equal.
+    const POSITION_ULPS: u32 = 0;
+
+    fn position_matches(got: [f32; 3], want: [f32; 3]) -> bool {
+        got.iter()
+            .copied()
+            .zip(want)
+            .all(|(g, w)| ulps_between(g, w) == POSITION_ULPS)
     }
 
     /// P4.19a's detect recording against the row: what Phlox posted, what the
@@ -410,5 +460,207 @@ mod tests {
             "the link owner is not a key: {link_owner}"
         );
         assert!(read("link linknum").parse::<i64>().is_ok());
+    }
+
+    /// P4.5 (Q239): Ferroan's own detect parameters against the P4.19a
+    /// recording. The recording is a capture: the pin's Phlox ran P4.5's
+    /// script, the touch came through the scene's own grab path, and the
+    /// script said what its `llDetected*` getters read. This test builds the
+    /// two events the row names — a touch with the one record the grab
+    /// carried, and a link message with the empty array — and runs Ferroan's
+    /// getters over them. The expected values are the recording's, not copied
+    /// out of the cited lines; the row itself states the out-of-range face,
+    /// ST and UV the recording's link reads carry.
+    #[test]
+    fn the_ferroan_detect_parameters_match_the_p4_19a_recording() {
+        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
+        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let text = include_str!("../../../fixtures/script-oracle/detect.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        let script = include_str!("../../../fixtures/script-oracle/detect.lsl");
+
+        // The digest covers the whole recording set, and the run is of this script.
+        assert_eq!(
+            sha256(format!("{defaults}{flood}{text}").as_bytes()),
+            digest.trim()
+        );
+
+        let mut pin = None;
+        let mut engine = None;
+        let mut script_hash = None;
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut recorded: Option<DetectRecord> = None;
+        let mut said: Vec<(i64, String)> = Vec::new();
+        for line in text.lines() {
+            let words: Vec<&str> = line.split(' ').collect();
+            match words.as_slice() {
+                ["pin", value] => pin = Some(*value),
+                ["engine", value] => engine = Some(*value),
+                ["script", hash] => script_hash = Some(*hash),
+                ["detect", event, count] => {
+                    let previous = counts.insert(*event, count.parse().unwrap());
+                    assert_eq!(previous, None, "the recording counts {event} twice");
+                }
+                [
+                    "detect",
+                    event,
+                    index,
+                    "key",
+                    key,
+                    "owner",
+                    owner,
+                    "group",
+                    group,
+                    "linknum",
+                    linknum,
+                    "face",
+                    face,
+                    "st",
+                    st,
+                    "uv",
+                    uv,
+                ] => {
+                    // The one record of the run is the touch's; the link
+                    // message holds none.
+                    assert_eq!((*event, *index), ("TOUCH_START", "0"));
+                    assert!(recorded.is_none(), "the recording holds two records");
+                    recorded = Some(DetectRecord {
+                        key: (*key).to_owned(),
+                        owner: (*owner).to_owned(),
+                        group: (*group).to_owned(),
+                        link_number: linknum.parse().unwrap(),
+                        touch_face: face.parse().unwrap(),
+                        touch_st: triple(st),
+                        touch_uv: triple(uv),
+                    });
+                }
+                ["said", channel, hex] => said.push((channel.parse().unwrap(), unhex(hex))),
+                ["prim" | "toucher" | "event" | "queue", ..] => {}
+                _ => panic!("unknown line in detect.txt: {line}"),
+            }
+        }
+
+        // The run is the pin's Phlox on P4.5's script: Pin10 (D157).
+        assert_eq!(pin, Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"));
+        assert_eq!(engine, Some("InWorldz.Phlox"));
+        assert_eq!(script_hash, Some(sha256(script.as_bytes()).as_str()));
+
+        // A touch event carries one detect record; a link message the empty array.
+        assert_eq!(
+            counts.get("TOUCH_START"),
+            Some(&1),
+            "the touch does not carry one record"
+        );
+        assert_eq!(
+            counts.get("LINK_MESSAGE"),
+            Some(&0),
+            "the link message is not empty"
+        );
+        let touch = DetectVars::one(recorded.expect("the recording's touch record"));
+        let link = DetectVars::empty();
+        assert_eq!(touch.len(), 1);
+        assert!(link.is_empty());
+
+        let read = |prefix: &str| -> String {
+            let found = said
+                .iter()
+                .find(|(_, message)| message.starts_with(prefix))
+                .unwrap_or_else(|| panic!("the script never said {prefix:?}"));
+            found
+                .1
+                .strip_prefix(prefix)
+                .unwrap()
+                .trim_start()
+                .to_owned()
+        };
+        for (channel, _) in &said {
+            assert_eq!(*channel, 0, "a say left channel 0");
+        }
+
+        // The touch reads: Ferroan's getters answer what the script read of
+        // Phlox's record — the keys and the link number exactly, the face
+        // exactly, and the ST and UV under the section 4 float rule.
+        assert_eq!(touch.key(0), read("touch key"));
+        assert_eq!(touch.owner(0), read("touch owner"));
+        assert_eq!(
+            touch.link_number(0),
+            read("touch linknum").parse::<i32>().unwrap()
+        );
+        assert_eq!(
+            touch.touch_face(0),
+            read("touch face").parse::<i32>().unwrap()
+        );
+        assert!(
+            position_matches(touch.touch_st(0), triple(&read("touch st"))),
+            "the touch ST is not the recording's"
+        );
+        assert!(
+            position_matches(touch.touch_uv(0), triple(&read("touch uv"))),
+            "the touch UV is not the recording's"
+        );
+        assert!(looks_like_key(touch.key(0)));
+        assert!(looks_like_key(touch.owner(0)));
+
+        // The link message reads index 0 of the empty array: out of range, the
+        // face is −1 and the touch ST and UV are (−1, −1, 0), as the row names
+        // and the recording's link reads carry, and the keys and link number
+        // are the invalid record's nil key and 0.
+        assert_eq!(link.touch_face(0), TOUCH_INVALID_FACE);
+        assert_eq!(
+            link.touch_face(0),
+            read("link face").parse::<i32>().unwrap()
+        );
+        assert!(position_matches(link.touch_st(0), triple(&read("link st"))));
+        assert!(position_matches(link.touch_uv(0), triple(&read("link uv"))));
+        assert_eq!(link.key(0), NIL_KEY);
+        assert_eq!(link.key(0), read("link key"));
+        assert_eq!(link.owner(0), NIL_KEY);
+        assert_eq!(link.owner(0), read("link owner"));
+        assert_eq!(link.link_number(0), 0);
+        assert_eq!(
+            link.link_number(0),
+            read("link linknum").parse::<i32>().unwrap()
+        );
+
+        // Out of range on the one-record set too: a negative index and the
+        // index past the end answer the same invalid defaults, the row's own
+        // statement of the out-of-range read.
+        for outside in [-1, 1] {
+            assert_eq!(touch.get(outside), None);
+            assert_eq!(touch.touch_face(outside), TOUCH_INVALID_FACE);
+            assert_eq!(touch.touch_st(outside), TOUCH_INVALID_TEXCOORD);
+            assert_eq!(touch.touch_uv(outside), TOUCH_INVALID_TEXCOORD);
+            assert_eq!(touch.key(outside), NIL_KEY);
+            assert_eq!(touch.owner(outside), NIL_KEY);
+            assert_eq!(touch.link_number(outside), 0);
+        }
+    }
+
+    /// The default record is the invalid read: the `DetectParams` constructor
+    /// defaults and `GetDetect`'s out-of-range answer are the same numbers,
+    /// nil keys, 0, face −1 and ST and UV (−1, −1, 0).
+    #[test]
+    fn the_default_record_is_the_invalid_read() {
+        let defaults = DetectRecord::default();
+        assert_eq!(defaults.key, NIL_KEY);
+        assert_eq!(defaults.owner, NIL_KEY);
+        assert_eq!(defaults.group, NIL_KEY);
+        assert_eq!(defaults.link_number, 0);
+        assert_eq!(defaults.touch_face, TOUCH_INVALID_FACE);
+        assert_eq!(defaults.touch_st, TOUCH_INVALID_TEXCOORD);
+        assert_eq!(defaults.touch_uv, TOUCH_INVALID_TEXCOORD);
+
+        let empty = DetectVars::empty();
+        assert_eq!(empty.get(0), None);
+        assert_eq!(empty.key(0), NIL_KEY);
+        assert_eq!(empty.owner(0), NIL_KEY);
+        assert_eq!(empty.link_number(0), 0);
+        assert_eq!(empty.touch_face(0), TOUCH_INVALID_FACE);
+        assert_eq!(empty.touch_st(0), TOUCH_INVALID_TEXCOORD);
+        assert_eq!(empty.touch_uv(0), TOUCH_INVALID_TEXCOORD);
+        // A negative index is out of range too, and the i32 range's ends are
+        // checked, never used raw.
+        assert_eq!(empty.get(i32::MIN), None);
+        assert_eq!(empty.get(i32::MAX), None);
     }
 }
