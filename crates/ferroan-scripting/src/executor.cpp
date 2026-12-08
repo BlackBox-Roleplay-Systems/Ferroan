@@ -1229,6 +1229,8 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_start_say(L, "ll");
     register_start_say(L, "llcompat");
     populate_math(environment, L);
+    register_rotations(L, "ll");
+    register_rotations(L, "llcompat");
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory

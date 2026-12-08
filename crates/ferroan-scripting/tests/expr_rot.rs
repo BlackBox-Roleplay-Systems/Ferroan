@@ -21,7 +21,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use ferroan_scripting::ScriptThread;
+use std::sync::mpsc;
+
+use ferroan_scripting::{CHANGED_REGION_START, RegionNote, RegionSink, ScriptThread};
+use uuid::Uuid;
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -300,6 +303,36 @@ print(hex(string.pack(">f", e.x)) .. " " .. hex(string.pack(">f", e.y)) .. " "
         run.printed.trim(),
         recorded,
         "run_quanta reads a different answer"
+    );
+    worker.stop().unwrap();
+}
+
+/// The region-start entry sees the same eight (Q338): Q235's fresh region
+/// start runs user LSL from the prim's inventory item, and the install the
+/// scheduled-entry fix recorded covers it — the engine declares the eight
+/// in builtins.txt but implements none, so a setup that dropped them leaves
+/// the call with no implementation to reach. The recording's fwd_identity
+/// text is the answer.
+#[test]
+fn a_region_start_sees_the_phlox_rotations() {
+    let mut worker = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x33801);
+    let (tx, _rx) = mpsc::channel::<RegionNote>();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let source =
+        b"default { state_entry() { llSay(0, \"fwd_identity \" + (string)(llRot2Fwd(<0, 0, 0, 1>))); } }";
+    let start = worker
+        .region_start(item, source, CHANGED_REGION_START, true, sink)
+        .unwrap();
+    assert!(start.finished, "the region start did not finish");
+    assert!(start.ran_state_entry, "state_entry did not run");
+    assert_eq!(start.says.len(), 1, "says: {:?}", start.says);
+    assert_eq!(start.says[0].channel, 0, "the say is not on channel 0");
+    assert_eq!(
+        start.says[0].message, b"fwd_identity <1.00000, 0.00000, 0.00000>",
+        "llRot2Fwd is not the recording's fwd_identity text"
     );
     worker.stop().unwrap();
 }
