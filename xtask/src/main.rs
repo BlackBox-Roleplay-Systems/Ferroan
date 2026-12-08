@@ -93,12 +93,18 @@
 //!
 //! `slua-conformance` builds the pinned `slua` tree's own CMake target
 //! `Luau.Conformance`, which ships `tests/SLConformance.test.cpp`, and runs
-//! that doctest as the tree ships it: the full run must pass, and the VM-only
-//! cases the P4.28b row names are each listed and pass on their own. The
-//! sources come from `FERROAN_SLUA_ARCHIVE`, a clean `$FERROAN_REF/slua`
+//! that doctest as the tree ships it: the whole-tree fingerprint is checked
+//! against the pin before the build (D151), the full run must pass, and the
+//! VM-only cases the P4.28b row names are each listed and pass on their own.
+//! The sources come from `FERROAN_SLUA_ARCHIVE`, a clean `$FERROAN_REF/slua`
 //! checkout or the GitHub archive of the pin (D151), and the build stays
-//! out of source under `.scratch/slua-conformance`. It is not part of
-//! `cargo xtask check`.
+//! out of source under `.scratch/slua-conformance`. The same unchanged
+//! sources are also built and run once under the engine's linked error mode
+//! (`LUAU_EXTERN_C=ON`), and that result is reported separately: the
+//! unchanged doctest fails there, and the failure stays visible without
+//! changing the tree-default verdict. Source acquisition, extraction and
+//! each run's captured output are bounded (`slua.*` ids in LIMITS.md). It is
+//! not part of `cargo xtask check`.
 //!
 //! `load-oar-options generate` and `verify` rebuild the console parser oracle
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
