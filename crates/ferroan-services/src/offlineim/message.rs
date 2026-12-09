@@ -717,10 +717,27 @@ const POSITION_AXES: [&str; 3] = ["X", "Y", "Z"];
 
 /// `XmlSerializer(typeof(GridInstantMessage)).Deserialize`.
 ///
-/// The serializer reads the first unqualified occurrence of each field and
-/// skips an unknown or repeated subtree as complete XML, the same rule
-/// `auth/authorize.rs` follows for the authorization request. A row longer
+/// At depth two the first unqualified occurrence of each field is the one read
+/// and an unknown or repeated subtree is skipped as complete XML, the rule
+/// `auth/authorize.rs` states for Pin8's authorization request. A row longer
 /// than [`MESSAGE_BYTE_CAP`] is refused before any of it is decoded.
+///
+/// The serializer reads one occurrence of each member and skips a repeated
+/// element with its whole subtree rather than letting it overwrite what the
+/// first arrived with: at depth two the first unqualified occurrence of a field
+/// is the one read, and at depth three the first occurrence of an axis is the
+/// one that lands. A row longer than [`MESSAGE_BYTE_CAP`] is refused before any
+/// of it is decoded.
+///
+/// Both halves are recorded, and the second was the wrong way round until the
+/// recording was widened. `fixtures/offlineim/parsers.json` `nested` holds
+/// fourteen documents, its last two being the doubled ones:
+/// `<message>first</message><message>second</message>` reads `first`, and
+/// `<Position><X>1</X><X>2</X><Y>0</Y><Z>0</Z></Position>` reads `<1, 0, 0>`.
+/// The depth three arm below used to assign every axis it met, so a doubled
+/// `<X>` landed on the second; the depth two rule was carried over from
+/// `auth/authorize.rs`, which states it for Pin8's authorization request and
+/// whose own recording holds no doubled field either.
 pub(crate) fn decode(text: &str) -> Result<StoredMessage, DecodeFailure> {
     use ::xml::common::XmlVersion;
     use ::xml::reader::{ParserConfig, XmlEvent};
@@ -745,6 +762,10 @@ pub(crate) fn decode(text: &str) -> Result<StoredMessage, DecodeFailure> {
 
     let mut message = StoredMessage::default();
     let mut seen = [false; FIELDS.len()];
+    // The three axes of an open `Position`, already read. Scoped to the document
+    // like `seen` above, which is enough: a second `<Position>` is skipped at
+    // depth two with its whole subtree, so it never reaches this table again.
+    let mut seen_axis = [false; POSITION_AXES.len()];
     let mut depth = 0usize;
     // The field whose text is being collected, at depth two.
     let mut field = None;
@@ -808,19 +829,27 @@ pub(crate) fn decode(text: &str) -> Result<StoredMessage, DecodeFailure> {
                         }
                     }
                     3 if axes => {
-                        axis = POSITION_AXES
+                        match POSITION_AXES
                             .iter()
                             .position(|axis| *axis == name.local_name)
-                            .map(|index| index + 1);
-                        current.clear();
-                        // A fourth child is skipped, not refused: the serializer
-                        // reads `Position` as one complex type and its generated
-                        // reader skips an element it has no member for, so the
-                        // three axes around it still arrive. The seed
-                        // `seed unknown axis` records that, and a document with
-                        // no `<Position>` at all never reaches this arm.
-                        if axis.is_none() {
-                            skip = Some(depth);
+                        {
+                            Some(index) if !seen_axis[index] => {
+                                seen_axis[index] = true;
+                                axis = Some(index + 1);
+                                current.clear();
+                            }
+                            // A fourth child is skipped, not refused: the
+                            // serializer reads `Position` as one complex type and
+                            // its generated reader skips an element it has no
+                            // member for, so the three axes around it still
+                            // arrive. The seed `seed unknown axis` records that,
+                            // and a document with no `<Position>` at all never
+                            // reaches this arm. An axis already read takes the
+                            // same route, which is what depth two does with a
+                            // repeated field: `<Position><X>1</X><X>2</X>…`
+                            // records the first of the two arriving and the
+                            // second skipped, so the position is `<1, 0, 0>`.
+                            _ => skip = Some(depth),
                         }
                     }
                     // A child element under a field the serializer maps to a

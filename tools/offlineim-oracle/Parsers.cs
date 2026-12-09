@@ -140,9 +140,13 @@ static class Parsers
     // Stored documents whose field holds a child element. The first, fifth and
     // seventh are controls the serializer reads, so a refusal cannot be the
     // answer to all of them. The rest put a child under a string, a byte, a
-    // byte array and the position, at one and two levels deep, and the last
-    // three put a child beside or inside the position's own elements: an
-    // unknown one is skipped, a wrapped axis value is not text.
+    // byte array and the position, at one and two levels deep, and three put a
+    // child beside or inside the position's own elements: an unknown one is
+    // skipped, a wrapped axis value is not text. The last two are not about a
+    // child at all but about an element written twice, the one shape this group
+    // did not reach: `decode` keeps the first occurrence of a field at depth two
+    // and the last of an axis at depth three, and nothing recorded said which of
+    // the two the serializer does.
     static readonly string[] NestedDocuments =
     {
         "<message>first</message>",
@@ -157,6 +161,8 @@ static class Parsers
         "<Position><X>1</X><Y>0</Y><Z>0</Z><W>2</W></Position>",
         "<Position><X><b>1</b></X><Y>0</Y><Z>0</Z></Position>",
         "<Position><X>1</X><Unknown><b>2</b></Unknown><Y>0</Y><Z>0</Z></Position>",
+        "<Position><X>1</X><X>2</X><Y>0</Y><Z>0</Z></Position>",
+        "<message>first</message><message>second</message>",
     };
 
     // The code points and the texts the pinned writer refuses, normalizes and

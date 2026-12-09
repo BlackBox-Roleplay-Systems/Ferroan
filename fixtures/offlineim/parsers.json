@@ -790,6 +790,22 @@
         "dialog": "0",
         "position": "\u003C1, 0, 0\u003E",
         "bucket": "0"
+      },
+      {
+        "input": "\u003CPosition\u003E\u003CX\u003E1\u003C/X\u003E\u003CX\u003E2\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E",
+        "message": "\u003Cnull\u003E",
+        "fromAgentName": "\u003Cnull\u003E",
+        "dialog": "0",
+        "position": "\u003C1, 0, 0\u003E",
+        "bucket": "0"
+      },
+      {
+        "input": "\u003Cmessage\u003Efirst\u003C/message\u003E\u003Cmessage\u003Esecond\u003C/message\u003E",
+        "message": "first",
+        "fromAgentName": "\u003Cnull\u003E",
+        "dialog": "0",
+        "position": "\u003C0, 0, 0\u003E",
+        "bucket": "0"
       }
     ],
     "writer": [
