@@ -401,6 +401,7 @@ fn a_region_start_sees_the_phlox_int_values() {
             CHANGED_REGION_START,
             true,
             sink,
+            None,
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
@@ -451,7 +452,7 @@ fn the_modulus_zero_kill_matches_the_phlox_recording() {
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
     });
-    let result = worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink);
+    let result = worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink, None);
     match result {
         Err(ScheduleError::Engine(message)) => assert_eq!(
             message, recording.terminated,
@@ -529,7 +530,7 @@ fn a_kill_on_a_later_drive_matches_the_phlox_recording() {
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
     });
-    let start = match worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink) {
+    let start = match worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink, None) {
         Ok(start) => start,
         Err(other) => panic!("the start that parks on its sleep refused: {other}"),
     };

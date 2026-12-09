@@ -129,8 +129,8 @@ pub use executor::{
     CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, HostScriptRun,
     MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost, MemoryPair, PERMS_EVENTS,
     PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun, QUANTA_RESUMES, QuantaRun, RegionStart,
-    SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS, admit_memory_grow,
-    admit_source_len,
+    SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS, UrlHost, UrlRequestAnswer,
+    admit_memory_grow, admit_source_len,
 };
 #[cfg(feature = "conformance")]
 pub use executor::{ConformanceRun, set_conformance_coroutine_finally};

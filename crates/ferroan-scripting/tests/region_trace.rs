@@ -198,7 +198,15 @@ fn the_fresh_start_matches_the_trace_event_order_and_lifetime() {
     let asset = Uuid::from_u128(0x923501);
     let (sink, notes) = channel_sink();
     let start = thread
-        .region_start(item, asset, &trace.source, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset,
+            &trace.source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            None,
+        )
         .unwrap();
     assert_eq!(start.says, trace.says(), "the actual event order");
     assert_eq!(
@@ -229,7 +237,15 @@ fn a_state_change_matches_the_trace_and_drops_the_changed() {
     let asset = Uuid::from_u128(0x923502);
     let (sink, notes) = channel_sink();
     let start = thread
-        .region_start(item, asset, &trace.source, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset,
+            &trace.source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            None,
+        )
         .unwrap();
     assert_eq!(start.says, trace.says(), "the actual event order");
     assert_eq!(says_then_settle(&notes, trace.said.len()), trace.says());
@@ -272,6 +288,7 @@ fn a_paused_start_matches_the_trace_outcome() {
             CHANGED_REGION_START,
             false,
             sink,
+            None,
         )
         .unwrap();
     assert!(start.paused);
@@ -308,7 +325,15 @@ fn a_sleep_parks_and_resumes_like_the_trace() {
     let asset = Uuid::from_u128(0x923504);
     let (sink, notes) = channel_sink();
     let start = thread
-        .region_start(item, asset, &trace.source, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset,
+            &trace.source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            None,
+        )
         .unwrap();
     assert_eq!(
         start.says,
@@ -346,7 +371,15 @@ fn a_sleeping_changed_handler_runs_once_like_the_trace() {
     let asset = Uuid::from_u128(0x923505);
     let (sink, notes) = channel_sink();
     thread
-        .region_start(item, asset, &trace.source, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset,
+            &trace.source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            None,
+        )
         .unwrap();
     let says = says_then_settle(&notes, trace.said.len());
     assert_eq!(says, trace.says(), "the actual event order");
@@ -372,7 +405,15 @@ fn a_long_start_finishes_like_the_trace() {
     let asset = Uuid::from_u128(0x923506);
     let (sink, notes) = channel_sink();
     thread
-        .region_start(item, asset, &trace.source, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset,
+            &trace.source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            None,
+        )
         .unwrap();
     assert_eq!(
         says_then_settle(&notes, trace.said.len()),

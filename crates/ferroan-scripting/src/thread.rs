@@ -295,7 +295,9 @@ enum Command {
     },
     /// One fresh region start of a loaded prim's LSL item, kept by `item`.
     /// `run` false is the parcel-paused start: compiled and queued, not run.
-    /// `sink` takes every drive's says.
+    /// `sink` takes every drive's says. `url` is the region's URL module for
+    /// the session's four URL calls (P4.F3.9, Q373); `None` is the missing
+    /// module.
     RegionStart {
         item: Uuid,
         asset: Uuid,
@@ -303,6 +305,7 @@ enum Command {
         change: i32,
         run: bool,
         sink: RegionSink,
+        url: Option<Arc<dyn executor::UrlHost>>,
         reply: Sender<Result<RegionStart, ScheduleError>>,
     },
     /// The record of the region-start session `item` keeps, if it is held.
@@ -1577,6 +1580,15 @@ impl ScriptThread {
     /// carries `ScriptAsset.AssetId` (`PhloxExecutionScheduler.cs` 3475,
     /// Q336).
     ///
+    /// `url` is the region's URL module for the session's four URL calls
+    /// (`llGetFreeURLs`, `llRequestURL`, `llRequestSecureURL`,
+    /// `llReleaseURL` — P4.F3.9, Q373); `None` is the missing module, and
+    /// the calls answer the pin's no-module returns
+    /// (`LSLSystemAPI.cs` 15393-15422). The bridge runs on the script
+    /// thread inside the calls, as the pin's inline shims run
+    /// (`SyscallShim.cs` 4397-4428), and the module's `http_request` posts
+    /// ride this thread's event queue, not the service lane.
+    ///
     /// The started instance is kept by `item` until the thread stops or the
     /// script faults, as the pin keeps the interpreter in `m_AllScripts`;
     /// `ActiveScripts` does not count it. The length is checked before the
@@ -1592,6 +1604,7 @@ impl ScriptThread {
         change: i32,
         run: bool,
         sink: RegionSink,
+        url: Option<Arc<dyn executor::UrlHost>>,
     ) -> Result<RegionStart, ScheduleError> {
         let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
         if len > CHUNK_BYTES {
@@ -1613,6 +1626,7 @@ impl ScriptThread {
             change,
             run,
             sink,
+            url,
             reply,
         })?;
         body_tx
@@ -2008,6 +2022,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 change,
                 run,
                 mut sink,
+                url,
                 reply,
             } => {
                 let result = match source.recv() {
@@ -2030,7 +2045,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                 sim_fps: account.region_fps(),
                                 time_dilation: account.region_time_dilation(),
                             };
-                            match executor::region_open(&source, change, run, clock) {
+                            match executor::region_open(&source, change, run, clock, url) {
                                 Ok((session, mut state)) => {
                                     let held_id = next_held;
                                     next_held = next_held.wrapping_add(1);
@@ -2505,6 +2520,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                None,
             )
             .unwrap();
         assert!(start.finished, "the region start ran to its end");
@@ -2627,6 +2643,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                None,
             )
             .unwrap();
         assert!(start.queued_state_entry);
@@ -2663,6 +2680,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                None,
             )
             .unwrap();
         assert!(start.queued_state_entry);
@@ -2686,6 +2704,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                None,
             )
             .unwrap();
         assert!(start.ran_state_entry);
@@ -2706,6 +2725,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 false,
                 none(),
+                None,
             )
             .unwrap();
         assert!(start.queued_state_entry);
@@ -2730,6 +2750,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
@@ -2744,6 +2765,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 false,
                 none(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(paused, ScheduleError::Engine(_)), "{paused}");
@@ -2763,6 +2785,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Chunk));
@@ -2784,6 +2807,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                None,
             )
             .unwrap();
         let kept = thread.region_state(item(8)).unwrap();
@@ -2796,6 +2820,7 @@ mod tests {
             executor::CHANGED_REGION_START,
             true,
             none(),
+            None,
         );
         assert!(matches!(again, Err(ScheduleError::Engine(_))), "{again:?}");
         // The held session survived the refused second start.
@@ -2828,6 +2853,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                None,
             )
             .unwrap();
         assert!(start.ran_state_entry);
@@ -2873,6 +2899,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 sink,
+                None,
             )
             .unwrap();
         assert_eq!(start.says, vec![say(0, b"a")]);
@@ -2909,6 +2936,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 sink,
+                None,
             )
             .unwrap();
         assert!(start.ran_state_entry);
@@ -2942,6 +2970,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 sink,
+                None,
             )
             .unwrap();
         // The slice cap stopped the first drive. A loaded host can also make
@@ -2982,6 +3011,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 false,
                 sink,
+                None,
             )
             .unwrap();
         assert!(start.paused);
@@ -2997,6 +3027,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 busy_sink,
+                None,
             )
             .unwrap();
         assert_eq!(collect_says(&busy_notes, 1), vec![say(0, b"busy")]);
@@ -3026,6 +3057,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 sink,
+                None,
             )
             .unwrap();
         let note = notes.recv_timeout(NOTE_WAIT).unwrap();
@@ -3052,6 +3084,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 sink,
+                None,
             )
             .unwrap();
         match notes.recv_timeout(NOTE_WAIT).unwrap() {
@@ -3080,6 +3113,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 sink,
+                None,
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
@@ -3108,7 +3142,8 @@ mod tests {
         };
         let open = |source: &[u8]| {
             let (session, state) =
-                executor::region_open(source, executor::CHANGED_REGION_START, true, clock).unwrap();
+                executor::region_open(source, executor::CHANGED_REGION_START, true, clock, None)
+                    .unwrap();
             assert!(state.sleep > 0.0, "the first drive did not sleep");
             (session, state)
         };
@@ -3185,6 +3220,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
@@ -3208,6 +3244,7 @@ mod tests {
                     executor::CHANGED_REGION_START,
                     false,
                     none(),
+                    None,
                 )
                 .unwrap_or_else(|error| panic!("start {id} refused: {error}"));
         }
@@ -3219,6 +3256,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 false,
                 none(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Held), "{error}");
@@ -3242,6 +3280,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                None,
             )
             .unwrap();
         assert!(start.says_truncated);

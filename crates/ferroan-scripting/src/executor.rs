@@ -24,9 +24,10 @@ use std::error::Error;
 use std::ffi::CStr;
 use std::fmt;
 use std::marker::PhantomData;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 #[cfg(feature = "conformance")]
 use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
@@ -35,7 +36,7 @@ use ferroan_diag::{
     SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS,
     SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES, SCRIPT_REPLACE_CHARS, SCRIPT_SAY_LIST,
     SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS,
-    drop_bound, hit, refuse,
+    SCRIPT_URL_ANSWER, SCRIPT_URL_EVENTS, drop_bound, hit, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -431,6 +432,250 @@ pub(crate) fn run_snapshot_script(
     Ok(HostSay { channel, message })
 }
 
+// ── The URL host bridge (P4.F3.9, Q373) ───────────────────────────────────
+
+/// The `http_request` posts the engine's URL queue holds for one session:
+/// the pin's per-script event depth (`RuntimeState.cs` `QueueEvent`, the 64
+/// the flood recording shows). `kUrlEvents` in `executor.cpp` is the same
+/// number; a post past it is dropped and reported as `script.url-events`.
+pub(crate) const URL_EVENTS: u64 = 64;
+
+/// The region's URL module as the engine's four URL calls reach it
+/// (`llGetFreeURLs`, `llRequestURL`, `llRequestSecureURL`, `llReleaseURL` —
+/// `LSLSystemAPI.cs` 15393-15422, the inline shims of `SyscallShim.cs`
+/// 4397-4428). The pin's calls are inline: every entry runs on the script
+/// thread inside one call, and the module's `http_request` post rides the
+/// engine's event queue, not the service lane (P4.21 is not a dependency).
+/// A missing module is a missing bridge — the calls answer the pin's
+/// no-module returns without reaching the host.
+pub trait UrlHost: Send + Sync {
+    /// `llRequestURL` / `llRequestSecureURL` (`UrlModule.cs` 223-284 and
+    /// 286-352): the module draws the key, registers it or denies, and the
+    /// answer carries the key the call returns and the two arguments the
+    /// module's post carries beside it. Err is an internal bound the pin
+    /// has no path for; the refusal reports its own readout.
+    fn request(&self, secure: bool) -> Result<UrlRequestAnswer, String>;
+    /// `llGetFreeURLs` (`UrlModule.cs` 453-456): the total minus the map
+    /// count.
+    fn free_urls(&self) -> i32;
+    /// `llReleaseURL` (`UrlModule.cs` 354-377): the URL's bytes, borrowed
+    /// for the call. A bound refusal is the module's own no-op with its
+    /// readout, not an error.
+    fn release(&self, url: &str);
+}
+
+/// One request's answer: the key the call returns, and the status word and
+/// event body the module's `http_request` post carries (`UrlModule.cs`
+/// 227-230).
+pub struct UrlRequestAnswer {
+    /// The key the call returns and the post's first argument.
+    pub code: String,
+    /// `URL_REQUEST_GRANTED` or `URL_REQUEST_DENIED`.
+    pub status: String,
+    /// The URL with the legacy ending slash, or the denial reason.
+    pub body: String,
+}
+
+/// The C struct of `ferroan_executor.h`, mirrored. The engine's record
+/// copies it at the open; `user` is the [`UrlBridgeBox`] pointer below.
+#[repr(C)]
+struct FerroanUrlBridge {
+    user: *mut c_void,
+    request: Option<
+        unsafe extern "C" fn(
+            user: *mut c_void,
+            secure: c_int,
+            code: *mut c_char,
+            code_cap: usize,
+            status: *mut c_char,
+            status_cap: usize,
+            body: *mut c_char,
+            body_cap: usize,
+            body_len: *mut usize,
+            err: *mut c_char,
+            err_cap: usize,
+        ) -> c_int,
+    >,
+    free_urls: Option<
+        unsafe extern "C" fn(
+            user: *mut c_void,
+            free_count: *mut i32,
+            err: *mut c_char,
+            err_cap: usize,
+        ) -> c_int,
+    >,
+    release: Option<
+        unsafe extern "C" fn(
+            user: *mut c_void,
+            url: *const c_char,
+            url_len: usize,
+            err: *mut c_char,
+            err_cap: usize,
+        ) -> c_int,
+    >,
+}
+
+/// The boxed host the bridge's `user` points at. The box lives from the
+/// open until the session's handle closes; only the script thread calls
+/// through it.
+struct UrlBridgeBox {
+    host: Arc<dyn UrlHost>,
+}
+
+/// Writes the NUL-terminated text into the engine's buffer. False, with the
+/// reason in err, when the text does not fit: an answer is refused, never
+/// cut, and the refusal reports the bound as `script.url-answer`.
+fn write_url_text(
+    dst: *mut c_char,
+    cap: usize,
+    text: &str,
+    err: *mut c_char,
+    err_cap: usize,
+) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() + 1 > cap {
+        refuse(
+            SCRIPT_URL_ANSWER,
+            Kind::Hard,
+            cap as u64,
+            (bytes.len() + 1) as u64,
+            "script.url",
+        );
+        write_err(
+            err,
+            err_cap,
+            &format!("the url answer does not fit its {cap}-byte buffer"),
+        );
+        return false;
+    }
+    // SAFETY: `dst` is the engine's buffer of `cap` bytes for this call,
+    // and `bytes.len() + 1` is at most `cap`, checked above.
+    unsafe {
+        ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, dst, bytes.len());
+        *dst.add(bytes.len()) = 0;
+    }
+    true
+}
+
+/// The bridge's request entry: the module's answer into the engine's
+/// buffers. The engine posts the queued `http_request` from these three.
+unsafe extern "C" fn url_request_tramp(
+    user: *mut c_void,
+    secure: c_int,
+    code: *mut c_char,
+    code_cap: usize,
+    status: *mut c_char,
+    status_cap: usize,
+    body: *mut c_char,
+    body_cap: usize,
+    body_len: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    // SAFETY:
+    // Ownership: `user` is the `UrlBridgeBox` pointer `region_open` boxed
+    // for this session. The box is freed only after the engine's handle
+    // closes (`RegionSession::drop`), and the engine calls this entry only
+    // while the session is open.
+    // Lifetime: the borrow below lives for the call; the answer's strings
+    // are copied into the engine's buffers before it ends.
+    // Threading: the script thread is the caller and owns the box; the host
+    // is `Send + Sync`, and the engine never calls it off its thread.
+    // Bounds: every buffer is the cap the C side declared, and
+    // `write_url_text` checks each length before the copy.
+    let bridge = unsafe { &*(user as *const UrlBridgeBox) };
+    let answer = match bridge.host.request(secure != 0) {
+        Ok(answer) => answer,
+        Err(why) => {
+            write_err(err, err_cap, &why);
+            return 1;
+        }
+    };
+    if !write_url_text(code, code_cap, &answer.code, err, err_cap) {
+        return 1;
+    }
+    if !write_url_text(status, status_cap, &answer.status, err, err_cap) {
+        return 1;
+    }
+    if !write_url_text(body, body_cap, &answer.body, err, err_cap) {
+        return 1;
+    }
+    if body_len.is_null() {
+        write_err(err, err_cap, "missing body length");
+        return 1;
+    }
+    // SAFETY: `body_len` is the call's writable out parameter, as the
+    // engine's contract states.
+    unsafe { *body_len = answer.body.len() };
+    0
+}
+
+/// The bridge's free-count entry (`llGetFreeURLs`).
+unsafe extern "C" fn url_free_tramp(
+    user: *mut c_void,
+    free_count: *mut i32,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    // SAFETY: as `url_request_tramp`'s for the box, its lifetime and the
+    // thread. `free_count` is the call's writable out parameter, as the
+    // engine's contract states, and the count is the host's own integer;
+    // no buffer is written.
+    let bridge = unsafe { &*(user as *const UrlBridgeBox) };
+    if free_count.is_null() {
+        write_err(err, err_cap, "missing free count");
+        return 1;
+    }
+    unsafe { *free_count = bridge.host.free_urls() };
+    0
+}
+
+/// The bridge's release entry (`llReleaseURL`).
+unsafe extern "C" fn url_release_tramp(
+    user: *mut c_void,
+    url: *const c_char,
+    url_len: usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    // SAFETY: as `url_request_tramp`'s for the box, its lifetime and the
+    // thread. `url` bounds the bytes the engine read off the Lua stack (at
+    // most `FERROAN_EXECUTOR_CHUNK_BYTES`, checked at the call): the slice
+    // below borrows them for the call, the module bounds its own copy
+    // before it keeps anything, and an argument that is not text is
+    // refused here rather than passed on.
+    let bridge = unsafe { &*(user as *const UrlBridgeBox) };
+    if url.is_null() && url_len != 0 {
+        write_err(err, err_cap, "missing release url");
+        return 1;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(url as *const u8, url_len) };
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => {
+            write_err(err, err_cap, "llReleaseURL: argument is not valid text");
+            return 1;
+        }
+    };
+    bridge.host.release(text);
+    0
+}
+
+/// Reports the `http_request` posts a drive dropped at the queue's depth,
+/// once per drive that dropped any: the pin drops them at the same depth
+/// (`RuntimeState.cs` `QueueEvent`), and the readout names the bound.
+fn report_url_dropped(dropped: u64) {
+    if dropped > 0 {
+        drop_bound(
+            SCRIPT_URL_EVENTS,
+            Kind::Hard,
+            URL_EVENTS,
+            URL_EVENTS.saturating_add(1),
+            "script.url",
+        );
+    }
+}
+
 /// One kept region-start session on the script thread.
 ///
 /// The shim keeps the instance the fresh start made, as Phlox keeps the
@@ -439,24 +684,44 @@ pub(crate) fn run_snapshot_script(
 /// opens, drives and frees the handle.
 pub(crate) struct RegionSession {
     raw: *mut FerroanRegion,
+    /// The boxed URL host the engine's record calls through, or null for
+    /// the missing module (P4.F3.9). The record holds a copy of the bridge
+    /// struct; the box outlives the handle's close, so no call can reach
+    /// the host after it.
+    bridge: *mut UrlBridgeBox,
     _nosend: PhantomData<*const ()>,
 }
 
 impl Drop for RegionSession {
     fn drop(&mut self) {
-        if self.raw.is_null() {
-            return;
+        if !self.raw.is_null() {
+            // SAFETY:
+            // Ownership: `raw` is the handle `region_open` returned and this
+            // value still owns. This is the one free, and the pointer is
+            // cleared so a second drop does not free it.
+            // Lifetime: no borrow of the session outlives this call, and
+            // the engine's record — which holds the bridge struct pointing
+            // at `bridge` — dies with the handle, so the box below is freed
+            // only after every call through it has ended.
+            // Threading: drop runs on the thread that owns the value; the type
+            // is not `Send`, so the instance is not freed from another thread.
+            // Bounds: the call takes that one pointer and no buffer.
+            unsafe { ferroan_executor_region_close(self.raw) }
+            self.raw = ptr::null_mut();
         }
-        // SAFETY:
-        // Ownership: `raw` is the handle `region_open` returned and this
-        // value still owns. This is the one free, and the pointer is
-        // cleared so a second drop does not free it.
-        // Lifetime: no borrow of the session outlives this call.
-        // Threading: drop runs on the thread that owns the value; the type
-        // is not `Send`, so the instance is not freed from another thread.
-        // Bounds: the call takes that one pointer and no buffer.
-        unsafe { ferroan_executor_region_close(self.raw) }
-        self.raw = ptr::null_mut();
+        if !self.bridge.is_null() {
+            // SAFETY:
+            // Ownership: the box `region_open` allocated for this session
+            // and nothing else holds; this is the one free, and the pointer
+            // is cleared so a second drop does not free it.
+            // Lifetime: the engine's handle is closed above, so no call
+            // reaches the host again.
+            // Threading: drop runs on the thread that owns the value; the
+            // type is not `Send`.
+            // Bounds: the free takes that one pointer and no buffer.
+            unsafe { drop(Box::from_raw(self.bridge)) }
+            self.bridge = ptr::null_mut();
+        }
     }
 }
 
@@ -594,7 +859,10 @@ fn faulted_says(
 ///
 /// `change` is the `changed()` argument (`CHANGED_REGION_START` for a region
 /// start). `run` false is the parcel-paused start: the source is compiled and
-/// the queued events reported, and nothing runs. The script thread is the
+/// the queued events reported, and nothing runs. `url` is the region's URL
+/// module for the session's four URL calls (P4.F3.9, Q373); `None` is the
+/// missing module, and the calls answer the pin's no-module returns
+/// (`LSLSystemAPI.cs` 15393-15422). The script thread is the
 /// caller. The source is bounded by [`CHUNK_BYTES`] before the call and goes
 /// through the reference asset text conversion ([`asset_text`]) before it is
 /// compiled. A first drive that faults reports the says it made before the
@@ -604,6 +872,7 @@ pub(crate) fn region_open(
     change: i32,
     run: bool,
     clock: crate::stats::RegionClock,
+    url: Option<Arc<dyn UrlHost>>,
 ) -> Result<(RegionSession, RegionStart), RegionFault> {
     admit_source_len(source.len())?;
     let text = asset_text(source);
@@ -620,20 +889,43 @@ pub(crate) fn region_open(
     let mut sleep = 0f32;
     let mut finished = 0i32;
     let mut killed = 0i32;
+    let mut url_dropped = 0u64;
     let mut err = [0u8; 512];
+    // The bridge's box: the engine's record copies the struct, and the box
+    // rides the session until its handle closes (P4.F3.9). A null bridge
+    // struct is the missing module, and the call takes a null pointer.
+    let box_ptr = url.map(|host| Box::into_raw(Box::new(UrlBridgeBox { host })));
+    let mut bridge = FerroanUrlBridge {
+        user: ptr::null_mut(),
+        request: Some(url_request_tramp),
+        free_urls: Some(url_free_tramp),
+        release: Some(url_release_tramp),
+    };
+    if let Some(boxed) = box_ptr {
+        bridge.user = boxed.cast();
+    }
+    let bridge_arg = if box_ptr.is_some() {
+        &bridge as *const FerroanUrlBridge
+    } else {
+        ptr::null()
+    };
     // SAFETY:
     // Ownership: the call returns the one handle of this session. This
     // value frees it through `ferroan_executor_region_close` in `Drop`, and
-    // nothing else frees it. `text` is borrowed for the call: the shim
+    // nothing else frees it. The bridge box belongs to the returned
+    // `RegionSession`, which frees it after the handle closes; a refused
+    // open frees it here. `text` is borrowed for the call: the shim
     // compiles and copies what it reads. `says` and `err` are ours, and the
     // shim copies the record into `says`.
     // Lifetime: the shim keeps `says`, `err` and the integer outs for the
-    // call only. The record's host context points into the session itself,
-    // never into anything the caller owns.
+    // call only, and the record keeps a copy of the bridge struct; the
+    // struct's `user` points at the box, which outlives the handle. The
+    // record's host context points into the session itself, never into
+    // anything the caller owns.
     // Threading: the script thread is the caller; the handle is opened,
     // driven and closed on this thread, and `RegionSession` is not `Send`.
-    // A say callback runs on this same thread, and the shim flags a say
-    // from another.
+    // A say callback and the bridge entries run on this same thread, and
+    // the shim flags a say from another.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, checked above, and
     // `text` is no longer than `source`. `says.len()` is `SAYS_BUFFER`,
     // the outbox cap the shim packs into. `err.len()` is the capacity the
@@ -662,9 +954,17 @@ pub(crate) fn region_open(
             &mut killed,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
+            bridge_arg,
+            &mut url_dropped,
         )
     };
+    report_url_dropped(url_dropped);
     if raw.is_null() {
+        if let Some(boxed) = box_ptr {
+            // SAFETY: the box this call allocated and nothing else holds;
+            // the open was refused, so no session owns it.
+            unsafe { drop(Box::from_raw(boxed)) };
+        }
         return Err(RegionFault {
             says: faulted_says(&says, says_len, trunc_says, trunc_bytes, trunc_observed),
             error: ExecError::Engine(message_from(&err)),
@@ -689,15 +989,19 @@ pub(crate) fn region_open(
         Ok(start) => Ok((
             RegionSession {
                 raw,
+                bridge: box_ptr.unwrap_or_else(ptr::null_mut),
                 _nosend: PhantomData,
             },
             start,
         )),
         Err(error) => {
-            // SAFETY: `raw` is the handle this call just returned, and
-            // nothing else holds it. This is the one free; the read failure
-            // leaves the session without an owner.
-            unsafe { ferroan_executor_region_close(raw) }
+            // The session owns both frees now: closing the handle ends the
+            // engine's calls through the bridge, and the box goes with it.
+            drop(RegionSession {
+                raw,
+                bridge: box_ptr.unwrap_or_else(ptr::null_mut),
+                _nosend: PhantomData,
+            });
             Err(error.into())
         }
     }
@@ -728,16 +1032,18 @@ pub(crate) fn region_continue(
     let mut ran_changed = 0i32;
     let mut sleep = 0f32;
     let mut finished = 0i32;
+    let mut url_dropped = 0u64;
     let mut err = [0u8; 512];
     // SAFETY:
     // Ownership: `raw` is the handle `region_open` returned and this value
     // still owns; the call does not free it. `says` and `err` are ours, and
     // the shim copies the record into `says`.
     // Lifetime: the shim keeps `says`, `err` and the integer outs for the
-    // call only, and does not keep `source` (there is none here).
+    // call only, and does not keep `source` (there is none here). The
+    // bridge box `RegionSession` owns outlives every call through it.
     // Threading: the script thread is the caller and owns this value; it is
-    // not `Send`. A say callback runs on this same thread, and the shim
-    // flags a say from another.
+    // not `Send`. A say callback and the bridge entries run on this same
+    // thread, and the shim flags a say from another.
     // Bounds: `says.len()` is `SAYS_BUFFER`, the
     // record cap the shim packs into. `err.len()` is the capacity the shim
     // writes.
@@ -761,8 +1067,10 @@ pub(crate) fn region_continue(
             &mut finished,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
+            &mut url_dropped,
         )
     };
+    report_url_dropped(url_dropped);
     if code == 2 {
         return Err(ExecError::Engine("say record exceeds the buffer".to_owned()).into());
     }
@@ -1767,6 +2075,8 @@ unsafe extern "C" {
         killed: *mut i32,
         err: *mut c_char,
         err_cap: usize,
+        bridge: *const FerroanUrlBridge,
+        url_dropped: *mut u64,
     ) -> *mut FerroanRegion;
     fn ferroan_executor_region_continue(
         region: *mut FerroanRegion,
@@ -1787,6 +2097,7 @@ unsafe extern "C" {
         finished: *mut i32,
         err: *mut c_char,
         err_cap: usize,
+        url_dropped: *mut u64,
     ) -> c_int;
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
     fn ferroan_executor_run_snapshot_script(
@@ -3625,6 +3936,7 @@ seen = 1
                 CHANGED_REGION_START,
                 true,
                 Box::new(|_| {}),
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -3645,6 +3957,7 @@ seen = 1
                 CHANGED_REGION_START,
                 true,
                 Box::new(|_| {}),
+                None,
             )
             .unwrap();
         assert_eq!(

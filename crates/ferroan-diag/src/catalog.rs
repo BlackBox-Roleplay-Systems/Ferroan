@@ -267,6 +267,12 @@ pub const SCRIPT_PERMS_KEY: &str = "script.perms-key";
 pub const SCRIPT_PERMS_SLICES: &str = "script.perms-slices";
 pub const SCRIPT_MEMORY_GROW: &str = "script.memory-grow";
 pub const SCRIPT_CLOCK_FINITE: &str = "script.clock-finite";
+/// `http_request` posts the URL calls queue for a region-start session
+/// (P4.F3.9): the pin's per-script event depth the posts wait behind.
+pub const SCRIPT_URL_EVENTS: &str = "script.url-events";
+/// The engine's answer buffers for one URL call (P4.F3.9): the key, the
+/// status word and the event body the module's post carries.
+pub const SCRIPT_URL_ANSWER: &str = "script.url-answer";
 /// Binary operations the `script-fuzz` eval case will run in one chunk.
 pub const SCRIPT_EVAL_OPS: &str = "script.eval-ops";
 

@@ -71,6 +71,48 @@ int ferroan_executor_run_script(const uint8_t *source, size_t len, int is_lsl,
 typedef struct FerroanRegion FerroanRegion;
 
 /*
+ * ── The URL host bridge (P4.F3.9, Q373) ───────────────────────────────────
+ *
+ * The region's URL module as the engine's four URL calls reach it:
+ * llGetFreeURLs, llRequestURL, llRequestSecureURL and llReleaseURL
+ * (LSLSystemAPI.cs 15393-15422, SyscallShim.cs 4397-4428). A null bridge
+ * is the missing module: the calls answer the pin's no-module returns and
+ * post nothing. Otherwise every entry must be non-null, and the owner
+ * keeps `user` alive for the whole session. Every entry runs on the script
+ * thread, inside one call, and returns 0, or 1 with the reason in err: an
+ * err refuses the call and faults the script, the pin having no failure
+ * path here. The output buffers are the caps below; an answer that does
+ * not fit is refused, never cut.
+ */
+#define FERROAN_URL_CODE_BYTES 48
+#define FERROAN_URL_STATUS_BYTES 32
+#define FERROAN_URL_BODY_BYTES 1024
+
+typedef struct FerroanUrlBridge {
+    void *user;
+    /*
+     * llRequestURL / llRequestSecureURL (secure 0 or 1): the module draws
+     * the key and answers. Writes the NUL-terminated key into code, the
+     * status word (URL_REQUEST_GRANTED or URL_REQUEST_DENIED) into status,
+     * and the event body — the URL with the legacy ending slash, or the
+     * denial reason — into body; *body_len is the body's byte length. These
+     * three are what the module's http_request post carries (UrlModule.cs
+     * 227-230, 279, 308-310) and what the call returns.
+     */
+    int (*request)(void *user, int secure, char *code, size_t code_cap, char *status,
+                   size_t status_cap, char *body, size_t body_cap, size_t *body_len, char *err,
+                   size_t err_cap);
+    /* llGetFreeURLs: the module's free count (UrlModule.cs 453-456). */
+    int (*free_urls)(void *user, int32_t *free_count, char *err, size_t err_cap);
+    /*
+     * llReleaseURL: the URL's bytes, not NUL-terminated (SyscallShim.cs
+     * 4421-4428 pops one string). A bound refusal is the module's own no-op
+     * with its readout, not an err.
+     */
+    int (*release)(void *user, const char *url, size_t url_len, char *err, size_t err_cap);
+} FerroanUrlBridge;
+
+/*
  * One fresh region start of one LSL script. Compiles the source, builds the
  * image and instantiates the script, and keeps them in the returned handle:
  * the queued events are the state_entry every fresh start posts plus changed
@@ -95,6 +137,15 @@ typedef struct FerroanRegion FerroanRegion;
  * TerminateWithError kills it, and err then carries the engine's message
  * (Q336). The source is not read when len is above
  * FERROAN_EXECUTOR_CHUNK_BYTES.
+ *
+ * `bridge` is the region's URL module for this session's four URL calls
+ * (P4.F3.9, Q373), or null for the missing module: the calls then answer
+ * the pin's no-module returns (LSLSystemAPI.cs 15393-15422). The struct is
+ * copied into the session; `user` and every entry run on the script thread
+ * inside one call, and the owner keeps `user` alive until the session is
+ * closed. `url_dropped` receives how many http_request posts this call
+ * dropped at the queue's depth; the caller reports them and passes the
+ * counter back drained.
  */
 FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
                                             int run, float sim_fps, float time_dilation,
@@ -103,7 +154,9 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
                                             size_t *trunc_observed, int *queued_state_entry,
                                             int *queued_changed, int *ran_state_entry,
                                             int *ran_changed, float *sleep, int *finished,
-                                            int *killed, char *err, size_t err_cap);
+                                            int *killed, char *err, size_t err_cap,
+                                            const FerroanUrlBridge *bridge,
+                                            uint64_t *url_dropped);
 
 /*
  * One more drive of a kept region start: clears the sleep the scheduler
@@ -112,7 +165,8 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * shape of ferroan_executor_region_open's, and the says are this drive's. Returns 0 when the drive ran,
  * 1 on a fault or an engine refusal (text in err), 2 when the record does
  * not fit says_cap, and 3 when the script was killed by an unhandled error
- * (Q336); err then carries the engine's message.
+ * (Q336); err then carries the engine's message. `url_dropped` receives
+ * this drive's dropped http_request posts, as region_open's.
  */
 int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float time_dilation,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
@@ -120,7 +174,7 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      size_t *trunc_observed, int *queued_state_entry,
                                      int *queued_changed, int *ran_state_entry,
                                      int *ran_changed, float *sleep, int *finished,
-                                     char *err, size_t err_cap);
+                                     char *err, size_t err_cap, uint64_t *url_dropped);
 
 /* Frees the kept region start. A null pointer does nothing. */
 void ferroan_executor_region_close(FerroanRegion *region);

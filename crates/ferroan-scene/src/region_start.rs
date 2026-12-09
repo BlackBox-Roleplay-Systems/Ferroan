@@ -223,7 +223,9 @@ impl RegionScriptOutcome {
 /// answer: false runs nothing, then or later, and keeps the events queued,
 /// as `PauseForParcel` does at the pin. `sink` takes every drive's says on
 /// the script thread; it must not wait on the frame, which waits here for
-/// the reply.
+/// the reply. The URL module is `None` until the region opens one with the
+/// session (P4.F3.9, Q373): the frame's starts answer the pin's no-module
+/// returns until the listener integration hands a bridge down.
 pub(crate) fn decide(
     thread: &ScriptThread,
     item: RegionScriptItem,
@@ -238,6 +240,7 @@ pub(crate) fn decide(
         CHANGED_REGION_START,
         parcel_allows,
         sink,
+        None,
     ) {
         Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),
         Err(error) => RegionScriptOutcome::Refused(error.to_string()),
