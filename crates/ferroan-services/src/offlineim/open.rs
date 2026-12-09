@@ -187,13 +187,13 @@ fn parse_max(text: &str) -> Result<i64, OfflineImError> {
     let value: i64 = text.trim().parse().map_err(|_| {
         OfflineImError::Message("Messaging MaxOfflineIMs is not a whole number".to_string())
     })?;
-    if let Ok(cap) = usize::try_from(value) {
-        if cap > MAX_ROWS {
-            return Err(OfflineImError::Message(format!(
-                "Messaging MaxOfflineIMs is {value}, above the {MAX_ROWS} rows one \
-                 read returns; lower it, or the service stores messages it cannot deliver"
-            )));
-        }
+    if let Ok(cap) = usize::try_from(value)
+        && cap > MAX_ROWS
+    {
+        return Err(OfflineImError::Message(format!(
+            "Messaging MaxOfflineIMs is {value}, above the {MAX_ROWS} rows one \
+             read returns; lower it, or the service stores messages it cannot deliver"
+        )));
     }
     Ok(value)
 }
