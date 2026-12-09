@@ -68,9 +68,8 @@ use super::message::MESSAGE_BYTE_CAP;
 /// table holds for that principal and builds the reply from all of them, so the
 /// count reaches the allocation, the decode loop and the reply length unbounded.
 /// Ferroan refuses past this, as `avatar.rows` and `groups.membership-rows` do.
-/// Every write the service makes is already past it by `[Messaging]
-/// MaxOfflineIMs`, which defaults to 25, so it fires only on rows another writer
-/// left.
+/// Every write the service makes is already inside it, because `[Messaging]
+/// MaxOfflineIMs` defaults to 25, so it fires only on rows another writer left.
 const MAX_ROWS: usize = ferroan_http::MAX_FIELDS;
 
 /// One `im_offline` row as the service reads and writes it.
