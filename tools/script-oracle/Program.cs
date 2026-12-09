@@ -1367,13 +1367,14 @@ internal static class Program
     }
 
     /// <summary>
-    /// The recording's hex is the string's raw UTF-16 code units, little-endian — the same bytes
-    /// <see cref="Encoding.Unicode"/> writes for a string holding no lone surrogate, but unlike
-    /// <see cref="Encoding.Unicode.GetBytes(string)"/> it keeps a lone surrogate an input carries,
-    /// which GetBytes replaces with U+FFFD and the Rust replay could not turn back into the throw
-    /// it caused. <c>fixtures/codec-golden/cases.txt</c> stores its lone U+D800 input the same way.
+    /// The recording's one string encoding: the string's raw UTF-16 code units, little-endian.
+    /// Both the hex fields and the long-result digest go through it, so the C# recording and the
+    /// Rust comparison write and hash the same bytes. Unlike
+    /// <see cref="Encoding.Unicode.GetBytes(string)"/> it keeps a lone surrogate an input or a
+    /// result carries, which GetBytes replaces with U+FFFD; <c>fixtures/codec-golden/cases.txt</c>
+    /// stores its lone U+D800 input the same way.
     /// </summary>
-    private static string CodecHex(string s)
+    private static byte[] CodeUnits(string s)
     {
         var bytes = new byte[s.Length * 2];
         for (int i = 0; i < s.Length; i++)
@@ -1381,13 +1382,15 @@ internal static class Program
             bytes[2 * i] = (byte)s[i];
             bytes[2 * i + 1] = (byte)(s[i] >> 8);
         }
-        return Hex(bytes);
+        return bytes;
     }
+
+    private static string CodecHex(string s) => Hex(CodeUnits(s));
 
     private static string CodecHexOrDash(string s) => s.Length == 0 ? "-" : CodecHex(s);
 
     private static string CodecSha(string s) =>
-        Convert.ToHexString(SHA256.HashData(Encoding.Unicode.GetBytes(s))).ToLowerInvariant();
+        Convert.ToHexString(SHA256.HashData(CodeUnits(s))).ToLowerInvariant();
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
