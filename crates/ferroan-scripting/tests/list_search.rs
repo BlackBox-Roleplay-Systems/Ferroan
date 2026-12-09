@@ -371,13 +371,14 @@ fn a_quanta_session_sees_the_phlox_search_values() {
 }
 
 /// The row's two index-wrap edges, on both entries. The pin's index arithmetic
-/// is unchecked int32 (`LSLSystemAPI.cs` 16285-16288: `i <= end - test.Length
-/// + 1` and `i += stride`, with no `CheckForOverflowUnderflow` anywhere in the
-/// pin), so a start near the top of the int range with a wide stride wraps the
-/// step negative, and an end near the bottom with a test long enough wraps the
-/// bound past the top. Either way the next `src.Data[i + j]` read is out of
-/// range, throws `IndexOutOfRangeException`, and the tick catch stops the
-/// script (PhloxExecutionScheduler.cs 1441-1452). A port that kept the walk in
+/// is unchecked int32 (`LSLSystemAPI.cs` 16285-16288: the loop condition
+/// `i <= end - test.Length + 1` and the step `i += stride`, with no
+/// `CheckForOverflowUnderflow` anywhere in the pin), so a start near the top
+/// of the int range with a wide stride wraps the step negative, and an end
+/// near the bottom with a test long enough wraps the bound past the top.
+/// Either way the next `src.Data[i + j]` read is out of range, throws
+/// `IndexOutOfRangeException`, and the tick catch stops the script
+/// (PhloxExecutionScheduler.cs 1441-1452). A port that kept the walk in
 /// a wider type would answer -1 for both and never stop.
 ///
 /// The first edge is `[1, 2, 3, 4]` with the test `[9]`, start 3, end 3 and
