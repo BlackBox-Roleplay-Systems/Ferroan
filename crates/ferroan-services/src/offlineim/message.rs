@@ -711,11 +711,11 @@ pub(crate) fn decode(text: &str) -> Result<StoredMessage, DecodeFailure> {
             }
             XmlEvent::Doctype { .. } => return Err(DecodeFailure::Document),
             XmlEvent::StartElement { name, .. } => {
-                if let Some(open) = skip {
-                    if depth >= open {
-                        depth += 1;
-                        continue;
-                    }
+                if let Some(open) = skip
+                    && depth >= open
+                {
+                    depth += 1;
+                    continue;
                 }
                 depth += 1;
                 if depth > MAX_XML_DEPTH {
@@ -770,19 +770,42 @@ pub(crate) fn decode(text: &str) -> Result<StoredMessage, DecodeFailure> {
                             skip = Some(depth);
                         }
                     }
-                    3 => skip = Some(2),
-                    _ => skip = Some(2),
+                    // A child element under a field the serializer maps to a
+                    // value is a document it refuses, not one it reads with the
+                    // child dropped: `fixtures/offlineim/parsers.json` records
+                    // `InvalidOperationException` for `<message><b>x</b></message>`,
+                    // `<message>a<b/>c</message>`, `<message><a><b>x</b></a></message>`,
+                    // `<fromAgentName><b>x</b></fromAgentName>`,
+                    // `<dialog><b>0</b></dialog>` and
+                    // `<binaryBucket><b>x</b></binaryBucket>`, and reads the
+                    // three controls beside them. Skipping the child instead
+                    // would deliver the message with that field at its default
+                    // and delete the row, where the pin delivers nothing and
+                    // leaves the whole set in place.
+                    3 => {
+                        return Err(match field {
+                            Some(index) => DecodeFailure::Field(FIELDS[index]),
+                            None => DecodeFailure::Document,
+                        });
+                    }
+                    // Depth four is reached only inside an axis element, which
+                    // the serializer maps to a float and refuses a child on:
+                    // `<Position><X><b>1</b></X></Position>` records the same
+                    // exception. An unknown child of `Position` never gets here,
+                    // because the arm above skips its whole subtree, and the
+                    // pin skips that too.
+                    _ => return Err(DecodeFailure::Field("Position")),
                 }
             }
             XmlEvent::EndElement { .. } => {
-                if let Some(open) = skip {
-                    if depth >= open {
-                        depth -= 1;
-                        if depth < open {
-                            skip = None;
-                        }
-                        continue;
+                if let Some(open) = skip
+                    && depth >= open
+                {
+                    depth -= 1;
+                    if depth < open {
+                        skip = None;
                     }
+                    continue;
                 }
                 if depth == 3 {
                     if let Some(index) = axis {
@@ -802,10 +825,10 @@ pub(crate) fn decode(text: &str) -> Result<StoredMessage, DecodeFailure> {
                 }
                 depth -= 1;
             }
-            XmlEvent::CData(value) | XmlEvent::Characters(value) | XmlEvent::Whitespace(value) => {
-                if field.is_some() || axis.is_some() {
-                    current.push_str(&value);
-                }
+            XmlEvent::CData(value) | XmlEvent::Characters(value) | XmlEvent::Whitespace(value)
+                if field.is_some() || axis.is_some() =>
+            {
+                current.push_str(&value);
             }
             _ => {}
         }
@@ -1101,5 +1124,69 @@ mod tests {
              <Position><X>{axis}</X><Y>0</Y><Z>0</Z></Position>\
              </GridInstantMessage>"
         )
+    }
+
+    /// The document the recording uses for one stored field: the wrapper the
+    /// pinned serializer writes around `inner`, which is that field's element.
+    fn nested_document(inner: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+             <GridInstantMessage xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
+             xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\
+             {inner}\
+             </GridInstantMessage>"
+        )
+    }
+
+    /// What `decode` reads back for a stored document whose field holds a child
+    /// element. The pinned serializer refuses every one of them but the three
+    /// controls and the two `Position` cases its generated reader skips, and the
+    /// refusal is what keeps the whole set in place: `GetMessages` decodes the
+    /// set before it deletes it, so a document read with a field silently
+    /// dropped is delivered and the rows go.
+    #[test]
+    fn nested_documents_match_the_pin() {
+        let parsers = parsers();
+        for case in parsers["nested"].as_array().expect("nested cases") {
+            let input = case["input"].as_str().expect("input");
+            let decoded = decode(&nested_document(input));
+            if recorded(case, "error").is_some() {
+                let failure = decoded.expect_err(input);
+                assert!(
+                    matches!(failure, DecodeFailure::Field(_)),
+                    "{input:?} was refused as {failure:?}, not as the field its child broke"
+                );
+                continue;
+            }
+            let message = decoded.unwrap_or_else(|error| panic!("{input:?}: {error}"));
+            // `<null>` is a field the document does not carry, which the port
+            // holds at its default; the recorded text is only compared where the
+            // pinned call produced one.
+            for (key, actual) in [
+                ("message", message.message.as_str()),
+                ("fromAgentName", message.from_agent_name.as_str()),
+            ] {
+                if let Some(expected) = recorded(case, key) {
+                    if expected != "<null>" {
+                        assert_eq!(actual, expected, "{input:?} {key}");
+                    }
+                }
+            }
+            assert_eq!(
+                message.dialog.to_string(),
+                recorded(case, "dialog").expect("dialog"),
+                "{input:?}"
+            );
+            assert_eq!(
+                position_text(message.position),
+                recorded(case, "position").expect("position"),
+                "{input:?}"
+            );
+            assert_eq!(
+                message.binary_bucket.len().to_string(),
+                recorded(case, "bucket").expect("bucket"),
+                "{input:?}"
+            );
+        }
     }
 }

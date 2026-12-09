@@ -23,7 +23,6 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use axum::Router;
 use axum::body::Body;
@@ -54,8 +53,8 @@ const OTHER: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 static OPEN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// One database at a time, so a replay does not fight a cross-read.
-static MYSQL: Mutex<()> = Mutex::new(());
-static POSTGRES: Mutex<()> = Mutex::new(());
+static MYSQL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static POSTGRES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test]
 async fn offlineim_service_matches_the_pin() {
@@ -74,7 +73,7 @@ async fn offlineim_service_mysql_matches_the_pin() {
     let Some(world) = url_world("FERROAN_MYSQL_URL", "MySQL", &document).await else {
         return;
     };
-    let _guard = MYSQL.lock().unwrap_or_else(|error| error.into_inner());
+    let _guard = MYSQL.lock().await;
     clear(&world).await;
     replay(&world, &document).await;
     world.close().await;
@@ -88,7 +87,7 @@ async fn offlineim_service_postgres_matches_the_pin() {
     let Some(world) = url_world("FERROAN_POSTGRES_URL", "PostgreSQL", &document).await else {
         return;
     };
-    let _guard = POSTGRES.lock().unwrap_or_else(|error| error.into_inner());
+    let _guard = POSTGRES.lock().await;
     clear(&world).await;
     replay(&world, &document).await;
     world.close().await;
@@ -411,13 +410,15 @@ fn text(bytes: &[u8]) -> String {
 /// The recorded hex of a reply back to its bytes.
 fn unhex(recorded: &str) -> Vec<u8> {
     assert!(
-        recorded.len() % 2 == 0,
+        recorded.len().is_multiple_of(2),
         "recorded reply of {} characters is not a whole number of bytes",
         recorded.len()
     );
     recorded
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             u8::from_str_radix(std::str::from_utf8(pair).expect("hex a fixture wrote"), 16)
                 .expect("recorded reply")
@@ -435,10 +436,9 @@ fn canonical(reply: &str) -> String {
     };
     let mut payloads = Vec::new();
     let mut rest = &reply[first..];
-    loop {
-        // The opening tag ends at the first `>`, and no payload holds a raw one:
-        // the serializer escapes `<`, `>` and `&`.
-        let Some(gap) = rest.find('>') else { break };
+    // The opening tag ends at the first `>`, and no payload holds a raw one:
+    // the serializer escapes `<`, `>` and `&`.
+    while let Some(gap) = rest.find('>') {
         let Some(close) = rest[gap..].find("</im-") else {
             break;
         };
@@ -1213,8 +1213,7 @@ async fn the_configuration_reads_the_keys_the_pin_reads() {
         .store()
         .get(uuid(RECIPIENT))
         .await
-        .err()
-        .expect("missing realm");
+        .expect_err("missing realm");
     assert!(
         matches!(error, StoreError::Db(_)),
         "missing realm failed as {error}"
@@ -1392,7 +1391,7 @@ async fn offlineim_plugins_cross_read() {
 
     if let Some(ado) = non_empty("FERROAN_OFFLINEIM_ADO_MYSQL") {
         if let Some(url) = non_empty("FERROAN_MYSQL_URL") {
-            let _guard = MYSQL.lock().unwrap_or_else(|error| error.into_inner());
+            let _guard = MYSQL.lock().await;
             let (http, _closer) = url_service(&url, 25).await;
             clear_rows(&http).await;
             cross("mysql", &ado, &http).await;
@@ -1403,7 +1402,7 @@ async fn offlineim_plugins_cross_read() {
     }
     if let Some(ado) = non_empty("FERROAN_OFFLINEIM_ADO_POSTGRES") {
         if let Some(url) = non_empty("FERROAN_POSTGRES_URL") {
-            let _guard = POSTGRES.lock().unwrap_or_else(|error| error.into_inner());
+            let _guard = POSTGRES.lock().await;
             let (http, _closer) = url_service(&url, 25).await;
             clear_rows(&http).await;
             cross("postgres", &ado, &http).await;

@@ -137,6 +137,28 @@ static class Parsers
         "1E+20", "-1E-08", "3.4028235E+38", "1e40", "0.1", "-0.5", "", " 1 ",
     };
 
+    // Stored documents whose field holds a child element. The first, fifth and
+    // seventh are controls the serializer reads, so a refusal cannot be the
+    // answer to all of them. The rest put a child under a string, a byte, a
+    // byte array and the position, at one and two levels deep, and the last
+    // three put a child beside or inside the position's own elements: an
+    // unknown one is skipped, a wrapped axis value is not text.
+    static readonly string[] NestedDocuments =
+    {
+        "<message>first</message>",
+        "<message><b>x</b></message>",
+        "<message>a<b/>c</message>",
+        "<message><a><b>x</b></a></message>",
+        "<fromAgentName>Sender</fromAgentName>",
+        "<fromAgentName><b>x</b></fromAgentName>",
+        "<dialog>0</dialog>",
+        "<dialog><b>0</b></dialog>",
+        "<binaryBucket><b>x</b></binaryBucket>",
+        "<Position><X>1</X><Y>0</Y><Z>0</Z><W>2</W></Position>",
+        "<Position><X><b>1</b></X><Y>0</Y><Z>0</Z></Position>",
+        "<Position><X>1</X><Unknown><b>2</b></Unknown><Y>0</Y><Z>0</Z></Position>",
+    };
+
     public static int Run(string action, string pin, string path)
     {
         var parsers = new JsonObject();
@@ -150,6 +172,7 @@ static class Parsers
         parsers["axis"] = AxisCases();
         parsers["hex"] = HexCases();
         parsers["bucket-text"] = BucketTextCases();
+        parsers["nested"] = NestedCases();
 
         var document = new JsonObject
         {
@@ -335,18 +358,56 @@ static class Parsers
         foreach (string text in AxisTexts)
         {
             var entry = new JsonObject { ["input"] = text };
-            string document =
-                "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
-                + "<GridInstantMessage xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\""
-                + " xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">"
-                + "<Position><X>" + text + "</X><Y>0</Y><Z>0</Z></Position>"
-                + "</GridInstantMessage>";
+            string document = Document("<Position><X>" + text + "</X><Y>0</Y><Z>0</Z></Position>");
             try
             {
                 var message = new GridInstantMessage();
                 using var stream = new MemoryStream(Util.UTF8NoBomEncoding.GetBytes(document));
                 var read = (GridInstantMessage)new XmlSerializer(typeof(GridInstantMessage)).Deserialize(stream);
                 entry["value"] = read.Position.X.ToString("R", CultureInfo.InvariantCulture);
+            }
+            catch (Exception error)
+            {
+                entry["error"] = error.GetType().Name;
+            }
+            array.Add(entry);
+        }
+        return array;
+    }
+
+    /// One stored `Message` document: the wrapper the pinned serializer writes,
+    /// around `inner`.
+    static string Document(string inner) =>
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+        + "<GridInstantMessage xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\""
+        + " xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">"
+        + inner
+        + "</GridInstantMessage>";
+
+    /// What the pinned serializer does with a stored `Message` whose field holds
+    /// a child element rather than text. `decode` has to agree with it: a
+    /// document the serializer refuses is one `GetMessages` cannot deliver and
+    /// does not delete, so the whole set stays in place, while one it reads with
+    /// the field dropped is delivered and the rows go. A document `encode` writes
+    /// never holds a child, so a row can only arrive this way from another
+    /// writer or an older schema.
+    static JsonArray NestedCases()
+    {
+        var array = new JsonArray();
+        foreach (string inner in NestedDocuments)
+        {
+            var entry = new JsonObject { ["input"] = inner };
+            try
+            {
+                using var stream = new MemoryStream(Util.UTF8NoBomEncoding.GetBytes(Document(inner)));
+                var read = (GridInstantMessage)new XmlSerializer(typeof(GridInstantMessage)).Deserialize(stream);
+                entry["message"] = read.message ?? "<null>";
+                entry["fromAgentName"] = read.fromAgentName ?? "<null>";
+                entry["dialog"] = read.dialog.ToString(CultureInfo.InvariantCulture);
+                entry["position"] = read.Position.ToString();
+                entry["bucket"] = read.binaryBucket == null
+                    ? "<null>"
+                    : read.binaryBucket.Length.ToString(CultureInfo.InvariantCulture);
             }
             catch (Exception error)
             {

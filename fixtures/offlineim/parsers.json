@@ -721,6 +721,76 @@
         "bytes": "DEADBEEF00FF",
         "text": "DE AD BE EF 00 FF"
       }
+    ],
+    "nested": [
+      {
+        "input": "\u003Cmessage\u003Efirst\u003C/message\u003E",
+        "message": "first",
+        "fromAgentName": "\u003Cnull\u003E",
+        "dialog": "0",
+        "position": "\u003C0, 0, 0\u003E",
+        "bucket": "0"
+      },
+      {
+        "input": "\u003Cmessage\u003E\u003Cb\u003Ex\u003C/b\u003E\u003C/message\u003E",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": "\u003Cmessage\u003Ea\u003Cb/\u003Ec\u003C/message\u003E",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": "\u003Cmessage\u003E\u003Ca\u003E\u003Cb\u003Ex\u003C/b\u003E\u003C/a\u003E\u003C/message\u003E",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": "\u003CfromAgentName\u003ESender\u003C/fromAgentName\u003E",
+        "message": "\u003Cnull\u003E",
+        "fromAgentName": "Sender",
+        "dialog": "0",
+        "position": "\u003C0, 0, 0\u003E",
+        "bucket": "0"
+      },
+      {
+        "input": "\u003CfromAgentName\u003E\u003Cb\u003Ex\u003C/b\u003E\u003C/fromAgentName\u003E",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": "\u003Cdialog\u003E0\u003C/dialog\u003E",
+        "message": "\u003Cnull\u003E",
+        "fromAgentName": "\u003Cnull\u003E",
+        "dialog": "0",
+        "position": "\u003C0, 0, 0\u003E",
+        "bucket": "0"
+      },
+      {
+        "input": "\u003Cdialog\u003E\u003Cb\u003E0\u003C/b\u003E\u003C/dialog\u003E",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": "\u003CbinaryBucket\u003E\u003Cb\u003Ex\u003C/b\u003E\u003C/binaryBucket\u003E",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": "\u003CPosition\u003E\u003CX\u003E1\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003CW\u003E2\u003C/W\u003E\u003C/Position\u003E",
+        "message": "\u003Cnull\u003E",
+        "fromAgentName": "\u003Cnull\u003E",
+        "dialog": "0",
+        "position": "\u003C1, 0, 0\u003E",
+        "bucket": "0"
+      },
+      {
+        "input": "\u003CPosition\u003E\u003CX\u003E\u003Cb\u003E1\u003C/b\u003E\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": "\u003CPosition\u003E\u003CX\u003E1\u003C/X\u003E\u003CUnknown\u003E\u003Cb\u003E2\u003C/b\u003E\u003C/Unknown\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E",
+        "message": "\u003Cnull\u003E",
+        "fromAgentName": "\u003Cnull\u003E",
+        "dialog": "0",
+        "position": "\u003C1, 0, 0\u003E",
+        "bucket": "0"
+      }
     ]
   }
 }
