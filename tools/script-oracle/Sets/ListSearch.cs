@@ -84,6 +84,27 @@ internal static partial class Program
         ("find_negative_text", $"llListFindList([-1.5], [\"-1.5\"])"),
         ("find_exponential_text", $"llListFindList([-0.00001], [\"-1E-05\"])"),
         ("find_padded_text", $"llListFindList([123456789.0], [\"123456790\"])"),
+        // A key element is the pin's UUID text. The engine stores a key as the
+        // 16 compact bytes when its string parses as a UUID and as the stored
+        // text otherwise (llsl.cpp 1231-1252), so the pair case alone would
+        // pass under either text — both sides are read the same way. The two
+        // text cases ask for the dashed form in lower and in upper case, which
+        // is what tells the stored forms and the case apart, and the last one
+        // asks for a key whose first compact byte is a NUL, where reading the
+        // bytes as text answers the empty text rather than the UUID.
+        // The recording cannot ask llGetOwner() for a key: Ferroan's engine
+        // environment does not implement it, so the case would not replay
+        // (docs/found/Q356.md).
+        ("find_key_pair", "llListFindList([(key)\"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f\", 1], [(key)\"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f\"])"),
+        ("find_key_text_lower", "llListFindList([(key)\"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f\"], [\"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f\"])"),
+        ("find_key_text_upper", "llListFindList([(key)\"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f\"], [\"67453DF5-B1A1-4C75-9E0F-0A1B2C3D4E5F\"])"),
+        ("find_key_leading_zero", "llListFindList([(key)\"001b2c3d-4e5f-6789-abcd-ef0123456789\"], [\"001b2c3d-4e5f-6789-abcd-ef0123456789\"])"),
+        // NaN and the two infinities have texts of their own in .NET, and the
+        // compiler cannot write them as float literals, so they are made at run
+        // time the way the F1.2 run makes them.
+        ("find_nan_text", "llListFindList([llSqrt(-1.0)], [\"NaN\"])"),
+        ("find_infinity_text", "llListFindList([llPow(0.0,-1.0)], [\"Infinity\"])"),
+        ("find_negative_infinity_text", "llListFindList([0.0 - llPow(0.0,-1.0)], [\"-Infinity\"])"),
         ("find_last", $"llListFindList({SearchBase}, [8])"),
         ("find_missing", $"llListFindList({SearchBase}, [9])"),
         ("find_partial", $"llListFindList({SearchBase}, [1.0, \"x\"])"),

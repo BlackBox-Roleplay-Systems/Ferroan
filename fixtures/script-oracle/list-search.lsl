@@ -15,6 +15,13 @@ default
         llSay(0, "find_negative_text " + (string)(llListFindList([-1.5], ["-1.5"])));
         llSay(0, "find_exponential_text " + (string)(llListFindList([-0.00001], ["-1E-05"])));
         llSay(0, "find_padded_text " + (string)(llListFindList([123456789.0], ["123456790"])));
+        llSay(0, "find_key_pair " + (string)(llListFindList([(key)"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f", 1], [(key)"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f"])));
+        llSay(0, "find_key_text_lower " + (string)(llListFindList([(key)"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f"], ["67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f"])));
+        llSay(0, "find_key_text_upper " + (string)(llListFindList([(key)"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f"], ["67453DF5-B1A1-4C75-9E0F-0A1B2C3D4E5F"])));
+        llSay(0, "find_key_leading_zero " + (string)(llListFindList([(key)"001b2c3d-4e5f-6789-abcd-ef0123456789"], ["001b2c3d-4e5f-6789-abcd-ef0123456789"])));
+        llSay(0, "find_nan_text " + (string)(llListFindList([llSqrt(-1.0)], ["NaN"])));
+        llSay(0, "find_infinity_text " + (string)(llListFindList([llPow(0.0,-1.0)], ["Infinity"])));
+        llSay(0, "find_negative_infinity_text " + (string)(llListFindList([0.0 - llPow(0.0,-1.0)], ["-Infinity"])));
         llSay(0, "find_last " + (string)(llListFindList([1, 1.0, "x", <4,5,6>, 2.5, "z", 8], [8])));
         llSay(0, "find_missing " + (string)(llListFindList([1, 1.0, "x", <4,5,6>, 2.5, "z", 8], [9])));
         llSay(0, "find_partial " + (string)(llListFindList([1, 1.0, "x", <4,5,6>, 2.5, "z", 8], [1.0, "x"])));
