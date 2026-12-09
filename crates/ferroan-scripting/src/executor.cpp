@@ -976,15 +976,22 @@ double bits_to_double(uint64_t bits) {
 // The digit budget of one string element (script.stat-digits,
 // docs/LIMITS.md). The exact conversion is quadratic in the digit count, so
 // the count is bounded before the work starts: an element that would collect
-// more digits than this is refused and reported, not converted. 4,096 is the
-// same number as `yengine.string-chars`, so an element that came from a
-// source string literal can never reach it; only a runtime-built string can.
+// more digits than this is refused and reported, not converted. The number is
+// Ferroan's own and not a compiler limit: the SLua engine's compiler carries
+// no string-literal refusal (its 4,096 is ConstantFolding.cpp's
+// kConstantFoldStringLimit, which skips folding a concatenation past it and
+// refuses nothing), so a source literal past the budget reaches this refusal
+// and script.chunk-bytes is the bound on a literal's length.
+// `yengine.string-chars` is the YEngine token stream's (tokenize.rs), a
+// different compiler and not the path this function runs under.
 constexpr size_t kStatDigitBudget = 4096;
 
 // Convert.ToDouble of one string element. The grammar is the .NET 10 probe
 // under the culture the oracle harness runs, recorded in docs/found/Q358.md:
-// surrounding ASCII whitespace is trimmed (.NET trims Unicode whitespace;
-// question 5 of the plan leaves the closeness open), an optional sign, then
+// surrounding ASCII whitespace is trimmed — the pin's number path trims the
+// same U+0009-U+000D and U+0020 set, and only its keyword path trims Unicode
+// whitespace through Trim(), so the closeness question 5 of the plan leaves
+// open is keyword-only — an optional sign, then
 // NaN or Infinity case-insensitively, or a decimal number in which a comma
 // may follow a digit in the integer part — .NET accepted "1,000", "1,2,3",
 // "1,,2", "1," and "3," and refused ",5", "1a000", "1 000", "1,2.3,4",
