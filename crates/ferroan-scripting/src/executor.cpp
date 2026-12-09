@@ -1864,9 +1864,10 @@ void register_start_say(lua_State *L, const char *table) {
 // scheduler delivers a post between handlers.
 
 // The record a URL call may run on: the region session's, on its owning
-// thread. Null off the session or off the thread; the caller answers the
-// no-module value, the shape the region_value reads take, and flags the
-// record so the drive's copy-out skips it.
+// thread. Null off the session or off the thread - a path a real session
+// never takes, the bindings existing only in the region-start environment -
+// where the caller answers no value and the flags make a faulted drive's
+// copy-out skip the record, as the say callback's do.
 StartRecord *url_record(lua_State *L) {
     Script *script = Script::fromLuaState(L);
     if (script == nullptr) {
