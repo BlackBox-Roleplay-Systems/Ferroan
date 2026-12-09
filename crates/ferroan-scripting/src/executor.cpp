@@ -1038,10 +1038,12 @@ void populate_intconv(IEnvironment &, lua_State *L) {
 // the way the pin reads its string: the stored text, or the engine's own
 // dashed expansion of a compressed key — the "%02x" groups and dashes
 // `uuid_bytes_to_str` writes (llsl.cpp 51-74), the same expansion the
-// engine's string casts use, and the one Q356's element text applies. A key
-// the script wrote in a form the engine compresses and re-expands differently
-// — 32 hex digits without dashes — reads back dashed here and undashed at
-// the pin; no recording reaches it, and docs/found/Q354.md records it.
+// engine's string casts use, and the one Q356's element text applies. The
+// compressed form holds bytes, not the text: a key the script wrote in a
+// form the engine compresses and re-expands differently — 32 hex digits
+// without dashes, or upper-case — reads back dashed (lower-cased) here and
+// undashed (upper-cased) at the pin; no recording reaches those shapes, and
+// docs/found/Q354.md records the class.
 //
 // The entry-type codes the pin answers (SlConst.cs 409-415: TYPE_INVALID 0,
 // TYPE_INTEGER 1, TYPE_FLOAT 2, TYPE_STRING 3, TYPE_KEY 4, TYPE_VECTOR 5,
