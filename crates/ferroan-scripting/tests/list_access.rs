@@ -424,6 +424,14 @@ fn the_format_exception_edge_stops_the_script_with_the_pins_message() {
         Ok(start) => panic!("the killed start returned: {start:?}"),
         Err(other) => panic!("the killed start refused: {other}"),
     }
+    // The comment above claims the release; the readout proves it: the
+    // fault path answers before the session is inserted, so the killed
+    // item reads `None` — a start that leaked its session would keep the
+    // item's slot and pass every assertion here.
+    assert!(
+        worker.region_state(item).unwrap().is_none(),
+        "the killed start's session stays held"
+    );
     match rx.recv_timeout(WAIT) {
         Ok(RegionNote::Says(says)) => assert_eq!(
             says.len(),
