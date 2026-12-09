@@ -221,6 +221,8 @@ fn the_int_cases_match_the_phlox_recording() {
     let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
     let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
     let expr = include_str!("../../../fixtures/script-oracle/expr.txt");
+    let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+    let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
     let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
     let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
     let text = include_str!("../../../fixtures/script-oracle/int.txt");
@@ -230,7 +232,10 @@ fn the_int_cases_match_the_phlox_recording() {
         format!(
             "{}\n",
             sha256_hex(
-                format!("{defaults}{flood}{expr}{reset}{permissions}{text}{int_kill}").as_bytes(),
+                format!(
+                    "{defaults}{flood}{expr}{strings}{overflow}{reset}{permissions}{text}{int_kill}"
+                )
+                .as_bytes(),
             )
         ),
         digest,

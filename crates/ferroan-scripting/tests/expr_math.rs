@@ -49,6 +49,8 @@ fn the_math_cases_match_the_phlox_recording() {
     let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
     let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
     let text = include_str!("../../../fixtures/script-oracle/expr.txt");
+    let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+    let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
     let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
     let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
     let int = include_str!("../../../fixtures/script-oracle/int.txt");
@@ -57,7 +59,7 @@ fn the_math_cases_match_the_phlox_recording() {
     let cases = include_str!("../../../fixtures/script-oracle/expr-cases.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
 
-    // The recording is of this script, and the digest covers all seven
+    // The recording is of this script, and the digest covers all nine
     // recordings.
     let mut script_hash: Option<String> = None;
     let mut queue: Option<usize> = None;
@@ -98,11 +100,14 @@ fn the_math_cases_match_the_phlox_recording() {
         format!(
             "{}\n",
             sha256_hex(
-                format!("{defaults}{flood}{text}{reset}{permissions}{int}{int_kill}").as_bytes(),
+                format!(
+                    "{defaults}{flood}{text}{strings}{overflow}{reset}{permissions}{int}{int_kill}"
+                )
+                .as_bytes(),
             )
         ),
         digest,
-        "the digest does not cover the seven recordings"
+        "the digest does not cover the nine recordings"
     );
 
     let case_lines: Vec<(&str, &str)> = cases

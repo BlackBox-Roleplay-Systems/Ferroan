@@ -76,6 +76,8 @@ mod tests {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let expr = include_str!("../../../fixtures/script-oracle/expr.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let text = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
@@ -83,11 +85,18 @@ mod tests {
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/permissions.lsl");
 
-        // The digest covers the whole recording set, and the run is of this script.
+        // The digest covers the whole recording set — default, flood,
+        // strings, overflow, reset, permissions, int and int-kill, joined
+        // in that order — and the run is of this script.
         assert_eq!(
             format!(
                 "{}\n",
-                sha256(format!("{defaults}{flood}{expr}{reset}{text}{int}{int_kill}").as_bytes())
+                sha256(
+                    format!(
+                        "{defaults}{flood}{expr}{strings}{overflow}{reset}{text}{int}{int_kill}"
+                    )
+                    .as_bytes()
+                )
             ),
             digest
         );
