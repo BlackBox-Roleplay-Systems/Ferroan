@@ -3386,12 +3386,13 @@ seen = 1
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
         let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+        let url = include_str!("../../../fixtures/script-oracle/url.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}"
+                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{url}"
                 )
                 .as_bytes()
             ),

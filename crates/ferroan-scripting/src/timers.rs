@@ -169,6 +169,7 @@ mod tests {
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let text = include_str!("../../../fixtures/script-oracle/timers.txt");
         let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+        let url = include_str!("../../../fixtures/script-oracle/url.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/timers.lsl");
 
@@ -177,7 +178,7 @@ mod tests {
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{text}{vec}"
+                    "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{text}{vec}{url}"
                 )
                     .as_bytes()
             ),

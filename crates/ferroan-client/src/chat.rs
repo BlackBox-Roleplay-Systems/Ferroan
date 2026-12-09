@@ -948,11 +948,12 @@ mod tests {
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
         let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+        let url = include_str!("../../../fixtures/script-oracle/url.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         assert_eq!(
             sha256_hex(
                 format!(
-                    "{text}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}"
+                    "{text}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{url}"
                 )
                 .as_bytes()
             ),
