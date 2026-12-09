@@ -1166,10 +1166,10 @@ mod tests {
                 ("message", message.message.as_str()),
                 ("fromAgentName", message.from_agent_name.as_str()),
             ] {
-                if let Some(expected) = recorded(case, key) {
-                    if expected != "<null>" {
-                        assert_eq!(actual, expected, "{input:?} {key}");
-                    }
+                if let Some(expected) = recorded(case, key)
+                    && expected != "<null>"
+                {
+                    assert_eq!(actual, expected, "{input:?} {key}");
                 }
             }
             assert_eq!(

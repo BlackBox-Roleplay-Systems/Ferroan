@@ -1200,10 +1200,21 @@ async fn the_configuration_reads_the_keys_the_pin_reads() {
     );
 
     // The realm is a table name, so a realm the database does not have fails on
-    // the first statement and not at open. This is the one open above that
-    // reaches the expiry, so it goes through the lock the once-per-process test
-    // holds.
-    let http = open_world(&format!(
+    // the first statement and not at open — but only once the process-wide
+    // expiry has run. The pin's first service construction runs `DeleteOld`
+    // against the configured realm and sets `m_Initialized` only after it
+    // returns, so where this is the first service of the process a missing
+    // table fails the open and the statement is never reached. This test
+    // therefore holds the lock and opens a realm the database has first, to
+    // consume the flag, and only then opens the missing one. Run alone it
+    // failed at the open and proved nothing about the statement.
+    let _guard = OPEN.lock().await;
+    let held = open_world_locked(&format!(
+        "[DatabaseService]\nStorageProvider = OpenSim.Data.SQLite.dll\nConnectionString = {connection}\n"
+    ))
+    .await;
+    held.closer().close().await;
+    let http = open_world_locked(&format!(
         "[DatabaseService]\nStorageProvider = OpenSim.Data.SQLite.dll\nConnectionString = {connection}\n\
          [Messaging]\nRealm = im_missing\n"
     ))
