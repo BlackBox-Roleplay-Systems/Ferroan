@@ -204,7 +204,7 @@ fn a_region_start_sees_the_phlox_list_values() {
         "str_at_6",
         "type_at_4",
         "rot_at_7",
-        "rparse_three_zero",
+        "rparse_three_unit",
         "fstr_hex",
         "key_compressed",
     ];
@@ -303,7 +303,7 @@ fn a_scheduled_script_sees_the_phlox_list_values() {
                    print(tostring(llcompat.GetListEntryType({\"00000000-0000-0000-0000-000000000001\"}, 0)))\n\
                    print(tostring(llcompat.GetListEntryType({\"abc\"}, 0)))\n\
                    print(tostring(llcompat.List2Vector({\"1, 2, 3\"}, 0)))\n\
-                   print(tostring(llcompat.List2Rot({\"<0,0,0>\"}, 0)))\n";
+                   print(tostring(llcompat.List2Rot({\"<1,0,0>\"}, 0)))\n";
     let mut worker = ScriptThread::start().unwrap();
     let mut slice = worker.begin_script(1, source, 0.001, 1.0).unwrap();
     let mut steps = 0;
@@ -324,7 +324,10 @@ fn a_scheduled_script_sees_the_phlox_list_values() {
     // of the SLua table's 7 is the six-digit form the SLua width answers.
     // The entry type of the key-looking string is the pin's TYPE_KEY, where
     // the engine's stored code would say 3; "abc" says 3. The tuple parses
-    // the way GetVector3Item and GetQuaternionItem read a string element.
+    // the way GetVector3Item and GetQuaternionItem read a string element —
+    // and the rotation's `<1,0,0>` answers the w 0 the unit rule leaves, a
+    // shape the identity fallback of a handler that skipped the string
+    // element would answer `<0, 0, 0, 1>` for.
     assert_eq!(lines[0], "3", "the length is not the recorded one");
     assert_eq!(
         lines[1], "7",
@@ -359,8 +362,8 @@ fn a_scheduled_script_sees_the_phlox_list_values() {
         "llcompat.List2Vector did not parse the tuple"
     );
     assert_eq!(
-        lines[12], "<0, 0, 0, 1>",
-        "llcompat.List2Rot did not take the unit-rule w"
+        lines[12], "<1, 0, 0, 0>",
+        "llcompat.List2Rot did not take the unit-rule w (the identity would say <0, 0, 0, 1>)"
     );
     worker.stop().unwrap();
 }
