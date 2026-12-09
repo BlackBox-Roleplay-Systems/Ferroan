@@ -55,11 +55,14 @@ fn the_math_cases_match_the_phlox_recording() {
     let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
     let int = include_str!("../../../fixtures/script-oracle/int.txt");
     let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+    let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
+    let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
+    let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
     let script = include_str!("../../../fixtures/script-oracle/expr.lsl");
     let cases = include_str!("../../../fixtures/script-oracle/expr-cases.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
 
-    // The recording is of this script, and the digest covers all nine
+    // The recording is of this script, and the digest covers all twelve
     // recordings.
     let mut script_hash: Option<String> = None;
     let mut queue: Option<usize> = None;
@@ -101,13 +104,13 @@ fn the_math_cases_match_the_phlox_recording() {
             "{}\n",
             sha256_hex(
                 format!(
-                    "{defaults}{flood}{text}{strings}{overflow}{reset}{permissions}{int}{int_kill}"
+                    "{defaults}{flood}{text}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}"
                 )
                 .as_bytes(),
             )
         ),
         digest,
-        "the digest does not cover the nine recordings"
+        "the digest does not cover the twelve recordings"
     );
 
     let case_lines: Vec<(&str, &str)> = cases

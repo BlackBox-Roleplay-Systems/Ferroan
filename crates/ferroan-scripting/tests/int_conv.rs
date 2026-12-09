@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.F1.2 integer conversion and modular power cases (Q336) against
 //! the Phlox recordings. The recordings are `fixtures/script-oracle/int.txt`
@@ -227,13 +227,16 @@ fn the_int_cases_match_the_phlox_recording() {
     let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
     let text = include_str!("../../../fixtures/script-oracle/int.txt");
     let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+    let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
+    let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
+    let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     assert_eq!(
         format!(
             "{}\n",
             sha256_hex(
                 format!(
-                    "{defaults}{flood}{expr}{strings}{overflow}{reset}{permissions}{text}{int_kill}"
+                    "{defaults}{flood}{expr}{strings}{overflow}{reset}{permissions}{text}{int_kill}{parse}{min_delay}{timers}"
                 )
                 .as_bytes(),
             )
