@@ -531,10 +531,11 @@ fn a_kill_on_a_later_drive_matches_the_phlox_recording() {
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
     });
-    let start = match worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink, None) {
-        Ok(start) => start,
-        Err(other) => panic!("the start that parks on its sleep refused: {other}"),
-    };
+    let start =
+        match worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink, None) {
+            Ok(start) => start,
+            Err(other) => panic!("the start that parks on its sleep refused: {other}"),
+        };
     assert!(!start.finished, "the sleep parks the start");
     assert!(start.sleep > 0.0, "the parked start records the sleep");
     assert!(

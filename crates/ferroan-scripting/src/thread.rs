@@ -1596,6 +1596,7 @@ impl ScriptThread {
     /// command queue accepts the request. The thread already holding `item`,
     /// or holding [`REGION_HELD`] sessions, is refused before the engine
     /// opens the source.
+    #[allow(clippy::too_many_arguments)]
     pub fn region_start(
         &self,
         item: Uuid,

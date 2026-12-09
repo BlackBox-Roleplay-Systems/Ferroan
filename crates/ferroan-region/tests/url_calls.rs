@@ -32,7 +32,9 @@ use ferroan_region::{
     lsl_http::{UrlConfig, UrlModule},
     url_host::ScriptUrlHost,
 };
-use ferroan_scripting::{CHANGED_REGION_START, HostSay, RegionNote, RegionSink, ScriptThread, UrlHost};
+use ferroan_scripting::{
+    CHANGED_REGION_START, HostSay, RegionNote, RegionSink, ScriptThread, UrlHost,
+};
 use uuid::Uuid;
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
@@ -187,7 +189,10 @@ fn parse_event(line: &str) -> (String, String, String) {
     let open = after
         .find(" [")
         .unwrap_or_else(|| panic!("an event line carries no bracketed body: {line}"));
-    assert!(after.ends_with(']'), "an event line does not close its body: {line}");
+    assert!(
+        after.ends_with(']'),
+        "an event line does not close its body: {line}"
+    );
     (
         status.to_owned(),
         after[..open].to_owned(),
@@ -205,7 +210,10 @@ fn normalize(text: &str, k1: &str, k2: &str, with_module: bool) -> String {
         text = text.replace(k1, "<code1>").replace(k2, "<code2>");
     }
     text.replace(&format!("localhost:{HTTP_PORT}/"), "localhost:<http-port>/")
-        .replace(&format!("localhost:{HTTPS_PORT}/"), "localhost:<https-port>/")
+        .replace(
+            &format!("localhost:{HTTPS_PORT}/"),
+            "localhost:<https-port>/",
+        )
 }
 
 /// The denial body of the recording's first denial: the exact reason the
@@ -269,7 +277,11 @@ fn replay(section: &Section) -> (Vec<HostSay>, String, String) {
                 String::new()
             },
             http_port: if facts.enabled { HTTP_PORT } else { 0 },
-            https_port: if facts.enabled && facts.https { HTTPS_PORT } else { 0 },
+            https_port: if facts.enabled && facts.https {
+                HTTPS_PORT
+            } else {
+                0
+            },
             total_urls: facts.total,
             shard: "OpenSim".to_owned(),
             user_agent: String::new(),
@@ -296,7 +308,10 @@ fn replay(section: &Section) -> (Vec<HostSay>, String, String) {
             bridge,
         )
         .expect("the start is admitted");
-    assert!(start.ran_state_entry, "the recorded script ran its state_entry");
+    assert!(
+        start.ran_state_entry,
+        "the recorded script ran its state_entry"
+    );
     let says = says_then_settle(&notes, section.said.len());
 
     let until = Instant::now() + WAIT;
@@ -327,8 +342,14 @@ fn keys_of(says: &[HostSay]) -> (String, String) {
     };
     let req = text(1);
     let sec = text(2);
-    assert!(req.starts_with("req "), "the second say is the request's key: {req}");
-    assert!(sec.starts_with("sec "), "the third say is the secure key: {sec}");
+    assert!(
+        req.starts_with("req "),
+        "the second say is the request's key: {req}"
+    );
+    assert!(
+        sec.starts_with("sec "),
+        "the third say is the secure key: {sec}"
+    );
     let k1 = req["req ".len()..].to_owned();
     let k2 = sec["sec ".len()..].to_owned();
     Uuid::parse_str(&k1).expect("the request returned a key");
@@ -357,7 +378,10 @@ fn compare(section: &Section, says: &[HostSay], k1: &str, k2: &str) {
         "the replay said a different number of lines"
     );
 
-    let events: Vec<&String> = raw.iter().filter(|line| line.starts_with("event ")).collect();
+    let events: Vec<&String> = raw
+        .iter()
+        .filter(|line| line.starts_with("event "))
+        .collect();
     let recorded: Vec<&String> = section
         .said
         .iter()

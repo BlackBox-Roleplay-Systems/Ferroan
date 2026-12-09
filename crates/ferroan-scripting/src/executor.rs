@@ -26,8 +26,8 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(feature = "conformance")]
 use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
@@ -476,43 +476,46 @@ pub struct UrlRequestAnswer {
     pub body: String,
 }
 
+/// The bridge's three entry signatures, the `FerroanUrlBridge` fields of
+/// `ferroan_executor.h`: the engine calls each inside one URL call, on the
+/// script thread, with the buffers it declared for that call.
+type UrlRequestEntry = unsafe extern "C" fn(
+    user: *mut c_void,
+    secure: c_int,
+    code: *mut c_char,
+    code_cap: usize,
+    status: *mut c_char,
+    status_cap: usize,
+    body: *mut c_char,
+    body_cap: usize,
+    body_len: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int;
+
+type UrlFreeUrlsEntry = unsafe extern "C" fn(
+    user: *mut c_void,
+    free_count: *mut i32,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int;
+
+type UrlReleaseEntry = unsafe extern "C" fn(
+    user: *mut c_void,
+    url: *const c_char,
+    url_len: usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int;
+
 /// The C struct of `ferroan_executor.h`, mirrored. The engine's record
 /// copies it at the open; `user` is the [`UrlBridgeBox`] pointer below.
 #[repr(C)]
 struct FerroanUrlBridge {
     user: *mut c_void,
-    request: Option<
-        unsafe extern "C" fn(
-            user: *mut c_void,
-            secure: c_int,
-            code: *mut c_char,
-            code_cap: usize,
-            status: *mut c_char,
-            status_cap: usize,
-            body: *mut c_char,
-            body_cap: usize,
-            body_len: *mut usize,
-            err: *mut c_char,
-            err_cap: usize,
-        ) -> c_int,
-    >,
-    free_urls: Option<
-        unsafe extern "C" fn(
-            user: *mut c_void,
-            free_count: *mut i32,
-            err: *mut c_char,
-            err_cap: usize,
-        ) -> c_int,
-    >,
-    release: Option<
-        unsafe extern "C" fn(
-            user: *mut c_void,
-            url: *const c_char,
-            url_len: usize,
-            err: *mut c_char,
-            err_cap: usize,
-        ) -> c_int,
-    >,
+    request: Option<UrlRequestEntry>,
+    free_urls: Option<UrlFreeUrlsEntry>,
+    release: Option<UrlReleaseEntry>,
 }
 
 /// The boxed host the bridge's `user` points at. The box lives from the
@@ -618,14 +621,16 @@ unsafe extern "C" fn url_free_tramp(
     err_cap: usize,
 ) -> c_int {
     // SAFETY: as `url_request_tramp`'s for the box, its lifetime and the
-    // thread. `free_count` is the call's writable out parameter, as the
-    // engine's contract states, and the count is the host's own integer;
-    // no buffer is written.
+    // thread.
     let bridge = unsafe { &*(user as *const UrlBridgeBox) };
     if free_count.is_null() {
         write_err(err, err_cap, "missing free count");
         return 1;
     }
+    // SAFETY: `free_count` is the call's writable out parameter, as the
+    // engine's contract states — the C side passes the address of its own
+    // stack integer — and the count is the host's own integer; no buffer
+    // is written.
     unsafe { *free_count = bridge.host.free_urls() };
     0
 }
@@ -639,17 +644,33 @@ unsafe extern "C" fn url_release_tramp(
     err_cap: usize,
 ) -> c_int {
     // SAFETY: as `url_request_tramp`'s for the box, its lifetime and the
-    // thread. `url` bounds the bytes the engine read off the Lua stack (at
-    // most `FERROAN_EXECUTOR_CHUNK_BYTES`, checked at the call): the slice
-    // below borrows them for the call, the module bounds its own copy
-    // before it keeps anything, and an argument that is not text is
-    // refused here rather than passed on.
+    // thread.
     let bridge = unsafe { &*(user as *const UrlBridgeBox) };
     if url.is_null() && url_len != 0 {
         write_err(err, err_cap, "missing release url");
         return 1;
     }
-    let bytes = unsafe { std::slice::from_raw_parts(url as *const u8, url_len) };
+    // A zero-length argument is the empty slice: the block below never
+    // sees a null pointer, whatever a caller passed. An argument that is
+    // not text is refused below rather than passed on.
+    let bytes: &[u8] = if url_len == 0 {
+        &[]
+    } else {
+        // SAFETY:
+        // Ownership: `url` is the Lua string's own buffer the C side read
+        // with `lua_tolstring`; the engine owns it for the call and this
+        // block borrows it, freeing nothing.
+        // Lifetime: the borrow ends before the call returns, and the
+        // string stays on the Lua stack for the whole call.
+        // Threading: the bridge entry runs on the script thread, which
+        // owns the Lua state and the string.
+        // Bounds: `url_len` is the length `lua_tolstring` reported and the
+        // C side checked at most `FERROAN_EXECUTOR_CHUNK_BYTES` and not
+        // null before the call; the check above is the second guard
+        // against null, and the zero-length case never reaches this
+        // block. The module bounds its own copy before it keeps anything.
+        unsafe { std::slice::from_raw_parts(url as *const u8, url_len) }
+    };
     let text = match std::str::from_utf8(bytes) {
         Ok(text) => text,
         Err(_) => {
