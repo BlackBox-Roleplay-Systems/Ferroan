@@ -1,25 +1,30 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The row's two bounds under pressure (P4.F3.9, Q373): the URL queue's
-//! depth and the answer buffers' refusal.
+//! The engine's URL queue paths under pressure (P4.F3.9, Q373): the
+//! queue's depth, the answer buffers' refusal, and the state change's
+//! clear.
 //!
 //! The recording replay (`crates/ferroan-region/tests/url_calls.rs`)
 //! proves the bridge against the pin's six module states, and no recorded
-//! section reaches either bound: the sections post at most two events
-//! apiece, and every recorded answer fits its buffer. These two tests press
-//! the engine's own paths with a bridge of the test's choosing — the real
-//! host over the real module cannot post more than the queue's depth in one
-//! handler on any recorded shape, and the only answer the ported module
-//! gives over the body cap is an over-long configured error string, which
-//! is the region's config surface rather than the engine's.
+//! section reaches any of these paths: the sections post at most two
+//! events apiece, every recorded answer fits its buffer, and no recorded
+//! script changes state. These tests press the engine's own paths with a
+//! bridge of the test's choosing — the real host over the real module
+//! cannot post more than the queue's depth in one handler on any recorded
+//! shape, and the only answer the ported module gives over the body cap is
+//! an over-long configured error string, which is the region's config
+//! surface rather than the engine's.
 //!
 //! The bounds and their readouts are the LIMITS rows `script.url-events`
 //! (64 posts, the pin's per-script event depth) and `script.url-answer`
 //! (the key 48, the status word 32, the body 1,024): the drop reports once
 //! per drive that dropped a post with the pair the depth and the depth one
 //! past, and an answer that does not fit is refused, never cut — the
-//! refusal faults the script and reports the length that did not fit.
+//! refusal faults the script and reports the length that did not fit. The
+//! clear mirrors the pin's `StateChangePrep`, which clears the pending
+//! queue the start's events were posted to: a post waiting when a handler
+//! changes state goes with it, and the new state never receives it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -244,5 +249,75 @@ fn an_answer_past_its_cap_is_refused_not_cut() {
             ferroan_diag::SCRIPT_URL_ANSWER
         )),
         "the readout carries the length that did not fit, not a cut count: {rendered}"
+    );
+}
+
+/// A state change clears the waiting posts, as the pin's `StateChangePrep`
+/// clears the queue: the new state's handler never receives the post the
+/// departing state queued, the changed the start posted is dropped with it,
+/// and the session still finishes.
+#[test]
+fn a_state_change_clears_the_queued_posts() {
+    // The default state queues one post, says, and changes; the second
+    // state carries the handler that would say the post arrived. With the
+    // clear the two says are the script's own; without it a third say,
+    // "delivered URL_REQUEST_GRANTED", arrives for the cleared post.
+    let source: &[u8] = br#"default
+{
+    state_entry()
+    {
+        llRequestURL();
+        llSay(0, "first");
+        state second;
+    }
+}
+state second
+{
+    state_entry()
+    {
+        llSay(0, "second-entry");
+    }
+    http_request(key id, string status, string body)
+    {
+        llSay(0, "delivered " + status);
+    }
+}
+"#;
+
+    let mut thread = ScriptThread::start().expect("the script thread starts");
+    let item = Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00B3);
+    let (sink, notes) = channel_sink();
+    let host: Arc<dyn UrlHost> = Arc::new(FixedHost {
+        body: "http://localhost:8080/lslhttp/37333733-0000-4000-8000-000000000001/".to_owned(),
+    });
+    let start = thread
+        .region_start(
+            item,
+            Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00A3),
+            source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            Some(host),
+        )
+        .expect("the start is admitted");
+    assert!(start.ran_state_entry, "the default state's handler ran");
+    assert!(start.finished, "the session finished within its drive");
+    assert!(
+        !start.ran_changed,
+        "the state change dropped the changed, as the trace records"
+    );
+
+    let says = says_then_settle(&notes, 2);
+    thread.stop().expect("the thread stops");
+
+    assert_eq!(says.len(), 2, "the cleared post says nothing");
+    assert_eq!(says[0].channel, 0);
+    assert_eq!(&says[0].message, b"first");
+    assert_eq!(says[1].channel, 0);
+    assert_eq!(&says[1].message, b"second-entry");
+    assert!(
+        !says.iter().any(|say| say.message.starts_with(b"delivered")),
+        "the new state never received the cleared post"
     );
 }
