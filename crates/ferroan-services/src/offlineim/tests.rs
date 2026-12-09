@@ -534,7 +534,7 @@ async fn default_cap_step(
     let principal = uuid(step["principal"].as_str().expect("principal"));
     // The rows the store holds, which is not the number of accepted stores on
     // PostgreSQL: a second message from the same sender to the same recipient
-    // replaces the first (TB258), so the pin accepted all 26 there and holds one
+    // replaces the first (TB260), so the pin accepted all 26 there and holds one
     // row, while SQLite and MySQL accept 25 and hold 25.
     assert_eq!(
         world.store().count(principal).await.expect("count"),

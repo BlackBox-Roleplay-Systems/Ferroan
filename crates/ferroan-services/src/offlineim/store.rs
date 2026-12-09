@@ -53,7 +53,7 @@
 //! those two columns to the values the `WHERE` already fixes, which changes
 //! nothing; this store assigns only `Message`. A second message from the same
 //! sender to the same recipient therefore replaces the first on PostgreSQL and
-//! adds a row on the other two. That divergence is TB258 in
+//! adds a row on the other two. That divergence is TB260 in
 //! `docs/TRANQUILLITY_BUGS.md`, and this store reproduces it so a table shared
 //! by a C# and a Rust Robust, and a mixed grid, agree.
 //!
