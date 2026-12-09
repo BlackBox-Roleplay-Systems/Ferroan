@@ -989,10 +989,13 @@ constexpr size_t kStatDigitBudget = 4096;
 // NaN or Infinity case-insensitively, or a decimal number in which a comma
 // may follow a digit in the integer part — .NET accepted "1,000", "1,2,3",
 // "1,,2", "1," and "3," and refused ",5", "1a000", "1 000", "1,2.3,4",
-// "1..2", "1e" and "1.5e3.5". After a number, a trailing run of ASCII
-// whitespace and NUL bytes is accepted and nothing else is: the probe's
-// "3\0" and "3 \0" are the number, its "3\0x" and "0x10\0" are not, and the
-// keyword path above refuses every NUL form the probe lists. A string that
+// "1..2", "1e" and "1.5e3.5". After a number, whitespace and then NUL bytes,
+// in that order, is the whole remainder: the probe's "3\0" and "3 \0" are the
+// number, its "3\0x" and "0x10\0" are not, and a whitespace after a NUL
+// throws — "3\0 ", "3\0\t", "3 \0 ", " 3\0 " and "3\0\0 " are all refused,
+// because the pin consumes the trailing whitespace and then requires
+// everything left to be NUL, never the other way round. The keyword path
+// above refuses every NUL form the probe lists. A string that
 // does not parse returns false, and the caller drops it the way the pin's
 // catch drops it — which is also what an element past kStatDigitBudget
 // digits gets, after script.stat-digits reports it. The digit run accumulates
@@ -1004,12 +1007,12 @@ bool parse_stat_double(const char *text, size_t len, double *out) {
     while (begin < len && is_stat_space(text[begin])) {
         begin += 1;
     }
-    size_t end = len;
-    while (end > begin && is_stat_space(text[end - 1])) {
-        end -= 1;
-    }
+    // No trailing trim here: the decimal path walks the string's own end and
+    // takes its trailing whitespace and NULs in that order (below), and the
+    // keyword path trims its own end, because the pin's Trim() runs before
+    // the word compare and not before the number.
     const char *s = text + begin;
-    size_t n = end - begin;
+    size_t n = len - begin;
     if (n == 0) {
         return false;
     }
@@ -1019,7 +1022,11 @@ bool parse_stat_double(const char *text, size_t len, double *out) {
         negative = s[p] == '-';
         p += 1;
     }
-    size_t rest = n - p;
+    size_t kend = n;
+    while (kend > p && is_stat_space(s[kend - 1])) {
+        kend -= 1;
+    }
+    size_t rest = kend - p;
     if (rest >= 3 && stat_word(s + p, rest, "nan")) {
         *out = std::nan("");
         return true;
@@ -1096,12 +1103,17 @@ bool parse_stat_double(const char *text, size_t len, double *out) {
         }
         scale += exponent_sign * exponent;
     }
-    // The probe's trailing forms: after the number, a run of ASCII
-    // whitespace and NUL bytes is the whole remainder ("3\0" is 3, "3 \0"
-    // is 3, "3\0\0" is 3). A digit after the run still fails the length
-    // check below ("1 000", "3\0x"), and a string without a digit was
-    // already refused by the saw_digit check.
-    while (p < n && (s[p] == '\0' || is_stat_space(s[p]))) {
+    // The pin's trailing grammar: after the number, whitespace, then NUL
+    // bytes, in that order, and nothing else ("3\0" is 3, "3 \0" is 3,
+    // "3\0\0" is 3). A whitespace after a NUL is not ("3\0 " and "3 \0 "
+    // throw: the pin consumes the trailing whitespace, then requires
+    // everything left to be NUL). A digit after the run still fails the
+    // length check below ("1 000", "3\0x"), and a string without a digit
+    // was already refused by the saw_digit check.
+    while (p < n && is_stat_space(s[p])) {
+        p += 1;
+    }
+    while (p < n && s[p] == '\0') {
         p += 1;
     }
     if (p != n || !saw_digit) {

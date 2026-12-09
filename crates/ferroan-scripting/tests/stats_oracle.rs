@@ -406,7 +406,11 @@ fn an_embedded_nul_in_a_string_element_is_dropped() {
 /// takes a trailing NUL as a terminator, so "3\0", "3\0\0", "3.5\0",
 /// "1e3\0", "-3\0", "+3\0", ".5\0", "5.\0", "1,234\0", " 3\0" and "3 \0"
 /// are the number, while "3\0x", "1,234x", "0x10\0", "\03" and "abc\0"
-/// throw and the catch drops them, so their list sums to 0. Operation 6 is
+/// throw and the catch drops them, so their list sums to 0. The rule is
+/// whitespace, then NULs, in that order and nothing else: a whitespace
+/// after a NUL throws too — "3\0 ", "3\0\t", "3 \0 ", " 3\0 " and "3\0\0 "
+/// are refused by the same probe run (the 2026-12-08 review-fix probe), and
+/// their sums are 0 as well. Operation 6 is
 /// LIST_STAT_SUM; every accepted value is exact in a double, so the
 /// tolerance is only the SLua scripts' usual float-text guard. The
 /// llcompat call covers the second table on one accepted form.
@@ -424,6 +428,11 @@ fn the_nul_decimal_forms_match_the_net_probe() {
         {\"pnulcomma\", string.char(49, 44, 50, 51, 52, 0), 1234},\n\
         {\"pnulspacenu\", string.char(32, 51, 0), 3},\n\
         {\"pnulnulspace\", string.char(51, 32, 0), 3},\n\
+        {\"pnultailnulsp\", string.char(51, 0, 32), 0},\n\
+        {\"pnultailnultab\", string.char(51, 0, 9), 0},\n\
+        {\"pnulspacenulsp\", string.char(51, 32, 0, 32), 0},\n\
+        {\"pnulleadspacenulsp\", string.char(32, 51, 0, 32), 0},\n\
+        {\"pnulnulnulsp\", string.char(51, 0, 0, 32), 0},\n\
         {\"pnuljunk\", string.char(51, 0, 120), 0},\n\
         {\"pnulcommax\", string.char(49, 44, 50, 51, 52, 120), 0},\n\
         {\"pnulhex\", string.char(48, 120, 49, 48, 0), 0},\n\
