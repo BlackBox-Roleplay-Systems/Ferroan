@@ -44,7 +44,7 @@ use super::http::OfflineImHttp;
 use super::message::{MESSAGE_BYTE_CAP, StoredMessage, decode, encode};
 use super::open::OfflineImError;
 use super::service::{AT_CAP, OfflineImService};
-use super::store::{Column, OfflineImStore, OfflineRow, StoreError};
+use super::store::{Column, MAX_GET_BYTES, MAX_ROWS, OfflineImStore, OfflineRow, StoreError};
 
 /// The migration resource the pin's three offline IM stores name.
 const STORE: &str = "IM_Store";
@@ -1354,7 +1354,7 @@ async fn rows_past_the_cap_are_refused() {
     let (_dir, pool, path) = open_sqlite().await;
     let store = OfflineImStore::new(pool, REALM).expect("store");
     let recipient = Uuid::parse_str(RECIPIENT).expect("recipient");
-    let past = ferroan_http::MAX_FIELDS + 1;
+    let past = MAX_ROWS + 1;
 
     // One statement rather than `past` round trips, which would make the test
     // the slowest thing in the suite. `Pool` is not `Clone`, so the seed takes a
@@ -1377,12 +1377,74 @@ async fn rows_past_the_cap_are_refused() {
 
     let error = store.get(recipient).await.expect_err("past the cap");
     assert!(
-        matches!(error, StoreError::Rows { cap, got }
-            if cap == ferroan_http::MAX_FIELDS && got == past),
+        matches!(error, StoreError::Rows { cap, got } if cap == MAX_ROWS && got == past),
         "{error:?}"
     );
     assert_eq!(
         store.count(recipient).await.expect("count"),
         (past + 1) as i64
+    );
+}
+
+/// A row another writer left past the per-row cap. The read takes the column's
+/// stored length beside the text, so the refusal happens before those bytes are
+/// decoded into a string at all.
+#[tokio::test]
+async fn a_row_past_the_byte_cap_is_refused() {
+    let (_dir, pool, path) = open_sqlite().await;
+    let store = OfflineImStore::new(pool, REALM).expect("store");
+    let recipient = Uuid::parse_str(RECIPIENT).expect("recipient");
+
+    let seeder = open_pool(&path).await;
+    sqlx::query(&format!(
+        "REPLACE INTO `{REALM}` (`PrincipalID`,`FromID`,`Message`) VALUES (?,?,?)"
+    ))
+    .bind(RECIPIENT)
+    .bind(SENDER)
+    .bind("x".repeat(MESSAGE_BYTE_CAP + 1))
+    .execute(seeder.sqlite().expect("sqlite"))
+    .await
+    .expect("seed");
+
+    let error = store.get(recipient).await.expect_err("past the cap");
+    assert!(
+        matches!(error, StoreError::Message { cap, got }
+            if cap == MESSAGE_BYTE_CAP && got == MESSAGE_BYTE_CAP + 1),
+        "{error:?}"
+    );
+    // The row is still there for the two-week expiry to remove.
+    assert_eq!(store.count(recipient).await.expect("count"), 1);
+}
+
+/// The aggregate the two caps above do not bound between them: rows at the
+/// per-row cap cross `offlineim.get-bytes` in fourteen of them, and the read
+/// refuses rather than build a reply from all of them.
+#[tokio::test]
+async fn the_bytes_one_read_returns_are_bounded() {
+    let (_dir, pool, path) = open_sqlite().await;
+    let store = OfflineImStore::new(pool, REALM).expect("store");
+    let recipient = Uuid::parse_str(RECIPIENT).expect("recipient");
+    let rows = (MAX_GET_BYTES / MESSAGE_BYTE_CAP) + 2;
+
+    // One string bound `rows` times, so the test holds one copy of it rather
+    // than one per row.
+    let huge = "x".repeat(MESSAGE_BYTE_CAP);
+    let seeder = open_pool(&path).await;
+    let sqlite = seeder.sqlite().expect("sqlite");
+    let sql = format!("REPLACE INTO `{REALM}` (`PrincipalID`,`FromID`,`Message`) VALUES (?,?,?)");
+    for _ in 0..rows {
+        sqlx::query(&sql)
+            .bind(RECIPIENT)
+            .bind(SENDER)
+            .bind(&huge)
+            .execute(sqlite)
+            .await
+            .expect("seed");
+    }
+
+    let error = store.get(recipient).await.expect_err("past the aggregate");
+    assert!(
+        matches!(error, StoreError::Bytes { cap, got } if cap == MAX_GET_BYTES && got > MAX_GET_BYTES),
+        "{error:?}"
     );
 }

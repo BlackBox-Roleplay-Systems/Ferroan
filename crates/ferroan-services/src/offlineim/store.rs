@@ -70,7 +70,15 @@ use super::message::MESSAGE_BYTE_CAP;
 /// Ferroan refuses past this, as `avatar.rows` and `groups.membership-rows` do.
 /// Every write the service makes is already inside it, because `[Messaging]
 /// MaxOfflineIMs` defaults to 25, so it fires only on rows another writer left.
-const MAX_ROWS: usize = ferroan_http::MAX_FIELDS;
+pub(crate) const MAX_ROWS: usize = ferroan_http::MAX_FIELDS;
+
+/// Stored bytes one `METHOD=GET` returns for a principal. [`MAX_ROWS`] and
+/// [`MESSAGE_BYTE_CAP`] bound each dimension and neither bounds their product,
+/// which is what the rows and the reply built from them hold. Sixty-four MiB is
+/// 2.6 MiB per message at the default `[Messaging] MaxOfflineIMs` of 25, and
+/// the pin reads every row with no aggregate bound, so this fires on a table
+/// another writer filled or on one where every message is near the per-row cap.
+pub(crate) const MAX_GET_BYTES: usize = 64 * 1024 * 1024;
 
 /// One `im_offline` row as the service reads and writes it.
 #[derive(Clone, Debug, PartialEq)]
@@ -95,6 +103,8 @@ pub enum StoreError {
     Message { cap: usize, got: usize },
     #[error("one principal holds {got} messages, past the {cap} message cap")]
     Rows { cap: usize, got: usize },
+    #[error("one principal holds {got} stored bytes, past the {cap} byte cap")]
+    Bytes { cap: usize, got: usize },
 }
 
 pub struct OfflineImStore {
@@ -127,58 +137,132 @@ impl OfflineImStore {
     /// `IOfflineIMData.Get("PrincipalID", principalID.ToString())`.
     ///
     /// The query asks for one row more than [`MAX_ROWS`] allows so that the
-    /// refusal below can report what the table actually held.
+    /// refusal can report what the table actually held, and it returns the
+    /// stored length beside the text, so a row another writer left past
+    /// [`MESSAGE_BYTE_CAP`] is refused before those bytes are decoded into a
+    /// string. The rows stream rather than arrive whole, and the total the reply
+    /// is built from is checked against [`MAX_GET_BYTES`] as each one lands.
     pub(crate) async fn get(&self, principal: Uuid) -> Result<Vec<OfflineRow>, StoreError> {
+        use futures_util::TryStreamExt;
+
         let text = principal.to_string();
+        let mut out = Vec::new();
+        let mut total = 0usize;
+        // SQLite and MySQL rows are different types and sqlx ties the column
+        // decode to the concrete one, so each backend expands this on its own.
+        // The three bounds are the same everywhere; only the last argument is,
+        // because PostgreSQL's identifier columns are `uuid` while the other
+        // two are `char(36)` text the pin runs `UUID.TryParse` on.
+        macro_rules! collect_rows {
+            ($pool:expr, $sql:expr, $bind:expr, $row:ident, $message:ident, $build:expr) => {{
+                let mut stream = sqlx::query($sql).bind($bind).fetch($pool);
+                while let Some($row) = stream.try_next().await? {
+                    if out.len() == MAX_ROWS {
+                        ferroan_diag::refuse(
+                            ferroan_diag::OFFLINEIM_ROWS,
+                            ferroan_diag::Kind::Hard,
+                            MAX_ROWS as u64,
+                            (MAX_ROWS + 1) as u64,
+                            "offlineim",
+                        );
+                        return Err(StoreError::Rows {
+                            cap: MAX_ROWS,
+                            got: MAX_ROWS + 1,
+                        });
+                    }
+                    let stored: Option<i64> = $row.try_get("message_bytes").map_err(bad_row)?;
+                    let stored = stored.unwrap_or(0).max(0) as usize;
+                    if stored > MESSAGE_BYTE_CAP {
+                        ferroan_diag::refuse(
+                            ferroan_diag::OFFLINEIM_MESSAGE_BYTES,
+                            ferroan_diag::Kind::Hard,
+                            MESSAGE_BYTE_CAP as u64,
+                            stored as u64,
+                            "offlineim",
+                        );
+                        return Err(StoreError::Message {
+                            cap: MESSAGE_BYTE_CAP,
+                            got: stored,
+                        });
+                    }
+                    let $message: String = $row.try_get("Message").map_err(bad_row)?;
+                    total = total.saturating_add($message.len());
+                    if total > MAX_GET_BYTES {
+                        ferroan_diag::refuse(
+                            ferroan_diag::OFFLINEIM_GET_BYTES,
+                            ferroan_diag::Kind::Hard,
+                            MAX_GET_BYTES as u64,
+                            total as u64,
+                            "offlineim",
+                        );
+                        return Err(StoreError::Bytes {
+                            cap: MAX_GET_BYTES,
+                            got: total,
+                        });
+                    }
+                    out.push($build);
+                }
+            }};
+        }
         if let Some(pool) = self.pool.postgres() {
             let sql = format!(
-                r#"SELECT "PrincipalID", "FromID", "Message" FROM {} WHERE "PrincipalID" = $1 LIMIT {}"#,
+                r#"SELECT "PrincipalID", "FromID", octet_length("Message")::bigint AS message_bytes, "Message" FROM {} WHERE "PrincipalID" = $1 LIMIT {}"#,
                 self.realm,
                 MAX_ROWS + 1
             );
-            let rows = sqlx::query(&sql).bind(principal).fetch_all(pool).await?;
-            let mut out = Vec::with_capacity(rows.len());
-            for row in &rows {
-                out.push(OfflineRow {
+            collect_rows!(
+                pool,
+                &sql,
+                principal,
+                row,
+                message,
+                OfflineRow {
                     principal_id: row.try_get("PrincipalID").map_err(bad_row)?,
                     from_id: row.try_get("FromID").map_err(bad_row)?,
-                    message: bounded(row.try_get::<String, _>("Message").map_err(bad_row)?)?,
-                });
-            }
-            return bounded_rows(out);
+                    message,
+                }
+            );
+            return Ok(out);
         }
-        if self.pool.sqlite().is_some() || self.pool.mysql().is_some() {
+        if let Some(pool) = self.pool.sqlite() {
             let sql = format!(
-                "SELECT `PrincipalID`, `FromID`, `Message` FROM `{}` WHERE `PrincipalID` = ? LIMIT {}",
+                "SELECT `PrincipalID`, `FromID`, length(CAST(`Message` AS BLOB)) AS message_bytes, `Message` FROM `{}` WHERE `PrincipalID` = ? LIMIT {}",
                 self.realm,
                 MAX_ROWS + 1
             );
-            // SQLite and MySQL rows are different types and sqlx ties the
-            // column decode to the concrete one, so each branch reads its own.
-            if let Some(pool) = self.pool.sqlite() {
-                let rows = sqlx::query(&sql).bind(&text).fetch_all(pool).await?;
-                let mut out = Vec::with_capacity(rows.len());
-                for row in &rows {
-                    out.push(read_one(
-                        row.try_get::<String, _>("PrincipalID").map_err(bad_row)?,
-                        row.try_get::<String, _>("FromID").map_err(bad_row)?,
-                        row.try_get::<String, _>("Message").map_err(bad_row)?,
-                    )?);
-                }
-                return bounded_rows(out);
-            }
-            if let Some(pool) = self.pool.mysql() {
-                let rows = sqlx::query(&sql).bind(&text).fetch_all(pool).await?;
-                let mut out = Vec::with_capacity(rows.len());
-                for row in &rows {
-                    out.push(read_one(
-                        row.try_get::<String, _>("PrincipalID").map_err(bad_row)?,
-                        row.try_get::<String, _>("FromID").map_err(bad_row)?,
-                        row.try_get::<String, _>("Message").map_err(bad_row)?,
-                    )?);
-                }
-                return bounded_rows(out);
-            }
+            collect_rows!(
+                pool,
+                &sql,
+                &text,
+                row,
+                message,
+                read_one(
+                    row.try_get::<String, _>("PrincipalID").map_err(bad_row)?,
+                    row.try_get::<String, _>("FromID").map_err(bad_row)?,
+                    message,
+                )?
+            );
+            return Ok(out);
+        }
+        if let Some(pool) = self.pool.mysql() {
+            let sql = format!(
+                "SELECT `PrincipalID`, `FromID`, CAST(LENGTH(`Message`) AS SIGNED) AS message_bytes, `Message` FROM `{}` WHERE `PrincipalID` = ? LIMIT {}",
+                self.realm,
+                MAX_ROWS + 1
+            );
+            collect_rows!(
+                pool,
+                &sql,
+                &text,
+                row,
+                message,
+                read_one(
+                    row.try_get::<String, _>("PrincipalID").map_err(bad_row)?,
+                    row.try_get::<String, _>("FromID").map_err(bad_row)?,
+                    message,
+                )?
+            );
+            return Ok(out);
         }
         Err(StoreError::Backend)
     }
@@ -385,24 +469,6 @@ fn read_one(principal: String, from: String, message: String) -> Result<OfflineR
 /// `UUID.TryParse` on it, so surrounding spaces are the parser's, not ours.
 fn uuid_text(text: String, name: &str) -> Result<Uuid, StoreError> {
     Uuid::parse_str(text.trim()).map_err(|error| StoreError::Row(format!("{name}: {error}")))
-}
-
-/// Bound the rows one principal holds before they are copied into a reply.
-fn bounded_rows(out: Vec<OfflineRow>) -> Result<Vec<OfflineRow>, StoreError> {
-    if out.len() > MAX_ROWS {
-        ferroan_diag::refuse(
-            ferroan_diag::OFFLINEIM_ROWS,
-            ferroan_diag::Kind::Hard,
-            MAX_ROWS as u64,
-            out.len() as u64,
-            "offlineim",
-        );
-        return Err(StoreError::Rows {
-            cap: MAX_ROWS,
-            got: out.len(),
-        });
-    }
-    Ok(out)
 }
 
 /// Bound the stored text before it is decoded or copied into a reply.

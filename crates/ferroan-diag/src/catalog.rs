@@ -306,3 +306,5 @@ pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
 pub const OFFLINEIM_MESSAGE_BYTES: &str = "offlineim.message-bytes";
 /// Rows `METHOD=GET` holds for one principal at a time.
 pub const OFFLINEIM_ROWS: &str = "offlineim.rows";
+/// Stored bytes one `METHOD=GET` returns for one principal.
+pub const OFFLINEIM_GET_BYTES: &str = "offlineim.get-bytes";
