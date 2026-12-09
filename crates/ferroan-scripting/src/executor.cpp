@@ -32,7 +32,6 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include "Luau/LSLBuiltins.h"
 #include "Luau/Script.h"
 
-#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -1186,27 +1185,216 @@ bool parse_stat_double(const char *text, size_t len, double *out) {
     return true;
 }
 
-// The order the pin's nums.Sort() gives (LSLSystemAPI.cs 16408,
-// Comparer<double>.Default, net10.0): the .NET 10.0.114 probe in
-// docs/found/Q358.md records NaN before every number — Double.CompareTo
-// treats NaN as less (NaN.CompareTo(1) = -1), ahead of -Infinity — then the
-// numbers ascending, so the sorted sequence is the same whatever the
-// algorithm. The one exception: the comparer calls -0.0 and +0.0 equal
-// (Compare(-0.0, +0.0) = 0), so the pin leaves the two zeros to the unstable
-// sort; the port breaks that tie -0.0 first, which the row's six-digit text
-// cannot show (the pin's Fixed prints a value that rounds to all zeros
-// without the minus, Encoding.cs 128-138).
-bool stat_double_less(double a, double b) {
-    bool a_nan = std::isnan(a);
-    bool b_nan = std::isnan(b);
-    if (a_nan || b_nan) {
-        return a_nan && !b_nan;
+// The pin's sort order (LSLSystemAPI.cs 16408, nums.Sort()). List<double>.
+// Sort() reaches the runtime's own ArraySortHelper<double> with the default
+// comparer: SortUtils.MoveNansToFront swaps every NaN to the front — the
+// swaps also permute the numbers behind it — and IntroSort then runs over
+// the rest with the raw double comparisons, which hold no NaN there. The
+// order is deterministic, not left to an unstable sort: the 2- and
+// 3-element swap networks, the insertion sort to 16 elements, the
+// median-of-three partition and the heapsort fallback decide every
+// arrangement, so ["0","-0"] sorts as [+0,-0] and ["0","-0",-1] as
+// [-1,-0,+0]. -0.0 and +0.0 compare equal to the raw < and >, and the
+// algorithm's own moves, not a tie-break, order the two zeros — the review
+// of 2026-12-08 showed the old "-0 first" comparator and the "the six-digit
+// text cannot show it" claim both wrong: llAtan2 prints a zero's sign as
+// 3.141593 / -3.141593, and the recording anchors the orders with it.
+// This block ports the algorithm from
+// src/libraries/System.Private.CoreLib/src/System/Collections/Generic/
+// ArraySortHelper.cs at dotnet/runtime tag v10.0.14 (the file is identical
+// at v10.0.15 and on the release/10.0 branch; MIT, Copyright (c) .NET
+// Foundation and Contributors, licenses/dotnet-runtime-MIT.txt). The C#
+// source is not copied; the port was compared bit for bit against
+// List<double>.Sort() on the installed runtime over 3,025 lists of 0 to 40
+// doubles — NaN payloads, both zeros, both infinities and heavy duplicates
+// included — and docs/found/Q358.md carries the battery.
+namespace stat_sort {
+
+// Array.IntrosortSizeThreshold (Array.cs 25): a partition of 16 or fewer
+// elements takes the small-case networks and the insertion sort instead of
+// partitioning.
+constexpr size_t kThreshold = 16;
+
+// SwapIfGreater, the strict-greater swap the networks use. The region holds
+// no NaN after the pre-pass, so the raw > is the runtime's own comparison
+// (LessThan and GreaterThan, ArraySortHelper.cs 571-606).
+void swap_if_greater(double *nums, size_t i, size_t j) {
+    if (nums[i] > nums[j]) {
+        double t = nums[i];
+        nums[i] = nums[j];
+        nums[j] = t;
     }
-    if (a == b) {
-        return std::signbit(a) && !std::signbit(b);
-    }
-    return a < b;
 }
+
+// SortUtils.MoveNansToFront (ArraySortHelper.cs 1111-1139), keys only:
+// each NaN swaps to the front in order and the swaps also permute the
+// numbers behind it; the count of NaNs returns. The port keeps the
+// permutations because the pin's order keeps them.
+size_t move_nans_to_front(double *nums, size_t len) {
+    size_t left = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (std::isnan(nums[i])) {
+            double t = nums[left];
+            nums[left] = nums[i];
+            nums[i] = t;
+            left += 1;
+        }
+    }
+    return left;
+}
+
+// InsertionSort (ArraySortHelper.cs 545-560): each element walks left while
+// it is strictly less than what it passes, the raw LessThan.
+void insertion_sort(double *nums, size_t len) {
+    for (size_t i = 0; i + 1 < len; i++) {
+        double t = nums[i + 1];
+        int64_t j = static_cast<int64_t>(i);
+        while (j >= 0 && t < nums[static_cast<size_t>(j)]) {
+            nums[static_cast<size_t>(j) + 1] = nums[static_cast<size_t>(j)];
+            j -= 1;
+        }
+        nums[static_cast<size_t>(j) + 1] = t;
+    }
+}
+
+// DownHeap and HeapSort (ArraySortHelper.cs 507-543), the depth-limit
+// fallback, the same heap the runtime's with the raw LessThan.
+void down_heap(double *nums, size_t i, size_t n) {
+    double d = nums[i - 1];
+    while (i <= n / 2) {
+        size_t child = 2 * i;
+        if (child < n && nums[child - 1] < nums[child]) {
+            child += 1;
+        }
+        if (!(d < nums[child - 1])) {
+            break;
+        }
+        nums[i - 1] = nums[child - 1];
+        i = child;
+    }
+    nums[i - 1] = d;
+}
+
+void heap_sort(double *nums, size_t n) {
+    for (size_t i = n / 2; i >= 1; i--) {
+        down_heap(nums, i, n);
+    }
+    for (size_t i = n; i > 1; i--) {
+        double t = nums[0];
+        nums[0] = nums[i - 1];
+        nums[i - 1] = t;
+        down_heap(nums, 1, i - 1);
+    }
+}
+
+// PickPivotAndPartition (ArraySortHelper.cs 458-505): the median of the
+// first, middle and last element becomes the pivot value, moved to hi-1,
+// and the two scans run under the runtime's own guards — the left below
+// hi-1, the right above 0 — so neither scan needs a sentinel. len is above
+// kThreshold when this runs.
+size_t pick_pivot_and_partition(double *nums, size_t len) {
+    size_t hi = len - 1;
+    size_t middle = hi / 2;
+    swap_if_greater(nums, 0, middle);
+    swap_if_greater(nums, 0, hi);
+    swap_if_greater(nums, middle, hi);
+    double pivot = nums[middle];
+    double t = nums[middle];
+    nums[middle] = nums[hi - 1];
+    nums[hi - 1] = t;
+    size_t left = 0;
+    size_t right = hi - 1;
+    while (left < right) {
+        // The runtime's pre-increment scan: the guard first, then the step,
+        // then the comparison, and the step stays when the comparison ends
+        // the scan.
+        while (left < hi - 1) {
+            left += 1;
+            if (!(pivot > nums[left])) {
+                break;
+            }
+        }
+        while (right > 0) {
+            right -= 1;
+            if (!(pivot < nums[right])) {
+                break;
+            }
+        }
+        if (left >= right) {
+            break;
+        }
+        t = nums[left];
+        nums[left] = nums[right];
+        nums[right] = t;
+    }
+    if (left != hi - 1) {
+        t = nums[left];
+        nums[left] = nums[hi - 1];
+        nums[hi - 1] = t;
+    }
+    return left;
+}
+
+// IntroSort (ArraySortHelper.cs 411-456): the threshold partitions take the
+// 2- and 3-element networks and the insertion sort, a spent depth limit
+// takes the heap sort, and above that the median-of-three partition runs —
+// the right side recursing with the decremented limit, the left side
+// looping. The depth limit bounds the recursion, so no stack grows past it.
+void intro_sort(double *nums, size_t len, int depth_limit) {
+    size_t partition_size = len;
+    while (partition_size > 1) {
+        if (partition_size <= kThreshold) {
+            if (partition_size == 2) {
+                swap_if_greater(nums, 0, 1);
+                return;
+            }
+            if (partition_size == 3) {
+                swap_if_greater(nums, 0, 1);
+                swap_if_greater(nums, 0, 2);
+                swap_if_greater(nums, 1, 2);
+                return;
+            }
+            insertion_sort(nums, partition_size);
+            return;
+        }
+        if (depth_limit == 0) {
+            heap_sort(nums, partition_size);
+            return;
+        }
+        depth_limit -= 1;
+        size_t p = pick_pivot_and_partition(nums, partition_size);
+        intro_sort(nums + p + 1, partition_size - p - 1, depth_limit);
+        partition_size = p;
+    }
+}
+
+// BitOperations.Log2, the floor of the binary logarithm.
+int log2_floor(uint64_t v) {
+    int r = 0;
+    while (v > 1) {
+        v >>= 1;
+        r += 1;
+    }
+    return r;
+}
+
+// GenericArraySortHelper<double>.Sort (ArraySortHelper.cs 283-313) with the
+// default comparer, the path List<double>.Sort() reaches: the NaN pre-pass
+// first, then IntroSort over the numbers behind it with the depth limit
+// 2 * (Log2(length) + 1) over the pre-passed length.
+void sort(double *nums, size_t len) {
+    if (len <= 1) {
+        return;
+    }
+    size_t nan_left = move_nans_to_front(nums, len);
+    if (nan_left == len) {
+        return;
+    }
+    size_t rest = len - nan_left;
+    intro_sort(nums + nan_left, rest, 2 * (log2_floor(rest) + 1));
+}
+
+}  // namespace stat_sort
 
 // The length of an LSL list, or -1 when the argument is not one. Phlox's
 // parameter is an LSLList; an SLua script that passes anything else stops the
@@ -1270,7 +1458,7 @@ int ll_list_statistics(lua_State *L) {
         luaSL_pushfloat(L, 0.0f);
         return 1;
     }
-    std::sort(nums.begin(), nums.end(), stat_double_less);
+    stat_sort::sort(nums.data(), nums.size());
     size_t count = nums.size();
     double result = 0.0;
     switch (operation) {

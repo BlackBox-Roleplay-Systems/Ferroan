@@ -4,13 +4,16 @@
 //! P4.F2.4b (Q358), the list statistics and randomize, against the Phlox
 //! recording in fixtures/script-oracle/stats.txt. The recording is a real
 //! Phlox run at the pin in docs/REFERENCES.md: the verdict script stats.lsl
-//! says the nineteen deterministic lines in one llSay on channel 0 — the
-//! statistics values are the six-digit text of the float results, and the
-//! randomize lines compare the entry type and the length and say whether the
-//! chunks came back in order or as a permutation of them. This test runs the
-//! same source on the Ferroan engine and compares every line byte for byte;
-//! the order a random seed gives is not compared, and neither is any random
-//! value.
+//! says the twenty-seven deterministic lines in one llSay on channel 0 — the
+//! statistics values are the six-digit text of the float results, the
+//! sort-order anchors are the llAtan2 of the MIN, RANGE, MEDIAN and MAX over
+//! "0"/"-0"/"nan" element lists, which prints the pin's deterministic
+//! List<double>.Sort() zero and NaN orders as 3.141593 / -3.141593 and NaN,
+//! and the randomize lines compare the entry type and the length and say
+//! whether the chunks came back in order or as a permutation of them. This
+//! test runs the same source on the Ferroan engine and compares every line
+//! byte for byte; the order a random seed gives is not compared, and neither
+//! is any random value.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -49,16 +52,19 @@ fn parse(text: &str) -> Recording {
     rec
 }
 
-/// The nineteen recorded lines, replayed on the Ferroan engine from the same
-/// source: every line must match the recording exactly, in order.
+/// The twenty-seven recorded lines, replayed on the Ferroan engine from the
+/// same source: every line must match the recording exactly, in order. The
+/// eight sort-order lines anchor the pin's deterministic List<double>.Sort():
+/// the zero orders print as 3.141593 / -3.141593 through llAtan2, and the
+/// NaN orders as NaN and 2.000000.
 #[test]
 fn the_list_stats_match_the_phlox_recording() {
     let rec = parse(RECORDING);
     assert_eq!(rec.script, sha256(LSL.as_bytes()), "stats.lsl drifted");
     assert_eq!(
         rec.verdicts.len(),
-        19,
-        "the recording holds nineteen verdicts"
+        27,
+        "the recording holds twenty-seven verdicts"
     );
 
     // The digest covers default.txt, flood.txt and stats.txt joined.
@@ -222,15 +228,15 @@ fn the_randomize_verdicts_hold_for_every_seed() {
         let lines: Vec<&str> = message.split('\n').collect();
         assert_eq!(
             lines.len(),
-            19,
+            27,
             "round {round} said a different number of lines"
         );
         assert_eq!(
-            lines[17], "rand.nondiv int 5 same",
+            lines[25], "rand.nondiv int 5 same",
             "round {round}: the non-dividing run changed order"
         );
         assert_eq!(
-            lines[18], "rand.div int 6 perm",
+            lines[26], "rand.div int 6 perm",
             "round {round}: the dividing run lost the permutation"
         );
     }

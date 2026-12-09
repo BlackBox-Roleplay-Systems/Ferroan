@@ -37,6 +37,26 @@ default
         verdicts = verdicts + "stat.thousands " + (string)llListStatistics(LIST_STAT_SUM, ["1,000"]) + "\n";
         // "abc" does not parse; the catch drops it and the sum is 2.
         verdicts = verdicts + "stat.unparsable " + (string)llListStatistics(LIST_STAT_SUM, ["abc", 2]);
+        // The pin's sort is deterministic and orders the two zeros
+        // itself: ["0","-0"] sorts as [+0,-0], so its MIN is +0 and
+        // its RANGE is -0, and ["0","-0",-1] sorts as [-1,-0,+0].
+        // llAtan2(x, -1.0) prints a zero's sign as 3.141593 /
+        // -3.141593, past the engine's negative-zero (string) cast
+        // gap (docs/found/Q358.md), so the recording sees the order
+        // the port of List<double>.Sort() must reproduce.
+        verdicts = verdicts + "\n" + "sort.zero.min " + (string)llAtan2(llListStatistics(LIST_STAT_MIN, ["0", "-0"]), -1.0);
+        verdicts = verdicts + "\n" + "sort.zero.range " + (string)llAtan2(llListStatistics(LIST_STAT_RANGE, ["0", "-0"]), -1.0);
+        verdicts = verdicts + "\n" + "sort.zero.median " + (string)llAtan2(llListStatistics(LIST_STAT_MEDIAN, ["0", "-0", 1]), -1.0);
+        verdicts = verdicts + "\n" + "sort.neg.median " + (string)llAtan2(llListStatistics(LIST_STAT_MEDIAN, ["0", "-0", -1]), -1.0);
+        verdicts = verdicts + "\n" + "sort.neg.max " + (string)llAtan2(llListStatistics(LIST_STAT_MAX, ["0", "-0", -1]), -1.0);
+        // A NaN element sorts first, ahead of -Infinity, by the
+        // runtime's NaN pre-pass: the MIN of ["nan", 2] is NaN, the
+        // MAX of ["nan", 2, 3] is 3, and the MEDIAN of ["2","nan",
+        // "3"] is 2 — the pre-pass moves the NaN out of the middle,
+        // which a raw sort of the un-prepassed list would not.
+        verdicts = verdicts + "\n" + "sort.nan.min " + (string)llListStatistics(LIST_STAT_MIN, ["nan", 2]);
+        verdicts = verdicts + "\n" + "sort.nan.max " + (string)llListStatistics(LIST_STAT_MAX, ["nan", 2, 3]);
+        verdicts = verdicts + "\n" + "sort.nan.median " + (string)llListStatistics(LIST_STAT_MEDIAN, ["2", "nan", "3"]);
 
         // A stride that does not divide the length: a copy in the
         // same order (LSLSystemAPI.cs 16193-16194).
