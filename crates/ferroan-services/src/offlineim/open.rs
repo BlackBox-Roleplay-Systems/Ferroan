@@ -162,11 +162,9 @@ static DELETE_OLD_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 /// between the default and an exception. A negative value is kept, as the pin
 /// keeps it: every store is then refused at the cap.
 fn parse_max(text: &str) -> Result<i64, OfflineImError> {
-    text.trim()
-        .parse::<i64>()
-        .map_err(|_| {
-            OfflineImError::Message("Messaging MaxOfflineIMs is not a whole number".to_string())
-        })
+    text.trim().parse::<i64>().map_err(|_| {
+        OfflineImError::Message("Messaging MaxOfflineIMs is not a whole number".to_string())
+    })
 }
 
 fn backend_of(provider: &str) -> Result<Backend, OfflineImError> {

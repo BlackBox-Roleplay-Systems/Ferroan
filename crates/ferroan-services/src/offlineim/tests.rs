@@ -186,7 +186,7 @@ async fn replay_post(
         .await
         .expect("response");
     let status = StatusCode::from_u16(
-        u16::try_from(step["status"].as_u64().expect("status")).expect("status a u16")
+        u16::try_from(step["status"].as_u64().expect("status")).expect("status a u16"),
     )
     .expect("status");
     assert_eq!(response.status(), status, "{label} status");
@@ -219,12 +219,14 @@ async fn replay_post(
     let message = StoredMessage::from_fields(&fields).expect("message");
     let written = encode(&message).expect("encode");
     assert!(
-        rows.as_array().expect("array").contains(&serde_json::json!({
-            "field": "PrincipalID",
-            "principal": scope,
-            "from": message.from_agent_id.to_string(),
-            "message": written,
-        })),
+        rows.as_array()
+            .expect("array")
+            .contains(&serde_json::json!({
+                "field": "PrincipalID",
+                "principal": scope,
+                "from": message.from_agent_id.to_string(),
+                "message": written,
+            })),
         "{label} stored {written}"
     );
 }
@@ -255,12 +257,23 @@ async fn replay_seed(
     if let Some(days) = aged {
         query = query.bind(stamp(days));
     }
-    query.execute(sqlite).await.unwrap_or_else(|error| panic!("{label}: {error}"));
-    assert_eq!(step["stored"].as_bool(), Some(true), "{label} was stored by the pin");
+    query
+        .execute(sqlite)
+        .await
+        .unwrap_or_else(|error| panic!("{label}: {error}"));
+    assert_eq!(
+        step["stored"].as_bool(),
+        Some(true),
+        "{label} was stored by the pin"
+    );
     let _ = index;
     if let Some(rows) = step.get("rows") {
         let scope = step["scope"].as_str().expect("scope");
-        assert_eq!(snapshot(sqlite, scope, principals).await, *rows, "{label} rows");
+        assert_eq!(
+            snapshot(sqlite, scope, principals).await,
+            *rows,
+            "{label} rows"
+        );
     }
 }
 
@@ -278,7 +291,11 @@ async fn replay_count(
     assert_eq!(counted, step["count"].as_i64().expect("count"), "{label}");
     if let Some(rows) = step.get("rows") {
         let scope = step["scope"].as_str().expect("scope");
-        assert_eq!(snapshot(sqlite, scope, principals).await, *rows, "{label} rows");
+        assert_eq!(
+            snapshot(sqlite, scope, principals).await,
+            *rows,
+            "{label} rows"
+        );
     }
     let _ = index;
 }
@@ -297,7 +314,11 @@ async fn replay_delete_old(
         .await
         .expect("delete old");
     let scope = step["scope"].as_str().expect("scope");
-    assert_eq!(snapshot(sqlite, scope, principals).await, step["rows"], "{label} rows");
+    assert_eq!(
+        snapshot(sqlite, scope, principals).await,
+        step["rows"],
+        "{label} rows"
+    );
     let _ = index;
 }
 
@@ -404,14 +425,18 @@ async fn open_sqlite() -> (ferroan_testkit::TempDir, Pool, std::path::PathBuf) {
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/db/sqlite/IM_Store.db");
     std::fs::copy(&source, &path).expect("copy");
-    let pool = ferroan_db::open_sqlite_file(&path, &[STORE]).await.expect("pool");
+    let pool = ferroan_db::open_sqlite_file(&path, &[STORE])
+        .await
+        .expect("pool");
     (dir, pool, path)
 }
 
 /// A second pool on the same file. `Pool` is not `Clone`, and the pin opens one
 /// connection per connector, so the count and expiry steps read through their own.
 async fn open_pool(path: &std::path::Path) -> Pool {
-    ferroan_db::open_sqlite_file(path, &[STORE]).await.expect("pool")
+    ferroan_db::open_sqlite_file(path, &[STORE])
+        .await
+        .expect("pool")
 }
 
 async fn open_url(var: &str, label: &str) -> Option<OfflineImStore> {
@@ -484,23 +509,36 @@ fn stored_text_follows_the_pinned_writer() {
             || written.contains("<message>a\nb\nc\td &lt;&amp;&gt; é \"quote\"</message>"),
         "the escaping and the line ends: {written}"
     );
-    assert!(!written.contains('\r'), "no carriage return survives: {written}");
+    assert!(
+        !written.contains('\r'),
+        "no carriage return survives: {written}"
+    );
 
     // A character XML 1.0 does not allow is refused, and the pin's writer throws
     // on each of these. DEL and U+0080 are allowed and are not refused.
-    for refused in ['\0', '\u{7}', '\u{8}', '\u{b}', '\u{c}', '\u{1b}', '\u{1f}', '\u{fffe}'] {
+    for refused in [
+        '\0', '\u{7}', '\u{8}', '\u{b}', '\u{c}', '\u{1b}', '\u{1f}', '\u{fffe}',
+    ] {
         let message = StoredMessage {
             message: format!("a{refused}b"),
             ..Default::default()
         };
-        assert!(encode(&message).is_err(), "U+{:04X} must be refused", refused as u32);
+        assert!(
+            encode(&message).is_err(),
+            "U+{:04X} must be refused",
+            refused as u32
+        );
     }
     for allowed in ['\t', '\n', '\u{7f}', '\u{80}', ' '] {
         let message = StoredMessage {
             message: allowed.to_string(),
             ..Default::default()
         };
-        assert!(encode(&message).is_ok(), "U+{:04X} must be allowed", allowed as u32);
+        assert!(
+            encode(&message).is_ok(),
+            "U+{:04X} must be allowed",
+            allowed as u32
+        );
     }
 
     // The bucket is base64 in the column, and the position axes carry the
@@ -511,7 +549,10 @@ fn stored_text_follows_the_pinned_writer() {
         ..Default::default()
     };
     let written = encode(&message).expect("encode");
-    assert!(written.contains("<binaryBucket>CgsM</binaryBucket>"), "{written}");
+    assert!(
+        written.contains("<binaryBucket>CgsM</binaryBucket>"),
+        "{written}"
+    );
     assert!(
         written.contains("<Position><X>INF</X><Y>-INF</Y><Z>NaN</Z></Position>"),
         "{written}"
@@ -541,7 +582,12 @@ fn bucket_and_position_text_follow_the_pin() {
         let fields = form(&[("BinaryBucket", bucket)]);
         let message = StoredMessage::from_fields(&fields).expect("bucket");
         assert_eq!(
-            message.binary_bucket.iter().map(|byte| format!("{byte:02X}")).collect::<Vec<_>>().join(" "),
+            message
+                .binary_bucket
+                .iter()
+                .map(|byte| format!("{byte:02X}"))
+                .collect::<Vec<_>>()
+                .join(" "),
             expected,
             "HexStringToBytes({bucket:?})"
         );
@@ -549,7 +595,11 @@ fn bucket_and_position_text_follow_the_pin() {
         // between bytes, which is what the reply carries. The reply's `Position`
         // is `Vector3.ToString()`, which `Vector3.Parse` will not read back, so
         // only the bucket is compared here.
-        assert_eq!(text(&message.to_fields(), "BinaryBucket"), expected, "{bucket:?} out");
+        assert_eq!(
+            text(&message.to_fields(), "BinaryBucket"),
+            expected,
+            "{bucket:?} out"
+        );
     }
 
     // `Vector3.Parse` with `NumberStyles.Float`: a sign, digits, an optional point
@@ -575,16 +625,26 @@ fn bucket_and_position_text_follow_the_pin() {
         ("nan,0,0", "<NaN, 0, 0>"),
     ] {
         let fields = form(&[("Position", position)]);
-        let message = StoredMessage::from_fields(&fields).unwrap_or_else(|error| {
-            panic!("Vector3.Parse({position:?}): {error}")
-        });
+        let message = StoredMessage::from_fields(&fields)
+            .unwrap_or_else(|error| panic!("Vector3.Parse({position:?}): {error}"));
         assert_eq!(
             text(&message.to_fields(), "Position"),
             expected,
             "Vector3.ToString() of {position:?}"
         );
     }
-    for refused in ["", "1,2", "1,2,3,4", "1e,0,0", "1_0,0,0", "0x1p3,0,0", "Infinity,0,0", "-Infinity,0,0", "a,0,0", "1,,3"] {
+    for refused in [
+        "",
+        "1,2",
+        "1,2,3,4",
+        "1e,0,0",
+        "1_0,0,0",
+        "0x1p3,0,0",
+        "Infinity,0,0",
+        "-Infinity,0,0",
+        "a,0,0",
+        "1,,3",
+    ] {
         let fields = form(&[("Position", refused)]);
         assert!(
             StoredMessage::from_fields(&fields).is_err(),
@@ -615,7 +675,10 @@ fn bucket_and_position_text_follow_the_pin() {
     // A `name[]` term parses to a list, and `otmp is string` is false for it, so
     // the field keeps its default rather than failing.
     let mut fields = form(&[("ToAgentID", RECIPIENT)]);
-    fields.insert("Dialog".to_string(), Field::List(vec!["0".to_string(), "1".to_string()]));
+    fields.insert(
+        "Dialog".to_string(),
+        Field::List(vec!["0".to_string(), "1".to_string()]),
+    );
     let message = StoredMessage::from_fields(&fields).expect("a list leaves the field alone");
     assert_eq!(message.dialog, 0);
     assert_eq!(message.to_agent_id.to_string(), RECIPIENT);
@@ -633,7 +696,12 @@ fn decode_refuses_what_the_serializer_refuses() {
     assert!(decode("<Other/>").is_err());
     assert!(decode("<GridInstantMessage xmlns=\"http://other\"/>").is_err());
     // A child inside a scalar field, which the pinned reader throws on.
-    assert!(decode(&format!("{ROOT}<message><b/></message></GridInstantMessage>")).is_err());
+    assert!(
+        decode(&format!(
+            "{ROOT}<message><b/></message></GridInstantMessage>"
+        ))
+        .is_err()
+    );
     // The three special position values, in the serializer's spelling.
     let decoded = decode(&format!(
         "{ROOT}<Position><X>INF</X><Y>-INF</Y><Z>NaN</Z></Position></GridInstantMessage>"
@@ -644,9 +712,11 @@ fn decode_refuses_what_the_serializer_refuses() {
     assert!(decoded.position.2.is_nan());
     // A bucket is base64 in the column.
     assert_eq!(
-        decode(&format!("{ROOT}<binaryBucket>CgsM</binaryBucket></GridInstantMessage>"))
-            .expect("bucket")
-            .binary_bucket,
+        decode(&format!(
+            "{ROOT}<binaryBucket>CgsM</binaryBucket></GridInstantMessage>"
+        ))
+        .expect("bucket")
+        .binary_bucket,
         vec![0x0a, 0x0b, 0x0c]
     );
     // A member written twice keeps the first value, and an element with no member
@@ -733,8 +803,14 @@ fn reply_fields_are_the_thirteen_the_pin_builds() {
         };
         parsed.insert(key.clone(), Field::Str(value.clone()));
     }
-    parsed.insert("Position".to_string(), Field::Str("1.25,-2.5,3".to_string()));
-    assert_eq!(StoredMessage::from_fields(&parsed).expect("message"), message);
+    parsed.insert(
+        "Position".to_string(),
+        Field::Str("1.25,-2.5,3".to_string()),
+    );
+    assert_eq!(
+        StoredMessage::from_fields(&parsed).expect("message"),
+        message
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -753,7 +829,13 @@ async fn offlineim_plugins_cross_read() {
     }
     let (_dir, pool, path) = open_sqlite().await;
     let ado = format!("Data Source={};Version=3;Pooling=False;", path.display());
-    cross_one(&oracle, "sqlite", &ado, OfflineImStore::new(pool, REALM).expect("store")).await;
+    cross_one(
+        &oracle,
+        "sqlite",
+        &ado,
+        OfflineImStore::new(pool, REALM).expect("store"),
+    )
+    .await;
 
     if let Ok(ado) = std::env::var("FERROAN_OFFLINEIM_ADO_MYSQL") {
         if let Some(store) = open_url("FERROAN_MYSQL_URL", "MySQL").await {
@@ -764,8 +846,7 @@ async fn offlineim_plugins_cross_read() {
         eprintln!("FERROAN_OFFLINEIM_ADO_MYSQL is unset; the MySQL cross-read was not run");
     }
     if let Ok(ado) = std::env::var("FERROAN_OFFLINEIM_ADO_POSTGRES") {
-        if let Some(store) = open_url("FERROAN_POSTGRES_URL", "PostgreSQL").await
-        {
+        if let Some(store) = open_url("FERROAN_POSTGRES_URL", "PostgreSQL").await {
             let _guard = POSTGRES.lock().await;
             cross_one(&oracle, "postgres", &ado, store).await;
         }
@@ -778,8 +859,15 @@ async fn cross_one(oracle: &str, backend: &str, ado: &str, store: OfflineImStore
     wipe(&store).await;
 
     // Rust writes, the pinned plugin reads.
-    let written = row(SENDER, RECIPIENT, "<GridInstantMessage>rust wrote this</GridInstantMessage>");
-    assert!(store.store(&written).await.expect("rust store"), "{backend} stored");
+    let written = row(
+        SENDER,
+        RECIPIENT,
+        "<GridInstantMessage>rust wrote this</GridInstantMessage>",
+    );
+    assert!(
+        store.store(&written).await.expect("rust store"),
+        "{backend} stored"
+    );
     let read = csharp_rows(oracle, backend, ado, SENDER);
     assert_eq!(read.len(), 1, "{backend} rust write");
     assert_eq!(read[0].1, written.message, "{backend} rust write");
@@ -790,28 +878,53 @@ async fn cross_one(oracle: &str, backend: &str, ado: &str, store: OfflineImStore
         csharp_store(oracle, backend, ado, RECIPIENT, SENDER, "csharp wrote this"),
         "{backend} csharp store"
     );
-    let rows = store.get(Uuid::parse_str(RECIPIENT).expect("uuid")).await.expect("get");
+    let rows = store
+        .get(Uuid::parse_str(RECIPIENT).expect("uuid"))
+        .await
+        .expect("get");
     let read: BTreeMap<_, _> = rows
         .iter()
-        .map(|entry| ((entry.principal_id.to_string(), entry.from_id.to_string()), entry.message.clone()))
+        .map(|entry| {
+            (
+                (entry.principal_id.to_string(), entry.from_id.to_string()),
+                entry.message.clone(),
+            )
+        })
         .collect();
     assert_eq!(
-        read.get(&(RECIPIENT.to_string(), SENDER.to_string())).map(String::as_str),
+        read.get(&(RECIPIENT.to_string(), SENDER.to_string()))
+            .map(String::as_str),
         Some("csharp wrote this"),
         "{backend} csharp write"
     );
 
     // The count both sides agree on, and the delete that empties it.
     let principal = Uuid::parse_str(SENDER).expect("uuid");
-    assert_eq!(store.count(principal).await.expect("count"), 1, "{backend} count");
+    assert_eq!(
+        store.count(principal).await.expect("count"),
+        1,
+        "{backend} count"
+    );
     assert_eq!(
         csharp_count(oracle, backend, ado, SENDER),
         1,
         "{backend} csharp count"
     );
-    assert!(store.delete(Column::Principal, principal).await.expect("delete"));
-    assert_eq!(store.count(principal).await.expect("count"), 0, "{backend} delete");
-    assert!(csharp_rows(oracle, backend, ado, SENDER).is_empty(), "{backend} delete");
+    assert!(
+        store
+            .delete(Column::Principal, principal)
+            .await
+            .expect("delete")
+    );
+    assert_eq!(
+        store.count(principal).await.expect("count"),
+        0,
+        "{backend} delete"
+    );
+    assert!(
+        csharp_rows(oracle, backend, ado, SENDER).is_empty(),
+        "{backend} delete"
+    );
 
     // A second message from the same sender to the same recipient. SQLite and
     // MySQL key `im_offline` on `ID` alone and index the two identifier columns
@@ -822,10 +935,18 @@ async fn cross_one(oracle: &str, backend: &str, ado: &str, store: OfflineImStore
     // the pin's decision, so the writes alternate between the two implementations
     // and both are asked after every one: the count is measured, not assumed.
     let mut writes = 0;
-    for (rust, text) in [(true, "first"), (false, "second"), (true, "third"), (false, "fourth")] {
+    for (rust, text) in [
+        (true, "first"),
+        (false, "second"),
+        (true, "third"),
+        (false, "fourth"),
+    ] {
         if rust {
             assert!(
-                store.store(&row(SENDER, RECIPIENT, text)).await.expect("store"),
+                store
+                    .store(&row(SENDER, RECIPIENT, text))
+                    .await
+                    .expect("store"),
                 "{backend} rust store {text}"
             );
         } else {
@@ -869,7 +990,10 @@ async fn cross_one(oracle: &str, backend: &str, ado: &str, store: OfflineImStore
 async fn wipe(store: &OfflineImStore) {
     for principal in [SENDER, RECIPIENT] {
         let id = Uuid::parse_str(principal).expect("uuid");
-        store.delete(Column::Principal, id).await.expect("wipe principal");
+        store
+            .delete(Column::Principal, id)
+            .await
+            .expect("wipe principal");
         store.delete(Column::From, id).await.expect("wipe from");
     }
 }
@@ -883,7 +1007,13 @@ fn row(principal: &str, from: &str, message: &str) -> OfflineRow {
 }
 
 fn csharp_rows(oracle: &str, backend: &str, ado: &str, principal: &str) -> Vec<(String, String)> {
-    let value = csharp(oracle, backend, ado, "get", serde_json::json!({ "principal": principal }));
+    let value = csharp(
+        oracle,
+        backend,
+        ado,
+        "get",
+        serde_json::json!({ "principal": principal }),
+    );
     value["rows"]
         .as_array()
         .expect("rows")
@@ -891,18 +1021,34 @@ fn csharp_rows(oracle: &str, backend: &str, ado: &str, principal: &str) -> Vec<(
         .map(|entry| {
             (
                 entry["principal"].as_str().expect("principal").to_string(),
-                entry["data"]["Message"].as_str().expect("message").to_string(),
+                entry["data"]["Message"]
+                    .as_str()
+                    .expect("message")
+                    .to_string(),
             )
         })
         .collect()
 }
 
 fn csharp_count(oracle: &str, backend: &str, ado: &str, principal: &str) -> i64 {
-    let value = csharp(oracle, backend, ado, "count", serde_json::json!({ "principal": principal }));
+    let value = csharp(
+        oracle,
+        backend,
+        ado,
+        "count",
+        serde_json::json!({ "principal": principal }),
+    );
     value["count"].as_i64().expect("count")
 }
 
-fn csharp_store(oracle: &str, backend: &str, ado: &str, principal: &str, from: &str, message: &str) -> bool {
+fn csharp_store(
+    oracle: &str,
+    backend: &str,
+    ado: &str,
+    principal: &str,
+    from: &str,
+    message: &str,
+) -> bool {
     let value = csharp(
         oracle,
         backend,

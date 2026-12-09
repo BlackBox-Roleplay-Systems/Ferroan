@@ -78,7 +78,10 @@ impl OfflineImService {
     }
 
     /// `OfflineIMService.GetMessages`: read the set, then delete it.
-    pub(crate) async fn get_messages(&self, principal: Uuid) -> Result<Vec<StoredMessage>, ServiceError> {
+    pub(crate) async fn get_messages(
+        &self,
+        principal: Uuid,
+    ) -> Result<Vec<StoredMessage>, ServiceError> {
         let rows = self.store.get(principal).await?;
         if rows.is_empty() {
             return Ok(Vec::new());
@@ -93,7 +96,10 @@ impl OfflineImService {
 
     /// `OfflineIMService.StoreMessage`, with the reason the C# `out` parameter
     /// carries.
-    pub(crate) async fn store_message(&self, im: &StoredMessage) -> Result<(bool, String), ServiceError> {
+    pub(crate) async fn store_message(
+        &self,
+        im: &StoredMessage,
+    ) -> Result<(bool, String), ServiceError> {
         let count = self.store.count(im.to_agent_id).await?;
         if count >= self.max {
             return Ok((false, AT_CAP.to_string()));

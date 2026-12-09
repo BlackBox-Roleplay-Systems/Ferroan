@@ -270,7 +270,11 @@ pub fn agentprefs_cross() -> ExitCode {
 /// and serializer on all three, and what differs is the store, which
 /// `offlineim_cross` compares against the pinned plugins instead.
 pub fn offlineim_service(writing: bool) -> ExitCode {
-    service_http(&OFFLINEIM_CROSS, writing, &[("service", "service.json", None)])
+    service_http(
+        &OFFLINEIM_CROSS,
+        writing,
+        &[("service", "service.json", None)],
+    )
 }
 
 /// Rust writes `im_offline` rows and the pinned offline IM plugins read them,

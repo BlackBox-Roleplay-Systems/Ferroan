@@ -172,7 +172,10 @@ async fn handle_get(service: &OfflineImService, fields: &FieldMap) -> Option<Vec
     let Some(text) = string(fields, "PrincipalID") else {
         let mut map = FieldMap::new();
         map.insert("RESULT".to_string(), Field::Str("NULL".to_string()));
-        map.insert("REASON".to_string(), Field::Str(BAD_NETWORK_DATA.to_string()));
+        map.insert(
+            "REASON".to_string(),
+            Field::Str(BAD_NETWORK_DATA.to_string()),
+        );
         return document(&map);
     };
     let principal = parse_uuid(&text)?;
@@ -208,7 +211,11 @@ fn string(fields: &FieldMap, key: &str) -> Option<String> {
 
 /// `bool.ToString()`, which the C# `RESULT` carries in title case.
 fn bool_text(value: bool) -> String {
-    if value { "True".to_string() } else { "False".to_string() }
+    if value {
+        "True".to_string()
+    } else {
+        "False".to_string()
+    }
 }
 
 /// OpenMetaverse `new UUID(string)`: `UUID.TryParse`, and a failure is the
@@ -244,7 +251,12 @@ pub(crate) fn parse_uuid(raw: &str) -> Option<Uuid> {
 }
 
 fn xml(body: Vec<u8>) -> Response {
-    (StatusCode::OK, [(header::CONTENT_TYPE, "application/xml")], body).into_response()
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/xml")],
+        body,
+    )
+        .into_response()
 }
 
 fn plain(status: StatusCode) -> Response {
@@ -255,4 +267,3 @@ fn plain(status: StatusCode) -> Response {
     )
         .into_response()
 }
-

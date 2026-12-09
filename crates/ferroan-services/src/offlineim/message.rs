@@ -218,7 +218,10 @@ impl StoredMessage {
             "RegionID".to_string(),
             Field::Str(self.region_id.to_string()),
         );
-        fields.insert("Timestamp".to_string(), Field::Str(self.timestamp.to_string()));
+        fields.insert(
+            "Timestamp".to_string(),
+            Field::Str(self.timestamp.to_string()),
+        );
         fields.insert(
             "ToAgentID".to_string(),
             Field::Str(self.to_agent_id.to_string()),
@@ -427,7 +430,11 @@ fn float_text(value: f32) -> String {
         return String::from("NaN");
     }
     if value.is_infinite() {
-        return String::from(if value.is_sign_negative() { "-\u{221e}" } else { "\u{221e}" });
+        return String::from(if value.is_sign_negative() {
+            "-\u{221e}"
+        } else {
+            "\u{221e}"
+        });
     }
     number_text(value)
 }
@@ -438,7 +445,11 @@ fn axis_text(value: f32) -> String {
         return String::from("NaN");
     }
     if value.is_infinite() {
-        return String::from(if value.is_sign_negative() { "-INF" } else { "INF" });
+        return String::from(if value.is_sign_negative() {
+            "-INF"
+        } else {
+            "INF"
+        });
     }
     number_text(value)
 }
@@ -690,19 +701,21 @@ pub fn decode(text: &str) -> Result<StoredMessage, DecodeFailure> {
                         Some(index) => Reading::Axis(index),
                         None => Reading::Skipped,
                     },
-                    Some(Reading::Root) => match FIELDS.iter().position(|key| *key == name.local_name) {
-                        Some(index) if !seen[index] => {
-                            seen[index] = true;
-                            if index == POSITION {
-                                Reading::Position
-                            } else {
-                                Reading::Scalar(index)
+                    Some(Reading::Root) => {
+                        match FIELDS.iter().position(|key| *key == name.local_name) {
+                            Some(index) if !seen[index] => {
+                                seen[index] = true;
+                                if index == POSITION {
+                                    Reading::Position
+                                } else {
+                                    Reading::Scalar(index)
+                                }
                             }
+                            // An element the class has no member for, or a member
+                            // already read: both are skipped with their subtree.
+                            _ => Reading::Skipped,
                         }
-                        // An element the class has no member for, or a member
-                        // already read: both are skipped with their subtree.
-                        _ => Reading::Skipped,
-                    },
+                    }
                     // A child inside an element that holds text. The pinned
                     // serializer's reader throws on one.
                     Some(Reading::Scalar(index)) => {
@@ -735,7 +748,10 @@ pub fn decode(text: &str) -> Result<StoredMessage, DecodeFailure> {
                 _ => {}
             },
             XmlEvent::CData(value) | XmlEvent::Characters(value) | XmlEvent::Whitespace(value) => {
-                if matches!(open.last(), Some(Reading::Scalar(_)) | Some(Reading::Axis(_))) {
+                if matches!(
+                    open.last(),
+                    Some(Reading::Scalar(_)) | Some(Reading::Axis(_))
+                ) {
                     current.push_str(&value);
                 }
             }

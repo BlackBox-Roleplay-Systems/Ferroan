@@ -172,13 +172,18 @@ impl OfflineImStore {
     pub(crate) async fn count(&self, principal: Uuid) -> Result<i64, StoreError> {
         let text = principal.to_string();
         if let Some(pool) = self.pool.postgres() {
-            let sql =
-                format!(r#"SELECT COUNT(*) AS kept FROM {} WHERE "PrincipalID" = $1"#, self.realm);
+            let sql = format!(
+                r#"SELECT COUNT(*) AS kept FROM {} WHERE "PrincipalID" = $1"#,
+                self.realm
+            );
             let row = sqlx::query(&sql).bind(principal).fetch_one(pool).await?;
             return row.try_get::<i64, _>("kept").map_err(bad_row);
         }
         if self.pool.sqlite().is_some() || self.pool.mysql().is_some() {
-            let sql = format!("SELECT COUNT(*) AS kept FROM `{}` WHERE `PrincipalID` = ?", self.realm);
+            let sql = format!(
+                "SELECT COUNT(*) AS kept FROM `{}` WHERE `PrincipalID` = ?",
+                self.realm
+            );
             if let Some(pool) = self.pool.sqlite() {
                 let row = sqlx::query(&sql).bind(&text).fetch_one(pool).await?;
                 return row.try_get::<i64, _>("kept").map_err(bad_row);
@@ -269,18 +274,29 @@ impl OfflineImStore {
                 self.realm,
                 column.name()
             );
-            let affected = sqlx::query(&sql).bind(value).execute(pool).await?.rows_affected();
+            let affected = sqlx::query(&sql)
+                .bind(value)
+                .execute(pool)
+                .await?
+                .rows_affected();
             return Ok(affected > 0);
         }
         if self.pool.sqlite().is_some() || self.pool.mysql().is_some() {
-            let sql =
-                format!("DELETE FROM `{}` WHERE `{}` = ?", self.realm, column.name());
+            let sql = format!("DELETE FROM `{}` WHERE `{}` = ?", self.realm, column.name());
             if let Some(pool) = self.pool.sqlite() {
-                let affected = sqlx::query(&sql).bind(&text).execute(pool).await?.rows_affected();
+                let affected = sqlx::query(&sql)
+                    .bind(&text)
+                    .execute(pool)
+                    .await?
+                    .rows_affected();
                 return Ok(affected > 0);
             }
             if let Some(pool) = self.pool.mysql() {
-                let affected = sqlx::query(&sql).bind(&text).execute(pool).await?.rows_affected();
+                let affected = sqlx::query(&sql)
+                    .bind(&text)
+                    .execute(pool)
+                    .await?
+                    .rows_affected();
                 return Ok(affected > 0);
             }
         }
@@ -296,7 +312,10 @@ impl OfflineImStore {
                 self.realm
             )
         } else if self.pool.mysql().is_some() {
-            format!("DELETE FROM `{}` WHERE TMStamp < NOW() - INTERVAL 2 WEEK", self.realm)
+            format!(
+                "DELETE FROM `{}` WHERE TMStamp < NOW() - INTERVAL 2 WEEK",
+                self.realm
+            )
         } else if self.pool.postgres().is_some() {
             format!(
                 r#"DELETE FROM {} WHERE "TMStamp" < CURRENT_DATE - INTERVAL '2 week'"#,
