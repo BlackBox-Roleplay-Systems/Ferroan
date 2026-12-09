@@ -4,7 +4,7 @@ Repository tasks, run as `cargo xtask <task>` ([D13](../docs/DECISIONS.md)). `ca
 
 ## Tasks
 
-Repository tasks: `cargo xtask check`, `oracle`, `schema`, `config`, `http`, `asset`, `access`, `permissions`, `griduser cross`, `avatar cross` and `live`. Each live scenario is a row of `SCENARIOS` in `tools/bot/src/register.rs`.
+Repository tasks: `cargo xtask check`, `oracle`, `schema`, `config`, `http`, `asset`, `access`, `permissions`, `griduser cross`, `avatar cross`, `offlineim cross` and `live`. Each live scenario is a row of `SCENARIOS` in `tools/bot/src/register.rs`.
 
 ## Oracles
 
@@ -12,7 +12,7 @@ The oracles build task-owned clones of the `docs/REFERENCES.md` pins under `.scr
 
 ## Service comparisons
 
-`griduser cross` compares GridUser rows with the pinned plugins and does not start a server. `avatar cross` compares avatar rows with the pinned plugins. `avatar bakes-generate` and `avatar bakes-verify` capture and check XBakes HTTP, console replies and files. `appearance service-generate` and `appearance service-verify` capture and check the viewer bake GET on SQLite. `avatar service-verify` replays all five forms on the pinned loopback server. `avatar appearance-generate` records typed reads and writes from Pin8, and `avatar appearance-verify` compares them with the fixture.
+`griduser cross` compares GridUser rows with the pinned plugins and does not start a server. `avatar cross` compares avatar rows with the pinned plugins. `avatar bakes-generate` and `avatar bakes-verify` capture and check XBakes HTTP, console replies and files. `appearance service-generate` and `appearance service-verify` capture and check the viewer bake GET on SQLite. `avatar service-verify` replays all five forms on the pinned loopback server. `avatar appearance-generate` records typed reads and writes from Pin8, and `avatar appearance-verify` compares them with the fixture. `offlineim service-generate` and `offlineim service-verify` capture and check `POST /offlineim` on SQLite, and `offlineim cross` compares its rows with the pinned plugins on all three backends, alternating writes between the two implementations.
 
 ## Live runs
 

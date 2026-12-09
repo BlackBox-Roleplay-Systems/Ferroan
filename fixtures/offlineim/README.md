@@ -1,0 +1,33 @@
+# Offline IM HTTP fixtures
+
+Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` replies for `POST /offlineim`, and the `im_offline` rows behind them.
+
+| File | Backend |
+| --- | --- |
+| [service.json](service.json) | SQLite, a copy of [IM_Store.db](../db/sqlite/IM_Store.db) |
+
+`cargo xtask offlineim service-generate` rewrites it and `cargo xtask offlineim service-verify` checks it. The oracle is [tools/offlineim-oracle](../../tools/offlineim-oracle/README.md).
+
+## What the file holds
+
+71 steps over 22 principals: 58 `POST /offlineim` forms, 8 raw `REPLACE INTO` seeds, 3 counts, one `DeleteOld` and one default-cap block. 42 steps carry a row snapshot, each scoped to the one principal that step is about and each deduplicated against the previous snapshot in that scope, so a step records what changed rather than the whole table. The run uses a cap of 3, so the cap path is reached with few rows; `default_cap` records the pin's 25 separately, and the last block posts 26 forms for one recipient and compares every reply, the stored rows, the count and the reason.
+
+The steps cover:
+
+- the refusal forms — no `METHOD`, an unknown one, a lower-case one, an empty body, a shard header, a `METHOD=GET` with no `PrincipalID`, a braced id and an upper-case id;
+- the five dialogs a region sends (`MessageFromAgent` 0, `MessageFromObject` 19, `GroupInvitation` 3, `InventoryOffered` 4, `GroupNotice` 32), a bucket, an odd-length bucket, a position past the `f32` range and a NaN position;
+- the text the writer normalises — markup and entities, a wrapping line, a carriage return, and a control character the serializer refuses, which stores nothing;
+- every field the form parser rejects — a bad dialog, a negative one, a bad `FromGroup`, `Offline`, estate, a fractional timestamp, a short position, a bad from, to, session or region id, and a list field;
+- four seeded documents the reader must accept or refuse — reordered, an unknown element, a doubled element, a sparse one — and an unreadable one whose rows stay;
+- the two-week expiry, seeded with an old, a recent and an undated row, and the delete that empties a recipient without touching the sender's other rows;
+- `/offlineim/` and `/offlineim/extra`, the two paths `BaseHttpServer`'s trailing-slash trim and prefix match reach.
+
+## What it does not record
+
+`/offlineimfoo`, `/noface` and `/` are not steps. On the pin `BaseHttpServer` prefix-matches the handler key, so `/offlineimfoo` reaches the handler. Ferroan mounts `/offlineim`, `/offlineim/` and `/offlineim/{*rest}` and answers 404 to anything else, as `POST /auth` and `GET /texture` do. No caller uses a path the connector did not register.
+
+The MySQL and PostgreSQL runs are not committed. The HTTP forms and the stored XML are the same C# service and the same serializer on all three backends; what differs is the store — row order, and the replace-against-append divergence of TB258. `crates/ferroan-services/src/offlineim/tests.rs` cross-reads the three pinned plugins against the three Rust stores on live MySQL 8.4 and PostgreSQL 16 instead, alternating writes between the two implementations and comparing the rows each side reads after every write. `cargo xtask offlineim cross` runs it.
+
+## Size
+
+181,235 bytes, which is larger than the sibling service fixtures at 4 to 25 KB. Most of it is the 42 row snapshots: each stored message is the whole `GridInstantMessage` document the pin writes, and each of the 42 is a deliberate case — a different dialog, a different escaping, a different refusal. Scoping every snapshot to one principal and deduplicating it against the previous one in that scope took the file from 1,014,238 bytes to this. The remaining reduction is to drop cases, and each one is a rule `crates/ferroan-services/src/offlineim/message.rs` implements.

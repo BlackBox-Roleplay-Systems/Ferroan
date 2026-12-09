@@ -1,10 +1,10 @@
 # ferroan-robust
 
-The grid-services process. This build serves the asset, user-account, user-alias, avatar, Presence and agent-preferences routes whose ini sections are present. An ini with only `[AssetService]` still serves assets. `[AgentPreferencesService]` serves `POST /agentprefs` when that section is present. The database must already be at the AgentPrefs migration version. This program does not migrate it.
+The grid-services process. This build serves the asset, user-account, user-alias, avatar, Presence and agent-preferences routes whose ini sections are present. An ini with only `[AssetService]` still serves assets. `[AgentPreferencesService]` serves `POST /agentprefs` when that section is present. The database must already be at the AgentPrefs migration version. This program does not migrate it. `POST /offlineim` is the one route a section does not select: it needs a `[ServiceList]` or `[Startup] ServiceConnectors` entry naming `OfflineIMServiceRobustConnector`, because `[Messaging]` is in the shipped ini whether or not the service runs.
 
 ## Overview
 
-The grid-services process. This build serves each of `[PresenceService]`, `[AssetService]`, `[UserAccountService]`, `[UserAliasService]`, `[AuthenticationService]`, `[AvatarService]`, `[AuthorizationService]` and `[AgentPreferencesService]` when that section is present, on `[Network] port`. `[Network] bind_ip_address` chooses the listen address; empty means `0.0.0.0`, the same default as Tranquillity with that key unset.
+The grid-services process. This build serves each of `[PresenceService]`, `[AssetService]`, `[UserAccountService]`, `[UserAliasService]`, `[AuthenticationService]`, `[AvatarService]`, `[AuthorizationService]` and `[AgentPreferencesService]` when that section is present, on `[Network] port`. `[Network] bind_ip_address` chooses the listen address; empty means `0.0.0.0`, the same default as Tranquillity with that key unset. The offline IM service is not selected by a section: a `[ServiceList]` or `[Startup] ServiceConnectors` entry naming `OfflineIMServiceRobustConnector` serves `POST /offlineim` on the same listener.
 
 For `[BakedTextureService]`, a connector list must select `OpenSim.Server.Handlers.dll:XBakesConnector` on the listener port. A section-only ini enables the service directly. The authenticated remote console then provides `delete bakes <ID>`.
 
@@ -21,6 +21,21 @@ The viewer bake read uses `[AppearanceService] LocalServiceModule = OpenSim.Serv
 ```sh
 ferroan-robust [--inimaster FILE] [--inifile FILE] [--inidirectory DIR]
 ```
+
+Offline IM is the one route a section does not select. The shipped example leaves the connector commented out, and `[Messaging]` is in that file whether or not the service runs, so the connector entry is the gate:
+
+```ini
+[ServiceList]
+    OfflineIMServiceConnector = "${Const|PrivatePort}/OpenSim.Addons.OfflineIM.dll:OfflineIMServiceRobustConnector"
+
+[Messaging]
+    StorageProvider = "OpenSim.Data.SQLite.dll"
+    ConnectionString = "Data Source=/path/to/IM_Store.db;Version=3"
+    ; Realm = "im_offline"
+    ; MaxOfflineIMs = 25
+```
+
+`[Messaging]` overrides `[DatabaseService]` for the provider and the connection, and an empty value in either is the pin's "No StorageProvider configured". `Realm` names the table and `MaxOfflineIMs` the per-recipient cap, 25 by default. The database must already be at the IM_Store migration version: SQLite 1, MySQL 5 or PostgreSQL 3. The first service this process opens runs the two-week expiry, because the pin's `m_Initialized` is static. A shard header is 403 unless `AllowllHTTPRequestIn` is true. [The service's forms](../ferroan-services/README.md#offline-im) are in its README.
 
 `--inimaster` defaults to `OpenSim.Server.GridServer.ini` in the working directory. Repeat `--inifile` for extra files. `--inidirectory` defaults to `config` and is skipped when that directory is absent. Loading follows `GridServerConfigSource` at Tranquillity `713857f10b8e91a639a967d4354a4682b080793c`.
 
