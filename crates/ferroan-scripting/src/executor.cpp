@@ -3969,8 +3969,425 @@ void populate_listedit(IEnvironment &environment, lua_State *L) {
     register_listedit(L, "llcompat");
 }
 
+// ── List search (P4.F2.3, Q356) ─────────────────────────────────────────────
+
+// Phlox at Pin10 7dbaf74dd6 states the three in LSLSystemAPI.cs:
+// `llListFindList` (16241-16255), `llListFindListNext` (16257-16273) and
+// `llListFindStrided` (16275-16299). The engine declares all three in its
+// builtins data (builtins.txt 289-291), so a script compiles a call to one,
+// and implements none of them: neither the SLua `ll` table nor the
+// compat-eligible table (VM/src/lll.cpp 845-884) carries a `ListFindList`,
+// `ListFindListNext` or `ListFindStrided` entry. The handlers below state the
+// pin's rule itself, in the same place as the structural list family.
+//
+// `osListFindListNext` (12033-12073) is the row's fourth name and is not
+// here: the manager's 8 December note stops the os* half of this row until a
+// routing row lands, because the pinned compiler declares no os* name and no
+// Ferroan row routes one to an `ossl` table (D10, SLUA_TRANQUILLITY.md S1.2).
+// docs/found/Q356.md records what the pin does with it.
+//
+// All three compare the elements' .NET `ToString()` text, not the six-digit
+// LSL string `GetLSLStringItem` gives (LSLList.cs 437-463), so an int `1` and
+// a float `1.0` are the same text and match each other. The text below is what
+// the pin's runtime writes for one element, measured against .NET 10 under the
+// invariant culture the oracle sets (Program.cs 495-496):
+//
+//   1f "1"   2.5f "2.5"   100f "100"   -0f "-0"   0f "0"
+//   0.0001f "0.0001"   1e-05f "1E-05"   1e8f "100000000"   1e9f "1E+09"
+//   123456792f "123456790"   2147483648f "2.1474836E+09"
+//   NaN "NaN"   +inf "Infinity"   -inf "-Infinity"
+//   Vector3 (1, -2.5, 1e8) "<1, -2.5, 100000000>"
+//   Quaternion (1, 2, 3, 4) "<1, 2, 3, 4>"
+//
+// A Single reads back from at most nine significant digits, so the shortest is
+// the first width whose text parses back to the value, and the decimal
+// exponent then chooses the notation: fixed while it is in -4..8, exponential
+// outside it. Every width's text comes from "%.*e", whose digits are the
+// correctly rounded ones, so the shortest is the pin's shortest except where
+// two decimals of one width are equally close and the two libraries break the
+// tie differently; the recorded cases stay on values where that cannot arise
+// and docs/found/Q356.md records the difference.
+
+// The pin's unchecked int32 arithmetic, reduced to the int range the way
+// C#'s does: the value is taken modulo 2^32 and read as two's complement.
+int32_t wrap_int32(int64_t value) {
+    int64_t reduced = value % (1LL << 32);
+    if (reduced < 0) {
+        reduced += (1LL << 32);
+    }
+    if (reduced >= (1LL << 31)) {
+        reduced -= (1LL << 32);
+    }
+    return static_cast<int32_t>(reduced);
+}
+
+// The shortest decimal digits of `value` and their decimal exponent, the two
+// the notation rule below needs. `false` means no width up to nine parses back
+// to the value, which cannot happen for a finite Single.
+bool single_digits(float value, std::string *digits, int *exponent) {
+    char buffer[40];
+    for (int precision = 1; precision <= 9; precision++) {
+        std::snprintf(buffer, sizeof(buffer), "%.*e", precision - 1, static_cast<double>(value));
+        if (std::strtof(buffer, nullptr) != value) {
+            continue;
+        }
+        // "%.*e" writes "-?d.ddddde±XX". Take the digits, skipping the point,
+        // then the exponent's sign and its digits. The value's own sign is
+        // read from the value below, not from the text, so -0.0f keeps it.
+        std::string text;
+        const char *p = buffer;
+        if (*p == '-' || *p == '+') {
+            p++;
+        }
+        while (*p >= '0' && *p <= '9') {
+            text.push_back(*p++);
+            if (*p == '.') {
+                p++;
+            }
+        }
+        if (*p != 'e' && *p != 'E') {
+            return false;
+        }
+        p++;
+        bool negative_exponent = false;
+        if (*p == '-' || *p == '+') {
+            negative_exponent = (*p == '-');
+            p++;
+        }
+        int power = 0;
+        while (*p >= '0' && *p <= '9') {
+            power = power * 10 + (*p - '0');
+            p++;
+        }
+        // The trailing zeros a wider precision wrote are not part of the
+        // shortest form. A zero value keeps its one digit.
+        while (text.size() > 1 && text.back() == '0') {
+            text.pop_back();
+        }
+        *digits = text;
+        *exponent = negative_exponent ? -power : power;
+        return true;
+    }
+    return false;
+}
+
+// .NET's `Single.ToString()` for one value, the text the search compares.
+bool dotnet_single_text(float value, std::string *out) {
+    if (std::isnan(value)) {
+        *out = "NaN";
+        return true;
+    }
+    if (std::isinf(value)) {
+        *out = value < 0.0f ? "-Infinity" : "Infinity";
+        return true;
+    }
+    std::string digits;
+    int exponent = 0;
+    if (!single_digits(value, &digits, &exponent)) {
+        return false;
+    }
+    std::string text;
+    if (std::signbit(value)) {
+        text.push_back('-');
+    }
+    if (exponent >= -4 && exponent <= 8) {
+        // Fixed notation. The digits are the significant digits and
+        // `exponent + 1` of them sit before the point.
+        int64_t integer_digits = static_cast<int64_t>(exponent) + 1;
+        if (integer_digits <= 0) {
+            text += "0.";
+            text.append(static_cast<size_t>(-integer_digits), '0');
+            text += digits;
+        } else if (integer_digits >= static_cast<int64_t>(digits.size())) {
+            text += digits;
+            text.append(static_cast<size_t>(integer_digits - static_cast<int64_t>(digits.size())), '0');
+        } else {
+            size_t split = static_cast<size_t>(integer_digits);
+            text += digits.substr(0, split);
+            text.push_back('.');
+            text += digits.substr(split);
+        }
+    } else {
+        // Exponential notation: one digit before the point, and the exponent
+        // with its sign and at least two digits ("1E+09", "1E-05").
+        text += digits.substr(0, 1);
+        if (digits.size() > 1) {
+            text.push_back('.');
+            text += digits.substr(1);
+        }
+        text.push_back('E');
+        text.push_back(exponent < 0 ? '-' : '+');
+        int magnitude = exponent < 0 ? -exponent : exponent;
+        char power[8];
+        std::snprintf(power, sizeof(power), "%02d", magnitude);
+        text += power;
+    }
+    *out = text;
+    return true;
+}
+
+// The kill the strided walk reproduces: the pin's `src.Data[i + j]` read out
+// of range, in the words the .NET 10 runtime gives it and the way the Q336 and
+// Q355 bodies raise one (the fault is marked before the raise so the engine
+// keeps it, and the region pair reports the text as the stop's reason).
+void raise_index_out_of_range(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script != nullptr) {
+        script->setFault(Luau::Executor::FaultKind::Unknown, kIndexOutOfRange);
+    }
+    luaL_error(L, "%s", kIndexOutOfRange);
+}
+
+// One list element's .NET `ToString()` text. `false` is the two element types
+// the engine's own list machinery does not carry as LSL values — a nested list
+// and the engine's error sentinel — which the pin's list cannot hold either:
+// `lsl_list_to_string` refuses a table element with "non-LSL value in list"
+// and its comment states that lists cannot nest (VM/src/llsl.cpp 540-550). A
+// position whose element has no text matches nothing, so such a list answers
+// -1 rather than guessing. docs/found/Q356.md records it.
+bool lsl_element_text(lua_State *L, int index, std::string *out) {
+    uint8_t type = luaSL_lsl_type(L, index);
+    switch (type) {
+    case (uint8_t)LSLIType::LST_INTEGER:
+        // The pin holds an LSL integer as an int32 (LSLList.cs 414-434 reads
+        // `is int`), and `int.ToString()` is its decimal.
+        out->assign(std::to_string(static_cast<int>(lua_tointeger(L, index))));
+        return true;
+    case (uint8_t)LSLIType::LST_FLOATINGPOINT:
+        // The pin holds an LSL float as a Single (LSLList.cs 391-411 reads
+        // `is float`), and the engine holds it as a Lua number, so the cast is
+        // the pin's own storage width.
+        return dotnet_single_text(static_cast<float>(lua_tonumber(L, index)), out);
+    case (uint8_t)LSLIType::LST_STRING: {
+        size_t length = 0;
+        const char *text = lua_tolstring(L, index, &length);
+        if (text == nullptr) {
+            return false;
+        }
+        out->assign(text, length);
+        return true;
+    }
+    case (uint8_t)LSLIType::LST_VECTOR: {
+        const LUA_VECTOR_TYPE *vector = lua_tovector(L, index);
+        if (vector == nullptr) {
+            return false;
+        }
+        // OpenMetaverse's Vector3.ToString(): "<x, y, z>", each component by
+        // the same Single text.
+        out->push_back('<');
+        for (int k = 0; k < 3; k++) {
+            if (k > 0) {
+                *out += ", ";
+            }
+            std::string part;
+            if (!dotnet_single_text(static_cast<float>(vector[k]), &part)) {
+                return false;
+            }
+            *out += part;
+        }
+        out->push_back('>');
+        return true;
+    }
+    case (uint8_t)LSLIType::LST_QUATERNION: {
+        // Quaternion.ToString(): "<x, y, z, w>". The type test above is the
+        // guard `luaSL_checkquaternion` needs; it raises on anything else.
+        const float *quaternion = luaSL_checkquaternion(L, index);
+        out->push_back('<');
+        for (int k = 0; k < 4; k++) {
+            if (k > 0) {
+                *out += ", ";
+            }
+            std::string part;
+            if (!dotnet_single_text(quaternion[k], &part)) {
+                return false;
+            }
+            *out += part;
+        }
+        out->push_back('>');
+        return true;
+    }
+    case (uint8_t)LSLIType::LST_KEY: {
+        // OpenMetaverse's UUID.ToString(), the dashed form the engine's key
+        // value carries.
+        bool compressed = false;
+        const char *text = luaSL_checkuuid(L, index, &compressed);
+        if (text == nullptr) {
+            return false;
+        }
+        out->assign(text);
+        return true;
+    }
+    case (uint8_t)LSLIType::LST_NULL:
+        // The pin reads `src.Data[i + j]?.ToString() ?? string.Empty`
+        // (LSLSystemAPI.cs 16249-16250), so a missing member is the empty text.
+        out->clear();
+        return true;
+    default:
+        // LST_LIST and LST_ERROR: no LSL value, no text (above).
+        return false;
+    }
+}
+
+// The inner comparison the three bodies share (LSLSystemAPI.cs 16246-16252,
+// 16262-16268, 16288-16294): every element of `test` against the element at
+// `at + j` of `src`, in order, stopping at the first difference. `at` is inside
+// the source, so the raw reads are in bounds; the stack goes back up by one at
+// every step, so the walk needs no room beyond the two arguments.
+bool lsl_sublist_matches(lua_State *L, int src, int at, int test) {
+    int test_len = lua_objlen(L, test);
+    std::string left;
+    std::string right;
+    for (int j = 0; j < test_len; j++) {
+        lua_rawgeti(L, src, at + j + 1);
+        bool has_left = lsl_element_text(L, -1, &left);
+        lua_pop(L, 1);
+        lua_rawgeti(L, test, j + 1);
+        bool has_right = lsl_element_text(L, -1, &right);
+        lua_pop(L, 1);
+        if (!has_left || !has_right || left != right) {
+            return false;
+        }
+    }
+    return true;
+}
+
+int ll_listfindlist(lua_State *L) {
+    luaL_checkstack(L, 2, "list find");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    int src_len = lua_objlen(L, 1);
+    int test_len = lua_objlen(L, 2);
+    // Phlox (16241-16255): an empty test, or one longer than the source, is
+    // -1; otherwise every start the test fits in is tried in order. The bound
+    // is `src.Length - test.Length`, a difference of two non-negative lengths,
+    // and `at + j` stays inside the source for every start the loop reaches.
+    if (test_len == 0 || src_len < test_len) {
+        luaSL_pushnativeinteger(L, -1);
+        return 1;
+    }
+    for (int i = 0; i <= src_len - test_len; i++) {
+        if (lsl_sublist_matches(L, 1, i, 2)) {
+            luaSL_pushnativeinteger(L, i);
+            return 1;
+        }
+    }
+    luaSL_pushnativeinteger(L, -1);
+    return 1;
+}
+
+int ll_listfindlistnext(lua_State *L) {
+    luaL_checkstack(L, 2, "list find next");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    int src_len = lua_objlen(L, 1);
+    int test_len = lua_objlen(L, 2);
+    int ofs = static_cast<int>(luaL_checkinteger(L, 3));
+    // Phlox (16257-16273): the same guards as `llListFindList`, then a
+    // negative offset is clamped up to 0. It does not count from the end, and
+    // an offset past the last start simply finds nothing.
+    if (test_len == 0 || src_len < test_len) {
+        luaSL_pushnativeinteger(L, -1);
+        return 1;
+    }
+    if (ofs < 0) {
+        ofs = 0;
+    }
+    for (int i = ofs; i <= src_len - test_len; i++) {
+        if (lsl_sublist_matches(L, 1, i, 2)) {
+            luaSL_pushnativeinteger(L, i);
+            return 1;
+        }
+    }
+    luaSL_pushnativeinteger(L, -1);
+    return 1;
+}
+
+int ll_listfindstrided(lua_State *L) {
+    luaL_checkstack(L, 2, "strided list find");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int test_len = lua_objlen(L, 2);
+    int start = static_cast<int>(luaL_checkinteger(L, 3));
+    int end = static_cast<int>(luaL_checkinteger(L, 4));
+    int stride = static_cast<int>(luaL_checkinteger(L, 5));
+    // Phlox (16275-16299): an empty test is -1; a stride under 1 is taken as
+    // 1; a test longer than the stride is -1, because the walk compares the
+    // whole test at one stride position. A negative bound has the length added
+    // once, then the start clamps up to 0 and the end down to the last index.
+    if (test_len == 0) {
+        luaSL_pushnativeinteger(L, -1);
+        return 1;
+    }
+    if (stride < 1) {
+        stride = 1;
+    }
+    if (test_len > stride) {
+        luaSL_pushnativeinteger(L, -1);
+        return 1;
+    }
+    if (start < 0) {
+        start += len;
+    }
+    if (end < 0) {
+        end += len;
+    }
+    if (start < 0) {
+        start = 0;
+    }
+    if (end > len - 1) {
+        end = len - 1;
+    }
+    // The last start the pin's condition admits. Both the bound and the step
+    // are the pin's unchecked int32 arithmetic, so both are reduced the same
+    // way here: `end - test.Length + 1` wraps when the end is near the bottom
+    // of the int range and the test is long, and `i += stride` wraps when the
+    // start is near the top. Either wrap leaves the walk reading an index the
+    // pin's `src.Data[i + j]` would refuse, and the test below raises the
+    // pin's throw there instead of guessing.
+    int32_t bound = wrap_int32(static_cast<int64_t>(end) - test_len + 1);
+    for (int32_t i = start;; i = wrap_int32(static_cast<int64_t>(i) + stride)) {
+        if (i > bound) {
+            break;
+        }
+        if (i < 0 || static_cast<int64_t>(i) + test_len - 1 > len - 1) {
+            raise_index_out_of_range(L);
+            return 0;
+        }
+        if (lsl_sublist_matches(L, 1, i, 2)) {
+            luaSL_pushnativeinteger(L, i);
+            return 1;
+        }
+    }
+    luaSL_pushnativeinteger(L, -1);
+    return 1;
+}
+
+void register_listsearch(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_listfindlist, "ListFindList");
+        lua_rawsetfield(L, -2, "ListFindList");
+        lua_pushcfunction(L, ll_listfindlistnext, "ListFindListNext");
+        lua_rawsetfield(L, -2, "ListFindListNext");
+        lua_pushcfunction(L, ll_listfindstrided, "ListFindStrided");
+        lua_rawsetfield(L, -2, "ListFindStrided");
+    }
+    lua_pop(L, 1);
+}
+
+// The search family installs at the same three sites the structural list
+// family does (Q355): the default-script run, the region start and the quanta
+// sessions, with the same LSL/compat split.
+void populate_listsearch(IEnvironment &environment, lua_State *L) {
+    if (environment.isLSL()) {
+        register_listsearch(L, "ll");
+    }
+    register_listsearch(L, "llcompat");
+}
+
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7, the F1.2, F1.3, F1.5, F1.6, F1.9 and structural list families and the five JSON functions
+// P4.F1.7, the F1.2, F1.3, F1.5, F1.6, F1.9, structural list and search families and the five JSON functions
 // of P4.F2.6 and P4.F2.7 (Q360, Q361) too, so LSL `llGetMemoryLimit` and SLua
 // `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
 // `GetRegionTimeDilation`, and every JSON function and the hashes work beside
@@ -3991,6 +4408,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     populate_game_control(environment, L);
     populate_json(L);
     populate_listedit(environment, L);
+    populate_listsearch(environment, L);
     populate_hashes(environment, L);
     register_formatstrings(L);
     populate_random(environment, L);
@@ -5154,7 +5572,7 @@ void register_start_timer(lua_State *L, const char *table) {
 
 // A region-start script sees the say pair, the sleep binding, the memory
 // functions, the region clock pair, the P4.F1.7 string bindings, the F1.2,
-// F1.3, F1.5, F1.6, F1.9 and structural list families, the five JSON functions of P4.F2.6 and
+// F1.3, F1.5, F1.6, F1.9, structural list and search families, the five JSON functions of P4.F2.6 and
 // P4.F2.7 and the scene-call bindings of Q432c — the same bindings the
 // default-script run installs beside the sleep — plus the timer row's two
 // bindings the region-start environment adds and the service-call lane's
@@ -5193,6 +5611,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_game_control(environment, L);
     populate_json(L);
     populate_listedit(environment, L);
+    populate_listsearch(environment, L);
     populate_hashes(environment, L);
     register_formatstrings(L);
     populate_random(environment, L);
@@ -8269,8 +8688,8 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions, the F1.2, F1.3, F1.5, F1.6, F1.9 and
-// structural list families, the P4.F1.7 pure string bindings, the nine base64 and URL
+// A quanta script sees the memory functions, the F1.2, F1.3, F1.5, F1.6, F1.9,
+// structural list and search families, the P4.F1.7 pure string bindings, the nine base64 and URL
 // functions of P4.F1.8 and the five JSON functions of P4.F2.6 and
 // P4.F2.7 (Q360, Q361), and the scene-call bindings of Q432c too: the
 // scheduled scripts run the same functions on `ll` and the four `iw`
@@ -8286,13 +8705,14 @@ int capture_print(lua_State *L) {
 // hash family's shout path drops there the same way — a quanta script has
 // no chat to shout into. A scene call there is refused with the entry's own
 // text: a scheduled session has no part to answer from.
-// The quanta environment is SLua's, so the list family lands in
+// The quanta environment is SLua's, so the list and search families land in
 // `llcompat`, the compat table.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_listedit(environment, L);
+    populate_listsearch(environment, L);
     populate_game_control(environment, L);
     populate_hashes(environment, L);
     populate_random(environment, L);

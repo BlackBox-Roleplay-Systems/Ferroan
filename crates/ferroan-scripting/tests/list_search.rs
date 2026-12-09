@@ -1,0 +1,470 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The P4.F2.3 list search cases (Q356) against the Phlox recording.
+//!
+//! The recording is `fixtures/script-oracle/list-search.txt`, written by
+//! `tools/script-oracle` from a real Phlox engine on the pin: forty-seven cases
+//! of `llListFindList`, `llListFindListNext` and `llListFindStrided`, each said
+//! with `llSay` on channel 0 as the case name and the `(string)` text of the
+//! index the search answers. All three compare the elements' .NET `ToString()`
+//! text and not the six-digit LSL string `GetLSLStringItem` gives
+//! (`LSLList.cs` 437-463 against `LSLSystemAPI.cs` 16241-16299), so the
+//! recording carries the cases that tell the two rules apart: an int `1`
+//! against a float `1.0` test in both directions, a vector against its own
+//! `ToString()` text `"<4, 5, 6>"`, and the same vector against the six-digit
+//! text, which answers nothing. `list-search.lsl` is the script the recording
+//! is of, and `list-search-cases.txt` the name and expression of every said
+//! line, both from the tool's one case list.
+//!
+//! The cases are replayed here on the Ferroan engine with the same name and
+//! expression, and the said text must match the recording byte for byte. Later
+//! tests cover the entries the production path uses: the region start sees one
+//! case per function, and a quanta session sees the family through `llcompat`
+//! with `ll` keeping no search function of its own. The row's two index-wrap
+//! edges — the stride step past the top of the int range, and a bound that
+//! wraps — die the way the pin's stop does, on both the worker entry and the
+//! region path (`docs/found/Q356.md`).
+//!
+//! `osListFindListNext`, the row's fourth name, is not here: the manager's
+//! 8 December note stops the `os*` half of the row until a routing row lands,
+//! because the pinned compiler declares no os* name and no Ferroan row routes
+//! one to an `ossl` table.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::mpsc;
+use std::time::Duration;
+
+use ferroan_scripting::{
+    CHANGED_REGION_START, DEBUG_CHANNEL, ExecError, HostSay, RegionNote, RegionSink, ScheduleError,
+    ScriptThread,
+};
+use uuid::Uuid;
+
+/// The pin the recordings are of (REFERENCES.md, `OpenSim-Tranquillity`).
+const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The longest a test waits for the script thread's scheduler loop.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// The pin's fixed window that proves something did not happen
+/// (`tools/region-trace-oracle` `Settle`: 200 ms).
+const SETTLE: Duration = Duration::from_millis(200);
+
+/// The pin's `IndexOutOfRangeException` message, as the .NET 10 runtime
+/// words it (the capture at docs/found/Q415.md, .NET 10.0.114). This is the
+/// text the pin's `llListFindStrided` stop carries: its index arithmetic is
+/// unchecked (`LSLSystemAPI.cs` 16275-16299, and the pin sets no
+/// `CheckForOverflowUnderflow`), so a stride step past the top of the int
+/// range or a bound that wraps leaves an index its `src.Data[i + j]` read
+/// refuses, and the tick catch stops the script
+/// (PhloxExecutionScheduler.cs 1441-1452). The row's recording names no kill
+/// case, so neither edge is in `list-search.txt`; the expectation is the
+/// message the pin's stop would carry, and the engine reproduces it through
+/// the Q336 kill mechanism (docs/found/Q356.md).
+const INDEX_OUT_OF_RANGE: &str = "Index was outside the bounds of the array.";
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn hex_decode(text: &str) -> Vec<u8> {
+    assert!(
+        text.len().is_multiple_of(2),
+        "the hex in the recording has a half byte"
+    );
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+/// The pin's recording of the list-search run: one case per said line, the
+/// case name and expression from `list-search-cases.txt` beside the recorded
+/// bytes.
+struct SearchRecording {
+    cases: Vec<(&'static str, &'static str, Vec<u8>)>,
+}
+
+fn search_recording() -> SearchRecording {
+    let text = include_str!("../../../fixtures/script-oracle/list-search.txt");
+    let cases = include_str!("../../../fixtures/script-oracle/list-search-cases.txt");
+    let script = include_str!("../../../fixtures/script-oracle/list-search.lsl");
+    let mut script_hash: Option<String> = None;
+    let mut queue: Option<usize> = None;
+    let mut said: Vec<(i32, Vec<u8>)> = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split(' ');
+        match words.next() {
+            Some("pin") => assert_eq!(
+                words.next(),
+                Some(PIN),
+                "list-search.txt is not the recording at the pin"
+            ),
+            Some("engine") => assert_eq!(
+                words.next(),
+                Some("InWorldz.Phlox"),
+                "list-search.txt was not recorded on the pinned Phlox engine"
+            ),
+            Some("script") => script_hash = words.next().map(str::to_owned),
+            Some("said") => {
+                let channel: i32 = words.next().unwrap().parse().unwrap();
+                let bytes = hex_decode(words.next().unwrap());
+                assert!(words.next().is_none(), "a said line has extra words");
+                said.push((channel, bytes));
+            }
+            Some("queue") => queue = words.next().and_then(|n| n.parse::<usize>().ok()),
+            _ => panic!("unknown line in list-search.txt: {line}"),
+        }
+    }
+    assert_eq!(
+        script_hash.as_deref(),
+        Some(sha256_hex(script.as_bytes()).as_str()),
+        "list-search.txt is not the recording of list-search.lsl"
+    );
+    assert_eq!(queue, Some(0), "the recording left events in the queue");
+
+    let names: Vec<(&str, &str)> = cases
+        .lines()
+        .map(|line| {
+            line.split_once('\t')
+                .unwrap_or_else(|| panic!("a case line has no tab: {line}"))
+        })
+        .collect();
+    assert_eq!(names.len(), said.len(), "one recording line per case");
+    assert!(!names.is_empty());
+    let out = names
+        .iter()
+        .zip(said.iter())
+        .map(|((name, expr), (channel, bytes))| {
+            assert_eq!(*channel, 0, "the case {name} was not said on channel 0");
+            (*name, *expr, bytes.clone())
+        })
+        .collect();
+    SearchRecording { cases: out }
+}
+
+/// Every case, replayed on the Ferroan engine: the default-script run says the
+/// recorded text byte for byte. The recording is the pin's, and the digest
+/// covers the whole recording set, so the comparison is against Phlox's own
+/// answers, not a Ferroan round trip.
+#[test]
+fn the_search_cases_match_the_phlox_recording() {
+    let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
+    let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+    let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
+    let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
+    let int = include_str!("../../../fixtures/script-oracle/int.txt");
+    let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+    let list_edit = include_str!("../../../fixtures/script-oracle/list-edit.txt");
+    let text = include_str!("../../../fixtures/script-oracle/list-search.txt");
+    let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+    assert_eq!(
+        sha256_hex(
+            format!("{defaults}{flood}{reset}{permissions}{int}{int_kill}{list_edit}{text}")
+                .as_bytes()
+        ),
+        digest.trim(),
+        "the digest does not cover the recordings"
+    );
+
+    let recording = search_recording();
+    let mut worker = ScriptThread::start().unwrap();
+    for (name, expr, said) in &recording.cases {
+        let source =
+            format!("default{{state_entry(){{llSay(0, \"{name} \" + (string)({expr}));}}}}");
+        let (run, _) = worker.run_script(source.as_bytes(), true).unwrap();
+        assert_eq!(run.channel, 0, "case {name} did not say on channel 0");
+        assert_eq!(
+            run.message,
+            *said,
+            "case {name}: Ferroan says {:?}, the Phlox recording says {:?}",
+            String::from_utf8_lossy(&run.message),
+            String::from_utf8_lossy(said)
+        );
+    }
+    worker.stop().unwrap();
+}
+
+/// The region-start entry sees the family too: `populate_start` installs the
+/// functions where the production region start runs user LSL. One recorded
+/// case per function, and the two that carry the row's compare rule — the int
+/// against the float test and the vector against its own `ToString()` text —
+/// said through the start, with the bytes the pin recorded.
+#[test]
+fn a_region_start_sees_the_phlox_search_values() {
+    let recording = search_recording();
+    let wanted = [
+        "find_int",
+        "find_tostring_down",
+        "find_tostring_up",
+        "find_vector_text",
+        "findnext_skips",
+        "findstrided_off_multiple",
+        "findstrided_test_longer",
+    ];
+    let selected: Vec<&(&'static str, &'static str, Vec<u8>)> = wanted
+        .iter()
+        .map(|name| {
+            recording
+                .cases
+                .iter()
+                .find(|case| case.0 == *name)
+                .unwrap_or_else(|| panic!("the fixture records no {name} case"))
+        })
+        .collect();
+    let mut source = String::from("default\n{\n    state_entry()\n    {\n");
+    for (name, expr, _) in &selected {
+        source.push_str(&format!(
+            "        llSay(0, \"{name} \" + (string)({expr}));\n"
+        ));
+    }
+    source.push_str("    }\n}\n");
+    let expected: Vec<HostSay> = selected
+        .iter()
+        .map(|(_, _, bytes)| HostSay {
+            channel: 0,
+            message: bytes.clone(),
+        })
+        .collect();
+
+    let mut worker = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x35601);
+    let asset = Uuid::from_u128(0x935601);
+    let (tx, rx) = mpsc::channel::<RegionNote>();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let start = worker
+        .region_start(
+            item,
+            asset,
+            source.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+        )
+        .unwrap();
+    assert!(start.finished, "the region start did not finish");
+    assert!(start.ran_state_entry, "state_entry did not run");
+    assert_eq!(start.says, expected, "the says the start recorded");
+    match rx.recv_timeout(WAIT) {
+        Ok(RegionNote::Says(says)) => {
+            assert_eq!(says, expected, "the says the sink was handed")
+        }
+        Ok(other) => panic!("the sink got {other:?}"),
+        Err(error) => panic!("no say note arrived: {error}"),
+    }
+    if let Ok(note) = rx.recv_timeout(SETTLE) {
+        panic!("a note arrived inside the settle window: {note:?}");
+    }
+    assert!(
+        worker.region_state(item).unwrap().is_some(),
+        "the finished start stays held"
+    );
+    worker.stop().unwrap();
+}
+
+/// What the quanta script's print lines must say, and what each line is. The
+/// quanta environment is the engine's SLua one, so the family reaches it
+/// through `llcompat` and the index it answers is the LSL index the pin
+/// answers — these three functions have no engine counterpart to keep, the
+/// engine's two builtin tables carrying no `ListFindList`, `ListFindListNext`
+/// or `ListFindStrided` entry (`VM/src/lll.cpp` 845-884). The last line pins
+/// that split: `ll` keeps no search function, so a port that dropped the
+/// environment condition and shadowed `ll` would answer a number there.
+const QUANTA_EXPECTED: [(&str, &str); 6] = [
+    (
+        "1",
+        "llcompat.ListFindList({1, 2, 3}, {2}) — the index of the 2",
+    ),
+    ("-1", "llcompat.ListFindList({1, 2, 3}, {9}) — no match"),
+    (
+        "2",
+        "llcompat.ListFindListNext({1, 2, 1}, {1}, 1) — the offset skips index 0",
+    ),
+    (
+        "3",
+        "llcompat.ListFindStrided({1, 2, 3, 4, 5}, {4}, 1, 4, 2) — the walk is 1 and 3",
+    ),
+    (
+        "-1",
+        "llcompat.ListFindStrided({1, 2, 3, 4, 5}, {1, 2}, 0, 4, 1) — a test longer than the stride",
+    ),
+    (
+        "nil",
+        "ll.ListFindList — the engine's own table keeps no search function",
+    ),
+];
+
+/// The quanta entry is the third environment site: `populate_print` installs
+/// the family where `begin_script` and `run_quanta` build their environment
+/// (the same setup the default-script run uses, Q336), and this test is what
+/// keeps that wiring falsifiable — without it, deleting the call would leave
+/// the suite green. The script is Luau, not LSL: bare statements and no vector
+/// or rotation literal, and every print wrapped in `tostring` — the quanta
+/// print record takes strings only. The recording's `(string)` text is the LSL
+/// replay's job; this test's is the wiring and the values.
+#[test]
+fn a_quanta_session_sees_the_phlox_search_values() {
+    let source = b"print(tostring(llcompat.ListFindList({1, 2, 3}, {2})))\n\
+                   print(tostring(llcompat.ListFindList({1, 2, 3}, {9})))\n\
+                   print(tostring(llcompat.ListFindListNext({1, 2, 1}, {1}, 1)))\n\
+                   print(tostring(llcompat.ListFindStrided({1, 2, 3, 4, 5}, {4}, 1, 4, 2)))\n\
+                   print(tostring(llcompat.ListFindStrided({1, 2, 3, 4, 5}, {1, 2}, 0, 4, 1)))\n\
+                   print(tostring(ll.ListFindList))\n";
+    let mut worker = ScriptThread::start().unwrap();
+
+    // The scheduled entry, resumed until it finishes.
+    let mut slice = worker.begin_script(1, source, 0.001, 1.0).unwrap();
+    let mut steps = 0;
+    while slice.status == 1 && steps < 64 {
+        slice = worker.resume_script(1).unwrap();
+        steps += 1;
+    }
+    assert_eq!(
+        slice.status, 0,
+        "the script did not finish: {}",
+        slice.printed
+    );
+    let lines: Vec<&str> = slice.printed.lines().collect();
+    assert_eq!(
+        lines.len(),
+        QUANTA_EXPECTED.len(),
+        "printed: {:?}",
+        slice.printed
+    );
+    for (i, (want, what)) in QUANTA_EXPECTED.iter().enumerate() {
+        assert_eq!(lines[i], *want, "{what}: printed {:?}", slice.printed);
+    }
+
+    // The one-shot entry, the same source.
+    let run = worker.run_quanta(source, 0.001, 1.0).unwrap();
+    assert_eq!(
+        run.first_status, 0,
+        "the quanta run did not finish: {}",
+        run.printed
+    );
+    let lines: Vec<&str> = run.printed.lines().collect();
+    assert_eq!(
+        lines.len(),
+        QUANTA_EXPECTED.len(),
+        "printed: {:?}",
+        run.printed
+    );
+    for (i, (want, what)) in QUANTA_EXPECTED.iter().enumerate() {
+        assert_eq!(lines[i], *want, "{what}: printed {:?}", run.printed);
+    }
+    worker.stop().unwrap();
+}
+
+/// The row's two index-wrap edges, on both entries. The pin's index arithmetic
+/// is unchecked int32 (`LSLSystemAPI.cs` 16285-16288: `i <= end - test.Length
+/// + 1` and `i += stride`, with no `CheckForOverflowUnderflow` anywhere in the
+/// pin), so a start near the top of the int range with a wide stride wraps the
+/// step negative, and an end near the bottom with a test long enough wraps the
+/// bound past the top. Either way the next `src.Data[i + j]` read is out of
+/// range, throws `IndexOutOfRangeException`, and the tick catch stops the
+/// script (PhloxExecutionScheduler.cs 1441-1452). A port that kept the walk in
+/// a wider type would answer -1 for both and never stop.
+///
+/// The first edge is `[1, 2, 3, 4]` with the test `[9]`, start 3, end 3 and
+/// the widest stride: the bound is 3, index 3 compares and does not match, and
+/// `3 + 2147483647` wraps to -2147483646. The second is five elements with a
+/// seven-element test, start 0 and the narrowest integer as the end: the bound
+/// `-2147483643 - 7 + 1` wraps to 2147483647, so index 0 is admitted and reads
+/// seven elements of a five-element list.
+#[test]
+fn the_strided_index_wrap_stops_matches_the_pin() {
+    let edges: [(&str, &[u8]); 2] = [
+        (
+            "the stride step",
+            b"default\n{\n    state_entry()\n    {\n        llSay(0, \"before\");\n        llListFindStrided([1, 2, 3, 4], [9], 3, 3, 2147483647);\n        llSay(0, \"after\");\n    }\n}\n",
+        ),
+        (
+            "the bound",
+            b"default\n{\n    state_entry()\n    {\n        llSay(0, \"before\");\n        llListFindStrided([1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5, 6], 0, -2147483648, 2147483647);\n        llSay(0, \"after\");\n    }\n}\n",
+        ),
+    ];
+    for (edge, source) in edges {
+        let mut worker = ScriptThread::start().unwrap();
+
+        // The worker entry: the engine's message, and no say back — the run
+        // died before it could answer.
+        match worker.run_script(source, true) {
+            Err(ExecError::Engine(message)) => assert_eq!(
+                message, INDEX_OUT_OF_RANGE,
+                "{edge}: the default-script run does not carry the pin's message"
+            ),
+            Ok((say, _)) => panic!(
+                "{edge}: the default-script run survived the kill: channel {} message {:?}",
+                say.channel,
+                String::from_utf8_lossy(&say.message)
+            ),
+            Err(other) => panic!("{edge}: the default-script run refused: {other}"),
+        }
+
+        // The region path: the pin's stop, in the pin's order.
+        let item = Uuid::from_u128(0x35602);
+        let asset = Uuid::from_u128(0x935602);
+        let (tx, rx) = mpsc::channel::<RegionNote>();
+        let sink: RegionSink = Box::new(move |note| {
+            let _ = tx.send(note);
+        });
+        match worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink) {
+            Err(ScheduleError::Engine(message)) => assert_eq!(
+                message, INDEX_OUT_OF_RANGE,
+                "{edge}: the start's answer is not the pin's termination reason"
+            ),
+            Ok(start) => panic!("{edge}: the killed start returned: {start:?}"),
+            Err(other) => panic!("{edge}: the killed start refused: {other}"),
+        }
+        match rx.recv_timeout(WAIT) {
+            Ok(RegionNote::Says(says)) => assert_eq!(
+                says,
+                vec![HostSay {
+                    channel: 0,
+                    message: b"before".to_vec(),
+                }],
+                "{edge}: the say before the kill"
+            ),
+            Ok(other) => panic!("{edge}: the first note is not the say before the kill: {other:?}"),
+            Err(error) => panic!("{edge}: no say note arrived: {error}"),
+        }
+        let shout = format!(
+            "Script error: Script {asset} encountered a problem and was stopped: {INDEX_OUT_OF_RANGE}"
+        );
+        match rx.recv_timeout(WAIT) {
+            Ok(RegionNote::Says(says)) => assert_eq!(
+                says,
+                vec![HostSay {
+                    channel: DEBUG_CHANNEL,
+                    message: shout.into_bytes(),
+                }],
+                "{edge}: the shout is not the pin's stop shout"
+            ),
+            Ok(other) => panic!("{edge}: the shout note is not a say: {other:?}"),
+            Err(error) => panic!("{edge}: no shout note arrived: {error}"),
+        }
+        match rx.recv_timeout(WAIT) {
+            Ok(RegionNote::Killed { message }) => assert_eq!(
+                message, INDEX_OUT_OF_RANGE,
+                "{edge}: the kill note is not the pin's termination reason"
+            ),
+            Ok(other) => panic!("{edge}: the third note is not the kill: {other:?}"),
+            Err(error) => panic!("{edge}: no kill note arrived: {error}"),
+        }
+        if let Ok(note) = rx.recv_timeout(SETTLE) {
+            panic!("{edge}: a note arrived after the kill: {note:?}");
+        }
+        assert!(
+            worker.region_state(item).unwrap().is_none(),
+            "{edge}: the killed script is still held"
+        );
+        worker.stop().unwrap();
+    }
+}
