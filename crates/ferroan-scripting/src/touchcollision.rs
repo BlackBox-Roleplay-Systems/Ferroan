@@ -226,17 +226,18 @@ mod tests {
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
+        let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let text = include_str!("../../../fixtures/script-oracle/touchcollision.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/touchcollision.lsl");
 
         // The digest covers the whole recording set — default, flood, strings,
-        // overflow, reset, permissions, int, int-kill, parsestring2list and
-        // touchcollision, joined in that order.
+        // overflow, reset, permissions, int, int-kill, parsestring2list,
+        // mindelay and touchcollision, joined in that order.
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{text}"
+                    "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{text}"
                 )
                 .as_bytes()
             ),
