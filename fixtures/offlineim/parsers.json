@@ -1,0 +1,726 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "parsers": {
+    "uuid": [
+      {
+        "input": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "try_parse": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      },
+      {
+        "input": "BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "try_parse": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      },
+      {
+        "input": "bbbbbbbbbbbbaaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "error": "FormatException",
+        "try_parse": "false"
+      },
+      {
+        "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parsed": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "try_parse": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+      },
+      {
+        "input": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "parsed": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "try_parse": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+      },
+      {
+        "input": "{bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb}",
+        "error": "FormatException",
+        "try_parse": "false"
+      },
+      {
+        "input": "(bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb)",
+        "error": "FormatException",
+        "try_parse": "false"
+      },
+      {
+        "input": "BbBbBbBb-BbBb-4BbB-8BbB-BbBbBbBbBbBb",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "try_parse": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      },
+      {
+        "input": "uuid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "error": "FormatException",
+        "try_parse": "false"
+      },
+      {
+        "input": "  bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb  ",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "try_parse": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      },
+      {
+        "input": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb ",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "try_parse": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      },
+      {
+        "input": " bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "try_parse": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      },
+      {
+        "input": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb-",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "try_parse": "false"
+      },
+      {
+        "input": "-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "error": "FormatException",
+        "try_parse": "false"
+      },
+      {
+        "input": "bbbbbbbbbbbb4bbb8bbbabbbbbbbbbbbbb",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-abbbbbbbbbbb",
+        "try_parse": "false"
+      },
+      {
+        "input": "not-a-uuid",
+        "error": "FormatException",
+        "try_parse": "false"
+      },
+      {
+        "input": "",
+        "error": "FormatException",
+        "try_parse": "false"
+      },
+      {
+        "input": "   ",
+        "error": "FormatException",
+        "try_parse": "false"
+      },
+      {
+        "input": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb",
+        "error": "FormatException",
+        "try_parse": "false"
+      },
+      {
+        "input": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbbb",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "try_parse": "false"
+      },
+      {
+        "input": "gggggggg-gggg-4ggg-8ggg-gggggggggggg",
+        "error": "FormatException",
+        "try_parse": "false"
+      },
+      {
+        "input": "00000000-0000-0000-0000-000000000000",
+        "parsed": "00000000-0000-0000-0000-000000000000",
+        "try_parse": "00000000-0000-0000-0000-000000000000"
+      }
+    ],
+    "guid": [
+      {
+        "input": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      },
+      {
+        "input": "BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      },
+      {
+        "input": "bbbbbbbbbbbbaaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "error": "FormatException"
+      },
+      {
+        "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parsed": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+      },
+      {
+        "input": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "parsed": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+      },
+      {
+        "input": "{bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb}",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      },
+      {
+        "input": "(bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb)",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      },
+      {
+        "input": "BbBbBbBb-BbBb-4BbB-8BbB-BbBbBbBbBbBb",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      },
+      {
+        "input": "uuid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "error": "FormatException"
+      },
+      {
+        "input": "  bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb  ",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      },
+      {
+        "input": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb ",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      },
+      {
+        "input": " bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      },
+      {
+        "input": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb-",
+        "error": "FormatException"
+      },
+      {
+        "input": "-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "error": "FormatException"
+      },
+      {
+        "input": "bbbbbbbbbbbb4bbb8bbbabbbbbbbbbbbbb",
+        "error": "FormatException"
+      },
+      {
+        "input": "not-a-uuid",
+        "error": "FormatException"
+      },
+      {
+        "input": "",
+        "error": "FormatException"
+      },
+      {
+        "input": "   ",
+        "error": "FormatException"
+      },
+      {
+        "input": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb",
+        "error": "FormatException"
+      },
+      {
+        "input": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbbb",
+        "error": "FormatException"
+      },
+      {
+        "input": "gggggggg-gggg-4ggg-8ggg-gggggggggggg",
+        "error": "FormatException"
+      },
+      {
+        "input": "00000000-0000-0000-0000-000000000000",
+        "parsed": "00000000-0000-0000-0000-000000000000"
+      }
+    ],
+    "byte": [
+      {
+        "input": "0",
+        "parsed": "0"
+      },
+      {
+        "input": "1",
+        "parsed": "1"
+      },
+      {
+        "input": "255",
+        "parsed": "255"
+      },
+      {
+        "input": "256",
+        "error": "OverflowException"
+      },
+      {
+        "input": "-1",
+        "error": "OverflowException"
+      },
+      {
+        "input": "\u002B5",
+        "parsed": "5"
+      },
+      {
+        "input": " 5 ",
+        "parsed": "5"
+      },
+      {
+        "input": "5 ",
+        "parsed": "5"
+      },
+      {
+        "input": " 5",
+        "parsed": "5"
+      },
+      {
+        "input": "05",
+        "parsed": "5"
+      },
+      {
+        "input": "5.0",
+        "error": "FormatException"
+      },
+      {
+        "input": "1e2",
+        "error": "FormatException"
+      },
+      {
+        "input": "0x5",
+        "error": "FormatException"
+      },
+      {
+        "input": "",
+        "error": "FormatException"
+      },
+      {
+        "input": "   ",
+        "error": "FormatException"
+      },
+      {
+        "input": "999",
+        "error": "OverflowException"
+      },
+      {
+        "input": "2147483647",
+        "error": "OverflowException"
+      },
+      {
+        "input": "2147483648",
+        "error": "OverflowException"
+      },
+      {
+        "input": "4294967295",
+        "error": "OverflowException"
+      },
+      {
+        "input": "4294967296",
+        "error": "OverflowException"
+      },
+      {
+        "input": "-0",
+        "parsed": "0"
+      },
+      {
+        "input": "1.5",
+        "error": "FormatException"
+      }
+    ],
+    "uint32": [
+      {
+        "input": "0",
+        "parsed": "0"
+      },
+      {
+        "input": "1",
+        "parsed": "1"
+      },
+      {
+        "input": "255",
+        "parsed": "255"
+      },
+      {
+        "input": "256",
+        "parsed": "256"
+      },
+      {
+        "input": "-1",
+        "error": "OverflowException"
+      },
+      {
+        "input": "\u002B5",
+        "parsed": "5"
+      },
+      {
+        "input": " 5 ",
+        "parsed": "5"
+      },
+      {
+        "input": "5 ",
+        "parsed": "5"
+      },
+      {
+        "input": " 5",
+        "parsed": "5"
+      },
+      {
+        "input": "05",
+        "parsed": "5"
+      },
+      {
+        "input": "5.0",
+        "error": "FormatException"
+      },
+      {
+        "input": "1e2",
+        "error": "FormatException"
+      },
+      {
+        "input": "0x5",
+        "error": "FormatException"
+      },
+      {
+        "input": "",
+        "error": "FormatException"
+      },
+      {
+        "input": "   ",
+        "error": "FormatException"
+      },
+      {
+        "input": "999",
+        "parsed": "999"
+      },
+      {
+        "input": "2147483647",
+        "parsed": "2147483647"
+      },
+      {
+        "input": "2147483648",
+        "parsed": "2147483648"
+      },
+      {
+        "input": "4294967295",
+        "parsed": "4294967295"
+      },
+      {
+        "input": "4294967296",
+        "error": "OverflowException"
+      },
+      {
+        "input": "-0",
+        "parsed": "0"
+      },
+      {
+        "input": "1.5",
+        "error": "FormatException"
+      }
+    ],
+    "bool": [
+      {
+        "input": "true",
+        "parsed": "True"
+      },
+      {
+        "input": "True",
+        "parsed": "True"
+      },
+      {
+        "input": "TRUE",
+        "parsed": "True"
+      },
+      {
+        "input": "tRue",
+        "parsed": "True"
+      },
+      {
+        "input": "false",
+        "parsed": "False"
+      },
+      {
+        "input": "False",
+        "parsed": "False"
+      },
+      {
+        "input": "FALSE",
+        "parsed": "False"
+      },
+      {
+        "input": "1",
+        "error": "FormatException"
+      },
+      {
+        "input": "0",
+        "error": "FormatException"
+      },
+      {
+        "input": "yes",
+        "error": "FormatException"
+      },
+      {
+        "input": "no",
+        "error": "FormatException"
+      },
+      {
+        "input": "",
+        "error": "FormatException"
+      },
+      {
+        "input": " true ",
+        "parsed": "True"
+      },
+      {
+        "input": "True ",
+        "parsed": "True"
+      }
+    ],
+    "position": [
+      {
+        "input": "0,0,0",
+        "text": "\u003C0, 0, 0\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "input": "1.5,-2.25,3",
+        "text": "\u003C1.5, -2.25, 3\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003E1.5\u003C/X\u003E\u003CY\u003E-2.25\u003C/Y\u003E\u003CZ\u003E3\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "input": "\u003C0, 0, 0\u003E",
+        "text": "\u003C0, 0, 0\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "input": "\u003C1.5, -2.25, 3\u003E",
+        "text": "\u003C1.5, -2.25, 3\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003E1.5\u003C/X\u003E\u003CY\u003E-2.25\u003C/Y\u003E\u003CZ\u003E3\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "input": "\u003C1E\u002B20, 0, -0.5\u003E",
+        "text": "\u003C1E\u002B20, 0, -0.5\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003E1E\u002B20\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E-0.5\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "input": " 1 , 2 , 3 ",
+        "text": "\u003C1, 2, 3\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003E1\u003C/X\u003E\u003CY\u003E2\u003C/Y\u003E\u003CZ\u003E3\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "input": "1,2",
+        "error": "FormatException"
+      },
+      {
+        "input": "1,2,3,4",
+        "error": "FormatException"
+      },
+      {
+        "input": "1;2;3",
+        "error": "FormatException"
+      },
+      {
+        "input": "",
+        "error": "FormatException"
+      },
+      {
+        "input": "   ",
+        "error": "FormatException"
+      },
+      {
+        "input": "abc",
+        "error": "FormatException"
+      },
+      {
+        "input": "1,2,abc",
+        "error": "FormatException"
+      },
+      {
+        "input": "1e20,0,-0.5",
+        "text": "\u003C1E\u002B20, 0, -0.5\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003E1E\u002B20\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E-0.5\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "input": "-1e-8,0,0",
+        "text": "\u003C-1E-08, 0, 0\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003E-1E-08\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "input": "0.1,0.2,0.3",
+        "text": "\u003C0.1, 0.2, 0.3\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003E0.1\u003C/X\u003E\u003CY\u003E0.2\u003C/Y\u003E\u003CZ\u003E0.3\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "input": "3.4028235e38,0,0",
+        "text": "\u003C3.4028235E\u002B38, 0, 0\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003E3.4028235E\u002B38\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "input": "Infinity,0,0",
+        "error": "FormatException"
+      },
+      {
+        "input": "NaN,0,0",
+        "text": "\u003CNaN, 0, 0\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003ENaN\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "input": "\u002B1,\u002B2,\u002B3",
+        "text": "\u003C1, 2, 3\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003E1\u003C/X\u003E\u003CY\u003E2\u003C/Y\u003E\u003CZ\u003E3\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "input": "0x1,0,0",
+        "error": "FormatException"
+      }
+    ],
+    "special": [
+      {
+        "name": "NaN",
+        "text": "\u003CNaN, 0, 0\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003ENaN\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "name": "Infinity",
+        "text": "\u003C\u221E, 0, 0\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003EINF\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "name": "-Infinity",
+        "text": "\u003C-\u221E, 0, 0\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003E-INF\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E"
+      }
+    ],
+    "axis": [
+      {
+        "input": "INF",
+        "value": "Infinity"
+      },
+      {
+        "input": "-INF",
+        "value": "-Infinity"
+      },
+      {
+        "input": "NaN",
+        "value": "NaN"
+      },
+      {
+        "input": "Infinity",
+        "value": "Infinity"
+      },
+      {
+        "input": "-Infinity",
+        "value": "-Infinity"
+      },
+      {
+        "input": "inf",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": "\u002BINF",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": "\u002BInfinity",
+        "value": "Infinity"
+      },
+      {
+        "input": "-NaN",
+        "value": "NaN"
+      },
+      {
+        "input": "NAN",
+        "value": "NaN"
+      },
+      {
+        "input": "nan",
+        "value": "NaN"
+      },
+      {
+        "input": "0x1",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": "1E\u002B20",
+        "value": "1E\u002B20"
+      },
+      {
+        "input": "-1E-08",
+        "value": "-1E-08"
+      },
+      {
+        "input": "3.4028235E\u002B38",
+        "value": "3.4028235E\u002B38"
+      },
+      {
+        "input": "1e40",
+        "value": "Infinity"
+      },
+      {
+        "input": "0.1",
+        "value": "0.1"
+      },
+      {
+        "input": "-0.5",
+        "value": "-0.5"
+      },
+      {
+        "input": "",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": " 1 ",
+        "value": "1"
+      }
+    ],
+    "hex": [
+      {
+        "input": "",
+        "bytes": ""
+      },
+      {
+        "input": "0a0b0c",
+        "bytes": "0A0B0C"
+      },
+      {
+        "input": "0A0B0C",
+        "bytes": "0A0B0C"
+      },
+      {
+        "input": "abc",
+        "bytes": "AB"
+      },
+      {
+        "input": "zz",
+        "bytes": ""
+      },
+      {
+        "input": " 0a 0b ",
+        "bytes": "0A0B"
+      },
+      {
+        "input": "0a0b0c ",
+        "bytes": "0A0B0C"
+      },
+      {
+        "input": " 0a0b0c",
+        "bytes": "0A0B0C"
+      },
+      {
+        "input": "0a-0b",
+        "bytes": "0A0B"
+      },
+      {
+        "input": "0x0a0b0c",
+        "bytes": "00A0B0"
+      },
+      {
+        "input": "\t0a0b0c\n",
+        "bytes": "0A0B0C"
+      },
+      {
+        "input": "0a0b0c0d0e0f",
+        "bytes": "0A0B0C0D0E0F"
+      }
+    ],
+    "bucket-text": [
+      {
+        "bytes": "",
+        "text": ""
+      },
+      {
+        "bytes": "AB",
+        "text": "AB"
+      },
+      {
+        "bytes": "0A0B",
+        "text": "0A 0B"
+      },
+      {
+        "bytes": "010203",
+        "text": "01 02 03"
+      },
+      {
+        "bytes": "00",
+        "text": "00"
+      },
+      {
+        "bytes": "FF",
+        "text": "FF"
+      },
+      {
+        "bytes": "0000FF10",
+        "text": "00 00 FF 10"
+      },
+      {
+        "bytes": "DEADBEEF00FF",
+        "text": "DE AD BE EF 00 FF"
+      }
+    ]
+  }
+}
