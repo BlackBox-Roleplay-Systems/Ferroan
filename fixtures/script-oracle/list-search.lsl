@@ -32,6 +32,8 @@ default
         llSay(0, "find_key_text_lower " + (string)(llListFindList([(key)"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f"], ["67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f"])));
         llSay(0, "find_key_text_upper " + (string)(llListFindList([(key)"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f"], ["67453DF5-B1A1-4C75-9E0F-0A1B2C3D4E5F"])));
         llSay(0, "find_key_leading_zero " + (string)(llListFindList([(key)"001b2c3d-4e5f-6789-abcd-ef0123456789"], ["001b2c3d-4e5f-6789-abcd-ef0123456789"])));
+        llSay(0, "find_key_nonuuid_text " + (string)(llListFindList([(key)"abc"], ["abc"])));
+        llSay(0, "find_key_nonuuid_text_miss " + (string)(llListFindList([(key)"abc"], ["zzz"])));
         llSay(0, "find_nan_text " + (string)(llListFindList([llSqrt(-1.0)], ["NaN"])));
         llSay(0, "find_infinity_text " + (string)(llListFindList([llPow(0.0,-1.0)], ["Infinity"])));
         llSay(0, "find_negative_infinity_text " + (string)(llListFindList([0.0 - llPow(0.0,-1.0)], ["-Infinity"])));

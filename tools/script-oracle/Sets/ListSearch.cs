@@ -150,6 +150,18 @@ internal static partial class Program
         ("find_key_text_lower", "llListFindList([(key)\"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f\"], [\"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f\"])"),
         ("find_key_text_upper", "llListFindList([(key)\"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f\"], [\"67453DF5-B1A1-4C75-9E0F-0A1B2C3D4E5F\"])"),
         ("find_key_leading_zero", "llListFindList([(key)\"001b2c3d-4e5f-6789-abcd-ef0123456789\"], [\"001b2c3d-4e5f-6789-abcd-ef0123456789\"])"),
+        // The four above all cast a string the engine parses as a UUID, so the
+        // key is stored in its compact sixteen-byte form and the element's text
+        // comes from the engine's own expansion of it. The two below cast a
+        // string it cannot parse, which is the other half of the same flag: the
+        // engine keeps the stored text and the element's text is that text. The
+        // first draft of this row discarded the flag and took one path for every
+        // key, which was wrong for the compact form; this branch is the half
+        // that draft left alone and no case reached. The pin takes the cast and
+        // answers 0 against the string the key keeps and -1 against another, so
+        // the branch is pinned by the recording rather than argued.
+        ("find_key_nonuuid_text", "llListFindList([(key)\"abc\"], [\"abc\"])"),
+        ("find_key_nonuuid_text_miss", "llListFindList([(key)\"abc\"], [\"zzz\"])"),
         // NaN and the two infinities have texts of their own in .NET, and the
         // compiler cannot write them as float literals, so they are made at run
         // time the way the F1.2 run makes them.

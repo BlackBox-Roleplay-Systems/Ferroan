@@ -4,7 +4,7 @@
 //! The P4.F2.3 list search cases (Q356) against the Phlox recording.
 //!
 //! The recording is `fixtures/script-oracle/list-search.txt`, written by
-//! `tools/script-oracle` from a real Phlox engine on the pin: sixty-seven cases
+//! `tools/script-oracle` from a real Phlox engine on the pin: sixty-nine cases
 //! of `llListFindList`, `llListFindListNext` and `llListFindStrided`, each said
 //! with `llSay` on channel 0 as the case name and the `(string)` text of the
 //! index the search answers. All three compare the elements' .NET `ToString()`
