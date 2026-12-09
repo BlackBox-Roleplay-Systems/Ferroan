@@ -1096,11 +1096,15 @@ async fn the_widest_admitted_body_is_stored_and_read_back() {
 async fn a_store_past_the_cap_is_refused_before_it_writes() {
     let _readout = READOUT.lock().await;
     let world = sqlite_world(Some(25), &principals()).await;
-    let mut im = StoredMessage::default();
-    im.from_agent_id = uuid(SENDER);
-    im.to_agent_id = uuid(RECIPIENT);
-    im.message = "x".repeat(MESSAGE_BYTE_CAP);
-    let written = encode(&im).len();
+    let im = StoredMessage {
+        from_agent_id: uuid(SENDER),
+        to_agent_id: uuid(RECIPIENT),
+        message: "x".repeat(MESSAGE_BYTE_CAP),
+        ..Default::default()
+    };
+    let written = encode(&im)
+        .expect("the writer wrote the widest admitted document")
+        .len();
     assert!(
         written > MESSAGE_BYTE_CAP,
         "the writer produced {written} bytes, inside the cap"
@@ -1251,6 +1255,100 @@ async fn the_store_reads_the_identifier_grammar_the_pin_records() {
                 .message
                 .contains(&format!("<toAgentID>{expected}</toAgentID>"))),
             "{expected} is not in the stored documents"
+        );
+    }
+    world.close().await;
+}
+
+/// A `STORE` whose text holds a character XML 1.0 does not allow.
+///
+/// `XmlWriterSettings.CheckCharacters` defaults to true and the pin sets only the
+/// encoding on it (`OfflineIMService.cs` 138-141), so the writer throws inside
+/// `XmlSerializer.Serialize` — the call `StoreMessage` makes at line 143 — and
+/// the exception reaches `OfflineIMServicePostHandler.ProcessRequest`'s outer
+/// catch (`OfflineIMServiceRobustConnector.cs` 84-113), which answers
+/// `FailureResult()` and stores nothing. No recorded step reaches that path: the
+/// four fixtures carry no character outside the production, the `store wrapping
+/// text` step only `%0A` and `%09`. The range below is therefore the writer's
+/// own, measured through both `WriteElementString` and the serializer the pin
+/// calls, and the two fields that can carry arbitrary text are both driven.
+#[tokio::test]
+async fn the_store_refuses_a_character_xml_does_not_allow() {
+    let _readout = READOUT.lock().await;
+    let world = sqlite_world(Some(25), &principals()).await;
+    for code in [0x0, 0x1, 0x7, 0x8, 0xB, 0xC, 0xE, 0x1F, 0xFFFE, 0xFFFF] {
+        let text = format!("a{}b", char::from_u32(code).expect("a probed code point"));
+        for field in ["Message", "FromAgentName"] {
+            let body = format!(
+                "METHOD=STORE&FromAgentID={SENDER}&ToAgentID={RECIPIENT}&{field}={}",
+                form_encode(&text)
+            );
+            let (status, _content_type, bytes) = send(&world.app, "/offlineim", &body, false).await;
+            assert_eq!(status, 200, "{field} U+{code:X}");
+            assert_eq!(
+                String::from_utf8_lossy(&bytes).to_string(),
+                FAILURE,
+                "{field} U+{code:X} reached the store"
+            );
+        }
+    }
+    assert_eq!(
+        world.store().count(uuid(RECIPIENT)).await.expect("count"),
+        0,
+        "a refused text wrote a row"
+    );
+    world.close().await;
+}
+
+/// The characters the same writer accepts, and the line end it normalizes.
+///
+/// The measured half of the probe behind the test above: tab, DEL, U+0080 and
+/// U+FFFD are written as themselves, while a lone CR and a CRLF pair each come
+/// out as one LF. The stored document therefore never holds `&#13;`, which is
+/// what this writer produced before the line-end rule was measured.
+#[tokio::test]
+async fn the_store_writes_one_line_feed_for_a_line_end() {
+    let _readout = READOUT.lock().await;
+    let world = sqlite_world(Some(25), &principals()).await;
+    let cases = [
+        ("tag1a\r\nb", "tag1a\nb"),
+        ("tag2a\rb", "tag2a\nb"),
+        ("tag3a\nb", "tag3a\nb"),
+        ("tag4a\tb", "tag4a\tb"),
+        ("tag5a\u{7f}b", "tag5a\u{7f}b"),
+        ("tag6a\u{80}b", "tag6a\u{80}b"),
+        ("tag7a\u{fffd}b", "tag7a\u{fffd}b"),
+    ];
+    for (sent, written) in cases {
+        let body = format!(
+            "METHOD=STORE&FromAgentID={SENDER}&ToAgentID={RECIPIENT}&Message={}",
+            form_encode(sent)
+        );
+        let (status, _content_type, bytes) = send(&world.app, "/offlineim", &body, false).await;
+        assert_eq!(status, 200, "{sent:?}");
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        assert!(
+            text.contains("<RESULT>True</RESULT>"),
+            "{sent:?}: the pin wrote it and the store answered {text}"
+        );
+        let held = world.store().get(uuid(RECIPIENT)).await.expect("get");
+        let element = format!("<message>{written}</message>");
+        let matching = held
+            .iter()
+            .filter(|row| row.message.contains(&element))
+            .count();
+        assert_eq!(
+            matching,
+            1,
+            "{sent:?} was stored as {:?}, not {element:?}",
+            held.iter()
+                .filter(|row| row.message.contains("<message>"))
+                .map(|row| &row.message)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !held.iter().any(|row| row.message.contains("&#13;")),
+            "{sent:?} was stored with an escape the pinned writer never emits"
         );
     }
     world.close().await;

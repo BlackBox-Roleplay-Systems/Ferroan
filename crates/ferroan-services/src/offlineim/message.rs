@@ -536,6 +536,19 @@ fn float_text(value: f32) -> String {
     crate::griduser::format_f32(value)
 }
 
+/// What the pinned serializer refuses to write. `XmlWriterSettings` leaves
+/// `CheckCharacters` at its default of true, so the writer throws an
+/// `ArgumentException` on a character XML 1.0 does not allow and
+/// `XmlSerializer.Serialize` rethrows it as an `InvalidOperationException`; the
+/// handler's outer `catch (Exception e)` answers its failure result either way,
+/// and nothing reaches the store.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum EncodeFailure {
+    /// A character outside the XML 1.0 `Char` production.
+    #[error("the text holds a character XML does not allow")]
+    Character,
+}
+
 /// `XmlSerializer(typeof(GridInstantMessage))` with
 /// `XmlWriterSettings { Encoding = Util.UTF8NoBomEncoding }`: one line, the
 /// declaration naming utf-8, the two namespace declarations the pinned writer
@@ -545,77 +558,111 @@ fn float_text(value: f32) -> String {
 ///
 /// `fixtures/offlineim/service.json` records the whole document for a stored
 /// message, and `fixtures/offlineim/parsers.json` records the `<Position>` text
-/// the same serializer writes for each probed position.
-pub(crate) fn encode(message: &StoredMessage) -> String {
+/// the same serializer writes for each probed position. A text the writer
+/// refuses is an [`EncodeFailure::Character`], which no fixture records: the
+/// recorded steps carry no character outside the production below.
+pub(crate) fn encode(message: &StoredMessage) -> Result<String, EncodeFailure> {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
          <GridInstantMessage xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
          xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">",
     );
-    push_text(&mut out, "fromAgentID", &message.from_agent_id.to_string());
-    push_text(&mut out, "fromAgentName", &message.from_agent_name);
-    push_text(&mut out, "toAgentID", &message.to_agent_id.to_string());
-    push_text(&mut out, "dialog", &message.dialog.to_string());
+    push_text(&mut out, "fromAgentID", &message.from_agent_id.to_string())?;
+    push_text(&mut out, "fromAgentName", &message.from_agent_name)?;
+    push_text(&mut out, "toAgentID", &message.to_agent_id.to_string())?;
+    push_text(&mut out, "dialog", &message.dialog.to_string())?;
     push_text(
         &mut out,
         "fromGroup",
         if message.from_group { "true" } else { "false" },
-    );
-    push_text(&mut out, "message", &message.message);
-    push_text(&mut out, "imSessionID", &message.im_session_id.to_string());
-    push_text(&mut out, "offline", &message.offline.to_string());
-    push_position(&mut out, message.position);
+    )?;
+    push_text(&mut out, "message", &message.message)?;
+    push_text(&mut out, "imSessionID", &message.im_session_id.to_string())?;
+    push_text(&mut out, "offline", &message.offline.to_string())?;
+    push_position(&mut out, message.position)?;
     let mut bucket = String::new();
     if !message.binary_bucket.is_empty() {
         bucket = STANDARD.encode(&message.binary_bucket);
     }
-    push_text(&mut out, "binaryBucket", &bucket);
+    push_text(&mut out, "binaryBucket", &bucket)?;
     push_text(
         &mut out,
         "ParentEstateID",
         &message.parent_estate_id.to_string(),
-    );
-    push_text(&mut out, "RegionID", &message.region_id.to_string());
-    push_text(&mut out, "timestamp", &message.timestamp.to_string());
+    )?;
+    push_text(&mut out, "RegionID", &message.region_id.to_string())?;
+    push_text(&mut out, "timestamp", &message.timestamp.to_string())?;
     out.push_str("</GridInstantMessage>");
-    out
+    Ok(out)
 }
 
-fn push_position(out: &mut String, position: (f32, f32, f32)) {
+fn push_position(out: &mut String, position: (f32, f32, f32)) -> Result<(), EncodeFailure> {
     out.push_str("<Position>");
     for (name, value) in [("X", position.0), ("Y", position.1), ("Z", position.2)] {
-        push_text(out, name, &float_text(value));
+        push_text(out, name, &float_text(value))?;
     }
     out.push_str("</Position>");
+    Ok(())
 }
 
 /// `XmlWriter`'s text element: `<name />` when the text is empty, and the three
 /// characters XML requires escaped otherwise. `"` and `'` are not escaped in
 /// text, which the recorded document shows.
-fn push_text(out: &mut String, name: &str, text: &str) {
+fn push_text(out: &mut String, name: &str, text: &str) -> Result<(), EncodeFailure> {
     out.push('<');
     out.push_str(name);
     if text.is_empty() {
         out.push_str(" />");
-        return;
+        return Ok(());
     }
     out.push('>');
-    push_escaped(out, text);
+    push_escaped(out, text)?;
     out.push_str("</");
     out.push_str(name);
     out.push('>');
+    Ok(())
 }
 
-fn push_escaped(out: &mut String, text: &str) {
-    for character in text.chars() {
+/// What the pinned writer does to character data: `&`, `<` and `>` become
+/// entities, a line end becomes one line feed, and a character XML 1.0 does not
+/// allow throws. Tab, DEL and every printable character pass through as
+/// themselves.
+fn push_escaped(out: &mut String, text: &str) -> Result<(), EncodeFailure> {
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
         match character {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
-            '\r' => out.push_str("&#13;"),
+            // The writer normalizes a line end rather than escaping it: a lone
+            // CR and a CRLF pair each come out as one LF, so `&#13;` never
+            // appears in a document this service writes. Measured through both
+            // `WriteElementString` and `XmlSerializer.Serialize`, the call the
+            // pin makes; the recorded steps carry only `%0A` and `%09`.
+            '\r' => {
+                if characters.peek() == Some(&'\n') {
+                    characters.next();
+                }
+                out.push('\n');
+            }
+            _ if forbidden(character) => return Err(EncodeFailure::Character),
             _ => out.push(character),
         }
     }
+    Ok(())
+}
+
+/// Outside the XML 1.0 `Char` production, `#x9 | #xA | #xD | [#x20-#xD7FF] |
+/// [#xE000-#xFFFD] | [#x10000-#x10FFFF]`. A Rust `char` holds no surrogate, so
+/// the ranges below are the whole of what is left out. Measured with the writer
+/// the pin uses, through both calls above: U+0000, U+0001, U+0007, U+0008,
+/// U+000B, U+000C, U+000E, U+001F, U+FFFE and U+FFFF throw, while U+0009,
+/// U+007F, U+0080, U+0085, U+2028, U+D7FF, U+E000 and U+FFFD are written.
+fn forbidden(character: char) -> bool {
+    matches!(
+        character,
+        '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}'
+    )
 }
 
 /// What the pinned `XmlSerializer.Deserialize` refuses on a stored row.
@@ -1116,7 +1163,9 @@ mod tests {
     /// The `<Position>` element the pinned serializer writes for one position.
     fn position_xml(position: (f32, f32, f32)) -> String {
         let mut out = String::new();
-        push_position(&mut out, position);
+        // An axis text is digits, a sign, an `E` and the three short forms, none
+        // of which the writer refuses.
+        push_position(&mut out, position).expect("an axis text the writer writes");
         out
     }
 

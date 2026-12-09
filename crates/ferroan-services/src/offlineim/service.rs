@@ -32,7 +32,8 @@
 //! `OfflineIMService`: the cap, the stored XML, and the delete-on-read.
 //!
 //! `StoreMessage` counts the rows already held for `im.toAgentID` and refuses
-//! at `MaxOfflineIMs` with the pin's reason, and it refuses a document the
+//! at `MaxOfflineIMs` with the pin's reason, it refuses a text the writer would
+//! throw on — a character XML 1.0 does not allow — and it refuses a document the
 //! writer would produce past `MESSAGE_BYTE_CAP` before it writes one.
 //! `GetMessages` reads every row for the principal — within the three bounds
 //! `store.rs` puts on that read — decodes each stored XML, and only then deletes
@@ -42,7 +43,9 @@
 
 use uuid::Uuid;
 
-use super::message::{DecodeFailure, MESSAGE_BYTE_CAP, StoredMessage, decode, encode};
+use super::message::{
+    DecodeFailure, EncodeFailure, MESSAGE_BYTE_CAP, StoredMessage, decode, encode,
+};
 use super::store::{Column, OfflineImStore, OfflineRow, StoreError};
 
 /// The pin's refusal text, word for word.
@@ -54,6 +57,8 @@ pub(crate) enum ServiceError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Decode(#[from] DecodeFailure),
+    #[error(transparent)]
+    Encode(#[from] EncodeFailure),
 }
 
 pub(crate) struct OfflineImService {
@@ -113,6 +118,13 @@ impl OfflineImService {
         if count >= self.max {
             return Ok((false, AT_CAP.to_string()));
         }
+        // The pin serializes here and lets the writer's throw reach the
+        // handler's catch, which answers the failure result and stores nothing.
+        // A text carrying a character XML 1.0 does not allow is refused the same
+        // way, before any row is written: a stored document the pin's own reader
+        // cannot deserialize would hold this principal's whole set until the
+        // two-week expiry removed it.
+        let stored_text = encode(im)?;
         // The pin serialises after the cap check and writes whatever the
         // serializer produces, with no bound on its length. Ferroan's read
         // refuses a stored text past `MESSAGE_BYTE_CAP`, and `GetMessages`
@@ -121,7 +133,6 @@ impl OfflineImService {
         // whole set until the two-week expiry removed it. The writer's own
         // length is therefore checked before the write, and the refusal is the
         // handler's failure result, as every other bound in this handler is.
-        let stored_text = encode(im);
         if stored_text.len() > MESSAGE_BYTE_CAP {
             ferroan_diag::refuse(
                 ferroan_diag::OFFLINEIM_MESSAGE_BYTES,
