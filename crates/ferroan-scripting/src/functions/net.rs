@@ -854,7 +854,12 @@ fn split_lsl_tuple(sanitized: &str) -> Vec<&str> {
 /// `OverflowException`; .NET Core 3.0+ answers the infinity and the
 /// `float.IsInfinity` check at 224 rejects it). A tuple part carries no ','
 /// (the split above), so the thousands arm is unreachable and the grammar
-/// checked is the plain decimal one [`normalize_float_text`] states.
+/// checked is the plain decimal one [`normalize_float_text`] states. The
+/// measurement confirms the unreachability and bounds what it would cost:
+/// run verbatim on .NET 10 the pin answers 1234.0 for "1,234" and 1234567.0
+/// for "12,34,567" (its `AllowThousands` reads no grouping placement) where
+/// the port answers none, and no caller can hand it a comma — the split
+/// above is the only way in (docs/found/Q354.md records the reading).
 fn try_parse_framework_single(part: &str) -> Option<f32> {
     let t = part.trim();
     if t == "Infinity" {
@@ -867,9 +872,20 @@ fn try_parse_framework_single(part: &str) -> Option<f32> {
         return Some(f32::NAN);
     }
     for c in t.chars() {
-        // `char.IsLetter` is the Unicode letter categories; Rust's
-        // alphabetic property is the same set for the text a list element
-        // carries (docs/found/Q354.md records the reading).
+        // The pin's loop indexes UTF-16 code units and rejects
+        // `char.IsLetter` but 'e'/'E'. `is_alphabetic` is the Unicode
+        // Alphabetic property, which is **not** the same set: measured over
+        // the whole runtime on .NET 10, 970 BMP code points are alphabetic
+        // but not letters — the Nl letter numbers (U+2160-2182, U+2185-2188)
+        // and the Other_Alphabetic points (the combining marks U+0345,
+        // U+05B0-05BD, U+064B-0657, …, U+FB1E) — and the pin's loop never
+        // rejects an astral code point at all, its two units being surrogates
+        // which are never letters, where Rust's does. The answers agree
+        // anyway, and that is what was measured: every one of the divergent
+        // code points fails the pin's `double.TryParse` where the pin's loop
+        // passes it, and this loop stops it here — all of them in six shapes,
+        // zero answer differences (docs/found/Q354.md records the reading;
+        // the table is `the_divergent_alphabetic_shapes_answer_as_the_pin_does`).
         if c.is_alphabetic() && c != 'e' && c != 'E' {
             return None;
         }
@@ -1663,5 +1679,105 @@ mod tests {
             quaternion_fixed_six([-1.0, 2.0, -3.0, 0.25]),
             "<-1.000000, 2.000000, -3.000000, 0.250000>"
         );
+    }
+
+    /// The first-pass probe's table: the pin's part parse run verbatim on
+    /// .NET 10 answers every row here, and so must the port (docs/found/Q354.md
+    /// records the battery — the whole-runtime set scan and all 1,634 divergent
+    /// and control code points in six shapes, plus the byte battery). The rows
+    /// are the code points the two predicates diverge on — the letter numbers
+    /// and the Other_Alphabetic points of the BMP, and the astral letters the
+    /// pin's code-unit loop never sees — beside the letters both reject, the
+    /// whitespace both trims, the ASCII grammar controls and the exact-case
+    /// words.
+    #[test]
+    fn the_divergent_alphabetic_shapes_answer_as_the_pin_does() {
+        let cases: &[(&str, Option<f32>)] = &[
+            // The divergent BMP points: alphabetic but not letters, so the
+            // pin's loop passes them and its parse refuses; this loop stops
+            // them. None in every shape.
+            ("\u{345}", None), // COMBINING GREEK YPOGEGRAMMENI
+            ("1\u{345}5", None),
+            ("1\u{5B0}", None),  // HEBREW POINT SHEVA
+            ("1\u{64B}", None),  // ARABIC FATHATAN
+            ("1\u{2188}", None), // ROMAN NUMERAL ONE HUNDRED THOUSAND
+            ("1\u{FB1E}", None), // HEBREW POINT JUDEO-SPANISH VARIKA
+            // The letter numbers, every shape: the pin's parse refuses the
+            // Roman numeral even beside a digit ("1Ⅰ" measured false).
+            ("\u{2160}", None), // ROMAN NUMERAL ONE
+            ("1\u{2160}", None),
+            ("1\u{2160}5", None),
+            ("1.\u{2160}", None),
+            ("\u{2160}1", None),
+            ("1e\u{2160}", None),
+            // The astral letters: the pin's loop indexes code units and
+            // surrogates are never letters, so the pin answers through its
+            // parse; this loop stops the code point. The astral non-letters
+            // and the astral digit answer none on both sides for the same
+            // reason — nothing parses them.
+            ("1\u{10000}", None),  // LINEAR B SYLLABLE B008 A
+            ("1\u{10400}", None),  // DESERET CAPITAL LETTER LONG I
+            ("1\u{1D400}5", None), // MATHEMATICAL BOLD CAPITAL A
+            ("\u{1D300}", None),   // MONOGRAM FOR EARTH, astral non-letter
+            ("\u{1F600}", None),   // GRINNING FACE, astral non-letter
+            ("1\u{1D7CE}", None),  // MATHEMATICAL BOLD DIGIT ZERO, astral Nd
+            // The letters both predicates reject, and the Unicode forms the
+            // pin's parse refuses (the Arabic-Indic digit is the form the
+            // bare-dot measurement recorded; ∞ is the symbol .NET 10 takes
+            // and the Framework's exact-case words did not).
+            ("é", None),
+            ("1é5", None),
+            ("1ß", None),
+            ("İ", None),
+            ("µ1", None),
+            ("١", None), // ARABIC-INDIC DIGIT ONE
+            ("1١", None),
+            ("1∞", None),        // INFINITY SYMBOL
+            ("1\u{FFFD}", None), // the replacement character itself
+            // The whitespace both trims takes: measured true on the pin, so
+            // the port answers the value.
+            ("1\u{A0}", Some(1.0)), // NO-BREAK SPACE
+            ("\u{A0}1", Some(1.0)),
+            ("1.\u{A0}", Some(1.0)),
+            ("1\u{2000}", Some(1.0)), // EN QUAD
+            ("\u{2000}1", Some(1.0)),
+            ("1.\u{2000}", Some(1.0)),
+            ("1\u{2007}", Some(1.0)), // FIGURE SPACE
+            ("\u{A0}", None),         // nothing but the space trims away
+            // The ASCII grammar controls: the recording's shapes and the
+            // bare-dot family the digit guard states.
+            ("", None),
+            ("1", Some(1.0)),
+            ("1.5", Some(1.5)),
+            (".5", Some(0.5)),
+            ("5.", Some(5.0)),
+            ("5.e5", Some(500000.0)),
+            ("-2e3", Some(-2000.0)),
+            ("  12  ", Some(12.0)),
+            ("e5", None),
+            ("0x10", None),
+            ("1inf", None),
+            ("abc", None),
+            ("hello", None),
+            ("1e39", None), // the value too large for a float fails
+            (".", None),
+            ("1e", None),
+            // The exact-case words the Framework answers before the loop.
+            ("Infinity", Some(f32::INFINITY)),
+            ("-Infinity", Some(f32::NEG_INFINITY)),
+            // The port's answer for a comma text, which no caller can produce
+            // (the split removes every comma): the pin's thousands arm
+            // answers 1234.0 here and 1234567.0 for "12,34,567", measured —
+            // the port's parse refuses both, the gap the doc comment bounds.
+            ("1,234", None),
+        ];
+        for (text, want) in cases {
+            assert_eq!(&try_parse_framework_single(text), want, "text {text:?}");
+        }
+        // The NaN word: the pin answers true with float.NaN's payload
+        // (FFC00000), the port with f32::NAN's (7FC00000) — both the quiet
+        // NaN, and the payload never reaches a text the engine formats
+        // (docs/found/Q354.md records the reading).
+        assert!(try_parse_framework_single("NaN").is_some_and(|v| v.is_nan()));
     }
 }
