@@ -4,13 +4,15 @@
 //! P4.F2.4b (Q358), the list statistics and randomize, against the Phlox
 //! recording in fixtures/script-oracle/stats.txt. The recording is a real
 //! Phlox run at the pin in docs/REFERENCES.md: the verdict script stats.lsl
-//! says the thirty-five deterministic lines in one llSay on channel 0 — the
+//! says the thirty-six deterministic lines in one llSay on channel 0 — the
 //! statistics values are the six-digit text of the float results, the
 //! sort-order anchors are the llAtan2 of the MIN, RANGE, MEDIAN and MAX over
 //! "0"/"-0"/"nan" element lists, which prints the pin's deterministic
 //! List<double>.Sort() zero and NaN orders as 3.141593 / -3.141593 and NaN,
-//! two longer lists (twenty and eighteen elements) anchor the partition path
-//! past the runtime's 16-element threshold,
+//! three longer lists (twenty, eighteen and twenty elements) anchor the
+//! partition path past the runtime's 16-element threshold, the last of them
+//! reading one of the two zeros: the pin's partition puts -0 first where the
+//! input carries +0 first,
 //! the key line is the sum of [(key)"3", 1], which is 4 because Phlox stores
 //! a key in a list as its string (LSLSystemAPI.cs 16126-16129), and the
 //! randomize lines compare the entry type and the length and say
@@ -56,14 +58,16 @@ fn parse(text: &str) -> Recording {
     rec
 }
 
-/// The thirty-five recorded lines, replayed on the Ferroan engine from the
+/// The thirty-six recorded lines, replayed on the Ferroan engine from the
 /// same source: every line must match the recording exactly, in order. The
 /// eight sort-order lines anchor the pin's deterministic List<double>.Sort():
 /// the zero orders print as 3.141593 / -3.141593 through llAtan2, and the
-/// NaN orders as NaN and 2.000000. The seven `sort.big.*` and `sort.mixed.*`
-/// lines anchor the partition path: both lists run past the runtime's
-/// 16-element threshold, where median-of-three partitions and the insertion
-/// sort replace the small-case networks. The key line anchors the key
+/// NaN orders as NaN and 2.000000. The eight past-threshold lines
+/// (`sort.big.*`, `sort.mixed.*` and `sort.zeros.min`) anchor the partition
+/// path: all three lists run past the runtime's 16-element threshold, where
+/// median-of-three partitions and the insertion sort replace the small-case
+/// networks, and the last reads the order the partition gives the two zeros —
+/// -0 first, where the input carries +0 first and any stable sort keeps it. The key line anchors the key
 /// element's text going through the parser.
 #[test]
 fn the_list_stats_match_the_phlox_recording() {
@@ -71,8 +75,8 @@ fn the_list_stats_match_the_phlox_recording() {
     assert_eq!(rec.script, sha256(LSL.as_bytes()), "stats.lsl drifted");
     assert_eq!(
         rec.verdicts.len(),
-        35,
-        "the recording holds thirty-five verdicts"
+        36,
+        "the recording holds thirty-six verdicts"
     );
 
     // The digest covers default.txt, flood.txt and stats.txt joined.
@@ -236,15 +240,15 @@ fn the_randomize_verdicts_hold_for_every_seed() {
         let lines: Vec<&str> = message.split('\n').collect();
         assert_eq!(
             lines.len(),
-            35,
+            36,
             "round {round} said a different number of lines"
         );
         assert_eq!(
-            lines[33], "rand.nondiv int 5 same",
+            lines[34], "rand.nondiv int 5 same",
             "round {round}: the non-dividing run changed order"
         );
         assert_eq!(
-            lines[34], "rand.div int 6 perm",
+            lines[35], "rand.div int 6 perm",
             "round {round}: the dividing run lost the permutation"
         );
     }

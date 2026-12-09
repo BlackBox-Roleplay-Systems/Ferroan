@@ -74,12 +74,19 @@ default
         verdicts = verdicts + "\n" + "sort.big.median " + (string)llListStatistics(LIST_STAT_MEDIAN, big);
         verdicts = verdicts + "\n" + "sort.big.max " + (string)llListStatistics(LIST_STAT_MAX, big);
         // Eighteen elements with a NaN and both zeros: the pre-pass
-        // moves the NaN out and the rest still partitions, and the two
-        // zeros keep the pin's order past the networks.
+        // moves the NaN out and the rest still partitions. These three
+        // read the NaN and the two ends; neither zero is one of them.
         list mixed = ["nan", "0", "-0", 17, 3, 19, 2, 16, 4, 18, 1, 15, 5, 13, 6, 11, 7, 9];
         verdicts = verdicts + "\n" + "sort.mixed.min " + (string)llListStatistics(LIST_STAT_MIN, mixed);
         verdicts = verdicts + "\n" + "sort.mixed.median " + (string)llListStatistics(LIST_STAT_MEDIAN, mixed);
         verdicts = verdicts + "\n" + "sort.mixed.max " + (string)llListStatistics(LIST_STAT_MAX, mixed);
+        // The partition path's order of the two zeros, past the
+        // threshold and past the networks. The input carries "0"
+        // before "-0"; the pin's MIN of the sorted list is -0, so
+        // llAtan2 prints -3.141593 where the input order — and any
+        // stable sort, insertion sort included — prints 3.141593.
+        list zeros = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, "0", "-0"];
+        verdicts = verdicts + "\n" + "sort.zeros.min " + (string)llAtan2(llListStatistics(LIST_STAT_MIN, zeros), -1.0);
 
         // A stride that does not divide the length: a copy in the
         // same order (LSLSystemAPI.cs 16193-16194).
