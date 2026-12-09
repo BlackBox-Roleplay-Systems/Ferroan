@@ -1133,6 +1133,20 @@ bool pure_parse_block(lua_State *L, int32_t func, const FerroanPureArgs &args, s
     return false;
 }
 
+// The element text as borrowed storage: a pointer and a length the caller
+// keeps on its own frame or borrows from the VM — never a heap buffer this
+// code owns. A raise is a longjmp past the C++ frames and never runs the
+// destructors of the locals it passes, so a `std::string` copy of the
+// element would leak its buffer on the FormatException stop, once per
+// killed script; the Q341 handlers pass `pure_string`'s pointer the same
+// way, and the key's text form borrows for the same reason. A compressed
+// key lands in the caller's 37-byte dashed buffer, and an uncompressed one
+// borrows the VM's stored text.
+struct lsl_text {
+    const uint8_t *data;
+    size_t len;
+};
+
 // A key element as the text the pin's string would carry: the engine's
 // dashed expansion of a compressed key, or the stored text of an
 // uncompressed one. `luaSL_checkuuid` returns the stored bytes and says
@@ -1143,8 +1157,9 @@ bool pure_parse_block(lua_State *L, int32_t func, const FerroanPureArgs &args, s
 // 1228, 1237, 1245), and the one call that passes an arbitrary length
 // passes false (1252) — the same bound Q356's element text documents. The
 // uncompressed text stops at its first NUL: the public API returns it
-// without a length.
-bool lsl_key_text(lua_State *L, int idx, std::string *out) {
+// without a length, and the VM's own string bound is what that text was
+// stored under.
+bool lsl_key_text(lua_State *L, int idx, char *dashed, lsl_text *out) {
     bool compressed = false;
     const char *text = luaSL_checkuuid(L, idx, &compressed);
     if (text == nullptr) {
@@ -1153,8 +1168,7 @@ bool lsl_key_text(lua_State *L, int idx, std::string *out) {
     if (compressed) {
         // The engine's own buffer is 37 bytes for the 36 characters plus
         // the terminator it does not push (`UUID_STR_LENGTH` - 1).
-        char dashed[37] = {};
-        std::snprintf(dashed, sizeof(dashed),
+        std::snprintf(dashed, 37,
             "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
             static_cast<uint8_t>(text[0]), static_cast<uint8_t>(text[1]),
             static_cast<uint8_t>(text[2]), static_cast<uint8_t>(text[3]),
@@ -1164,30 +1178,33 @@ bool lsl_key_text(lua_State *L, int idx, std::string *out) {
             static_cast<uint8_t>(text[10]), static_cast<uint8_t>(text[11]),
             static_cast<uint8_t>(text[12]), static_cast<uint8_t>(text[13]),
             static_cast<uint8_t>(text[14]), static_cast<uint8_t>(text[15]));
-        out->assign(dashed, 36);
+        out->data = reinterpret_cast<const uint8_t *>(dashed);
+        out->len = 36;
     } else {
-        out->assign(text);
+        out->data = reinterpret_cast<const uint8_t *>(text);
+        out->len = std::strlen(text);
     }
     return true;
 }
 
 // The text a string-shaped element reads through the shim: a string element
-// as it is — bounded the way every pure-string argument is, `pure_string`'s
-// type check and chunk cap, which the memory limit puts out of reach of a
-// script's own strings — or a key element through its text form (above).
-// False when the element is neither; the caller then answers the pin's typed
-// default. The element stays on the stack across the call, so a pointer into
-// its text cannot be collected while the Rust side reads it.
-bool lsl_element_string(lua_State *L, int idx, std::string *out) {
+// as it is — the VM's own text, bounded the way every pure-string argument
+// is, `pure_string`'s type check and chunk cap, which the memory limit puts
+// out of reach of a script's own strings — or a key element through its
+// text form (above). False when the element is neither; the caller then
+// answers the pin's typed default. The element stays on the stack across
+// the call, so the borrowed text cannot be collected while the Rust side
+// reads it.
+bool lsl_element_text(lua_State *L, int idx, char *dashed, lsl_text *out) {
     uint8_t type = luaSL_lsl_type(L, idx);
     if (type == (uint8_t)LSLIType::LST_STRING) {
         size_t text_len = 0;
-        const uint8_t *text = pure_string(L, idx, &text_len);
-        out->assign(reinterpret_cast<const char *>(text), text_len);
+        out->data = pure_string(L, idx, &text_len);
+        out->len = text_len;
         return true;
     }
-    if (type == (uint8_t)LSLIType::LST_KEY && lsl_key_text(L, idx, out)) {
-        return true;
+    if (type == (uint8_t)LSLIType::LST_KEY) {
+        return lsl_key_text(L, idx, dashed, out);
     }
     return false;
 }
@@ -1240,13 +1257,17 @@ int ll_list2integer(lua_State *L) {
         float f = static_cast<float>(lua_tonumber(L, -1));
         answer = float_to_integer(static_cast<double>(f));
     } else {
-        std::string text;
-        if (lsl_element_string(L, -1, &text)) {
+        // The text is borrowed, not owned: the raise below longjmps past
+        // this frame, and a heap copy would leak on the FormatException
+        // stop (the struct's comment above carries the reason).
+        char dashed[37];
+        lsl_text text{};
+        if (lsl_element_text(L, -1, dashed, &text)) {
             // A key element reads the way the pin reads its string: the
             // cast of the key's text.
             FerroanPureArgs args{};
-            args.str[0] = reinterpret_cast<const uint8_t *>(text.data());
-            args.str_len[0] = text.size();
+            args.str[0] = text.data;
+            args.str_len[0] = text.len;
             args.str_count = 1;
             answer = pure_int_result(L, FERROAN_PURE_CAST_TO_INT, args);
         }
@@ -1278,11 +1299,12 @@ int ll_list2float(lua_State *L) {
     } else if (type == (uint8_t)LSLIType::LST_INTEGER) {
         answer = static_cast<float>(lua_tointeger(L, -1));
     } else {
-        std::string text;
-        if (lsl_element_string(L, -1, &text)) {
+        char dashed[37];
+        lsl_text text{};
+        if (lsl_element_text(L, -1, dashed, &text)) {
             FerroanPureArgs args{};
-            args.str[0] = reinterpret_cast<const uint8_t *>(text.data());
-            args.str_len[0] = text.size();
+            args.str[0] = text.data;
+            args.str_len[0] = text.len;
             args.str_count = 1;
             // The answer is the float's bits; the handler pushes them as the
             // value its LSL function answers.
@@ -1314,11 +1336,12 @@ int ll_list2string(lua_State *L) {
     lua_rawgeti(L, 1, index + 1);
     uint8_t type = luaSL_lsl_type(L, -1);
     if (type == (uint8_t)LSLIType::LST_STRING || type == (uint8_t)LSLIType::LST_KEY) {
-        std::string text;
-        bool is_text = lsl_element_string(L, -1, &text);
+        char dashed[37];
+        lsl_text text{};
+        bool is_text = lsl_element_text(L, -1, dashed, &text);
         lua_pop(L, 1);
         if (is_text) {
-            lua_pushlstring(L, text.data(), text.size());
+            lua_pushlstring(L, reinterpret_cast<const char *>(text.data), text.len);
         } else {
             // A STRING or KEY the text reader refuses: the VM's own value
             // and its type reader disagree; nothing here can answer it.
@@ -1327,9 +1350,13 @@ int ll_list2string(lua_State *L) {
         return 1;
     }
     if (type == (uint8_t)LSLIType::LST_INTEGER) {
-        std::string text = std::to_string(static_cast<int>(lua_tointeger(L, -1)));
+        // The int's decimal, on the frame: an int32 is at most eleven
+        // characters and the terminator.
+        char int_text[16];
+        int written = std::snprintf(int_text, sizeof(int_text), "%d",
+                                    static_cast<int>(lua_tointeger(L, -1)));
         lua_pop(L, 1);
-        lua_pushlstring(L, text.data(), text.size());
+        lua_pushlstring(L, int_text, written > 0 ? static_cast<size_t>(written) : 0);
         return 1;
     }
     FerroanPureArgs args{};
@@ -1393,11 +1420,12 @@ int ll_list2key(lua_State *L) {
         return 1;
     }
     lua_rawgeti(L, 1, index + 1);
-    std::string text;
-    bool is_text = lsl_element_string(L, -1, &text);
+    char dashed[37];
+    lsl_text text{};
+    bool is_text = lsl_element_text(L, -1, dashed, &text);
     lua_pop(L, 1);
     if (is_text) {
-        lua_pushlstring(L, text.data(), text.size());
+        lua_pushlstring(L, reinterpret_cast<const char *>(text.data), text.len);
     } else {
         lua_pushstring(L, "");
     }
@@ -1432,11 +1460,12 @@ int ll_list2vector(lua_State *L) {
             parsed = true;
         }
     } else {
-        std::string text;
-        if (lsl_element_string(L, -1, &text)) {
+        char dashed[37];
+        lsl_text text{};
+        if (lsl_element_text(L, -1, dashed, &text)) {
             FerroanPureArgs args{};
-            args.str[0] = reinterpret_cast<const uint8_t *>(text.data());
-            args.str_len[0] = text.size();
+            args.str[0] = text.data;
+            args.str_len[0] = text.len;
             args.str_count = 1;
             parsed = pure_parse_block(L, FERROAN_PURE_TRY_PARSE_LSL_VECTOR, args, 13, components);
         }
@@ -1482,11 +1511,12 @@ int ll_list2rot(lua_State *L) {
             parsed = true;
         }
     } else {
-        std::string text;
-        if (lsl_element_string(L, -1, &text)) {
+        char dashed[37];
+        lsl_text text{};
+        if (lsl_element_text(L, -1, dashed, &text)) {
             FerroanPureArgs args{};
-            args.str[0] = reinterpret_cast<const uint8_t *>(text.data());
-            args.str_len[0] = text.size();
+            args.str[0] = text.data;
+            args.str_len[0] = text.len;
             args.str_count = 1;
             parsed = pure_parse_block(L, FERROAN_PURE_TRY_PARSE_LSL_ROTATION, args, 17, components);
         }
@@ -1541,11 +1571,12 @@ int ll_getlistentrytype(lua_State *L) {
         answer = 0;
     } else if (type == (uint8_t)LSLIType::LST_STRING ||
                type == (uint8_t)LSLIType::LST_KEY) {
-        std::string text;
-        if (lsl_element_string(L, -1, &text)) {
+        char dashed[37];
+        lsl_text text{};
+        if (lsl_element_text(L, -1, dashed, &text)) {
             FerroanPureArgs args{};
-            args.str[0] = reinterpret_cast<const uint8_t *>(text.data());
-            args.str_len[0] = text.size();
+            args.str[0] = text.data;
+            args.str_len[0] = text.len;
             args.str_count = 1;
             answer =
                 pure_int_result(L, FERROAN_PURE_IS_UUID_TEXT, args) != 0 ? 4 : 3;
