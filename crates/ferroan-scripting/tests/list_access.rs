@@ -30,9 +30,23 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, HostSay, RegionNote, RegionSink, ScheduleError, ScriptThread,
+    CHANGED_REGION_START, EngineLayout, HostSay, RegionNote, RegionSink, ScheduleError,
+    ScriptThread, StartRouting,
 };
 use uuid::Uuid;
+
+/// The routing a region-start test hands the script thread, in the shape the
+/// other recording compares use: no stored choice, on a region with the
+/// shipped ini's layout (Phlox the default, both engines loaded, no saved
+/// state). The sources here carry no `//YEngine:` header, so a compile
+/// failure stays an ordinary error.
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
 
 /// The pin the recordings are of (REFERENCES.md, `OpenSim-Tranquillity`).
 const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -150,12 +164,16 @@ fn the_list_access_cases_match_the_phlox_recording() {
     let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
     let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
     let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
+    let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+    let json = include_str!("../../../fixtures/script-oracle/json.txt");
+    let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
+    let json_list = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
     let list_access = include_str!("../../../fixtures/script-oracle/list-access.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     assert_eq!(
         sha256_hex(
             format!(
-                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{list_access}"
+                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}{list_access}"
             )
             .as_bytes(),
         ),
@@ -266,6 +284,7 @@ fn a_region_start_sees_the_phlox_list_values() {
             CHANGED_REGION_START,
             true,
             sink,
+            routing(),
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
@@ -419,7 +438,15 @@ fn the_format_exception_edge_stops_the_script_with_the_pins_message() {
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
     });
-    let result = worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink);
+    let result = worker.region_start(
+        item,
+        asset,
+        source,
+        CHANGED_REGION_START,
+        true,
+        sink,
+        routing(),
+    );
     match result {
         Err(ScheduleError::Engine(text)) => assert_eq!(
             text, message,
