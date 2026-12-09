@@ -187,10 +187,14 @@ impl World {
         self.service().store()
     }
 
-    /// A second service over the same database with no `[Messaging]` keys, which
-    /// is the pin's default cap and its default realm. The SQLite arm reads the
-    /// cap from the configuration and not from `default_cap`, so the assertion
-    /// in the step below is not a restatement of it.
+    /// A second service over the same database. The SQLite arm is opened from an
+    /// ini with no `[Messaging]` keys, which is the pin's default cap and its
+    /// default realm, so `open.rs` supplies `DEFAULT_MAX` and not `default_cap`.
+    /// The two URL arms reach their pool through the URL the replay was handed
+    /// and have no ini to read a cap from, so `url_service` builds them with
+    /// `default_cap` passed to `OfflineImService::new`, which stores it as it is
+    /// (`service.rs` 72, 84). `reads_the_default_from_a_config` says which of
+    /// the two arms the step below can check a default on.
     async fn reopen(&self, default_cap: i64) -> (OfflineImHttp, ferroan_db::PoolCloser) {
         match &self.source {
             Source::Sqlite(path) => {
@@ -200,6 +204,13 @@ impl World {
             }
             Source::Url(url) => url_service(url, default_cap).await,
         }
+    }
+
+    /// Whether `reopen` opens the second service from a configuration, and so
+    /// whether the cap it runs at came from `open.rs`'s `DEFAULT_MAX` rather than
+    /// from the argument. Only the SQLite arm can be opened that way.
+    fn reads_the_default_from_a_config(&self) -> bool {
+        matches!(self.source, Source::Sqlite(_))
     }
 
     async fn close(self) {
@@ -511,11 +522,23 @@ async fn default_cap_step(
         .await;
     let cap = second.service().max();
     let app = second.into_router();
-    assert_eq!(
-        cap,
-        step["max"].as_i64().expect("max"),
-        "step {index} {label}: the configured default is not the pin's"
-    );
+    // The cap is a check of Ferroan's own default on the one arm that reads it
+    // from a configuration: `open.rs` answers a `[Messaging]` that names no
+    // `MaxOfflineIMs` with `DEFAULT_MAX`, and that is the path the pin's default
+    // comes through, so the value compared below is the pin's recorded one and
+    // not a value this test handed in. The two URL arms are built with the
+    // recording's `default_cap` passed straight to `OfflineImService::new`, which
+    // stores it as it is, so asserting it back would compare the recording with
+    // itself and could not fail; what checks the cap on those arms is the 26
+    // replies below, whose twenty-sixth is the pin's refusal, compared byte for
+    // byte against what the pin sent.
+    if world.reads_the_default_from_a_config() {
+        assert_eq!(
+            cap,
+            step["max"].as_i64().expect("max"),
+            "step {index} {label}: the configured default is not the pin's"
+        );
+    }
     let bodies = step["bodies"].as_array().expect("bodies");
     let replies = step["replies"].as_array().expect("replies");
     assert_eq!(bodies.len(), replies.len(), "step {index} {label}");
