@@ -181,9 +181,11 @@ fn the_search_cases_match_the_phlox_recording() {
     for (name, expr, said) in &recording.cases {
         let source =
             format!("default{{state_entry(){{llSay(0, \"{name} \" + (string)({expr}));}}}}");
-        let (run, _) = worker.run_script(source.as_bytes(), true).unwrap_or_else(|error| {
-            panic!("case {name} did not run on the Ferroan engine: {error:?}")
-        });
+        let (run, _) = worker
+            .run_script(source.as_bytes(), true)
+            .unwrap_or_else(|error| {
+                panic!("case {name} did not run on the Ferroan engine: {error:?}")
+            });
         assert_eq!(run.channel, 0, "case {name} did not say on channel 0");
         assert_eq!(
             run.message,
