@@ -4,7 +4,7 @@
 //! The P4.F2.3 list search cases (Q356) against the Phlox recording.
 //!
 //! The recording is `fixtures/script-oracle/list-search.txt`, written by
-//! `tools/script-oracle` from a real Phlox engine on the pin: fifty-four cases
+//! `tools/script-oracle` from a real Phlox engine on the pin: fifty-eight cases
 //! of `llListFindList`, `llListFindListNext` and `llListFindStrided`, each said
 //! with `llSay` on channel 0 as the case name and the `(string)` text of the
 //! index the search answers. All three compare the elements' .NET `ToString()`
@@ -17,7 +17,12 @@
 //! carried too: a key against the dashed text in lower and in upper case and
 //! against a key whose first compact byte is a NUL, and NaN and the two
 //! infinities against their .NET texts, which the compiler cannot write as
-//! literals and so are made at run time. `list-search.lsl` is the script the
+//! literals and so are made at run time. The float text's own boundaries are
+//! carried as well — `0.5` and `0.0001` for the fixed rule with nothing before
+//! the point, `100000000` for the last decimal exponent it keeps and
+//! `1000000000` for the first it does not, which is the only case that reaches
+//! the exponent's `+` — because a threshold moved by one would still match a
+//! recording that stops short of it. `list-search.lsl` is the script the
 //! recording is of, and `list-search-cases.txt` the name and expression of
 //! every said line, both from the tool's one case list.
 //!
