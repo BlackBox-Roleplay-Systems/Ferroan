@@ -4145,6 +4145,17 @@ void raise_index_out_of_range(lua_State *L) {
 // and its comment states that lists cannot nest (VM/src/llsl.cpp 540-550). A
 // position whose element has no text matches nothing, so such a list answers
 // -1 rather than guessing. docs/found/Q356.md records it.
+//
+// Every branch REPLACES `*out`, and the two that build their text from parts
+// — vector and rotation — assemble it in a local and assign once. They have to:
+// `lsl_sublist_matches` reuses one string for every element of the test it
+// walks, so a branch that appended would carry the previous element's text into
+// this element's and answer -1 where the pin answers a hit, whenever the two
+// sides differ in kind at that position. The pin compares one element's
+// `ToString()` against another element's and nothing carries over
+// (LSLSystemAPI.cs 16249-16250). On `false` the output keeps what it held; the
+// caller short-circuits on the flag before it compares, so that text is never
+// read. docs/found/Q356.md records the cases that reach it.
 bool lsl_element_text(lua_State *L, int index, std::string *out) {
     uint8_t type = luaSL_lsl_type(L, index);
     switch (type) {
@@ -4173,37 +4184,50 @@ bool lsl_element_text(lua_State *L, int index, std::string *out) {
             return false;
         }
         // OpenMetaverse's Vector3.ToString(): "<x, y, z>", each component by
-        // the same Single text.
-        out->push_back('<');
+        // the same Single text. The text is assembled in a local and assigned
+        // once at the end, so the branch replaces `*out` whatever it held and a
+        // component with no text assigns nothing rather than half a vector.
+        // Appending to `*out` here would concatenate this element onto the
+        // previous one the caller compared, which is a different text from the
+        // pin's whenever the two sides differ in kind at this position.
+        std::string text;
+        text.push_back('<');
         for (int k = 0; k < 3; k++) {
             if (k > 0) {
-                *out += ", ";
+                text += ", ";
             }
             std::string part;
             if (!dotnet_single_text(static_cast<float>(vector[k]), &part)) {
                 return false;
             }
-            *out += part;
+            text += part;
         }
-        out->push_back('>');
+        text.push_back('>');
+        *out = std::move(text);
         return true;
     }
     case (uint8_t)LSLIType::LST_QUATERNION: {
         // Quaternion.ToString(): "<x, y, z, w>". The type test above is the
-        // guard `luaSL_checkquaternion` needs; it raises on anything else.
+        // guard `luaSL_checkquaternion` needs; it raises on anything else. The
+        // text is assembled in a local and assigned once at the end, for the
+        // same reason the vector branch does it: this call replaces `*out`,
+        // and appending here would carry the previous element's text into this
+        // rotation's.
         const float *quaternion = luaSL_checkquaternion(L, index);
-        out->push_back('<');
+        std::string text;
+        text.push_back('<');
         for (int k = 0; k < 4; k++) {
             if (k > 0) {
-                *out += ", ";
+                text += ", ";
             }
             std::string part;
             if (!dotnet_single_text(quaternion[k], &part)) {
                 return false;
             }
-            *out += part;
+            text += part;
         }
-        out->push_back('>');
+        text.push_back('>');
+        *out = std::move(text);
         return true;
     }
     case (uint8_t)LSLIType::LST_KEY: {
