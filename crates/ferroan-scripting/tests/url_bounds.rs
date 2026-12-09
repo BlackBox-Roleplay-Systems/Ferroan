@@ -33,8 +33,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, HostSay, RegionNote, RegionSink, ScheduleError, ScriptThread, UrlHost,
-    UrlRequestAnswer,
+    CHANGED_REGION_START, EngineLayout, HostSay, RegionNote, RegionSink, ScheduleError,
+    ScriptThread, StartRouting, UrlHost, UrlRequestAnswer,
 };
 use uuid::Uuid;
 
@@ -80,6 +80,19 @@ fn channel_sink() -> (RegionSink, mpsc::Receiver<RegionNote>) {
         let _ = tx.send(note);
     });
     (sink, rx)
+}
+
+/// The routing a region-start test hands the script thread, the shape
+/// `thread.rs`'s `test_routing` gives: no stored choice, on a region with
+/// the shipped ini's layout (Phlox the default, both engines loaded, no
+/// saved state). These sources compile on Phlox, so the routing only names
+/// the object if a compile refuses, and that stays an ordinary error.
+fn test_routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
 }
 
 /// The session's says: every note's messages in order, waiting for the
@@ -157,6 +170,7 @@ fn the_url_queue_drops_past_its_depth_and_reports_once() {
             CHANGED_REGION_START,
             true,
             sink,
+            test_routing(),
             Some(host),
         )
         .expect("the start is admitted");
@@ -216,6 +230,7 @@ fn an_answer_past_its_cap_is_refused_not_cut() {
         CHANGED_REGION_START,
         true,
         sink,
+        test_routing(),
         Some(host),
     );
 
@@ -298,6 +313,7 @@ state second
             CHANGED_REGION_START,
             true,
             sink,
+            test_routing(),
             Some(host),
         )
         .expect("the start is admitted");

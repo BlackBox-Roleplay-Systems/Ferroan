@@ -25,9 +25,21 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, HostSay, RegionNote, RegionSink, RegionStart, ScriptThread,
+    CHANGED_REGION_START, EngineLayout, HostSay, RegionNote, RegionSink, RegionStart, ScriptThread,
+    StartRouting,
 };
 use uuid::Uuid;
+
+/// The routing these starts carry: no stored choice, on a region with the
+/// shipped ini's layout (Phlox the default, both engines loaded). The traced
+/// sources compile, so the routing never decides anything here.
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
 
 const TRACE: &str = include_str!("../../../fixtures/region-trace/trace.txt");
 const DIGEST: &str = include_str!("../../../fixtures/region-trace/trace.sha256");
@@ -205,6 +217,7 @@ fn the_fresh_start_matches_the_trace_event_order_and_lifetime() {
             CHANGED_REGION_START,
             true,
             sink,
+            routing(),
             None,
         )
         .unwrap();
@@ -244,6 +257,7 @@ fn a_state_change_matches_the_trace_and_drops_the_changed() {
             CHANGED_REGION_START,
             true,
             sink,
+            routing(),
             None,
         )
         .unwrap();
@@ -288,6 +302,7 @@ fn a_paused_start_matches_the_trace_outcome() {
             CHANGED_REGION_START,
             false,
             sink,
+            routing(),
             None,
         )
         .unwrap();
@@ -332,6 +347,7 @@ fn a_sleep_parks_and_resumes_like_the_trace() {
             CHANGED_REGION_START,
             true,
             sink,
+            routing(),
             None,
         )
         .unwrap();
@@ -378,6 +394,7 @@ fn a_sleeping_changed_handler_runs_once_like_the_trace() {
             CHANGED_REGION_START,
             true,
             sink,
+            routing(),
             None,
         )
         .unwrap();
@@ -412,6 +429,7 @@ fn a_long_start_finishes_like_the_trace() {
             CHANGED_REGION_START,
             true,
             sink,
+            routing(),
             None,
         )
         .unwrap();

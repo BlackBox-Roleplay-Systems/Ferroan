@@ -33,7 +33,8 @@ use ferroan_region::{
     url_host::ScriptUrlHost,
 };
 use ferroan_scripting::{
-    CHANGED_REGION_START, HostSay, RegionNote, RegionSink, ScriptThread, UrlHost,
+    CHANGED_REGION_START, EngineLayout, HostSay, RegionNote, RegionSink, ScriptThread,
+    StartRouting, UrlHost,
 };
 use uuid::Uuid;
 
@@ -297,6 +298,15 @@ fn replay(section: &Section) -> (Vec<HostSay>, String, String) {
     let bridge: Option<Arc<dyn UrlHost>> = module.map(|module| {
         Arc::new(ScriptUrlHost::new(module, item, part_id(), group_id())) as Arc<dyn UrlHost>
     });
+    // The routing the region's `decide` hands the thread for a fresh start:
+    // the storing part, no stored choice, the shipped ini's layout. The
+    // recorded script compiles on Phlox, so the routing only names the
+    // object if a compile refuses, and that stays an ordinary error.
+    let routing = StartRouting {
+        object: part_id(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    };
     let start = thread
         .region_start(
             item,
@@ -305,6 +315,7 @@ fn replay(section: &Section) -> (Vec<HostSay>, String, String) {
             CHANGED_REGION_START,
             true,
             sink,
+            routing,
             bridge,
         )
         .expect("the start is admitted");
