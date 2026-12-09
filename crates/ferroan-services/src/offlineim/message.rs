@@ -48,15 +48,21 @@ use base64::engine::general_purpose::STANDARD;
 use ferroan_http::{Field, FieldMap};
 use uuid::Uuid;
 
-/// The largest stored `Message` text this service reads back.
+/// The largest stored `Message` text this service writes and reads back.
 ///
-/// A `STORE` body is already bounded by `ferroan_http::MAX_QUERY_BYTES`. The
-/// serializer that produced the column escapes `&`, `<` and `>`, which is three
-/// times at most, and base64-encodes the bucket, which is four thirds, so four
-/// times the request bound is what one admitted request can write. A row longer
-/// than that was not written by this service and is refused before it is
-/// decoded or copied into a reply.
-pub(crate) const MESSAGE_BYTE_CAP: usize = 4 * ferroan_http::MAX_QUERY_BYTES;
+/// A `STORE` body is already bounded by `ferroan_http::MAX_QUERY_BYTES` (1 MiB),
+/// and a raw `&` cannot reach a value because the parser splits on `&` before it
+/// decodes, so the widest growth one raw body byte makes is `<` to `&lt;`, four
+/// times, plus the envelope the writer opens and closes the document with and
+/// the base64 of the bucket. Measured, the widest body the HTTP layer admits
+/// writes 4,194,477 bytes — 173 bytes past four times the request bound, which
+/// is what this cap was before the measurement — so the cap is five times it:
+/// a request the HTTP layer admits is a row this service stores and reads back,
+/// and `store_message` refuses a document the writer would produce past the cap
+/// rather than write one every later read would refuse. A row longer than that
+/// was not written by this service and is refused before it is decoded or copied
+/// into a reply.
+pub(crate) const MESSAGE_BYTE_CAP: usize = 5 * ferroan_http::MAX_QUERY_BYTES;
 
 /// One `GridInstantMessage`, as `OfflineIMDataUtils` builds it from a form or
 /// as the stored XML holds it.

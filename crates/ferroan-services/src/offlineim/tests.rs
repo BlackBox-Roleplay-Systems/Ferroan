@@ -32,14 +32,17 @@ use ferroan_db::{Backend, Pool};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use super::message::{DecodeFailure, MESSAGE_BYTE_CAP, decode};
+use super::message::{DecodeFailure, MESSAGE_BYTE_CAP, StoredMessage, decode, encode};
 use super::open::reset_delete_old;
-use super::service::{AT_CAP, OfflineImService};
-use super::store::{OfflineImStore, OfflineRow, StoreError};
+use super::service::{AT_CAP, OfflineImService, ServiceError};
+use super::store::{MAX_GET_BYTES, MAX_ROWS, OfflineImStore, OfflineRow, StoreError};
 use super::{OfflineImHttp, uuid_text};
 
-/// The largest reply the fixture records: twenty-five stored messages.
-const REPLY_BYTES: usize = 4 * 1024 * 1024;
+/// The largest reply a test reads back. The fixture's own largest is twenty-five
+/// stored messages; `the_widest_admitted_body_is_stored_and_read_back` asks for
+/// more, because one admitted `STORE` writes about four MiB into a row and the
+/// reply escapes that text again.
+const REPLY_BYTES: usize = 8 * 1024 * 1024;
 
 /// The realm every fixture and every test here uses.
 const REALM: &str = "im_offline";
@@ -208,6 +211,15 @@ async fn sqlite_world(cap: Option<i64>, document: &serde_json::Value) -> World {
     let path = fixture_copy(dir.path());
     let http = open_world(&sqlite_ini(&path, cap)).await;
     World::new(http, Source::Sqlite(path), Some(dir), document)
+}
+
+/// A second pool on the same file, for a test that seeds rows faster than one
+/// statement per row: `Pool` is not `Clone`, and the store behind a world holds
+/// the only connection it has.
+async fn open_pool(path: &Path) -> Pool {
+    ferroan_db::open_sqlite_file(path, &["IM_Store"])
+        .await
+        .expect("pool")
 }
 
 /// A copy of the committed IM_Store fixture, which holds the migrated schema and
@@ -705,6 +717,30 @@ fn readable_message() -> String {
 const FAILURE: &str =
     "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <RESULT>False</RESULT>\n</ServerResponse>";
 
+/// The tests that read the diagnostics counter hold this for their whole run, so
+/// one test's hit cannot land between another test's two reads. It is taken
+/// before any other lock in this module, so no test waits for this one while
+/// holding a lock this one waits for.
+static READOUT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// How many times one limit id has refused, from the counter the readout keeps.
+///
+/// The readout is process-global and several tests in this binary refuse the same
+/// id, so asserting that the id appears in it passes on a neighbour's hit and
+/// does not fail when this call's `refuse` is removed. The printed line is worse
+/// than that: `ferroan_diag` prints one per id per `RATE_INTERVAL`, so a second
+/// hit inside the minute counts and does not print, and a test reading the line
+/// fails on its own when a neighbour went first. The counter moves on every hit,
+/// printed or not.
+fn refusals(id: &str) -> u64 {
+    let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&needle))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 // --- the service, the stores and the configuration -------------------------
 
 #[tokio::test]
@@ -803,13 +839,17 @@ async fn a_get_reads_the_set_then_deletes_it_and_an_unreadable_row_holds_it() {
 
 #[tokio::test]
 async fn a_row_past_the_message_cap_is_refused_and_reported() {
+    let _readout = READOUT.lock().await;
     let world = sqlite_world(Some(5), &principals()).await;
     let store = world.store();
+    // Not the cap, so the length the refusal carries is this row's own and not a
+    // restatement of the bound.
+    let long = MESSAGE_BYTE_CAP + 4096;
     store
         .store(&OfflineRow {
             principal_id: uuid(RECIPIENT),
             from_id: uuid(SENDER),
-            message: "x".repeat(MESSAGE_BYTE_CAP + 1),
+            message: "x".repeat(long),
         })
         .await
         .expect("store the long row");
@@ -818,6 +858,7 @@ async fn a_row_past_the_message_cap_is_refused_and_reported() {
     // a row past the cap never becomes a `StoredMessage` and never reaches a
     // reply. The assertions below would pass on the decoder's own guard alone,
     // which leaves this one untested; a mutation that drops it has to fail here.
+    let before = refusals(ferroan_diag::OFFLINEIM_MESSAGE_BYTES);
     let refusal = store
         .get(uuid(RECIPIENT))
         .await
@@ -830,8 +871,7 @@ async fn a_row_past_the_message_cap_is_refused_and_reported() {
         "the bound was not the documented cap"
     );
     assert_eq!(
-        *got,
-        MESSAGE_BYTE_CAP + 1,
+        *got, long,
         "the readout did not carry the length it refused"
     );
 
@@ -843,10 +883,12 @@ async fn a_row_past_the_message_cap_is_refused_and_reported() {
     )
     .await;
     assert_eq!(String::from_utf8_lossy(&bytes), FAILURE);
-    // The bound reports through the diagnostics helper, and the row stays.
-    assert!(
-        ferroan_diag::render().contains(ferroan_diag::OFFLINEIM_MESSAGE_BYTES),
-        "the refusal left no readout"
+    // The bound reports through the diagnostics helper, and the row stays. Two
+    // hits and not one: the read above and the read the refused `GET` makes.
+    assert_eq!(
+        refusals(ferroan_diag::OFFLINEIM_MESSAGE_BYTES),
+        before + 2,
+        "the refusal left no readout of its own"
     );
     assert_eq!(store.count(uuid(RECIPIENT)).await.expect("count"), 1);
     world.close().await;
@@ -855,18 +897,363 @@ async fn a_row_past_the_message_cap_is_refused_and_reported() {
 /// `decode` bounds the text it is handed, not only the store read that feeds
 /// it. The test above cannot see this guard, because `get` refuses the row
 /// first, so a mutation that drops it would pass every other test in the module.
-#[test]
-fn the_decoder_refuses_an_over_long_document_itself() {
-    let long = "x".repeat(MESSAGE_BYTE_CAP + 1);
-    let error = decode(&long).expect_err("the decoder parsed an over-long document");
+///
+/// The readout assertion counts this call's own hit. Asserting only that the id
+/// appears somewhere in the readout would pass on the hits the other tests in
+/// this binary leave, including one that dropped this `refuse`.
+#[tokio::test]
+async fn the_decoder_refuses_an_over_long_document_itself() {
+    let _readout = READOUT.lock().await;
+    let before = refusals(ferroan_diag::OFFLINEIM_MESSAGE_BYTES);
+    let error = decode(&"x".repeat(MESSAGE_BYTE_CAP + 1))
+        .expect_err("the decoder parsed an over-long document");
     assert!(
         matches!(error, DecodeFailure::Document),
         "{error:?} was not the decoder's refusal"
     );
-    assert!(
-        ferroan_diag::render().contains(ferroan_diag::OFFLINEIM_MESSAGE_BYTES),
-        "the refusal left no readout"
+    assert_eq!(
+        refusals(ferroan_diag::OFFLINEIM_MESSAGE_BYTES),
+        before + 1,
+        "the refusal left no readout of its own"
     );
+}
+
+/// A bare store over a copy of the committed schema, for a bound test that
+/// needs the store and a second connection on the same file and no router.
+async fn bare_store() -> (ferroan_testkit::TempDir, OfflineImStore, PathBuf) {
+    let dir = ferroan_testkit::TempDir::new("ferroan-offlineim-bounds");
+    let path = fixture_copy(dir.path());
+    let pool = open_pool(&path).await;
+    let store = OfflineImStore::new(pool, REALM).expect("store");
+    (dir, store, path)
+}
+
+/// A principal holding more rows than `offlineim.rows` allows. The read asks for
+/// one row more than the cap, so the refusal reports what the table held and not
+/// the cap alone, and the rows stay for the two-week expiry to remove.
+#[tokio::test]
+async fn rows_past_the_cap_are_refused() {
+    let _readout = READOUT.lock().await;
+    let (_dir, store, path) = bare_store().await;
+    let recipient = uuid(RECIPIENT);
+    let past = MAX_ROWS + 1;
+
+    // One statement rather than `past` round trips, which would make this the
+    // slowest test in the suite. The CTE emits its anchor and one row per step,
+    // so it seeds `past + 1` rows: the table really holds more than the read
+    // asked for, and the refusal below is the read stopping at the cap rather
+    // than the table ending there. `Pool` is not `Clone`, so the seed takes a
+    // second connection on the same file.
+    let sql = format!(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < {past}) \
+         REPLACE INTO `{REALM}` (`PrincipalID`,`FromID`,`Message`) \
+         SELECT ?, ?, 'message ' || i FROM n"
+    );
+    let seeder = open_pool(&path).await;
+    sqlx::query(&sql)
+        .bind(RECIPIENT)
+        .bind(SENDER)
+        .execute(seeder.sqlite().expect("sqlite"))
+        .await
+        .expect("seed");
+    seeder.closer().close().await;
+
+    let before = refusals(ferroan_diag::OFFLINEIM_ROWS);
+    let error = store.get(recipient).await.expect_err("past the cap");
+    assert!(
+        matches!(
+            error,
+            StoreError::Rows { cap, got } if cap == MAX_ROWS && got == past
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        refusals(ferroan_diag::OFFLINEIM_ROWS),
+        before + 1,
+        "the refusal left no readout of its own"
+    );
+    assert_eq!(
+        store.count(recipient).await.expect("count"),
+        (past + 1) as i64,
+        "the refusal removed rows"
+    );
+}
+
+/// The aggregate `offlineim.rows` and `offlineim.message-bytes` bound between
+/// them neither: rows at the per-row cap cross `offlineim.get-bytes` in one more
+/// row than fits under it, and the read refuses rather than build a reply from
+/// all of them.
+#[tokio::test]
+async fn the_bytes_one_read_returns_are_bounded() {
+    let _readout = READOUT.lock().await;
+    let (_dir, store, path) = bare_store().await;
+    let recipient = uuid(RECIPIENT);
+    // Twelve rows at the per-row cap sit under the aggregate; the thirteenth
+    // crosses it. The CTE emits its anchor and one row per step, so it seeds one
+    // more than this and the table holds thirteen.
+    let rows = (MAX_GET_BYTES / MESSAGE_BYTE_CAP) + 1;
+    let total = (rows as u64) * (MESSAGE_BYTE_CAP as u64);
+
+    // One string bound `rows` times through one statement, so this test holds
+    // one copy of it rather than one per row.
+    let huge = "x".repeat(MESSAGE_BYTE_CAP);
+    let sql = format!(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < {rows}) \
+         REPLACE INTO `{REALM}` (`PrincipalID`,`FromID`,`Message`) SELECT ?, ?, ? FROM n"
+    );
+    let seeder = open_pool(&path).await;
+    sqlx::query(&sql)
+        .bind(RECIPIENT)
+        .bind(SENDER)
+        .bind(&huge)
+        .execute(seeder.sqlite().expect("sqlite"))
+        .await
+        .expect("seed");
+    seeder.closer().close().await;
+
+    let before = refusals(ferroan_diag::OFFLINEIM_GET_BYTES);
+    let error = store.get(recipient).await.expect_err("past the aggregate");
+    assert!(
+        matches!(
+            error,
+            StoreError::Bytes { cap, got } if cap == MAX_GET_BYTES && got as u64 == total
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        refusals(ferroan_diag::OFFLINEIM_GET_BYTES),
+        before + 1,
+        "the refusal left no readout of its own"
+    );
+    assert_eq!(
+        store.count(recipient).await.expect("count"),
+        (rows + 1) as i64,
+        "the refusal removed rows"
+    );
+}
+
+/// The widest body the HTTP layer admits, through the router and back.
+///
+/// Four times the request bound was this cap before the measurement, and that
+/// body writes past it: a request the layer admits has to be a row this service
+/// stores and reads back, because a row it stores and then refuses on every read
+/// holds that principal's whole set until the two-week expiry removes it, and
+/// `GetMessages` decodes every row before it deletes any.
+#[tokio::test]
+async fn the_widest_admitted_body_is_stored_and_read_back() {
+    let world = sqlite_world(Some(25), &principals()).await;
+    let head = format!("METHOD=STORE&FromAgentID={SENDER}&ToAgentID={RECIPIENT}&Message=");
+    let padding = "<".repeat(ferroan_http::MAX_QUERY_BYTES - head.len());
+    let body = format!("{head}{padding}");
+    assert_eq!(body.len(), ferroan_http::MAX_QUERY_BYTES);
+
+    let (status, _content_type, stored) = send(&world.app, "/offlineim", &body, false).await;
+    assert_eq!(status, 200);
+    let text = String::from_utf8_lossy(&stored).to_string();
+    assert!(text.contains("<RESULT>True</RESULT>"), "{text}");
+
+    // The row it wrote is inside the read bound, and the reader reads it back to
+    // the text the form carried.
+    let held = world.store().get(uuid(RECIPIENT)).await.expect("get");
+    assert_eq!(held.len(), 1);
+    assert!(
+        held[0].message.len() <= MESSAGE_BYTE_CAP,
+        "the widest admitted body writes {} bytes, past the {MESSAGE_BYTE_CAP} byte cap",
+        held[0].message.len()
+    );
+    assert_eq!(
+        decode(&held[0].message)
+            .expect("the reader read it back")
+            .message,
+        padding
+    );
+
+    // And the GET that reads the set back answers instead of refusing.
+    let (_status, _content_type, bytes) = send(
+        &world.app,
+        "/offlineim",
+        &format!("METHOD=GET&PrincipalID={RECIPIENT}"),
+        false,
+    )
+    .await;
+    let delivered = String::from_utf8_lossy(&bytes).to_string();
+    assert!(
+        delivered.contains("<RESULT type=\"List\">"),
+        "the widest admitted body's set was not delivered"
+    );
+    assert_eq!(
+        world.store().count(uuid(RECIPIENT)).await.expect("count"),
+        0
+    );
+    world.close().await;
+}
+
+/// A `STORE` whose document is past the cap. No body the HTTP layer admits
+/// reaches it, which is what the test above measures, so the guard sits on the
+/// service: the writer's own length is checked before the write, and a document
+/// past the cap is never in the table for a later read to refuse.
+#[tokio::test]
+async fn a_store_past_the_cap_is_refused_before_it_writes() {
+    let _readout = READOUT.lock().await;
+    let world = sqlite_world(Some(25), &principals()).await;
+    let mut im = StoredMessage::default();
+    im.from_agent_id = uuid(SENDER);
+    im.to_agent_id = uuid(RECIPIENT);
+    im.message = "x".repeat(MESSAGE_BYTE_CAP);
+    let written = encode(&im).len();
+    assert!(
+        written > MESSAGE_BYTE_CAP,
+        "the writer produced {written} bytes, inside the cap"
+    );
+
+    let before = refusals(ferroan_diag::OFFLINEIM_MESSAGE_BYTES);
+    let error = world
+        .service()
+        .store_message(&im)
+        .await
+        .expect_err("the service wrote a document past the cap");
+    let ServiceError::Store(StoreError::Message { cap, got }) = &error else {
+        panic!("{error:?} was not the message bound");
+    };
+    assert_eq!(*cap, MESSAGE_BYTE_CAP);
+    assert_eq!(*got, written);
+    assert_eq!(
+        refusals(ferroan_diag::OFFLINEIM_MESSAGE_BYTES),
+        before + 1,
+        "the refusal left no readout of its own"
+    );
+    assert_eq!(
+        world.store().count(uuid(RECIPIENT)).await.expect("count"),
+        0,
+        "the refusal wrote a row"
+    );
+    world.close().await;
+}
+
+/// `fixtures/offlineim/parsers.json`, the verdicts the pinned runtime gave each
+/// input. `message.rs` replays the parser lists beside its parsers; this module
+/// reads the identifier one to drive the store path with.
+fn parsers() -> serde_json::Value {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/offlineim/parsers.json");
+    let text = std::fs::read_to_string(&path).expect("parsers fixture");
+    let document: serde_json::Value = serde_json::from_str(&text).expect("parsers json");
+    assert_eq!(
+        document["pin"].as_str().expect("pin"),
+        ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+    );
+    document["parsers"].clone()
+}
+
+/// Percent-encode one recorded input for a form body, so what the parser decodes
+/// is the text the pin was asked about and not a delimiter of the form.
+fn form_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 3);
+    for byte in text.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(*byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// The store-side identifier grammar, end to end.
+///
+/// `guid_matches_the_pin` in `message.rs` checks `parse_guid` against the
+/// recorded verdicts. This checks that `METHOD=STORE` runs that parser and not
+/// the narrower one the `GET` and `DELETE` handlers run: the two are not the same
+/// call, `OfflineIMServiceRobustConnector.cs` 122 reaching
+/// `OfflineIMDataUtils.GridInstantMessage`, whose four id fields are
+/// `new Guid(string)` (`IOfflineIMService.cs` 57, 71, 86 and 92), while the
+/// handlers run OpenMetaverse's `new UUID(string)`, which refuses the braces and
+/// the parentheses that `Guid` takes. Every recorded `STORE` step carries a
+/// hyphenated id, which both readers accept, so a store wired to the wrong one
+/// would pass the fixture and the unit and fail here. Each case takes its
+/// expected outcome from `fixtures/offlineim/parsers.json`, recorded from the
+/// pinned runtime, and an accepted one is checked in the stored document and not
+/// only in the reply.
+#[tokio::test]
+async fn the_store_reads_the_identifier_grammar_the_pin_records() {
+    let _readout = READOUT.lock().await;
+    let world = sqlite_world(Some(25), &principals()).await;
+    let document = parsers();
+    let cases = document["guid"].as_array().expect("guid cases");
+    let mut stored = Vec::new();
+    let mut accepted = 0usize;
+    let mut refused = 0usize;
+    let mut apart = 0usize;
+    for (index, case) in cases.iter().enumerate() {
+        let input = case["input"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {index} records no input"));
+        let verdict = case["parsed"].as_str();
+        // What the reader the `GET` path runs would make of the same text: the
+        // cases where the two differ are the ones that tell the two paths apart.
+        if verdict.is_some() && uuid_text::parse(input).is_none() {
+            apart += 1;
+        }
+        let body = format!(
+            "METHOD=STORE&FromAgentID={SENDER}&ToAgentID={}",
+            form_encode(input)
+        );
+        let (status, _content_type, bytes) = send(&world.app, "/offlineim", &body, false).await;
+        assert_eq!(status, 200, "case {index} {input:?}");
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        match verdict {
+            Some(expected) => {
+                assert!(
+                    text.contains("<RESULT>True</RESULT>"),
+                    "case {index} {input:?}: the pin read it as {expected} and the store answered {text}"
+                );
+                stored.push(expected.to_string());
+                accepted += 1;
+            }
+            None => {
+                assert_eq!(
+                    text, FAILURE,
+                    "case {index} {input:?}: the pin threw FormatException and the store answered {text}"
+                );
+                refused += 1;
+            }
+        }
+    }
+    assert!(
+        accepted > 0 && refused > 0,
+        "the recording covers one outcome"
+    );
+    // The braces and the parentheses, which only `new Guid(string)` reads.
+    assert!(
+        apart >= 2,
+        "only {apart} recorded ids the store reads and the GET path refuses"
+    );
+
+    // Every accepted id landed under the canonical spelling the pin recorded, in
+    // the stored document and not only in the reply. The recorded inputs spell
+    // three ids eight, two and one ways, so the rows are read once per distinct
+    // id and there is one row per accepted request.
+    let mut seen: Vec<String> = Vec::new();
+    let mut held = Vec::new();
+    for expected in &stored {
+        if seen.iter().any(|id| id == expected) {
+            continue;
+        }
+        seen.push(expected.clone());
+        let principal = Uuid::parse_str(expected).expect("a recorded canonical id");
+        held.extend(world.store().get(principal).await.expect("get"));
+    }
+    assert_eq!(held.len(), accepted, "one row per accepted id");
+    for expected in &stored {
+        assert!(
+            held.iter().any(|row| row
+                .message
+                .contains(&format!("<toAgentID>{expected}</toAgentID>"))),
+            "{expected} is not in the stored documents"
+        );
+    }
+    world.close().await;
 }
 
 #[tokio::test]

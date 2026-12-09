@@ -75,6 +75,23 @@ use uuid::Uuid;
 
 use super::message::MESSAGE_BYTE_CAP;
 
+/// Stored rows one `METHOD=GET` reads for a principal. The pin reads every row
+/// the table holds and the service builds its reply from all of them, with no
+/// count bound (`OfflineIMService.cs` 107–114). Ferroan refuses past this, as
+/// `avatar.rows` and `groups.membership-rows` do. Every write the service makes
+/// is inside it, because `[Messaging] MaxOfflineIMs` defaults to 25, so it fires
+/// only on rows another writer left or on a cap lowered after they landed.
+pub(crate) const MAX_ROWS: usize = ferroan_http::MAX_FIELDS;
+
+/// Stored bytes one `METHOD=GET` returns for a principal. [`MAX_ROWS`] and
+/// [`MESSAGE_BYTE_CAP`] bound each dimension of that read and neither bounds
+/// their product, which is what the rows and the reply built from them hold.
+/// Sixty-four MiB is 2.6 MiB per message at the default `[Messaging]
+/// MaxOfflineIMs` of 25, and the pin has no aggregate bound, so this fires on a
+/// table another writer filled or on one where every message is near the
+/// per-row cap.
+pub(crate) const MAX_GET_BYTES: usize = 64 * 1024 * 1024;
+
 /// One `im_offline` row as the service reads and writes it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OfflineRow {
@@ -96,6 +113,10 @@ pub(crate) enum StoreError {
     Realm,
     #[error("the stored message is {got} bytes, past the {cap} byte cap")]
     Message { cap: usize, got: usize },
+    #[error("one principal holds {got} messages, past the {cap} message cap")]
+    Rows { cap: usize, got: usize },
+    #[error("one principal holds {got} stored bytes, past the {cap} byte cap")]
+    Bytes { cap: usize, got: usize },
 }
 
 pub(crate) struct OfflineImStore {
@@ -151,52 +172,126 @@ impl OfflineImStore {
     }
 
     /// `IOfflineIMData.Get("PrincipalID", principalID.ToString())`.
+    ///
+    /// The pin reads every row the table holds for the principal, so three
+    /// bounds sit on this read and none of them is in the reference:
+    /// [`MAX_ROWS`] on the count, [`MESSAGE_BYTE_CAP`] on one stored text and
+    /// [`MAX_GET_BYTES`] on their product. The query asks for one row more than
+    /// the row cap allows, so the refusal reports what the table held, and it
+    /// returns the column's stored length beside the text, so a row past the
+    /// per-row cap is refused before those bytes are decoded into a string at
+    /// all. The rows stream rather than arrive whole, and the total is checked
+    /// as each one lands.
     pub(crate) async fn get(&self, principal: Uuid) -> Result<Vec<OfflineRow>, StoreError> {
+        use futures_util::TryStreamExt;
+
         let backend = self.backend();
+        let text = principal.to_string();
         let sql = format!(
-            "SELECT {} FROM {} WHERE {} = {}",
+            "SELECT {}, {} FROM {} WHERE {} = {} LIMIT {}",
             columns(backend),
+            length_column(backend),
             qtable(backend, &self.realm),
             qcol(backend, "PrincipalID"),
-            marker(backend, 1)
+            marker(backend, 1),
+            MAX_ROWS + 1
         );
         let mut out = Vec::new();
-        // The two identifier columns are text on SQLite and MySQL and `uuid` on
-        // PostgreSQL, so the row read differs and each backend gets its own
-        // expansion (the shape `avatar/store.rs` uses for the same reason).
-        macro_rules! collect_text {
-            ($pool:expr) => {{
-                let rows = sqlx::query(&sql)
-                    .bind(principal.to_string())
-                    .fetch_all($pool)
-                    .await?;
-                out.reserve(rows.len());
-                for row in &rows {
-                    out.push(OfflineRow {
-                        principal_id: id_from_text(cell(row, "PrincipalID")?),
-                        from_id: id_from_text(cell(row, "FromID")?),
-                        message: bounded(cell(row, "Message")?)?,
-                    });
-                }
-            }};
-        }
-        macro_rules! collect_uuid {
-            ($pool:expr) => {{
-                let rows = sqlx::query(&sql).bind(principal).fetch_all($pool).await?;
-                out.reserve(rows.len());
-                for row in &rows {
-                    out.push(OfflineRow {
-                        principal_id: cell(row, "PrincipalID")?,
-                        from_id: cell(row, "FromID")?,
-                        message: bounded(cell(row, "Message")?)?,
-                    });
+        let mut total = 0usize;
+        // sqlx ties a column decode to the concrete row type, so each backend
+        // expands the stream on its own (the shape `avatar/store.rs` uses for
+        // the same reason). The three bounds are the same everywhere; only the
+        // row build differs, because the two identifier columns are text on
+        // SQLite and MySQL and `uuid` on PostgreSQL.
+        macro_rules! collect {
+            ($pool:expr, $bind:expr, $row:ident, $message:ident, $build:expr) => {{
+                let mut stream = sqlx::query(&sql).bind($bind).fetch($pool);
+                while let Some($row) = stream.try_next().await? {
+                    if out.len() == MAX_ROWS {
+                        ferroan_diag::refuse(
+                            ferroan_diag::OFFLINEIM_ROWS,
+                            ferroan_diag::Kind::Hard,
+                            MAX_ROWS as u64,
+                            (MAX_ROWS + 1) as u64,
+                            "offlineim",
+                        );
+                        return Err(StoreError::Rows {
+                            cap: MAX_ROWS,
+                            got: MAX_ROWS + 1,
+                        });
+                    }
+                    let stored: Option<i64> = $row
+                        .try_get("message_bytes")
+                        .map_err(|error| bad_column("message_bytes", error))?;
+                    let stored = stored.unwrap_or_default().max(0) as usize;
+                    if stored > MESSAGE_BYTE_CAP {
+                        ferroan_diag::refuse(
+                            ferroan_diag::OFFLINEIM_MESSAGE_BYTES,
+                            ferroan_diag::Kind::Hard,
+                            MESSAGE_BYTE_CAP as u64,
+                            stored as u64,
+                            "offlineim",
+                        );
+                        return Err(StoreError::Message {
+                            cap: MESSAGE_BYTE_CAP,
+                            got: stored,
+                        });
+                    }
+                    let $message: String = $row
+                        .try_get("Message")
+                        .map_err(|error| bad_column("Message", error))?;
+                    total = total.saturating_add($message.len());
+                    if total > MAX_GET_BYTES {
+                        ferroan_diag::refuse(
+                            ferroan_diag::OFFLINEIM_GET_BYTES,
+                            ferroan_diag::Kind::Hard,
+                            MAX_GET_BYTES as u64,
+                            total as u64,
+                            "offlineim",
+                        );
+                        return Err(StoreError::Bytes {
+                            cap: MAX_GET_BYTES,
+                            got: total,
+                        });
+                    }
+                    out.push($build);
                 }
             }};
         }
         match backend {
-            Backend::Sqlite => collect_text!(self.sqlite()?),
-            Backend::Mysql => collect_text!(self.mysql()?),
-            Backend::Postgres => collect_uuid!(self.postgres()?),
+            Backend::Sqlite => collect!(
+                self.sqlite()?,
+                &text,
+                row,
+                message,
+                OfflineRow {
+                    principal_id: id_from_text(cell(&row, "PrincipalID")?),
+                    from_id: id_from_text(cell(&row, "FromID")?),
+                    message,
+                }
+            ),
+            Backend::Mysql => collect!(
+                self.mysql()?,
+                &text,
+                row,
+                message,
+                OfflineRow {
+                    principal_id: id_from_text(cell(&row, "PrincipalID")?),
+                    from_id: id_from_text(cell(&row, "FromID")?),
+                    message,
+                }
+            ),
+            Backend::Postgres => collect!(
+                self.postgres()?,
+                principal,
+                row,
+                message,
+                OfflineRow {
+                    principal_id: cell(&row, "PrincipalID")?,
+                    from_id: cell(&row, "FromID")?,
+                    message,
+                }
+            ),
         }
         Ok(out)
     }
@@ -424,8 +519,7 @@ where
     &'a str: sqlx::ColumnIndex<R>,
     T: sqlx::Decode<'a, <R as Row>::Database> + sqlx::Type<<R as Row>::Database>,
 {
-    row.try_get(name)
-        .map_err(|error| StoreError::Row(format!("{name}: {error}")))
+    row.try_get(name).map_err(|error| bad_column(name, error))
 }
 
 /// `DBGuid.FromDB`'s string branch: `UUID.TryParse`, and the nil id when the
@@ -436,20 +530,20 @@ fn id_from_text(text: String) -> Uuid {
     super::uuid_text::try_parse(&text).unwrap_or_else(Uuid::nil)
 }
 
-/// Bound the stored text before it is decoded or copied into a reply.
-fn bounded(message: String) -> Result<String, StoreError> {
-    if message.len() > MESSAGE_BYTE_CAP {
-        ferroan_diag::refuse(
-            ferroan_diag::OFFLINEIM_MESSAGE_BYTES,
-            ferroan_diag::Kind::Hard,
-            MESSAGE_BYTE_CAP as u64,
-            message.len() as u64,
-            "offlineim",
-        );
-        return Err(StoreError::Message {
-            cap: MESSAGE_BYTE_CAP,
-            got: message.len(),
-        });
+fn bad_column(name: &str, error: sqlx::Error) -> StoreError {
+    StoreError::Row(format!("{name}: {error}"))
+}
+
+/// The stored length of one row's `Message`, beside the text, so a row another
+/// writer left past [`MESSAGE_BYTE_CAP`] is refused before those bytes are
+/// decoded into a string. Each dialect counts the column's own bytes: SQLite's
+/// `length` counts characters, so the cast to a blob is what makes it count
+/// bytes, and PostgreSQL's `octet_length` returns an `integer` where the other
+/// two return a `bigint`, hence the cast there.
+fn length_column(backend: Backend) -> &'static str {
+    match backend {
+        Backend::Postgres => r#"octet_length("Message")::bigint AS message_bytes"#,
+        Backend::Sqlite => "length(CAST(`Message` AS BLOB)) AS message_bytes",
+        Backend::Mysql => "CAST(LENGTH(`Message`) AS SIGNED) AS message_bytes",
     }
-    Ok(message)
 }
