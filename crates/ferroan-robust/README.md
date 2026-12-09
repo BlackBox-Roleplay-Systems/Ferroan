@@ -1,6 +1,6 @@
 # ferroan-robust
 
-The grid-services process. This build serves the asset, user-account, user-alias, avatar, Presence and agent-preferences routes whose ini sections are present. An ini with only `[AssetService]` still serves assets. `[AgentPreferencesService]` serves `POST /agentprefs` when that section is present. The database must already be at the AgentPrefs migration version. This program does not migrate it.
+The grid-services process. This build serves the asset, user-account, user-alias, avatar, Presence and agent-preferences routes whose ini sections are present. An ini with only `[AssetService]` still serves assets. `[AgentPreferencesService]` serves `POST /agentprefs` when that section is present. The database must already be at the AgentPrefs migration version. This program does not migrate it. `[Messaging]` serves `POST /offlineim` when a connector list names the pin's offline IM connector, or when an ini with no connector list carries that section. Its database must already be an IM_Store.
 
 ## Overview
 
@@ -49,6 +49,18 @@ User accounts use the same shape:
 ```
 
 `AllowCreateUser` and `AllowSetAccount` default to false. `POST /accounts` is the user-account handler. `POST /useralias` is served when `[UserAliasService]` is present and the alias table already exists. The pin ships that table for MySQL only, so a SQLite alias section refuses to start until the table is created. MySQL and PostgreSQL account stores wait for P1.A1.
+
+Offline IM reads `[Messaging]`, which overrides `[DatabaseService]` for the provider and connection:
+
+```ini
+[Messaging]
+    StorageProvider = "OpenSim.Data.SQLite.dll"
+    ConnectionString = "Data Source=/path/to/IM_Store.db;Version=3"
+    Realm = "im_offline"
+    MaxOfflineIMs = 25
+```
+
+`Realm` and `MaxOfflineIMs` are read from `[Messaging]` alone and default to `im_offline` and 25. The database must already be an IM_Store: SQLite version 1, MySQL version 5 or PostgreSQL version 3. In an ini with a connector list, enable `OpenSim.Addons.OfflineIM.dll:OfflineIMServiceRobustConnector`; the stock grid file leaves that connector commented, so there the section alone does not publish `POST /offlineim`, and a section-only ini does. The connector's port prefix is `${Const|PrivatePort}`, which is `[Network] port`, so the route is served on this process's listener and not on a second one. The first service this process opens runs the two-week expiry, because the pin's `m_Initialized` is static.
 
 `DefaultAssetLoader = OpenSim.Framework.AssetLoader.Filesystem.dll` with `AssetLoaderArgs` set to an `AssetSets.xml` path seeds that library before the listener opens. Matching SHA1 bytes are left in place. An empty `DefaultAssetLoader` loads nothing, and `AssetLoaderEnabled = false` skips the load. The harness serve copy leaves the loader off after the seed. Point a region's `[AssetService] AssetServerURI` at `http://127.0.0.1:<port>`. HTTPS and `AuthType = BasicHttpAuthentication` refuse to start.
 

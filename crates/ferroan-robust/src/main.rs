@@ -21,9 +21,11 @@
 //! version 3. A grid-user database must already be a GridUserStore: SQLite
 //! version 1, MySQL version 2, or PostgreSQL version 2. An agent preferences
 //! database must already be AgentPrefs: SQLite version 2, MySQL version 1, or
-//! PostgreSQL version 1. This program does not create or migrate those files. User aliases need a table the pin does not
-//! ship for SQLite; the process refuses to start that section until the table
-//! exists. Authorization does not open a database.
+//! PostgreSQL version 1. An offline IM database must already be an IM_Store:
+//! SQLite version 1, MySQL version 5, or PostgreSQL version 3. This program
+//! does not create or migrate those files. User aliases need a table the pin
+//! does not ship for SQLite; the process refuses to start that section until
+//! the table exists. Authorization does not open a database.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -35,7 +37,7 @@ use ferroan_config::GridLoad;
 use ferroan_services::bakes::Bakes;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
-    GridUserHttp, PresenceHttp, authorization_router, listen_address, network_port,
+    GridUserHttp, OfflineImHttp, PresenceHttp, authorization_router, listen_address, network_port,
     open_authorization,
 };
 
@@ -97,6 +99,7 @@ fn run() -> Result<(), String> {
         let agentprefs = config
             .section_names()
             .any(|name| name == "AgentPreferencesService");
+        let offlineim = OfflineImHttp::selected(config);
         if !presence
             && !assets
             && !accounts
@@ -106,11 +109,12 @@ fn run() -> Result<(), String> {
             && !griduser
             && !avatars
             && !agentprefs
+            && !offlineim
             && bakes.is_none()
             && appearance.is_none()
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService or GridUserService section"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService or GridUserService section, and no offline IM connector"
                     .to_string(),
             );
         }
@@ -213,6 +217,14 @@ fn run() -> Result<(), String> {
             pools = pools.agentprefs(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: agent preferences service on {listen}:{port}");
+        }
+        if offlineim {
+            let http = OfflineImHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.offlineim(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: offline IM service on {listen}:{port}");
         }
         if let Some(console) = log_guard.console_router() {
             router = router.merge(console);

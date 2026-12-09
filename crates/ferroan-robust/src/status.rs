@@ -26,7 +26,7 @@ use axum::{Router, middleware};
 use ferroan_config::Config;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AssetHttp, AuthHttp, AvatarHttp, GridUserHttp,
-    PresenceHttp,
+    OfflineImHttp, PresenceHttp,
 };
 
 const BUCKETS: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0];
@@ -78,6 +78,7 @@ pub struct Pools {
     avatar: Option<AvatarHttp>,
     presence: Option<PresenceHttp>,
     agentprefs: Option<AgentPreferencesHttp>,
+    offlineim: Option<OfflineImHttp>,
 }
 
 impl Pools {
@@ -118,6 +119,11 @@ impl Pools {
 
     pub fn agentprefs(mut self, http: AgentPreferencesHttp) -> Self {
         self.agentprefs = Some(http);
+        self
+    }
+
+    pub fn offlineim(mut self, http: OfflineImHttp) -> Self {
+        self.offlineim = Some(http);
         self
     }
 }
@@ -181,6 +187,13 @@ impl RobustMeters {
                     .agentprefs
                     .as_ref()
                     .map(AgentPreferencesHttp::pool_occupancy),
+            ),
+            (
+                "offlineim",
+                self.pools
+                    .offlineim
+                    .as_ref()
+                    .map(OfflineImHttp::pool_occupancy),
             ),
         ] {
             match http {
@@ -540,6 +553,14 @@ fn prometheus(meters: &RobustMeters) -> String {
                 .agentprefs
                 .as_ref()
                 .map(AgentPreferencesHttp::pool_occupancy),
+        ),
+        (
+            "offlineim",
+            meters
+                .pools
+                .offlineim
+                .as_ref()
+                .map(OfflineImHttp::pool_occupancy),
         ),
     ] {
         if let Some((open, idle)) = http {
