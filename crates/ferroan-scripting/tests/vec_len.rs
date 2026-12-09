@@ -348,6 +348,7 @@ fn a_region_start_sees_the_phlox_vec_values() {
             CHANGED_REGION_START,
             true,
             sink,
+            None,
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
