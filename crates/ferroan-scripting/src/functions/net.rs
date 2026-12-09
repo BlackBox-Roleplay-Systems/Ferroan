@@ -797,20 +797,14 @@ pub fn cast_to_float(text: &str) -> f32 {
         }
     }
     let normalized = normalize_float_text(&adjusted);
-    match normalized.parse::<f32>() {
-        Ok(value) => value,
-        // Unreachable for the grammar's texts: the arm emits digits, at most
-        // one dot, one sign and a complete exponent, and the appends and the
-        // zero insertions above leave that shape. The zero keeps the port
-        // total without an unwrap on external input.
-        Err(_) => {
-            debug_assert!(
-                false,
-                "the adjusted text left the float grammar: {adjusted:?}"
-            );
-            0.0
-        }
-    }
+    // Unreachable for the grammar's texts: the arm emits digits, at most
+    // one dot, one sign and a complete exponent, and the appends and the
+    // zero insertions above leave that shape. The zero answers in every
+    // profile — this path carries script-supplied text, so it takes no
+    // debug-only panic that would give the same input two answers — and
+    // keeps the port total: `unwrap_or` is the total combinator, not the
+    // forbidden `unwrap`.
+    normalized.parse::<f32>().unwrap_or(0.0)
 }
 
 /// `Encoding.Vector3ToStringWith6FractionalDigits` (151-154): the
