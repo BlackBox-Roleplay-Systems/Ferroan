@@ -1167,7 +1167,7 @@ fn form_encode(text: &str) -> String {
 /// the narrower one the `GET` and `DELETE` handlers run: the two are not the same
 /// call, `OfflineIMServiceRobustConnector.cs` 122 reaching
 /// `OfflineIMDataUtils.GridInstantMessage`, whose four id fields are
-/// `new Guid(string)` (`IOfflineIMService.cs` 57, 71, 86 and 92), while the
+/// `new Guid(string)` (`IOfflineIMService.cs` 59, 70, 87 and 93), while the
 /// handlers run OpenMetaverse's `new UUID(string)`, which refuses the braces and
 /// the parentheses that `Guid` takes. Every recorded `STORE` step carries a
 /// hyphenated id, which both readers accept, so a store wired to the wrong one
