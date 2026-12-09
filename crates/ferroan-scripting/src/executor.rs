@@ -2377,7 +2377,15 @@ fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
 /// answer: U+FFFD stops each scan where the invalid byte stopped it, and no
 /// arm's output depends on the bytes past it. The LSL strings an LSL script
 /// builds are UTF-8 already; the read is the defense for a SLua one that is
-/// not (docs/found/Q354.md records the reading).
+/// not. The equivalence is measured on both sides, not argued alone: on a
+/// battery of invalid and multibyte byte strings the arms answer identically
+/// on the lossy read and on the bytes stopped at the first byte at or above
+/// 0x80, and the full-match grammars answer none for every non-UTF-8 shape
+/// (`the_lossy_reading_answers_what_the_raw_bytes_answer` holds the
+/// differential); the pin's own bodies, run verbatim on .NET 10, answer the
+/// port the same on the lossy, the stopped and the per-byte readings of the
+/// battery — docs/found/Q354.md records the reading, the boundary the
+/// per-byte reading crosses included.
 fn bridge_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(bytes)
 }
@@ -3076,6 +3084,135 @@ mod tests {
 
     use super::*;
     use crate::ScriptThread;
+
+    /// The first-pass probe's differential for [`bridge_text`]: the lossy
+    /// reading of a byte string answers what the raw bytes answer — the
+    /// partial-match arms on the bytes stopped at the first byte at or above
+    /// 0x80, the full-match grammars none for every non-UTF-8 shape — with
+    /// the two ignored-position tuples the golden and the controls beside
+    /// them. The battery's classes and the pin-side run are recorded in
+    /// docs/found/Q354.md.
+    #[test]
+    fn the_lossy_reading_answers_what_the_raw_bytes_answer() {
+        use crate::functions::{
+            cast_to_float, cast_to_int, try_parse_lsl_rotation, try_parse_lsl_vector,
+            uuid_try_parse,
+        };
+
+        // ASCII controls, the valid multibyte shapes and the invalid UTF-8
+        // shapes: stray continuation and lead bytes, truncated sequences, an
+        // overlong lead, a surrogate encoding, an out-of-range lead, and the
+        // bytes at the start, the middle and the end, inside and outside the
+        // tuple parts.
+        let battery: &[&str] = &[
+            "31",           // "1"
+            "312E35",       // "1.5"
+            "2D326533",     // "-2e3"
+            "202031322020", // "  12  "
+            "2030783146",   // " 0x1F"
+            "4E614E",       // "NaN"
+            "C3A9",         // "é"
+            "C3A931",       // "é1"
+            "C2A031",       // nbsp "1"
+            "E285A0",       // Roman numeral one
+            "31E285A0",     // "1Ⅰ"
+            "F09D908035",   // "𝐀5"
+            "D6A1",         // Arabic-Indic digit one
+            "E2889E",       // the infinity symbol
+            "EFBFBD31",     // U+FFFD "1"
+            "FF",
+            "80",
+            "C2",
+            "C3",
+            "A0",
+            "C328",           // an overlong lead and a non-continuation
+            "E08080",         // a three-byte lead with null continuations
+            "E282",           // a truncated three-byte sequence
+            "F09F98",         // a truncated four-byte sequence
+            "EDA080",         // a surrogate encoding
+            "F5808080",       // an out-of-range lead
+            "31FF",           // "1" then an invalid byte
+            "FF31",           // an invalid byte then "1"
+            "A031",           // a stray nbsp byte then "1"
+            "20A031",         // space, stray nbsp byte, "1"
+            "C231",           // a truncated lead then "1"
+            "C2A0FF",         // a valid nbsp then an invalid byte
+            "31C2A0FF",       // "1", a valid nbsp, an invalid byte
+            "312CFF32",       // "1", invalid, "2"
+            "307831FF36",     // "0x1", invalid, "6"
+            "3C312C322CFF3E", // "<1,2," invalid ">"
+            // 31 hex digits then an invalid byte: 32 characters once the
+            // lossy read replaces it, so the UUID path reaches the hex
+            // check with the replacement character inside the window.
+            "30303030303030303030303030303030303030303030303030303030303030FF",
+        ];
+        for hex in battery {
+            let bytes: Vec<u8> = (0..hex.len() / 2)
+                .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+                .collect();
+            let lossy = bridge_text(&bytes);
+            // The stopped reading: the bytes up to the first at or above
+            // 0x80, which is ASCII by construction.
+            let cut = bytes.iter().position(|b| *b >= 0x80).unwrap_or(bytes.len());
+            let stopped = std::str::from_utf8(&bytes[..cut]).expect("an ASCII prefix");
+            // The partial-match arms answer on the stopped prefix: the arm
+            // consumes the same ASCII bytes under both readings and stops at
+            // the same byte, so no answer depends on the bytes past it.
+            assert_eq!(
+                cast_to_int(&lossy),
+                cast_to_int(stopped),
+                "cast_to_int of {hex}"
+            );
+            assert_eq!(
+                cast_to_float(&lossy),
+                cast_to_float(stopped),
+                "cast_to_float of {hex}"
+            );
+            if std::str::from_utf8(&bytes).is_err() {
+                // The full-match grammars answer none for every non-UTF-8
+                // shape: the U+FFFD or the multibyte character fails the arm
+                // the way the invalid byte stops the raw scan, and the UUID
+                // hex check takes nothing but ASCII nibbles, spaces and
+                // dashes (the pin's HexNibble, UtilsConversions.cs
+                // 2574-2597).
+                assert!(uuid_try_parse(&lossy).is_none(), "uuid of {hex}");
+                assert!(try_parse_lsl_vector(&lossy).is_none(), "vector of {hex}");
+                assert!(
+                    try_parse_lsl_rotation(&lossy).is_none(),
+                    "rotation of {hex}"
+                );
+            }
+        }
+        // The two ignored-position tuples: the vector reads the first three
+        // parts and the rotation's w the fourth (Encoding.cs 172-202), so an
+        // invalid byte past them changes nothing — the golden the pin's body
+        // rule states, the parts' parses measured in the part battery.
+        assert_eq!(
+            try_parse_lsl_vector(&bridge_text(b"<1,2,3,\xEF\xBF\xBD>")),
+            Some([1.0, 2.0, 3.0])
+        );
+        assert!(try_parse_lsl_rotation(&bridge_text(b"<1,2,3,\xEF\xBF\xBD>")).is_none());
+        assert_eq!(
+            try_parse_lsl_vector(&bridge_text(b"<1,2,3,4,\xEF\xBF\xBD>")),
+            Some([1.0, 2.0, 3.0])
+        );
+        assert_eq!(
+            try_parse_lsl_rotation(&bridge_text(b"<1,2,3,4,\xEF\xBF\xBD>")),
+            Some([1.0, 2.0, 3.0, 4.0])
+        );
+        // The controls: the recorded key text and the plain tuple still
+        // answer, and a valid multibyte whitespace trims as the pin's Trim
+        // does (measured true on the pin, docs/found/Q354.md).
+        assert!(uuid_try_parse(&bridge_text(b"00000000-0000-0000-0000-000000000001")).is_some());
+        assert_eq!(
+            try_parse_lsl_vector(&bridge_text(b"<1,2,3>")),
+            Some([1.0, 2.0, 3.0])
+        );
+        assert_eq!(
+            try_parse_lsl_vector(&bridge_text("<\u{A0}1, 2, 3>".as_bytes())),
+            Some([1.0, 2.0, 3.0])
+        );
+    }
 
     /// Allocates past the default limit with no `pcall`. `seen` is set before
     /// that loop and assigned again only after it. This source is a test
