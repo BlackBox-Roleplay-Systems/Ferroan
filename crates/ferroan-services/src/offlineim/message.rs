@@ -1361,4 +1361,36 @@ mod tests {
             );
         }
     }
+
+    /// An end tag with no open element to close. `decode` counts `depth` from the
+    /// events the reader hands it and decrements it on every `EndElement`, so one
+    /// arriving at depth zero would take `depth` past zero: a panic under the
+    /// overflow checks and a wrap without them, which would then answer `Ok` for
+    /// a document the pin throws on. What stops that is the reader, which keeps
+    /// its own element stack and refuses a closing tag it cannot match — and that
+    /// is nowhere written down in this module, so these nine shapes hold it. The
+    /// third is the case the self-review named, a second `</GridInstantMessage>`
+    /// after the root has closed; the seventh puts the same close tag inside an
+    /// open `Position`. Every one is refused as a document, and none reaches the
+    /// decrement at depth zero.
+    #[test]
+    fn an_unbalanced_end_tag_is_refused_rather_than_a_depth_underflow() {
+        const DOCUMENTS: [&str; 9] = [
+            "<GridInstantMessage><message>a</message></GridInstantMessage></GridInstantMessage>",
+            "<GridInstantMessage><message>a</message></GridInstantMessage></message>",
+            "</GridInstantMessage>",
+            "<GridInstantMessage><message>a</message>",
+            "<GridInstantMessage><message>a</b></message></GridInstantMessage>",
+            "<GridInstantMessage><message>a</message></GridInstantMessage>trailing",
+            "<GridInstantMessage><Position><X>1</X></Position></X></GridInstantMessage>",
+            "<GridInstantMessage><message>a</message></GridInstantMessage></GridInstantMessage></GridInstantMessage>",
+            "<GridInstantMessage><message>a</message><dialog>0</dialog></GridInstantMessage></dialog>",
+        ];
+        for text in DOCUMENTS {
+            assert!(
+                matches!(decode(text), Err(DecodeFailure::Document)),
+                "{text:?} was not refused as a document"
+            );
+        }
+    }
 }
