@@ -61,6 +61,25 @@ default
         verdicts = verdicts + "\n" + "sort.nan.min " + (string)llListStatistics(LIST_STAT_MIN, ["nan", 2]);
         verdicts = verdicts + "\n" + "sort.nan.max " + (string)llListStatistics(LIST_STAT_MAX, ["nan", 2, 3]);
         verdicts = verdicts + "\n" + "sort.nan.median " + (string)llListStatistics(LIST_STAT_MEDIAN, ["2", "nan", "3"]);
+        // Past the runtime's 16-element introsort threshold, where the
+        // partition path runs instead of the small-case networks:
+        // median of three, the guarded left and right scans and the
+        // final pivot placement, then insertion sort over the
+        // partitions. Twenty distinct values in a zigzag, so a
+        // partition that scans the wrong way leaves them unsorted and
+        // the middle and the end move.
+        list big = [20, 1, 19, 2, 18, 3, 17, 4, 16, 5, 15, 6, 14, 7, 13, 8, 12, 9, 11, 10];
+        verdicts = verdicts + "\n" + "sort.big.min " + (string)llListStatistics(LIST_STAT_MIN, big);
+        verdicts = verdicts + "\n" + "sort.big.range " + (string)llListStatistics(LIST_STAT_RANGE, big);
+        verdicts = verdicts + "\n" + "sort.big.median " + (string)llListStatistics(LIST_STAT_MEDIAN, big);
+        verdicts = verdicts + "\n" + "sort.big.max " + (string)llListStatistics(LIST_STAT_MAX, big);
+        // Eighteen elements with a NaN and both zeros: the pre-pass
+        // moves the NaN out and the rest still partitions, and the two
+        // zeros keep the pin's order past the networks.
+        list mixed = ["nan", "0", "-0", 17, 3, 19, 2, 16, 4, 18, 1, 15, 5, 13, 6, 11, 7, 9];
+        verdicts = verdicts + "\n" + "sort.mixed.min " + (string)llListStatistics(LIST_STAT_MIN, mixed);
+        verdicts = verdicts + "\n" + "sort.mixed.median " + (string)llListStatistics(LIST_STAT_MEDIAN, mixed);
+        verdicts = verdicts + "\n" + "sort.mixed.max " + (string)llListStatistics(LIST_STAT_MAX, mixed);
 
         // A stride that does not divide the length: a copy in the
         // same order (LSLSystemAPI.cs 16193-16194).
