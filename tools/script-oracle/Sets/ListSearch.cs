@@ -96,6 +96,17 @@ internal static partial class Program
         ("find_fixed_four_places", "llListFindList([0.0001], [\"0.0001\"])"),
         ("find_fixed_upper_bound", "llListFindList([100000000.0], [\"100000000\"])"),
         ("find_exponential_upper_bound", "llListFindList([1000000000.0], [\"1E+09\"])"),
+        // These three, with `findstrided_off_multiple` and `findstrided_test_longer`
+        // below, are the five expressions the quanta session test runs through
+        // `llcompat` in Luau syntax (`tests/list_search.rs` reads its five expected
+        // indices from this recording instead of writing them out), so the LSL and
+        // the quanta environment are pinned to the same answers. The agreement is
+        // not free: a Luau table holds doubles where an LSL list holds integers,
+        // and the two meet only because the pin's compare is the element's text,
+        // which renders `1` and `1.0` alike.
+        ("find_small_hit", "llListFindList([1, 2, 3], [2])"),
+        ("find_small_miss", "llListFindList([1, 2, 3], [9])"),
+        ("findnext_offset_one", "llListFindListNext([1, 2, 1], [1], 1)"),
         // A key element is the pin's UUID text. The engine stores a key as the
         // 16 compact bytes when its string parses as a UUID and as the stored
         // text otherwise (llsl.cpp 1231-1252), so the pair case alone would
