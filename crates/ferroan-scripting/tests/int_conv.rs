@@ -226,11 +226,14 @@ fn the_int_cases_match_the_phlox_recording() {
     let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
     let text = include_str!("../../../fixtures/script-oracle/int.txt");
     let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+    let touchcollision = include_str!("../../../fixtures/script-oracle/touchcollision.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     assert_eq!(
         sha256_hex(
-            format!("{defaults}{flood}{strings}{overflow}{reset}{permissions}{text}{int_kill}")
-                .as_bytes()
+            format!(
+                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{text}{int_kill}{touchcollision}"
+            )
+            .as_bytes()
         ),
         digest.trim(),
         "the digest does not cover the recordings"

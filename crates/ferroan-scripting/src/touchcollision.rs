@@ -17,8 +17,10 @@
 //! Ferroan's bound engine with the run compared to the recording — is the pass
 //! rule of P4.20 (Q272), the row that implements the touch and collision
 //! posts. Ferroan's engine environment has no touch or collision delivery yet
-//! (`crates/ferroan-scripting/src/executor.cpp` registers only Say, the region
-//! stats and the memory functions), so the recording has no run to match here.
+//! (`crates/ferroan-scripting/src/executor.cpp` registers the memory
+//! functions, Say, the region stats, the pure string functions and the integer
+//! conversions, and none of them delivers a touch or a collision), so the
+//! recording has no run to match here.
 //! The test below is the recording side: the digest covers the file, the six
 //! script hashes tie it to `touchcollision.lsl`, the recorded revision is the
 //! project's Pin10 (docs/REFERENCES.md), the engine is the pin's Phlox, every
@@ -217,15 +219,26 @@ mod tests {
     fn the_touchcollision_recording_matches_the_p4_19m_row() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
+        let int = include_str!("../../../fixtures/script-oracle/int.txt");
+        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let text = include_str!("../../../fixtures/script-oracle/touchcollision.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/touchcollision.lsl");
 
-        // The digest covers the whole recording set.
+        // The digest covers the whole recording set — default, flood, strings,
+        // overflow, reset, permissions, int, int-kill and touchcollision,
+        // joined in that order.
         assert_eq!(
-            sha256(format!("{defaults}{flood}{reset}{permissions}{text}").as_bytes()),
+            sha256(
+                format!(
+                    "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{text}"
+                )
+                .as_bytes()
+            ),
             digest.trim()
         );
 

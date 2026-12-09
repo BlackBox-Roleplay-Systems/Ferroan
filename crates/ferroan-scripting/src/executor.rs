@@ -2104,12 +2104,15 @@ seen = 1
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+        let touchcollision = include_str!("../../../fixtures/script-oracle/touchcollision.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
         assert_eq!(
             sha256(
-                format!("{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}")
-                    .as_bytes()
+                format!(
+                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{touchcollision}"
+                )
+                .as_bytes()
             ),
             digest.trim()
         );
