@@ -69,14 +69,19 @@ using Luau::Executor::kDefaultMemoryLimit;
 // ---------------------------------------------------------------------------
 
 /// The argument block, mirroring `FerroanPureArgs` in executor.rs. Up to
-/// three string arguments and up to two integer arguments, in call order
-/// within each kind; the function id says which slots the call uses.
+/// three string arguments, up to two integer arguments and up to four float
+/// arguments, in call order within each kind; the function id says which
+/// slots the call uses. The float slots (Q354) carry the IEEE-754 bits of an
+/// `f32` as an `int32_t`: `float_bits` writes them, and the Rust side reads
+/// them with `f32::from_bits`.
 struct FerroanPureArgs {
     const uint8_t *str[3];
     size_t str_len[3];
     int32_t str_count;
     int32_t ints[2];
     int32_t int_count;
+    int32_t floats[4];
+    int32_t float_count;
 };
 
 /// The function ids, matching `PURE_*` in executor.rs.
@@ -96,6 +101,19 @@ enum : int32_t {
     FERROAN_PURE_IW_REVERSE_STRING = 12,
     FERROAN_PURE_IW_CHAR2INT = 13,
     FERROAN_PURE_IW_INT2CHAR = 14,
+    // The P4.F2.1 list accessors (Q354): the two `Encoding` casts, the
+    // `Fixed` texts, the UUID test and the two tuple parses that the
+    // handlers below read a list element through. The parse ids answer a
+    // status byte and the components' bits in the platform's own order,
+    // which `pure_parse_block` reads with `memcpy`.
+    FERROAN_PURE_CAST_TO_INT = 15,
+    FERROAN_PURE_CAST_TO_FLOAT = 16,
+    FERROAN_PURE_FIXED_SIX = 17,
+    FERROAN_PURE_VECTOR_TEXT = 18,
+    FERROAN_PURE_QUATERNION_TEXT = 19,
+    FERROAN_PURE_IS_UUID_TEXT = 20,
+    FERROAN_PURE_TRY_PARSE_LSL_VECTOR = 21,
+    FERROAN_PURE_TRY_PARSE_LSL_ROTATION = 22,
 };
 
 /// The status codes `ferroan_pure_call` returns, matching `PURE_*` in
@@ -981,11 +999,606 @@ void populate_intconv(IEnvironment &, lua_State *L) {
     register_intconv(L, "llcompat");
 }
 
+// ── The list accessors (P4.F2.1, Q354) ─────────────────────────────────────
+
+// Phlox at Pin10 7dbaf74dd6 states the eight in LSLSystemAPI.cs:
+// `llGetListLength` (16050), the six getters `llList2Integer`, `llList2Float`,
+// `llList2String`, `llList2Key`, `llList2Vector` and `llList2Rot`
+// (16056-16095), and `llGetListEntryType` (16119-16135), reading their
+// elements through LSLList.cs's typed getters (345-463). The engine declares
+// all eight in its builtins data and implements all eight with behaviour of
+// its own (VM/src/lll.cpp 159-318, the table at 849-878): its `List2Vector`
+// and `List2Rot` do not read a string element at all ("This accessor does
+// NOT auto-cast!", lll.cpp 271 and 294), its `GetListEntryType` pushes the
+// stored type code rather than the value's LSL type (lll.cpp 302-318), its
+// string casts run through `strtoul` and `atof` (llsl.cpp) where the pin's
+// `Encoding.CastToInt`/`CastToFloat` grammars differ, and its `List2Key`
+// rejects an uncompressed UUID in SLua mode (lll.cpp 230-254). As the Q336
+// integer family does, the replacements below state the pin's rule itself,
+// and the value conversions the pin runs go through the D123 shim to the Rust
+// ports in functions/net.rs — `Encoding.cs` 45-118 for the two casts and the
+// `Fixed` texts, the two tuple parses, and the UUID test `llGetListEntryType`
+// reads — so one implementation answers every caller.
+//
+// A list is a table whose elements are the LSL world's typed values (llsl.h,
+// LSLIType); the raw API reads an element exactly, the way the engine's own
+// builtins copy one with `setobj`. A negative index has the length added
+// once (the pin's rule at every getter), and the sum of a negative index and
+// a non-negative length cannot overflow. The length comes from the table the
+// script already holds, and the engine's memory limit (128 KiB, Executor.h
+// 24) bounds what a script can build, so every read below is in bounds.
+//
+// A key element needs one note. Phlox has no UUID type: the compiler gives
+// every destination but int, float, vector, rotation and list the string cast
+// (GenVisitor.cs 695-700 — `(key)x` emits `SCast`), so the pin's lists hold a
+// key as the string the script wrote, and `llList2Key` returns a string
+// element as it is (LSLSystemAPI.cs 16074-16082). The engine's `(key)` cast
+// runs `lsl.cast` (LSLCompiler.cpp 989), which compresses a valid UUID string
+// to its sixteen bytes (llsl.cpp 1231-1252). The handlers read a key element
+// the way the pin reads its string: the stored text, or the engine's own
+// dashed expansion of a compressed key — the "%02x" groups and dashes
+// `uuid_bytes_to_str` writes (llsl.cpp 51-74), the same expansion the
+// engine's string casts use, and the one Q356's element text applies. A key
+// the script wrote in a form the engine compresses and re-expands differently
+// — 32 hex digits without dashes — reads back dashed here and undashed at
+// the pin; no recording reaches it, and docs/found/Q354.md records it.
+//
+// The entry-type codes the pin answers (SlConst.cs 409-415: TYPE_INVALID 0,
+// TYPE_INTEGER 1, TYPE_FLOAT 2, TYPE_STRING 3, TYPE_KEY 4, TYPE_VECTOR 5,
+// TYPE_ROTATION 6) are the engine's own LSLIType codes for the first seven
+// (llsl.h 7-14), which is why the stored-code native reads as it does for
+// the typed values and differs only where the pin reads a value's content:
+// a string that parses as a UUID, and the types a script cannot build.
+
+// The IEEE-754 bits of a float, for the shim's float slots. `memcpy` is the
+// C++17 spelling of `std::bit_cast`, and it reads the platform's own order,
+// which is what the Rust side's `to_ne_bytes` wrote.
+int32_t float_bits(float f) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &f, sizeof(bits));
+    return static_cast<int32_t>(bits);
+}
+
+float float_from_bits(int32_t bits) {
+    uint32_t value = static_cast<uint32_t>(bits);
+    float f = 0.0f;
+    std::memcpy(&f, &value, sizeof(f));
+    return f;
+}
+
+// Calls one Rust entry and answers its integer result. The ids this serves
+// (the float cast's bits, the UUID test) answer an integer the handler reads
+// in its own value; a throw or an internal error raises the shim's text,
+// which stops the script the way the pin's exception stops it. Nothing is
+// pushed before the call, so no VM refusal can fire while anything
+// Rust-owned is alive; the two contract breaks (a string block where an
+// integer belongs, a wrong block length) free the block before the raise.
+int32_t pure_int_result(lua_State *L, int32_t func, const FerroanPureArgs &args) {
+    int32_t int_result = 0;
+    uint8_t *out = nullptr;
+    size_t out_len = 0;
+    size_t out_cap = 0;
+    char err[512];
+    err[0] = '\0';
+    int32_t status =
+        ferroan_pure_call(func, &args, &int_result, &out, &out_len, &out_cap, err, sizeof(err));
+    if (status == FERROAN_PURE_OK_INT) {
+        return int_result;
+    }
+    if (status == FERROAN_PURE_OK_STR) {
+        ferroan_pure_free_string(out, out_len, out_cap);
+    }
+    luaL_error(L, "%s", err[0] != '\0' ? err : "pure function failed");
+    return 0;
+}
+
+// Calls one Rust tuple parse and reads its answer: a status byte and the
+// components' bits in the platform's own order. `want` is the block's whole
+// length — 13 for a vector, 17 for a rotation — and a status of 0 means the
+// text did not parse, for which the handler answers the pin's typed zero.
+// The block is read and freed inside this call, so nothing Rust-owned is
+// alive when the handler pushes the value or raises; a push the VM refuses
+// afterwards is the VM's own error, as elsewhere in the shim. The reads are
+// in bounds: the length check passes only for the block's exact contract.
+bool pure_parse_block(lua_State *L, int32_t func, const FerroanPureArgs &args, size_t want,
+                      float *out) {
+    int32_t int_result = 0;
+    uint8_t *block = nullptr;
+    size_t block_len = 0;
+    size_t block_cap = 0;
+    char err[512];
+    err[0] = '\0';
+    int32_t status = ferroan_pure_call(func, &args, &int_result, &block, &block_len, &block_cap,
+                                       err, sizeof(err));
+    if (status == FERROAN_PURE_OK_STR && block_len == want) {
+        bool parsed = block[0] != 0;
+        if (parsed) {
+            for (size_t at = 1; at + sizeof(float) <= want; at += sizeof(float)) {
+                uint32_t bits = 0;
+                std::memcpy(&bits, block + at, sizeof(bits));
+                out[(at - 1) / sizeof(float)] = float_from_bits(static_cast<int32_t>(bits));
+            }
+        }
+        ferroan_pure_free_string(block, block_len, block_cap);
+        return parsed;
+    }
+    if (status == FERROAN_PURE_OK_STR) {
+        // A block of another length is a shim contract break; free it before
+        // the raise so the in-flight count returns to its baseline.
+        ferroan_pure_free_string(block, block_len, block_cap);
+    }
+    luaL_error(L, "%s", err[0] != '\0' ? err : "pure function failed");
+    return false;
+}
+
+// A key element as the text the pin's string would carry: the engine's
+// dashed expansion of a compressed key, or the stored text of an
+// uncompressed one. `luaSL_checkuuid` returns the stored bytes and says
+// which form the value holds (llsl.cpp 1284-1300). The sixteen-byte read of
+// a compressed key is bounded by the engine's own construction rather than
+// by a length this code can check: every call that passes `compressed` as
+// true passes `UUID_BYTES` (16) as the length (llsl.cpp 148, 164, 173,
+// 1228, 1237, 1245), and the one call that passes an arbitrary length
+// passes false (1252) — the same bound Q356's element text documents. The
+// uncompressed text stops at its first NUL: the public API returns it
+// without a length.
+bool lsl_key_text(lua_State *L, int idx, std::string *out) {
+    bool compressed = false;
+    const char *text = luaSL_checkuuid(L, idx, &compressed);
+    if (text == nullptr) {
+        return false;
+    }
+    if (compressed) {
+        // The engine's own buffer is 37 bytes for the 36 characters plus
+        // the terminator it does not push (`UUID_STR_LENGTH` - 1).
+        char dashed[37] = {};
+        std::snprintf(dashed, sizeof(dashed),
+            "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+            static_cast<uint8_t>(text[0]), static_cast<uint8_t>(text[1]),
+            static_cast<uint8_t>(text[2]), static_cast<uint8_t>(text[3]),
+            static_cast<uint8_t>(text[4]), static_cast<uint8_t>(text[5]),
+            static_cast<uint8_t>(text[6]), static_cast<uint8_t>(text[7]),
+            static_cast<uint8_t>(text[8]), static_cast<uint8_t>(text[9]),
+            static_cast<uint8_t>(text[10]), static_cast<uint8_t>(text[11]),
+            static_cast<uint8_t>(text[12]), static_cast<uint8_t>(text[13]),
+            static_cast<uint8_t>(text[14]), static_cast<uint8_t>(text[15]));
+        out->assign(dashed, 36);
+    } else {
+        out->assign(text);
+    }
+    return true;
+}
+
+// The text a string-shaped element reads through the shim: a string element
+// as it is — bounded the way every pure-string argument is, `pure_string`'s
+// type check and chunk cap, which the memory limit puts out of reach of a
+// script's own strings — or a key element through its text form (above).
+// False when the element is neither; the caller then answers the pin's typed
+// default. The element stays on the stack across the call, so a pointer into
+// its text cannot be collected while the Rust side reads it.
+bool lsl_element_string(lua_State *L, int idx, std::string *out) {
+    uint8_t type = luaSL_lsl_type(L, idx);
+    if (type == (uint8_t)LSLIType::LST_STRING) {
+        size_t text_len = 0;
+        const uint8_t *text = pure_string(L, idx, &text_len);
+        out->assign(reinterpret_cast<const char *>(text), text_len);
+        return true;
+    }
+    if (type == (uint8_t)LSLIType::LST_KEY && lsl_key_text(L, idx, out)) {
+        return true;
+    }
+    return false;
+}
+
+// The index a getter reads: the pin wraps a negative index once — each
+// getter's `if (index < 0) index = src.Length + index;` (LSLSystemAPI.cs
+// 16056-16095) — and the body still compares the result against the length.
+// `luaL_checkinteger` is the engine's own argument check for these natives
+// (laux.cpp 227-234).
+int lsl_getter_index(lua_State *L, int len) {
+    int index = luaL_checkinteger(L, 2);
+    if (index < 0) {
+        index += len;
+    }
+    return index;
+}
+
+int ll_getlistlength(lua_State *L) {
+    // Phlox (LSLSystemAPI.cs 16050): the length, and 0 for a null source.
+    // An LSL script cannot hold a null list, and the engine's own native
+    // refuses a non-table the same way (lll.cpp 159-165), so the table is
+    // the list.
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaSL_pushnativeinteger(L, lua_objlen(L, 1));
+    return 1;
+}
+
+int ll_list2integer(lua_State *L) {
+    // Phlox (LSLSystemAPI.cs 16056-16061, LSLList.cs 414-434): the element
+    // as int; a float goes through `LslConvert.FloatToInteger` (NaN and out
+    // of range give int.MinValue, LslConvert.cs 22-27), a string through
+    // `Encoding.CastToInt` — so "0x1F" is 31 and an overflow -1 (Encoding.cs
+    // 45-83) — and anything else is 0. Out of range is 0. The engine stores
+    // an LSL float as its own width (the list construction truncates doubles,
+    // LSLCompiler.cpp 1013-1017), so the narrowing cast is the pin's.
+    luaL_checkstack(L, 3, "list accessor");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int index = lsl_getter_index(L, len);
+    if (index < 0 || index >= len) {
+        luaSL_pushnativeinteger(L, 0);
+        return 1;
+    }
+    lua_rawgeti(L, 1, index + 1);
+    uint8_t type = luaSL_lsl_type(L, -1);
+    int32_t answer = 0;
+    if (type == (uint8_t)LSLIType::LST_INTEGER) {
+        answer = static_cast<int32_t>(lua_tointeger(L, -1));
+    } else if (type == (uint8_t)LSLIType::LST_FLOATINGPOINT) {
+        float f = static_cast<float>(lua_tonumber(L, -1));
+        answer = float_to_integer(static_cast<double>(f));
+    } else {
+        std::string text;
+        if (lsl_element_string(L, -1, &text)) {
+            // A key element reads the way the pin reads its string: the
+            // cast of the key's text.
+            FerroanPureArgs args{};
+            args.str[0] = reinterpret_cast<const uint8_t *>(text.data());
+            args.str_len[0] = text.size();
+            args.str_count = 1;
+            answer = pure_int_result(L, FERROAN_PURE_CAST_TO_INT, args);
+        }
+    }
+    lua_pop(L, 1);
+    luaSL_pushnativeinteger(L, answer);
+    return 1;
+}
+
+int ll_list2float(lua_State *L) {
+    // Phlox (LSLSystemAPI.cs 16062-16067, LSLList.cs 391-411): the element
+    // as float; an int widens, a string goes through `Encoding.CastToFloat`
+    // (Encoding.cs 85-118: the mantissa grammar, so "1e39" is the infinity
+    // and a word like "abc" is 0.0, where the engine's `atof` takes both),
+    // and anything else is 0.0. Out of range is 0.0.
+    luaL_checkstack(L, 3, "list accessor");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int index = lsl_getter_index(L, len);
+    if (index < 0 || index >= len) {
+        luaSL_pushfloat(L, 0.0);
+        return 1;
+    }
+    lua_rawgeti(L, 1, index + 1);
+    uint8_t type = luaSL_lsl_type(L, -1);
+    float answer = 0.0f;
+    if (type == (uint8_t)LSLIType::LST_FLOATINGPOINT) {
+        answer = static_cast<float>(lua_tonumber(L, -1));
+    } else if (type == (uint8_t)LSLIType::LST_INTEGER) {
+        answer = static_cast<float>(lua_tointeger(L, -1));
+    } else {
+        std::string text;
+        if (lsl_element_string(L, -1, &text)) {
+            FerroanPureArgs args{};
+            args.str[0] = reinterpret_cast<const uint8_t *>(text.data());
+            args.str_len[0] = text.size();
+            args.str_count = 1;
+            // The answer is the float's bits; the handler pushes them as the
+            // value its LSL function answers.
+            answer = float_from_bits(pure_int_result(L, FERROAN_PURE_CAST_TO_FLOAT, args));
+        }
+    }
+    lua_pop(L, 1);
+    luaSL_pushfloat(L, static_cast<double>(answer));
+    return 1;
+}
+
+int ll_list2string(lua_State *L) {
+    // Phlox (LSLSystemAPI.cs 16068-16073, LSLList.cs 437-463): the element
+    // as text; a string is itself, a float, a vector and a rotation take
+    // their six-digit `Fixed` forms (Encoding.cs 128-164), an int its
+    // decimal, and anything else `ToString()` — which the script cannot
+    // reach with a value of its own making: a nested list is not
+    // constructible in LSL, and a null element would throw at the pin. The
+    // key's text form reads as the pin reads its string, as it is. Out of
+    // range is the empty text.
+    luaL_checkstack(L, 4, "list accessor");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int index = lsl_getter_index(L, len);
+    if (index < 0 || index >= len) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    lua_rawgeti(L, 1, index + 1);
+    uint8_t type = luaSL_lsl_type(L, -1);
+    if (type == (uint8_t)LSLIType::LST_STRING || type == (uint8_t)LSLIType::LST_KEY) {
+        std::string text;
+        bool is_text = lsl_element_string(L, -1, &text);
+        lua_pop(L, 1);
+        if (is_text) {
+            lua_pushlstring(L, text.data(), text.size());
+        } else {
+            // A STRING or KEY the text reader refuses: the VM's own value
+            // and its type reader disagree; nothing here can answer it.
+            lua_pushstring(L, "");
+        }
+        return 1;
+    }
+    if (type == (uint8_t)LSLIType::LST_INTEGER) {
+        std::string text = std::to_string(static_cast<int>(lua_tointeger(L, -1)));
+        lua_pop(L, 1);
+        lua_pushlstring(L, text.data(), text.size());
+        return 1;
+    }
+    FerroanPureArgs args{};
+    int32_t func = -1;
+    if (type == (uint8_t)LSLIType::LST_FLOATINGPOINT) {
+        args.floats[0] = float_bits(static_cast<float>(lua_tonumber(L, -1)));
+        args.float_count = 1;
+        func = FERROAN_PURE_FIXED_SIX;
+    } else if (type == (uint8_t)LSLIType::LST_VECTOR) {
+        const LUA_VECTOR_TYPE *vector = lua_tovector(L, -1);
+        if (vector == nullptr) {
+            lua_pop(L, 1);
+            lua_pushstring(L, "");
+            return 1;
+        }
+        for (int k = 0; k < 3; k++) {
+            args.floats[k] = float_bits(static_cast<float>(vector[k]));
+        }
+        args.float_count = 3;
+        func = FERROAN_PURE_VECTOR_TEXT;
+    } else if (type == (uint8_t)LSLIType::LST_QUATERNION) {
+        const float *quaternion = luaSL_checkquaternion(L, -1);
+        for (int k = 0; k < 4; k++) {
+            args.floats[k] = float_bits(quaternion[k]);
+        }
+        args.float_count = 4;
+        func = FERROAN_PURE_QUATERNION_TEXT;
+    } else {
+        // LST_NULL, LST_LIST and LST_ERROR: the pin's `ToString()` fall-
+        // through, unreachable from a script's own values; the empty text
+        // is what the engine's own cast fall-through answers.
+        lua_pop(L, 1);
+        lua_pushstring(L, "");
+        return 1;
+    }
+    // The text lands above the element; the element goes, and the text is
+    // the answer.
+    int pushed = pure_invoke(L, func, args);
+    lua_remove(L, -2);
+    return pushed;
+}
+
+int ll_list2key(lua_State *L) {
+    // Phlox (LSLSystemAPI.cs 16074-16082): an empty list is the empty text,
+    // a negative index wraps once, an index outside is the empty text, and a
+    // string element is returned as it is — including a string that is not a
+    // UUID — while anything else is "". Keys are strings in Phlox's lists
+    // (GenVisitor.cs 695-700), so the engine's key element reads through its
+    // text form (above); a plain text is what the pin answers, not the
+    // engine's key userdata.
+    luaL_checkstack(L, 3, "list accessor");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    if (len == 0) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    int index = lsl_getter_index(L, len);
+    if (index < 0 || index >= len) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    lua_rawgeti(L, 1, index + 1);
+    std::string text;
+    bool is_text = lsl_element_string(L, -1, &text);
+    lua_pop(L, 1);
+    if (is_text) {
+        lua_pushlstring(L, text.data(), text.size());
+    } else {
+        lua_pushstring(L, "");
+    }
+    return 1;
+}
+
+int ll_list2vector(lua_State *L) {
+    // Phlox (LSLSystemAPI.cs 16085-16090, LSLList.cs 345-366): a vector
+    // element is itself, a string element is Halcyon's tuple parse
+    // (`TryParseLslVector`, Encoding.cs 172-227), and anything else — an int,
+    // a float, a text that does not parse, an index outside — is the zero
+    // vector. The engine's own native does not read a string element at all
+    // (lll.cpp 256-277), which is the divergence this replacement ends.
+    luaL_checkstack(L, 3, "list accessor");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int index = lsl_getter_index(L, len);
+    if (index < 0 || index >= len) {
+        lua_pushvector(L, 0.0, 0.0, 0.0);
+        return 1;
+    }
+    lua_rawgeti(L, 1, index + 1);
+    uint8_t type = luaSL_lsl_type(L, -1);
+    float components[3] = {0.0f, 0.0f, 0.0f};
+    bool parsed = false;
+    if (type == (uint8_t)LSLIType::LST_VECTOR) {
+        const LUA_VECTOR_TYPE *vector = lua_tovector(L, -1);
+        if (vector != nullptr) {
+            for (int k = 0; k < 3; k++) {
+                components[k] = static_cast<float>(vector[k]);
+            }
+            parsed = true;
+        }
+    } else {
+        std::string text;
+        if (lsl_element_string(L, -1, &text)) {
+            FerroanPureArgs args{};
+            args.str[0] = reinterpret_cast<const uint8_t *>(text.data());
+            args.str_len[0] = text.size();
+            args.str_count = 1;
+            parsed = pure_parse_block(L, FERROAN_PURE_TRY_PARSE_LSL_VECTOR, args, 13, components);
+        }
+    }
+    lua_pop(L, 1);
+    if (parsed) {
+        lua_pushvector(L, components[0], components[1], components[2]);
+    } else {
+        lua_pushvector(L, 0.0, 0.0, 0.0);
+    }
+    return 1;
+}
+
+int ll_list2rot(lua_State *L) {
+    // Phlox (LSLSystemAPI.cs 16091-16096, LSLList.cs 368-389): a quaternion
+    // element is itself, a string element is Halcyon's tuple parse
+    // (`TryParseLslRotation`: the three-part form takes the w the unit rule
+    // leaves, the four-part form its own), and anything else — an int, a
+    // float, a text that does not parse, an index outside — is
+    // `Quaternion.Identity`. The engine's own native does not read a string
+    // element at all (lll.cpp 279-300), and pushes the identity as
+    // (0, 0, 0, 1) the same way (lll.cpp 298).
+    luaL_checkstack(L, 3, "list accessor");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int index = lsl_getter_index(L, len);
+    if (index < 0 || index >= len) {
+        luaSL_pushquaternion(L, 0.0, 0.0, 0.0, 1.0);
+        return 1;
+    }
+    lua_rawgeti(L, 1, index + 1);
+    uint8_t type = luaSL_lsl_type(L, -1);
+    float components[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    bool parsed = false;
+    if (type == (uint8_t)LSLIType::LST_QUATERNION) {
+        // The type test is the guard `luaSL_checkquaternion` needs; it
+        // raises on anything else.
+        const float *quaternion = luaSL_checkquaternion(L, -1);
+        if (quaternion != nullptr) {
+            for (int k = 0; k < 4; k++) {
+                components[k] = quaternion[k];
+            }
+            parsed = true;
+        }
+    } else {
+        std::string text;
+        if (lsl_element_string(L, -1, &text)) {
+            FerroanPureArgs args{};
+            args.str[0] = reinterpret_cast<const uint8_t *>(text.data());
+            args.str_len[0] = text.size();
+            args.str_count = 1;
+            parsed = pure_parse_block(L, FERROAN_PURE_TRY_PARSE_LSL_ROTATION, args, 17, components);
+        }
+    }
+    lua_pop(L, 1);
+    if (parsed) {
+        luaSL_pushquaternion(L, components[0], components[1], components[2], components[3]);
+    } else {
+        luaSL_pushquaternion(L, 0.0, 0.0, 0.0, 1.0);
+    }
+    return 1;
+}
+
+int ll_getlistentrytype(lua_State *L) {
+    // Phlox (LSLSystemAPI.cs 16119-16135, SlConst.cs 409-415): an empty
+    // list or an index outside is 0; an int is TYPE_INTEGER (1), a float or
+    // a double TYPE_FLOAT (2), a string `UUID.TryParse` accepts is
+    // TYPE_KEY (4) and any other string TYPE_STRING (3), a UUID is
+    // TYPE_KEY, a Vector3 is TYPE_VECTOR (5), a Quaternion is
+    // TYPE_ROTATION (6), a nested list is TYPE_INVALID (0) — which an LSL
+    // script cannot build — and anything else falls through to 3. The
+    // engine's own native pushes the stored type code (lll.cpp 302-318),
+    // which reads a key-looking string as TYPE_STRING where the pin reads
+    // TYPE_KEY; the value's own content answers here. A key element takes
+    // the string test on its text form (above): a compressed key is a valid
+    // UUID by construction and reads 4, and the stored text of an
+    // uncompressed one is tested like any string.
+    luaL_checkstack(L, 3, "list accessor");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    if (len == 0) {
+        luaSL_pushnativeinteger(L, 0);
+        return 1;
+    }
+    int index = lsl_getter_index(L, len);
+    if (index < 0 || index >= len) {
+        luaSL_pushnativeinteger(L, 0);
+        return 1;
+    }
+    lua_rawgeti(L, 1, index + 1);
+    uint8_t type = luaSL_lsl_type(L, -1);
+    int answer = 3;
+    if (type == (uint8_t)LSLIType::LST_INTEGER) {
+        answer = 1;
+    } else if (type == (uint8_t)LSLIType::LST_FLOATINGPOINT) {
+        answer = 2;
+    } else if (type == (uint8_t)LSLIType::LST_VECTOR) {
+        answer = 5;
+    } else if (type == (uint8_t)LSLIType::LST_QUATERNION) {
+        answer = 6;
+    } else if (type == (uint8_t)LSLIType::LST_LIST) {
+        answer = 0;
+    } else if (type == (uint8_t)LSLIType::LST_STRING ||
+               type == (uint8_t)LSLIType::LST_KEY) {
+        std::string text;
+        if (lsl_element_string(L, -1, &text)) {
+            FerroanPureArgs args{};
+            args.str[0] = reinterpret_cast<const uint8_t *>(text.data());
+            args.str_len[0] = text.size();
+            args.str_count = 1;
+            answer =
+                pure_int_result(L, FERROAN_PURE_IS_UUID_TEXT, args) != 0 ? 4 : 3;
+        }
+    }
+    // The remaining codes — LST_NULL and LST_ERROR — take the pin's
+    // fall-through, 3. A script cannot build either; the engine's own
+    // native would push the stored code.
+    lua_pop(L, 1);
+    luaSL_pushnativeinteger(L, answer);
+    return 1;
+}
+
+void register_listaccess(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_getlistlength, "GetListLength");
+        lua_rawsetfield(L, -2, "GetListLength");
+        lua_pushcfunction(L, ll_list2integer, "List2Integer");
+        lua_rawsetfield(L, -2, "List2Integer");
+        lua_pushcfunction(L, ll_list2float, "List2Float");
+        lua_rawsetfield(L, -2, "List2Float");
+        lua_pushcfunction(L, ll_list2string, "List2String");
+        lua_rawsetfield(L, -2, "List2String");
+        lua_pushcfunction(L, ll_list2key, "List2Key");
+        lua_rawsetfield(L, -2, "List2Key");
+        lua_pushcfunction(L, ll_list2vector, "List2Vector");
+        lua_rawsetfield(L, -2, "List2Vector");
+        lua_pushcfunction(L, ll_list2rot, "List2Rot");
+        lua_rawsetfield(L, -2, "List2Rot");
+        lua_pushcfunction(L, ll_getlistentrytype, "GetListEntryType");
+        lua_rawsetfield(L, -2, "GetListEntryType");
+    }
+    lua_pop(L, 1);
+}
+
+// The list accessors install into both builtin tables from this one setup,
+// at the same three sites the say, memory and F1.2 bindings install: the
+// default-script run, the region start and the quanta sessions. In an LSL
+// environment the compat-eligible builtins live in `ll` itself and there is
+// no `llcompat`; in an SLua environment `ll` keeps the engine's own SLua
+// semantics and the LSL-semantics replacements belong to `llcompat`, the
+// compat table.
+void populate_listaccess(IEnvironment &environment, lua_State *L) {
+    if (environment.isLSL()) {
+        register_listaccess(L, "ll");
+    }
+    register_listaccess(L, "llcompat");
+}
+
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7 and the F1.2 family too, so LSL `llGetMemoryLimit` and SLua
-// `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
-// `GetRegionTimeDilation`. The pure string functions join on `ll` for the
-// LSL scripts and on `iw` for the SLua ones.
+// P4.F1.7, the F1.2 family and the list accessors of P4.F2.1 too, so LSL
+// `llGetMemoryLimit` and SLua `ll.GetMemoryLimit` work beside `Say`,
+// `GetRegionFPS` and `GetRegionTimeDilation`. The pure string functions join
+// on `ll` for the LSL scripts and on `iw` for the SLua ones.
 void populate_say(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_say(L, "ll");
@@ -993,6 +1606,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ll");
     register_iw(L);
     populate_intconv(environment, L);
+    populate_listaccess(environment, L);
 }
 
 // Both builtin tables are process-global and their loaders are not
@@ -1707,14 +2321,14 @@ void register_start_say(lua_State *L, const char *table) {
 }
 
 // A region-start script sees the say pair, the sleep binding, the memory
-// functions, the region clock pair, the P4.F1.7 string bindings and the
-// F1.2 family — the same bindings the default-script run installs beside
-// the sleep. The region start is the production path for a loaded prim's
-// scripts (ferroan_executor_region_open), and a script there calls the same
-// functions the default run does: the review's fault was a region start
-// calling llStringLength or iwReverseString faulting with "runtime error"
-// where the default run returned the pin's values, because this
-// environment omitted the registrations the other two carry.
+// functions, the region clock pair, the P4.F1.7 string bindings, the F1.2
+// family and the list accessors — the same bindings the default-script run
+// installs beside the sleep. The region start is the production path for a
+// loaded prim's scripts (ferroan_executor_region_open), and a script there
+// calls the same functions the default run does: the review's fault was a
+// region start calling llStringLength or iwReverseString faulting with
+// "runtime error" where the default run returned the pin's values, because
+// this environment omitted the registrations the other two carry.
 void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
@@ -1722,6 +2336,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ll");
     register_iw(L);
     populate_intconv(environment, L);
+    populate_listaccess(environment, L);
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
@@ -2915,6 +3530,7 @@ int capture_print(lua_State *L) {
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     populate_intconv(environment, L);
+    populate_listaccess(environment, L);
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
     register_pure(L, "ll");
