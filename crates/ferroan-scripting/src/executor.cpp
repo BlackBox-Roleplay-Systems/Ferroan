@@ -4207,14 +4207,46 @@ bool lsl_element_text(lua_State *L, int index, std::string *out) {
         return true;
     }
     case (uint8_t)LSLIType::LST_KEY: {
-        // OpenMetaverse's UUID.ToString(), the dashed form the engine's key
-        // value carries.
+        // OpenMetaverse's UUID.ToString() is the 36 dashed lowercase
+        // characters, and the engine stores a key in one of two forms.
+        // `luaSL_pushuuidlstring` tries the compact form first, so a valid
+        // UUID *string* becomes the 16 raw bytes (`llsl.cpp` 1231-1252), and
+        // anything it cannot parse stays the stored text (LSL mode allows an
+        // arbitrary string as a key). `luaSL_checkuuid` returns the stored
+        // bytes and says which form they are (`llsl.cpp` 1284-1300), so the
+        // flag is read here and a compressed key is expanded by the engine's
+        // own rule — the "%02x" groups and dashes `uuid_bytes_to_str` writes
+        // (`llsl.cpp` 46-74), which `lsl_tostring_uuid` and the element's
+        // string cast use too (`llsl.cpp` 486-492, 1094-1099). Reading the
+        // compressed bytes as text would be wrong twice over: they are not
+        // text, and they stop at the first NUL, which a key such as
+        // 00000000-0000-0000-0000-000000002222 begins with.
         bool compressed = false;
         const char *text = luaSL_checkuuid(L, index, &compressed);
         if (text == nullptr) {
             return false;
         }
-        out->assign(text);
+        if (compressed) {
+            // The engine's own buffer is 37 bytes for the 36 characters plus
+            // the terminator it does not push (`UUID_STR_LENGTH` - 1).
+            char dashed[37] = {};
+            std::snprintf(dashed, sizeof(dashed),
+                "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                static_cast<uint8_t>(text[0]), static_cast<uint8_t>(text[1]),
+                static_cast<uint8_t>(text[2]), static_cast<uint8_t>(text[3]),
+                static_cast<uint8_t>(text[4]), static_cast<uint8_t>(text[5]),
+                static_cast<uint8_t>(text[6]), static_cast<uint8_t>(text[7]),
+                static_cast<uint8_t>(text[8]), static_cast<uint8_t>(text[9]),
+                static_cast<uint8_t>(text[10]), static_cast<uint8_t>(text[11]),
+                static_cast<uint8_t>(text[12]), static_cast<uint8_t>(text[13]),
+                static_cast<uint8_t>(text[14]), static_cast<uint8_t>(text[15]));
+            out->assign(dashed, 36);
+        } else {
+            // The stored text, which the engine's own conversion pushes as it
+            // is. The public API returns it without a length, so the text
+            // stops at the first NUL; docs/found/Q356.md records that.
+            out->assign(text);
+        }
         return true;
     }
     case (uint8_t)LSLIType::LST_NULL:

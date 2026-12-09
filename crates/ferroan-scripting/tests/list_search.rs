@@ -4,7 +4,7 @@
 //! The P4.F2.3 list search cases (Q356) against the Phlox recording.
 //!
 //! The recording is `fixtures/script-oracle/list-search.txt`, written by
-//! `tools/script-oracle` from a real Phlox engine on the pin: forty-seven cases
+//! `tools/script-oracle` from a real Phlox engine on the pin: fifty-four cases
 //! of `llListFindList`, `llListFindListNext` and `llListFindStrided`, each said
 //! with `llSay` on channel 0 as the case name and the `(string)` text of the
 //! index the search answers. All three compare the elements' .NET `ToString()`
@@ -13,9 +13,13 @@
 //! recording carries the cases that tell the two rules apart: an int `1`
 //! against a float `1.0` test in both directions, a vector against its own
 //! `ToString()` text `"<4, 5, 6>"`, and the same vector against the six-digit
-//! text, which answers nothing. `list-search.lsl` is the script the recording
-//! is of, and `list-search-cases.txt` the name and expression of every said
-//! line, both from the tool's one case list.
+//! text, which answers nothing. The element types with a text of their own are
+//! carried too: a key against the dashed text in lower and in upper case and
+//! against a key whose first compact byte is a NUL, and NaN and the two
+//! infinities against their .NET texts, which the compiler cannot write as
+//! literals and so are made at run time. `list-search.lsl` is the script the
+//! recording is of, and `list-search-cases.txt` the name and expression of
+//! every said line, both from the tool's one case list.
 //!
 //! The cases are replayed here on the Ferroan engine with the same name and
 //! expression, and the said text must match the recording byte for byte. Later
@@ -177,7 +181,9 @@ fn the_search_cases_match_the_phlox_recording() {
     for (name, expr, said) in &recording.cases {
         let source =
             format!("default{{state_entry(){{llSay(0, \"{name} \" + (string)({expr}));}}}}");
-        let (run, _) = worker.run_script(source.as_bytes(), true).unwrap();
+        let (run, _) = worker.run_script(source.as_bytes(), true).unwrap_or_else(|error| {
+            panic!("case {name} did not run on the Ferroan engine: {error:?}")
+        });
         assert_eq!(run.channel, 0, "case {name} did not say on channel 0");
         assert_eq!(
             run.message,
