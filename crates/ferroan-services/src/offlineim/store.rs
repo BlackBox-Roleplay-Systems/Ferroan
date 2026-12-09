@@ -209,28 +209,17 @@ impl OfflineImStore {
         macro_rules! collect {
             ($pool:expr, $bind:expr, $row:ident, $message:ident, $build:expr) => {{
                 let mut stream = sqlx::query(&sql).bind($bind).fetch($pool);
+                let mut past = false;
                 while let Some($row) = stream.try_next().await? {
                     if out.len() == MAX_ROWS {
-                        // The `LIMIT` stopped the stream at one row past the cap,
-                        // so what the stream saw is the cap plus one and not what
-                        // the table holds. The readout is for an operator, who
-                        // needs to know how far past the bound the table is, so
-                        // it is counted once more. A count that fails leaves the
-                        // refusal and the cap plus one as the readout: the
-                        // refusal is the outcome and the count is the diagnostic.
-                        let held = self.count(principal).await.unwrap_or(MAX_ROWS as i64 + 1);
-                        let held = held.max(0) as usize;
-                        ferroan_diag::refuse(
-                            ferroan_diag::OFFLINEIM_ROWS,
-                            ferroan_diag::Kind::Hard,
-                            MAX_ROWS as u64,
-                            held as u64,
-                            "offlineim",
-                        );
-                        return Err(StoreError::Rows {
-                            cap: MAX_ROWS,
-                            got: held,
-                        });
+                        // The `LIMIT` stopped the stream at one row past the cap.
+                        // Leave the loop to refuse rather than refusing here: the
+                        // stream holds the connection it reads on and the count
+                        // the readout needs holds one of its own, so refusing
+                        // inside the loop would ask the pool for a second
+                        // connection while holding the first.
+                        past = true;
+                        break;
                     }
                     let stored: Option<i64> = $row
                         .try_get("message_bytes")
@@ -267,6 +256,40 @@ impl OfflineImStore {
                         });
                     }
                     out.push($build);
+                }
+                if past {
+                    // The `LIMIT` stopped the stream at one row past the cap, so
+                    // what the stream saw is the cap plus one and not what the
+                    // table holds. The readout is for an operator, who needs to
+                    // know how far past the bound the table is, so it is counted
+                    // once more. A count that fails leaves the refusal and the cap
+                    // plus one as the readout: the refusal is the outcome and the
+                    // count is the diagnostic.
+                    //
+                    // Dropping the stream first is what keeps that fallback from
+                    // being the usual answer. The stream holds the connection it
+                    // reads on, so counting inside the loop asks the pool for a
+                    // second one while holding the first, and eight concurrent
+                    // over-cap reads exhaust its `MAX_POOL_CONNECTIONS`. Each
+                    // count then waits out `ACQUIRE_TIMEOUT` (10 s,
+                    // `ferroan_db::limits`) and fails, which the `unwrap_or`
+                    // above turns into the cap plus one: every such request costs
+                    // ten seconds and reports a number an operator cannot tell
+                    // apart from a table holding exactly the cap plus one.
+                    drop(stream);
+                    let held = self.count(principal).await.unwrap_or(MAX_ROWS as i64 + 1);
+                    let held = held.max(0) as usize;
+                    ferroan_diag::refuse(
+                        ferroan_diag::OFFLINEIM_ROWS,
+                        ferroan_diag::Kind::Hard,
+                        MAX_ROWS as u64,
+                        held as u64,
+                        "offlineim",
+                    );
+                    return Err(StoreError::Rows {
+                        cap: MAX_ROWS,
+                        got: held,
+                    });
                 }
             }};
         }

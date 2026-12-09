@@ -23,6 +23,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -976,6 +977,70 @@ async fn rows_past_the_cap_are_refused() {
         store.count(recipient).await.expect("count"),
         (past + 1) as i64,
         "the refusal removed rows"
+    );
+}
+
+/// The pool holds `MAX_POOL_CONNECTIONS` connections and the read streams its
+/// rows on one of them, while the refusal counts the table once more for the
+/// readout. A stream that is still open holds its connection, so counting inside
+/// the loop asks the pool for a second one while holding the first, and this many
+/// concurrent over-cap reads run its eight out: each count waits out
+/// `ACQUIRE_TIMEOUT` (10 s) and fails, which the refusal's own fallback turns
+/// into the cap plus one, so the readout an operator gets says nothing about how
+/// far past the bound the table is and every one of the reads costs ten seconds.
+/// All of them return the refusal with the table's real count, and all of them
+/// report it, once the stream is dropped before the count. The 60 s bound is a
+/// backstop for a read that never returns at all; the run that tells the two
+/// apart fails on the count below, in about the ten seconds the acquire waits.
+#[tokio::test]
+async fn concurrent_reads_past_the_cap_do_not_wait_on_each_other() {
+    let _readout = READOUT.lock().await;
+    let (_dir, store, path) = bare_store().await;
+    let recipient = uuid(RECIPIENT);
+    let past = MAX_ROWS + 1;
+
+    let sql = format!(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < {past}) \
+         REPLACE INTO `{REALM}` (`PrincipalID`,`FromID`,`Message`) \
+         SELECT ?, ?, 'message ' || i FROM n"
+    );
+    let seeder = open_pool(&path).await;
+    sqlx::query(&sql)
+        .bind(RECIPIENT)
+        .bind(SENDER)
+        .execute(seeder.sqlite().expect("sqlite"))
+        .await
+        .expect("seed");
+    seeder.closer().close().await;
+
+    let before = refusals(ferroan_diag::OFFLINEIM_ROWS);
+    let reads = (0..ferroan_db::MAX_POOL_CONNECTIONS)
+        .map(|_| store.get(recipient))
+        .collect::<Vec<_>>();
+    let results = tokio::time::timeout(
+        Duration::from_secs(60),
+        futures_util::future::join_all(reads),
+    )
+    .await
+    .expect(
+        "a read did not come back inside 60 s at all; this is the backstop for a \
+         read that hangs, and the count below is what catches one that reports the \
+         cap plus one because its count could not get a connection",
+    );
+    assert_eq!(results.len(), ferroan_db::MAX_POOL_CONNECTIONS as usize);
+    for result in &results {
+        assert!(
+            matches!(
+                result,
+                Err(StoreError::Rows { cap, got }) if *cap == MAX_ROWS && *got == past + 1
+            ),
+            "{result:?}"
+        );
+    }
+    assert_eq!(
+        refusals(ferroan_diag::OFFLINEIM_ROWS),
+        before + results.len() as u64,
+        "every read left a readout of its own"
     );
 }
 
