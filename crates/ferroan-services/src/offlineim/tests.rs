@@ -940,10 +940,10 @@ async fn rows_past_the_cap_are_refused() {
 
     // One statement rather than `past` round trips, which would make this the
     // slowest test in the suite. The CTE emits its anchor and one row per step,
-    // so it seeds `past + 1` rows: the table really holds more than the read
-    // asked for, and the refusal below is the read stopping at the cap rather
-    // than the table ending there. `Pool` is not `Clone`, so the seed takes a
-    // second connection on the same file.
+    // so it seeds `past + 1` rows: the table holds one more than the `LIMIT`
+    // returns, which is what tells the readout's real count apart from the cap
+    // plus one a refusal that only looked at the stream would report.
+    // `Pool` is not `Clone`, so the seed takes a second connection on the file.
     let sql = format!(
         "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < {past}) \
          REPLACE INTO `{REALM}` (`PrincipalID`,`FromID`,`Message`) \
@@ -963,7 +963,7 @@ async fn rows_past_the_cap_are_refused() {
     assert!(
         matches!(
             error,
-            StoreError::Rows { cap, got } if cap == MAX_ROWS && got == past
+            StoreError::Rows { cap, got } if cap == MAX_ROWS && got == past + 1
         ),
         "{error:?}"
     );

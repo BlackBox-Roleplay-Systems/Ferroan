@@ -179,11 +179,12 @@ impl OfflineImStore {
     /// bounds sit on this read and none of them is in the reference:
     /// [`MAX_ROWS`] on the count, [`MESSAGE_BYTE_CAP`] on one stored text and
     /// [`MAX_GET_BYTES`] on their product. The query asks for one row more than
-    /// the row cap allows, so the refusal reports what the table held, and it
-    /// returns the column's stored length beside the text, so a row past the
-    /// per-row cap is refused before those bytes are decoded into a string at
-    /// all. The rows stream rather than arrive whole, and the total is checked
-    /// as each one lands.
+    /// the row cap allows, which is how the refusal knows to fire; it then
+    /// counts the table once more, so the readout is what the table held and not
+    /// the cap plus one the `LIMIT` returned. The query returns the column's
+    /// stored length beside the text, so a row past the per-row cap is refused
+    /// before those bytes are decoded into a string at all. The rows stream
+    /// rather than arrive whole, and the total is checked as each one lands.
     pub(crate) async fn get(&self, principal: Uuid) -> Result<Vec<OfflineRow>, StoreError> {
         use futures_util::TryStreamExt;
 
@@ -210,16 +211,25 @@ impl OfflineImStore {
                 let mut stream = sqlx::query(&sql).bind($bind).fetch($pool);
                 while let Some($row) = stream.try_next().await? {
                     if out.len() == MAX_ROWS {
+                        // The `LIMIT` stopped the stream at one row past the cap,
+                        // so what the stream saw is the cap plus one and not what
+                        // the table holds. The readout is for an operator, who
+                        // needs to know how far past the bound the table is, so
+                        // it is counted once more. A count that fails leaves the
+                        // refusal and the cap plus one as the readout: the
+                        // refusal is the outcome and the count is the diagnostic.
+                        let held = self.count(principal).await.unwrap_or(MAX_ROWS as i64 + 1);
+                        let held = held.max(0) as usize;
                         ferroan_diag::refuse(
                             ferroan_diag::OFFLINEIM_ROWS,
                             ferroan_diag::Kind::Hard,
                             MAX_ROWS as u64,
-                            (MAX_ROWS + 1) as u64,
+                            held as u64,
                             "offlineim",
                         );
                         return Err(StoreError::Rows {
                             cap: MAX_ROWS,
-                            got: MAX_ROWS + 1,
+                            got: held,
                         });
                     }
                     let stored: Option<i64> = $row
