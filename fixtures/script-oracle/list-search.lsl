@@ -11,6 +11,12 @@ default
         llSay(0, "find_vector_text " + (string)(llListFindList([1, 1.0, "x", <4,5,6>, 2.5, "z", 8], ["<4, 5, 6>"])));
         llSay(0, "find_sixdigit_text " + (string)(llListFindList([1, 1.0, "x", <4,5,6>, 2.5, "z", 8], ["<4.000000, 5.000000, 6.000000>"])));
         llSay(0, "find_rotation " + (string)(llListFindList([<1,2,3,4>, 7], [<1,2,3,4>])));
+        llSay(0, "find_vector_after_match " + (string)(llListFindList([1, 1.0, "x", <4,5,6>, 2.5, "z", 8], [1, 1.0, "x", "<4, 5, 6>"])));
+        llSay(0, "find_vector_text_after_match " + (string)(llListFindList(["a", "<1, 2, 3>"], ["a", <1,2,3>])));
+        llSay(0, "find_vector_pair_text " + (string)(llListFindList([<1,2,3>, <4,5,6>], ["<1, 2, 3>", "<4, 5, 6>"])));
+        llSay(0, "find_rotation_after_match " + (string)(llListFindList(["a", <1,2,3,4>], ["a", "<1, 2, 3, 4>"])));
+        llSay(0, "find_rotation_pair_text " + (string)(llListFindList([<1,2,3,4>, <5,6,7,8>], ["<1, 2, 3, 4>", "<5, 6, 7, 8>"])));
+        llSay(0, "find_vector_after_match_miss " + (string)(llListFindList([1, 1.0, "x", <4,5,6>, 2.5, "z", 8], [1, 1.0, "x", "<4, 5, 7>"])));
         llSay(0, "find_negative_float " + (string)(llListFindList([-1.5, 2.5], [-1.5])));
         llSay(0, "find_negative_text " + (string)(llListFindList([-1.5], ["-1.5"])));
         llSay(0, "find_exponential_text " + (string)(llListFindList([-0.00001], ["-1E-05"])));

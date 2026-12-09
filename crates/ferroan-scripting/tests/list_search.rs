@@ -4,7 +4,7 @@
 //! The P4.F2.3 list search cases (Q356) against the Phlox recording.
 //!
 //! The recording is `fixtures/script-oracle/list-search.txt`, written by
-//! `tools/script-oracle` from a real Phlox engine on the pin: sixty-one cases
+//! `tools/script-oracle` from a real Phlox engine on the pin: sixty-seven cases
 //! of `llListFindList`, `llListFindListNext` and `llListFindStrided`, each said
 //! with `llSay` on channel 0 as the case name and the `(string)` text of the
 //! index the search answers. All three compare the elements' .NET `ToString()`
@@ -13,7 +13,12 @@
 //! recording carries the cases that tell the two rules apart: an int `1`
 //! against a float `1.0` test in both directions, a vector against its own
 //! `ToString()` text `"<4, 5, 6>"`, and the same vector against the six-digit
-//! text, which answers nothing. The element types with a text of their own are
+//! text, which answers nothing. Five more carry the rule that one element's
+//! text is compared against another element's and nothing carries over: a
+//! vector or a rotation asked for as its own text after an element that already
+//! matched, on one side or the other, and two of them as a pair, where the
+//! second comparison sees the carry-over as well (`docs/found/Q356.md`). The
+//! element types with a text of their own are
 //! carried too: a key against the dashed text in lower and in upper case and
 //! against a key whose first compact byte is a NUL, and NaN and the two
 //! infinities against their .NET texts, which the compiler cannot write as
@@ -29,7 +34,8 @@
 //! The cases are replayed here on the Ferroan engine with the same name and
 //! expression, and the said text must match the recording byte for byte. Later
 //! tests cover the entries the production path uses: the region start sees one
-//! case per function, and a quanta session sees the family through `llcompat`
+//! case per function and the three that carry the compare rule, and a quanta
+//! session sees the family through `llcompat`
 //! with `ll` keeping no search function of its own. The row's two index-wrap
 //! edges — the stride step past the top of the int range, and a bound that
 //! wraps — die the way the pin's stop does, on both the worker entry and the
@@ -205,9 +211,11 @@ fn the_search_cases_match_the_phlox_recording() {
 
 /// The region-start entry sees the family too: `populate_start` installs the
 /// functions where the production region start runs user LSL. One recorded
-/// case per function, and the two that carry the row's compare rule — the int
-/// against the float test and the vector against its own `ToString()` text —
-/// said through the start, with the bytes the pin recorded.
+/// case per function, the three that carry the row's compare rule — the int
+/// against the float test, the vector against its own `ToString()` text, and
+/// the vector after an earlier match, whose text the element formatter builds
+/// from parts — and the strided guard, said through the start, with the bytes
+/// the pin recorded.
 #[test]
 fn a_region_start_sees_the_phlox_search_values() {
     let recording = search_recording();
@@ -216,6 +224,7 @@ fn a_region_start_sees_the_phlox_search_values() {
         "find_tostring_down",
         "find_tostring_up",
         "find_vector_text",
+        "find_vector_after_match",
         "findnext_skips",
         "findstrided_off_multiple",
         "findstrided_test_longer",

@@ -74,6 +74,34 @@ internal static partial class Program
         ("find_vector_text", $"llListFindList({SearchBase}, [\"<4, 5, 6>\"])"),
         ("find_sixdigit_text", $"llListFindList({SearchBase}, [\"<4.000000, 5.000000, 6.000000>\"])"),
         ("find_rotation", $"llListFindList([<1,2,3,4>, 7], [<1,2,3,4>])"),
+        // The six below reach the vector and rotation branches at a position
+        // that is NOT the first one compared. `find_vector_text` above is a
+        // one-element test and `findnext_pair` puts a vector on both sides of
+        // the same position, so neither can tell a branch whose text is built
+        // from the previous element's: with one element there is nothing to
+        // carry over, and with the same kind on both sides the two carry over
+        // alike and still compare equal. The pin compares one element's
+        // `ToString()` against another element's and nothing carries over
+        // (LSLSystemAPI.cs 16249-16250), so a branch that appended to the
+        // caller's reused string answers -1 where the pin answers 0 whenever
+        // the two sides differ in kind at that position.
+        //
+        // The first four put the kind-differing element after an earlier match,
+        // on one side or the other. The two `*_pair_text` cases carry it one
+        // element further: two vectors or two rotations on one side against
+        // their two texts on the other, where the corruption reaches the second
+        // comparison as well, because only another vector or rotation appends
+        // too — a string element assigns and so wipes what the last one left.
+        // That is why those two, and not a vector-then-string shape, are the
+        // cases that pin the carry-over past one element. The last is the
+        // negative at the same position, where the texts genuinely differ and
+        // the pin answers -1.
+        ("find_vector_after_match", $"llListFindList({SearchBase}, [1, 1.0, \"x\", \"<4, 5, 6>\"])"),
+        ("find_vector_text_after_match", $"llListFindList([\"a\", \"<1, 2, 3>\"], [\"a\", <1,2,3>])"),
+        ("find_vector_pair_text", $"llListFindList([<1,2,3>, <4,5,6>], [\"<1, 2, 3>\", \"<4, 5, 6>\"])"),
+        ("find_rotation_after_match", $"llListFindList([\"a\", <1,2,3,4>], [\"a\", \"<1, 2, 3, 4>\"])"),
+        ("find_rotation_pair_text", $"llListFindList([<1,2,3,4>, <5,6,7,8>], [\"<1, 2, 3, 4>\", \"<5, 6, 7, 8>\"])"),
+        ("find_vector_after_match_miss", $"llListFindList({SearchBase}, [1, 1.0, \"x\", \"<4, 5, 7>\"])"),
         // The compare is the element's own text, so a negative float's text
         // carries its sign and a wide one keeps the exponent. These four ask
         // for the text .NET 10 writes — "-1.5", "-1E-05", "123456790", the
