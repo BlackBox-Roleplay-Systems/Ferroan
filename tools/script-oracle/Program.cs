@@ -4,7 +4,7 @@
 // The script oracle (P4.19, extended by P4.F1.7, the F1.2 family, P4.F2.8 and
 // P4.19f). A real Phlox engine on a Tranquillity test scene, through the pin's
 // Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs, with DoWork pumped by hand.
-// It records ten runs:
+// It records eleven runs:
 //
 //   default.txt      Constants.DefaultScriptText rezzed in one prim: the events
 //                    the script ran, what it said, the chat each viewer got from
