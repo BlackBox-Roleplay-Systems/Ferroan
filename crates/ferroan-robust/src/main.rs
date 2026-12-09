@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! The grid-services process. This build listens for the asset, user-account,
-//! user-alias, authentication, authorization, avatar, agent-preferences and
-//! grid-user routes whose ini sections are present. It also serves the
+//! user-alias, authentication, authorization, avatar, agent-preferences,
+//! estate, Experience and grid-user routes whose ini sections are present. It also serves the
 //! configured XBakes connector on this listener. When the appearance connector
 //! is selected, the viewer bake read is served on the connector's public port.
 //! A port of 0, or `[Network] port`, shares this listener. Any other port is
@@ -25,7 +25,13 @@
 //! SQLite version 1, MySQL version 5, or PostgreSQL version 3. This program
 //! does not create or migrate those files. User aliases need a table the pin
 //! does not ship for SQLite; the process refuses to start that section until
-//! the table exists. Authorization does not open a database.
+//! the table exists. Authorization does not open a database. The estate and
+//! Experience connectors are served only when listed in `[ServiceList]` or
+//! `[Startup] ServiceConnectors` (or, with no list, when their section is
+//! present); the shipped grid ini lists neither. An estate database must
+//! already be an EstateStore: SQLite version 13, MySQL version 38, or
+//! PostgreSQL version 16. An Experience database must be MySQL Experience
+//! version 4, the only Experience store the pin has.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -37,8 +43,8 @@ use ferroan_config::GridLoad;
 use ferroan_services::bakes::Bakes;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
-    GridUserHttp, OfflineImHttp, PresenceHttp, authorization_router, listen_address, network_port,
-    open_authorization,
+    EstateHttp, ExperienceHttp, GridUserHttp, OfflineImHttp, PresenceHttp, authorization_router,
+    listen_address, network_port, open_authorization,
 };
 
 mod status;
@@ -100,6 +106,9 @@ fn run() -> Result<(), String> {
             .section_names()
             .any(|name| name == "AgentPreferencesService");
         let offlineim = OfflineImHttp::selected(config);
+        let estates = EstateHttp::selected(config, port).map_err(|error| error.to_string())?;
+        let experiences =
+            ExperienceHttp::selected(config, port).map_err(|error| error.to_string())?;
         if !presence
             && !assets
             && !accounts
@@ -110,11 +119,13 @@ fn run() -> Result<(), String> {
             && !avatars
             && !agentprefs
             && !offlineim
+            && !estates
+            && !experiences
             && bakes.is_none()
             && appearance.is_none()
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService or GridUserService section, and no offline IM connector"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector or GridUserService section, and no offline IM connector"
                     .to_string(),
             );
         }
@@ -225,6 +236,22 @@ fn run() -> Result<(), String> {
             pools = pools.offlineim(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: offline IM service on {listen}:{port}");
+        }
+        if estates {
+            let http = EstateHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.estate(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: estate service on {listen}:{port}");
+        }
+        if experiences {
+            let http = ExperienceHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.experience(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: experience service on {listen}:{port}");
         }
         if let Some(console) = log_guard.console_router() {
             router = router.merge(console);

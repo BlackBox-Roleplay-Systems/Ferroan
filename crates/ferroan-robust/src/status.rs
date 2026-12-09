@@ -25,8 +25,8 @@ use axum::routing::get;
 use axum::{Router, middleware};
 use ferroan_config::Config;
 use ferroan_services::{
-    AccountHttp, AgentPreferencesHttp, AliasHttp, AssetHttp, AuthHttp, AvatarHttp, GridUserHttp,
-    OfflineImHttp, PresenceHttp,
+    AccountHttp, AgentPreferencesHttp, AliasHttp, AssetHttp, AuthHttp, AvatarHttp, EstateHttp,
+    ExperienceHttp, GridUserHttp, OfflineImHttp, PresenceHttp,
 };
 
 const BUCKETS: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0];
@@ -79,6 +79,8 @@ pub struct Pools {
     presence: Option<PresenceHttp>,
     agentprefs: Option<AgentPreferencesHttp>,
     offlineim: Option<OfflineImHttp>,
+    estate: Option<EstateHttp>,
+    experience: Option<ExperienceHttp>,
 }
 
 impl Pools {
@@ -124,6 +126,16 @@ impl Pools {
 
     pub fn offlineim(mut self, http: OfflineImHttp) -> Self {
         self.offlineim = Some(http);
+        self
+    }
+
+    pub fn estate(mut self, http: EstateHttp) -> Self {
+        self.estate = Some(http);
+        self
+    }
+
+    pub fn experience(mut self, http: ExperienceHttp) -> Self {
+        self.experience = Some(http);
         self
     }
 }
@@ -194,6 +206,17 @@ impl RobustMeters {
                     .offlineim
                     .as_ref()
                     .map(OfflineImHttp::pool_occupancy),
+            ),
+            (
+                "estate",
+                self.pools.estate.as_ref().map(EstateHttp::pool_occupancy),
+            ),
+            (
+                "experience",
+                self.pools
+                    .experience
+                    .as_ref()
+                    .map(ExperienceHttp::pool_occupancy),
             ),
         ] {
             match http {
@@ -561,6 +584,18 @@ fn prometheus(meters: &RobustMeters) -> String {
                 .offlineim
                 .as_ref()
                 .map(OfflineImHttp::pool_occupancy),
+        ),
+        (
+            "estate",
+            meters.pools.estate.as_ref().map(EstateHttp::pool_occupancy),
+        ),
+        (
+            "experience",
+            meters
+                .pools
+                .experience
+                .as_ref()
+                .map(ExperienceHttp::pool_occupancy),
         ),
     ] {
         if let Some((open, idle)) = http {

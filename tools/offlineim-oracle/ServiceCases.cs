@@ -347,7 +347,7 @@ static class ServiceCases
             Post("store wrapping text", Store(Other, "Sender", Wrapping, MessageFromAgent, false, "line\nand\ttab", "", "0,0,0"), watch: true);
             // The same sender twice to one recipient. MySQL's and SQLite's
             // migration keys ID alone, so REPLACE INTO adds a second row; only
-            // PostgreSQL's update-then-insert collapses the pair (TB260).
+            // PostgreSQL's update-then-insert collapses the pair (TB263).
             Post("store same sender first", Store(Sender, "Sender", Twice, MessageFromAgent, false, "once", "", "0,0,0"), watch: true);
             Post("store same sender again", Store(Sender, "Sender", Twice, MessageFromAgent, false, "twice", "", "0,0,0"), watch: true);
             Count("count same sender", Twice);
@@ -390,7 +390,7 @@ static class ServiceCases
             Seed("seed unreadable message", Other, Sender, "<GridInstantMessage", null);
             Post("get unreadable", "METHOD=GET&PrincipalID=" + Other, watch: true);
             // The aged row's sender is the one the two below do not use. On
-            // PostgreSQL an update matches the two identifiers alone (TB260), so a
+            // PostgreSQL an update matches the two identifiers alone (TB263), so a
             // seed that shares both with another collapses into it and the expiry
             // would have no aged row left to remove there. The other two keep one
             // recipient and one sender between them, which is the collapse the
