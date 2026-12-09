@@ -945,10 +945,13 @@ mod tests {
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         assert_eq!(
-            sha256_hex(
-                format!("{text}{flood}{expr}{reset}{permissions}{int}{int_kill}").as_bytes()
+            format!(
+                "{}\n",
+                sha256_hex(
+                    format!("{text}{flood}{expr}{reset}{permissions}{int}{int_kill}").as_bytes()
+                )
             ),
-            digest.trim()
+            digest
         );
         let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
         let recording = parse_default_recording(text);

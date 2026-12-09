@@ -95,10 +95,13 @@ fn the_math_cases_match_the_phlox_recording() {
     );
     assert_eq!(queue, Some(0), "the recording left events in the queue");
     assert_eq!(
-        sha256_hex(
-            format!("{defaults}{flood}{text}{reset}{permissions}{int}{int_kill}").as_bytes(),
+        format!(
+            "{}\n",
+            sha256_hex(
+                format!("{defaults}{flood}{text}{reset}{permissions}{int}{int_kill}").as_bytes(),
+            )
         ),
-        digest.trim(),
+        digest,
         "the digest does not cover the seven recordings"
     );
 

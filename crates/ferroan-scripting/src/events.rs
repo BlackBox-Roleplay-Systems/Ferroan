@@ -261,8 +261,13 @@ mod tests {
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{text}{expr}{reset}{permissions}{int}{int_kill}").as_bytes()),
-            digest.trim()
+            format!(
+                "{}\n",
+                sha256(
+                    format!("{defaults}{text}{expr}{reset}{permissions}{int}{int_kill}").as_bytes()
+                )
+            ),
+            digest
         );
         let kind = |name: &str| match name {
             "TOUCH_START" => Posted::Ordinary,
@@ -391,8 +396,13 @@ mod tests {
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{flood}{expr}{text}{permissions}{int}{int_kill}").as_bytes()),
-            digest.trim()
+            format!(
+                "{}\n",
+                sha256(
+                    format!("{defaults}{flood}{expr}{text}{permissions}{int}{int_kill}").as_bytes()
+                )
+            ),
+            digest
         );
 
         // The recording: pin and engine lines, the four script hashes, then the

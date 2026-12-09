@@ -85,8 +85,11 @@ mod tests {
 
         // The digest covers the whole recording set, and the run is of this script.
         assert_eq!(
-            sha256(format!("{defaults}{flood}{expr}{reset}{text}{int}{int_kill}").as_bytes()),
-            digest.trim()
+            format!(
+                "{}\n",
+                sha256(format!("{defaults}{flood}{expr}{reset}{text}{int}{int_kill}").as_bytes())
+            ),
+            digest
         );
 
         let mut pin = None;

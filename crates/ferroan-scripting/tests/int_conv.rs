@@ -227,10 +227,13 @@ fn the_int_cases_match_the_phlox_recording() {
     let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     assert_eq!(
-        sha256_hex(
-            format!("{defaults}{flood}{expr}{reset}{permissions}{text}{int_kill}").as_bytes(),
+        format!(
+            "{}\n",
+            sha256_hex(
+                format!("{defaults}{flood}{expr}{reset}{permissions}{text}{int_kill}").as_bytes(),
+            )
         ),
-        digest.trim(),
+        digest,
         "the digest does not cover the recordings"
     );
 
