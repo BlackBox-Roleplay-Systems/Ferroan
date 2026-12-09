@@ -505,8 +505,7 @@ fn stored_text_follows_the_pinned_writer() {
     };
     let written = encode(&message).expect("encode");
     assert!(
-        written.contains("<message>a\nb\nc\td &lt;&amp;&gt; é &quot;</message>")
-            || written.contains("<message>a\nb\nc\td &lt;&amp;&gt; é \"quote\"</message>"),
+        written.contains("<message>a\nb\nc\td &lt;&amp;&gt; é \"quote\"</message>"),
         "the escaping and the line ends: {written}"
     );
     assert!(
