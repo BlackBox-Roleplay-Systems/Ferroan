@@ -1,0 +1,633 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The pinned OfflineIMServiceRobustConnector on a real loopback BaseHttpServer,
+// over the pinned SQLite im_offline store. Every reply is recorded as its raw
+// bytes. TMStamp is a database clock and is not recorded; the row set and the
+// stored Message text are. The MySQL and PostgreSQL stores are reached by the
+// get, store, count and deleteold modes below, which is what the cross-read runs.
+
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Xml;
+using System.Xml.Serialization;
+using Nini.Config;
+using OpenMetaverse;
+using OpenSim.Data;
+using OpenSim.Framework;
+using OpenSim.Framework.Servers.HttpServer;
+
+static class ServiceCases
+{
+    // Fixed test principals. A test grid's own accounts never reach a fixture.
+    const string Sender = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const string Recipient = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const string Other = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const string Third = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const string Capped = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    // One recipient per field case, so the cap on the cases above cannot hide
+    // the stored XML the case below is there to record.
+    const string Bucketed = "11111111-1111-4111-8111-111111111111";
+    const string OddHex = "22222222-2222-4222-8222-222222222222";
+    const string OddLength = "33333333-3333-4333-8333-333333333333";
+    const string Placed = "44444444-4444-4444-8444-444444444444";
+    const string Wrapping = "55555555-5555-4555-8555-555555555555";
+    const string Grouped = "66666666-6666-4666-8666-666666666666";
+    const string Offered = "77777777-7777-4777-8777-777777777777";
+    const string Inventory = "88888888-8888-4888-8888-888888888888";
+    const string Object = "89898989-8989-4989-8989-898989898989";
+    const string Reordered = "99999999-9999-4999-8999-999999999999";
+    const string Unknown = "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1";
+    const string Doubled = "b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2";
+    const string Sparse = "c3c3c3c3-c3c3-4c3c-8c3c-c3c3c3c3c3c3";
+    const string Control = "d4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4";
+    const string Carriage = "d5d5d5d5-d5d5-4d5d-8d5d-d5d5d5d5d5d5";
+    const string Infinite = "e6e6e6e6-e6e6-4e6e-8e6e-e6e6e6e6e6e6";
+    const string Nan = "f7f7f7f7-f7f7-4f7f-8f7f-f7f7f7f7f7f7";
+    // A store with no FromAgentID writes a nil sender, and the snapshot has to
+    // name it or that row is invisible to a reader scoped by principal.
+    const string Nil = "00000000-0000-0000-0000-000000000000";
+
+    static readonly string[] Principals =
+    {
+        Sender, Recipient, Other, Third, Capped, Bucketed, OddHex, OddLength, Placed,
+        Wrapping, Grouped, Offered, Inventory, Object, Reordered, Doubled, Sparse,
+        Control, Carriage, Infinite, Nan, Nil,
+    };
+
+    const byte MessageFromAgent = (byte)InstantMessageDialog.MessageFromAgent;
+    const byte MessageFromObject = (byte)InstantMessageDialog.MessageFromObject;
+    const byte GroupNotice = (byte)InstantMessageDialog.GroupNotice;
+    const byte GroupInvitation = (byte)InstantMessageDialog.GroupInvitation;
+    const byte InventoryOffered = (byte)InstantMessageDialog.InventoryOffered;
+
+    readonly record struct Reply(int Status, string ContentType, byte[] Bytes)
+    {
+        public string Text => Encoding.UTF8.GetString(Bytes);
+    }
+
+    public static int Run(string action, string pin, uint port, string path)
+    {
+        // The SQLite run only. The forms and the stored XML are the same
+        // connector, service and serializer on every backend, and what differs
+        // is the store, which the plugin modes below compare with the Rust one
+        // by alternating writes between the two implementations.
+        const string backend = "sqlite";
+        string file = Path.GetTempFileName();
+        string ado = "Data Source=" + file + ";Version=3;Pooling=False;";
+        string provider = typeof(OpenSim.Data.SQLite.SQLiteOfflineIMData).Assembly.Location;
+
+        int cap = 3;
+        var steps = new List<JsonObject>();
+
+        // A store on this database, for the seeds, the counts and the expiry.
+        IOfflineIMData plugin = new OpenSim.Data.SQLite.SQLiteOfflineIMData(ado, "im_offline");
+
+        var ini = new IniConfigSource();
+        ini.AddConfig("DatabaseService").Set("StorageProvider", provider);
+        ini.AddConfig("Messaging").Set("MaxOfflineIMs", cap.ToString());
+        Record(ini, port, steps, plugin);
+
+        // The default cap on a second listener. MaxOfflineIMs is read from
+        // [Messaging] alone, so 25 is the pin's default when the key is absent.
+        var plain = new IniConfigSource();
+        plain.AddConfig("DatabaseService").Set("StorageProvider", provider);
+        const int defaultCap = 25;
+        var results = new JsonArray();
+        var bodies = new JsonArray();
+        string reason = "";
+        int stored = 0;
+        ushort second = FreePort();
+        var server = new BaseHttpServer(second) { ListenIPAddress = IPAddress.Loopback };
+        new OpenSim.OfflineIM.OfflineIMServiceRobustConnector(plain, server, string.Empty);
+        server.Start(false, false);
+        try
+        {
+            using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
+            for (int i = 0; i <= defaultCap; i++)
+            {
+                string body = Store(Sender, "Sender", Capped, MessageFromAgent, false, "m" + i.ToString(), "", "0,0,0");
+                bodies.Add(body);
+                Reply reply = Send(client, second, "/offlineim", body, false);
+                bool ok = reply.Text.Contains("<RESULT>True</RESULT>", StringComparison.Ordinal);
+                results.Add(ok);
+                if (ok)
+                    stored++;
+                else
+                    reason = Reason(reply.Text);
+            }
+        }
+        finally
+        {
+            server.Stop();
+        }
+
+        steps.Add(new JsonObject
+        {
+            ["op"] = "default-cap",
+            ["label"] = "the 25 stored messages and the 26th refusal",
+            ["principal"] = Capped,
+            ["max"] = defaultCap,
+            ["bodies"] = bodies,
+            ["results"] = results,
+            ["stored"] = stored,
+            ["reason"] = reason,
+            ["count"] = plugin.GetCount("PrincipalID", Capped),
+        });
+
+        var json = JsonSerializer.Serialize(
+            new
+            {
+                pin,
+                backend,
+                realm = "im_offline",
+                cap,
+                default_cap = defaultCap,
+                principals = Principals,
+                steps,
+            },
+            new JsonSerializerOptions { WriteIndented = true }).ReplaceLineEndings("\n") + "\n";
+        if (action == "generate")
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, json);
+        }
+        else if (action != "verify" || File.ReadAllText(path).ReplaceLineEndings("\n") != json)
+            throw new InvalidOperationException("offline IM HTTP observations differ");
+        TryDelete(file);
+        Console.WriteLine("offlineim: " + steps.Count + " steps match on " + backend);
+        return 0;
+    }
+
+    static void Record(IConfigSource config, uint port, List<JsonObject> steps, IOfflineIMData plugin)
+    {
+        var server = new BaseHttpServer(port) { ListenIPAddress = IPAddress.Loopback };
+        new OpenSim.OfflineIM.OfflineIMServiceRobustConnector(config, server, string.Empty);
+        server.Start(false, false);
+        try
+        {
+            using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
+
+            // A snapshot is scoped to the principals a step is about, and a step
+            // whose scoped set did not move adds a copy of every stored message
+            // without adding an observation, so it records nothing. The reader
+            // sees only the steps where the set moved.
+            string seenScope = null;
+            JsonArray seenRows = null;
+            JsonArray Changed(string[] scope)
+            {
+                JsonArray now = Snapshot(plugin, scope);
+                string key = scope == null ? "*" : string.Join(",", scope);
+                if (key == seenScope && seenRows != null && JsonNode.DeepEquals(seenRows, now))
+                    return null;
+                seenScope = key;
+                seenRows = now;
+                return now;
+            }
+
+            // The scope the snapshot was read at, recorded so a reader can
+            // reproduce it without parsing the form again. "*" is the table.
+            void Rows(JsonObject step, JsonArray snapshot, string[] scope)
+            {
+                if (snapshot == null)
+                    return;
+                step["rows"] = snapshot;
+                step["scope"] = scope == null ? "*" : string.Join(",", scope);
+            }
+
+            void Post(string label, string body, bool shard = false, string to = "/offlineim", bool watch = false)
+            {
+                Reply reply = Send(client, port, to, body, shard);
+                var step = new JsonObject
+                {
+                    ["op"] = "post",
+                    ["label"] = label,
+                    ["path"] = to,
+                    ["body"] = body,
+                    ["shard"] = shard,
+                    ["status"] = reply.Status,
+                    ["contentType"] = reply.ContentType,
+                    ["reply"] = Convert.ToHexStringLower(reply.Bytes),
+                };
+                if (watch)
+                {
+                    string[] scope = About(body);
+                    Rows(step, Changed(scope), scope);
+                }
+                steps.Add(step);
+            }
+
+            /// `days` is how far in the past the row's `TMStamp` is, not the
+            /// stamp itself: the expiry step is only reproducible if the age is
+            /// relative to the run, so the absolute time stays out of the
+            /// fixture and only the age it was seeded with is recorded.
+            void Seed(string label, string principal, string from, string message, int? days)
+            {
+                var data = new Dictionary<string, string> { ["Message"] = message };
+                if (days is int age)
+                    data["TMStamp"] = Aged(age);
+                bool stored = plugin.Store(new OfflineIMData
+                {
+                    PrincipalID = UUID.Parse(principal),
+                    FromID = UUID.Parse(from),
+                    Data = data,
+                });
+                var step = new JsonObject
+                {
+                    ["op"] = "seed",
+                    ["label"] = label,
+                    ["principal"] = principal,
+                    ["from"] = from,
+                    ["message"] = message,
+                    ["stored"] = stored,
+                };
+                if (days is int recorded)
+                    step["days"] = recorded;
+                string[] scope = new[] { principal };
+                Rows(step, Changed(scope), scope);
+                steps.Add(step);
+            }
+
+            void Count(string label, string principal)
+            {
+                var step = new JsonObject
+                {
+                    ["op"] = "count",
+                    ["label"] = label,
+                    ["principal"] = principal,
+                    ["count"] = plugin.GetCount("PrincipalID", principal),
+                };
+                string[] scope = new[] { principal };
+                Rows(step, Changed(scope), scope);
+                steps.Add(step);
+            }
+
+            void DeleteOld(string label)
+            {
+                plugin.DeleteOld();
+                var step = new JsonObject
+                {
+                    ["op"] = "deleteold",
+                    ["label"] = label,
+                };
+                // Expiry reaches every principal, so this is the one step that
+                // snapshots the whole table.
+                Rows(step, Changed(null), null);
+                steps.Add(step);
+            }
+
+            // The form, the refusal paths and the auth check.
+            Post("no method", "PrincipalID=" + Recipient);
+            Post("unknown method", "METHOD=nope&PrincipalID=" + Recipient);
+            Post("lower case method", "METHOD=get&PrincipalID=" + Recipient);
+            Post("empty body", "");
+            Post("shard refused", "METHOD=GET&PrincipalID=" + Recipient, true);
+            Post("get without principal", "METHOD=GET");
+            Post("get bad principal", "METHOD=GET&PrincipalID=not-a-uuid");
+            Post("get braced principal", "METHOD=GET&PrincipalID={" + Recipient + "}");
+            Post("get uppercase principal", "METHOD=GET&PrincipalID=" + Recipient.ToUpperInvariant(), watch: true);
+            Post("get empty", "METHOD=GET&PrincipalID=" + Recipient, watch: true);
+
+            // Three messages to one recipient, then the cap, then delivery.
+            Post("store first", Store(Sender, "Sender", Recipient, MessageFromAgent, false, "first", "", "0,0,0"), watch: true);
+            Post("store text with markup", Store(Sender, "Sender", Recipient, MessageFromAgent, false, "second <&> é & \"quote\"", "", "0,0,0"), watch: true);
+            Post("store other sender", Store(Other, "Sender", Recipient, MessageFromAgent, false, "third", "", "0,0,0"), watch: true);
+            Post("store over cap", Store(Sender, "Sender", Recipient, MessageFromAgent, false, "one too many", "", "0,0,0"), watch: true);
+            Post("store other recipient", Store(Sender, "Sender", Other, MessageFromAgent, false, "still room", "", "0,0,0"), watch: true);
+            Count("count recipient at cap", Recipient);
+            Post("get after stores", "METHOD=GET&PrincipalID=" + Recipient, watch: true);
+            Post("get after delivery", "METHOD=GET&PrincipalID=" + Recipient, watch: true);
+            Post("store after delivery", Store(Sender, "Sender", Recipient, MessageFromAgent, false, "after delivery", "", "0,0,0"), watch: true);
+
+            // One recipient per field case, so the cap above cannot hide the
+            // stored XML each case is there to record.
+            Post("store minimal", "METHOD=STORE&ToAgentID=" + Third, watch: true);
+            Post("store group notice", Store(Other, "Sender", Grouped, GroupNotice, true, "notice", "", "0,0,0"), watch: true);
+            Post("store group invitation", Store(Other, "Sender", Offered, GroupInvitation, true, "invite", "", "0,0,0"), watch: true);
+            Post("store inventory offered", Store(Other, "Sender", Inventory, InventoryOffered, false, "offered", "", "0,0,0"), watch: true);
+            Post("store object message", Store(Other, "Sender", Object, MessageFromObject, false, "object", "", "0,0,0"), watch: true);
+            Post("store bucket", Store(Other, "Sender", Bucketed, MessageFromAgent, false, "bucket", "0a0b0c", "0,0,0"), watch: true);
+            Post("store odd bucket", Store(Other, "Sender", OddHex, MessageFromAgent, false, "odd", "zz", "0,0,0"), watch: true);
+            Post("store odd bucket length", Store(Other, "Sender", OddLength, MessageFromAgent, false, "odd", "abc", "0,0,0"), watch: true);
+            Post("store placed", Store(Other, "Sender", Placed, MessageFromAgent, false, "placed", "", "1.5,-2.25,3"), watch: true);
+            Post("store wrapping text", Store(Other, "Sender", Wrapping, MessageFromAgent, false, "line\nand\ttab", "", "0,0,0"), watch: true);
+            // The two characters XML treats awkwardly: a carriage return the
+            // writer has to escape to survive a round trip, and a control
+            // character XML 1.0 does not allow at all.
+            Post("store carriage return", Store(Other, "Sender", Carriage, MessageFromAgent, false, "a\rb", "", "0,0,0"), watch: true);
+            Post("store control character", Store(Other, "Sender", Control, MessageFromAgent, false, "a\u0001b", "", "0,0,0"), watch: true);
+            // The two positions the pinned parser reaches past an ordinary
+            // number: an overflow it turns into an infinity, and the word NaN.
+            Post("store infinite position", Store(Other, "Sender", Infinite, MessageFromAgent, false, "far", "", "1e40,0,0"), watch: true);
+            Post("store nan position", Store(Other, "Sender", Nan, MessageFromAgent, false, "nan", "", "NaN,0,0"), watch: true);
+            Post("get third", "METHOD=GET&PrincipalID=" + Third, watch: true);
+
+            // Parse failures on the store form. Each is the uncaught parse the
+            // handler's catch turns into FailureResult.
+            Post("store bad dialog", With(Third, "Dialog", "999"));
+            Post("store negative dialog", With(Third, "Dialog", "-1"));
+            Post("store bad fromgroup", With(Third, "FromGroup", "yes"));
+            Post("store bad offline", With(Third, "Offline", "x"));
+            Post("store bad estate", With(Third, "EstateID", "-1"));
+            Post("store fractional timestamp", With(Third, "Timestamp", "1.5"));
+            Post("store short position", With(Third, "Position", "1,2"));
+            Post("store bad from agent id", "METHOD=STORE&FromAgentID=not-a-uuid&ToAgentID=" + Third);
+            Post("store bad to agent id", "METHOD=STORE&ToAgentID=not-a-uuid");
+            Post("store bad session id", With(Third, "SessionID", "nope"));
+            Post("store bad region id", With(Third, "RegionID", "nope"));
+            Post("store list field", "METHOD=STORE&ToAgentID=" + Third + "&Dialog[]=0&Dialog[]=1");
+
+            // What the pinned deserializer accepts in a stored Message: another
+            // element order, an element it does not know, a field twice, and a
+            // document that names only one field.
+            Seed("seed reordered", Reordered, Sender, ReorderedXml(), null);
+            Post("get reordered", "METHOD=GET&PrincipalID=" + Reordered, watch: true);
+            Seed("seed unknown element", Unknown, Sender, UnknownXml(), null);
+            Post("get unknown element", "METHOD=GET&PrincipalID=" + Unknown, watch: true);
+            Seed("seed doubled element", Doubled, Sender, DoubledXml(), null);
+            Post("get doubled element", "METHOD=GET&PrincipalID=" + Doubled, watch: true);
+            Seed("seed sparse element", Sparse, Sender, SparseXml(), null);
+            Post("get sparse element", "METHOD=GET&PrincipalID=" + Sparse, watch: true);
+
+            // A stored Message the serializer cannot read, and the two-week expiry.
+            Seed("seed unreadable message", Other, Sender, "<GridInstantMessage", null);
+            Post("get unreadable", "METHOD=GET&PrincipalID=" + Other, watch: true);
+            Seed("seed old row", Third, Sender, "old", 15);
+            Seed("seed recent row", Third, Sender, "recent", 13);
+            Seed("seed undated row", Third, Sender, "new", null);
+            Count("count before expiry", Third);
+            DeleteOld("delete old");
+
+            // Delete removes the messages to and from a user, and nothing else.
+            Post("delete without user", "METHOD=DELETE");
+            Post("delete bad user", "METHOD=DELETE&UserID=not-a-uuid");
+            Post("delete recipient", "METHOD=DELETE&UserID=" + Recipient, watch: true);
+            Post("get recipient after delete", "METHOD=GET&PrincipalID=" + Recipient, watch: true);
+            Post("delete sender", "METHOD=DELETE&UserID=" + Sender, watch: true);
+            Post("get other after delete", "METHOD=GET&PrincipalID=" + Other, watch: true);
+            Count("count third after delete", Third);
+
+            // The connector is registered on one path. BaseHttpServer trims a
+            // trailing slash, so both of these reach the handler.
+            Post("trailing slash", Store(Other, "Sender", Third, MessageFromAgent, false, "slash", "", "0,0,0"), to: "/offlineim/", watch: true);
+            Post("sub path", Store(Other, "Sender", Third, MessageFromAgent, false, "sub", "", "0,0,0"), to: "/offlineim/extra", watch: true);
+            // Three more paths were probed and are not recorded. BaseHttpServer
+            // prefix-matches the handler key, so `/offlineimfoo` reaches the
+            // handler, and an unmatched path answers `200 text/html` with an
+            // empty body (`/noface`) or `404 text/html` (`/`). A Ferroan router
+            // serves every service on one listener and answers an unmatched path
+            // with its own 404, so neither is reproduced; the divergence is
+            // recorded in fixtures/offlineim/README.md.
+        }
+        finally
+        {
+            server.Stop();
+        }
+
+        static string With(string to, string name, string value) =>
+            "METHOD=STORE&ToAgentID=" + to + "&" + name + "=" + Uri.EscapeDataString(value);
+    }
+
+    /// One `METHOD=STORE` form with every field `OfflineIMDataUtils` reads.
+    static string Store(string from, string fromName, string to, byte dialog, bool fromGroup,
+            string message, string bucket, string position) =>
+        Form(
+            ("FromAgentID", from),
+            ("FromAgentName", fromName),
+            ("ToAgentID", to),
+            ("Dialog", dialog.ToString()),
+            ("FromGroup", fromGroup ? "True" : "False"),
+            ("Message", message),
+            ("SessionID", from),
+            ("Offline", "0"),
+            ("EstateID", "0"),
+            ("Position", position),
+            ("RegionID", from),
+            ("Timestamp", "1700000000"),
+            ("BinaryBucket", bucket));
+
+    // The four deserializer seeds. Each starts from the document the pinned
+    // serializer writes and changes exactly one thing, so a refusal means the
+    // change and not a hand-written root that the pin would never have made.
+
+    /// The document the pinned serializer writes for one message text, which
+    /// the `xml` probe in `Program.cs` reads.
+    public static string Xml(string message) => Serialize(message);
+
+    static string Serialize(string message)
+    {
+        var im = new GridInstantMessage
+        {
+            fromAgentID = Guid.Parse(Sender),
+            fromAgentName = "Sender",
+            toAgentID = Guid.Parse(Recipient),
+            dialog = MessageFromAgent,
+            fromGroup = false,
+            message = message,
+            imSessionID = Guid.Parse(Sender),
+            offline = 0,
+            Position = new Vector3(1.25f, -2.5f, 3f),
+            binaryBucket = new byte[] { 1, 2, 3 },
+            ParentEstateID = 0,
+            RegionID = Guid.Parse(Sender),
+            timestamp = 1700000000,
+        };
+        using var stream = new MemoryStream();
+        using (XmlWriter writer = Writer(stream))
+        {
+            new XmlSerializer(typeof(GridInstantMessage)).Serialize(writer, im);
+            writer.Flush();
+        }
+        return OpenSim.Framework.Util.UTF8NoBomEncoding.GetString(stream.ToArray());
+    }
+
+    static XmlWriter Writer(Stream stream) =>
+        XmlWriter.Create(stream, new XmlWriterSettings
+        {
+            Encoding = OpenSim.Framework.Util.UTF8NoBomEncoding,
+            Indent = false,
+        });
+
+    /// Writes a root back out with the declaration the serializer puts on it.
+    /// The root belongs to the document `Root` parsed, so it is imported into a
+    /// new one before it is saved.
+    static string Written(XmlElement root)
+    {
+        var xml = new XmlDocument();
+        xml.AppendChild(xml.ImportNode(root, true));
+        using var stream = new MemoryStream();
+        using (XmlWriter writer = Writer(stream))
+        {
+            xml.Save(writer);
+            writer.Flush();
+        }
+        return OpenSim.Framework.Util.UTF8NoBomEncoding.GetString(stream.ToArray());
+    }
+
+    static XmlElement Root(string document)
+    {
+        var xml = new XmlDocument();
+        xml.LoadXml(document);
+        return xml.DocumentElement;
+    }
+
+    /// The serializer's elements in the reverse of the order it writes them.
+    static string ReorderedXml()
+    {
+        XmlElement root = Root(Serialize("reordered"));
+        var children = root.ChildNodes.Cast<XmlNode>().ToList();
+        foreach (XmlNode child in children)
+            root.RemoveChild(child);
+        for (int i = children.Count - 1; i >= 0; i--)
+            root.AppendChild(children[i]);
+        return Written(root);
+    }
+
+    /// An element the pinned class has no member for.
+    static string UnknownXml()
+    {
+        XmlElement root = Root(Serialize("unknown"));
+        XmlElement extra = root.OwnerDocument.CreateElement("Extra");
+        extra.InnerText = "not a member";
+        root.AppendChild(extra);
+        return Written(root);
+    }
+
+    /// One member twice, the second with a different value, so which one wins
+    /// is recorded rather than assumed.
+    static string DoubledXml()
+    {
+        XmlElement root = Root(Serialize("doubled"));
+        XmlElement first = null;
+        foreach (XmlNode child in root.ChildNodes)
+        {
+            if (child is XmlElement element && element.Name == "message")
+            {
+                first = element;
+                break;
+            }
+        }
+        if (first == null)
+            throw new InvalidOperationException("the serialized document has no message element");
+        XmlElement second = (XmlElement)first.CloneNode(true);
+        second.InnerText = "second value";
+        root.InsertAfter(second, first);
+        return Written(root);
+    }
+
+    /// One member and nothing else.
+    static string SparseXml() =>
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+        + "<GridInstantMessage xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\""
+        + " xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">"
+        + "<message>sparse</message>"
+        + "</GridInstantMessage>";
+
+    static Reply Send(HttpClient client, uint port, string to, string body, bool shard)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:" + port + to);
+        request.Content = new StringContent(body, Encoding.UTF8, "application/x-www-form-urlencoded");
+        if (shard)
+            request.Headers.TryAddWithoutValidation("X-SecondLife-Shard", "fixture");
+        using var response = client.Send(request);
+        byte[] reply = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+        return new Reply((int)response.StatusCode, response.Content.Headers.ContentType?.ToString() ?? "", reply);
+    }
+
+    /// The principals a request is about, read from its form so a snapshot can
+    /// be scoped to them instead of copying the whole table into every step. An
+    /// empty result means the step names no principal and records no rows.
+    static string[] About(string body)
+    {
+        foreach (string name in new[] { "ToAgentID", "PrincipalID", "UserID" })
+        {
+            foreach (string pair in body.Split('&'))
+            {
+                int at = pair.IndexOf('=');
+                // String comparison in C# is ordinal, which is what the form
+                // keys are.
+                if (at < 0 || pair[..at] != name)
+                    continue;
+                string value = Uri.UnescapeDataString(pair[(at + 1)..]);
+                return Guid.TryParse(value, out Guid id) ? new[] { id.ToString() } : Array.Empty<string>();
+            }
+        }
+        return Array.Empty<string>();
+    }
+
+    /// `scope` is null for the whole table, otherwise the principals to read.
+    static JsonArray Snapshot(IOfflineIMData plugin, string[] scope)
+    {
+        var seen = new List<string[]>();
+        foreach (string field in new[] { "PrincipalID", "FromID" })
+        {
+            foreach (string principal in scope ?? Principals)
+            {
+                OfflineIMData[] rows = plugin.Get(field, principal);
+                if (rows == null)
+                    continue;
+                foreach (OfflineIMData row in rows)
+                {
+                    string message = null;
+                    if (row.Data != null)
+                        row.Data.TryGetValue("Message", out message);
+                    seen.Add(new[] { field, row.PrincipalID.ToString(), row.FromID.ToString(), message ?? "" });
+                }
+            }
+        }
+        var ordered = seen.Distinct()
+            .OrderBy(entry => entry[0], StringComparer.Ordinal)
+            .ThenBy(entry => entry[1], StringComparer.Ordinal)
+            .ThenBy(entry => entry[2], StringComparer.Ordinal)
+            .ThenBy(entry => entry[3], StringComparer.Ordinal);
+        var array = new JsonArray();
+        foreach (string[] entry in ordered)
+        {
+            array.Add(new JsonObject
+            {
+                ["field"] = entry[0],
+                ["principal"] = entry[1],
+                ["from"] = entry[2],
+                ["message"] = entry[3],
+            });
+        }
+        return array;
+    }
+
+    static string Form(params (string Name, string Value)[] fields)
+    {
+        var builder = new StringBuilder("METHOD=STORE");
+        foreach ((string name, string value) in fields)
+            builder.Append('&').Append(name).Append('=').Append(Uri.EscapeDataString(value));
+        return builder.ToString();
+    }
+
+    static string Reason(string xml)
+    {
+        int at = xml.IndexOf("<REASON>", StringComparison.Ordinal);
+        if (at < 0)
+            return "";
+        int end = xml.IndexOf("</REASON>", at, StringComparison.Ordinal);
+        return end < 0 ? "" : xml[(at + "<REASON>".Length)..end];
+    }
+
+    static string Aged(int days) =>
+        DateTime.UtcNow.AddDays(-days).ToString("yyyy-MM-dd HH:mm:ss");
+
+    static ushort FreePort()
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        return (ushort)port;
+    }
+
+    static void TryDelete(string file)
+    {
+        try { File.Delete(file); } catch (IOException) { }
+    }
+}

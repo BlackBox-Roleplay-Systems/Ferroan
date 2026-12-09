@@ -1,0 +1,372 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Data/IOfflineIMData.cs
+//   Source/OpenSim.Data.SQLite/SQLiteOfflineIMData.cs
+//   Source/OpenSim.Data.MySQL/MySQLOfflineIMData.cs
+//   Source/OpenSim.Data.PGSQL/PGSQLOfflineIMData.cs
+//   Source/OpenSim.Data.SQLite/SQLiteGenericTableHandler.cs
+//   Source/OpenSim.Data.MySQL/MySQLGenericTableHandler.cs
+//   Source/OpenSim.Data.PGSQL/PGSQLGenericTableHandler.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `im_offline` rows on SQLite, MySQL and PostgreSQL.
+//!
+//! The three pinned stores are generic table handlers over one realm, so the
+//! column list is the `OfflineIMData` declaration: `PrincipalID`, `FromID`, and
+//! the `Message` entry of its data dictionary. `ID` and `TMStamp` belong to the
+//! table and are never written here. The realm is the table name and is checked
+//! as an identifier before it reaches a statement.
+//!
+//! SQLite and MySQL write with `REPLACE INTO`, which on this table is a plain
+//! insert: both key it on `ID` alone and index the two identifier columns
+//! without a unique constraint, so there is nothing for `REPLACE` to replace.
+//! PostgreSQL runs the generic handler's update-then-insert, and its primary key
+//! is `(ID, PrincipalID, FromID)`, so the update's `WHERE` is the two identifier
+//! columns the row carries. A second message from the same sender to the same
+//! recipient therefore replaces the first on PostgreSQL and adds a row on the
+//! other two. That is the pin's behaviour, recorded in
+//! `docs/TRANQUILLITY_BUGS.md`, and this store reproduces it so a shared table
+//! and a mixed grid agree.
+//!
+//! No statement orders the rows. `GetMessages` hands them to the reply in the
+//! order the database returns, which is what the pin does and what
+//! `fixtures/offlineim` records.
+
+use ferroan_db::Pool;
+use sqlx::Row;
+use uuid::Uuid;
+
+use super::message::MESSAGE_BYTE_CAP;
+
+/// One `im_offline` row as the service reads and writes it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OfflineRow {
+    pub principal_id: Uuid,
+    pub from_id: Uuid,
+    /// The stored XML, exactly as the column holds it.
+    pub message: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("offline IM database is not sqlite, mysql or postgres")]
+    Backend,
+    #[error("offline IM database: {0}")]
+    Db(#[from] sqlx::Error),
+    #[error("offline IM row is not readable: {0}")]
+    Row(String),
+    #[error("offline IM table name is not an identifier")]
+    Realm,
+    #[error("the stored message is {got} bytes, past the {cap} byte cap")]
+    Message { cap: usize, got: usize },
+}
+
+pub struct OfflineImStore {
+    pool: Pool,
+    realm: String,
+}
+
+impl OfflineImStore {
+    pub(crate) fn pool_occupancy(&self) -> (u32, u32) {
+        self.pool.occupancy()
+    }
+
+    pub(crate) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
+    }
+
+    pub(crate) fn new(pool: Pool, realm: &str) -> Result<Self, StoreError> {
+        if !crate::sql_ident(realm) {
+            return Err(StoreError::Realm);
+        }
+        if pool.sqlite().is_none() && pool.mysql().is_none() && pool.postgres().is_none() {
+            return Err(StoreError::Backend);
+        }
+        Ok(Self {
+            pool,
+            realm: realm.to_string(),
+        })
+    }
+
+    /// `IOfflineIMData.Get("PrincipalID", principalID.ToString())`.
+    pub(crate) async fn get(&self, principal: Uuid) -> Result<Vec<OfflineRow>, StoreError> {
+        let text = principal.to_string();
+        if let Some(pool) = self.pool.postgres() {
+            let sql = format!(
+                r#"SELECT "PrincipalID", "FromID", "Message" FROM {} WHERE "PrincipalID" = $1"#,
+                self.realm
+            );
+            let rows = sqlx::query(&sql).bind(principal).fetch_all(pool).await?;
+            let mut out = Vec::with_capacity(rows.len());
+            for row in &rows {
+                out.push(OfflineRow {
+                    principal_id: row.try_get("PrincipalID").map_err(bad_row)?,
+                    from_id: row.try_get("FromID").map_err(bad_row)?,
+                    message: bounded(row.try_get::<String, _>("Message").map_err(bad_row)?)?,
+                });
+            }
+            return Ok(out);
+        }
+        if self.pool.sqlite().is_some() || self.pool.mysql().is_some() {
+            let sql = format!(
+                "SELECT `PrincipalID`, `FromID`, `Message` FROM `{}` WHERE `PrincipalID` = ?",
+                self.realm
+            );
+            // SQLite and MySQL rows are different types and sqlx ties the
+            // column decode to the concrete one, so each branch reads its own.
+            if let Some(pool) = self.pool.sqlite() {
+                let rows = sqlx::query(&sql).bind(&text).fetch_all(pool).await?;
+                let mut out = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    out.push(read_one(
+                        row.try_get::<String, _>("PrincipalID").map_err(bad_row)?,
+                        row.try_get::<String, _>("FromID").map_err(bad_row)?,
+                        row.try_get::<String, _>("Message").map_err(bad_row)?,
+                    )?);
+                }
+                return Ok(out);
+            }
+            if let Some(pool) = self.pool.mysql() {
+                let rows = sqlx::query(&sql).bind(&text).fetch_all(pool).await?;
+                let mut out = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    out.push(read_one(
+                        row.try_get::<String, _>("PrincipalID").map_err(bad_row)?,
+                        row.try_get::<String, _>("FromID").map_err(bad_row)?,
+                        row.try_get::<String, _>("Message").map_err(bad_row)?,
+                    )?);
+                }
+                return Ok(out);
+            }
+        }
+        Err(StoreError::Backend)
+    }
+
+    /// `IOfflineIMData.GetCount("PrincipalID", principalID.ToString())`.
+    pub(crate) async fn count(&self, principal: Uuid) -> Result<i64, StoreError> {
+        let text = principal.to_string();
+        if let Some(pool) = self.pool.postgres() {
+            let sql =
+                format!(r#"SELECT COUNT(*) AS kept FROM {} WHERE "PrincipalID" = $1"#, self.realm);
+            let row = sqlx::query(&sql).bind(principal).fetch_one(pool).await?;
+            return row.try_get::<i64, _>("kept").map_err(bad_row);
+        }
+        if self.pool.sqlite().is_some() || self.pool.mysql().is_some() {
+            let sql = format!("SELECT COUNT(*) AS kept FROM `{}` WHERE `PrincipalID` = ?", self.realm);
+            if let Some(pool) = self.pool.sqlite() {
+                let row = sqlx::query(&sql).bind(&text).fetch_one(pool).await?;
+                return row.try_get::<i64, _>("kept").map_err(bad_row);
+            }
+            if let Some(pool) = self.pool.mysql() {
+                let row = sqlx::query(&sql).bind(&text).fetch_one(pool).await?;
+                return row.try_get::<i64, _>("kept").map_err(bad_row);
+            }
+        }
+        Err(StoreError::Backend)
+    }
+
+    /// `IOfflineIMData.Store(data)`.
+    pub(crate) async fn store(&self, row: &OfflineRow) -> Result<bool, StoreError> {
+        let text = row.principal_id.to_string();
+        let from = row.from_id.to_string();
+        if let Some(pool) = self.pool.postgres() {
+            // PGSQLGenericTableHandler.Store updates on the columns of the
+            // realm's unique index that the row carries and inserts when that
+            // changed nothing. GetConstraints reads them from pg_index, so for
+            // im_offline they are (ID, PrincipalID, FromID); ID is not a field of
+            // OfflineIMData and so never reaches the WHERE, leaving the two
+            // identifier columns as the whole of it.
+            let update = format!(
+                r#"UPDATE {} SET "Message" = $1 WHERE "PrincipalID" = $2 AND "FromID" = $3"#,
+                self.realm
+            );
+            let changed = sqlx::query(&update)
+                .bind(&row.message)
+                .bind(row.principal_id)
+                .bind(row.from_id)
+                .execute(pool)
+                .await?
+                .rows_affected();
+            if changed > 0 {
+                return Ok(true);
+            }
+            let insert = format!(
+                r#"INSERT INTO {} ("PrincipalID","FromID","Message") VALUES ($1,$2,$3)"#,
+                self.realm
+            );
+            let inserted = sqlx::query(&insert)
+                .bind(row.principal_id)
+                .bind(row.from_id)
+                .bind(&row.message)
+                .execute(pool)
+                .await?
+                .rows_affected();
+            return Ok(inserted > 0);
+        }
+        if self.pool.sqlite().is_some() || self.pool.mysql().is_some() {
+            let sql = format!(
+                "REPLACE INTO `{}` (`PrincipalID`,`FromID`,`Message`) VALUES (?,?,?)",
+                self.realm
+            );
+            let affected = if let Some(pool) = self.pool.sqlite() {
+                sqlx::query(&sql)
+                    .bind(&text)
+                    .bind(&from)
+                    .bind(&row.message)
+                    .execute(pool)
+                    .await?
+                    .rows_affected()
+            } else if let Some(pool) = self.pool.mysql() {
+                sqlx::query(&sql)
+                    .bind(&text)
+                    .bind(&from)
+                    .bind(&row.message)
+                    .execute(pool)
+                    .await?
+                    .rows_affected()
+            } else {
+                return Err(StoreError::Backend);
+            };
+            return Ok(affected > 0);
+        }
+        Err(StoreError::Backend)
+    }
+
+    /// `IOfflineIMData.Delete(field, val)` for one of the two identifier
+    /// columns. The service names only those two, so no column name comes from
+    /// a caller.
+    pub(crate) async fn delete(&self, column: Column, value: Uuid) -> Result<bool, StoreError> {
+        let text = value.to_string();
+        if let Some(pool) = self.pool.postgres() {
+            let sql = format!(
+                r#"DELETE FROM {} WHERE "{}" = $1"#,
+                self.realm,
+                column.name()
+            );
+            let affected = sqlx::query(&sql).bind(value).execute(pool).await?.rows_affected();
+            return Ok(affected > 0);
+        }
+        if self.pool.sqlite().is_some() || self.pool.mysql().is_some() {
+            let sql =
+                format!("DELETE FROM `{}` WHERE `{}` = ?", self.realm, column.name());
+            if let Some(pool) = self.pool.sqlite() {
+                let affected = sqlx::query(&sql).bind(&text).execute(pool).await?.rows_affected();
+                return Ok(affected > 0);
+            }
+            if let Some(pool) = self.pool.mysql() {
+                let affected = sqlx::query(&sql).bind(&text).execute(pool).await?.rows_affected();
+                return Ok(affected > 0);
+            }
+        }
+        Err(StoreError::Backend)
+    }
+
+    /// `IOfflineIMData.DeleteOld()`, the two-week expiry each provider states in
+    /// its own dialect.
+    pub(crate) async fn delete_old(&self) -> Result<u64, StoreError> {
+        let sql = if self.pool.sqlite().is_some() {
+            format!(
+                "DELETE FROM `{}` WHERE TMStamp < datetime('now', '-14 days')",
+                self.realm
+            )
+        } else if self.pool.mysql().is_some() {
+            format!("DELETE FROM `{}` WHERE TMStamp < NOW() - INTERVAL 2 WEEK", self.realm)
+        } else if self.pool.postgres().is_some() {
+            format!(
+                r#"DELETE FROM {} WHERE "TMStamp" < CURRENT_DATE - INTERVAL '2 week'"#,
+                self.realm
+            )
+        } else {
+            return Err(StoreError::Backend);
+        };
+        if let Some(pool) = self.pool.sqlite() {
+            return Ok(sqlx::query(&sql).execute(pool).await?.rows_affected());
+        }
+        if let Some(pool) = self.pool.mysql() {
+            return Ok(sqlx::query(&sql).execute(pool).await?.rows_affected());
+        }
+        if let Some(pool) = self.pool.postgres() {
+            return Ok(sqlx::query(&sql).execute(pool).await?.rows_affected());
+        }
+        Err(StoreError::Backend)
+    }
+}
+
+/// The two columns `OfflineIMService` deletes by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Column {
+    Principal,
+    From,
+}
+
+impl Column {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Principal => "PrincipalID",
+            Self::From => "FromID",
+        }
+    }
+}
+
+fn bad_row(error: sqlx::Error) -> StoreError {
+    StoreError::Row(error.to_string())
+}
+
+/// One row's three columns, after the identifier check and the byte bound.
+fn read_one(principal: String, from: String, message: String) -> Result<OfflineRow, StoreError> {
+    Ok(OfflineRow {
+        principal_id: uuid_text(principal, "PrincipalID")?,
+        from_id: uuid_text(from, "FromID")?,
+        message: bounded(message)?,
+    })
+}
+
+/// A `char(36)` column on SQLite and MySQL. The pin reads it as text and runs
+/// `UUID.TryParse` on it, so surrounding spaces are the parser's, not ours.
+fn uuid_text(text: String, name: &str) -> Result<Uuid, StoreError> {
+    Uuid::parse_str(text.trim()).map_err(|error| StoreError::Row(format!("{name}: {error}")))
+}
+
+/// Bound the stored text before it is decoded or copied into a reply.
+fn bounded(message: String) -> Result<String, StoreError> {
+    if message.len() > MESSAGE_BYTE_CAP {
+        ferroan_diag::refuse(
+            ferroan_diag::OFFLINEIM_MESSAGE_BYTES,
+            ferroan_diag::Kind::Hard,
+            MESSAGE_BYTE_CAP as u64,
+            message.len() as u64,
+            "offlineim",
+        );
+        return Err(StoreError::Message {
+            cap: MESSAGE_BYTE_CAP,
+            got: message.len(),
+        });
+    }
+    Ok(message)
+}

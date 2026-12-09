@@ -4,7 +4,8 @@
 //! Grid services. This crate holds the asset service, the user-account
 //! service (including user aliases), authentication, the grid-user service,
 //! the Null, MySQL and PostgreSQL Presence stores, the agent preferences
-//! service, the raw avatar service, and the viewer bake read.
+//! service, the raw avatar service, the offline IM service, and the viewer
+//! bake read.
 //!
 //! `ferroan-robust` serves a service when its ini section is present.
 //! Inventory and the other Robust services are later work. Asset HTTP bodies
@@ -23,6 +24,7 @@ pub mod auth;
 pub mod avatar;
 pub mod bakes;
 pub mod griduser;
+pub mod offlineim;
 pub mod presence;
 
 #[cfg(test)]
@@ -35,6 +37,7 @@ pub use appearance::{AppearanceHttp, AppearanceRoute};
 pub use auth::{AuthError, AuthHttp, authorization_router, open_authorization};
 pub use avatar::AvatarHttp;
 pub use griduser::GridUserHttp;
+pub use offlineim::{OfflineImError, OfflineImHttp};
 pub use presence::PresenceHttp;
 
 pub use asset::{

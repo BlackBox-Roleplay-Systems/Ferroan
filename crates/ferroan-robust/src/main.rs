@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The grid-services process. This build listens for the asset, user-account,
-//! user-alias, authentication, authorization, avatar, agent-preferences and
-//! grid-user routes whose ini sections are present. It also serves the
-//! configured XBakes connector on this listener. When the appearance connector
-//! is selected, the viewer bake read is served on the connector's public port.
+//! user-alias, authentication, authorization, avatar, agent-preferences,
+//! grid-user and offline IM routes whose ini sections are present. It also
+//! serves the configured XBakes connector on this listener. When the appearance
+//! connector is selected, the viewer bake read is served on the connector's
+//! public port. The offline IM route is the exception: a `[Messaging]` section
+//! is in the shipped ini whether or not the service runs, so `POST /offlineim`
+//! is mounted only when a `[ServiceList]` or `[Startup] ServiceConnectors` entry
+//! names `OfflineIMServiceRobustConnector`.
 //! A port of 0, or `[Network] port`, shares this listener. Any other port is
 //! its own listener, and `GET /texture` is not mounted here.
 //!
@@ -21,9 +25,11 @@
 //! version 3. A grid-user database must already be a GridUserStore: SQLite
 //! version 1, MySQL version 2, or PostgreSQL version 2. An agent preferences
 //! database must already be AgentPrefs: SQLite version 2, MySQL version 1, or
-//! PostgreSQL version 1. This program does not create or migrate those files. User aliases need a table the pin does not
-//! ship for SQLite; the process refuses to start that section until the table
-//! exists. Authorization does not open a database.
+//! PostgreSQL version 1. An offline IM database must already be an IM_Store:
+//! SQLite version 1, MySQL version 5, or PostgreSQL version 3. This program
+//! does not create or migrate those files. User aliases need a table the pin
+//! does not ship for SQLite; the process refuses to start that section until
+//! the table exists. Authorization does not open a database.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -35,7 +41,7 @@ use ferroan_config::GridLoad;
 use ferroan_services::bakes::Bakes;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
-    GridUserHttp, PresenceHttp, authorization_router, listen_address, network_port,
+    GridUserHttp, OfflineImHttp, PresenceHttp, authorization_router, listen_address, network_port,
     open_authorization,
 };
 
@@ -97,6 +103,9 @@ fn run() -> Result<(), String> {
         let agentprefs = config
             .section_names()
             .any(|name| name == "AgentPreferencesService");
+        // The pin loads this connector from a [ServiceList] entry, which the
+        // shipped ini has commented out, so the section is not the gate.
+        let offlineim = OfflineImHttp::selected(config);
         if !presence
             && !assets
             && !accounts
@@ -106,11 +115,12 @@ fn run() -> Result<(), String> {
             && !griduser
             && !avatars
             && !agentprefs
+            && !offlineim
             && bakes.is_none()
             && appearance.is_none()
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService or GridUserService section"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService or GridUserService section, and no [ServiceList] OfflineIMServiceConnector entry"
                     .to_string(),
             );
         }
@@ -213,6 +223,14 @@ fn run() -> Result<(), String> {
             pools = pools.agentprefs(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: agent preferences service on {listen}:{port}");
+        }
+        if offlineim {
+            let http = OfflineImHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.offlineim(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: offline IM service on {listen}:{port}");
         }
         if let Some(console) = log_guard.console_router() {
             router = router.merge(console);

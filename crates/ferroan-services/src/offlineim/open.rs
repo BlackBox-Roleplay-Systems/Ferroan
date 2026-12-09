@@ -1,0 +1,184 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Addons/OpenSim.Addons.OfflineIM/Service/OfflineIMService.cs
+//   Addons/OpenSim.Addons.OfflineIM/Remote/OfflineIMServiceRobustConnector.cs
+//   Source/OpenSim.Framework/ServiceAuth/ServiceAuth.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `[Messaging]` and `[DatabaseService]` keys `ferroan-robust` reads.
+//!
+//! `OfflineIMService`'s constructor reads `[DatabaseService]` first and then
+//! lets every key `[Messaging]` names override it, including an empty one:
+//! Nini's `GetString(key, current)` falls back only when the key is absent.
+//! `Realm` defaults to `im_offline` and `MaxOfflineIMs` to 25, and both are
+//! read from `[Messaging]` alone. An empty provider is the pin's
+//! "No StorageProvider configured".
+//!
+//! The service auth comes from `ServiceAuth.Create(config, "Messaging")`, which
+//! reads `AllowllHTTPRequestIn` from `[Network]` and then `[Messaging]`. As in
+//! the other services here, `https_main` and an `AuthType` this build does not
+//! implement refuse to start rather than being ignored.
+//!
+//! The first service this process opens runs `DeleteOld`, the two-week expiry,
+//! because the pin's `m_Initialized` is static. A store that fails leaves the
+//! flag clear, as the pin's does when `DeleteOld` throws.
+
+use ferroan_config::Config;
+use ferroan_db::{Backend, Pool};
+
+use super::http::OfflineImHttp;
+use super::service::OfflineImService;
+use super::store::OfflineImStore;
+
+#[derive(Debug, thiserror::Error)]
+pub enum OfflineImError {
+    #[error("{0}")]
+    Config(&'static str),
+    #[error("{0}")]
+    Message(String),
+    #[error(transparent)]
+    Db(#[from] ferroan_db::DbError),
+}
+
+const SECTION: &str = "Messaging";
+const DATABASE_SECTION: &str = "DatabaseService";
+const DEFAULT_REALM: &str = "im_offline";
+const DEFAULT_MAX: i64 = 25;
+/// The section the pin's connector list lives in.
+const SERVICE_LIST: &str = "ServiceList";
+/// The connector the pin loads from that list, DLL and class as the ini names it.
+const CONNECTOR: &str = "OpenSim.Addons.OfflineIM.dll:OfflineIMServiceRobustConnector";
+
+impl OfflineImHttp {
+    /// Whether this process should serve `POST /offlineim`.
+    ///
+    /// The pin loads `OfflineIMServiceRobustConnector` from a `[ServiceList]` or
+    /// `[Startup] ServiceConnectors` entry, and the shipped ini has that entry
+    /// commented out. `[Messaging]` is in the shipped ini whether or not the
+    /// connector is listed, so its presence is not the gate.
+    pub fn selected(config: &Config) -> bool {
+        let startup = config.get("Startup", "ServiceConnectors");
+        let has_list = config.section_names().any(|name| name == SERVICE_LIST);
+        if startup.is_none() && !has_list {
+            return false;
+        }
+        startup
+            .into_iter()
+            .chain(config.keys(SERVICE_LIST).map(|(_, value)| value))
+            .flat_map(|list| list.split([',', ' ', '\n', '\r', '\t']))
+            .filter(|entry| !entry.is_empty())
+            // One entry is `[section@]port/DLL:Class`, so only the part after
+            // the first slash names the class. Matching the whole entry would
+            // let a longer class name ending in the same words select the route.
+            .map(|entry| match entry.split_once('/') {
+                Some((_, module)) => module,
+                None => entry,
+            })
+            .any(|module| module == CONNECTOR)
+    }
+
+    pub async fn open(config: &Config) -> Result<Self, OfflineImError> {
+        // [DatabaseService], then every key [Messaging] names.
+        let mut provider = config
+            .get(DATABASE_SECTION, "StorageProvider")
+            .unwrap_or("")
+            .to_string();
+        let mut connection = config
+            .get(DATABASE_SECTION, "ConnectionString")
+            .unwrap_or("")
+            .to_string();
+        if let Some(text) = config.get(SECTION, "StorageProvider") {
+            provider = text.to_string();
+        }
+        if let Some(text) = config.get(SECTION, "ConnectionString") {
+            connection = text.to_string();
+        }
+        let realm = config.get(SECTION, "Realm").unwrap_or(DEFAULT_REALM);
+        let max = match config.get(SECTION, "MaxOfflineIMs") {
+            Some(text) => parse_max(text)?,
+            None => DEFAULT_MAX,
+        };
+        if provider.is_empty() {
+            return Err(OfflineImError::Config("No StorageProvider configured"));
+        }
+        if connection.is_empty() {
+            return Err(OfflineImError::Config("No ConnectionString configured"));
+        }
+        crate::auth::refuse_transport(config, SECTION)
+            .map_err(|error| OfflineImError::Message(error.to_string()))?;
+        let backend = backend_of(&provider)?;
+        let pool = Pool::open(backend, &connection, &["IM_Store"]).await?;
+        let store = OfflineImStore::new(pool, realm)
+            .map_err(|error| OfflineImError::Message(error.to_string()))?;
+        let service = OfflineImService::new(store, max);
+        if !DELETE_OLD_RUN.load(std::sync::atomic::Ordering::SeqCst) {
+            // OfflineIMService runs DeleteOld on the first construction of the
+            // process and only then sets its static flag.
+            service
+                .delete_old()
+                .await
+                .map_err(|error| OfflineImError::Message(error.to_string()))?;
+            DELETE_OLD_RUN.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(Self::new(
+            service,
+            !crate::auth::config_bool_either(config, SECTION, "AllowllHTTPRequestIn", false)
+                .map_err(|error| OfflineImError::Message(error.to_string()))?,
+        ))
+    }
+}
+
+/// The pin's `m_Initialized`: the two-week expiry runs once per process.
+static DELETE_OLD_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `[Messaging] MaxOfflineIMs`. Nini's `GetInt` on a value that is not a number
+/// was not established at the pin; Ferroan refuses to start rather than guess
+/// between the default and an exception. A negative value is kept, as the pin
+/// keeps it: every store is then refused at the cap.
+fn parse_max(text: &str) -> Result<i64, OfflineImError> {
+    text.trim()
+        .parse::<i64>()
+        .map_err(|_| {
+            OfflineImError::Message("Messaging MaxOfflineIMs is not a whole number".to_string())
+        })
+}
+
+fn backend_of(provider: &str) -> Result<Backend, OfflineImError> {
+    if provider.contains("SQLite") {
+        Ok(Backend::Sqlite)
+    } else if provider.contains("MySQL") {
+        Ok(Backend::Mysql)
+    } else if provider.contains("PGSQL") || provider.contains("Postgres") {
+        Ok(Backend::Postgres)
+    } else {
+        Err(OfflineImError::Config(
+            "this offline IM service opens SQLite, MySQL and PostgreSQL stores",
+        ))
+    }
+}
