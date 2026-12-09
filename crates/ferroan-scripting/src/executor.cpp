@@ -4221,6 +4221,18 @@ bool lsl_element_text(lua_State *L, int index, std::string *out) {
         // compressed bytes as text would be wrong twice over: they are not
         // text, and they stop at the first NUL, which a key such as
         // 00000000-0000-0000-0000-000000002222 begins with.
+        //
+        // The sixteen-byte read below is bounded by the engine's own
+        // construction rather than by a length this code can check. Every call
+        // that passes `compressed` as true to `push_uuid_common` passes
+        // `UUID_BYTES` (16) as the length (`llsl.cpp` 148, 164, 173, 1228,
+        // 1237, 1245), and the one call that passes an arbitrary length passes
+        // false (1252), so a compact key always holds exactly those sixteen
+        // bytes. The public API offers no length for a userdata — `luaSL_checkuuid`
+        // returns the stored bytes and the flag, and nothing else — so there is
+        // no second source to check it against here. A Lua string carries a
+        // trailing NUL, which makes the buffer seventeen bytes and the read
+        // inside it. docs/found/Q356.md records this.
         bool compressed = false;
         const char *text = luaSL_checkuuid(L, index, &compressed);
         if (text == nullptr) {
