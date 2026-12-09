@@ -84,6 +84,18 @@ internal static partial class Program
         ("find_negative_text", $"llListFindList([-1.5], [\"-1.5\"])"),
         ("find_exponential_text", $"llListFindList([-0.00001], [\"-1E-05\"])"),
         ("find_padded_text", $"llListFindList([123456789.0], [\"123456790\"])"),
+        // The two notation boundaries and the zero-padding branch behind the
+        // lower one, each asked for the text .NET 10 writes. 0.5 and 0.0001
+        // are fixed with nothing before the point — the second is the last
+        // decimal exponent the fixed rule keeps — and 100000000 is the last
+        // exponent it keeps while 1000000000 is the first it does not, which is
+        // the only case that reaches the exponent's '+' sign. Without these four
+        // a formatter that lost the zero padding, the sign or either threshold
+        // would still match the recording.
+        ("find_fixed_below_one", "llListFindList([0.5], [\"0.5\"])"),
+        ("find_fixed_four_places", "llListFindList([0.0001], [\"0.0001\"])"),
+        ("find_fixed_upper_bound", "llListFindList([100000000.0], [\"100000000\"])"),
+        ("find_exponential_upper_bound", "llListFindList([1000000000.0], [\"1E+09\"])"),
         // A key element is the pin's UUID text. The engine stores a key as the
         // 16 compact bytes when its string parses as a UUID and as the stored
         // text otherwise (llsl.cpp 1231-1252), so the pair case alone would

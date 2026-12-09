@@ -15,6 +15,10 @@ default
         llSay(0, "find_negative_text " + (string)(llListFindList([-1.5], ["-1.5"])));
         llSay(0, "find_exponential_text " + (string)(llListFindList([-0.00001], ["-1E-05"])));
         llSay(0, "find_padded_text " + (string)(llListFindList([123456789.0], ["123456790"])));
+        llSay(0, "find_fixed_below_one " + (string)(llListFindList([0.5], ["0.5"])));
+        llSay(0, "find_fixed_four_places " + (string)(llListFindList([0.0001], ["0.0001"])));
+        llSay(0, "find_fixed_upper_bound " + (string)(llListFindList([100000000.0], ["100000000"])));
+        llSay(0, "find_exponential_upper_bound " + (string)(llListFindList([1000000000.0], ["1E+09"])));
         llSay(0, "find_key_pair " + (string)(llListFindList([(key)"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f", 1], [(key)"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f"])));
         llSay(0, "find_key_text_lower " + (string)(llListFindList([(key)"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f"], ["67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f"])));
         llSay(0, "find_key_text_upper " + (string)(llListFindList([(key)"67453df5-b1a1-4c75-9e0f-0a1b2c3d4e5f"], ["67453DF5-B1A1-4C75-9E0F-0A1B2C3D4E5F"])));
