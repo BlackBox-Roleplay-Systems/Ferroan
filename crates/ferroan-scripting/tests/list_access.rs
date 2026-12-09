@@ -16,7 +16,10 @@
 //! scheduled quanta entry sees them through `llcompat` beside the engine's
 //! own `ll` natives. The FormatException edge the recording leaves out (the
 //! leading-space hex the pin's `CastToInt` cannot answer) is run to the
-//! script's death on both entries, with the pin's message text.
+//! script's death on both entries, with the pin's message text. The bare-dot
+//! tuple part — one the pin's parse fails for a mantissa with no digit — is
+//! probed on the default entry to the zero vector the pin's `GetVector3Item`
+//! keeps, the shape the recording's own bad-string cases (`vec_at_5`) carry.
 //!
 //! The osListAs* half of the row waits on the Q418 OSSL routing; when it
 //! lands, its recording joins this one and the digest moves with it.
@@ -442,5 +445,32 @@ fn the_format_exception_edge_stops_the_script_with_the_pins_message() {
         Ok(other) => panic!("the first note is not the say before the kill: {other:?}"),
         Err(error) => panic!("no say note arrived: {error}"),
     }
+    worker.stop().unwrap();
+}
+
+/// The bare-dot tuple part, probed end to end: the pin's part parse fails a
+/// part whose mantissa carries no digit — measured on its own methods at the
+/// pin, "." "-." "+." ".e5" and the Unicode-digit forms all fail while ".5",
+/// "5." and "5.e5" parse — so `GetVector3Item` (LSLList.cs 345-366) keeps
+/// `Vector3.Zero` for the whole string and the cast says the zero form the
+/// recording's bad-string cases carry. Without the digit guard in
+/// `try_parse_framework_single` the part parsed as 0 and the say carried
+/// `<0.00000, 2.00000, 3.00000>`. docs/found/Q354.md records the fix.
+#[test]
+fn a_bare_dot_tuple_part_says_the_pins_zero_vector() {
+    let source = b"default {\n\
+                   state_entry() {\n\
+                   llSay(0, (string)llList2Vector([\"., 2, 3\"], 0));\n\
+                   }\n\
+                   }";
+    let mut worker = ScriptThread::start().unwrap();
+    let run = worker.run_script_says(source, true).unwrap();
+    assert!(run.fault.is_none(), "the probe faulted: {:?}", run.fault);
+    assert_eq!(run.says.len(), 1, "the probe said {:?}", run.says);
+    assert_eq!(
+        String::from_utf8_lossy(&run.says[0].message),
+        "<0.00000, 0.00000, 0.00000>",
+        "the bare-dot part did not say the pin's zero vector"
+    );
     worker.stop().unwrap();
 }

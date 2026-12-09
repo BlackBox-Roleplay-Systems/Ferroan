@@ -877,6 +877,19 @@ fn try_parse_framework_single(part: &str) -> Option<f32> {
     if t.is_empty() {
         return None;
     }
+    // The pin's parse requires a digit in the mantissa — the text before the
+    // first 'e'/'E': measured on its own methods at the pin, ".", "-.", "+.",
+    // ".e5", ".E5", "-.e5", "e5" and the Unicode-digit forms all fail
+    // `double.TryParse`, while ".5", "5." and "5.e5" carry a digit there. A
+    // digit in the exponent alone does not do: ".e5" carries the '5' and
+    // still fails, and [`normalize_float_text`]'s zero insertion would read
+    // it as "0.e5" and answer 0 where the pin keeps its failure value (the
+    // zero vector or the identity). Rust's parse reads no digit but an ASCII
+    // one, so the ASCII test states the pin's requirement.
+    let end = t.find(['e', 'E']).unwrap_or(t.len());
+    if !t[..end].bytes().any(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let normalized = normalize_float_text(t);
     let d = normalized.parse::<f64>().ok()?;
     let f = d as f32;
@@ -1539,6 +1552,21 @@ mod tests {
         assert_eq!(try_parse_lsl_vector(""), None);
         assert_eq!(try_parse_lsl_vector(",, "), None);
         assert_eq!(try_parse_lsl_vector("<<1>>,,2,,3"), None);
+        // The parts the pin's parse fails for a mantissa with no digit in it
+        // (measured on its own methods): the bare dot and the dot before an
+        // exponent. The zero insertion the normalizer does would have
+        // answered 0 for them without the digit guard.
+        assert_eq!(try_parse_lsl_vector("<., 2, 3>"), None);
+        assert_eq!(try_parse_lsl_vector("<-, 0, 0>"), None);
+        assert_eq!(try_parse_lsl_vector("<.e5, 0, 0>"), None);
+        assert_eq!(try_parse_lsl_vector("<-.e5, 0, 0>"), None);
+        // The dot shapes the pin does take carry a digit and still parse.
+        assert_eq!(try_parse_lsl_vector("<.5, 2, 3>"), Some([0.5, 2.0, 3.0]));
+        assert_eq!(try_parse_lsl_vector("<5., 0, 0>"), Some([5.0, 0.0, 0.0]));
+        assert_eq!(
+            try_parse_lsl_vector("<5.e5, 0, 0>"),
+            Some([500000.0, 0.0, 0.0])
+        );
         // The letters the Framework parse refuses, hex included.
         assert_eq!(try_parse_lsl_vector("<0x10, 0, 0>"), None);
         assert_eq!(try_parse_lsl_vector("<1inf, 0, 0>"), None);
@@ -1603,6 +1631,11 @@ mod tests {
         assert_eq!(try_parse_lsl_rotation("<1, 2, 3, >"), None);
         assert_eq!(try_parse_lsl_rotation("<1, 2, 3, x>"), None);
         assert_eq!(try_parse_lsl_rotation("<1e39, 0, 0, 0>"), None);
+        // The mantissa-less parts fail the same way as in the vector parse,
+        // and a fourth part with none fails where the third would not be read.
+        assert_eq!(try_parse_lsl_rotation("<., 0, 0>"), None);
+        assert_eq!(try_parse_lsl_rotation("<.e5, 0, 0>"), None);
+        assert_eq!(try_parse_lsl_rotation("<0, 0, 0, .>"), None);
     }
 
     /// The six-digit joins `GetLSLStringItem` reads (LSLList.cs 447-456):
