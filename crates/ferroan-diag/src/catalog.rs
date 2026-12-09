@@ -293,3 +293,5 @@ pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
 
 /// Bytes in one stored offline IM `Message` column that `METHOD=GET` reads back.
 pub const OFFLINEIM_MESSAGE_BYTES: &str = "offlineim.message-bytes";
+/// Rows `METHOD=GET` holds for one principal at a time.
+pub const OFFLINEIM_ROWS: &str = "offlineim.rows";

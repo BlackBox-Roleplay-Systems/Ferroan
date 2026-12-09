@@ -64,6 +64,15 @@ use uuid::Uuid;
 
 use super::message::MESSAGE_BYTE_CAP;
 
+/// Rows one `METHOD=GET` holds for a principal. The pin reads every row the
+/// table holds for that principal and builds the reply from all of them, so the
+/// count reaches the allocation, the decode loop and the reply length unbounded.
+/// Ferroan refuses past this, as `avatar.rows` and `groups.membership-rows` do.
+/// Every write the service makes is already past it by `[Messaging]
+/// MaxOfflineIMs`, which defaults to 25, so it fires only on rows another writer
+/// left.
+const MAX_ROWS: usize = ferroan_http::MAX_FIELDS;
+
 /// One `im_offline` row as the service reads and writes it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OfflineRow {
@@ -85,6 +94,8 @@ pub enum StoreError {
     Realm,
     #[error("the stored message is {got} bytes, past the {cap} byte cap")]
     Message { cap: usize, got: usize },
+    #[error("one principal holds {got} messages, past the {cap} message cap")]
+    Rows { cap: usize, got: usize },
 }
 
 pub struct OfflineImStore {
@@ -115,12 +126,16 @@ impl OfflineImStore {
     }
 
     /// `IOfflineIMData.Get("PrincipalID", principalID.ToString())`.
+    ///
+    /// The query asks for one row more than [`MAX_ROWS`] allows so that the
+    /// refusal below can report what the table actually held.
     pub(crate) async fn get(&self, principal: Uuid) -> Result<Vec<OfflineRow>, StoreError> {
         let text = principal.to_string();
         if let Some(pool) = self.pool.postgres() {
             let sql = format!(
-                r#"SELECT "PrincipalID", "FromID", "Message" FROM {} WHERE "PrincipalID" = $1"#,
-                self.realm
+                r#"SELECT "PrincipalID", "FromID", "Message" FROM {} WHERE "PrincipalID" = $1 LIMIT {}"#,
+                self.realm,
+                MAX_ROWS + 1
             );
             let rows = sqlx::query(&sql).bind(principal).fetch_all(pool).await?;
             let mut out = Vec::with_capacity(rows.len());
@@ -131,12 +146,13 @@ impl OfflineImStore {
                     message: bounded(row.try_get::<String, _>("Message").map_err(bad_row)?)?,
                 });
             }
-            return Ok(out);
+            return bounded_rows(out);
         }
         if self.pool.sqlite().is_some() || self.pool.mysql().is_some() {
             let sql = format!(
-                "SELECT `PrincipalID`, `FromID`, `Message` FROM `{}` WHERE `PrincipalID` = ?",
-                self.realm
+                "SELECT `PrincipalID`, `FromID`, `Message` FROM `{}` WHERE `PrincipalID` = ? LIMIT {}",
+                self.realm,
+                MAX_ROWS + 1
             );
             // SQLite and MySQL rows are different types and sqlx ties the
             // column decode to the concrete one, so each branch reads its own.
@@ -150,7 +166,7 @@ impl OfflineImStore {
                         row.try_get::<String, _>("Message").map_err(bad_row)?,
                     )?);
                 }
-                return Ok(out);
+                return bounded_rows(out);
             }
             if let Some(pool) = self.pool.mysql() {
                 let rows = sqlx::query(&sql).bind(&text).fetch_all(pool).await?;
@@ -162,7 +178,7 @@ impl OfflineImStore {
                         row.try_get::<String, _>("Message").map_err(bad_row)?,
                     )?);
                 }
-                return Ok(out);
+                return bounded_rows(out);
             }
         }
         Err(StoreError::Backend)
@@ -370,6 +386,24 @@ fn read_one(principal: String, from: String, message: String) -> Result<OfflineR
 /// `UUID.TryParse` on it, so surrounding spaces are the parser's, not ours.
 fn uuid_text(text: String, name: &str) -> Result<Uuid, StoreError> {
     Uuid::parse_str(text.trim()).map_err(|error| StoreError::Row(format!("{name}: {error}")))
+}
+
+/// Bound the rows one principal holds before they are copied into a reply.
+fn bounded_rows(out: Vec<OfflineRow>) -> Result<Vec<OfflineRow>, StoreError> {
+    if out.len() > MAX_ROWS {
+        ferroan_diag::refuse(
+            ferroan_diag::OFFLINEIM_ROWS,
+            ferroan_diag::Kind::Hard,
+            MAX_ROWS as u64,
+            out.len() as u64,
+            "offlineim",
+        );
+        return Err(StoreError::Rows {
+            cap: MAX_ROWS,
+            got: out.len(),
+        });
+    }
+    Ok(out)
 }
 
 /// Bound the stored text before it is decoded or copied into a reply.

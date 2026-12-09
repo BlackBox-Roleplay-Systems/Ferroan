@@ -44,7 +44,7 @@ use super::http::OfflineImHttp;
 use super::message::{MESSAGE_BYTE_CAP, StoredMessage, decode, encode};
 use super::open::OfflineImError;
 use super::service::{AT_CAP, OfflineImService};
-use super::store::{Column, OfflineImStore, OfflineRow};
+use super::store::{Column, OfflineImStore, OfflineRow, StoreError};
 
 /// The migration resource the pin's three offline IM stores name.
 const STORE: &str = "IM_Store";
@@ -750,6 +750,44 @@ fn decode_refuses_what_the_serializer_refuses() {
     assert!(decode(&huge).is_err());
 }
 
+/// The widest body the HTTP layer admits, in the shape that grows furthest in
+/// the column.
+///
+/// A raw `&` cannot reach a value: `parse_query` splits on `&` before it
+/// decodes, so an ampersand arrives as `%26`, three body bytes for five column
+/// bytes. A raw `<` or `>` arrives as one body byte and the pinned writer
+/// escapes it to four. The column is therefore at most four times the body
+/// plus the envelope the writer opens and closes the document with, and the cap
+/// has to carry that envelope: a row the service wrote and then refused to read
+/// stays in the table until the two-week expiry removes it, and every `GET` for
+/// that principal fails while it is there.
+#[test]
+fn the_largest_admitted_body_stays_under_the_cap() {
+    let head = format!("METHOD=STORE&FromAgentID={SENDER}&ToAgentID={RECIPIENT}&Message=");
+    let body = format!(
+        "{head}{}",
+        "<".repeat(ferroan_http::MAX_QUERY_BYTES - head.len())
+    );
+    assert_eq!(body.len(), ferroan_http::MAX_QUERY_BYTES);
+
+    let fields = ferroan_http::parse_query_string(&body).expect("the body parses");
+    let message = StoredMessage::from_fields(&fields).expect("the message parses");
+    let text = encode(&message).expect("the writer accepts it");
+    assert!(
+        text.len() <= MESSAGE_BYTE_CAP,
+        "the widest admitted body writes {} bytes, past the {MESSAGE_BYTE_CAP} byte cap",
+        text.len()
+    );
+    // The reader the store bounds reads the same text back.
+    assert_eq!(
+        decode(&text)
+            .expect("the reader reads it back")
+            .message
+            .len(),
+        message.message.len()
+    );
+}
+
 #[test]
 fn reply_fields_are_the_thirteen_the_pin_builds() {
     let mut message = StoredMessage::default();
@@ -1267,4 +1305,84 @@ async fn a_shard_header_is_refused_unless_messaging_allows_it() {
     assert_eq!(response.status(), StatusCode::OK);
     assert!(contains(&bytes(response).await, "<RESULT"));
     closer.close().await;
+}
+
+/// A body past `http.query-bytes` is 413, which Tranquillity does not do: the
+/// pin reads the whole body and then fails to parse it. The refusal is before
+/// the dispatch, so no row reaches the table.
+#[tokio::test]
+async fn an_oversized_body_is_413_and_writes_no_row() {
+    let (_dir, path) = sqlite_copy();
+    let base = database_service(&path);
+    let body = format!(
+        "METHOD=STORE&ToAgentID={RECIPIENT}&Message={}",
+        "x".repeat(ferroan_http::MAX_QUERY_BYTES)
+    );
+    assert!(body.len() > ferroan_http::MAX_QUERY_BYTES);
+
+    let http = OfflineImHttp::open(&ini(&format!("{base}[Messaging]\n")))
+        .await
+        .expect("open");
+    let closer = http.closer();
+    let response = http
+        .into_router()
+        .oneshot(post("/offlineim", &body, false))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "text/plain");
+    assert!(bytes(response).await.is_empty());
+    closer.close().await;
+
+    let second = open_pool(&path).await;
+    let held: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM `{REALM}` WHERE `PrincipalID` = ?"
+    ))
+    .bind(RECIPIENT)
+    .fetch_one(second.sqlite().expect("sqlite"))
+    .await
+    .expect("count");
+    assert_eq!(held, 0);
+}
+
+/// The row cap on the read. Every write the service makes is inside it, because
+/// `[Messaging] MaxOfflineIMs` defaults to 25, so only another writer can pass
+/// it. The refusal leaves the rows where they are, and the count is not bounded
+/// by the read cap.
+#[tokio::test]
+async fn rows_past_the_cap_are_refused() {
+    let (_dir, pool, path) = open_sqlite().await;
+    let store = OfflineImStore::new(pool, REALM).expect("store");
+    let recipient = Uuid::parse_str(RECIPIENT).expect("recipient");
+    let past = ferroan_http::MAX_FIELDS + 1;
+
+    // One statement rather than `past` round trips, which would make the test
+    // the slowest thing in the suite. `Pool` is not `Clone`, so the seed takes a
+    // second connection on the same file, as the count and expiry steps do. The
+    // CTE emits its anchor and one row per step, so this seeds one row more than
+    // the cap: the table really holds past it, and the refusal below is the read
+    // stopping at the cap rather than the table ending there.
+    let sql = format!(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < {past}) \
+         REPLACE INTO `{REALM}` (`PrincipalID`,`FromID`,`Message`) \
+         SELECT ?, ?, 'message ' || i FROM n"
+    );
+    let seeder = open_pool(&path).await;
+    sqlx::query(&sql)
+        .bind(RECIPIENT)
+        .bind(SENDER)
+        .execute(seeder.sqlite().expect("sqlite"))
+        .await
+        .expect("seed");
+
+    let error = store.get(recipient).await.expect_err("past the cap");
+    assert!(
+        matches!(error, StoreError::Rows { cap, got }
+            if cap == ferroan_http::MAX_FIELDS && got == past),
+        "{error:?}"
+    );
+    assert_eq!(
+        store.count(recipient).await.expect("count"),
+        (past + 1) as i64
+    );
 }

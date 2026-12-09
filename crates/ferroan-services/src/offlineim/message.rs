@@ -50,13 +50,17 @@ use uuid::Uuid;
 
 /// The largest stored `Message` text this service reads back.
 ///
-/// A `STORE` body is already bounded by `ferroan_http::MAX_QUERY_BYTES`. The
-/// serializer that produced the column escapes `&`, `<` and `>`, which is three
-/// times at most, and base64-encodes the bucket, which is four thirds, so four
-/// times the request bound is what one admitted request can write. A row longer
-/// than that was not written by this service and is refused before it is
-/// decoded or copied into a reply.
-pub const MESSAGE_BYTE_CAP: usize = 4 * ferroan_http::MAX_QUERY_BYTES;
+/// A `STORE` body is already bounded by `ferroan_http::MAX_QUERY_BYTES`, and a
+/// raw `&` cannot reach a value: the parser splits on `&` before it decodes, so
+/// an ampersand arrives as `%26`, three body bytes for five column bytes. A raw
+/// `<` or `>` arrives as one body byte and the writer escapes it to four, which
+/// is the widest growth any field makes; the base64 bucket shrinks against the
+/// hex the body carried and every other field is fixed width or numeric. The
+/// column is therefore at most four times the body plus the envelope the writer
+/// opens and closes the document with, and five times the request bound carries
+/// that with room. A row longer than this was not written by this service and is
+/// refused before it is decoded or copied into a reply.
+pub const MESSAGE_BYTE_CAP: usize = 5 * ferroan_http::MAX_QUERY_BYTES;
 
 /// One `GridInstantMessage`, as `OfflineIMDataUtils` builds it from a form or
 /// as the stored XML holds it.
