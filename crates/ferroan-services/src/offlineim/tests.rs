@@ -1032,6 +1032,103 @@ async fn the_bytes_one_read_returns_are_bounded() {
     );
 }
 
+/// A `STORE` that would take one principal past the aggregate the read bounds.
+///
+/// `offlineim.get-bytes` sits on the read, and the write that fills a principal
+/// is the only other thing that moves that number, so `store_message` refuses a
+/// message that would cross it. Twelve rows at the per-row cap leave 4,194,304
+/// bytes under the 64 MiB aggregate and the widest body the HTTP layer admits
+/// writes 4,194,477 — 173 bytes more. A message that leaves the total under the
+/// bound is still accepted, so the guard is on the total and not on the
+/// principal being full. The pin reads every row and has no aggregate bound, so
+/// what this reproduces is Ferroan's own two halves agreeing on one number and
+/// not the reference.
+#[tokio::test]
+async fn a_store_past_the_aggregate_is_refused_before_it_writes() {
+    let _readout = READOUT.lock().await;
+    let world = sqlite_world(Some(25), &principals()).await;
+    let Source::Sqlite(path) = &world.source else {
+        panic!("this test seeds a SQLite file");
+    };
+    let recipient = uuid(RECIPIENT);
+
+    // Twelve rows at the per-row cap in one statement, as the read's own bound
+    // test does. They are written straight into the table because no admitted
+    // request can produce twelve of them: the widest one writes 4,194,477 bytes.
+    let huge = "x".repeat(MESSAGE_BYTE_CAP);
+    // The CTE emits its anchor and one row per step, so `i < 11` seeds twelve.
+    let steps = 11i64;
+    let seeded = steps + 1;
+    let sql = format!(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < {steps}) \
+         REPLACE INTO `{REALM}` (`PrincipalID`,`FromID`,`Message`) SELECT ?, ?, ? FROM n"
+    );
+    let seeder = open_pool(path).await;
+    sqlx::query(&sql)
+        .bind(RECIPIENT)
+        .bind(SENDER)
+        .bind(&huge)
+        .execute(seeder.sqlite().expect("sqlite"))
+        .await
+        .expect("seed");
+    seeder.closer().close().await;
+    assert_eq!(
+        world
+            .store()
+            .stored_bytes(recipient)
+            .await
+            .expect("the seeded total"),
+        seeded * MESSAGE_BYTE_CAP as i64,
+        "the seed did not land"
+    );
+
+    // The widest admitted body crosses the aggregate by 173 bytes, and is
+    // refused before it is written, on the id the read reports.
+    let head = format!("METHOD=STORE&FromAgentID={SENDER}&ToAgentID={RECIPIENT}&Message=");
+    let body = format!(
+        "{head}{}",
+        "<".repeat(ferroan_http::MAX_QUERY_BYTES - head.len())
+    );
+    let before = refusals(ferroan_diag::OFFLINEIM_GET_BYTES);
+    let (status, _content_type, bytes) = send(&world.app, "/offlineim", &body, false).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        String::from_utf8_lossy(&bytes).to_string(),
+        FAILURE,
+        "a store past the aggregate wrote a row"
+    );
+    assert_eq!(
+        refusals(ferroan_diag::OFFLINEIM_GET_BYTES),
+        before + 1,
+        "the refusal left no readout of its own"
+    );
+    assert_eq!(
+        world.store().count(recipient).await.expect("count"),
+        seeded,
+        "the refusal wrote a row"
+    );
+
+    // A message that leaves the total under the bound is still accepted.
+    let (status, _content_type, bytes) = send(
+        &world.app,
+        "/offlineim",
+        &format!("METHOD=STORE&FromAgentID={SENDER}&ToAgentID={RECIPIENT}&Message=one more"),
+        false,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(
+        String::from_utf8_lossy(&bytes).contains("<RESULT>True</RESULT>"),
+        "a store inside the aggregate was refused"
+    );
+    assert_eq!(
+        world.store().count(recipient).await.expect("count"),
+        seeded + 1,
+        "the accepted store wrote no row"
+    );
+    world.close().await;
+}
+
 /// The widest body the HTTP layer admits, through the router and back.
 ///
 /// Four times the request bound was this cap before the measurement, and that
@@ -1363,6 +1460,46 @@ async fn the_store_writes_one_line_feed_for_a_line_end() {
     assert!(
         normalized >= 4,
         "the recording covers {normalized} line ends, not a lone CR and a CRLF pair"
+    );
+    world.close().await;
+}
+
+/// A `GET` whose `PrincipalID` is present but is not a text.
+///
+/// `HandleGet` (`OfflineIMServiceRobustConnector.cs` 142–146) answers
+/// `NullResult` only when the key is absent, and a `PrincipalID[]` term parses to
+/// a list under the bare name, so the key is present: the pin reaches
+/// `new UUID(request["PrincipalID"].ToString())`, which throws into the
+/// handler's catch and answers the failure document. `HandleDelete` has the same
+/// shape and already answered it, because an absent key is the failure document
+/// there too; only the `GET` folded the two cases together. No recorded step
+/// reaches it — the four fixtures carry `get without principal` and
+/// `get bad principal`, both scalar — so this is a Rust test and the pin's own
+/// lines are the evidence.
+#[tokio::test]
+async fn a_get_whose_principal_is_present_and_not_a_text_is_the_failure_document() {
+    let _readout = READOUT.lock().await;
+    let world = sqlite_world(Some(25), &principals()).await;
+    for body in [
+        format!("METHOD=GET&PrincipalID[]={RECIPIENT}"),
+        format!("METHOD=GET&PrincipalID[]={RECIPIENT}&PrincipalID[]={OTHER}"),
+        format!("METHOD=DELETE&UserID[]={SENDER}"),
+    ] {
+        let (status, _content_type, bytes) = send(&world.app, "/offlineim", &body, false).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            String::from_utf8_lossy(&bytes).to_string(),
+            FAILURE,
+            "{body} did not answer the failure document the pin answers"
+        );
+    }
+    // The absent key is still the NULL result, and a hyphenated id still reads,
+    // so the distinction above is the list's and not a refusal of the route.
+    let (_status, _content_type, bytes) = send(&world.app, "/offlineim", "METHOD=GET", false).await;
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    assert!(
+        text.contains("<RESULT>NULL</RESULT>") && text.contains("Bad network data"),
+        "an absent PrincipalID answered {text}"
     );
     world.close().await;
 }

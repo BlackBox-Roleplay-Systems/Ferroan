@@ -89,9 +89,9 @@ pub(crate) const MAX_ROWS: usize = ferroan_http::MAX_FIELDS;
 /// [`MESSAGE_BYTE_CAP`] bound each dimension of that read and neither bounds
 /// their product, which is what the rows and the reply built from them hold.
 /// Sixty-four MiB is 2.6 MiB per message at the default `[Messaging]
-/// MaxOfflineIMs` of 25, and the pin has no aggregate bound, so this fires on a
-/// table another writer filled or on one where every message is near the
-/// per-row cap.
+/// MaxOfflineIMs` of 25, and the pin has no aggregate bound. `store_message`
+/// refuses a write that would take a principal past the same number, so this
+/// fires on a table another writer filled and not on one the service wrote.
 pub(crate) const MAX_GET_BYTES: usize = 64 * 1024 * 1024;
 
 /// One `im_offline` row as the service reads and writes it.
@@ -305,6 +305,39 @@ impl OfflineImStore {
         let backend = self.backend();
         let sql = format!(
             "SELECT COUNT(*) FROM {} WHERE {} = {}",
+            qtable(backend, &self.realm),
+            qcol(backend, "PrincipalID"),
+            marker(backend, 1)
+        );
+        match backend {
+            Backend::Sqlite => Ok(sqlx::query_scalar(&sql)
+                .bind(principal.to_string())
+                .fetch_one(self.sqlite()?)
+                .await?),
+            Backend::Mysql => Ok(sqlx::query_scalar(&sql)
+                .bind(principal.to_string())
+                .fetch_one(self.mysql()?)
+                .await?),
+            Backend::Postgres => Ok(sqlx::query_scalar(&sql)
+                .bind(principal)
+                .fetch_one(self.postgres()?)
+                .await?),
+        }
+    }
+
+    /// The stored bytes one principal holds, and zero for none.
+    ///
+    /// `METHOD=GET` refuses a set past [`MAX_GET_BYTES`], so `store_message`
+    /// asks this before it writes. A row this service wrote and a later read
+    /// then refused would hold that principal's whole set until the two-week
+    /// expiry removed it, because `GetMessages` decodes every row before it
+    /// deletes any — the state the per-row cap's write-side guard was added to
+    /// prevent, on the dimension that guard does not bound.
+    pub(crate) async fn stored_bytes(&self, principal: Uuid) -> Result<i64, StoreError> {
+        let backend = self.backend();
+        let sql = format!(
+            "SELECT {} FROM {} WHERE {} = {}",
+            total_expression(backend),
             qtable(backend, &self.realm),
             qcol(backend, "PrincipalID"),
             marker(backend, 1)
@@ -542,10 +575,33 @@ fn bad_column(name: &str, error: sqlx::Error) -> StoreError {
 /// `length` counts characters, so the cast to a blob is what makes it count
 /// bytes, and PostgreSQL's `octet_length` returns an `integer` where the other
 /// two return a `bigint`, hence the cast there.
-fn length_column(backend: Backend) -> &'static str {
+fn length_expression(backend: Backend) -> &'static str {
     match backend {
-        Backend::Postgres => r#"octet_length("Message")::bigint AS message_bytes"#,
-        Backend::Sqlite => "length(CAST(`Message` AS BLOB)) AS message_bytes",
-        Backend::Mysql => "CAST(LENGTH(`Message`) AS SIGNED) AS message_bytes",
+        Backend::Postgres => r#"octet_length("Message")"#,
+        Backend::Sqlite => "length(CAST(`Message` AS BLOB))",
+        Backend::Mysql => "CAST(LENGTH(`Message`) AS SIGNED)",
+    }
+}
+
+/// The stored length of one row as a select-list column, named for the reader
+/// that takes it beside the text. PostgreSQL's `octet_length` is an `integer`,
+/// which is not what `i64` decodes from, so it is widened there; `SUM` of it is
+/// already a `bigint`, so [`total_expression`] needs no cast on that backend.
+fn length_column(backend: Backend) -> String {
+    match backend {
+        Backend::Postgres => format!(r#"{}::bigint AS message_bytes"#, length_expression(backend)),
+        _ => format!("{} AS message_bytes", length_expression(backend)),
+    }
+}
+
+/// The sum of one principal's stored lengths, and zero for none. MySQL returns a
+/// `SUM` as a `DECIMAL`, which is not what `i64` decodes from, so it is cast back
+/// to a signed integer there and left alone on the other two, where `SUM` of an
+/// integer expression is already one.
+fn total_expression(backend: Backend) -> String {
+    let sum = format!("COALESCE(SUM({}), 0)", length_expression(backend));
+    match backend {
+        Backend::Mysql => format!("CAST({sum} AS SIGNED)"),
+        _ => sum,
     }
 }

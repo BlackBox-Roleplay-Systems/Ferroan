@@ -172,7 +172,16 @@ async fn handle_store(service: &OfflineImService, fields: &FieldMap) -> Option<V
 
 /// `HandleGet`.
 async fn handle_get(service: &OfflineImService, fields: &FieldMap) -> Option<Vec<u8>> {
-    let Some(text) = string(fields, "PrincipalID") else {
+    // `HandleGet` 142-146 answers `NullResult` only when the key is absent. A
+    // key whose value is not a string — which a `PrincipalID[]` term parses to,
+    // a `List<string>` — is present, so the pin reaches
+    // `new UUID(request["PrincipalID"].ToString())`, which throws into the
+    // handler's catch and answers the failure document. Folding the two together
+    // would answer `<RESULT>NULL</RESULT>` with "Bad network data" where the pin
+    // answers `<RESULT>False</RESULT>`, so the `?` below is the failure document
+    // for a key that is present, and the NULL result above is only for one that
+    // is absent.
+    let Some(value) = fields.get("PrincipalID") else {
         let mut map = FieldMap::new();
         map.insert("RESULT".to_string(), Field::Str("NULL".to_string()));
         map.insert(
@@ -181,6 +190,7 @@ async fn handle_get(service: &OfflineImService, fields: &FieldMap) -> Option<Vec
         );
         return document(&map);
     };
+    let text = string_value(value)?;
     let principal = uuid_text::parse(&text)?;
     let messages = service.get_messages(principal).await.ok()?;
     let mut list = FieldMap::new();
@@ -205,9 +215,19 @@ fn document(map: &FieldMap) -> Option<Vec<u8>> {
 }
 
 fn string(fields: &FieldMap, key: &str) -> Option<String> {
-    match fields.get(key) {
-        Some(Field::Str(text)) => Some(text.clone()),
-        Some(Field::Uuid(text)) => Some(text.clone()),
+    string_value(fields.get(key)?)
+}
+
+/// The two forms `ServerUtils.ParseQueryString` gives a value the handlers read
+/// as text. Anything else — a `name[]` term, which parses to a list — is not one
+/// the pin's `(string)` cast and `new UUID` read, and each handler answers what
+/// the pin answers for it: `HandleDelete` and the `GET` path's parse failure both
+/// reach the handler's catch and its failure result, while `HandleGet` answers
+/// `NullResult` only for an absent key.
+fn string_value(field: &Field) -> Option<String> {
+    match field {
+        Field::Str(text) => Some(text.clone()),
+        Field::Uuid(text) => Some(text.clone()),
         _ => None,
     }
 }

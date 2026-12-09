@@ -33,8 +33,10 @@
 //!
 //! `StoreMessage` counts the rows already held for `im.toAgentID` and refuses
 //! at `MaxOfflineIMs` with the pin's reason, it refuses a text the writer would
-//! throw on — a character XML 1.0 does not allow — and it refuses a document the
-//! writer would produce past `MESSAGE_BYTE_CAP` before it writes one.
+//! throw on — a character XML 1.0 does not allow — it refuses a document the
+//! writer would produce past `MESSAGE_BYTE_CAP` before it writes one, and it
+//! refuses one that would take the principal's stored bytes past `MAX_GET_BYTES`,
+//! the bound the read puts on that set.
 //! `GetMessages` reads every row for the principal — within the three bounds
 //! `store.rs` puts on that read — decodes each stored XML, and only then deletes
 //! them, so a row the serializer cannot read leaves the whole set in place and
@@ -46,7 +48,7 @@ use uuid::Uuid;
 use super::message::{
     DecodeFailure, EncodeFailure, MESSAGE_BYTE_CAP, StoredMessage, decode, encode,
 };
-use super::store::{Column, OfflineImStore, OfflineRow, StoreError};
+use super::store::{Column, MAX_GET_BYTES, OfflineImStore, OfflineRow, StoreError};
 
 /// The pin's refusal text, word for word.
 pub(crate) const AT_CAP: &str = "Number of offline IMs has maxed out";
@@ -144,6 +146,29 @@ impl OfflineImService {
             return Err(ServiceError::Store(StoreError::Message {
                 cap: MESSAGE_BYTE_CAP,
                 got: stored_text.len(),
+            }));
+        }
+        // The aggregate bound sits on the read and the write that can fill a
+        // principal is here, so the two have to refuse on the same number: 25
+        // rows at the widest admitted body are 100 MiB, past the 64 MiB one read
+        // returns, and a row this service wrote and a later read then refused
+        // would hold that principal's whole set until the two-week expiry
+        // removed it. The pin reads every row and has neither bound, so this is
+        // Ferroan's, and the refusal is the same `offlineim.get-bytes` the read
+        // reports.
+        let held = self.store.stored_bytes(im.to_agent_id).await?;
+        let total = held.saturating_add(stored_text.len() as i64);
+        if total > MAX_GET_BYTES as i64 {
+            ferroan_diag::refuse(
+                ferroan_diag::OFFLINEIM_GET_BYTES,
+                ferroan_diag::Kind::Hard,
+                MAX_GET_BYTES as u64,
+                total as u64,
+                "offlineim",
+            );
+            return Err(ServiceError::Store(StoreError::Bytes {
+                cap: MAX_GET_BYTES,
+                got: total as usize,
             }));
         }
         let stored = self
