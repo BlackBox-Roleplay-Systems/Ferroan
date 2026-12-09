@@ -1414,24 +1414,22 @@ int stat_list_length(lua_State *L, int index) {
     return lua_objlen(L, index);
 }
 
-// Phlox 16401-16437. Every element goes through Convert.ToDouble (16405-
-// 16406): an int or a float is counted, a string that parses is counted, a
-// string that does not throws and the catch drops it, a null is 0, a key is
-// its text and parses like a string (16126-16129), and a vector or a rotation
-// throws and is dropped. An empty list or a list with
-// no numbers is 0 (16403 and 16407). The list is sorted before the operations
-// (16408), and the sums walk it in that order. An unknown operation is 0
-// (16436). The result casts to float once, at the push.
-int ll_list_statistics(lua_State *L) {
-    int32_t operation = check_int(L, 1, "llListStatistics");
-    int len = stat_list_length(L, 2);
-    if (len <= 0) {
-        // A null list is 0, and so is a zero-length one.
-        luaSL_pushfloat(L, 0.0f);
-        return 1;
-    }
-    std::vector<double> nums;
-    nums.reserve(static_cast<size_t>(len));
+// One collection pass of llListStatistics: every element of the list, read
+// and converted the way the pin's Convert.ToDouble does (LSLSystemAPI.cs
+// 16405-16406), written to out[0..] in element order, and the count
+// returned. The element order is preserved because the pin sorts before the
+// operations (16408) and the ported sort reads equal values' order from the
+// input. out holds len slots and the pass writes at most one per element.
+// A key element goes through the engine's own list-element cast, which
+// allocates on the Lua heap: a closure and its debug name for the call
+// (lapi.cpp 843-862), and a string for a compressed key's text (llsl.cpp
+// 480-495). Under the script's memory limit an allocation raises "not enough
+// memory" by longjmp (LUA_USE_LONGJMP), so the caller must keep `out` in
+// memory the raise cannot strand: the Lua-owned buffer of the key path, or
+// — when the scan in ll_list_statistics found no key element and the cast
+// never runs — the shim's own vector, where nothing below allocates.
+static size_t collect_stats(lua_State *L, int len, double *out) {
+    size_t count = 0;
     for (int i = 0; i < len; i++) {
         lua_rawgeti(L, 2, i + 1);
         uint8_t type = luaSL_lsl_type(L, -1);
@@ -1439,20 +1437,20 @@ int ll_list_statistics(lua_State *L) {
             int is_number = 0;
             int value = lua_tointegerx(L, -1, &is_number);
             if (is_number != 0) {
-                nums.push_back(static_cast<double>(value));
+                out[count++] = static_cast<double>(value);
             }
         } else if (type == static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT)) {
             int is_number = 0;
             double value = lua_tonumberx(L, -1, &is_number);
             if (is_number != 0) {
-                nums.push_back(value);
+                out[count++] = value;
             }
         } else if (type == static_cast<uint8_t>(LSLIType::LST_STRING)) {
             size_t text_len = 0;
             const char *text = lua_tolstring(L, -1, &text_len);
             double value = 0.0;
             if (text != nullptr && parse_stat_double(text, text_len, &value)) {
-                nums.push_back(value);
+                out[count++] = value;
             }
         } else if (type == static_cast<uint8_t>(LSLIType::LST_KEY)) {
             // Phlox stores a key in a list as its string (LSLSystemAPI.cs
@@ -1472,23 +1470,28 @@ int ll_list_statistics(lua_State *L) {
             const char *text = lua_tolstring(L, -1, &text_len);
             double value = 0.0;
             if (text != nullptr && parse_stat_double(text, text_len, &value)) {
-                nums.push_back(value);
+                out[count++] = value;
             }
             lua_pop(L, 1);
         } else if (type == static_cast<uint8_t>(LSLIType::LST_NULL)) {
             // Convert.ToDouble(null) is 0, so a null element counts as zero.
-            nums.push_back(0.0);
+            out[count++] = 0.0;
         }
         // A vector, a rotation or anything else throws inside
         // Convert.ToDouble, and the catch drops it.
         lua_pop(L, 1);
     }
-    if (nums.empty()) {
-        luaSL_pushfloat(L, 0.0f);
-        return 1;
+    return count;
+}
+
+// The result of one operation over the sorted numbers, Phlox 16408-16436:
+// the ends and the ranges read the sorted array, the means walk it, an empty
+// list or a list with no numbers is 0 (16403 and 16407), and an unknown
+// operation is 0 (16436).
+static double stat_result(int32_t operation, const double *nums, size_t count) {
+    if (count == 0) {
+        return 0.0;
     }
-    stat_sort::sort(nums.data(), nums.size());
-    size_t count = nums.size();
     double result = 0.0;
     switch (operation) {
         case kListStatRange:
@@ -1502,8 +1505,8 @@ int ll_list_statistics(lua_State *L) {
             break;
         case kListStatMean: {
             double sum = 0.0;
-            for (double n : nums) {
-                sum += n;
+            for (size_t j = 0; j < count; j++) {
+                sum += nums[j];
             }
             result = sum / static_cast<double>(count);
             break;
@@ -1518,12 +1521,13 @@ int ll_list_statistics(lua_State *L) {
             // two numbers, where the formula would divide 0 by 0.
             if (count >= 2) {
                 double sum = 0.0;
-                for (double n : nums) {
-                    sum += n;
+                for (size_t j = 0; j < count; j++) {
+                    sum += nums[j];
                 }
                 double mean = sum / static_cast<double>(count);
                 double variance = 0.0;
-                for (double n : nums) {
+                for (size_t j = 0; j < count; j++) {
+                    double n = nums[j];
                     variance += (n - mean) * (n - mean);
                 }
                 result = std::sqrt(variance / static_cast<double>(count - 1));
@@ -1532,16 +1536,16 @@ int ll_list_statistics(lua_State *L) {
         }
         case kListStatSum: {
             double sum = 0.0;
-            for (double n : nums) {
-                sum += n;
+            for (size_t j = 0; j < count; j++) {
+                sum += nums[j];
             }
             result = sum;
             break;
         }
         case kListStatSumSquares: {
             double squares = 0.0;
-            for (double n : nums) {
-                squares += n * n;
+            for (size_t j = 0; j < count; j++) {
+                squares += nums[j] * nums[j];
             }
             result = squares;
             break;
@@ -1553,8 +1557,8 @@ int ll_list_statistics(lua_State *L) {
             // Phlox 16426-16430: exp(log(product) / n). Math.Log of a
             // negative product is NaN, and NaN stays NaN through the exp.
             double product = 1.0;
-            for (double n : nums) {
-                product *= n;
+            for (size_t j = 0; j < count; j++) {
+                product *= nums[j];
             }
             result = std::exp(std::log(product) / static_cast<double>(count));
             break;
@@ -1564,8 +1568,8 @@ int ll_list_statistics(lua_State *L) {
             // infinite and the mean 0; a sum of zero gives the infinity a
             // double division gives.
             double reciprocals = 0.0;
-            for (double n : nums) {
-                reciprocals += 1.0 / n;
+            for (size_t j = 0; j < count; j++) {
+                reciprocals += 1.0 / nums[j];
             }
             result = static_cast<double>(count) / reciprocals;
             break;
@@ -1574,6 +1578,75 @@ int ll_list_statistics(lua_State *L) {
             // An unknown operation is 0.
             break;
     }
+    return result;
+}
+
+// Phlox 16401-16437. Every element goes through Convert.ToDouble (16405-
+// 16406): an int or a float is counted, a string that parses is counted, a
+// string that does not throws and the catch drops it, a null is 0, a key is
+// its text and parses like a string (16126-16129), and a vector or a rotation
+// throws and is dropped. An empty list or a list with
+// no numbers is 0 (16403 and 16407). The list is sorted before the operations
+// (16408), and the sums walk it in that order. An unknown operation is 0
+// (16436). The result casts to float once, at the push.
+//
+// The collected numbers live in memory chosen by the list's keys, because
+// the key cast allocates and an allocation under the script's memory limit
+// raises by longjmp: a list holding a key collects into a Lua-owned buffer,
+// which the engine's GC frees when the raise unwinds the call and across
+// which no C++ object with a destructor is alive; a list without one
+// collects into the shim's vector exactly as before, because that pass
+// allocates nothing on the Lua heap. The 9 December 2026 review measured
+// the single-storage shape this replaces: the key cast raised over the live
+// vector on every refused call, the longjmp skipped its destructor, and a
+// script grew the region process's native heap without bound by looping a
+// pcall.
+int ll_list_statistics(lua_State *L) {
+    int32_t operation = check_int(L, 1, "llListStatistics");
+    int len = stat_list_length(L, 2);
+    if (len <= 0) {
+        // A null list is 0, and so is a zero-length one.
+        luaSL_pushfloat(L, 0.0f);
+        return 1;
+    }
+    // The scan reads the element types and allocates nothing, so it runs
+    // before any storage exists and no raise can strand any. It stops at the
+    // first key. The list cannot change under the call: nothing below runs
+    // script code, the raw gets bypass metamethods, and the script thread is
+    // the only thread on the state.
+    bool has_keys = false;
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, 2, i + 1);
+        has_keys = luaSL_lsl_type(L, -1) == static_cast<uint8_t>(LSLIType::LST_KEY);
+        lua_pop(L, 1);
+        if (has_keys) {
+            break;
+        }
+    }
+    if (has_keys) {
+        // The buffer is the call's own memory, owned by the engine's GC and
+        // rooted on the stack for the pass: a raise inside the cast unwinds
+        // cleanly and the buffer goes with it. lua_newbuffer raises rather
+        // than returning null, its data is 8-byte aligned (Buffer's
+        // alignas(8), lobject.h 358-365) and the engine's GC does not move
+        // objects, so the pointer stays valid across the pass's calls. The
+        // size is the list's own, and the list's own memory already paid for
+        // it at construction; over the limit the buffer refuses the call the
+        // way the cast refused it before, without the leak.
+        double *nums =
+            static_cast<double *>(lua_newbuffer(L, static_cast<size_t>(len) * sizeof(double)));
+        size_t count = collect_stats(L, len, nums);
+        stat_sort::sort(nums, count);
+        double result = stat_result(operation, nums, count);
+        lua_pop(L, 1);
+        luaSL_pushfloat(L, static_cast<float>(result));
+        return 1;
+    }
+    std::vector<double> nums;
+    nums.reserve(static_cast<size_t>(len));
+    size_t count = collect_stats(L, len, nums.data());
+    stat_sort::sort(nums.data(), count);
+    double result = stat_result(operation, nums.data(), count);
     luaSL_pushfloat(L, static_cast<float>(result));
     return 1;
 }
