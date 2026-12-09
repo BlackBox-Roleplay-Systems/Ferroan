@@ -141,7 +141,7 @@ internal static class Program
     //
     // NaN, +infinity and -infinity are made at run time, not written as
     // literals: the pin's Phlox compiler cannot compile a float literal that
-    // saturates to an infinity (TB256), so llSqrt(-1.0) is the NaN,
+    // saturates to an infinity (TB257), so llSqrt(-1.0) is the NaN,
     // llPow(0.0,-1.0) the +infinity and 0.0 - llPow(0.0,-1.0) the -infinity.
     // The two integer-argument cases pin the argument narrowing: the integer
     // 2147483647 widens to 2147483648.0f, and all three conversions answer
@@ -150,7 +150,7 @@ internal static class Program
     // -2147483904.0, the next float below -2^31, is the one that crosses
     // LslConvert.FloatToInteger's lower bound (LslConvert.cs 22-27). The zero
     // of every `0.0` literal is the first script's +0.0 once compiled
-    // (TB257's pool dedup), and the conversion answers 0 for either sign.
+    // (TB258's pool dedup), and the conversion answers 0 for either sign.
     private static readonly (string Name, string Expr)[] IntCases =
     {
         ("floor_zero", "llFloor(0.0)"),
@@ -387,12 +387,12 @@ internal static class Program
     // to an infinity (GenVisitor.FormatFloat writes "Infinity"/"-Infinity",
     // which the assembler's FLOAT token cannot read, and the whole script is
     // refused), so llPow(0.0,-1.0) is the +infinity and llLog(0.0) the
-    // -infinity. TRANQUILLITY_BUGS.md records the compiler limit (TB256).
+    // -infinity. TRANQUILLITY_BUGS.md records the compiler limit (TB257).
     //
     // The sign of a zero literal is the sign of the first zero literal in
     // the whole script: the pin's compiler dedups its constant pool with
     // List.IndexOf, whose float Equals holds -0.0 and 0.0 to be one value
-    // (TRANQUILLITY_BUGS.md, TB257). The first zero here is llSin(0.0)'s,
+    // (TRANQUILLITY_BUGS.md, TB258). The first zero here is llSin(0.0)'s,
     // so every zero literal in the script is +0.0 once compiled, and
     // atan2_neg0_neg0 makes its -0.0 at run time, 0.0 * -1.0, which the
     // dedup cannot touch and which both engines compute the same way.
