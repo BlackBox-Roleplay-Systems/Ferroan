@@ -1409,8 +1409,9 @@ int stat_list_length(lua_State *L, int index) {
 
 // Phlox 16401-16437. Every element goes through Convert.ToDouble (16405-
 // 16406): an int or a float is counted, a string that parses is counted, a
-// string that does not throws and the catch drops it, a null is 0, and a key,
-// a vector or a rotation throws and is dropped. An empty list or a list with
+// string that does not throws and the catch drops it, a null is 0, a key is
+// its text and parses like a string (16126-16129), and a vector or a rotation
+// throws and is dropped. An empty list or a list with
 // no numbers is 0 (16403 and 16407). The list is sorted before the operations
 // (16408), and the sums walk it in that order. An unknown operation is 0
 // (16436). The result casts to float once, at the push.
@@ -1446,11 +1447,32 @@ int ll_list_statistics(lua_State *L) {
             if (text != nullptr && parse_stat_double(text, text_len, &value)) {
                 nums.push_back(value);
             }
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_KEY)) {
+            // Phlox stores a key in a list as its string (LSLSystemAPI.cs
+            // 16126-16129, and PhloxExecutionScheduler.cs 3419's default key
+            // is UUID.Zero.ToString()), so Convert.ToDouble parses a key's
+            // text like any string. The engine's own list accessors cast an
+            // element through lsl_cast_list_elem (lll.cpp 167-186) and the
+            // shim does the same: a compressed key's text is the 36-character
+            // hyphenated UUID, which does not parse and drops as the pin
+            // drops it, and an uncompressed key — (key)"3" — parses like the
+            // string it is.
+            lua_pushcfunction(L, lsl_cast_list_elem, "lsl_cast_list_elem");
+            lua_pushvalue(L, -2);
+            luaSL_pushinteger(L, static_cast<int>(LSLIType::LST_STRING));
+            lua_call(L, 2, 1);
+            size_t text_len = 0;
+            const char *text = lua_tolstring(L, -1, &text_len);
+            double value = 0.0;
+            if (text != nullptr && parse_stat_double(text, text_len, &value)) {
+                nums.push_back(value);
+            }
+            lua_pop(L, 1);
         } else if (type == static_cast<uint8_t>(LSLIType::LST_NULL)) {
             // Convert.ToDouble(null) is 0, so a null element counts as zero.
             nums.push_back(0.0);
         }
-        // A key, a vector, a rotation or anything else throws inside
+        // A vector, a rotation or anything else throws inside
         // Convert.ToDouble, and the catch drops it.
         lua_pop(L, 1);
     }

@@ -1,6 +1,6 @@
 pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 engine InWorldz.Phlox
-script ad228fe2ef0947f82a93d35d17b85732a2bcd6a8e664bb69b8a89702fc6632c6
+script d632ac47619c9a1b28a8691f1018a095aab867a3272d872fc8282920ef916d7a
 verdict stat.range 3.000000
 verdict stat.min 1.000000
 verdict stat.max 4.000000
@@ -18,6 +18,7 @@ verdict stat.geoneg NaN
 verdict stat.stringthree 2.000000
 verdict stat.thousands 1000.000000
 verdict stat.unparsable 2.000000
+verdict key.sum 4.000000
 verdict sort.zero.min 3.141593
 verdict sort.zero.range -3.141593
 verdict sort.zero.median -3.141593

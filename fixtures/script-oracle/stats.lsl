@@ -37,6 +37,10 @@ default
         verdicts = verdicts + "stat.thousands " + (string)llListStatistics(LIST_STAT_SUM, ["1,000"]) + "\n";
         // "abc" does not parse; the catch drops it and the sum is 2.
         verdicts = verdicts + "stat.unparsable " + (string)llListStatistics(LIST_STAT_SUM, ["abc", 2]);
+        // Phlox stores a key in a list as its string (LSLSystemAPI.cs
+        // 16126-16129), so Convert.ToDouble parses (key)"3" like the
+        // string it is and the sum is 4.
+        verdicts = verdicts + "\n" + "key.sum " + (string)llListStatistics(LIST_STAT_SUM, [(key)"3", 1]);
         // The pin's sort is deterministic and orders the two zeros
         // itself: ["0","-0"] sorts as [+0,-0], so its MIN is +0 and
         // its RANGE is -0, and ["0","-0",-1] sorts as [-1,-0,+0].

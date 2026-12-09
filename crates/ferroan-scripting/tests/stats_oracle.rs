@@ -4,12 +4,14 @@
 //! P4.F2.4b (Q358), the list statistics and randomize, against the Phlox
 //! recording in fixtures/script-oracle/stats.txt. The recording is a real
 //! Phlox run at the pin in docs/REFERENCES.md: the verdict script stats.lsl
-//! says the twenty-seven deterministic lines in one llSay on channel 0 — the
+//! says the twenty-eight deterministic lines in one llSay on channel 0 — the
 //! statistics values are the six-digit text of the float results, the
 //! sort-order anchors are the llAtan2 of the MIN, RANGE, MEDIAN and MAX over
 //! "0"/"-0"/"nan" element lists, which prints the pin's deterministic
 //! List<double>.Sort() zero and NaN orders as 3.141593 / -3.141593 and NaN,
-//! and the randomize lines compare the entry type and the length and say
+//! the key line is the sum of [(key)"3", 1], which is 4 because Phlox stores
+//! a key in a list as its string (LSLSystemAPI.cs 16126-16129), and the
+//! randomize lines compare the entry type and the length and say
 //! whether the chunks came back in order or as a permutation of them. This
 //! test runs the same source on the Ferroan engine and compares every line
 //! byte for byte; the order a random seed gives is not compared, and neither
@@ -52,19 +54,20 @@ fn parse(text: &str) -> Recording {
     rec
 }
 
-/// The twenty-seven recorded lines, replayed on the Ferroan engine from the
+/// The twenty-eight recorded lines, replayed on the Ferroan engine from the
 /// same source: every line must match the recording exactly, in order. The
 /// eight sort-order lines anchor the pin's deterministic List<double>.Sort():
 /// the zero orders print as 3.141593 / -3.141593 through llAtan2, and the
-/// NaN orders as NaN and 2.000000.
+/// NaN orders as NaN and 2.000000. The key line anchors the key element's
+/// text going through the parser.
 #[test]
 fn the_list_stats_match_the_phlox_recording() {
     let rec = parse(RECORDING);
     assert_eq!(rec.script, sha256(LSL.as_bytes()), "stats.lsl drifted");
     assert_eq!(
         rec.verdicts.len(),
-        27,
-        "the recording holds twenty-seven verdicts"
+        28,
+        "the recording holds twenty-eight verdicts"
     );
 
     // The digest covers default.txt, flood.txt and stats.txt joined.
@@ -228,15 +231,15 @@ fn the_randomize_verdicts_hold_for_every_seed() {
         let lines: Vec<&str> = message.split('\n').collect();
         assert_eq!(
             lines.len(),
-            27,
+            28,
             "round {round} said a different number of lines"
         );
         assert_eq!(
-            lines[25], "rand.nondiv int 5 same",
+            lines[26], "rand.nondiv int 5 same",
             "round {round}: the non-dividing run changed order"
         );
         assert_eq!(
-            lines[26], "rand.div int 6 perm",
+            lines[27], "rand.div int 6 perm",
             "round {round}: the dividing run lost the permutation"
         );
     }
@@ -471,6 +474,45 @@ fn the_nul_decimal_forms_match_the_net_probe() {
     assert_eq!(
         message, "nuldec-ok",
         "the NUL decimal forms differ from the probe"
+    );
+    worker.stop().unwrap();
+}
+
+/// A key element is its text: Phlox stores a key in a list as a string
+/// (LSLSystemAPI.cs 16126-16129, and PhloxExecutionScheduler.cs 3419's
+/// default key is `UUID.Zero.ToString()`), so `Convert.ToDouble` parses it
+/// like any string and the pin counts `(key)"3"` as 3. The recording carries
+/// that form, because a cast is LSL-mode syntax and the Luau frontend this
+/// test runs has none; a key a Luau script can hold is one `llGenerateKey`
+/// made, and its text is the 36-character UUID, which does not parse and
+/// drops the way the pin's catch drops a UUID string. Both tables and both
+/// operations are covered here, with a string that parses as the control:
+/// the sum is 1 and the count is 1 for a key on each table, and 4 for a
+/// string on each, so an implementation that counted an unparsable key as
+/// zero fails the counts and one that dropped a parsing string fails the
+/// sums. Operation 6 is LIST_STAT_SUM and 8 is LIST_STAT_NUM_COUNT
+/// (DefaultConstants.cs 583 and 585).
+#[test]
+fn a_key_element_is_its_text_on_both_tables() {
+    const SLUA: &[u8] = b"local a = ll.ListStatistics(6, {ll.GenerateKey(), 1})\n\
+        local b = llcompat.ListStatistics(6, {llcompat.GenerateKey(), 1})\n\
+        local c = ll.ListStatistics(8, {ll.GenerateKey(), 1})\n\
+        local d = llcompat.ListStatistics(8, {llcompat.GenerateKey(), 1})\n\
+        local e = ll.ListStatistics(6, {\"3\", 1})\n\
+        local f = llcompat.ListStatistics(6, {\"3\", 1})\n\
+        if a == 1 and b == 1 and c == 1 and d == 1 and e == 4 and f == 4 then\n\
+            ll.Say(0, \"key-ok\")\n\
+        else\n\
+            ll.Say(0, \"key-bad \" .. tostring(a) .. \" \" .. tostring(b) .. \" \" .. tostring(c)\n\
+                .. \" \" .. tostring(d) .. \" \" .. tostring(e) .. \" \" .. tostring(f))\n\
+        end";
+    let mut worker = ScriptThread::start().unwrap();
+    let (said, _) = worker.run_script(SLUA, false).expect("the key script ran");
+    assert_eq!(said.channel, 0);
+    let message = String::from_utf8(said.message).unwrap();
+    assert_eq!(
+        message, "key-ok",
+        "the key element's text differs from the pin's rule"
     );
     worker.stop().unwrap();
 }

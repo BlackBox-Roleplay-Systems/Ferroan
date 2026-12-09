@@ -360,6 +360,10 @@ internal static class Program
                 verdicts = verdicts + "stat.thousands " + (string)llListStatistics(LIST_STAT_SUM, ["1,000"]) + "\n";
                 // "abc" does not parse; the catch drops it and the sum is 2.
                 verdicts = verdicts + "stat.unparsable " + (string)llListStatistics(LIST_STAT_SUM, ["abc", 2]);
+                // Phlox stores a key in a list as its string (LSLSystemAPI.cs
+                // 16126-16129), so Convert.ToDouble parses (key)"3" like the
+                // string it is and the sum is 4.
+                verdicts = verdicts + "\n" + "key.sum " + (string)llListStatistics(LIST_STAT_SUM, [(key)"3", 1]);
                 // The pin's sort is deterministic and orders the two zeros
                 // itself: ["0","-0"] sorts as [+0,-0], so its MIN is +0 and
                 // its RANGE is -0, and ["0","-0",-1] sorts as [-1,-0,+0].
@@ -449,15 +453,16 @@ internal static class Program
         "franorm float in",
     };
 
-    // The twenty-seven deterministic verdict lines the statistics script must
-    // say, in order. Every one is fixed: the statistics values are pure
-    // arithmetic on the literals — the sort-order anchors included, because
-    // the pin's List<double>.Sort() is deterministic and the atan2 of its
-    // zero and NaN orders prints the same six-digit text on every run — and
-    // the randomize lines compare the type and the
-    // length and say whether the chunks came back in order or as a permutation
-    // of them, which holds for every seed. A run that disagrees is a finding,
-    // not a recording.
+    // The twenty-eight deterministic verdict lines the statistics script must
+    // say, in order. Every one is fixed. The statistics values are pure
+    // arithmetic on the literals, the sort-order anchors included: the pin's
+    // List<double>.Sort() is deterministic, so the atan2 of its zero and NaN
+    // orders prints the same six-digit text on every run. The key line is
+    // fixed too, because a key in a list is its string (LSLSystemAPI.cs
+    // 16126-16129). The randomize lines compare the type and the length and
+    // say whether the chunks came back in order or as a permutation of them,
+    // which holds for every seed. A run that disagrees is a finding, not a
+    // recording.
     private static readonly string[] ExpectedStatsVerdicts =
     {
         "stat.range 3.000000",
@@ -477,6 +482,7 @@ internal static class Program
         "stat.stringthree 2.000000",
         "stat.thousands 1000.000000",
         "stat.unparsable 2.000000",
+        "key.sum 4.000000",
         "sort.zero.min 3.141593",
         "sort.zero.range -3.141593",
         "sort.zero.median -3.141593",
@@ -935,12 +941,13 @@ internal static class Program
     // ── List statistics and randomize (P4.F2.4b) ─────────────────────────────
 
     /// <summary>
-    /// The statistics run. The verdict script says the twenty-seven
+    /// The statistics run. The verdict script says the twenty-eight
     /// deterministic lines in one say on channel 0, and every line is checked
     /// against <see cref="ExpectedStatsVerdicts"/>; a run that disagrees is a
     /// finding, not a recording. The sort-order anchors are deterministic too:
     /// the pin's List<double>.Sort() is a fixed algorithm, and llAtan2 prints
-    /// the sign of its zero orders. The randomize lines compare the entry type
+    /// the sign of its zero orders. So is the key line: a key in a list is its
+    /// string (LSLSystemAPI.cs 16126-16129), so Convert.ToDouble parses it. The randomize lines compare the entry type
     /// and the length and say whether the chunks came back in order or as a
     /// permutation of them, which holds for every seed; the order a seed gives
     /// is not recorded, and neither is any random value. The Rust consumer
