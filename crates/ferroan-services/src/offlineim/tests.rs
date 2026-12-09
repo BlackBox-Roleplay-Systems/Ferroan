@@ -1,0 +1,1568 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `POST /offlineim` against `fixtures/offlineim/service.json`, the three
+//! stores, and the configuration the pin reads.
+//!
+//! The fixture is the pinned `OfflineIMServiceRobustConnector` answering on a
+//! loopback port: every step is one request, and the steps that watch the row
+//! set record what the pinned plugin reads back. The replay drives the real
+//! router and compares the status, the content type and the reply bytes, then
+//! the rows the Rust store holds for the same principals.
+//!
+//! SQLite always runs, on a copy of `fixtures/db/sqlite/IM_Store.db` through the
+//! ini the pin reads. MySQL and PostgreSQL run the same replay when
+//! `FERROAN_MYSQL_URL` or `FERROAN_POSTGRES_URL` is set and skip with a printed
+//! reason otherwise; they open a store from the URL, as the house store tests
+//! do, because ferroan-db reads an ADO string from a configuration and a sqlx
+//! URL from an environment variable. The cross-read runs when
+//! `cargo xtask offlineim cross` sets `FERROAN_OFFLINEIM_CROSS`.
+//!
+//! The parsers the STORE form runs on a request field are compared with
+//! `fixtures/offlineim/parsers.json` in `message.rs`, beside the parsers.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use ferroan_config::Config;
+use ferroan_db::{Backend, Pool};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+use super::message::{DecodeFailure, MESSAGE_BYTE_CAP, decode};
+use super::open::reset_delete_old;
+use super::service::{AT_CAP, OfflineImService};
+use super::store::{OfflineImStore, OfflineRow, StoreError};
+use super::{OfflineImHttp, uuid_text};
+
+/// The largest reply the fixture records: twenty-five stored messages.
+const REPLY_BYTES: usize = 4 * 1024 * 1024;
+
+/// The realm every fixture and every test here uses.
+const REALM: &str = "im_offline";
+
+const SENDER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const RECIPIENT: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const OTHER: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+/// Opening a service runs the process-wide two-week expiry once, so the opens
+/// are serialised and the once-per-process test can hold the same lock.
+static OPEN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// One database at a time, so a replay does not fight a cross-read.
+static MYSQL: Mutex<()> = Mutex::new(());
+static POSTGRES: Mutex<()> = Mutex::new(());
+
+#[tokio::test]
+async fn offlineim_service_matches_the_pin() {
+    let document = fixture("service.json");
+    assert_eq!(document["backend"].as_str(), Some("sqlite"));
+    let world = sqlite_world(document["cap"].as_i64(), &document).await;
+    replay(&world, &document).await;
+    world.close().await;
+}
+
+#[tokio::test]
+async fn offlineim_service_mysql_matches_the_pin() {
+    let Some(document) = recorded_fixture("service-mysql.json", "MySQL") else {
+        return;
+    };
+    let Some(world) = url_world("FERROAN_MYSQL_URL", "MySQL", &document).await else {
+        return;
+    };
+    let _guard = MYSQL.lock().unwrap_or_else(|error| error.into_inner());
+    clear(&world).await;
+    replay(&world, &document).await;
+    world.close().await;
+}
+
+#[tokio::test]
+async fn offlineim_service_postgres_matches_the_pin() {
+    let Some(document) = recorded_fixture("service-postgres.json", "PostgreSQL") else {
+        return;
+    };
+    let Some(world) = url_world("FERROAN_POSTGRES_URL", "PostgreSQL", &document).await else {
+        return;
+    };
+    let _guard = POSTGRES.lock().unwrap_or_else(|error| error.into_inner());
+    clear(&world).await;
+    replay(&world, &document).await;
+    world.close().await;
+}
+
+/// A fixture a database that is not running cannot be checked against, and the
+/// run says so rather than passing.
+fn recorded_fixture(name: &str, label: &str) -> Option<serde_json::Value> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/offlineim")
+        .join(name);
+    if !path.is_file() {
+        eprintln!(
+            "{} is missing; the {label} offline IM replay was not run",
+            path.display()
+        );
+        return None;
+    }
+    let document = fixture(name);
+    assert_eq!(
+        document["backend"].as_str(),
+        Some(match label {
+            "MySQL" => "mysql",
+            _ => "postgres",
+        })
+    );
+    Some(document)
+}
+
+fn fixture(name: &str) -> serde_json::Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/offlineim")
+        .join(name);
+    let text = std::fs::read_to_string(&path).expect("offline IM fixture");
+    let document: serde_json::Value = serde_json::from_str(&text).expect("fixture json");
+    assert_eq!(
+        document["pin"].as_str().expect("pin"),
+        ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+    );
+    assert_eq!(document["realm"].as_str(), Some(REALM));
+    document
+}
+
+/// Where a world's store came from, so a second service can open the same
+/// database the way the pin's second listener does.
+enum Source {
+    Sqlite(PathBuf),
+    Url(String),
+}
+
+/// One replay world: the router the fixture drives, the service behind it for
+/// the row reads the fixture also records, and the principals those rows are
+/// read by.
+struct World {
+    /// The folder a SQLite copy lives in, held so the file outlives the pools.
+    _dir: Option<ferroan_testkit::TempDir>,
+    source: Source,
+    http: OfflineImHttp,
+    app: Router,
+    closer: ferroan_db::PoolCloser,
+    principals: Vec<String>,
+    /// Every stored text the row snapshots refer to, by the index a row carries.
+    messages: Vec<String>,
+}
+
+impl World {
+    fn new(
+        http: OfflineImHttp,
+        source: Source,
+        dir: Option<ferroan_testkit::TempDir>,
+        document: &serde_json::Value,
+    ) -> Self {
+        let closer = http.closer();
+        let app = http.clone().into_router();
+        let principals = strings(document, "principals");
+        let messages = strings(document, "messages");
+        Self {
+            _dir: dir,
+            source,
+            http,
+            app,
+            closer,
+            principals,
+            messages,
+        }
+    }
+
+    fn service(&self) -> &OfflineImService {
+        self.http.service()
+    }
+
+    fn store(&self) -> &OfflineImStore {
+        self.service().store()
+    }
+
+    /// A second service over the same database with no `[Messaging]` keys, which
+    /// is the pin's default cap and its default realm. The SQLite arm reads the
+    /// cap from the configuration and not from `default_cap`, so the assertion
+    /// in the step below is not a restatement of it.
+    async fn reopen(&self, default_cap: i64) -> (OfflineImHttp, ferroan_db::PoolCloser) {
+        match &self.source {
+            Source::Sqlite(path) => {
+                let http = open_world(&sqlite_ini(path, None)).await;
+                let closer = http.closer();
+                (http, closer)
+            }
+            Source::Url(url) => url_service(url, default_cap).await,
+        }
+    }
+
+    async fn close(self) {
+        self.closer.close().await;
+    }
+}
+
+async fn sqlite_world(cap: Option<i64>, document: &serde_json::Value) -> World {
+    let dir = ferroan_testkit::TempDir::new("ferroan-offlineim");
+    let path = fixture_copy(dir.path());
+    let http = open_world(&sqlite_ini(&path, cap)).await;
+    World::new(http, Source::Sqlite(path), Some(dir), document)
+}
+
+/// A copy of the committed IM_Store fixture, which holds the migrated schema and
+/// no rows.
+fn fixture_copy(dir: &Path) -> PathBuf {
+    let path = dir.join("IM_Store.db");
+    let source =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/IM_Store.db");
+    std::fs::copy(&source, &path).expect("copy fixture");
+    path
+}
+
+fn sqlite_ini(path: &Path, cap: Option<i64>) -> String {
+    let mut ini = format!(
+        "[DatabaseService]\n\
+         StorageProvider = OpenSim.Data.SQLite.dll\n\
+         ConnectionString = Data Source={};Version=3\n",
+        path.display()
+    );
+    if let Some(cap) = cap {
+        ini.push_str(&format!("[Messaging]\nMaxOfflineIMs = {cap}\n"));
+    }
+    ini
+}
+
+/// Build the service the pin would build from this ini, behind the lock that
+/// keeps the process-wide expiry predictable.
+async fn open_world(ini: &str) -> OfflineImHttp {
+    let _guard = OPEN.lock().await;
+    open_world_locked(ini).await
+}
+
+/// `open_world` with that lock already held. A test that clears the process-wide
+/// flag holds it for a whole run, because the order of the opens is part of the
+/// behavior and another test's open in between would consume this one's expiry.
+async fn open_world_locked(ini: &str) -> OfflineImHttp {
+    let config = Config::parse(ini).expect("ini");
+    OfflineImHttp::open(&config)
+        .await
+        .expect("offline IM service")
+}
+
+async fn url_world(var: &str, label: &str, document: &serde_json::Value) -> Option<World> {
+    let url = std::env::var(var).ok().filter(|url| !url.is_empty());
+    let Some(url) = url else {
+        eprintln!("{var} is unset or empty; the {label} offline IM replay was not run");
+        return None;
+    };
+    let cap = document["cap"].as_i64().expect("cap");
+    let (http, _closer) = url_service(&url, cap).await;
+    Some(World::new(http, Source::Url(url), None, document))
+}
+
+async fn url_service(url: &str, cap: i64) -> (OfflineImHttp, ferroan_db::PoolCloser) {
+    let pool = Pool::connect_sqlx_url(url)
+        .await
+        .unwrap_or_else(|error| panic!("connect: {error}"));
+    let closer = pool.closer();
+    pool.require_stores(&["IM_Store"])
+        .await
+        .unwrap_or_else(|error| panic!("IM_Store schema: {error}"));
+    let store = OfflineImStore::new(pool, REALM).expect("store");
+    (
+        OfflineImHttp::new(OfflineImService::new(store, cap), true),
+        closer,
+    )
+}
+
+/// Empty the recorded principals, which is what the oracle does before it runs.
+async fn clear(world: &World) {
+    for principal in &world.principals {
+        world
+            .service()
+            .delete_messages(uuid(principal))
+            .await
+            .expect("clear");
+    }
+}
+
+/// One recorded list of strings: the principals the snapshots query and the
+/// stored texts a row's `message` index refers to.
+fn strings(document: &serde_json::Value, key: &str) -> Vec<String> {
+    document[key]
+        .as_array()
+        .expect(key)
+        .iter()
+        .map(|value| value.as_str().expect(key).to_string())
+        .collect()
+}
+
+fn uuid(text: &str) -> Uuid {
+    Uuid::parse_str(text).unwrap_or_else(|error| panic!("recorded uuid {text}: {error}"))
+}
+
+async fn replay(world: &World, document: &serde_json::Value) {
+    let steps = document["steps"].as_array().expect("steps");
+    for (index, step) in steps.iter().enumerate() {
+        let label = step["label"].as_str().unwrap_or("unlabelled");
+        match step["op"].as_str().expect("op") {
+            "post" => post_step(world, step, index, label).await,
+            "seed" => seed_step(world, step, index, label).await,
+            "count" => {
+                let principal = uuid(step["principal"].as_str().expect("principal"));
+                let count = world.store().count(principal).await.expect("count");
+                assert_eq!(
+                    count,
+                    step["count"].as_i64().expect("count"),
+                    "step {index} {label}"
+                );
+                watch(world, step, index, label).await;
+            }
+            "deleteold" => {
+                world.service().delete_old().await.expect("delete old");
+                watch(world, step, index, label).await;
+            }
+            "default-cap" => default_cap_step(world, document, step, index, label).await,
+            other => panic!("step {index} {label}: unrecorded op {other}"),
+        }
+    }
+}
+
+async fn post_step(world: &World, step: &serde_json::Value, index: usize, label: &str) {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(step["path"].as_str().expect("path"));
+    if step["shard"].as_bool().unwrap_or(false) {
+        builder = builder.header("X-SecondLife-Shard", "fixture");
+    }
+    let response = world
+        .app
+        .clone()
+        .oneshot(
+            builder
+                .body(Body::from(step["body"].as_str().expect("body").to_string()))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    let status = step["status"].as_u64().expect("status");
+    assert_eq!(
+        response.status(),
+        StatusCode::from_u16(u16::try_from(status).expect("status fits")).expect("status"),
+        "step {index} {label}"
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some(step["contentType"].as_str().expect("contentType")),
+        "step {index} {label}"
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), REPLY_BYTES)
+        .await
+        .expect("body");
+    compare_reply(
+        world,
+        &bytes,
+        step["reply"].as_str().expect("reply"),
+        index,
+        label,
+    );
+    watch(world, step, index, label).await;
+}
+
+/// The reply Ferroan wrote against the reply the pin wrote for the same step.
+///
+/// A `METHOD=GET` reply numbers the delivered messages `im-0`, `im-1`, ... in
+/// the order the store returned them, and neither side orders them:
+/// `PGSQLGenericTableHandler.Get` 190 is `SELECT * FROM {realm} WHERE
+/// "{field}" = :{field}` with no `ORDER BY`, so PostgreSQL hands the rows back
+/// in heap order, which follows where an update left each tuple rather than
+/// where it was inserted. The recorded file holds the order the pinned
+/// connector got; Ferroan's own statements place the same tuples differently, and
+/// the two orders were measured against each other in the server log with the
+/// statement sequence identical. SQLite and MySQL return the rows in row and
+/// primary key order, which both sides reproduce, so those replies are compared
+/// byte for byte and a PostgreSQL one is compared with its entries in any order.
+fn compare_reply(world: &World, bytes: &[u8], recorded: &str, index: usize, label: &str) {
+    if world.store().backend() == Backend::Postgres {
+        assert_eq!(
+            canonical(&text(bytes)),
+            canonical(&text(&unhex(recorded))),
+            "step {index} {label}"
+        );
+        return;
+    }
+    assert_eq!(hex(bytes), recorded, "step {index} {label}");
+}
+
+/// A reply as text. Both sides write XML, so a reply that is not UTF-8 becomes
+/// text no recorded reply can equal rather than a comparison that hides it.
+fn text(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(value) => value.to_string(),
+        Err(error) => format!("<not utf-8 at byte {}: {error}>", error.valid_up_to()),
+    }
+}
+
+/// The recorded hex of a reply back to its bytes.
+fn unhex(recorded: &str) -> Vec<u8> {
+    assert!(
+        recorded.len() % 2 == 0,
+        "recorded reply of {} characters is not a whole number of bytes",
+        recorded.len()
+    );
+    recorded
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|pair| {
+            u8::from_str_radix(std::str::from_utf8(pair).expect("hex a fixture wrote"), 16)
+                .expect("recorded reply")
+        })
+        .collect()
+}
+
+/// One reply with its list entries sorted by payload and renumbered from
+/// `im-0`, so two replies that hold the same entries in another order compare
+/// equal while every other byte still has to match. A reply with no list entry
+/// comes back unchanged.
+fn canonical(reply: &str) -> String {
+    let Some(first) = reply.find("<im-") else {
+        return reply.to_string();
+    };
+    let mut payloads = Vec::new();
+    let mut rest = &reply[first..];
+    loop {
+        // The opening tag ends at the first `>`, and no payload holds a raw one:
+        // the serializer escapes `<`, `>` and `&`.
+        let Some(gap) = rest.find('>') else { break };
+        let Some(close) = rest[gap..].find("</im-") else {
+            break;
+        };
+        payloads.push(rest[gap + 1..gap + close].to_string());
+        let Some(end) = rest[gap + close..].find('>') else {
+            break;
+        };
+        rest = &rest[gap + close + end + 1..];
+    }
+    let tail = rest.to_string();
+    payloads.sort();
+    let mut out = String::from(&reply[..first]);
+    for (index, payload) in payloads.iter().enumerate() {
+        out.push_str(&format!("<im-{index} type=\"List\">{payload}</im-{index}>"));
+    }
+    out.push_str(&tail);
+    out
+}
+
+/// Seed a row the service has no method to write, age it when the step says so,
+/// and compare what the store then holds.
+async fn seed_step(world: &World, step: &serde_json::Value, index: usize, label: &str) {
+    let principal = uuid(step["principal"].as_str().expect("principal"));
+    let from = uuid(step["from"].as_str().expect("from"));
+    let message = step["message"].as_str().expect("message").to_string();
+    let stored = world
+        .store()
+        .store(&OfflineRow {
+            principal_id: principal,
+            from_id: from,
+            message: message.clone(),
+        })
+        .await
+        .expect("store");
+    assert_eq!(
+        Some(stored),
+        step["stored"].as_bool(),
+        "step {index} {label}"
+    );
+    if let Some(days) = step.get("days").and_then(|days| days.as_i64()) {
+        age(world.store(), principal, from, &message, days).await;
+    }
+    watch(world, step, index, label).await;
+}
+
+/// The pin's default cap on a second service over the same database, and the
+/// twenty-sixth store's refusal.
+async fn default_cap_step(
+    world: &World,
+    document: &serde_json::Value,
+    step: &serde_json::Value,
+    index: usize,
+    label: &str,
+) {
+    let (second, closer) = world
+        .reopen(document["default_cap"].as_i64().expect("default_cap"))
+        .await;
+    let cap = second.service().max();
+    let app = second.into_router();
+    assert_eq!(
+        cap,
+        step["max"].as_i64().expect("max"),
+        "step {index} {label}: the configured default is not the pin's"
+    );
+    let bodies = step["bodies"].as_array().expect("bodies");
+    let replies = step["replies"].as_array().expect("replies");
+    assert_eq!(bodies.len(), replies.len(), "step {index} {label}");
+    for (position, body) in bodies.iter().enumerate() {
+        let (status, _content_type, bytes) =
+            send(&app, "/offlineim", body.as_str().expect("body"), false).await;
+        assert_eq!(status, 200, "step {index} {label} store {position}");
+        assert_eq!(
+            hex(&bytes),
+            replies[position].as_str().expect("reply"),
+            "step {index} {label} store {position}"
+        );
+    }
+    closer.close().await;
+
+    let stored = step["stored"].as_i64().expect("stored");
+    let principal = uuid(step["principal"].as_str().expect("principal"));
+    // The rows the store holds, which is not the number of accepted stores on
+    // PostgreSQL: a second message from the same sender to the same recipient
+    // replaces the first (TB258), so the pin accepted all 26 there and holds one
+    // row, while SQLite and MySQL accept 25 and hold 25.
+    assert_eq!(
+        world.store().count(principal).await.expect("count"),
+        step["count"].as_i64().expect("count"),
+        "step {index} {label}"
+    );
+    // The refusal reason, and only when a store was refused: the recorded replies
+    // above are compared byte for byte, so what they accepted is already checked.
+    let reason = step["reason"].as_str().expect("reason");
+    if usize::try_from(stored).expect("a count") == bodies.len() {
+        assert!(
+            reason.is_empty(),
+            "step {index} {label}: {reason} with no refusal"
+        );
+    } else {
+        assert_eq!(reason, AT_CAP, "step {index} {label}");
+    }
+    watch(world, step, index, label).await;
+}
+
+/// Compare the rows the Rust store holds with the rows the pinned plugin read
+/// back. A step whose row set did not move records nothing, and the recording
+/// holds both identifier columns and is ordered; the `PrincipalID` view of every
+/// recorded principal is every row the fixture can hold, and it is ordered the
+/// same way.
+async fn watch(world: &World, step: &serde_json::Value, index: usize, label: &str) {
+    let Some(recorded_rows) = step.get("rows") else {
+        return;
+    };
+    let recorded: Vec<[String; 4]> = recorded_rows
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter(|row| row["field"].as_str() == Some("PrincipalID"))
+        .map(|row| {
+            let at = usize::try_from(row["message"].as_u64().expect("message index"))
+                .unwrap_or_else(|error| panic!("step {index} {label}: message index {error}"));
+            [
+                row["field"].as_str().expect("field").to_string(),
+                row["principal"].as_str().expect("principal").to_string(),
+                row["from"].as_str().expect("from").to_string(),
+                world
+                    .messages
+                    .get(at)
+                    .unwrap_or_else(|| panic!("step {index} {label}: no recorded message {at}"))
+                    .clone(),
+            ]
+        })
+        .collect();
+    let mut held: Vec<[String; 4]> = Vec::new();
+    for principal in &world.principals {
+        for row in world
+            .store()
+            .get(uuid(principal))
+            .await
+            .unwrap_or_else(|error| panic!("rows for {principal}: {error}"))
+        {
+            held.push([
+                "PrincipalID".to_string(),
+                principal.clone(),
+                row.from_id.to_string(),
+                row.message,
+            ]);
+        }
+    }
+    held.sort();
+    let mut expected = recorded;
+    expected.sort();
+    assert_eq!(held, expected, "step {index} {label}");
+}
+
+/// Set one row's `TMStamp` to `days` ago. The fixture records the age and not
+/// the stamp, because both sides compute their own now and the expiry compares
+/// the two at fourteen days. The stored text is part of the match as well as the
+/// two identifiers, so an update ages the one row its seed wrote and not a later
+/// row that shares its recipient and sender.
+async fn age(store: &OfflineImStore, principal: Uuid, from: Uuid, message: &str, days: i64) {
+    let realm = store.realm();
+    let statement = match store.backend() {
+        Backend::Sqlite => format!(
+            "UPDATE `{realm}` SET TMStamp = datetime('now', ?) \
+             WHERE PrincipalID = ? AND FromID = ? AND Message = ?"
+        ),
+        Backend::Mysql => format!(
+            "UPDATE `{realm}` SET TMStamp = DATE_SUB(NOW(), INTERVAL ? DAY) \
+             WHERE PrincipalID = ? AND FromID = ? AND Message = ?"
+        ),
+        Backend::Postgres => format!(
+            "UPDATE \"{realm}\" SET \"TMStamp\" = CURRENT_TIMESTAMP - make_interval(days => $1) \
+             WHERE \"PrincipalID\" = $2 AND \"FromID\" = $3 AND \"Message\" = $4"
+        ),
+    };
+    let pool = store.pool();
+    let result = match store.backend() {
+        Backend::Sqlite => sqlx::query(&statement)
+            .bind(format!("-{days} days"))
+            .bind(principal.to_string())
+            .bind(from.to_string())
+            .bind(message)
+            .execute(pool.sqlite().expect("sqlite pool"))
+            .await
+            .map(|done| done.rows_affected()),
+        Backend::Mysql => sqlx::query(&statement)
+            .bind(days)
+            .bind(principal.to_string())
+            .bind(from.to_string())
+            .bind(message)
+            .execute(pool.mysql().expect("mysql pool"))
+            .await
+            .map(|done| done.rows_affected()),
+        Backend::Postgres => sqlx::query(&statement)
+            .bind(days as i32)
+            .bind(principal)
+            .bind(from)
+            .bind(message)
+            .execute(pool.postgres().expect("postgres pool"))
+            .await
+            .map(|done| done.rows_affected()),
+    };
+    result.unwrap_or_else(|error| panic!("age the row: {error}"));
+}
+
+async fn send(app: &Router, path: &str, body: &str, shard: bool) -> (u16, String, Vec<u8>) {
+    let mut builder = Request::builder().method("POST").uri(path);
+    if shard {
+        builder = builder.header("X-SecondLife-Shard", "fixture");
+    }
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::from(body.to_string())).expect("request"))
+        .await
+        .expect("response");
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let bytes = axum::body::to_bytes(response.into_body(), REPLY_BYTES)
+        .await
+        .expect("body");
+    (status, content_type, bytes.to_vec())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from_digit((byte >> 4) as u32, 16).unwrap_or('0'));
+        out.push(char::from_digit((byte & 0x0f) as u32, 16).unwrap_or('0'));
+    }
+    out
+}
+
+fn store_form(to: &str, from: &str, message: &str) -> String {
+    format!(
+        "METHOD=STORE&ToAgentID={to}&FromAgentID={from}&FromAgentName=Sender&SessionID={from}\
+         &RegionID={from}&Dialog=0&FromGroup=False&Offline=0&EstateID=0&Position=0,0,0\
+         &Timestamp=1700000000&Message={message}"
+    )
+}
+
+/// A stored document the pinned serializer would have written, for the rows a
+/// test seeds directly.
+fn readable_message() -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+         <GridInstantMessage xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
+         xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\
+         <fromAgentID>{SENDER}</fromAgentID><fromAgentName>Sender</fromAgentName>\
+         <toAgentID>{RECIPIENT}</toAgentID><dialog>0</dialog><fromGroup>false</fromGroup>\
+         <message>hello</message><imSessionID>{SENDER}</imSessionID><offline>0</offline>\
+         <Position><X>0</X><Y>0</Y><Z>0</Z></Position><binaryBucket />\
+         <ParentEstateID>0</ParentEstateID><RegionID>{SENDER}</RegionID>\
+         <timestamp>1700000000</timestamp><toAgentID>{RECIPIENT}</toAgentID>\
+         </GridInstantMessage>"
+    )
+}
+
+const FAILURE: &str =
+    "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <RESULT>False</RESULT>\n</ServerResponse>";
+
+// --- the service, the stores and the configuration -------------------------
+
+#[tokio::test]
+async fn a_recipient_at_the_cap_is_refused_with_the_pins_reason() {
+    let world = sqlite_world(Some(1), &principals()).await;
+    let (_status, _type, stored) = send(
+        &world.app,
+        "/offlineim",
+        &store_form(RECIPIENT, SENDER, "first"),
+        false,
+    )
+    .await;
+    assert!(
+        String::from_utf8_lossy(&stored).contains("<RESULT>True</RESULT>"),
+        "{}",
+        String::from_utf8_lossy(&stored)
+    );
+
+    let (_status, _type, refused) = send(
+        &world.app,
+        "/offlineim",
+        &store_form(RECIPIENT, SENDER, "second"),
+        false,
+    )
+    .await;
+    let text = String::from_utf8_lossy(&refused).to_string();
+    assert!(text.contains("<RESULT>False</RESULT>"), "{text}");
+    assert!(
+        text.contains(&format!("<REASON>{AT_CAP}</REASON>")),
+        "{text}"
+    );
+
+    // The refusal leaves the set as it was.
+    assert_eq!(
+        world.store().count(uuid(RECIPIENT)).await.expect("count"),
+        1
+    );
+    let held = world.store().get(uuid(RECIPIENT)).await.expect("get");
+    assert_eq!(held.len(), 1);
+    assert!(held[0].message.contains("<message>first</message>"));
+    world.close().await;
+}
+
+#[tokio::test]
+async fn a_get_reads_the_set_then_deletes_it_and_an_unreadable_row_holds_it() {
+    let world = sqlite_world(Some(5), &principals()).await;
+    let store = world.store();
+    for principal in [RECIPIENT, OTHER] {
+        store
+            .store(&OfflineRow {
+                principal_id: uuid(principal),
+                from_id: uuid(SENDER),
+                message: readable_message(),
+            })
+            .await
+            .expect("store");
+    }
+    // One row the serializer cannot read, for the other principal.
+    store
+        .store(&OfflineRow {
+            principal_id: uuid(OTHER),
+            from_id: uuid(SENDER),
+            message: "<GridInstantMessage".to_string(),
+        })
+        .await
+        .expect("store the unreadable row");
+
+    // A readable set is delivered, and only then deleted.
+    let (_status, _type, bytes) = send(
+        &world.app,
+        "/offlineim",
+        &format!("METHOD=GET&PrincipalID={RECIPIENT}"),
+        false,
+    )
+    .await;
+    let delivered = String::from_utf8_lossy(&bytes).to_string();
+    assert!(delivered.contains("<RESULT type=\"List\">"), "{delivered}");
+    assert!(
+        delivered.contains("<Message>hello</Message>"),
+        "{delivered}"
+    );
+    assert_eq!(store.count(uuid(RECIPIENT)).await.expect("count"), 0);
+
+    // The unreadable set is not delivered and not deleted.
+    let (_status, _type, bytes) = send(
+        &world.app,
+        "/offlineim",
+        &format!("METHOD=GET&PrincipalID={OTHER}"),
+        false,
+    )
+    .await;
+    assert_eq!(String::from_utf8_lossy(&bytes), FAILURE);
+    assert_eq!(store.count(uuid(OTHER)).await.expect("count"), 2);
+    world.close().await;
+}
+
+#[tokio::test]
+async fn a_row_past_the_message_cap_is_refused_and_reported() {
+    let world = sqlite_world(Some(5), &principals()).await;
+    let store = world.store();
+    store
+        .store(&OfflineRow {
+            principal_id: uuid(RECIPIENT),
+            from_id: uuid(SENDER),
+            message: "x".repeat(MESSAGE_BYTE_CAP + 1),
+        })
+        .await
+        .expect("store the long row");
+
+    // The bound sits on the store read, before the text reaches the decoder, so
+    // a row past the cap never becomes a `StoredMessage` and never reaches a
+    // reply. The assertions below would pass on the decoder's own guard alone,
+    // which leaves this one untested; a mutation that drops it has to fail here.
+    let refusal = store
+        .get(uuid(RECIPIENT))
+        .await
+        .expect_err("the store read a row past the cap");
+    let StoreError::Message { cap, got } = &refusal else {
+        panic!("{refusal:?} was not the message bound");
+    };
+    assert_eq!(
+        *cap, MESSAGE_BYTE_CAP,
+        "the bound was not the documented cap"
+    );
+    assert_eq!(
+        *got,
+        MESSAGE_BYTE_CAP + 1,
+        "the readout did not carry the length it refused"
+    );
+
+    let (_status, _type, bytes) = send(
+        &world.app,
+        "/offlineim",
+        &format!("METHOD=GET&PrincipalID={RECIPIENT}"),
+        false,
+    )
+    .await;
+    assert_eq!(String::from_utf8_lossy(&bytes), FAILURE);
+    // The bound reports through the diagnostics helper, and the row stays.
+    assert!(
+        ferroan_diag::render().contains(ferroan_diag::OFFLINEIM_MESSAGE_BYTES),
+        "the refusal left no readout"
+    );
+    assert_eq!(store.count(uuid(RECIPIENT)).await.expect("count"), 1);
+    world.close().await;
+}
+
+/// `decode` bounds the text it is handed, not only the store read that feeds
+/// it. The test above cannot see this guard, because `get` refuses the row
+/// first, so a mutation that drops it would pass every other test in the module.
+#[test]
+fn the_decoder_refuses_an_over_long_document_itself() {
+    let long = "x".repeat(MESSAGE_BYTE_CAP + 1);
+    let error = decode(&long).expect_err("the decoder parsed an over-long document");
+    assert!(
+        matches!(error, DecodeFailure::Document),
+        "{error:?} was not the decoder's refusal"
+    );
+    assert!(
+        ferroan_diag::render().contains(ferroan_diag::OFFLINEIM_MESSAGE_BYTES),
+        "the refusal left no readout"
+    );
+}
+
+#[tokio::test]
+async fn delete_old_removes_only_the_aged_rows() {
+    let world = sqlite_world(Some(5), &principals()).await;
+    let store = world.store();
+    for (principal, days) in [(OTHER, 15i64), (RECIPIENT, 13)] {
+        store
+            .store(&OfflineRow {
+                principal_id: uuid(principal),
+                from_id: uuid(SENDER),
+                message: readable_message(),
+            })
+            .await
+            .expect("store");
+        age(
+            store,
+            uuid(principal),
+            uuid(SENDER),
+            &readable_message(),
+            days,
+        )
+        .await;
+    }
+    assert_eq!(world.service().delete_old().await.expect("delete old"), 1);
+    assert_eq!(store.count(uuid(OTHER)).await.expect("count"), 0);
+    assert_eq!(store.count(uuid(RECIPIENT)).await.expect("count"), 1);
+    world.close().await;
+}
+
+#[tokio::test]
+async fn the_process_runs_the_expiry_once() {
+    // The flag is process-wide, so this test holds the lock every other open
+    // takes for its whole run: an open from another test between the reset and
+    // the first one below would consume this one's expiry.
+    let _guard = OPEN.lock().await;
+    let dir = ferroan_testkit::TempDir::new("ferroan-offlineim-once");
+    let path = fixture_copy(dir.path());
+    let ini = sqlite_ini(&path, None);
+    reset_delete_old();
+
+    // The first open of the process runs the two-week expiry.
+    seed_aged(&path, 15).await;
+    let first = open_world_locked(&ini).await;
+    assert_eq!(
+        count_of(&first, RECIPIENT).await,
+        0,
+        "the first open did not expire"
+    );
+
+    // A second aged row and a second open: the pin's static flag says no.
+    seed_aged(&path, 15).await;
+    let second = open_world_locked(&ini).await;
+    assert_eq!(
+        count_of(&second, RECIPIENT).await,
+        1,
+        "the expiry ran on every open"
+    );
+
+    // Cleared, as a new process would be, and it runs again.
+    reset_delete_old();
+    let third = open_world_locked(&ini).await;
+    assert_eq!(count_of(&third, RECIPIENT).await, 0);
+
+    first.closer().close().await;
+    second.closer().close().await;
+    third.closer().close().await;
+    drop(dir);
+}
+
+/// Write an aged row without opening a service, so the expiry flag above is the
+/// only thing the opens can change.
+async fn seed_aged(path: &Path, days: i64) {
+    let pool = ferroan_db::open_sqlite_file(path, &["IM_Store"])
+        .await
+        .expect("connect");
+    sqlx::query(
+        "INSERT INTO im_offline (PrincipalID, FromID, Message, TMStamp) \
+         VALUES (?, ?, ?, datetime('now', ?))",
+    )
+    .bind(RECIPIENT)
+    .bind(SENDER)
+    .bind(readable_message())
+    .bind(format!("-{days} days"))
+    .execute(pool.sqlite().expect("sqlite pool"))
+    .await
+    .expect("seed the aged row");
+    pool.closer().close().await;
+}
+
+async fn count_of(http: &OfflineImHttp, principal: &str) -> i64 {
+    http.service()
+        .store()
+        .count(uuid(principal))
+        .await
+        .expect("count")
+}
+
+/// The PostgreSQL comparison has to be a real one. Two replies holding the same
+/// entries in another order compare equal, one holding another entry does not,
+/// and a reply with no list entry comes back unchanged. A comparison that
+/// quietly stopped sorting — passing hex where the helper looks for `<im-`, say,
+/// so it returns its input — would pass the whole PostgreSQL replay on whatever
+/// order the store happened to return, and would fail here instead.
+#[test]
+fn the_set_comparison_sorts_entries_and_nothing_else() {
+    let reply = |texts: &[&str]| {
+        let mut out = String::from("<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\">");
+        for (index, entry) in texts.iter().enumerate() {
+            out.push_str(&format!(
+                "<im-{index} type=\"List\"><Message>{entry}</Message><Position>\
+                 &lt;0, 0, 0&gt;</Position></im-{index}>"
+            ));
+        }
+        out.push_str("</RESULT></ServerResponse>");
+        out
+    };
+    let one = reply(&["third", "one too many"]);
+    let swapped = reply(&["one too many", "third"]);
+    let changed = reply(&["third", "one too few"]);
+
+    assert_eq!(canonical(&one), canonical(&one));
+    assert_eq!(
+        canonical(&one),
+        canonical(&swapped),
+        "the same entries in another order must compare equal"
+    );
+    assert_ne!(
+        canonical(&one),
+        canonical(&changed),
+        "a different entry must not compare equal"
+    );
+
+    let plain = "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"String\">one</RESULT></ServerResponse>";
+    assert_eq!(canonical(plain), plain, "a reply with no list entry");
+    assert_ne!(
+        canonical(plain),
+        canonical(&plain.replace(">one<", ">two<")),
+        "a reply with no list entry still compares exactly"
+    );
+}
+
+#[test]
+fn a_realm_is_a_table_name_and_must_be_one() {
+    for realm in ["im_offline", "im_other", "IM2", "_realm"] {
+        assert!(crate::sql_ident(realm), "{realm} was refused");
+    }
+    let long = "r".repeat(65);
+    for realm in [
+        "",
+        "im offline",
+        "1realm",
+        "im-offline",
+        "im_offline; drop table im_offline",
+        long.as_str(),
+    ] {
+        assert!(!crate::sql_ident(realm), "{realm:?} was accepted");
+    }
+}
+
+/// The connector list decides whether `POST /offlineim` is served. Every ini
+/// shape here is one `GridServer.ini.example` can have: the stock file carries
+/// `[ServiceList]` with fourteen other connectors and leaves the offline IM one
+/// commented (`GridServer.ini.example` 130), so `[Messaging]` alone does not
+/// publish the route there, while an ini with no connector list at all does.
+#[test]
+fn only_a_connector_list_naming_the_connector_publishes_the_route() {
+    // The text `GridServer.ini.example` 130 names, written out here so the test
+    // does not read it back from the implementation.
+    const BARE: &str = "OpenSim.Addons.OfflineIM.dll:OfflineIMServiceRobustConnector";
+    const OTHER_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:AssetServiceConnector";
+
+    // A list that names it, however it is written: alone, behind the port prefix
+    // the stock file puts in front of every entry, quoted, among other
+    // connectors, or separated by a comma, a space or a tab.
+    for list in [
+        BARE,
+        &format!("${{Const|PrivatePort}}/{BARE}"),
+        &format!("\"{BARE}\""),
+        &format!("{OTHER_CONNECTOR}, ${{Const|PrivatePort}}/{BARE}"),
+        &format!("${{Const|PrivatePort}}/{OTHER_CONNECTOR} {BARE}"),
+        &format!("{OTHER_CONNECTOR}\t{BARE}"),
+    ] {
+        let ini =
+            format!("[Startup]\nServiceConnectors = {list}\n[Messaging]\nRealm = im_offline\n");
+        let config = Config::parse(&ini).expect("ini");
+        assert!(
+            OfflineImHttp::selected(&config),
+            "{list:?} names the connector and the route was refused"
+        );
+    }
+
+    // `[ServiceList]` is appended to `[Startup] ServiceConnectors` by the pin's
+    // loader, so it names the connector on its own or beside a list that does
+    // not. This is the case a rule that reads `[Startup]` alone gets wrong.
+    for ini in [
+        format!(
+            "[Startup]\nServiceConnectors = {OTHER_CONNECTOR}\n\
+             [ServiceList]\nOfflineIMServiceConnector = ${{Const|PrivatePort}}/{BARE}\n"
+        ),
+        format!("[ServiceList]\nOfflineIMServiceConnector = {BARE}\n"),
+        // The third names a different connector, so the route is not served.
+        "[ServiceList]\nVoiceConnector = 8004/OpenSim.Server.Handlers.dll:FreeswitchServerConnector\n".to_string(),
+    ] {
+        let config = Config::parse(&ini).expect("ini");
+        let expected = ini.contains(BARE);
+        assert_eq!(
+            OfflineImHttp::selected(&config),
+            expected,
+            "{ini:?} was answered with the wrong verdict"
+        );
+    }
+
+    // The stock grid file: two lists, the offline IM connector commented out in
+    // the second, and `[Messaging]` present. The section alone does not publish
+    // the route, and the comment is not a list entry.
+    let stock = Config::parse(
+        "[Startup]\nServiceConnectors = ${Const|PrivatePort}/OpenSim.Server.Handlers.dll:GridServiceConnector\n\
+         [ServiceList]\n\
+         ;; Uncomment this if you want offline IM to work\n\
+         ; OfflineIMServiceConnector = \"${Const|PrivatePort}/OpenSim.Addons.OfflineIM.dll:OfflineIMServiceRobustConnector\"\n\
+         AssetServiceConnector = \"${Const|PrivatePort}/OpenSim.Server.Handlers.dll:AssetServiceConnector\"\n\
+         [Messaging]\nOfflineIMService = \"OpenSim.Addons.OfflineIM.dll:OfflineIMService\"\n\
+         [Network]\nport = 9000\n",
+    )
+    .expect("ini");
+    assert!(
+        !OfflineImHttp::selected(&stock),
+        "the commented connector published the route"
+    );
+
+    // No connector list at all: the `[Messaging]` section alone publishes it, as
+    // it does for the appearance and XBakes connectors, and with no section and
+    // no list it publishes nothing.
+    for (ini, expected) in [
+        ("[Messaging]\nRealm = im_offline\n".to_string(), true),
+        ("[Network]\nport = 9000\n".to_string(), false),
+        ("[Messaging]\nMaxOfflineIMs = many\n".to_string(), true),
+    ] {
+        let config = Config::parse(&ini).expect("ini");
+        assert_eq!(
+            OfflineImHttp::selected(&config),
+            expected,
+            "{ini:?} was answered with the wrong verdict"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_realm_that_is_not_an_identifier_never_reaches_a_statement() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-offlineim-realm");
+    let path = fixture_copy(dir.path());
+    let connection = format!("Data Source={};Version=3", path.display());
+    let pool = Pool::connect(Backend::Sqlite, &connection)
+        .await
+        .expect("connect");
+    let error = OfflineImStore::new(pool, "im_offline; drop table im_offline")
+        .err()
+        .expect("the realm was accepted");
+    assert!(matches!(error, StoreError::Realm), "{error}");
+    drop(dir);
+}
+
+#[tokio::test]
+async fn the_configuration_reads_the_keys_the_pin_reads() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-offlineim-config");
+    let path = fixture_copy(dir.path());
+    let connection = format!("Data Source={};Version=3", path.display());
+
+    // No StorageProvider is the pin's "No StorageProvider configured".
+    let empty = Config::parse("[DatabaseService]\nConnectionString = x\n").expect("ini");
+    let error = OfflineImHttp::open(&empty)
+        .await
+        .err()
+        .expect("empty provider");
+    assert!(error.to_string().contains("No StorageProvider"), "{error}");
+
+    // A provider this build does not open is named, not ignored.
+    let unknown = Config::parse(&format!(
+        "[DatabaseService]\nStorageProvider = OpenSim.Data.UserFunctions.dll\nConnectionString = {connection}\n"
+    ))
+    .expect("ini");
+    let error = OfflineImHttp::open(&unknown)
+        .await
+        .err()
+        .expect("unknown provider");
+    assert!(
+        error.to_string().contains("SQLite, MySQL and PostgreSQL"),
+        "{error}"
+    );
+
+    // An empty provider is the pin's own words, and an empty connection string
+    // refuses to start rather than opening a database the pin would have to
+    // guess at.
+    let no_connection =
+        Config::parse("[DatabaseService]\nStorageProvider = OpenSim.Data.SQLite.dll\n")
+            .expect("ini");
+    let error = OfflineImHttp::open(&no_connection)
+        .await
+        .err()
+        .expect("empty connection string");
+    assert!(error.to_string().contains("ConnectionString"), "{error}");
+
+    // MaxOfflineIMs is read from [Messaging] alone, and a value that is not a
+    // whole number refuses to start rather than falling back to the default.
+    let bad_cap = Config::parse(&format!(
+        "[DatabaseService]\nStorageProvider = OpenSim.Data.SQLite.dll\nConnectionString = {connection}\n\
+         [Messaging]\nMaxOfflineIMs = many\n"
+    ))
+    .expect("ini");
+    let error = OfflineImHttp::open(&bad_cap).await.err().expect("bad cap");
+    assert!(error.to_string().contains("whole number"), "{error}");
+
+    // [Messaging] overrides [DatabaseService]: the section names a provider this
+    // build opens and the override names one it does not, so the override took
+    // and the service refused to start rather than falling back to the section
+    // it replaced. The pin gets here through `LoadPlugin`, which returns null
+    // for a module it cannot load.
+    let overridden = Config::parse(&format!(
+        "[DatabaseService]\nStorageProvider = OpenSim.Data.SQLite.dll\nConnectionString = {connection}\n\
+         [Messaging]\nStorageProvider = OpenSim.Data.UserFunctions.dll\n"
+    ))
+    .expect("ini");
+    let error = OfflineImHttp::open(&overridden)
+        .await
+        .err()
+        .expect("the override did not take");
+    assert!(
+        error.to_string().contains("SQLite, MySQL and PostgreSQL"),
+        "{error}"
+    );
+
+    // The realm is a table name, so a realm the database does not have fails on
+    // the first statement and not at open. This is the one open above that
+    // reaches the expiry, so it goes through the lock the once-per-process test
+    // holds.
+    let http = open_world(&format!(
+        "[DatabaseService]\nStorageProvider = OpenSim.Data.SQLite.dll\nConnectionString = {connection}\n\
+         [Messaging]\nRealm = im_missing\n"
+    ))
+    .await;
+    let error = http
+        .service()
+        .store()
+        .get(uuid(RECIPIENT))
+        .await
+        .err()
+        .expect("missing realm");
+    assert!(
+        matches!(error, StoreError::Db(_)),
+        "missing realm failed as {error}"
+    );
+    http.closer().close().await;
+    drop(dir);
+}
+
+#[tokio::test]
+async fn the_default_cap_is_the_pins_and_a_shard_header_is_refused() {
+    let world = sqlite_world(None, &principals()).await;
+    // No MaxOfflineIMs key, so the pin's 25 stands: twenty-five stores land and
+    // the twenty-sixth is refused with the pin's reason.
+    for index in 0..25 {
+        let (_status, _type, bytes) = send(
+            &world.app,
+            "/offlineim",
+            &store_form(OTHER, SENDER, &format!("m{index}")),
+            false,
+        )
+        .await;
+        assert!(
+            String::from_utf8_lossy(&bytes).contains("<RESULT>True</RESULT>"),
+            "store {index}"
+        );
+    }
+    let (_status, _type, refused) = send(
+        &world.app,
+        "/offlineim",
+        &store_form(OTHER, SENDER, "one too many"),
+        false,
+    )
+    .await;
+    let text = String::from_utf8_lossy(&refused).to_string();
+    assert!(
+        text.contains(&format!("<REASON>{AT_CAP}</REASON>")),
+        "{text}"
+    );
+    assert_eq!(world.store().count(uuid(OTHER)).await.expect("count"), 25);
+
+    // The shard header is refused before the body is read, and an over-long body
+    // is 413, which Tranquillity does not do: it reads the whole stream.
+    let (status, content_type, bytes) = send(&world.app, "/offlineim", "", true).await;
+    assert_eq!(status, 403);
+    assert_eq!(content_type, "text/plain");
+    assert!(bytes.is_empty());
+    let huge = "x".repeat(ferroan_http::MAX_QUERY_BYTES + 1);
+    let (status, _content_type, _bytes) = send(&world.app, "/offlineim", &huge, false).await;
+    assert_eq!(status, 413);
+    world.close().await;
+}
+
+#[tokio::test]
+async fn the_shard_key_admits_a_shard_header() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-offlineim-shard");
+    let path = fixture_copy(dir.path());
+    let ini = format!(
+        "[DatabaseService]\nStorageProvider = OpenSim.Data.SQLite.dll\n\
+         ConnectionString = Data Source={};Version=3\n[Messaging]\nAllowllHTTPRequestIn = True\n",
+        path.display()
+    );
+    let http = open_world(&ini).await;
+    let app = http.clone().into_router();
+    let (status, _content_type, bytes) = send(
+        &app,
+        "/offlineim",
+        &format!("METHOD=GET&PrincipalID={RECIPIENT}"),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    http.closer().close().await;
+    drop(dir);
+}
+
+#[tokio::test]
+async fn a_bad_principal_is_the_failure_result_and_an_upper_one_is_read() {
+    let world = sqlite_world(Some(5), &principals()).await;
+    for principal in ["not-a-uuid", "", "   ", &format!("{{{RECIPIENT}}}")] {
+        let (_status, _type, bytes) = send(
+            &world.app,
+            "/offlineim",
+            &format!("METHOD=GET&PrincipalID={principal}"),
+            false,
+        )
+        .await;
+        assert_eq!(
+            String::from_utf8_lossy(&bytes),
+            FAILURE,
+            "{principal:?} was answered with something else"
+        );
+    }
+    // OpenMetaverse's UUID constructor takes either case, and the constructor is
+    // what the handler runs, so a 37-character text is an id here even though
+    // `UUID.TryParse` would refuse it in a row.
+    let long = format!("{RECIPIENT}x");
+    let (_status, _type, bytes) = send(
+        &world.app,
+        "/offlineim",
+        &format!("METHOD=GET&PrincipalID={long}"),
+        false,
+    )
+    .await;
+    // An empty set is a self-closing list, which is what the pin answers for a
+    // principal with nothing stored.
+    assert!(
+        String::from_utf8_lossy(&bytes).contains("<RESULT type=\"List\""),
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert!(uuid_text::parse(&long).is_some());
+    assert!(uuid_text::try_parse(&long).is_none());
+    world.close().await;
+}
+
+#[tokio::test]
+async fn delete_removes_the_messages_to_and_from_one_user() {
+    let world = sqlite_world(Some(9), &principals()).await;
+    let store = world.store();
+    // To RECIPIENT from SENDER, to OTHER from SENDER, and to RECIPIENT from OTHER.
+    for (principal, from) in [(RECIPIENT, SENDER), (OTHER, SENDER), (RECIPIENT, OTHER)] {
+        store
+            .store(&OfflineRow {
+                principal_id: uuid(principal),
+                from_id: uuid(from),
+                message: readable_message(),
+            })
+            .await
+            .expect("store");
+    }
+    let (_status, _type, bytes) = send(
+        &world.app,
+        "/offlineim",
+        &format!("METHOD=DELETE&UserID={SENDER}"),
+        false,
+    )
+    .await;
+    assert!(
+        String::from_utf8_lossy(&bytes).contains("<RESULT>True</RESULT>"),
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(store.count(uuid(RECIPIENT)).await.expect("count"), 1);
+    assert_eq!(store.count(uuid(OTHER)).await.expect("count"), 0);
+    let held = store.get(uuid(RECIPIENT)).await.expect("get");
+    assert_eq!(held[0].from_id.to_string(), OTHER);
+    world.close().await;
+}
+
+/// The principals a unit test watches. Its `messages` is empty: a unit test
+/// reads the rows it wrote itself and compares no recorded snapshot.
+fn principals() -> serde_json::Value {
+    serde_json::json!({ "principals": [SENDER, RECIPIENT, OTHER], "messages": [] })
+}
+
+// --- the cross-read against the pinned plugins -----------------------------
+
+#[tokio::test]
+async fn offlineim_plugins_cross_read() {
+    let oracle = std::env::var("FERROAN_OFFLINEIM_ORACLE").unwrap_or_default();
+    if oracle.is_empty() || std::env::var("FERROAN_OFFLINEIM_CROSS").ok().as_deref() != Some("1") {
+        eprintln!(
+            "FERROAN_OFFLINEIM_ORACLE or FERROAN_OFFLINEIM_CROSS is unset; offline IM cross-read was not run"
+        );
+        return;
+    }
+    let dir = ferroan_testkit::TempDir::new("ferroan-offlineim-cross");
+    let path = fixture_copy(dir.path());
+    let ado = format!("Data Source={};Version=3;Pooling=False;", path.display());
+    let http = open_world(&sqlite_ini(&path, None)).await;
+    clear_rows(&http).await;
+    cross("sqlite", &ado, &http).await;
+    http.closer().close().await;
+    drop(dir);
+
+    if let Some(ado) = non_empty("FERROAN_OFFLINEIM_ADO_MYSQL") {
+        if let Some(url) = non_empty("FERROAN_MYSQL_URL") {
+            let _guard = MYSQL.lock().unwrap_or_else(|error| error.into_inner());
+            let (http, _closer) = url_service(&url, 25).await;
+            clear_rows(&http).await;
+            cross("mysql", &ado, &http).await;
+            _closer.close().await;
+        }
+    } else {
+        eprintln!("FERROAN_OFFLINEIM_ADO_MYSQL is unset; MySQL offline IM cross-read was not run");
+    }
+    if let Some(ado) = non_empty("FERROAN_OFFLINEIM_ADO_POSTGRES") {
+        if let Some(url) = non_empty("FERROAN_POSTGRES_URL") {
+            let _guard = POSTGRES.lock().unwrap_or_else(|error| error.into_inner());
+            let (http, _closer) = url_service(&url, 25).await;
+            clear_rows(&http).await;
+            cross("postgres", &ado, &http).await;
+            _closer.close().await;
+        }
+    } else {
+        eprintln!(
+            "FERROAN_OFFLINEIM_ADO_POSTGRES is unset; PostgreSQL offline IM cross-read was not run"
+        );
+    }
+}
+
+fn non_empty(var: &str) -> Option<String> {
+    std::env::var(var).ok().filter(|value| !value.is_empty())
+}
+
+async fn clear_rows(http: &OfflineImHttp) {
+    for principal in [SENDER, RECIPIENT, OTHER] {
+        http.service()
+            .delete_messages(uuid(principal))
+            .await
+            .expect("clear");
+    }
+}
+
+/// Rust writes a row and the pinned plugin reads it, then the reverse, and the
+/// two agree on the count. The same sender twice is the case the three stores
+/// disagree on, so it is written here too.
+async fn cross(backend: &str, ado: &str, http: &OfflineImHttp) {
+    let store = http.service().store();
+
+    // Rust writes, the pin reads.
+    store
+        .store(&OfflineRow {
+            principal_id: uuid(RECIPIENT),
+            from_id: uuid(SENDER),
+            message: readable_message(),
+        })
+        .await
+        .expect("store");
+    let rows = oracle(
+        backend,
+        ado,
+        "get",
+        &format!("{{\"principal\":\"{RECIPIENT}\"}}"),
+    )["rows"]
+        .as_array()
+        .cloned()
+        .expect("rows");
+    assert_eq!(rows.len(), 1, "{backend}: the pin read {} rows", rows.len());
+    assert_eq!(rows[0]["principal"].as_str(), Some(RECIPIENT));
+    assert_eq!(rows[0]["from"].as_str(), Some(SENDER));
+    assert_eq!(
+        rows[0]["data"]["Message"].as_str(),
+        Some(readable_message().as_str()),
+        "{backend}: the stored XML the pin read is not the one Rust wrote"
+    );
+
+    // The pin writes, Rust reads.
+    let stored = oracle(
+        backend,
+        ado,
+        "store",
+        &format!(
+            "{{\"principal\":\"{OTHER}\",\"from\":\"{SENDER}\",\
+             \"data\":{{\"Message\":{}}}}}",
+            serde_json::Value::from(readable_message())
+        ),
+    );
+    assert_eq!(stored["stored"].as_bool(), Some(true), "{backend}");
+    let held = store.get(uuid(OTHER)).await.expect("get");
+    assert_eq!(held.len(), 1, "{backend}: Rust read {} rows", held.len());
+    assert_eq!(held[0].from_id.to_string(), SENDER);
+    assert!(held[0].message.contains("<message>hello</message>"));
+
+    // The counts agree both ways.
+    let pin_count = oracle(
+        backend,
+        ado,
+        "count",
+        &format!("{{\"principal\":\"{RECIPIENT}\"}}"),
+    )["count"]
+        .as_i64()
+        .expect("count");
+    assert_eq!(pin_count, 1, "{backend}");
+    assert_eq!(store.count(uuid(RECIPIENT)).await.expect("count"), 1);
+
+    // The same sender twice. PostgreSQL's update-then-insert collapses the pair
+    // that is already there and adds the new one; the other two have no unique
+    // key over the pair and add both. Both sides must agree, which is the point.
+    for from in [SENDER, OTHER] {
+        store
+            .store(&OfflineRow {
+                principal_id: uuid(RECIPIENT),
+                from_id: uuid(from),
+                message: readable_message(),
+            })
+            .await
+            .expect("store");
+    }
+    let pin = oracle(
+        backend,
+        ado,
+        "count",
+        &format!("{{\"principal\":\"{RECIPIENT}\"}}"),
+    )["count"]
+        .as_i64()
+        .expect("count");
+    let rust = store.count(uuid(RECIPIENT)).await.expect("count");
+    assert_eq!(
+        rust, pin,
+        "{backend}: Rust and the pin disagree on the row count"
+    );
+    let expected = if backend == "postgres" { 2 } else { 3 };
+    assert_eq!(rust, expected, "{backend} held {rust} rows, not {expected}");
+}
+
+/// One `IOfflineIMData` call against a database the pinned plugins can reach.
+fn oracle(backend: &str, ado: &str, op: &str, body: &str) -> serde_json::Value {
+    let path = std::env::var("FERROAN_OFFLINEIM_ORACLE").expect("FERROAN_OFFLINEIM_ORACLE");
+    let mut child = std::process::Command::new("dotnet")
+        .arg(&path)
+        .arg(op)
+        .env("DOTNET_NOLOGO", "1")
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .env("FERROAN_OFFLINEIM_BACKEND", backend)
+        .env("FERROAN_OFFLINEIM_ADO", ado)
+        .env("FERROAN_OFFLINEIM_REALM", REALM)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("dotnet");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(body.as_bytes())
+        .expect("write the request");
+    let output = child.wait_with_output().expect("wait for the oracle");
+    assert!(
+        output.status.success(),
+        "the offline IM oracle failed: {}",
+        scrub(&String::from_utf8_lossy(&output.stderr))
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let line = stdout
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default();
+    serde_json::from_str(line).unwrap_or_else(|error| panic!("json {error}: {}", scrub(&stdout)))
+}
+
+/// The oracle's own scrubbing, again, because the connection string carries a
+/// password and a failure message can quote it.
+fn scrub(text: &str) -> String {
+    match text.to_ascii_lowercase().find("password") {
+        Some(at) => format!("{}password=redacted", &text[..at]),
+        None => text.to_string(),
+    }
+}

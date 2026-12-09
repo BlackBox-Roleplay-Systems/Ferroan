@@ -1,0 +1,1105 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Framework/GridInstantMessage.cs
+//   Source/OpenSim.Services.Interfaces/IOfflineIMService.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The stored instant message and the XML `OfflineIMService` keeps in the
+//! `Message` column.
+//!
+//! `StoreMessage` writes the whole `GridInstantMessage` through
+//! `XmlSerializer(typeof(GridInstantMessage))` with `Util.UTF8NoBomEncoding`,
+//! and `GetMessages` reads it back. Both directions are therefore part of the
+//! wire between a Rust Robust and a C# region sharing one `im_offline` table,
+//! and `fixtures/offlineim` records what the pinned serializer writes.
+//!
+//! `StoredMessage` is the same thirteen fields in the same order. The C# class
+//! has no property, so the serializer writes one element per public field, in
+//! declaration order, with the field's own name.
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use ferroan_http::{Field, FieldMap};
+use uuid::Uuid;
+
+/// The largest stored `Message` text this service reads back.
+///
+/// A `STORE` body is already bounded by `ferroan_http::MAX_QUERY_BYTES`. The
+/// serializer that produced the column escapes `&`, `<` and `>`, which is three
+/// times at most, and base64-encodes the bucket, which is four thirds, so four
+/// times the request bound is what one admitted request can write. A row longer
+/// than that was not written by this service and is refused before it is
+/// decoded or copied into a reply.
+pub(crate) const MESSAGE_BYTE_CAP: usize = 4 * ferroan_http::MAX_QUERY_BYTES;
+
+/// One `GridInstantMessage`, as `OfflineIMDataUtils` builds it from a form or
+/// as the stored XML holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StoredMessage {
+    pub from_agent_id: Uuid,
+    pub from_agent_name: String,
+    pub to_agent_id: Uuid,
+    pub dialog: u8,
+    pub from_group: bool,
+    pub message: String,
+    pub im_session_id: Uuid,
+    pub offline: u8,
+    pub position: (f32, f32, f32),
+    pub binary_bucket: Vec<u8>,
+    pub parent_estate_id: u32,
+    pub region_id: Uuid,
+    pub timestamp: u32,
+}
+
+impl Default for StoredMessage {
+    /// `GridInstantMessage()`'s parameterless constructor: every field at its
+    /// default, and an empty bucket rather than null.
+    fn default() -> Self {
+        Self {
+            from_agent_id: Uuid::nil(),
+            from_agent_name: String::new(),
+            to_agent_id: Uuid::nil(),
+            dialog: 0,
+            from_group: false,
+            message: String::new(),
+            im_session_id: Uuid::nil(),
+            offline: 0,
+            position: (0.0, 0.0, 0.0),
+            binary_bucket: Vec::new(),
+            parent_estate_id: 0,
+            region_id: Uuid::nil(),
+            timestamp: 0,
+        }
+    }
+}
+
+/// A field the pinned parsers refuse. The handler turns this into its failure
+/// reply; it never reaches the store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ParseFailure {
+    /// `new Guid(text)` threw a `FormatException`.
+    Guid,
+    /// `byte.Parse` or `UInt32.Parse` threw. A `FormatException` and an
+    /// `OverflowException` are one refusal here: the handler's catch answers
+    /// both with the same failure result, so the two are not told apart.
+    Number,
+    /// `bool.Parse` threw.
+    Bool,
+    /// `Vector3.Parse` threw.
+    Position,
+}
+
+impl std::fmt::Display for ParseFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let what = match self {
+            Self::Guid => "agent id",
+            Self::Number => "number",
+            Self::Bool => "boolean",
+            Self::Position => "position",
+        };
+        formatter.write_str(what)
+    }
+}
+
+impl StoredMessage {
+    /// `OfflineIMDataUtils.GridInstantMessage(Dictionary<string, object>)`.
+    ///
+    /// A key that is absent, or whose value is not a string (a `name[]` term
+    /// parses to a `List<string>`), leaves the field at its default. A key
+    /// whose value is a string that the field's parser refuses throws, and the
+    /// handler answers its failure result.
+    pub(crate) fn from_fields(fields: &FieldMap) -> Result<Self, ParseFailure> {
+        let mut message = Self::default();
+        if let Some(text) = string_field(fields, "BinaryBucket") {
+            message.binary_bucket = hex_bytes(&text);
+        }
+        if let Some(text) = string_field(fields, "Dialog") {
+            message.dialog = parse_byte(&text)?;
+        }
+        if let Some(text) = string_field(fields, "FromAgentID") {
+            message.from_agent_id = parse_guid(&text).ok_or(ParseFailure::Guid)?;
+        }
+        if let Some(text) = string_field(fields, "FromAgentName") {
+            message.from_agent_name = text;
+        }
+        if let Some(text) = string_field(fields, "FromGroup") {
+            message.from_group = parse_bool(&text)?;
+        }
+        if let Some(text) = string_field(fields, "SessionID") {
+            message.im_session_id = parse_guid(&text).ok_or(ParseFailure::Guid)?;
+        }
+        if let Some(text) = string_field(fields, "Message") {
+            message.message = text;
+        }
+        if let Some(text) = string_field(fields, "Offline") {
+            message.offline = parse_byte(&text)?;
+        }
+        if let Some(text) = string_field(fields, "EstateID") {
+            message.parent_estate_id = parse_u32(&text)?;
+        }
+        if let Some(text) = string_field(fields, "Position") {
+            message.position = parse_position(&text).ok_or(ParseFailure::Position)?;
+        }
+        if let Some(text) = string_field(fields, "RegionID") {
+            message.region_id = parse_guid(&text).ok_or(ParseFailure::Guid)?;
+        }
+        if let Some(text) = string_field(fields, "Timestamp") {
+            message.timestamp = parse_u32(&text)?;
+        }
+        if let Some(text) = string_field(fields, "ToAgentID") {
+            message.to_agent_id = parse_guid(&text).ok_or(ParseFailure::Guid)?;
+        }
+        Ok(message)
+    }
+
+    /// `OfflineIMDataUtils.GridInstantMessage(GridInstantMessage)`, the
+    /// thirteen strings the `METHOD=GET` reply carries.
+    pub(crate) fn to_fields(&self) -> FieldMap {
+        let mut fields = FieldMap::new();
+        fields.insert(
+            "BinaryBucket".to_string(),
+            Field::Str(hex_string(&self.binary_bucket)),
+        );
+        fields.insert("Dialog".to_string(), Field::Str(self.dialog.to_string()));
+        fields.insert(
+            "FromAgentID".to_string(),
+            Field::Str(self.from_agent_id.to_string()),
+        );
+        fields.insert(
+            "FromAgentName".to_string(),
+            Field::Str(self.from_agent_name.clone()),
+        );
+        // C#'s `bool.ToString()`, which the reply carries in title case. The
+        // stored document's `<fromGroup>` is the serializer's own, which is the
+        // lexical `false`; `fixtures/offlineim/service.json` records both.
+        fields.insert(
+            "FromGroup".to_string(),
+            Field::Str(if self.from_group { "True" } else { "False" }.to_string()),
+        );
+        fields.insert(
+            "SessionID".to_string(),
+            Field::Str(self.im_session_id.to_string()),
+        );
+        fields.insert("Message".to_string(), Field::Str(self.message.clone()));
+        fields.insert("Offline".to_string(), Field::Str(self.offline.to_string()));
+        fields.insert(
+            "EstateID".to_string(),
+            Field::Str(self.parent_estate_id.to_string()),
+        );
+        fields.insert(
+            "Position".to_string(),
+            Field::Str(position_text(self.position)),
+        );
+        fields.insert(
+            "RegionID".to_string(),
+            Field::Str(self.region_id.to_string()),
+        );
+        fields.insert(
+            "Timestamp".to_string(),
+            Field::Str(self.timestamp.to_string()),
+        );
+        fields.insert(
+            "ToAgentID".to_string(),
+            Field::Str(self.to_agent_id.to_string()),
+        );
+        fields
+    }
+}
+
+fn string_field(fields: &FieldMap, key: &str) -> Option<String> {
+    match fields.get(key) {
+        Some(Field::Str(text)) => Some(text.clone()),
+        Some(Field::Uuid(text)) => Some(text.clone()),
+        // `otmp is string` is false for the `List<string>` a `name[]` term
+        // produces, so the field keeps its default.
+        _ => None,
+    }
+}
+
+/// `new Guid(string)`, which the STORE form runs on `FromAgentID`, `ToAgentID`,
+/// `SessionID` and `RegionID`: the D, N, B and P forms, each with optional
+/// leading and trailing white space, and nothing else. Rust's parser also takes
+/// the URN form, which `Guid` refuses, so a colon is refused here first.
+/// `fixtures/offlineim/parsers.json` records the pinned verdict for each form.
+fn parse_guid(text: &str) -> Option<Uuid> {
+    let trimmed = text.trim();
+    let body = trimmed
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .unwrap_or(trimmed);
+    if body.contains(':') {
+        return None;
+    }
+    Uuid::parse_str(body).ok()
+}
+
+fn parse_byte(text: &str) -> Result<u8, ParseFailure> {
+    // `byte.Parse` allows leading and trailing white space and a sign.
+    let text = text.trim();
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let value: u8 = digits.parse().map_err(|_| ParseFailure::Number)?;
+    if negative {
+        // `byte.Parse("-1")` throws on the pinned runtime; a `-0` is zero.
+        if value != 0 {
+            return Err(ParseFailure::Number);
+        }
+        return Ok(0);
+    }
+    Ok(value)
+}
+
+fn parse_u32(text: &str) -> Result<u32, ParseFailure> {
+    // `UInt32.Parse` takes a sign and white space like `byte.Parse`, and a `-0`
+    // is zero. Every other negative number is an `OverflowException` there and a
+    // `FormatException` here is the same refusal: the handler's catch answers
+    // both with the failure result.
+    let text = text.trim();
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let value: u32 = digits.parse().map_err(|_| ParseFailure::Number)?;
+    if negative && value != 0 {
+        return Err(ParseFailure::Number);
+    }
+    Ok(value)
+}
+
+/// `bool.Parse`: the two words in any case, with optional surrounding white
+/// space. `1` and `0` are not booleans on the pinned runtime, so they are
+/// refused here as they are there.
+fn parse_bool(text: &str) -> Result<bool, ParseFailure> {
+    let trimmed = text.trim();
+    if trimmed.eq_ignore_ascii_case("true") {
+        return Ok(true);
+    }
+    if trimmed.eq_ignore_ascii_case("false") {
+        return Ok(false);
+    }
+    Err(ParseFailure::Bool)
+}
+
+/// `Vector3.Parse` (`Vector3.cs` 858–914 at libopenmetaverse `a3596616c1`, the
+/// OpenMetaverse build Tranquillity ships). The scan walks the text for `,`,
+/// `<`, `>` and ` `, and hands three slices to `float.TryParse` with
+/// `NumberStyles.Float` and the en-US culture.
+///
+/// The walk is over `char`s, where .NET walks UTF-16 code units. Every index
+/// this algorithm uses is 0, the position just after an ASCII separator, or the
+/// length of the text, and no separator can fall inside a surrogate pair, so a
+/// pair adds the same one to a token index and to the length and the two walks
+/// reach the same verdict. `fixtures/offlineim/parsers.json` records the pinned
+/// verdict for each of the twenty-one positions the port claims.
+fn parse_position(text: &str) -> Option<(f32, f32, f32)> {
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    if len < 5 {
+        return None;
+    }
+    // The first `,` or `<`. With neither, `comma` ends at the length and the
+    // first check below refuses.
+    let mut comma = 0usize;
+    let found = loop {
+        let character = chars[comma];
+        if character == ',' || character == '<' {
+            break character;
+        }
+        comma += 1;
+        if comma >= len {
+            break chars[len - 1];
+        }
+    };
+    let mut start = 0usize;
+    if found == '<' {
+        comma += 1;
+        start = comma;
+        comma = scan_to(&chars, comma, len, &[',']);
+    }
+    if comma > len - 3 {
+        return None;
+    }
+    let x = parse_float(&token(&chars, start, comma)?)?;
+    comma += 1;
+    start = comma;
+    comma = scan_to(&chars, comma, len, &[',']);
+    if comma > len - 1 {
+        return None;
+    }
+    let y = parse_float(&token(&chars, start, comma)?)?;
+    comma += 1;
+    start = comma;
+    // The third component has no length check of its own: the scan stops at a
+    // space or at `>`, and the end of the text ends the token either way.
+    comma = scan_to(&chars, comma, len, &[' ', '>']);
+    let z = parse_float(&token(&chars, start, comma)?)?;
+    Some((x, y, z))
+}
+
+/// `while (++comma < sp.Length) { if (stops.contains(sp[comma])) break; }`,
+/// which ends at the length when no stop follows.
+fn scan_to(chars: &[char], mut comma: usize, len: usize, stops: &[char]) -> usize {
+    loop {
+        comma += 1;
+        if comma >= len {
+            return len;
+        }
+        if stops.contains(&chars[comma]) {
+            return comma;
+        }
+    }
+}
+
+/// One `sp[start..comma]` slice. The checks above keep `comma` inside the text;
+/// a range that is still outside it, or runs backwards, is a bug in this port,
+/// and the safe direction is the refusal the pinned parser would give.
+fn token(chars: &[char], start: usize, comma: usize) -> Option<String> {
+    if start > comma || comma > chars.len() {
+        return None;
+    }
+    Some(chars[start..comma].iter().collect())
+}
+
+/// `float.TryParse(token, NumberStyles.Float, Utils.EnUsCulture)`. The style
+/// allows leading and trailing white space, one leading sign, a decimal point
+/// and an exponent, and nothing else: no thousands separator, no parentheses and
+/// no hex. A Rust float parse takes the same grammar plus an infinity, which the
+/// pinned runtime does not: `fixtures/offlineim/parsers.json` records
+/// `Infinity,0,0` as a `FormatException`, so both spellings are refused here.
+/// `NaN` is one both take.
+fn parse_float(token: &str) -> Option<f32> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let unsigned = trimmed.trim_start_matches(['+', '-']);
+    if unsigned.eq_ignore_ascii_case("inf") || unsigned.eq_ignore_ascii_case("infinity") {
+        return None;
+    }
+    trimmed.parse().ok()
+}
+
+/// One `<X>` text as `XmlSerializer` reads it into `Position`, which is not
+/// [`parse_float`]'s grammar: the serializer takes the two infinities that
+/// `Vector3.Parse` refuses, and it takes its three special values in spellings
+/// [`parse_float`] would not. A C# region writes the short forms the XML Schema
+/// lexical space names — `INF`, `-INF` and `NaN`, which is what
+/// `fixtures/offlineim/parsers.json` records the serializer emitting for the
+/// three — and the same fixture records what it reads back:
+///
+/// * the short form with no plus sign and in no other casing, so `INF` and
+///   `-INF` are read and `+INF` and `inf` are refused;
+/// * the long form and `NaN` with an optional sign and in any casing, so
+///   `Infinity`, `-Infinity`, `+Infinity`, `NaN`, `-NaN`, `NAN` and `nan` are
+///   read. The fixture proves the three `NaN` casings and the three signed
+///   `Infinity` spellings; the long form is read as loosely as `NaN` is;
+/// * an overflow, which saturates to an infinity as `1e40` does here;
+/// * and nothing else, so `0x1` and the empty text an absent axis leaves are
+///   refused.
+///
+/// A Rust float parse takes every casing of all three words and a plus on the
+/// short form, so a token that is none of the readings above and still looks
+/// like one of them is refused here rather than left to it.
+fn parse_axis(token: &str) -> Option<f32> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed {
+        "INF" => return Some(f32::INFINITY),
+        "-INF" => return Some(f32::NEG_INFINITY),
+        _ => {}
+    }
+    let unsigned = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    if unsigned.eq_ignore_ascii_case("infinity") {
+        return Some(if trimmed.starts_with('-') {
+            f32::NEG_INFINITY
+        } else {
+            f32::INFINITY
+        });
+    }
+    if unsigned.eq_ignore_ascii_case("nan") {
+        return Some(f32::NAN);
+    }
+    if unsigned.eq_ignore_ascii_case("inf") {
+        return None;
+    }
+    trimmed.parse().ok()
+}
+
+/// `Utils.HexStringToBytes(text, true)`: keep the hex digits, pair them, and
+/// drop a trailing odd digit. Every other character is skipped, so white space,
+/// `x`, `z` and a sign all disappear and no text is an error.
+/// `fixtures/offlineim/parsers.json` records the pinned result for each rule:
+/// `abc` is `AB`, `zz` is empty, and `0x0a0b0c` is `00A0B0`.
+fn hex_bytes(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() / 2 + 1);
+    let mut high: Option<u32> = None;
+    for byte in text.bytes() {
+        let Some(digit) = (byte as char).to_digit(16) else {
+            continue;
+        };
+        match high {
+            Some(previous) => {
+                out.push((previous * 16 + digit) as u8);
+                high = None;
+            }
+            None => high = Some(digit),
+        }
+    }
+    out
+}
+
+/// `Utils.BytesToHexString(data, data.Length, null)`, which
+/// `OfflineIMDataUtils.GridInstantMessage(GridInstantMessage)` puts in the
+/// `BinaryBucket` key of a `METHOD=GET` reply: upper-case pairs separated by one
+/// space, no trailing space, and an empty string for an empty bucket. This is
+/// neither the text `Utils.HexStringToBytes` reads above nor the base64 the
+/// stored document carries, and the shipped OpenMetaverse is a NuGet package, so
+/// `fixtures/offlineim/parsers.json` records the text for eight byte arrays.
+fn hex_string(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 3);
+    for (index, byte) in bytes.iter().enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        for shift in [4_u32, 0] {
+            let digit = u32::from(byte >> shift) & 0x0f;
+            let letter = char::from_digit(digit, 16).unwrap_or('0');
+            out.push(letter.to_ascii_uppercase());
+        }
+    }
+    out
+}
+
+/// `Vector3.ToString()` (`Vector3.cs` 1466–1477), the form
+/// `OfflineIMDataUtils.GridInstantMessage(GridInstantMessage)` puts in the
+/// `Position` key of the reply: `<x, y, z>`, each coordinate in the en-US
+/// general format. `crate::griduser::format_f32` spells that format and
+/// `fixtures/griduser/float-text.txt` records it against 7,450,000 C# values.
+fn position_text(position: (f32, f32, f32)) -> String {
+    format!(
+        "<{}, {}, {}>",
+        crate::griduser::format_f32(position.0),
+        crate::griduser::format_f32(position.1),
+        crate::griduser::format_f32(position.2)
+    )
+}
+
+/// The text `XmlSerializer` writes for one `Position` axis, which is not the
+/// text `Vector3.ToString()` writes: the serializer spells an infinity `INF`,
+/// where the en-US general format spells it U+221E. `fixtures/offlineim/
+/// parsers.json` records the serializer's text for each probed position.
+fn float_text(value: f32) -> String {
+    if value.is_infinite() {
+        return if value.is_sign_negative() {
+            "-INF"
+        } else {
+            "INF"
+        }
+        .to_owned();
+    }
+    crate::griduser::format_f32(value)
+}
+
+/// `XmlSerializer(typeof(GridInstantMessage))` with
+/// `XmlWriterSettings { Encoding = Util.UTF8NoBomEncoding }`: one line, the
+/// declaration naming utf-8, the two namespace declarations the pinned writer
+/// puts on the root, and one element per public field in declaration order. An
+/// element whose text is empty is written `<name />`, which is how `XmlWriter`
+/// writes an empty `WriteString`, an empty `WriteBase64` and an empty `byte[]`.
+///
+/// `fixtures/offlineim/service.json` records the whole document for a stored
+/// message, and `fixtures/offlineim/parsers.json` records the `<Position>` text
+/// the same serializer writes for each probed position.
+pub(crate) fn encode(message: &StoredMessage) -> String {
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+         <GridInstantMessage xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
+         xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">",
+    );
+    push_text(&mut out, "fromAgentID", &message.from_agent_id.to_string());
+    push_text(&mut out, "fromAgentName", &message.from_agent_name);
+    push_text(&mut out, "toAgentID", &message.to_agent_id.to_string());
+    push_text(&mut out, "dialog", &message.dialog.to_string());
+    push_text(
+        &mut out,
+        "fromGroup",
+        if message.from_group { "true" } else { "false" },
+    );
+    push_text(&mut out, "message", &message.message);
+    push_text(&mut out, "imSessionID", &message.im_session_id.to_string());
+    push_text(&mut out, "offline", &message.offline.to_string());
+    push_position(&mut out, message.position);
+    let mut bucket = String::new();
+    if !message.binary_bucket.is_empty() {
+        bucket = STANDARD.encode(&message.binary_bucket);
+    }
+    push_text(&mut out, "binaryBucket", &bucket);
+    push_text(
+        &mut out,
+        "ParentEstateID",
+        &message.parent_estate_id.to_string(),
+    );
+    push_text(&mut out, "RegionID", &message.region_id.to_string());
+    push_text(&mut out, "timestamp", &message.timestamp.to_string());
+    out.push_str("</GridInstantMessage>");
+    out
+}
+
+fn push_position(out: &mut String, position: (f32, f32, f32)) {
+    out.push_str("<Position>");
+    for (name, value) in [("X", position.0), ("Y", position.1), ("Z", position.2)] {
+        push_text(out, name, &float_text(value));
+    }
+    out.push_str("</Position>");
+}
+
+/// `XmlWriter`'s text element: `<name />` when the text is empty, and the three
+/// characters XML requires escaped otherwise. `"` and `'` are not escaped in
+/// text, which the recorded document shows.
+fn push_text(out: &mut String, name: &str, text: &str) {
+    out.push('<');
+    out.push_str(name);
+    if text.is_empty() {
+        out.push_str(" />");
+        return;
+    }
+    out.push('>');
+    push_escaped(out, text);
+    out.push_str("</");
+    out.push_str(name);
+    out.push('>');
+}
+
+fn push_escaped(out: &mut String, text: &str) {
+    for character in text.chars() {
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\r' => out.push_str("&#13;"),
+            _ => out.push(character),
+        }
+    }
+}
+
+/// What the pinned `XmlSerializer.Deserialize` refuses on a stored row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DecodeFailure {
+    /// Not XML 1.0, or a doctype, which the serializer does not read.
+    Document,
+    /// The root element is not `GridInstantMessage`.
+    Root,
+    /// Nesting past `ferroan_http::MAX_XML_DEPTH`.
+    Depth,
+    /// A field's text is not the type that field holds.
+    Field(&'static str),
+}
+
+impl std::error::Error for DecodeFailure {}
+
+impl std::fmt::Display for DecodeFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Document => formatter.write_str("the stored message is not XML"),
+            Self::Root => formatter.write_str("the stored message root is not GridInstantMessage"),
+            Self::Depth => formatter.write_str("the stored message is nested too deeply"),
+            Self::Field(name) => {
+                write!(
+                    formatter,
+                    "the stored {name} is not a value this field holds"
+                )
+            }
+        }
+    }
+}
+
+/// The thirteen fields, in the order `GridInstantMessage` declares them.
+const FIELDS: [&str; 13] = [
+    "fromAgentID",
+    "fromAgentName",
+    "toAgentID",
+    "dialog",
+    "fromGroup",
+    "message",
+    "imSessionID",
+    "offline",
+    "Position",
+    "binaryBucket",
+    "ParentEstateID",
+    "RegionID",
+    "timestamp",
+];
+
+const POSITION_AXES: [&str; 3] = ["X", "Y", "Z"];
+
+/// `XmlSerializer(typeof(GridInstantMessage)).Deserialize`.
+///
+/// The serializer reads the first unqualified occurrence of each field and
+/// skips an unknown or repeated subtree as complete XML, the same rule
+/// `auth/authorize.rs` follows for the authorization request. A row longer
+/// than [`MESSAGE_BYTE_CAP`] is refused before any of it is decoded.
+pub(crate) fn decode(text: &str) -> Result<StoredMessage, DecodeFailure> {
+    use ::xml::common::XmlVersion;
+    use ::xml::reader::{ParserConfig, XmlEvent};
+    use ferroan_http::MAX_XML_DEPTH;
+
+    if text.len() > MESSAGE_BYTE_CAP {
+        ferroan_diag::refuse(
+            ferroan_diag::OFFLINEIM_MESSAGE_BYTES,
+            ferroan_diag::Kind::Hard,
+            MESSAGE_BYTE_CAP as u64,
+            text.len() as u64,
+            "offlineim",
+        );
+        return Err(DecodeFailure::Document);
+    }
+
+    let reader = ParserConfig::new()
+        .allow_multiple_root_elements(false)
+        .ignore_comments(false)
+        .coalesce_characters(false)
+        .create_reader(text.as_bytes());
+
+    let mut message = StoredMessage::default();
+    let mut seen = [false; FIELDS.len()];
+    let mut depth = 0usize;
+    // The field whose text is being collected, at depth two.
+    let mut field = None;
+    // Whether the open depth two field is `Position`, whose three axes are the
+    // only depth three elements the serializer reads.
+    let mut axes = false;
+    // The axis of an open `Position`, at depth three.
+    let mut axis = None;
+    // Depth of an unknown or repeated subtree being skipped.
+    let mut skip = None;
+    let mut current = String::new();
+
+    for event in reader {
+        match event.map_err(|_| DecodeFailure::Document)? {
+            XmlEvent::StartDocument { version, .. } if version != XmlVersion::Version10 => {
+                return Err(DecodeFailure::Document);
+            }
+            XmlEvent::Doctype { .. } => return Err(DecodeFailure::Document),
+            XmlEvent::StartElement { name, .. } => {
+                if let Some(open) = skip {
+                    if depth >= open {
+                        depth += 1;
+                        continue;
+                    }
+                }
+                depth += 1;
+                if depth > MAX_XML_DEPTH {
+                    ferroan_diag::refuse(
+                        ferroan_diag::HTTP_XML_DEPTH,
+                        ferroan_diag::Kind::Hard,
+                        MAX_XML_DEPTH as u64,
+                        depth as u64,
+                        "offlineim",
+                    );
+                    return Err(DecodeFailure::Depth);
+                }
+                match depth {
+                    1 => {
+                        if name.namespace.is_some() || name.local_name != "GridInstantMessage" {
+                            return Err(DecodeFailure::Root);
+                        }
+                    }
+                    2 => {
+                        field = None;
+                        axis = None;
+                        axes = false;
+                        current.clear();
+                        match FIELDS.iter().position(|key| *key == name.local_name) {
+                            Some(index) if !seen[index] => {
+                                seen[index] = true;
+                                field = Some(index);
+                                // `assign` leaves this field alone and its three
+                                // axes are read at depth three. The flag is what
+                                // tells those axes from the children of another
+                                // field, which the serializer skips.
+                                axes = name.local_name == "Position";
+                            }
+                            // An unknown element, or a field already read: the
+                            // serializer skips the whole subtree.
+                            _ => skip = Some(depth),
+                        }
+                    }
+                    3 if axes => {
+                        axis = POSITION_AXES
+                            .iter()
+                            .position(|axis| *axis == name.local_name)
+                            .map(|index| index + 1);
+                        current.clear();
+                        // A fourth child is skipped, not refused: the serializer
+                        // reads `Position` as one complex type and its generated
+                        // reader skips an element it has no member for, so the
+                        // three axes around it still arrive. The seed
+                        // `seed unknown axis` records that, and a document with
+                        // no `<Position>` at all never reaches this arm.
+                        if axis.is_none() {
+                            skip = Some(depth);
+                        }
+                    }
+                    3 => skip = Some(2),
+                    _ => skip = Some(2),
+                }
+            }
+            XmlEvent::EndElement { .. } => {
+                if let Some(open) = skip {
+                    if depth >= open {
+                        depth -= 1;
+                        if depth < open {
+                            skip = None;
+                        }
+                        continue;
+                    }
+                }
+                if depth == 3 {
+                    if let Some(index) = axis {
+                        let value = parse_axis(&current).ok_or(DecodeFailure::Field("Position"))?;
+                        match index {
+                            1 => message.position.0 = value,
+                            2 => message.position.1 = value,
+                            _ => message.position.2 = value,
+                        }
+                    }
+                    axis = None;
+                } else if depth == 2 {
+                    if let Some(index) = field {
+                        assign(index, &current, &mut message)?;
+                    }
+                    field = None;
+                }
+                depth -= 1;
+            }
+            XmlEvent::CData(value) | XmlEvent::Characters(value) | XmlEvent::Whitespace(value) => {
+                if field.is_some() || axis.is_some() {
+                    current.push_str(&value);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if depth != 0 {
+        return Err(DecodeFailure::Document);
+    }
+    Ok(message)
+}
+
+fn assign(index: usize, text: &str, message: &mut StoredMessage) -> Result<(), DecodeFailure> {
+    let name = FIELDS[index];
+    let fail = || DecodeFailure::Field(name);
+    match index {
+        0 => message.from_agent_id = parse_guid(text).ok_or_else(fail)?,
+        1 => message.from_agent_name = text.to_string(),
+        2 => message.to_agent_id = parse_guid(text).ok_or_else(fail)?,
+        3 => message.dialog = parse_byte(text).map_err(|_| fail())?,
+        4 => message.from_group = parse_bool(text).map_err(|_| fail())?,
+        5 => message.message = text.to_string(),
+        6 => message.im_session_id = parse_guid(text).ok_or_else(fail)?,
+        7 => message.offline = parse_byte(text).map_err(|_| fail())?,
+        // Position is read axis by axis at depth three.
+        8 => {}
+        9 => {
+            let cleaned: Vec<u8> = text
+                .bytes()
+                .filter(|byte| !byte.is_ascii_whitespace())
+                .collect();
+            message.binary_bucket = STANDARD
+                .decode(&cleaned)
+                .map_err(|_| DecodeFailure::Field("binaryBucket"))?;
+        }
+        10 => message.parent_estate_id = parse_u32(text).map_err(|_| fail())?,
+        11 => message.region_id = parse_guid(text).ok_or_else(fail)?,
+        12 => message.timestamp = parse_u32(text).map_err(|_| fail())?,
+        _ => return Err(fail()),
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::{
+        DecodeFailure, decode, hex_bytes, hex_string, parse_bool, parse_byte, parse_guid,
+        parse_position, parse_u32, position_text, push_position,
+    };
+    use crate::offlineim::uuid_text;
+
+    /// `fixtures/offlineim/parsers.json`, recorded by
+    /// `cargo xtask offlineim parsers-generate` from the pinned runtime: the
+    /// verdict of each OpenMetaverse and .NET call the offline IM path makes on
+    /// text from outside, for each input.
+    fn parsers() -> serde_json::Value {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/offlineim/parsers.json");
+        let text = std::fs::read_to_string(&path).expect("parsers fixture");
+        let document: serde_json::Value = serde_json::from_str(&text).expect("parsers json");
+        assert_eq!(
+            document["pin"].as_str().expect("pin"),
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        document["parsers"].clone()
+    }
+
+    /// One recorded verdict: the value the pinned call produced, or the
+    /// exception it threw.
+    fn recorded<'a>(case: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+        case[key].as_str()
+    }
+
+    #[test]
+    fn uuid_constructor_and_try_parse_match_the_pin() {
+        let parsers = parsers();
+        let mut apart = 0;
+        for case in parsers["uuid"].as_array().expect("uuid cases") {
+            let input = case["input"].as_str().expect("input");
+            // `new UUID(string)`, which the GET and DELETE handlers run.
+            let parsed = uuid_text::parse(input).map(|id| id.to_string());
+            match recorded(case, "parsed") {
+                Some(expected) => assert_eq!(parsed.as_deref(), Some(expected), "{input:?}"),
+                None => assert!(parsed.is_none(), "{input:?} was read as {parsed:?}"),
+            }
+            // `UUID.TryParse`, which `DBGuid.FromDB` runs on a stored column.
+            let tried = uuid_text::try_parse(input).map(|id| id.to_string());
+            match recorded(case, "try_parse") {
+                Some("false") => assert!(tried.is_none(), "{input:?} was read as {tried:?}"),
+                Some(expected) => assert_eq!(tried.as_deref(), Some(expected), "{input:?}"),
+                None => panic!("{input:?} records no TryParse verdict"),
+            }
+            if parsed != tried {
+                apart += 1;
+            }
+        }
+        // The two are not the same parser. If the recording ever stopped showing
+        // that, a port that collapsed them would pass, so the count is asserted.
+        assert!(
+            apart >= 3,
+            "only {apart} texts the two parsers read differently"
+        );
+    }
+
+    #[test]
+    fn guid_matches_the_pin() {
+        let parsers = parsers();
+        for case in parsers["guid"].as_array().expect("guid cases") {
+            let input = case["input"].as_str().expect("input");
+            let parsed = parse_guid(input).map(|id| id.to_string());
+            match recorded(case, "parsed") {
+                Some(expected) => assert_eq!(parsed.as_deref(), Some(expected), "{input:?}"),
+                None => assert!(parsed.is_none(), "{input:?} was read as {parsed:?}"),
+            }
+        }
+    }
+
+    fn number_cases(cases: &serde_json::Value, label: &str, parse: fn(&str) -> Option<String>) {
+        for case in cases.as_array().expect("number cases") {
+            let input = case["input"].as_str().expect("input");
+            let parsed = parse(input);
+            match recorded(case, "parsed") {
+                Some(expected) => {
+                    assert_eq!(parsed.as_deref(), Some(expected), "{label} {input:?}")
+                }
+                None => assert!(parsed.is_none(), "{label} {input:?} was read as {parsed:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn numbers_match_the_pin() {
+        let parsers = parsers();
+        number_cases(&parsers["byte"], "byte", |text| {
+            parse_byte(text).map(|value| value.to_string()).ok()
+        });
+        number_cases(&parsers["uint32"], "uint32", |text| {
+            parse_u32(text).map(|value| value.to_string()).ok()
+        });
+    }
+
+    #[test]
+    fn boolean_matches_the_pin() {
+        let parsers = parsers();
+        for case in parsers["bool"].as_array().expect("bool cases") {
+            let input = case["input"].as_str().expect("input");
+            let parsed = parse_bool(input)
+                .map(|value| if value { "True" } else { "False" })
+                .ok();
+            match recorded(case, "parsed") {
+                Some(expected) => assert_eq!(parsed, Some(expected), "{input:?}"),
+                None => assert!(parsed.is_none(), "{input:?} was read as {parsed:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn position_matches_the_pin() {
+        let parsers = parsers();
+        for case in parsers["position"].as_array().expect("position cases") {
+            let input = case["input"].as_str().expect("input");
+            let Some(position) = parse_position(input) else {
+                assert!(
+                    case.get("error").is_some(),
+                    "{input:?} was refused and the pin read it"
+                );
+                continue;
+            };
+            assert_eq!(
+                position_text(position),
+                recorded(case, "text").expect("text"),
+                "{input:?}"
+            );
+            assert_eq!(
+                position_xml(position),
+                recorded(case, "xml").expect("xml"),
+                "{input:?}"
+            );
+        }
+    }
+
+    /// The three values `Vector3.Parse` refuses and a stored Message can still
+    /// carry, because a C# region writes them through the serializer.
+    #[test]
+    fn special_positions_match_the_pin() {
+        let parsers = parsers();
+        for case in parsers["special"].as_array().expect("special cases") {
+            let name = case["name"].as_str().expect("name");
+            let value = match name {
+                "NaN" => f32::NAN,
+                "Infinity" => f32::INFINITY,
+                "-Infinity" => f32::NEG_INFINITY,
+                other => panic!("unrecorded position {other}"),
+            };
+            let position = (value, 0f32, 0f32);
+            assert_eq!(
+                position_text(position),
+                recorded(case, "text").expect("text"),
+                "{name}"
+            );
+            assert_eq!(
+                position_xml(position),
+                recorded(case, "xml").expect("xml"),
+                "{name}"
+            );
+        }
+    }
+
+    /// What `decode` reads back for one `<X>` text. The serializer's float
+    /// grammar is not `Vector3.Parse`'s: it takes the two infinities, which
+    /// `Parse` refuses.
+    #[test]
+    fn axis_text_matches_the_pin() {
+        let parsers = parsers();
+        for case in parsers["axis"].as_array().expect("axis cases") {
+            let input = case["input"].as_str().expect("input");
+            let decoded = decode(&axis_document(input));
+            match recorded(case, "value") {
+                Some(value) => {
+                    let message = decoded.unwrap_or_else(|error| panic!("{input:?}: {error}"));
+                    let expected: f32 = value.parse().expect("recorded axis value");
+                    if expected.is_nan() {
+                        assert!(
+                            message.position.0.is_nan(),
+                            "{input:?} was read as {:?}",
+                            message.position
+                        );
+                    } else {
+                        assert_eq!(
+                            message.position.0.to_bits(),
+                            expected.to_bits(),
+                            "{input:?} was read as {:?}",
+                            message.position
+                        );
+                    }
+                    assert_eq!(message.position.1, 0.0, "{input:?}");
+                    assert_eq!(message.position.2, 0.0, "{input:?}");
+                }
+                None => {
+                    let error: DecodeFailure = decoded.expect_err(&format!("{input:?} was read"));
+                    assert!(
+                        matches!(error, DecodeFailure::Field("Position")),
+                        "{input:?} refused as {error}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bucket_matches_the_pin() {
+        let parsers = parsers();
+        // The read direction: `Utils.HexStringToBytes`, whose recorded result is
+        // `Convert.ToHexString` of the bytes the pinned call returned.
+        for case in parsers["hex"].as_array().expect("hex cases") {
+            let input = case["input"].as_str().expect("input");
+            let recorded = recorded(case, "bytes").expect("bytes");
+            let expected: Vec<u8> = recorded
+                .as_bytes()
+                .chunks(2)
+                .map(|pair| {
+                    let text = std::str::from_utf8(pair).expect("hex pair");
+                    u8::from_str_radix(text, 16).expect("hex digits")
+                })
+                .collect();
+            assert_eq!(hex_bytes(input), expected, "{input:?}");
+        }
+        // The reply direction: `Utils.BytesToHexString`, recorded verbatim. It is
+        // upper-case pairs separated by one space, which is neither the text read
+        // above nor the base64 the stored document carries.
+        for case in parsers["bucket-text"].as_array().expect("bucket texts") {
+            let hex = recorded(case, "bytes").expect("bytes");
+            assert_eq!(
+                hex_string(&hex_bytes(hex)),
+                recorded(case, "text").expect("text"),
+                "{hex:?}"
+            );
+        }
+    }
+
+    /// The `<Position>` element the pinned serializer writes for one position.
+    fn position_xml(position: (f32, f32, f32)) -> String {
+        let mut out = String::new();
+        push_position(&mut out, position);
+        out
+    }
+
+    /// The document the recording uses for one axis text: `Position` and nothing
+    /// else, which the pinned deserializer reads.
+    fn axis_document(axis: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+             <GridInstantMessage xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
+             xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\
+             <Position><X>{axis}</X><Y>0</Y><Z>0</Z></Position>\
+             </GridInstantMessage>"
+        )
+    }
+}

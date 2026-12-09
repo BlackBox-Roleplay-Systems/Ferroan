@@ -23,6 +23,7 @@ pub mod auth;
 pub mod avatar;
 pub mod bakes;
 pub mod griduser;
+pub mod offlineim;
 pub mod presence;
 
 #[cfg(test)]
@@ -35,6 +36,7 @@ pub use appearance::{AppearanceHttp, AppearanceRoute};
 pub use auth::{AuthError, AuthHttp, authorization_router, open_authorization};
 pub use avatar::AvatarHttp;
 pub use griduser::GridUserHttp;
+pub use offlineim::{OfflineImError, OfflineImHttp};
 pub use presence::PresenceHttp;
 
 pub use asset::{
