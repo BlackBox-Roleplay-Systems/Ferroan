@@ -519,9 +519,11 @@ mod tests {
         assert_eq!(no_handler.queues, ["collide after 0", "idle after 0"]);
 
         // ── The land collision with an empty detect array ────────────────────
-        // The harness rezzed the prim at the origin and the section requires it
-        // there, so the position the ground argument is pinned to is a setup
-        // literal, not a read-back of the recording's own header line.
+        // The section moves the prim off the origin, to 12.5 40 23, before it
+        // triggers, so the ground argument is a value only the prim's position
+        // can produce and the literals below are that setup position, not a
+        // read-back of the recording's own header line: an implementation that
+        // posted a zero vector instead of the root's position fails here.
         let land = parse_section(&sections[4].1, false);
         assert_eq!(
             land.header.len(),
@@ -529,8 +531,8 @@ mod tests {
             "the land section names no prim position"
         );
         assert_eq!(
-            land.header[0], "prim at 0 0 0",
-            "the prim is not at the origin"
+            land.header[0], "prim at 12.5 40 23",
+            "the prim is not at the section's position"
         );
         assert_eq!(
             land.events
@@ -549,7 +551,7 @@ mod tests {
         assert!(ground.records.is_empty());
         assert_eq!(
             ground.args,
-            ["LAND_COLLISION 0 0 0"],
+            ["LAND_COLLISION 12.5 40 23"],
             "the land collision was not posted with the ground position"
         );
         assert_eq!(land.says, ["entry", "land"]);

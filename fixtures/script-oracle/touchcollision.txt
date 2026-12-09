@@ -90,11 +90,11 @@ said collide 1
 queue collide after 0
 queue idle after 0
 section land
-prim at 0 0 0
+prim at 12.5 40 23
 event STATE_ENTRY ran
 event LAND_COLLISION ran
 detect LAND_COLLISION 0
-arg LAND_COLLISION 0 0 0
+arg LAND_COLLISION 12.5 40 23
 said entry
 said land
 queue after 0

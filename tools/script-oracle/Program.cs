@@ -1829,8 +1829,16 @@ internal static class Program
     private static Section RunLandSection(bool yengine, ref ulong now)
     {
         using var h = TouchHarness(yengine);
-        Require(h.Prim.AbsolutePosition == Vector3.Zero,
-            "the land prim is at " + h.Prim.AbsolutePosition + ", not the origin the ground argument is pinned to");
+        // The prim moves off the origin before the script is rezzed, so the ground
+        // argument the recording pins is a value only the prim's position can
+        // produce: an implementation that posted Vector3.Zero instead of the root's
+        // position would record zeros and fail the Require below and the Rust
+        // test's literal. The move is the pin's own test pattern (ChatMessageRowTests.cs
+        // 38); RezScript rezzes into this prim and does not move it, and the Require
+        // reads the position back after the move.
+        h.Prim.ParentGroup.AbsolutePosition = PrimAt;
+        Require(h.Prim.AbsolutePosition == PrimAt,
+            "the land prim is at " + h.Prim.AbsolutePosition + ", not " + V(PrimAt) + " the ground argument is pinned to");
         UUID item = h.RezScript(TouchScripts[5].Source);
         var tap = new EventTap(h, item);
         if (!tap.PumpUntil(() => CountSaid(h, "entry") == 1 && h.RunStateOf(item) == "Waiting", Cap))
