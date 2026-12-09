@@ -1912,8 +1912,10 @@ unsafe extern "C" {
 // ---------------------------------------------------------------------------
 
 /// The argument block, mirroring `FerroanPureArgs` in `executor.cpp`. Up to
-/// three string arguments and up to two integer arguments, in call order
-/// within each kind. The ids know the layout.
+/// three string arguments, up to two integer arguments and up to four float
+/// arguments, in call order within each kind. The ids know the layout. The
+/// float slots carry the IEEE-754 bits of an `f32` as `c_int`, the same
+/// reading the C++ side's `float_bits` writes (Q354).
 #[repr(C)]
 pub(crate) struct FerroanPureArgs {
     pub(crate) str_ptr: [*const u8; 3],
@@ -1921,6 +1923,8 @@ pub(crate) struct FerroanPureArgs {
     pub(crate) str_count: c_int,
     pub(crate) ints: [c_int; 2],
     pub(crate) int_count: c_int,
+    pub(crate) floats: [c_int; 4],
+    pub(crate) float_count: c_int,
 }
 
 /// The function ids the shim passes. They match the `FERROAN_PURE_*`
@@ -1940,6 +1944,20 @@ pub(crate) const PURE_IW_SUB_STRING_INDEX: c_int = 11;
 pub(crate) const PURE_IW_REVERSE_STRING: c_int = 12;
 pub(crate) const PURE_IW_CHAR2INT: c_int = 13;
 pub(crate) const PURE_IW_INT2CHAR: c_int = 14;
+// The P4.F2.1 list accessors (Q354). The value conversions the engine
+// handlers read a list element through: the two `Encoding` casts, the `Fixed`
+// texts, the UUID test `llGetListEntryType` reads and the two tuple parses
+// `GetVector3Item` and `GetQuaternionItem` read. The float slots carry bits;
+// the two parse ids answer a status byte and the components' bits, the
+// platform's own order (the C++ side reads them the same way).
+pub(crate) const PURE_CAST_TO_INT: c_int = 15;
+pub(crate) const PURE_CAST_TO_FLOAT: c_int = 16;
+pub(crate) const PURE_FIXED_SIX: c_int = 17;
+pub(crate) const PURE_VECTOR_TEXT: c_int = 18;
+pub(crate) const PURE_QUATERNION_TEXT: c_int = 19;
+pub(crate) const PURE_IS_UUID_TEXT: c_int = 20;
+pub(crate) const PURE_TRY_PARSE_LSL_VECTOR: c_int = 21;
+pub(crate) const PURE_TRY_PARSE_LSL_ROTATION: c_int = 22;
 
 /// The status codes [`ferroan_pure_call`] returns.
 pub(crate) const PURE_OK_INT: c_int = 0;
@@ -1981,11 +1999,15 @@ fn pure_blocks_in_flight() -> u64 {
 /// # Safety
 ///
 /// `func` is a known id, `args` points at a filled `FerroanPureArgs`
-/// whose string pointers and lengths the shim has bounds-checked, and
+/// whose string pointers and lengths the shim has bounds-checked and whose
+/// integer and float slots the id's declared counts fill, and
 /// `int_result`, `out`, `out_len`, `out_cap`, `err` and `err_cap` are
 /// valid for writing per the contract. The shim calls this on the script
 /// thread; the functions hold no shared state, so the call is reentrant
-/// and thread-safe regardless.
+/// and thread-safe regardless. A string-status answer hands the shim a
+/// block it frees with [`ferroan_pure_free_string`]; the Q354 ids that
+/// answer one are copied and freed inside the call the shim makes, before
+/// any Lua value is pushed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ferroan_pure_call(
     func: c_int,
@@ -1998,10 +2020,11 @@ pub unsafe extern "C" fn ferroan_pure_call(
     err_cap: usize,
 ) -> c_int {
     use crate::functions::{
-        PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int,
-        delete_sub_string, get_sub_string, insert_string, int_to_char, ordinal_at,
-        replace_sub_string, reverse_string, string_length, string_trim, sub_string_index,
-        sub_string_index_iw, to_lower, to_upper,
+        PastEnd, REPLACE_MAX_CHARS, ReplaceError, cast_to_float, cast_to_int, char_from_code_point,
+        char_to_int, delete_sub_string, fixed_six, get_sub_string, insert_string, int_to_char,
+        ordinal_at, quaternion_fixed_six, replace_sub_string, reverse_string, string_length,
+        string_trim, sub_string_index, sub_string_index_iw, to_lower, to_upper,
+        try_parse_lsl_rotation, try_parse_lsl_vector, uuid_try_parse, vector_fixed_six,
     };
 
     if args.is_null() {
@@ -2009,8 +2032,10 @@ pub unsafe extern "C" fn ferroan_pure_call(
         return PURE_INTERNAL;
     }
     // SAFETY: the caller guarantees `args` points at a filled block that
-    // outlives the call, and the string slots it declares hold the bytes
-    // the shim read off the Lua stack.
+    // outlives the call, the string slots it declares hold the bytes the
+    // shim read off the Lua stack, and the integer and float slots hold the
+    // counts and values the id reads (the Q354 arms check the float count
+    // before the first read).
     let args = unsafe { &*args };
     let checked = |want_strs: c_int, want_ints: c_int| -> Result<(), c_int> {
         if args.str_count == want_strs && args.int_count == want_ints {
@@ -2030,6 +2055,21 @@ pub unsafe extern "C" fn ferroan_pure_call(
         // `ints` is a plain array inside the block the caller owns for
         // the call, and `checked` ran first.
         args.ints[i]
+    };
+    // The float slots the Q354 ids read: the count check and the bits
+    // reading, in the shape `checked` and `int_at` give the other kinds.
+    let checked_floats = |want: c_int| -> Result<(), c_int> {
+        if args.float_count == want {
+            Ok(())
+        } else {
+            write_err(err, err_cap, "pure call argument count");
+            Err(PURE_INTERNAL)
+        }
+    };
+    let float_at = |i: usize| -> f32 {
+        // `floats` is a plain array inside the block the caller owns for
+        // the call, and `checked_floats` ran first.
+        f32::from_bits(args.floats[i] as u32)
     };
     let outcome: Result<Outcome, c_int> = match func {
         PURE_STRING_LENGTH => checked(1, 0).map(|()| Outcome::Int(string_length(str_at(0)))),
@@ -2119,6 +2159,83 @@ pub unsafe extern "C" fn ferroan_pure_call(
         PURE_IW_REVERSE_STRING => checked(1, 0).map(|()| Outcome::Str(reverse_string(str_at(0)))),
         PURE_IW_CHAR2INT => checked(1, 1).map(|()| Outcome::Int(char_to_int(str_at(0), int_at(0)))),
         PURE_IW_INT2CHAR => checked(0, 1).map(|()| Outcome::Str(int_to_char(int_at(0)))),
+        // ── The P4.F2.1 list accessors (Q354) ────────────────────────────
+        // The value conversions the engine handlers in executor.cpp read a
+        // list element through. The grammars are the pin's `Encoding` bodies
+        // ported in functions/net.rs; the handlers push the answers in the
+        // value their LSL function answers.
+        PURE_CAST_TO_INT => checked(1, 0).map(|()| {
+            match cast_to_int(&bridge_text(str_at(0))) {
+                Ok(value) => Outcome::Int(value),
+                Err(parsed) => {
+                    // `Encoding.CastToInt`'s uncaught `FormatException`
+                    // (Encoding.cs 45-83, probed at Q362; the same text
+                    // `IwParseError::CastToIntFormat` carries for the parse
+                    // path). The pin's tick catch stops the script with it
+                    // (PhloxExecutionScheduler.cs 1441-1452); the shim
+                    // raises it, and the script stops here the same way.
+                    write_err(
+                        err,
+                        err_cap,
+                        &format!("The input string '{parsed}' was not in a correct format."),
+                    );
+                    Outcome::Throw
+                }
+            }
+        }),
+        PURE_CAST_TO_FLOAT => checked(1, 0)
+            // The answer is the `f32`'s IEEE-754 bits: the protocol carries
+            // an integer, and the handler memcpy's the bits into the float
+            // its LSL function pushes.
+            .map(|()| Outcome::Int(cast_to_float(&bridge_text(str_at(0))).to_bits() as i32)),
+        PURE_FIXED_SIX => checked(0, 0).and_then(|()| {
+            checked_floats(1).map(|()| Outcome::Str(fixed_six(float_at(0)).into_bytes()))
+        }),
+        PURE_VECTOR_TEXT => checked(0, 0).and_then(|()| {
+            checked_floats(3).map(|()| {
+                Outcome::Str(vector_fixed_six([float_at(0), float_at(1), float_at(2)]).into_bytes())
+            })
+        }),
+        PURE_QUATERNION_TEXT => checked(0, 0).and_then(|()| {
+            checked_floats(4).map(|()| {
+                Outcome::Str(
+                    quaternion_fixed_six([float_at(0), float_at(1), float_at(2), float_at(3)])
+                        .into_bytes(),
+                )
+            })
+        }),
+        PURE_IS_UUID_TEXT => checked(1, 0).map(|()| {
+            // The pin's `UUID.TryParse(sv, out _)` test (LSLSystemAPI.cs
+            // 16128): the answer is whether the text parses, and the
+            // handler maps it to TYPE_KEY or TYPE_STRING.
+            Outcome::Int(i32::from(uuid_try_parse(&bridge_text(str_at(0))).is_some()))
+        }),
+        PURE_TRY_PARSE_LSL_VECTOR => checked(1, 0).map(|()| {
+            // The block is the status byte and the three components' bits in
+            // the platform's order; a failure is status 0, not an error, and
+            // the handler answers `Vector3.Zero` the way GetVector3Item
+            // (LSLList.cs 345-366) does.
+            let mut bytes = vec![0u8; 13];
+            if let Some(v) = try_parse_lsl_vector(&bridge_text(str_at(0))) {
+                bytes[0] = 1;
+                bytes[1..5].copy_from_slice(&v[0].to_ne_bytes());
+                bytes[5..9].copy_from_slice(&v[1].to_ne_bytes());
+                bytes[9..13].copy_from_slice(&v[2].to_ne_bytes());
+            }
+            Outcome::Str(bytes)
+        }),
+        PURE_TRY_PARSE_LSL_ROTATION => checked(1, 0).map(|()| {
+            // The status byte and the four components' bits; the failure
+            // answer is `Quaternion.Identity` (LSLList.cs 368-389).
+            let mut bytes = vec![0u8; 17];
+            if let Some(q) = try_parse_lsl_rotation(&bridge_text(str_at(0))) {
+                bytes[0] = 1;
+                for (k, component) in q.iter().enumerate() {
+                    bytes[1 + 4 * k..5 + 4 * k].copy_from_slice(&component.to_ne_bytes());
+                }
+            }
+            Outcome::Str(bytes)
+        }),
         _ => {
             write_err(err, err_cap, "pure call without a function id");
             Err(PURE_INTERNAL)
@@ -2191,6 +2308,18 @@ fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
         std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
         *err.add(n) = 0;
     }
+}
+
+/// A bridge text argument as `&str` (Q354). Every grammar the ids read is
+/// ASCII — the `CastToInt` and `CastToFloat` arms, the tuple split and the
+/// UUID hex — and a byte at or above 0x80 matches no arm of any of them, so
+/// a lossy read of a non-UTF-8 Lua string answers exactly what the raw bytes
+/// answer: U+FFFD stops each scan where the invalid byte stopped it, and no
+/// arm's output depends on the bytes past it. The LSL strings an LSL script
+/// builds are UTF-8 already; the read is the defense for a SLua one that is
+/// not (docs/found/Q354.md records the reading).
+fn bridge_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(bytes)
 }
 
 #[repr(C)]

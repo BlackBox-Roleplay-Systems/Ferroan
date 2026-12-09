@@ -107,6 +107,17 @@ pub(crate) use strings::{
     string_length, string_trim, sub_string_index, sub_string_index_iw, to_lower, to_upper,
 };
 
+// The .NET value conversions the P4.F2.1 list accessors (Q354) read through
+// the D123 bridge: `executor.rs` dispatches the `PURE_*` ids to these and the
+// OpenMetaverse UUID test, and the engine handlers in `executor.cpp` push and
+// pull the answers. The parse path (`iw_parse_string2_list`) reads `cast_to_int`
+// and `float_to_integer` through this module's own bodies.
+pub(crate) use net::{
+    cast_to_float, cast_to_int, fixed_six, quaternion_fixed_six, try_parse_lsl_rotation,
+    try_parse_lsl_vector, vector_fixed_six,
+};
+pub(crate) use omv::uuid_try_parse;
+
 use std::collections::HashSet;
 
 use ferroan_diag::{
