@@ -926,8 +926,9 @@ fn assign(index: usize, text: &str, message: &mut StoredMessage) -> Result<(), D
 #[cfg(test)]
 mod tests {
     use super::{
-        DecodeFailure, decode, hex_bytes, hex_string, parse_bool, parse_byte, parse_guid,
-        parse_position, parse_u32, position_text, push_position,
+        DecodeFailure, EncodeFailure, StoredMessage, decode, encode, hex_bytes, hex_string,
+        parse_bool, parse_byte, parse_guid, parse_position, parse_u32, position_text,
+        push_position,
     };
     use crate::offlineim::uuid_text;
 
@@ -995,6 +996,93 @@ mod tests {
                 None => assert!(parsed.is_none(), "{input:?} was read as {parsed:?}"),
             }
         }
+    }
+
+    /// The writer group: what the pinned `XmlSerializer` writes for each probed
+    /// text in each of the two fields a `STORE` form carries arbitrary text in,
+    /// and what it refuses. `encode` has to agree with both halves. A text it
+    /// writes that the pin refuses is a row the pin's own `GetMessages` cannot
+    /// deserialize, which leaves that principal's whole set in place until the
+    /// two-week expiry removes it; a text it refuses that the pin writes is a
+    /// message this service drops.
+    #[test]
+    fn the_writer_matches_the_pin() {
+        let parsers = parsers();
+        let cases = parsers["writer"].as_array().expect("writer cases");
+        let mut refused = 0;
+        let mut written = 0;
+        for case in cases {
+            let field = case["field"].as_str().expect("field");
+            let input = case["input"].as_str().expect("input");
+            let mut subject = StoredMessage::default();
+            match field {
+                "message" => subject.message = input.to_string(),
+                "fromAgentName" => subject.from_agent_name = input.to_string(),
+                other => panic!("{other:?} is not a field a STORE form carries text in"),
+            }
+            match (encode(&subject), recorded(case, "written")) {
+                (Ok(document), Some(expected)) => {
+                    written += 1;
+                    let open = format!("<{field}>");
+                    let close = format!("</{field}>");
+                    let at = document
+                        .find(&open)
+                        .unwrap_or_else(|| panic!("{field} {input:?} wrote no {open:?}"));
+                    let end = document
+                        .find(&close)
+                        .unwrap_or_else(|| panic!("{field} {input:?} wrote no {close:?}"));
+                    assert_eq!(
+                        &document[at + open.len()..end],
+                        expected,
+                        "{field} {input:?}"
+                    );
+                }
+                (Err(error), None) => {
+                    refused += 1;
+                    assert_eq!(
+                        error,
+                        EncodeFailure::Character,
+                        "{field} {input:?}: the pin threw {} and this port said {error:?}",
+                        recorded(case, "error").expect("a refusal with no exception name")
+                    );
+                }
+                (Ok(document), None) => panic!(
+                    "{field} {input:?} wrote {document:?}, and the pin threw {}",
+                    recorded(case, "error").expect("a refusal with no exception name")
+                ),
+                (Err(error), Some(expected)) => panic!(
+                    "{field} {input:?} was refused with {error:?}, and the pin wrote {expected:?}"
+                ),
+            }
+        }
+        // Both halves are in the recording, and the line end is normalized rather
+        // than escaped: a recording that stopped showing either would let a port
+        // that passes a control character through, or that writes `&#13;`, match
+        // it. The counts are the production's own edges, not what was probed.
+        assert!(refused >= 20, "only {refused} texts the pin refuses");
+        assert!(written >= 30, "only {written} texts the pin writes");
+        assert!(
+            cases.iter().any(|case| {
+                case["input"]
+                    .as_str()
+                    .is_some_and(|text| text.contains('\r'))
+                    && recorded(case, "written").is_some_and(|text| {
+                        text.contains('\n') && !text.contains('\r') && !text.contains("&#13;")
+                    })
+            }),
+            "the recording no longer shows a line end normalized to one LF"
+        );
+        assert!(
+            cases.iter().any(|case| {
+                case["input"]
+                    .as_str()
+                    .is_some_and(|text| text.contains('&') && text.contains('<'))
+                    && recorded(case, "written").is_some_and(|text| {
+                        text.contains("&amp;") && text.contains("&lt;") && text.contains("&gt;")
+                    })
+            }),
+            "the recording no longer shows the three escapes XML requires"
+        );
     }
 
     fn number_cases(cases: &serde_json::Value, label: &str, parse: fn(&str) -> Option<String>) {

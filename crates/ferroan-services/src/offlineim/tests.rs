@@ -1260,38 +1260,48 @@ async fn the_store_reads_the_identifier_grammar_the_pin_records() {
     world.close().await;
 }
 
-/// A `STORE` whose text holds a character XML 1.0 does not allow.
+/// A `STORE` whose text holds a character XML 1.0 does not allow, for every text
+/// `fixtures/offlineim/parsers.json` records the pinned writer refusing.
 ///
 /// `XmlWriterSettings.CheckCharacters` defaults to true and the pin sets only the
 /// encoding on it (`OfflineIMService.cs` 138-141), so the writer throws inside
 /// `XmlSerializer.Serialize` — the call `StoreMessage` makes at line 143 — and
 /// the exception reaches `OfflineIMServicePostHandler.ProcessRequest`'s outer
 /// catch (`OfflineIMServiceRobustConnector.cs` 84-113), which answers
-/// `FailureResult()` and stores nothing. No recorded step reaches that path: the
-/// four fixtures carry no character outside the production, the `store wrapping
-/// text` step only `%0A` and `%09`. The range below is therefore the writer's
-/// own, measured through both `WriteElementString` and the serializer the pin
-/// calls, and the two fields that can carry arbitrary text are both driven.
+/// `FailureResult()` and stores nothing. The four `service` fixtures carry no
+/// step that reaches that path, so the `writer` group records it instead: the
+/// code points, the two fields, and the exception each one throws.
 #[tokio::test]
 async fn the_store_refuses_a_character_xml_does_not_allow() {
     let _readout = READOUT.lock().await;
     let world = sqlite_world(Some(25), &principals()).await;
-    for code in [0x0, 0x1, 0x7, 0x8, 0xB, 0xC, 0xE, 0x1F, 0xFFFE, 0xFFFF] {
-        let text = format!("a{}b", char::from_u32(code).expect("a probed code point"));
-        for field in ["Message", "FromAgentName"] {
-            let body = format!(
-                "METHOD=STORE&FromAgentID={SENDER}&ToAgentID={RECIPIENT}&{field}={}",
-                form_encode(&text)
-            );
-            let (status, _content_type, bytes) = send(&world.app, "/offlineim", &body, false).await;
-            assert_eq!(status, 200, "{field} U+{code:X}");
-            assert_eq!(
-                String::from_utf8_lossy(&bytes).to_string(),
-                FAILURE,
-                "{field} U+{code:X} reached the store"
-            );
+    let mut refused = 0;
+    let document = parsers();
+    for case in document["writer"].as_array().expect("writer cases") {
+        if case.get("written").is_some() {
+            continue;
         }
+        refused += 1;
+        let (field, input) = store_field(case);
+        let body = format!(
+            "METHOD=STORE&FromAgentID={SENDER}&ToAgentID={RECIPIENT}&{field}={}",
+            form_encode(input)
+        );
+        let (status, _content_type, bytes) = send(&world.app, "/offlineim", &body, false).await;
+        assert_eq!(status, 200, "{field} {input:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&bytes).to_string(),
+            FAILURE,
+            "{field} {input:?}: the pin threw {} and the store answered otherwise",
+            case["error"]
+                .as_str()
+                .expect("a refusal with no exception name")
+        );
     }
+    assert!(
+        refused >= 20,
+        "the recording covers {refused} refusals, not the production's edges"
+    );
     assert_eq!(
         world.store().count(uuid(RECIPIENT)).await.expect("count"),
         0,
@@ -1300,58 +1310,83 @@ async fn the_store_refuses_a_character_xml_does_not_allow() {
     world.close().await;
 }
 
-/// The characters the same writer accepts, and the line end it normalizes.
-///
-/// The measured half of the probe behind the test above: tab, DEL, U+0080 and
-/// U+FFFD are written as themselves, while a lone CR and a CRLF pair each come
-/// out as one LF. The stored document therefore never holds `&#13;`, which is
-/// what this writer produced before the line-end rule was measured.
+/// The line end the same writer normalizes, for every text the recording shows it
+/// normalizing: a lone CR and a CRLF pair each come out as one LF, so the stored
+/// document never holds `&#13;`, which is what this port wrote before the rule was
+/// recorded. The whole recorded range is checked against `encode` by
+/// `the_writer_matches_the_pin` in `message.rs`; this drives the line ends through
+/// the router and reads them back out of the row.
 #[tokio::test]
 async fn the_store_writes_one_line_feed_for_a_line_end() {
     let _readout = READOUT.lock().await;
     let world = sqlite_world(Some(25), &principals()).await;
-    let cases = [
-        ("tag1a\r\nb", "tag1a\nb"),
-        ("tag2a\rb", "tag2a\nb"),
-        ("tag3a\nb", "tag3a\nb"),
-        ("tag4a\tb", "tag4a\tb"),
-        ("tag5a\u{7f}b", "tag5a\u{7f}b"),
-        ("tag6a\u{80}b", "tag6a\u{80}b"),
-        ("tag7a\u{fffd}b", "tag7a\u{fffd}b"),
-    ];
-    for (sent, written) in cases {
+    let mut normalized = 0;
+    let document = parsers();
+    for case in document["writer"].as_array().expect("writer cases") {
+        let Some(written) = case["written"].as_str() else {
+            continue;
+        };
+        let input = case["input"].as_str().expect("input");
+        if !input.contains('\r') {
+            continue;
+        }
+        normalized += 1;
+        let (field, _) = store_field(case);
         let body = format!(
-            "METHOD=STORE&FromAgentID={SENDER}&ToAgentID={RECIPIENT}&Message={}",
-            form_encode(sent)
+            "METHOD=STORE&FromAgentID={SENDER}&ToAgentID={RECIPIENT}&{field}={}",
+            form_encode(input)
         );
         let (status, _content_type, bytes) = send(&world.app, "/offlineim", &body, false).await;
-        assert_eq!(status, 200, "{sent:?}");
+        assert_eq!(status, 200, "{input:?}");
         let text = String::from_utf8_lossy(&bytes).to_string();
         assert!(
             text.contains("<RESULT>True</RESULT>"),
-            "{sent:?}: the pin wrote it and the store answered {text}"
+            "{input:?}: the pin wrote it and the store answered {text}"
         );
         let held = world.store().get(uuid(RECIPIENT)).await.expect("get");
-        let element = format!("<message>{written}</message>");
+        let element = case["field"].as_str().expect("field");
         let matching = held
             .iter()
-            .filter(|row| row.message.contains(&element))
+            .filter(|row| element_of(&row.message, element) == Some(written))
             .count();
         assert_eq!(
             matching,
             1,
-            "{sent:?} was stored as {:?}, not {element:?}",
-            held.iter()
-                .filter(|row| row.message.contains("<message>"))
-                .map(|row| &row.message)
-                .collect::<Vec<_>>()
+            "{input:?} was stored as {:?}, not <{element}>{written}</{element}>",
+            held.iter().map(|row| &row.message).collect::<Vec<_>>()
         );
         assert!(
             !held.iter().any(|row| row.message.contains("&#13;")),
-            "{sent:?} was stored with an escape the pinned writer never emits"
+            "{input:?} was stored with an escape the pinned writer never emits"
         );
     }
+    assert!(
+        normalized >= 4,
+        "the recording covers {normalized} line ends, not a lone CR and a CRLF pair"
+    );
     world.close().await;
+}
+
+/// One recorded writer case as the `STORE` form carries it: the form key the
+/// connector reads, which is the element's name with its first letter capitalized
+/// and is matched ordinally, and the input text.
+fn store_field(case: &serde_json::Value) -> (&'static str, &str) {
+    let input = case["input"].as_str().expect("input");
+    match case["field"].as_str().expect("field") {
+        "message" => ("Message", input),
+        "fromAgentName" => ("FromAgentName", input),
+        other => panic!("{other:?} is not a field a STORE form carries text in"),
+    }
+}
+
+/// The text one element of a stored document holds, and `None` when the document
+/// writes it self-closing or not at all.
+fn element_of<'a>(document: &'a str, name: &str) -> Option<&'a str> {
+    let open = format!("<{name}>");
+    let at = document.find(&open)? + open.len();
+    let close = format!("</{name}>");
+    let end = document[at..].find(&close)? + at;
+    Some(&document[at..end])
 }
 
 #[tokio::test]

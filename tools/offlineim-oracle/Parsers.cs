@@ -159,6 +159,32 @@ static class Parsers
         "<Position><X>1</X><Unknown><b>2</b></Unknown><Y>0</Y><Z>0</Z></Position>",
     };
 
+    // The code points and the texts the pinned writer refuses, normalizes and
+    // passes through, in the two fields a STORE form carries arbitrary text in.
+    // `XmlWriterSettings.CheckCharacters` is true unless a caller sets it and
+    // `StoreMessage` sets only the encoding on it (`OfflineIMService.cs`
+    // 138-141), so the writer throws inside `XmlSerializer.Serialize` on a
+    // character XML 1.0 does not allow, and normalizes a line end rather than
+    // escaping it. The codes are the edges of the XML 1.0 `Char` production —
+    // `#x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]` —
+    // with DEL and the two code points above the last valid one beside it, so a
+    // range that is the production and not a list of what was probed is what the
+    // recording shows. A surrogate pair cannot be probed: a C# string holds a
+    // surrogate only as half of one, and neither half is a valid `Char`.
+    static readonly int[] WriterCodes =
+    {
+        0x0, 0x1, 0x7, 0x8, 0x9, 0xA, 0xB, 0xC, 0xD, 0xE, 0x1F,
+        0x7F, 0x80, 0x85, 0x2028, 0xD7FF, 0xE000, 0xFFFD, 0xFFFE, 0xFFFF,
+    };
+
+    // The texts that carry a line end or an escape the writer may or may not
+    // make: a lone CR, a CRLF pair, a lone LF, a tab, and the three characters
+    // XML requires escaped in text.
+    static readonly string[] WriterTexts =
+    {
+        "a\rb", "a\r\nb", "a\nb", "a\tb", "a&b<c>d",
+    };
+
     public static int Run(string action, string pin, string path)
     {
         var parsers = new JsonObject();
@@ -173,6 +199,7 @@ static class Parsers
         parsers["hex"] = HexCases();
         parsers["bucket-text"] = BucketTextCases();
         parsers["nested"] = NestedCases();
+        parsers["writer"] = WriterCases();
 
         var document = new JsonObject
         {
@@ -447,5 +474,80 @@ static class Parsers
             array.Add(entry);
         }
         return array;
+    }
+
+    /// What the pinned writer does to each probed text in each of the two fields
+    /// a `STORE` form carries arbitrary text in: the element it wrote, or the
+    /// exception it threw. `StoreMessage` serializes the whole message and lets
+    /// the throw reach the handler's outer catch, which answers `FailureResult()`
+    /// and stores nothing, so a text this refuses is one Ferroan has to refuse
+    /// before it writes a row.
+    static JsonArray WriterCases()
+    {
+        var texts = new List<string>();
+        foreach (int code in WriterCodes)
+        {
+            texts.Add("a" + char.ConvertFromUtf32(code) + "b");
+        }
+        texts.AddRange(WriterTexts);
+
+        var array = new JsonArray();
+        for (int index = 0; index < texts.Count; index++)
+        {
+            // A tag per text, so what each one writes is its own: on PostgreSQL a
+            // second message from the same sender to the same recipient replaces
+            // the first, and a case whose output another case also produces
+            // could not be told from it in a row snapshot.
+            string text = "w" + index.ToString(CultureInfo.InvariantCulture) + texts[index];
+            AddWriterCase(array, "message", text);
+            AddWriterCase(array, "fromAgentName", text);
+        }
+        return array;
+    }
+
+    static void AddWriterCase(JsonArray array, string field, string text)
+    {
+        var entry = new JsonObject { ["field"] = field, ["input"] = text };
+        var subject = new GridInstantMessage();
+        if (field == "message")
+        {
+            subject.message = text;
+        }
+        else
+        {
+            subject.fromAgentName = text;
+        }
+        try
+        {
+            entry["written"] = WriterElement(subject, field);
+        }
+        catch (Exception error)
+        {
+            entry["error"] = error.GetType().Name;
+        }
+        array.Add(entry);
+    }
+
+    /// The one element the pinned writer produced for `field`, in the document
+    /// `StoreMessage` would have stored, and the call it makes: an
+    /// `XmlSerializer` over the message and an `XmlWriter` with the encoding the
+    /// pin sets and nothing else.
+    static string WriterElement(GridInstantMessage subject, string field)
+    {
+        using var stream = new MemoryStream();
+        using (XmlWriter writer = Writer(stream))
+        {
+            new XmlSerializer(typeof(GridInstantMessage)).Serialize(writer, subject);
+            writer.Flush();
+        }
+        string xml = Util.UTF8NoBomEncoding.GetString(stream.ToArray());
+        string open = "<" + field + ">";
+        int at = xml.IndexOf(open, StringComparison.Ordinal);
+        int end = xml.IndexOf("</" + field + ">", StringComparison.Ordinal);
+        if (at < 0 || end < 0)
+        {
+            throw new InvalidOperationException("the writer produced no " + field + " element");
+        }
+        return xml[(at + open.Length)..end];
     }
 }

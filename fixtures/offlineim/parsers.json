@@ -791,6 +791,258 @@
         "position": "\u003C1, 0, 0\u003E",
         "bucket": "0"
       }
+    ],
+    "writer": [
+      {
+        "field": "message",
+        "input": "w0a\u0000b",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w0a\u0000b",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "message",
+        "input": "w1a\u0001b",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w1a\u0001b",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "message",
+        "input": "w2a\u0007b",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w2a\u0007b",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "message",
+        "input": "w3a\bb",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w3a\bb",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "message",
+        "input": "w4a\tb",
+        "written": "w4a\tb"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w4a\tb",
+        "written": "w4a\tb"
+      },
+      {
+        "field": "message",
+        "input": "w5a\nb",
+        "written": "w5a\nb"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w5a\nb",
+        "written": "w5a\nb"
+      },
+      {
+        "field": "message",
+        "input": "w6a\u000Bb",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w6a\u000Bb",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "message",
+        "input": "w7a\fb",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w7a\fb",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "message",
+        "input": "w8a\rb",
+        "written": "w8a\nb"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w8a\rb",
+        "written": "w8a\nb"
+      },
+      {
+        "field": "message",
+        "input": "w9a\u000Eb",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w9a\u000Eb",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "message",
+        "input": "w10a\u001Fb",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w10a\u001Fb",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "message",
+        "input": "w11a\u007Fb",
+        "written": "w11a\u007Fb"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w11a\u007Fb",
+        "written": "w11a\u007Fb"
+      },
+      {
+        "field": "message",
+        "input": "w12a\u0080b",
+        "written": "w12a\u0080b"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w12a\u0080b",
+        "written": "w12a\u0080b"
+      },
+      {
+        "field": "message",
+        "input": "w13a\u0085b",
+        "written": "w13a\u0085b"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w13a\u0085b",
+        "written": "w13a\u0085b"
+      },
+      {
+        "field": "message",
+        "input": "w14a\u2028b",
+        "written": "w14a\u2028b"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w14a\u2028b",
+        "written": "w14a\u2028b"
+      },
+      {
+        "field": "message",
+        "input": "w15a\uD7FFb",
+        "written": "w15a\uD7FFb"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w15a\uD7FFb",
+        "written": "w15a\uD7FFb"
+      },
+      {
+        "field": "message",
+        "input": "w16a\uE000b",
+        "written": "w16a\uE000b"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w16a\uE000b",
+        "written": "w16a\uE000b"
+      },
+      {
+        "field": "message",
+        "input": "w17a\uFFFDb",
+        "written": "w17a\uFFFDb"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w17a\uFFFDb",
+        "written": "w17a\uFFFDb"
+      },
+      {
+        "field": "message",
+        "input": "w18a\uFFFEb",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w18a\uFFFEb",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "message",
+        "input": "w19a\uFFFFb",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w19a\uFFFFb",
+        "error": "InvalidOperationException"
+      },
+      {
+        "field": "message",
+        "input": "w20a\rb",
+        "written": "w20a\nb"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w20a\rb",
+        "written": "w20a\nb"
+      },
+      {
+        "field": "message",
+        "input": "w21a\r\nb",
+        "written": "w21a\nb"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w21a\r\nb",
+        "written": "w21a\nb"
+      },
+      {
+        "field": "message",
+        "input": "w22a\nb",
+        "written": "w22a\nb"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w22a\nb",
+        "written": "w22a\nb"
+      },
+      {
+        "field": "message",
+        "input": "w23a\tb",
+        "written": "w23a\tb"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w23a\tb",
+        "written": "w23a\tb"
+      },
+      {
+        "field": "message",
+        "input": "w24a\u0026b\u003Cc\u003Ed",
+        "written": "w24a\u0026amp;b\u0026lt;c\u0026gt;d"
+      },
+      {
+        "field": "fromAgentName",
+        "input": "w24a\u0026b\u003Cc\u003Ed",
+        "written": "w24a\u0026amp;b\u0026lt;c\u0026gt;d"
+      }
     ]
   }
 }
