@@ -4,7 +4,7 @@
 //! The P4.F2.3 list search cases (Q356) against the Phlox recording.
 //!
 //! The recording is `fixtures/script-oracle/list-search.txt`, written by
-//! `tools/script-oracle` from a real Phlox engine on the pin: fifty-eight cases
+//! `tools/script-oracle` from a real Phlox engine on the pin: sixty-one cases
 //! of `llListFindList`, `llListFindListNext` and `llListFindStrided`, each said
 //! with `llSay` on channel 0 as the case name and the `(string)` text of the
 //! index the search answers. All three compare the elements' .NET `ToString()`
@@ -282,37 +282,62 @@ fn a_region_start_sees_the_phlox_search_values() {
     worker.stop().unwrap();
 }
 
-/// What the quanta script's print lines must say, and what each line is. The
-/// quanta environment is the engine's SLua one, so the family reaches it
-/// through `llcompat` and the index it answers is the LSL index the pin
-/// answers — these three functions have no engine counterpart to keep, the
-/// engine's two builtin tables carrying no `ListFindList`, `ListFindListNext`
-/// or `ListFindStrided` entry (`VM/src/lll.cpp` 845-884). The last line pins
-/// that split: `ll` keeps no search function, so a port that dropped the
-/// environment condition and shadowed `ll` would answer a number there.
-const QUANTA_EXPECTED: [(&str, &str); 6] = [
+/// The five searches the quanta script runs through `llcompat`, by the name of
+/// the recorded case whose LSL expression is the same search. The expected
+/// index of each line is **read from the recording** rather than written out
+/// here, so the quanta environment is pinned to the pin's own answers and not
+/// to a prediction made beside the code under test. The agreement is not free:
+/// a Luau table holds doubles where an LSL list holds integers, and the two
+/// meet only because the pin's compare is the element's text, which renders
+/// `1` and `1.0` alike. The quanta environment is the engine's SLua one, so
+/// the family reaches it through `llcompat`, and these three functions have no
+/// engine counterpart to keep — the engine's two builtin tables carry no
+/// `ListFindList`, `ListFindListNext` or `ListFindStrided` entry
+/// (`VM/src/lll.cpp` 845-884).
+const QUANTA_CASES: [(&str, &str); 5] = [
     (
-        "1",
+        "find_small_hit",
         "llcompat.ListFindList({1, 2, 3}, {2}) — the index of the 2",
     ),
-    ("-1", "llcompat.ListFindList({1, 2, 3}, {9}) — no match"),
     (
-        "2",
+        "find_small_miss",
+        "llcompat.ListFindList({1, 2, 3}, {9}) — no match",
+    ),
+    (
+        "findnext_offset_one",
         "llcompat.ListFindListNext({1, 2, 1}, {1}, 1) — the offset skips index 0",
     ),
     (
-        "3",
+        "findstrided_off_multiple",
         "llcompat.ListFindStrided({1, 2, 3, 4, 5}, {4}, 1, 4, 2) — the walk is 1 and 3",
     ),
     (
-        "-1",
+        "findstrided_test_longer",
         "llcompat.ListFindStrided({1, 2, 3, 4, 5}, {1, 2}, 0, 4, 1) — a test longer than the stride",
     ),
-    (
-        "nil",
-        "ll.ListFindList — the engine's own table keeps no search function",
-    ),
 ];
+
+/// The sixth line is the wiring assertion and has no recorded case: in an LSL
+/// script `ll` *does* carry the family, so nothing the pin records can say
+/// what the quanta environment's `ll` keeps. It must be `nil` — a port that
+/// dropped the environment condition and shadowed `ll` would answer a number
+/// there — and it is the one expectation here that is not the recording's.
+const QUANTA_WIRING: &str = "nil";
+
+/// The index text the recording carries for one case: the recorded bytes after
+/// the case name and the space that follows it.
+fn recorded_index(recording: &SearchRecording, name: &str) -> String {
+    let found = recording
+        .cases
+        .iter()
+        .find(|case| case.0 == name)
+        .unwrap_or_else(|| panic!("the fixture records no {name} case"));
+    let text = String::from_utf8_lossy(&found.2).into_owned();
+    text.split_once(' ')
+        .unwrap_or_else(|| panic!("the recorded {name} line carries no index: {text:?}"))
+        .1
+        .to_owned()
+}
 
 /// The quanta entry is the third environment site: `populate_print` installs
 /// the family where `begin_script` and `run_quanta` build their environment
@@ -321,7 +346,10 @@ const QUANTA_EXPECTED: [(&str, &str); 6] = [
 /// the suite green. The script is Luau, not LSL: bare statements and no vector
 /// or rotation literal, and every print wrapped in `tostring` — the quanta
 /// print record takes strings only. The recording's `(string)` text is the LSL
-/// replay's job; this test's is the wiring and the values.
+/// replay's job; this test's is the wiring, and the five indices it asserts are
+/// the recording's own (`QUANTA_CASES`), so nothing here is a value read off
+/// the code under test. The sixth line is the one expectation that is not: it
+/// asserts what the pin cannot record, that `ll` keeps nothing.
 #[test]
 fn a_quanta_session_sees_the_phlox_search_values() {
     let source = b"print(tostring(llcompat.ListFindList({1, 2, 3}, {2})))\n\
@@ -344,16 +372,33 @@ fn a_quanta_session_sees_the_phlox_search_values() {
         "the script did not finish: {}",
         slice.printed
     );
+    let recording = search_recording();
+    let expected: Vec<String> = QUANTA_CASES
+        .iter()
+        .map(|(name, _)| recorded_index(&recording, name))
+        .chain([QUANTA_WIRING.to_owned()])
+        .collect();
     let lines: Vec<&str> = slice.printed.lines().collect();
     assert_eq!(
         lines.len(),
-        QUANTA_EXPECTED.len(),
+        expected.len(),
         "printed: {:?}",
         slice.printed
     );
-    for (i, (want, what)) in QUANTA_EXPECTED.iter().enumerate() {
-        assert_eq!(lines[i], *want, "{what}: printed {:?}", slice.printed);
+    for (i, (name, what)) in QUANTA_CASES.iter().enumerate() {
+        assert_eq!(
+            lines[i],
+            expected[i],
+            "{name}: {what}: printed {:?}",
+            slice.printed
+        );
     }
+    assert_eq!(
+        lines[QUANTA_CASES.len()],
+        QUANTA_WIRING,
+        "ll.ListFindList: the engine's own table printed {:?}",
+        slice.printed
+    );
 
     // The one-shot entry, the same source.
     let run = worker.run_quanta(source, 0.001, 1.0).unwrap();
@@ -365,13 +410,24 @@ fn a_quanta_session_sees_the_phlox_search_values() {
     let lines: Vec<&str> = run.printed.lines().collect();
     assert_eq!(
         lines.len(),
-        QUANTA_EXPECTED.len(),
+        expected.len(),
         "printed: {:?}",
         run.printed
     );
-    for (i, (want, what)) in QUANTA_EXPECTED.iter().enumerate() {
-        assert_eq!(lines[i], *want, "{what}: printed {:?}", run.printed);
+    for (i, (name, what)) in QUANTA_CASES.iter().enumerate() {
+        assert_eq!(
+            lines[i],
+            expected[i],
+            "{name}: {what}: printed {:?}",
+            run.printed
+        );
     }
+    assert_eq!(
+        lines[QUANTA_CASES.len()],
+        QUANTA_WIRING,
+        "ll.ListFindList: the engine's own table printed {:?}",
+        run.printed
+    );
     worker.stop().unwrap();
 }
 
