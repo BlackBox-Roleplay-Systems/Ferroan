@@ -1642,8 +1642,17 @@ int ll_list_statistics(lua_State *L) {
         luaSL_pushfloat(L, static_cast<float>(result));
         return 1;
     }
-    std::vector<double> nums;
-    nums.reserve(static_cast<size_t>(len));
+    // The vector is constructed at the list's own length so collect_stats
+    // writes into elements that exist: a reserve-only vector has size 0, and
+    // writing through data() past size() is out of bounds by the standard
+    // though the allocation is there (the pre-fix push_back loop grew the
+    // size inside the reserved capacity; the mechanical conversion to
+    // `out[count++]` has to construct the elements itself). The elements
+    // past `count` are never read — the sort and the operations take the
+    // count alone. Nothing in this branch raises (the scan excluded the key),
+    // so no destructor crosses a longjmp here, and the vector's memory is
+    // native, not charged against the script's limit.
+    std::vector<double> nums(static_cast<size_t>(len));
     size_t count = collect_stats(L, len, nums.data());
     stat_sort::sort(nums.data(), count);
     double result = stat_result(operation, nums.data(), count);
