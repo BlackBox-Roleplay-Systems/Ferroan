@@ -1,0 +1,248 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The row's two bounds under pressure (P4.F3.9, Q373): the URL queue's
+//! depth and the answer buffers' refusal.
+//!
+//! The recording replay (`crates/ferroan-region/tests/url_calls.rs`)
+//! proves the bridge against the pin's six module states, and no recorded
+//! section reaches either bound: the sections post at most two events
+//! apiece, and every recorded answer fits its buffer. These two tests press
+//! the engine's own paths with a bridge of the test's choosing — the real
+//! host over the real module cannot post more than the queue's depth in one
+//! handler on any recorded shape, and the only answer the ported module
+//! gives over the body cap is an over-long configured error string, which
+//! is the region's config surface rather than the engine's.
+//!
+//! The bounds and their readouts are the LIMITS rows `script.url-events`
+//! (64 posts, the pin's per-script event depth) and `script.url-answer`
+//! (the key 48, the status word 32, the body 1,024): the drop reports once
+//! per drive that dropped a post with the pair the depth and the depth one
+//! past, and an answer that does not fit is refused, never cut — the
+//! refusal faults the script and reports the length that did not fit.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use ferroan_scripting::{
+    CHANGED_REGION_START, HostSay, RegionNote, RegionSink, ScheduleError, ScriptThread, UrlHost,
+    UrlRequestAnswer,
+};
+use uuid::Uuid;
+
+const WAIT: Duration = Duration::from_secs(30);
+const SETTLE: Duration = Duration::from_millis(200);
+
+/// The queue's depth and the body cap, as the LIMITS rows state them. The
+/// assertions carry the numbers absolutely: a test that read the engine's
+/// constants would pass with a changed bound.
+const URL_EVENT_DEPTH: u64 = 64;
+const URL_BODY_CAP: u64 = 1024;
+/// The over-long body: one byte past the cap's slack, so the refusal's
+/// observed value (the length plus the terminator) is unmistakable.
+const OVER_LONG_BODY_BYTES: usize = 2000;
+const OVER_LONG_OBSERVED: u64 = (OVER_LONG_BODY_BYTES as u64) + 1;
+
+/// A bridge host with one fixed answer: the key and the status word the
+/// pin's module grants, and the body this file's bound presses on.
+struct FixedHost {
+    body: String,
+}
+
+impl UrlHost for FixedHost {
+    fn request(&self, _secure: bool) -> Result<UrlRequestAnswer, String> {
+        Ok(UrlRequestAnswer {
+            code: "37333733-0000-4000-8000-000000000001".to_owned(),
+            status: "URL_REQUEST_GRANTED".to_owned(),
+            body: self.body.clone(),
+        })
+    }
+
+    fn free_urls(&self) -> i32 {
+        7
+    }
+
+    fn release(&self, _url: &str) {}
+}
+
+/// A sink that hands every note to the test.
+fn channel_sink() -> (RegionSink, mpsc::Receiver<RegionNote>) {
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    (sink, rx)
+}
+
+/// The session's says: every note's messages in order, waiting for the
+/// count, then the pin's settle window, which must add nothing.
+fn says_then_settle(notes: &mpsc::Receiver<RegionNote>, count: usize) -> Vec<HostSay> {
+    let mut says = Vec::new();
+    while says.len() < count {
+        match notes.recv_timeout(WAIT) {
+            Ok(RegionNote::Says(more)) => says.extend(more),
+            Ok(RegionNote::Fault(message)) => panic!("the session faulted: {message}"),
+            Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
+            Err(error) => panic!("only {} says arrived: {error}", says.len()),
+        }
+    }
+    if let Ok(note) = notes.recv_timeout(SETTLE) {
+        panic!("a note arrived inside the settle window: {note:?}");
+    }
+    says
+}
+
+/// The hits of one limit id under one action, counted from the diag
+/// metrics as the snapshot tests count their refusals.
+fn hit_count(id: &str, action: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"{action}\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The held session's finished flag, waited out: the queue drains across
+/// drives, and every drive after the drop reports nothing.
+fn wait_finished(thread: &mut ScriptThread, item: Uuid) {
+    let until = Instant::now() + WAIT;
+    loop {
+        let state = thread
+            .region_state(item)
+            .expect("the held state reads")
+            .expect("the session is held");
+        if state.finished {
+            return;
+        }
+        assert!(Instant::now() < until, "the session never finished");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The queue takes its depth and the next post is dropped and counted: the
+/// session still finishes, the says are the script's own and nothing else,
+/// and the bound reports once with the depth and the depth one past.
+#[test]
+fn the_url_queue_drops_past_its_depth_and_reports_once() {
+    // One handler, one past the depth: the first 64 pushes fill the queue
+    // and the 65th meets the depth and is dropped. The dispatch that
+    // follows finds no handler and the pin's delivery drops each post
+    // without counting it, so the only counted drop is the queue's.
+    let mut source = String::from("default\n{\n    state_entry()\n    {\n");
+    for _ in 0..=(URL_EVENT_DEPTH as i32) {
+        source.push_str("        llRequestURL();\n");
+    }
+    source.push_str("        llSay(0, \"done\");\n    }\n}\n");
+
+    let mut thread = ScriptThread::start().expect("the script thread starts");
+    let item = Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00B1);
+    let (sink, notes) = channel_sink();
+    let host: Arc<dyn UrlHost> = Arc::new(FixedHost {
+        body: "http://localhost:8080/lslhttp/37333733-0000-4000-8000-000000000001/".to_owned(),
+    });
+    let start = thread
+        .region_start(
+            item,
+            Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00A1),
+            source.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            Some(host),
+        )
+        .expect("the start is admitted");
+    assert!(
+        start.ran_state_entry,
+        "the script ran its state_entry, where the pushes are"
+    );
+
+    let says = says_then_settle(&notes, 1);
+    wait_finished(&mut thread, item);
+    thread.stop().expect("the thread stops");
+
+    assert_eq!(says.len(), 1, "the queue's depth changes no say");
+    assert_eq!(says[0].channel, 0);
+    assert_eq!(&says[0].message, b"done", "the script's own say, unchanged");
+
+    let drops = hit_count(ferroan_diag::SCRIPT_URL_EVENTS, "drop");
+    assert_eq!(
+        drops, 1,
+        "the drop reports once per drive that dropped a post"
+    );
+    let rendered = ferroan_diag::render();
+    assert!(
+        rendered.contains(&format!(
+            "limit {} hard drop configured={URL_EVENT_DEPTH} observed={}",
+            ferroan_diag::SCRIPT_URL_EVENTS,
+            URL_EVENT_DEPTH + 1
+        )),
+        "the readout carries the depth pair, not a cut count: {rendered}"
+    );
+}
+
+/// An answer past the body cap is refused, never cut: the call faults the
+/// script, the fault is the start's answer (a cut answer would have run the
+/// script to its say), and the readout carries the length that did not fit
+/// rather than a truncated string.
+///
+/// The fault text is the engine's short string, "runtime error", as every
+/// Lua-level fault in a region start answers (the drive keeps the short
+/// string; the extended one is the kill shout's, Q336). The refusal's own
+/// surface is the readout: the cap, and the length plus the terminator
+/// that did not fit it.
+#[test]
+fn an_answer_past_its_cap_is_refused_not_cut() {
+    let source = b"default\n{\n    state_entry()\n    {\n        llRequestURL();\n        llSay(0, \"unreachable\");\n    }\n}\n";
+
+    let mut thread = ScriptThread::start().expect("the script thread starts");
+    let item = Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00B2);
+    let (sink, notes) = channel_sink();
+    let host: Arc<dyn UrlHost> = Arc::new(FixedHost {
+        body: "x".repeat(OVER_LONG_BODY_BYTES),
+    });
+    let start = thread.region_start(
+        item,
+        Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00A2),
+        source,
+        CHANGED_REGION_START,
+        true,
+        sink,
+        Some(host),
+    );
+
+    let text = match start {
+        Ok(_) => panic!(
+            "the over-long answer should have refused the call; a cut one would have run the script"
+        ),
+        Err(ScheduleError::Engine(text)) => text,
+        Err(other) => panic!("the refusal should answer as the engine's fault, got {other:?}"),
+    };
+    assert!(
+        !text.contains('x'),
+        "the refused body is not carried in the answer: {text}"
+    );
+    // The fault closed the session at its open drive: the script's say
+    // after the refused call is unreachable, and nothing else arrives.
+    if let Ok(note) = notes.recv_timeout(SETTLE) {
+        panic!("a note arrived for the refused session: {note:?}");
+    }
+    thread.stop().expect("the thread stops");
+
+    let refusals = hit_count(ferroan_diag::SCRIPT_URL_ANSWER, "refuse");
+    assert_eq!(
+        refusals, 1,
+        "the refusal reports once, at the call that met the cap"
+    );
+    let rendered = ferroan_diag::render();
+    assert!(
+        rendered.contains(&format!(
+            "limit {} hard refuse configured={URL_BODY_CAP} observed={OVER_LONG_OBSERVED}",
+            ferroan_diag::SCRIPT_URL_ANSWER
+        )),
+        "the readout carries the length that did not fit, not a cut count: {rendered}"
+    );
+}
