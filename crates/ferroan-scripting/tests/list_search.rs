@@ -379,16 +379,10 @@ fn a_quanta_session_sees_the_phlox_search_values() {
         .chain([QUANTA_WIRING.to_owned()])
         .collect();
     let lines: Vec<&str> = slice.printed.lines().collect();
-    assert_eq!(
-        lines.len(),
-        expected.len(),
-        "printed: {:?}",
-        slice.printed
-    );
+    assert_eq!(lines.len(), expected.len(), "printed: {:?}", slice.printed);
     for (i, (name, what)) in QUANTA_CASES.iter().enumerate() {
         assert_eq!(
-            lines[i],
-            expected[i],
+            lines[i], expected[i],
             "{name}: {what}: printed {:?}",
             slice.printed
         );
@@ -408,16 +402,10 @@ fn a_quanta_session_sees_the_phlox_search_values() {
         run.printed
     );
     let lines: Vec<&str> = run.printed.lines().collect();
-    assert_eq!(
-        lines.len(),
-        expected.len(),
-        "printed: {:?}",
-        run.printed
-    );
+    assert_eq!(lines.len(), expected.len(), "printed: {:?}", run.printed);
     for (i, (name, what)) in QUANTA_CASES.iter().enumerate() {
         assert_eq!(
-            lines[i],
-            expected[i],
+            lines[i], expected[i],
             "{name}: {what}: printed {:?}",
             run.printed
         );
