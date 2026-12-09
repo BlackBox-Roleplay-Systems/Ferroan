@@ -474,8 +474,10 @@ fn stored_text_follows_the_pinned_writer() {
     // A carriage return becomes one line feed and a CRLF pair becomes one; a tab,
     // a non-ASCII character and DEL pass through. `&`, `<` and `>` become
     // entities and a quote does not.
-    let mut message = StoredMessage::default();
-    message.message = "a\rb\r\nc\td <&> é \"quote\"".to_string();
+    let message = StoredMessage {
+        message: "a\rb\r\nc\td <&> é \"quote\"".to_string(),
+        ..Default::default()
+    };
     let written = encode(&message).expect("encode");
     assert!(
         written.contains("<message>a\nb\nc\td &lt;&amp;&gt; é &quot;</message>")
@@ -487,21 +489,27 @@ fn stored_text_follows_the_pinned_writer() {
     // A character XML 1.0 does not allow is refused, and the pin's writer throws
     // on each of these. DEL and U+0080 are allowed and are not refused.
     for refused in ['\0', '\u{7}', '\u{8}', '\u{b}', '\u{c}', '\u{1b}', '\u{1f}', '\u{fffe}'] {
-        let mut message = StoredMessage::default();
-        message.message = format!("a{refused}b");
+        let message = StoredMessage {
+            message: format!("a{refused}b"),
+            ..Default::default()
+        };
         assert!(encode(&message).is_err(), "U+{:04X} must be refused", refused as u32);
     }
     for allowed in ['\t', '\n', '\u{7f}', '\u{80}', ' '] {
-        let mut message = StoredMessage::default();
-        message.message = allowed.to_string();
+        let message = StoredMessage {
+            message: allowed.to_string(),
+            ..Default::default()
+        };
         assert!(encode(&message).is_ok(), "U+{:04X} must be allowed", allowed as u32);
     }
 
     // The bucket is base64 in the column, and the position axes carry the
     // serializer's spelling of the special values.
-    let mut message = StoredMessage::default();
-    message.binary_bucket = vec![0x0a, 0x0b, 0x0c];
-    message.position = (f32::INFINITY, f32::NEG_INFINITY, f32::NAN);
+    let message = StoredMessage {
+        binary_bucket: vec![0x0a, 0x0b, 0x0c],
+        position: (f32::INFINITY, f32::NEG_INFINITY, f32::NAN),
+        ..Default::default()
+    };
     let written = encode(&message).expect("encode");
     assert!(written.contains("<binaryBucket>CgsM</binaryBucket>"), "{written}");
     assert!(
