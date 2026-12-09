@@ -30,6 +30,24 @@
 //! that refused every call, and one that never filled the memory, since the
 //! free-byte readout and the refusal count are checked before the verdict.
 //!
+//! The second test runs the same shape against `ll.ListRandomize`, whose
+//! pre-fix rebuild loop held a `std::vector` of the permutation across
+//! `lua_createtable` — the same raise-over-a-destructor shape the review
+//! found in the statistics collection, in this row's own randomize path. The
+//! permutation now lives in a Lua-owned buffer allocated before anything
+//! else that could raise exists; a 1024-element list with a stride of 1
+//! needs 4 KB per call, so the pre-fix shape would strand about 16 MB over
+//! 4000 refused rounds against the same 4 MB bound. A control randomize
+//! before the fill must answer a 1024-element table — the refusals are the
+//! cap's memory and not a dead function.
+//!
+//! Each test's measurement window is serialized by the lock below: the
+//! resident set is process-wide and cargo runs a file's tests in parallel
+//! threads, so without it one test's fill and rounds land inside the other's
+//! window — under the randomize mutation both tests reddened on the shared
+//! growth even though only the randomize path leaked. The lock takes the
+//! poisoned state too, so a failing sibling cannot cascade a false red.
+//!
 //! The whole file is Linux-only: the native-heap measurement reads
 //! `/proc/self/status`, and on the other runners the helper would be unused
 //! with warnings denied, the shape `tests/archive_space.rs` documents. The
@@ -40,6 +58,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use ferroan_scripting::ScriptThread;
+use std::sync::Mutex;
+
+/// Serializes the two measurement windows: VmRSS is process-wide and cargo
+/// runs a file's tests in parallel threads, so one test's fill and rounds
+/// would otherwise land inside the other's before/after window and be
+/// attributed to it. The scripts themselves are independent; only the
+/// measurement is ordered. A test that fails while holding the lock poisons
+/// it, and the lock takes the poisoned state — the sibling's own verdict and
+/// growth must still be the sibling's.
+static MEASUREMENT: Mutex<()> = Mutex::new(());
 
 /// The resident set of this process, in kB, from /proc/self/status.
 fn resident_kb() -> u64 {
@@ -102,6 +130,7 @@ fn the_refused_key_calls_do_not_grow_the_native_heap() {
         else\n\
             ll.Say(0, msgs[1])\n\
         end";
+    let _guard = MEASUREMENT.lock().unwrap_or_else(|e| e.into_inner());
     let mut worker = ScriptThread::start().unwrap();
     let before = resident_kb();
     let (said, _) = worker
@@ -119,5 +148,62 @@ fn the_refused_key_calls_do_not_grow_the_native_heap() {
     assert!(
         growth < GROWTH_LIMIT_KB,
         "4000 refused key calls grew the native heap by {growth} kB; the key branch must not strand the collected numbers"
+    );
+}
+
+#[test]
+fn the_refused_randomize_calls_do_not_grow_the_native_heap() {
+    const SLUA: &[u8] =
+        b"local msgs = {\"rand-ok\", \"rand-refused\", \"rand-free\", \"rand-ctrl\"}\n\
+        local list = {}\n\
+        for i = 1, 1024 do\n\
+            list[i] = i\n\
+        end\n\
+        local okc, control = pcall(ll.ListRandomize, list, 1)\n\
+        local ctrl_ok = okc and type(control) == \"table\" and #control == 1024\n\
+        control = nil\n\
+        local junk = {}\n\
+        while true do\n\
+            local ok, b = pcall(buffer.create, 64)\n\
+            if not ok then\n\
+                break\n\
+            end\n\
+            junk[#junk + 1] = b\n\
+        end\n\
+        local refused = 0\n\
+        for i = 1, 4000 do\n\
+            local ok = pcall(ll.ListRandomize, list, 1)\n\
+            if not ok then\n\
+                refused = refused + 1\n\
+            end\n\
+        end\n\
+        local free = ll.GetFreeMemory()\n\
+        if not ctrl_ok then\n\
+            ll.Say(0, msgs[4])\n\
+        elseif free > 1023 then\n\
+            ll.Say(0, msgs[3])\n\
+        elseif refused ~= 4000 then\n\
+            ll.Say(0, msgs[2])\n\
+        else\n\
+            ll.Say(0, msgs[1])\n\
+        end";
+    let _guard = MEASUREMENT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut worker = ScriptThread::start().unwrap();
+    let before = resident_kb();
+    let (said, _) = worker
+        .run_script(SLUA, false)
+        .expect("the memory-cap script ran");
+    let after = resident_kb();
+    worker.stop().unwrap();
+    assert_eq!(
+        said.channel, 0,
+        "the memory-cap script did not say on channel 0"
+    );
+    let message = String::from_utf8(said.message).unwrap();
+    assert_eq!(message, "rand-ok", "the memory-cap run's verdict differs");
+    let growth = after.saturating_sub(before);
+    assert!(
+        growth < GROWTH_LIMIT_KB,
+        "4000 refused randomize calls grew the native heap by {growth} kB; the permutation must not strand the order vector"
     );
 }

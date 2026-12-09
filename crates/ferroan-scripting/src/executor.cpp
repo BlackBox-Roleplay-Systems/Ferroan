@@ -1698,7 +1698,17 @@ int ll_list_randomize(lua_State *L) {
         return 1;
     }
     int chunks = len / stride;
-    std::vector<int32_t> order(static_cast<size_t>(chunks));
+    // The permutation lives in a Lua-owned buffer for the reason the
+    // statistics key path gives: lua_createtable below allocates on the Lua
+    // heap and the script's memory limit refuses it by longjmp, and a
+    // std::vector alive across that raise strands its buffer with its
+    // destructor skipped ([csetjmp.syn]). The buffer is the call's own
+    // memory, rooted on the stack, 8-byte aligned and unmoving for the pass;
+    // lua_newbuffer raises before anything else exists, and the shuffle and
+    // the rebuild below allocate nothing on the Lua heap beyond the table,
+    // so no raise strands anything.
+    int32_t *order =
+        static_cast<int32_t *>(lua_newbuffer(L, static_cast<size_t>(chunks) * sizeof(int32_t)));
     for (int32_t i = 0; i < chunks; i++) {
         order[static_cast<size_t>(i)] = i;
     }
