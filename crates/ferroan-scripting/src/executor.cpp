@@ -1983,6 +1983,25 @@ int write_globals(Script &script, const std::vector<ParsedGlobal> &globals, char
     return 0;
 }
 
+// The runtime fault's message, for the entries that report one: a runtime
+// fault keeps the engine's short string at the generic "runtime error"
+// (Script.cpp 515-519); the Lua error message is the first line of the
+// extended one (Script.cpp 521-527). The message is what the pin's kill
+// shout carries (PhloxExecutionScheduler.cs 3475-3476), so it is what the
+// run entries report. An out-of-memory or timeout fault already keeps its
+// message in the short string, and a marked fault (the ModPow kill, Q336)
+// keeps its message there too; those leave false and the caller reads the
+// short string.
+bool runtime_fault_message(Script *script, std::string *message) {
+    if (script->getFaultKind() != Luau::Executor::FaultKind::Runtime) {
+        return false;
+    }
+    const std::string &extended = script->getExtendedFaultString();
+    const std::string::size_type newline = extended.find('\n');
+    *message = newline == std::string::npos ? extended : extended.substr(0, newline);
+    return !message->empty();
+}
+
 // Runs one compiled asset through the steps both run entries take: the
 // environment, the image, the script, and the staged main plus `state_entry`
 // loop. `record` carries the owner and the sim FPS, and the list fields when
@@ -2080,22 +2099,14 @@ int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &recor
     }
 
     if (result.status == HandlerRunStatus::Fault) {
-        // A runtime fault keeps the engine's short string at the generic
-        // "runtime error" (Script.cpp 515-519); the Lua error message is the
-        // first line of the extended one (Script.cpp 521-527). The message is
-        // what the pin's kill shout carries (PhloxExecutionScheduler.cs
-        // 3475-3476), so it is what this reports. An out-of-memory or timeout
-        // fault already keeps its message in the short string.
+        // The runtime fault's message is what this reports (the helper above
+        // carries the pin's reason); the short string answers the faults
+        // that keep their message there.
         const std::string &short_text = script->getFaultString();
         const std::string *text = &short_text;
         std::string message;
-        if (script->getFaultKind() == Luau::Executor::FaultKind::Runtime) {
-            const std::string &extended = script->getExtendedFaultString();
-            const std::string::size_type newline = extended.find('\n');
-            message = newline == std::string::npos ? extended : extended.substr(0, newline);
-            if (!message.empty()) {
-                text = &message;
-            }
+        if (runtime_fault_message(script.get(), &message)) {
+            text = &message;
         }
         const char *cstr = text->c_str();
         if (cstr == nullptr || cstr[0] == '\0') {
@@ -2471,7 +2482,20 @@ int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, siz
             result = script->resumeEventHandler();
         }
         if (result.status == HandlerRunStatus::Fault) {
-            const char *fault = script->getFaultString().c_str();
+            // The region start reports the fault the way the default
+            // script's run does: a runtime fault's Lua message — the pin's
+            // `e.Message`, the kill shout's payload (PhloxExecutionScheduler.cs
+            // 3475-3476) — is the first line of the engine's extended fault
+            // string, while the short string stays the generic "runtime
+            // error" for those (Script.cpp 515-527). A marked fault (the
+            // ModPow kill, Q336) keeps its message in the short string.
+            const std::string &short_text = script->getFaultString();
+            const std::string *text = &short_text;
+            std::string message;
+            if (runtime_fault_message(script, &message)) {
+                text = &message;
+            }
+            const char *fault = text->c_str();
             write_cstr(err, err_cap, (fault == nullptr || fault[0] == '\0') ? "script faulted" : fault);
             // A kill leaves as 3, the code the region pair reads as the
             // pin's TerminateWithError stop (Q336). The fault text stays
