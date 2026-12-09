@@ -18,6 +18,7 @@ ferroan-http = { path = "../ferroan-http" }
 ferroan-llsd = { path = "../ferroan-llsd" }
 ferroan-log = { path = "../ferroan-log" }
 ferroan-scene = { path = "../ferroan-scene" }
+ferroan-scripting = { path = "../ferroan-scripting" }
 ferroan-services = { path = "../ferroan-services" }
 ferroan-types = { path = "../ferroan-types" }
 tracing = "0.1"
