@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.F1.1 math cases (Q335) against the Phlox recording. The recording
 //! is `fixtures/script-oracle/expr.txt`, written by `tools/script-oracle`
