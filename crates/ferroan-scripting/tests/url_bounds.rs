@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! The engine's URL queue paths under pressure (P4.F3.9, Q373): the
-//! queue's depth, the answer buffers' refusal, and the state change's
-//! clear.
+//! queue's depth, the answer buffers' refusal, the state change's clear,
+//! and the release argument the pin's lookup miss no-ops.
 //!
 //! The recording replay (`crates/ferroan-region/tests/url_calls.rs`)
 //! proves the bridge against the pin's six module states, and no recorded
@@ -29,6 +29,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -71,6 +72,33 @@ impl UrlHost for FixedHost {
     }
 
     fn release(&self, _url: &str) {}
+}
+
+/// A bridge host that records every release argument as it arrives. The
+/// pin's module returns on a lookup miss (`UrlModule.cs` 354-377), so a
+/// release it cannot resolve changes nothing observable; the recording is
+/// what proves the argument crossed the bridge boundary at all instead of
+/// being refused before the module.
+struct RecordingHost {
+    releases: Mutex<Vec<String>>,
+}
+
+impl UrlHost for RecordingHost {
+    fn request(&self, _secure: bool) -> Result<UrlRequestAnswer, String> {
+        Ok(UrlRequestAnswer {
+            code: "37333733-0000-4000-8000-000000000002".to_owned(),
+            status: "URL_REQUEST_GRANTED".to_owned(),
+            body: "http://localhost:8080/lslhttp/37333733-0000-4000-8000-000000000002/".to_owned(),
+        })
+    }
+
+    fn free_urls(&self) -> i32 {
+        7
+    }
+
+    fn release(&self, url: &str) {
+        self.releases.lock().unwrap().push(url.to_owned());
+    }
 }
 
 /// A sink that hands every note to the test.
@@ -335,5 +363,63 @@ state second
     assert!(
         !says.iter().any(|say| say.message.starts_with(b"delivered")),
         "the new state never received the cleared post"
+    );
+}
+
+/// The release argument the pin ignores. The engine hands a lone unpaired
+/// UTF-16 unit on as its three-byte encoding (ED A0 80 for 55296), which
+/// is not strict UTF-8 — the engine's own say and print records treat each
+/// such encoding as U+FFFD rather than a fault (`executor.cpp`'s
+/// `strict_utf8_text`). The pin's `ReleaseURL` holds the argument as an
+/// ordinary .NET string and returns on a lookup miss (`UrlModule.cs`
+/// 354-377): the script lives and nothing is released. The bridge must
+/// carry the argument to the module — lossily converted, one replacement
+/// character per byte that fails the strict validation — and must never
+/// fault the script for it; a release argument is not a bound this row may
+/// turn into a kill.
+#[test]
+fn a_release_argument_that_is_not_text_reaches_the_module_and_no_ops() {
+    let mut thread = ScriptThread::start().expect("the script thread starts");
+    let item = Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00B4);
+    let (sink, notes) = channel_sink();
+    let host = Arc::new(RecordingHost {
+        releases: Mutex::new(Vec::new()),
+    });
+    let source = r#"default {
+        state_entry() {
+            llReleaseURL(iwInt2Char(55296));
+            llSay(0, "alive");
+        }
+    }"#;
+    let start = thread
+        .region_start(
+            item,
+            Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00A4),
+            source.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            Some(host.clone()),
+        )
+        .expect("the start is admitted");
+    assert!(start.ran_state_entry, "the handler ran");
+    assert!(start.finished, "the session finished within its drive");
+
+    let says = says_then_settle(&notes, 1);
+    thread.stop().expect("the thread stops");
+
+    assert_eq!(says[0].channel, 0);
+    assert_eq!(
+        &says[0].message, b"alive",
+        "the script survived the release"
+    );
+    // The module saw the argument — the lone unit's three-byte encoding
+    // crossed the bridge as three replacement characters, one per byte
+    // that fails the strict validation — and its lookup missed, so nothing
+    // was released: the pin's observable no-op.
+    assert_eq!(
+        *host.releases.lock().unwrap(),
+        vec!["\u{FFFD}\u{FFFD}\u{FFFD}".to_owned()]
     );
 }

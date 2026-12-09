@@ -672,8 +672,8 @@ unsafe extern "C" fn url_release_tramp(
         return 1;
     }
     // A zero-length argument is the empty slice: the block below never
-    // sees a null pointer, whatever a caller passed. An argument that is
-    // not text is refused below rather than passed on.
+    // sees a null pointer, whatever a caller passed. What the slice holds
+    // is the module's lookup's business below, not a refusal here.
     let bytes: &[u8] = if url_len == 0 {
         &[]
     } else {
@@ -692,14 +692,20 @@ unsafe extern "C" fn url_release_tramp(
         // block. The module bounds its own copy before it keeps anything.
         unsafe { std::slice::from_raw_parts(url as *const u8, url_len) }
     };
-    let text = match std::str::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(_) => {
-            write_err(err, err_cap, "llReleaseURL: argument is not valid text");
-            return 1;
-        }
-    };
-    bridge.host.release(text);
+    // The engine hands a lone unpaired UTF-16 unit on as its three-byte
+    // encoding (ED [A0-BF] [80-BF]), which is not strict UTF-8; the
+    // engine's own strict-UTF-8 records treat each such encoding as
+    // U+FFFD rather than a fault (`strict_utf8_text` in `executor.cpp`).
+    // The pin's `ReleaseURL` holds the argument as an ordinary .NET string
+    // and returns on a lookup miss (`UrlModule.cs` 354-377) — the url
+    // recording's second release of the same URL is that miss, a no-op.
+    // So the argument crosses the bridge lossily, replacement characters
+    // where the strict validation fails, and the module's lookup misses
+    // exactly as the pin's miss does: a release argument never faults the
+    // script. The null guard above stays as defensive depth; the C side
+    // never reaches it with a null pointer.
+    let text = String::from_utf8_lossy(bytes);
+    bridge.host.release(&text);
     0
 }
 
