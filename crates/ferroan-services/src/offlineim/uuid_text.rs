@@ -10,7 +10,7 @@
 // of each pinned call for each of the twenty-two texts below instead, and the
 // port answers to that recording.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The two OpenMetaverse UUID parsers the offline IM path runs on text from
 //! outside, and the one rule that separates them.

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `POST /offlineim` against `fixtures/offlineim/service.json`, the three
 //! stores, and the configuration the pin reads.

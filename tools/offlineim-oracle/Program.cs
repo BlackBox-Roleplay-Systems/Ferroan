@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // One IOfflineIMData call against a database Tranquillity already migrated, the
 // POST /offlineim sequence through the pinned Robust connector, or the parser

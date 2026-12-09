@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The pinned OfflineIMServiceRobustConnector on a real loopback BaseHttpServer,
 // over the pinned SQLite, MySQL and PostgreSQL im_offline stores. Every reply is

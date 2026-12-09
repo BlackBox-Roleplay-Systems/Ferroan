@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The parsers the offline IM path calls on text from outside, run on the pinned
 // runtime: OpenMetaverse's UUID and Vector3, System.Guid, byte.Parse,
