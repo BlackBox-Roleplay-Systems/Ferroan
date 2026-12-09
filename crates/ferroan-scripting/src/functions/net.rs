@@ -13,7 +13,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // This port remains available under MPL-2.0 and forms part of Ferroan's
-// GPL-3.0-or-later work.
+// MIT-licensed work.
 //
 // Ported to Rust for Ferroan from
 //   Source/InWorldz.Phlox/Util/Encoding.cs 45-83 (CastToInt), 85-118
@@ -27,7 +27,7 @@
 // are behaviour, not copied code; the recorded tables live in dotnet_tables.rs
 // beside this file and docs/found/Q362.md records the probes.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The .NET rules [`super::iw_parse_string2_list`] leans on, and the value
 //! conversions the P4.F2.1 list accessors (Q354) read through the D123

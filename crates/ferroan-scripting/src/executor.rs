@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The C interface over `Executor`.
 //!
@@ -2628,13 +2628,14 @@ seen = 1
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
+        let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let list_access = include_str!("../../../fixtures/script-oracle/list-access.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{parse}{list_access}"
+                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{list_access}"
                 )
                 .as_bytes()
             ),
