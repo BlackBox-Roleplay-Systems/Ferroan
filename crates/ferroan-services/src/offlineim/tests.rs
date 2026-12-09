@@ -1319,6 +1319,77 @@ async fn a_store_past_the_cap_is_refused_before_it_writes() {
     world.close().await;
 }
 
+/// One store, for the concurrent pair below.
+async fn one_store(
+    world: &World,
+    from: u128,
+    to: Uuid,
+    index: u128,
+) -> Result<(bool, String), ServiceError> {
+    let im = StoredMessage {
+        from_agent_id: Uuid::from_u128(from),
+        to_agent_id: to,
+        message: format!("concurrent {index}"),
+        ..Default::default()
+    };
+    world.service().store_message(&im).await
+}
+
+/// The cap and the aggregate bound are each read from the database and compared
+/// before the row is written, so two stores to one principal that run at the same
+/// time each read the same held total and each pass, and the pair takes the
+/// principal past a bound this service then refuses on every read. `store_message`
+/// holds one lock across the count, the encode, both bounds and the write, so this
+/// seeds one under a cap of four, fires eight stores at it at once and requires
+/// exactly one to be accepted and the table to hold four rows. A check-then-act
+/// without the lock accepts all eight and holds eleven, which is what makes this
+/// the test that tells the two apart.
+#[tokio::test]
+async fn concurrent_stores_to_one_principal_are_accepted_one_at_a_time() {
+    let world = sqlite_world(Some(4), &principals()).await;
+    let recipient = uuid(RECIPIENT);
+    for index in 0..3u128 {
+        let im = StoredMessage {
+            from_agent_id: Uuid::from_u128(index + 1),
+            to_agent_id: recipient,
+            message: format!("seed {index}"),
+            ..Default::default()
+        };
+        let (stored, reason) = world
+            .service()
+            .store_message(&im)
+            .await
+            .expect("a seeded store failed");
+        assert!(stored, "seed {index} was refused: {reason}");
+    }
+    assert_eq!(world.store().count(recipient).await.expect("count"), 3);
+
+    let writes = (0..8u128)
+        .map(|index| one_store(&world, 1000 + index, recipient, index))
+        .collect::<Vec<_>>();
+    let results = tokio::time::timeout(
+        Duration::from_secs(60),
+        futures_util::future::join_all(writes),
+    )
+    .await
+    .expect("a store did not come back inside 60 s; the lock is the only thing that can hold one");
+    let accepted = results
+        .iter()
+        .filter(|result| matches!(result, Ok((true, _))))
+        .count();
+    assert_eq!(accepted, 1, "{results:?}");
+    for result in &results {
+        let (stored, reason) = result.as_ref().expect("a store failed");
+        assert!(*stored || reason == AT_CAP, "{result:?}");
+    }
+    assert_eq!(
+        world.store().count(recipient).await.expect("count"),
+        4,
+        "the bound was passed"
+    );
+    world.close().await;
+}
+
 /// `fixtures/offlineim/parsers.json`, the verdicts the pinned runtime gave each
 /// input. `message.rs` replays the parser lists beside its parsers; this module
 /// reads the identifier one to drive the store path with.

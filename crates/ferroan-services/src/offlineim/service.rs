@@ -66,11 +66,20 @@ pub(crate) enum ServiceError {
 pub(crate) struct OfflineImService {
     store: OfflineImStore,
     max: i64,
+    /// Held across the cap check, the two bounds and the write in
+    /// [`OfflineImService::store_message`], which read the database and then
+    /// write to it. One lock for every principal and not a map of them, because
+    /// a map is a cache whose size comes from outside.
+    write: tokio::sync::Mutex<()>,
 }
 
 impl OfflineImService {
     pub(crate) fn new(store: OfflineImStore, max: i64) -> Self {
-        Self { store, max }
+        Self {
+            store,
+            max,
+            write: tokio::sync::Mutex::new(()),
+        }
     }
 
     /// Test-only: the store behind the service, for a row the service has no
@@ -116,6 +125,31 @@ impl OfflineImService {
         &self,
         im: &StoredMessage,
     ) -> Result<(bool, String), ServiceError> {
+        // The cap and the aggregate bound below are each read from the database
+        // and compared before the row is written, so two stores to one principal
+        // running at the same time each read the same held total and each pass,
+        // and the pair takes the principal past a bound this service then refuses
+        // on every read — the state the guard, the README and the
+        // `offlineim.get-bytes` row all say cannot happen, and the one thing the
+        // guard exists to prevent. This lock is what makes that impossible inside
+        // one process: it is held across the count, the encode, both bounds and
+        // the write, so the second store waits for the first to land and then
+        // reads the total that landed.
+        //
+        // One lock for every principal and not a per-principal map, because a map
+        // is a cache whose size comes from outside and section 6 of AGENTS.md
+        // bounds those. A store is rare — a viewer writes one when it disconnects
+        // — and each already makes three round trips, so serialising them costs
+        // nothing beside the wait.
+        //
+        // What this does not close: two Robust processes sharing one database each
+        // hold their own lock, so the window is open across processes. Closing
+        // that needs the count and the write in one transaction taking a row lock
+        // on the principal, which would restructure the PostgreSQL
+        // update-then-insert whose row order `fixtures/offlineim/service-postgres.json`
+        // records. The README and the `offlineim.get-bytes` row say what this
+        // holds rather than claiming more.
+        let _write = self.write.lock().await;
         let count = self.store.count(im.to_agent_id).await?;
         if count >= self.max {
             return Ok((false, AT_CAP.to_string()));
