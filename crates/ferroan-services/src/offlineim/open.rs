@@ -54,7 +54,7 @@ use ferroan_db::{Backend, Pool};
 
 use super::http::OfflineImHttp;
 use super::service::OfflineImService;
-use super::store::OfflineImStore;
+use super::store::{MAX_ROWS, OfflineImStore};
 
 #[derive(Debug, thiserror::Error)]
 pub enum OfflineImError {
@@ -172,10 +172,30 @@ pub(crate) fn reset_delete_old() {
 /// was not established at the pin; Ferroan refuses to start rather than guess
 /// between the default and an exception. A negative value is kept, as the pin
 /// keeps it: every store is then refused at the cap.
+///
+/// A value above [`MAX_ROWS`] is refused too, and that half is Ferroan's and not
+/// the pin's. The pin reads every row a principal holds (`OfflineIMService.cs`
+/// 103–114), so any cap is servable there; this one refuses a read past
+/// [`MAX_ROWS`], so a cap above it would admit writes no `METHOD=GET` could ever
+/// deliver, and since `GetMessages` decodes the whole set before it deletes any,
+/// those rows would stay until the two-week expiry removed them. That is the
+/// state the per-row write guard exists to prevent, reached through the
+/// configuration instead of through a document. Clamping was the other option and
+/// was not taken: it would leave the service answering at a count the ini does
+/// not name, with the only signal a diagnostics line.
 fn parse_max(text: &str) -> Result<i64, OfflineImError> {
-    text.trim().parse::<i64>().map_err(|_| {
+    let value: i64 = text.trim().parse().map_err(|_| {
         OfflineImError::Message("Messaging MaxOfflineIMs is not a whole number".to_string())
-    })
+    })?;
+    if let Ok(cap) = usize::try_from(value) {
+        if cap > MAX_ROWS {
+            return Err(OfflineImError::Message(format!(
+                "Messaging MaxOfflineIMs is {value}, above the {MAX_ROWS} rows one \
+                 read returns; lower it, or the service stores messages it cannot deliver"
+            )));
+        }
+    }
+    Ok(value)
 }
 
 fn backend_of(provider: &str) -> Result<Backend, OfflineImError> {

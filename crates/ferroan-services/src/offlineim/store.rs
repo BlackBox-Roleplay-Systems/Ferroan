@@ -79,8 +79,10 @@ use super::message::MESSAGE_BYTE_CAP;
 /// the table holds and the service builds its reply from all of them, with no
 /// count bound (`OfflineIMService.cs` 107–114). Ferroan refuses past this, as
 /// `avatar.rows` and `groups.membership-rows` do. Every write the service makes
-/// is inside it, because `[Messaging] MaxOfflineIMs` defaults to 25, so it fires
-/// only on rows another writer left or on a cap lowered after they landed.
+/// is inside it: `[Messaging] MaxOfflineIMs` defaults to 25, and `open.rs`
+/// refuses a cap above this bound rather than admit a write no read could
+/// deliver, so the bound fires only on rows another writer left or on a cap
+/// lowered after they landed.
 pub(crate) const MAX_ROWS: usize = ferroan_http::MAX_FIELDS;
 
 /// Stored bytes one `METHOD=GET` returns for a principal. [`MAX_ROWS`] and

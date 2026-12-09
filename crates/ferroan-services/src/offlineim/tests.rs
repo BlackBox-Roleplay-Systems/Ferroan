@@ -1700,6 +1700,43 @@ async fn the_configuration_reads_the_keys_the_pin_reads() {
     let error = OfflineImHttp::open(&bad_cap).await.err().expect("bad cap");
     assert!(error.to_string().contains("whole number"), "{error}");
 
+    // The cap is read against the bound one `METHOD=GET` puts on a set, and the
+    // cap is what refuses first: both cases below carry a provider this build
+    // does not open, so the one above `MAX_ROWS` answers with the cap and the one
+    // at it answers with the provider. A cap above the bound would admit writes
+    // no read could deliver, and since `GetMessages` decodes the whole set before
+    // it deletes any, those rows would stay until the two-week expiry removed
+    // them — the state the per-row write guard exists to prevent, reached through
+    // the configuration instead of through a document.
+    let capped = |cap: &str| {
+        format!(
+            "[DatabaseService]\nStorageProvider = OpenSim.Data.UserFunctions.dll\n\
+             ConnectionString = {connection}\n[Messaging]\nMaxOfflineIMs = {cap}\n"
+        )
+    };
+    let over_cap = Config::parse(&capped(&(MAX_ROWS + 1).to_string())).expect("ini");
+    let error = OfflineImHttp::open(&over_cap)
+        .await
+        .err()
+        .expect("a cap above the read bound");
+    assert!(
+        error.to_string().contains("above the"),
+        "{error} did not name the read bound"
+    );
+    assert!(
+        error.to_string().contains(&MAX_ROWS.to_string()),
+        "{error} did not carry the bound it refused"
+    );
+    let at_cap = Config::parse(&capped(&MAX_ROWS.to_string())).expect("ini");
+    let error = OfflineImHttp::open(&at_cap)
+        .await
+        .err()
+        .expect("a cap at the read bound");
+    assert!(
+        error.to_string().contains("SQLite, MySQL and PostgreSQL"),
+        "a cap at the read bound was refused as if it were above it: {error}"
+    );
+
     // [Messaging] overrides [DatabaseService]: the section names a provider this
     // build opens and the override names one it does not, so the override took
     // and the service refused to start rather than falling back to the section
