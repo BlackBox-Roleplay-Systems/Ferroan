@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// numeric.txt: P4.F1.11's numeric helpers (Q345), three sections. "values": one
+// numeric.txt: P4.F1.11's numeric helpers (Q345), four sections. "values": one
 // llSay line per case in the exact text of the vector script's own F and V
 // functions, for osApproxEquals (all six forms), osMax, osMin, osRound,
 // osIsNotValidNumber, osIsUUID, osPerlinNoise2D, osUnixTimeToTimestamp,
