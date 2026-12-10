@@ -3515,9 +3515,14 @@ pub unsafe extern "C" fn ferroan_json_list_free(list: *mut FerroanJsonList) {
 //
 // A kind the pin's lists cannot hold — a null, a nested list, an error element —
 // is `FERROAN_LIST_OTHER`, and the shim raises a Lua error for it rather than
-// handing the call a value the port cannot compare. Phlox would render one
-// through `GetLSLStringItem` (LSLList.cs 437-464) and compare that text; no LSL
-// script can build such an element, so the recording carries none and the
+// handing the call a value the port cannot compare. Phlox would compare the
+// element's own `ToString()`: both comparators read `a[0]?.ToString() ??
+// string.Empty` (LSLSystemAPI.cs 16175-16176) and `va?.ToString() ?? ""`
+// (16355), so a null answers the empty string and anything else answers its own
+// type's override. That is not `GetLSLStringItem` (LSLList.cs 437-464), the cast
+// reader the `llList2*` family uses; the two part company on a float, which the
+// cast writes at six fractional digits and `ToString` writes shortest-round-trip.
+// No LSL script can build such an element, so the recording carries none and the
 // divergence is recorded in docs/found/Q357.md rather than reproduced.
 //
 // The bound is the port's own: `script.sort-items` is charged inside the Rust

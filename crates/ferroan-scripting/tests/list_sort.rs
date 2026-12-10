@@ -19,15 +19,15 @@
 //! the answer crosses back as a Lua table and the script renders it. A case
 //! whose order, element type or element text differs from the pin's fails here.
 //!
-//! Sixteen of the sixty recorded cases call `llSortListStrided`, the Phlox
+//! Nineteen of the sixty-six recorded cases call `llSortListStrided`, the Phlox
 //! spelling of the strided body. The pinned SLua engine's builtin table declares
 //! `llListSort` and `llListSortStrided` but not that name (`builtins.txt`
 //! 295-296 at a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1), and the engine parses
 //! the whole script before it runs any of it, so one undeclared name refuses
-//! every case. Those sixteen are recorded at the pin under their own name and
+//! every case. Those nineteen are recorded at the pin under their own name and
 //! replayed nowhere. Two tests hold them: one to the same answer as the
 //! `llListSortStrided` case they were generated from, and one to the replay
-//! script being `sort.lsl` less exactly those sixteen lines, so neither half can
+//! script being `sort.lsl` less exactly those nineteen lines, so neither half can
 //! drift from the other.
 //!
 //! The recording is the pin's, and its own digest (`sort.sha256`, written by the
@@ -259,7 +259,7 @@ fn the_sort_cases_match_the_phlox_recording() {
     }
 }
 
-/// The sixteen cases recorded under `llSortListStrided` — the name this row
+/// The nineteen cases recorded under `llSortListStrided` — the name this row
 /// lists and the pinned engine does not declare — answer exactly what their
 /// `llListSortStrided` twin answers, and were generated from the same argument
 /// list. The pin forwards one to the other (`LSLSystemAPI.cs` 21554-21555), so
@@ -325,7 +325,7 @@ fn the_phlox_spelling_records_what_the_sl_spelling_records() {
 
 /// `sort-replay.lsl` is `sort.lsl` with the undeclared cases' lines dropped and
 /// nothing else changed, so the script Ferroan runs is the script the pin ran
-/// less exactly the sixteen names its engine cannot parse.
+/// less exactly the nineteen names its engine cannot parse.
 #[test]
 fn the_replay_script_is_the_recording_minus_the_undeclared_cases() {
     let recording = sort_recording();
@@ -427,6 +427,8 @@ fn the_recording_carries_every_case_the_row_names() {
         "strided_ragged_length_unchanged",
         "strided_index_at_the_stride",
         "strided_index_past_negative_stride",
+        "strided_stride_zero_delegates",
+        "strided_stride_negative_delegates",
         "strided_index_negative_counts_from_the_end",
         "strided_index_zero_ascending_2",
         "strided_index_zero_ascending_0",
@@ -437,6 +439,7 @@ fn the_recording_carries_every_case_the_row_names() {
         "strided_ints_by_value",
         "strided_floats_by_value",
         "strided_float_and_int",
+        "strided_float_text_scientific",
         "strided_vector_keys",
         "strided_vector_keys_descending",
         "strided_rotation_keys",
@@ -445,6 +448,8 @@ fn the_recording_carries_every_case_the_row_names() {
         "strided_ragged_length_unchanged_via_phlox",
         "strided_index_at_the_stride_via_phlox",
         "strided_index_past_negative_stride_via_phlox",
+        "strided_stride_zero_delegates_via_phlox",
+        "strided_stride_negative_delegates_via_phlox",
         "strided_index_negative_counts_from_the_end_via_phlox",
         "strided_index_zero_ascending_2_via_phlox",
         "strided_index_zero_ascending_0_via_phlox",
@@ -455,6 +460,7 @@ fn the_recording_carries_every_case_the_row_names() {
         "strided_ints_by_value_via_phlox",
         "strided_floats_by_value_via_phlox",
         "strided_float_and_int_via_phlox",
+        "strided_float_text_scientific_via_phlox",
         "strided_vector_keys_via_phlox",
         "strided_vector_keys_descending_via_phlox",
         "strided_rotation_keys_via_phlox",
@@ -466,14 +472,14 @@ fn the_recording_carries_every_case_the_row_names() {
     }
     assert_eq!(
         names.len(),
-        60,
-        "the recording carries {} cases and the case list holds 60",
+        66,
+        "the recording carries {} cases and the case list holds 66",
         names.len()
     );
     assert_eq!(
         recording.twins().len(),
-        16,
-        "the recording holds {} Phlox-spelling cases and the list carries 16",
+        19,
+        "the recording holds {} Phlox-spelling cases and the list carries 19",
         recording.twins().len()
     );
 }

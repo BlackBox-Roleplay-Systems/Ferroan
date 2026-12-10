@@ -32,10 +32,12 @@
 // The recording then carries the body and the pin's own proof that the two names
 // answer the same list (21554-21555), and the Rust compare replays the first and
 // checks the two halves agree. Every strided case reads stride_index 1 except the
-// two that mean to read 0, because index 0 delegates to `llListSort` and never
-// reaches the comparator; the type-arm cases carry keys whose numeric and ordinal
-// orders part company (9, 10, 100 against 10, 100, 9), so an arm that fell
-// through to text answers a different list.
+// four that mean to read 0 — the two `index_zero_ascending_*` and the two
+// `stride_*_delegates`, whose whole point is the delegation at 16335 that a
+// stride under 1 clamps into — because index 0 delegates to `llListSort` and
+// never reaches the comparator; the type-arm cases carry keys whose numeric and
+// ordinal orders part company (9, 10, 100 against 10, 100, 9), so an arm that
+// fell through to text answers a different list.
 //
 // Two further groups are what tell this sort apart from another: `sort_equal_keys`
 // carries eighteen chunks whose keys are all the same 5, so the partition scan
@@ -43,7 +45,10 @@
 // instead; and `sort_float_text_scientific` puts a float whose ToString() the
 // en-US culture writes in scientific notation against a string that does not
 // parse, so the ordinal branch compares the two texts character by character and
-// a port that wrote the plain decimal would answer the other order.
+// a port that wrote the plain decimal would answer the other order. The strided
+// body carries the same pair as `strided_float_text_scientific`, so the text the
+// ordinal fall-through at 16355 compares is pinned in that arm and not only in
+// `llListSort`'s at 16175-16176.
 
 namespace Ferroan.ScriptOracle;
 
@@ -250,7 +255,7 @@ internal static partial class Program
     // crates/ferroan-scripting/tests/list_sort.rs replays the SL half on the
     // Ferroan engine and checks the two halves recorded the same answer.
     //
-    // No case here reads index 0 except the two that mean to: index 0 delegates
+    // No case here reads index 0 except the four that mean to: index 0 delegates
     // to `llListSort` (16335), so a case at index 0 never reaches the comparator
     // below. (Q357: the first recording had six of them there, which is why its
     // type-arm cases proved nothing about the arms.)
@@ -262,6 +267,14 @@ internal static partial class Program
         // stride. Both answer the empty list.
         ("index_at_the_stride", "[1,2,3,4,5,6], 3, 3, 1"),
         ("index_past_negative_stride", "[1,2,3,4,5,6], 3, -4, 1"),
+        // The stride clamp (16327), which runs before both guards above and is
+        // what makes index 0 delegate rather than answer the empty list: clamped
+        // to 1, index 0 passes the `>= stride` test at 16333 and reaches 16335,
+        // while an unclamped stride of 0 fails it at once. A negative index counts
+        // from the clamped stride, so -1 becomes 0 and delegates too. Without the
+        // clamp both cases answer `0|` instead of the sorted source.
+        ("stride_zero_delegates", "[3,1,2], 0, 0, 1"),
+        ("stride_negative_delegates", "[3,1,2], -3, -1, 1"),
         // -1 of a stride of 2 is index 1, the payload of each group: the keys "c",
         // "b", "a" sort to "a", "b", "c" and the answer is 1,"a",3,"b",2,"c". A
         // port that clamped the index to 0 would delegate to llListSort, which
@@ -294,6 +307,16 @@ internal static partial class Program
         // port that compared any two numbers numerically answers "r",1.5,"p",2.5,
         // "q",10 instead.
         ("float_and_int", "[\"p\",2.5,\"q\",10,\"r\",1.5], 2, 1, 1"),
+        // The same fall-through on a float whose en-US ToString() is scientific,
+        // which is what tells the two float renderings apart in *this* arm rather
+        // than only in llListSort's. The keys are 1e-05, "0x" and 1.5: the first
+        // and the last meet the float arm only against each other, and each meets
+        // "0x" ordinally, so "1E-05" is above "0x" ('1' is above '0') and below
+        // "1.5" ('.' U+002E is below 'E' U+0045) — the recorded order is "q","0x",
+        // "p",1e-05,"r",1.5. A port that wrote the six fractional digits
+        // GetLSLStringItem uses for a cast would have "0.000010" below "0x" and
+        // would answer "p",1e-05,"q","0x","r",1.5, the input order.
+        ("float_text_scientific", "[\"p\",(float)\"0.00001\",\"q\",\"0x\",\"r\",1.5], 2, 1, 1"),
         // A vector key takes the same fall-through, on OpenMetaverse's ToString().
         // The first components are 10, 2 and 1, so the ordinal text and a numeric
         // first component part company: '<' then '1' then ',' (U+002C) puts

@@ -226,10 +226,11 @@ pub fn ll_list_sort(
 /// `llSortListStrided` (`LSLSystemAPI.cs` 16323-16362) at the pin.
 ///
 /// `stride` is the group width, `stride_index` the element of each group the
-/// comparison reads and `ascending` the direction. A length that is not a whole
-/// number of strides comes back unchanged when the stride is over 1; a stride
-/// index outside `[-stride, stride)` answers a new empty list; index 0 delegates
-/// to [`ll_list_sort`], so it sorts ascending for any non-zero `ascending`.
+/// comparison reads and `ascending` the direction. A stride under 1 is 1
+/// (16327), before the guard below reads it. A length that is not a whole number
+/// of strides comes back unchanged when the stride is over 1; a stride index
+/// outside `[-stride, stride)` answers a new empty list; index 0 delegates to
+/// [`ll_list_sort`], so it sorts ascending for any non-zero `ascending`.
 /// Every other index sorts ascending only for `ascending == 1` and negates the
 /// comparison otherwise.
 ///
@@ -246,6 +247,14 @@ pub fn ll_sort_list_strided(
     if src.is_empty() {
         return Ok(Vec::new());
     }
+    // 16327: a stride under 1 is 1, and it runs before the two guards below read
+    // the stride, so it is load-bearing rather than cosmetic. With a stride of 0
+    // unclamped, `stride_index` 0 fails the `>= stride` test at 16333 and answers
+    // the empty list; clamped to 1 it passes that test and reaches the delegation
+    // at 16335, and a negative index counts from 1 instead of from 0. The
+    // recording carries both (`strided_stride_zero_delegates`,
+    // `strided_stride_negative_delegates`) and `the_strided_clamp_makes_index_zero_delegate`
+    // in this file's test module holds each half.
     let stride = if stride < 1 { 1 } else { stride as usize };
     let len = src.len();
     // 16330: a length that is not a whole number of strides, with a
@@ -499,6 +508,47 @@ mod tests {
             ll_list_sort(&src, 7, 1).expect("no refusal"),
             Vec::<LslValue>::new(),
             "no whole chunk"
+        );
+    }
+
+    /// The strided body clamps a stride under 1 the same way (16327), and the
+    /// clamp is what makes index 0 delegate instead of answering the empty list:
+    /// clamped to 1, `stride_index` 0 passes the `>= stride` test at 16333 and
+    /// reaches 16335, while an unclamped stride of 0 fails it at once. A negative
+    /// index counts from the clamped stride, so -1 becomes 0 and delegates too.
+    /// The first four assertions answer the sorted source and not the empty list,
+    /// so dropping the clamp turns each of them red; the last one is the other
+    /// half of the same line and answers the empty list either way, pinning that
+    /// the clamp narrows the stride without widening the index range.
+    #[test]
+    fn the_strided_clamp_makes_index_zero_delegate() {
+        let src = ints(&[3, 1, 2]);
+        assert_eq!(
+            ll_sort_list_strided(&src, 0, 0, 1).expect("no refusal"),
+            ints(&[1, 2, 3]),
+            "stride 0 with index 0 delegates to ll_list_sort"
+        );
+        assert_eq!(
+            ll_sort_list_strided(&src, 0, -1, 1).expect("no refusal"),
+            ints(&[1, 2, 3]),
+            "a negative index counts from the clamped stride"
+        );
+        assert_eq!(
+            ll_sort_list_strided(&src, -3, -1, 1).expect("no refusal"),
+            ints(&[1, 2, 3]),
+            "a negative stride clamps to 1 as well"
+        );
+        assert_eq!(
+            ll_sort_list_strided(&src, 0, 0, 2).expect("no refusal"),
+            ints(&[1, 2, 3]),
+            "the delegation takes llListSort's rule, so ascending 2 ascends"
+        );
+        // The clamp does not widen the index range: with stride 1 the only index
+        // in [-1, 1) is -1, which becomes 0, so index 1 is still out of range.
+        assert_eq!(
+            ll_sort_list_strided(&src, 0, 1, 1).expect("no refusal"),
+            Vec::<LslValue>::new(),
+            "index 1 is outside [-stride, stride) at stride 1"
         );
     }
 

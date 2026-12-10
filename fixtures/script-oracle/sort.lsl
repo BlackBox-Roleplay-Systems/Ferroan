@@ -95,6 +95,10 @@ default
         llSay(0, "strided_index_at_the_stride_via_phlox " + R(llSortListStrided([1,2,3,4,5,6], 3, 3, 1)));
         llSay(0, "strided_index_past_negative_stride " + R(llListSortStrided([1,2,3,4,5,6], 3, -4, 1)));
         llSay(0, "strided_index_past_negative_stride_via_phlox " + R(llSortListStrided([1,2,3,4,5,6], 3, -4, 1)));
+        llSay(0, "strided_stride_zero_delegates " + R(llListSortStrided([3,1,2], 0, 0, 1)));
+        llSay(0, "strided_stride_zero_delegates_via_phlox " + R(llSortListStrided([3,1,2], 0, 0, 1)));
+        llSay(0, "strided_stride_negative_delegates " + R(llListSortStrided([3,1,2], -3, -1, 1)));
+        llSay(0, "strided_stride_negative_delegates_via_phlox " + R(llSortListStrided([3,1,2], -3, -1, 1)));
         llSay(0, "strided_index_negative_counts_from_the_end " + R(llListSortStrided([2,"c",3,"b",1,"a"], 2, -1, 1)));
         llSay(0, "strided_index_negative_counts_from_the_end_via_phlox " + R(llSortListStrided([2,"c",3,"b",1,"a"], 2, -1, 1)));
         llSay(0, "strided_index_zero_ascending_2 " + R(llListSortStrided([3,"c",1,"a",2,"b"], 2, 0, 2)));
@@ -115,6 +119,8 @@ default
         llSay(0, "strided_floats_by_value_via_phlox " + R(llSortListStrided(["a",10.5,"b",9.5,"c",2.5], 2, 1, 1)));
         llSay(0, "strided_float_and_int " + R(llListSortStrided(["p",2.5,"q",10,"r",1.5], 2, 1, 1)));
         llSay(0, "strided_float_and_int_via_phlox " + R(llSortListStrided(["p",2.5,"q",10,"r",1.5], 2, 1, 1)));
+        llSay(0, "strided_float_text_scientific " + R(llListSortStrided(["p",(float)"0.00001","q","0x","r",1.5], 2, 1, 1)));
+        llSay(0, "strided_float_text_scientific_via_phlox " + R(llSortListStrided(["p",(float)"0.00001","q","0x","r",1.5], 2, 1, 1)));
         llSay(0, "strided_vector_keys " + R(llListSortStrided([1,<10,0,0>,2,<2,0,0>,3,<1,0,0>], 2, 1, 1)));
         llSay(0, "strided_vector_keys_via_phlox " + R(llSortListStrided([1,<10,0,0>,2,<2,0,0>,3,<1,0,0>], 2, 1, 1)));
         llSay(0, "strided_vector_keys_descending " + R(llListSortStrided([1,<10,0,0>,2,<2,0,0>,3,<1,0,0>], 2, 1, 0)));
