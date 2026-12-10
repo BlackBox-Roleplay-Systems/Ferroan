@@ -83,6 +83,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod animation;
+pub mod arrival;
 pub mod avatars;
 mod bits;
 pub mod client_flags;
@@ -141,6 +142,7 @@ mod walk_capture;
 mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
+pub use arrival::{IncomingCreate, IncomingCreateOutcome};
 pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS};
 pub use coarse::{COARSE_EVERY_FRAMES, CoarseLocations, MAX_COARSE_LOCATIONS};
 pub use compress::TerrainLayer;
