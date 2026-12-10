@@ -685,6 +685,99 @@ fn the_wrong_gate_key_does_not_stop_os_max() {
     worker.stop().unwrap();
 }
 
+/// The readouts of one limit id, counted from the diag metrics. Only
+/// [`the_octave_bound_refuses_a_count_the_pin_would_run`] in this file raises
+/// `script.perlin-octaves`, so the delta over its own runs is sound with
+/// cargo's test threads.
+fn refuse_hits(id: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The octave bound (Q345), which the pin does not have. Its loop runs whatever
+/// count a script hands it (`TerrainUtil.cs` 110-122), so
+/// `osPerlinNoise2D(0.5, 0.5, 2000000000, 0.5)` runs the nine-cell noise chain
+/// about two billion times over on the one thread every region's scripts and
+/// the region frame's blocking commands share. Ferroan refuses a count above
+/// `PERLIN_OCTAVES_MAX` in the shim — 1,024, the largest whose every
+/// `Math.Pow(2, i)` is finite on the runtime the pin runs on — before the loop,
+/// reports the crossing as `script.perlin-octaves` with the count asked for, and
+/// stops the script. A count at the cap answers and leaves no readout, so a cap
+/// set too low fails here and one set too high fails on the count over it.
+#[test]
+fn the_octave_bound_refuses_a_count_the_pin_would_run() {
+    // 1,024 and 1,025 are `PERLIN_OCTAVES_MAX` and one over it.
+    const AT_CAP: &str = concat!(
+        "default\n{\n    state_entry()\n    {\n",
+        "        float f = osPerlinNoise2D(0.5, 0.5, 1024, 0.5);\n",
+        "        llSay(0, \"answer \" + (string)f);\n",
+        "    }\n}\n",
+    );
+    const OVER: &str = concat!(
+        "default\n{\n    state_entry()\n    {\n",
+        "        llSay(0, \"before\");\n",
+        "        float f = osPerlinNoise2D(0.5, 0.5, 1025, 0.5);\n",
+        "        llSay(0, \"after \" + (string)f);\n",
+        "    }\n}\n",
+    );
+    let texts = |notes: &[RegionNote]| -> Vec<String> {
+        says(notes)
+            .iter()
+            .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+            .collect()
+    };
+
+    let mut worker = ScriptThread::start().unwrap();
+
+    // A count at the cap runs the whole chain and says its answer.
+    let before = refuse_hits(ferroan_diag::SCRIPT_PERLIN_OCTAVES);
+    let (result, notes) = start(&worker, 0x3450_0014, Uuid::nil(), AT_CAP.as_bytes());
+    result.unwrap();
+    let said = texts(&notes);
+    assert_eq!(
+        said.len(),
+        1,
+        "the script at the cap should say one line: {said:?}"
+    );
+    assert!(
+        said[0].starts_with("answer "),
+        "the script at the cap should answer: {said:?}"
+    );
+    assert_eq!(
+        refuse_hits(ferroan_diag::SCRIPT_PERLIN_OCTAVES),
+        before,
+        "a count at the cap is not a crossing"
+    );
+
+    // One over the cap: the call is refused before the loop, the script never
+    // reaches its second say, and the crossing leaves one readout.
+    let before = refuse_hits(ferroan_diag::SCRIPT_PERLIN_OCTAVES);
+    let (result, notes) = start(&worker, 0x3450_0015, Uuid::nil(), OVER.as_bytes());
+    let said = texts(&notes);
+    assert!(
+        said.iter().all(|text| !text.starts_with("after ")),
+        "the refused call let the script on: {said:?}"
+    );
+    assert!(
+        said.iter().any(|text| text == "before"),
+        "the script should have run up to the call: {said:?}"
+    );
+    assert!(
+        result.is_err(),
+        "the refused call should stop the script, got {result:?}"
+    );
+    assert_eq!(
+        refuse_hits(ferroan_diag::SCRIPT_PERLIN_OCTAVES),
+        before + 1,
+        "the refusal should be reported as script.perlin-octaves"
+    );
+    worker.stop().unwrap();
+}
+
 /// The script's exact float text (`F` in `numeric.lsl`) as the float it names.
 fn exact_float(text: &str) -> f32 {
     if text == "nan" {

@@ -35,11 +35,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
-    SCRIPT_CLOCK_FINITE, SCRIPT_JSON_BYTES, SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS,
-    SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES,
-    SCRIPT_REPLACE_CHARS, SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SNAPSHOT_BYTES,
-    SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STATE_BYTES,
-    drop_bound, hit, refuse,
+    SCRIPT_CLOCK_FINITE, SCRIPT_JSON_BYTES, SCRIPT_MEMORY_GROW, SCRIPT_PERLIN_OCTAVES,
+    SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES,
+    SCRIPT_QUANTA_RESUMES, SCRIPT_REPLACE_CHARS, SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST,
+    SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS,
+    SCRIPT_STATE_BYTES, drop_bound, hit, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -2903,6 +2903,48 @@ static PURE_BLOCKS_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 fn pure_blocks_in_flight() -> u64 {
     PURE_BLOCKS_IN_FLIGHT.load(Ordering::SeqCst)
+}
+
+/// Reports a Ferroan bound the shim refused from inside a running script, so
+/// the crossing leaves a readout the way every other bound does (Q345). The
+/// shim hands the id as text because the catalog is Rust's; an id this build
+/// does not know is dropped rather than reported under another row's name.
+///
+/// # Safety
+///
+/// `id` and `route` are NUL-terminated strings this crate's own shim passes:
+/// the only caller is the declaration in `executor.cpp`, and every call site
+/// hands one of its own string literals. Each is read once, up to its
+/// terminator, and nothing is kept past the call. `configured` and `observed`
+/// are plain integers. The call happens on the script thread inside a run;
+/// `ferroan_diag` keeps its own counters, so no state here is shared with the
+/// shim beyond the two strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_limit_refuse(
+    id: *const c_char,
+    configured: u64,
+    observed: u64,
+    route: *const c_char,
+) {
+    if id.is_null() || route.is_null() {
+        return;
+    }
+    // SAFETY: the shim passes one of its own NUL-terminated string literals
+    // for each, and both live for the duration of the call — the same
+    // contract `ferroan_pure_call`'s declaration in `executor.cpp` carries.
+    // Neither is kept past the call.
+    let (id, route) = unsafe { (CStr::from_ptr(id), CStr::from_ptr(route)) };
+    // The catalog is Rust's, so the shim's id is matched against it rather
+    // than trusted: an unknown id is dropped, and a crossing is never reported
+    // under another row's name.
+    let catalog_id: &'static str = match id.to_str() {
+        Ok("script.perlin-octaves") => SCRIPT_PERLIN_OCTAVES,
+        _ => return,
+    };
+    // The route is the readout's own text. A route the shim could not hand as
+    // UTF-8 is reported under the generic one rather than dropping the crossing.
+    let route = route.to_str().unwrap_or("script");
+    refuse(catalog_id, Kind::Hard, configured, observed, route);
 }
 
 /// One pure function call. `func` is a [`PURE_*`] id; the argument block

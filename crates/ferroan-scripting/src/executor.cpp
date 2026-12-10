@@ -123,6 +123,12 @@ int32_t ferroan_pure_call(int32_t func, const FerroanPureArgs *args, int32_t *in
                           uint8_t **out, size_t *out_len, size_t *out_cap, char *err, size_t err_cap);
 /// Frees a string block a call wrote. A null pointer does nothing.
 void ferroan_pure_free_string(uint8_t *ptr, size_t len, size_t cap);
+/// A Ferroan bound the shim refused from inside a running script (Q345). The Rust side maps
+/// the id onto its own ferroan-diag constant, so the catalog stays the one source of the ids,
+/// and drops an id it does not know rather than report the crossing under another row's name.
+/// Both strings are NUL terminated and live for the duration of the call.
+void ferroan_limit_refuse(const char *id, unsigned long long configured,
+                          unsigned long long observed, const char *route);
 }
 
 namespace Tailslide {
@@ -2492,6 +2498,18 @@ double terrain_perlin_noise2d(double x, double y, int32_t octaves, double persis
     return total;
 }
 
+// The count `osPerlinNoise2D` will run for (Q345). The pin's loop has no bound
+// (`TerrainUtil.cs` 110-122) and the count is the script's own, so without this
+// a script asks for 2^31-1 octaves and the noise chain runs about two billion
+// times over on the one thread every region's scripts share. 1024 is the
+// largest count whose every `Math.Pow(2, i)` is finite on the runtime the pin
+// runs on — 1023 is 8.98846567431158E+307 and 1024 is Infinity, probed on
+// .NET 10.0.15 — and past it the pin's own answer is an overflow artifact
+// rather than terrain noise. The crossing is reported as `script.perlin-octaves`
+// and the script dies with the refusal text below, the way the pin's exception
+// stops it (docs/found/Q345.md).
+constexpr int32_t PERLIN_OCTAVES_MAX = 1024;
+
 // `osPerlinNoise2D` (LSLSystemAPI.cs 12188-12192). The body's first statement
 // is the bare `OsslCheck()`, the master switch, so this name is gated by it
 // alone; the answer is the double narrowed to a float.
@@ -2504,6 +2522,14 @@ int os_perlin_noise2d(lua_State *L) {
     float y = ossl_float_arg(L, 2);
     int32_t octaves = ossl_int_arg(L, 3);
     float persistence = ossl_float_arg(L, 4);
+    if (octaves > PERLIN_OCTAVES_MAX) {
+        // The bound is Ferroan's: the pin runs whatever count it is handed.
+        ferroan_limit_refuse("script.perlin-octaves",
+                             static_cast<unsigned long long>(PERLIN_OCTAVES_MAX),
+                             static_cast<unsigned long long>(octaves), "script.perlin");
+        luaL_error(L, "osPerlinNoise2D: %d octaves is over the %d cap (script.perlin-octaves)",
+                   static_cast<int>(octaves), static_cast<int>(PERLIN_OCTAVES_MAX));
+    }
     luaSL_pushfloat(L, static_cast<float>(
                            terrain_perlin_noise2d(static_cast<double>(x), static_cast<double>(y),
                                                   octaves, static_cast<double>(persistence))));
