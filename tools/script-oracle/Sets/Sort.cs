@@ -42,7 +42,10 @@
 // Two further groups are what tell this sort apart from another: `sort_equal_keys`
 // carries eighteen chunks whose keys are all the same 5, so the partition scan
 // permutes elements that compare equal and a stable sort answers the input
-// instead; and `sort_float_text_scientific` puts a float whose ToString() the
+// instead, and `sort_forty_equal_keys` carries forty, past twice
+// `Array.IntrosortSizeThreshold`, where the parts the first partition leaves are
+// partitions in their own right and the permutation reaches below the one level
+// eighteen pins; `sort_float_text_scientific` puts a float whose ToString() the
 // en-US culture writes in scientific notation against a string that does not
 // parse, so the ordinal branch compares the two texts character by character and
 // a port that wrote the plain decimal would answer the other order. The strided
@@ -239,6 +242,17 @@ internal static partial class Program
         // insertion sort, which never moves an equal element, so this one
         // answers the input and the eighteen above do not.
         ("sort_sixteen_equal_keys", "R(llListSort(" + EqualKeyChunks(16) + ", 2, 1))"),
+        // Forty chunks, the size the tenth review pass asked for and the one the
+        // recording had not reached. Eighteen is one above the threshold and its
+        // two parts fall to insertion sort, so it pins the pivot and the scan at
+        // a single level; forty is past twice the threshold, so the parts its
+        // first partition leaves are partitions in their own right and the
+        // permutation reaches below that level. The descending twin negates every
+        // comparison, and on equal keys negation is Equal, so the two answer the
+        // same permutation — which is the point of keeping the pair, and it is
+        // the same claim the eighteen above make at one level less.
+        ("sort_forty_equal_keys", "R(llListSort(" + EqualKeyChunks(40) + ", 2, 1))"),
+        ("sort_forty_equal_keys_descending", "R(llListSort(" + EqualKeyChunks(40) + ", 2, 0))"),
         // Numeric-string keys against a key that does not parse, so the two
         // branches meet on one list: 9 and 10 compare in the numeric branch,
         // where an ordinal compare would answer 10 below 9, and both compare

@@ -19,7 +19,7 @@
 //! the answer crosses back as a Lua table and the script renders it. A case
 //! whose order, element type or element text differs from the pin's fails here.
 //!
-//! Nineteen of the sixty-eight recorded cases call `llSortListStrided`, the Phlox
+//! Nineteen of the seventy recorded cases call `llSortListStrided`, the Phlox
 //! spelling of the strided body. The pinned SLua engine's builtin table declares
 //! `llListSort` and `llListSortStrided` but not that name (`builtins.txt`
 //! 295-296 at a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1), and the engine parses
@@ -420,6 +420,12 @@ fn the_recording_carries_every_case_the_row_names() {
         "sort_equal_keys",
         "sort_equal_keys_descending",
         "sort_sixteen_equal_keys",
+        // Forty chunks, past twice the threshold, so the parts the first
+        // partition leaves are partitions in their own right: the permutation
+        // below the single level the eighteen above reach. The descending twin
+        // negates Equal, which is Equal, so the two answer the same list.
+        "sort_forty_equal_keys",
+        "sort_forty_equal_keys_descending",
         "sort_branch_mix",
         "sort_branch_mix_descending",
         // The width of the numeric branch and its NaN: keys past f32's
@@ -477,8 +483,8 @@ fn the_recording_carries_every_case_the_row_names() {
     }
     assert_eq!(
         names.len(),
-        68,
-        "the recording carries {} cases and the case list holds 68",
+        70,
+        "the recording carries {} cases and the case list holds 70",
         names.len()
     );
     assert_eq!(
