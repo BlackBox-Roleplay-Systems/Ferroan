@@ -326,6 +326,18 @@ where
 mod tests {
     use super::*;
 
+    /// The elements of `v` in sorted order, so two slices compare as multisets.
+    /// `sort` takes `&mut [T]`, so a slice's length cannot change under it and an
+    /// assertion on `keys.len()` after a call cannot fail; the elements can, and
+    /// the two paths that move them slot by slot rather than swapping —
+    /// `DownHeap`'s `keys[i - 1] = d` and `InsertionSort`'s `keys[(j + 1) as
+    /// usize] = t` — are exactly where a lost element would come from.
+    fn sorted_copy<T: Ord + Clone>(v: &[T]) -> Vec<T> {
+        let mut w = v.to_vec();
+        w.sort();
+        w
+    }
+
     /// A zero or one element slice is returned without a single comparison,
     /// which is `List<T>.Sort`'s `_size > 1` and `IntrospectiveSort`'s
     /// `Length > 1`.
@@ -399,7 +411,6 @@ mod tests {
             .enumerate()
         {
             let mut keys: Vec<usize> = (0..length).rev().collect();
-            let before = keys.clone();
             sort(&mut keys, |a, b| {
                 counts[slot] += 1;
                 a.cmp(b)
@@ -410,7 +421,6 @@ mod tests {
                 "length {length} is sorted"
             );
             assert_eq!(keys, (0..length).collect::<Vec<usize>>(), "length {length}");
-            assert_eq!(keys.len(), before.len());
         }
         let insertion = |n: usize| n * (n - 1) / 2;
         assert_eq!(
@@ -460,8 +470,8 @@ mod tests {
     }
 
     /// A comparator whose relations cycle cannot order the slice, and the port
-    /// answers it rather than indexing past the end: every rotation keeps the
-    /// length and none panics, which is the whole point, because a scan that
+    /// answers it rather than indexing past the end: every rotation keeps every
+    /// element and none panics, which is the whole point, because a scan that
     /// walked off the slice would abort the script thread instead of failing
     /// here. The three-cycle is a test's own and not one `llListSort`'s hybrid
     /// compare makes, and over 24 elements with three residues it does not reach
@@ -482,9 +492,13 @@ mod tests {
         let mut refusals = 0;
         for rotation in 0..32usize {
             let mut keys: Vec<u32> = (0..24).map(|i| (i + rotation) as u32).collect();
-            let before = keys.len();
+            let before = keys.clone();
             match sort(&mut keys, cycle) {
-                Ok(()) => assert_eq!(keys.len(), before, "the answer keeps the length"),
+                Ok(()) => assert_eq!(
+                    sorted_copy(&keys),
+                    sorted_copy(&before),
+                    "rotation {rotation} keeps every element the input held"
+                ),
                 Err(SortFailure) => refusals += 1,
             }
         }
@@ -515,8 +529,13 @@ mod tests {
         // The mirror image stops both scans at once instead, so the refusal is
         // not a blanket answer to any comparator that is not a total order.
         let mut keys: Vec<usize> = (0..24).collect();
+        let before = keys.clone();
         assert_eq!(sort(&mut keys, |_, _| Ordering::Greater), Ok(()));
-        assert_eq!(keys.len(), 24, "neither answer loses an element");
+        assert_eq!(
+            sorted_copy(&keys),
+            sorted_copy(&before),
+            "neither answer loses an element"
+        );
     }
 
     /// Heap sort is the depth-limit fallback. Reached directly, it answers the
@@ -551,7 +570,6 @@ mod tests {
             Ordering::Equal
         })
         .expect("no refusal");
-        assert_eq!(sorted.len(), length);
         assert!(compared > 0, "a partition above the threshold compares");
 
         // Sixteen elements are one insertion-sort pass, which never moves an
