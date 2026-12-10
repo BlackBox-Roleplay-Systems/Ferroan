@@ -50,10 +50,10 @@
 //! [`ll_sort_list_strided`] and the [`ll_list_sort_strided`] alias.
 //!
 //! The three names the row delivers on the `ll` side. The two `osListSortInPlace`
-//! names are the same row's `os` half and are not here: the pinned LSL compiler
-//! declares them (`slua-patch/ossl-builtins.txt` 369-370, added by Q418) and
-//! answer them with the placeholder until a row binds them, so binding them is
-//! that row's work and not this one's (docs/found/Q357.md).
+//! names are the same row's `os` half and are not here: the pin's own builtin
+//! table declares no `os*` name, the ones a Ferroan build compiles come from
+//! `slua-patch/ossl-builtins.txt` 369-370 (Q418, appended by `build.rs`), and a
+//! script calling one meets the placeholder until a row binds it.
 //!
 //! # What the pin does
 //!
