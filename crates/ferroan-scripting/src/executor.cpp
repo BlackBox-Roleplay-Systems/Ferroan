@@ -72,13 +72,13 @@ using Luau::Executor::kDefaultMemoryLimit;
 // ---------------------------------------------------------------------------
 
 /// The argument block, mirroring `FerroanPureArgs` in executor.rs. Up to
-/// three string arguments and up to two integer arguments, in call order
+/// three string arguments and up to three integer arguments, in call order
 /// within each kind; the function id says which slots the call uses.
 struct FerroanPureArgs {
     const uint8_t *str[3];
     size_t str_len[3];
     int32_t str_count;
-    int32_t ints[2];
+    int32_t ints[3];
     int32_t int_count;
 };
 
@@ -99,6 +99,19 @@ enum : int32_t {
     FERROAN_PURE_IW_REVERSE_STRING = 12,
     FERROAN_PURE_IW_CHAR2INT = 13,
     FERROAN_PURE_IW_INT2CHAR = 14,
+    // The plain string helpers of P4.F1.12 (Q346).
+    FERROAN_PURE_OS_STRING_STARTS_WITH = 15,
+    FERROAN_PURE_OS_STRING_ENDS_WITH = 16,
+    FERROAN_PURE_OS_STRING_INDEX_OF = 17,
+    FERROAN_PURE_OS_STRING_INDEX_OF_RANGE = 18,
+    FERROAN_PURE_OS_STRING_LAST_INDEX_OF = 19,
+    FERROAN_PURE_OS_STRING_LAST_INDEX_OF_RANGE = 20,
+    FERROAN_PURE_OS_STRING_REMOVE = 21,
+    FERROAN_PURE_OS_STRING_REPLACE = 22,
+    FERROAN_PURE_OS_STRING_SUB_STRING = 23,
+    FERROAN_PURE_OS_STRING_SUB_STRING_LEN = 24,
+    FERROAN_PURE_IW_REPLACE_STRING = 25,
+    FERROAN_PURE_IW_VALIDATE_URL = 26,
 };
 
 /// The status codes `ferroan_pure_call` returns, matching `PURE_*` in
@@ -1260,7 +1273,8 @@ int pure_push_entry(lua_State *L) {
 // push's success and on the VM's refusal of it both - so the Lua string
 // owns its own copy and nothing Rust-owned outlives the call; a block is
 // never even allocated before the protected call is in place.
-int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
+int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args,
+                bool kill_on_throw = false) {
     int32_t int_result = 0;
     uint8_t *out = nullptr;
     size_t out_len = 0;
@@ -1320,6 +1334,17 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
         ferroan_pure_free_string(out, out_len, out_cap);
         luaL_error(L, "%s", msg[0] != '\0' ? msg : "pure result push failed");
         return 0;
+    }
+    if (kill_on_throw) {
+        // The five-argument osStringLastIndexOf's window throw is the kill
+        // (Q346, TB167): mark the fault the way ll_modpow's zero modulus
+        // marks it, so handler_killed reads it back and the region path
+        // speaks the pin's shout. The text is `err` — the same literal the
+        // Rust body wrote, and kLastIndexOfCountThrow reads it back.
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setFault(Luau::Executor::FaultKind::Unknown, err);
+        }
     }
     luaL_error(L, "%s", err[0] != '\0' ? err : "pure function failed");
     return 0;
@@ -1590,24 +1615,56 @@ int ll_round(lua_State *L) {
 // this string, as the engine's message.
 const char kModPowDivideByZero[] = "Attempted to divide by zero.";
 
+// The five-argument osStringLastIndexOf's kill (Q346, TB167): the pin's
+// String.LastIndexOf(value, offset, count) throws ArgumentOutOfRangeException
+// when the backward window would start before the string, and the tick catch
+// stops the script with the message. The text is the .NET 10 message exactly
+// (docs/found/Q346.md, round 9). The Rust body writes the same literal into
+// `err` and `pure_invoke` marks it at the raise; this constant is what
+// handler_killed reads back, and the replay's byte-exact shout is the
+// referee if the two literals ever drift.
+const char kLastIndexOfCountThrow[] =
+    "Count must be positive and count must refer to a location within the string/array/collection. (Parameter 'count')";
+
 // The one reader of the kill marker. `FaultKind::Unknown` is the engine's
 // host-marked kind (Script.h 35-43); its other producer is `abortHandler`
 // (Script.cpp 611-620), which the shim never calls, and the string check
 // separates the two even if that changes. Both sides live in this file.
 //
-// The OSSL gate's denial is the other kill (Q418): Phlox's `OsslGate.Check`
+// The OSSL gate's denial is another kill (Q418): Phlox's `OsslGate.Check`
 // throws a `VMException` carrying the gate's text (OsslGate.cs 115-128) and
 // the same tick catch stops the script with it. `t_ossl_denial` is that text
 // while the gate's master switch is off on this thread, and empty while it
-// is on; `ferroan_executor_set_ossl_denial` sets it between drives.
+// is on; `ferroan_executor_set_ossl_denial` sets it between drives. The
+// third is the five-argument osStringLastIndexOf's window throw (Q346):
+// `kLastIndexOfCountThrow` above.
 thread_local std::string t_ossl_denial;
+
+// The master-switch stop every gated `os*` entry makes first (Q418): while
+// `t_ossl_denial` holds the gate's text the call is the pin's
+// OsslGate.Check throw — the fault is marked so handler_killed reads it
+// back, and the script stops with the gate's wording. Once it fires the
+// entry never returns (luaL_error longjmps); the bool only exists for the
+// compiler.
+bool ossl_gate_stop(lua_State *L) {
+    if (t_ossl_denial.empty()) {
+        return false;
+    }
+    Script *script = Script::fromLuaState(L);
+    if (script != nullptr) {
+        script->setFault(Luau::Executor::FaultKind::Unknown, t_ossl_denial.c_str());
+    }
+    luaL_error(L, "%s", t_ossl_denial.c_str());
+    return true;
+}
 
 bool handler_killed(Script *script) {
     if (script == nullptr || script->getFaultKind() != Luau::Executor::FaultKind::Unknown) {
         return false;
     }
     const auto &fault = script->getFaultString();
-    return fault == kModPowDivideByZero || (!t_ossl_denial.empty() && fault == t_ossl_denial);
+    return fault == kModPowDivideByZero || fault == kLastIndexOfCountThrow ||
+           (!t_ossl_denial.empty() && fault == t_ossl_denial);
 }
 
 int ll_modpow(lua_State *L) {
@@ -1773,13 +1830,8 @@ int ossl_unported(lua_State *L) {
         return 0;
     }
     const OsslForm &named = kOsslForms[index];
-    if (!t_ossl_denial.empty() && std::strcmp(named.table, "ossl") == 0) {
-        Script *script = Script::fromLuaState(L);
-        if (script != nullptr) {
-            script->setFault(Luau::Executor::FaultKind::Unknown, t_ossl_denial.c_str());
-        }
-        luaL_error(L, "%s", t_ossl_denial.c_str());
-        return 0;
+    if (std::strcmp(named.table, "ossl") == 0) {
+        ossl_gate_stop(L);
     }
     int args = lua_gettop(L);
     const OsslForm *form = nullptr;
@@ -1847,6 +1899,228 @@ void register_ossl(lua_State *L) {
         }
         lua_pop(L, 1);
     }
+}
+
+// ── The plain string helpers of P4.F1.12 (Q346) ───────────────────────────
+//
+// Phlox at Pin10 7dbaf74dd6 declares the os* family at LSLSystemAPI.cs
+// 12478-12565 and the two iw helpers at 15423-15427 and 15674-15679; the
+// bodies are Rust in functions/ossl_strings.rs behind the D123 boundary,
+// and the ids match PURE_* in executor.rs. The eight gated names make the
+// master-switch stop first — the pin's OsslCheck() is their first
+// statement — while osStringRemove, osStringReplace and the two iw helpers
+// are ungated upstream and answer with the switch off (the plan's gating
+// list; docs/found/Q346.md records the probes). The three overloaded names
+// dispatch on arity the way llSubStringIndex does; the builtins file
+// declares both forms of each, and a call with another count is not a call
+// to either function.
+
+int ll_os_string_starts_with(lua_State *L) {
+    ossl_gate_stop(L);
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    size_t value_len = 0;
+    args.str[1] = pure_string(L, 2, &value_len);
+    args.str_len[1] = value_len;
+    args.str_count = 2;
+    args.ints[0] = pure_int(L, 3);
+    args.int_count = 1;
+    return pure_invoke(L, FERROAN_PURE_OS_STRING_STARTS_WITH, args);
+}
+
+int ll_os_string_ends_with(lua_State *L) {
+    ossl_gate_stop(L);
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    size_t value_len = 0;
+    args.str[1] = pure_string(L, 2, &value_len);
+    args.str_len[1] = value_len;
+    args.str_count = 2;
+    args.ints[0] = pure_int(L, 3);
+    args.int_count = 1;
+    return pure_invoke(L, FERROAN_PURE_OS_STRING_ENDS_WITH, args);
+}
+
+// The two search names, each two forms. The five-argument forms carry
+// (offset, count, ignorecase); the three-argument forms carry
+// (ignorecase) alone.
+int ll_os_string_index_of(lua_State *L) {
+    int n = lua_gettop(L);
+    if (n != 3 && n != 5) {
+        luaL_error(L, "osStringIndexOf takes three or five arguments");
+        return 0;
+    }
+    ossl_gate_stop(L);
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    size_t value_len = 0;
+    args.str[1] = pure_string(L, 2, &value_len);
+    args.str_len[1] = value_len;
+    args.str_count = 2;
+    if (n == 5) {
+        args.ints[0] = pure_int(L, 3);
+        args.ints[1] = pure_int(L, 4);
+        args.ints[2] = pure_int(L, 5);
+        args.int_count = 3;
+        return pure_invoke(L, FERROAN_PURE_OS_STRING_INDEX_OF_RANGE, args);
+    }
+    args.ints[0] = pure_int(L, 3);
+    args.int_count = 1;
+    return pure_invoke(L, FERROAN_PURE_OS_STRING_INDEX_OF, args);
+}
+
+int ll_os_string_last_index_of(lua_State *L) {
+    int n = lua_gettop(L);
+    if (n != 3 && n != 5) {
+        luaL_error(L, "osStringLastIndexOf takes three or five arguments");
+        return 0;
+    }
+    ossl_gate_stop(L);
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    size_t value_len = 0;
+    args.str[1] = pure_string(L, 2, &value_len);
+    args.str_len[1] = value_len;
+    args.str_count = 2;
+    if (n == 5) {
+        args.ints[0] = pure_int(L, 3);
+        args.ints[1] = pure_int(L, 4);
+        args.ints[2] = pure_int(L, 5);
+        args.int_count = 3;
+        // The five-argument form's window throw is the kill (TB167): the
+        // Rust body raises it as a throw carrying the exact .NET message,
+        // and the fault is marked at the raise the way ll_modpow's zero
+        // modulus is, so handler_killed reads it back and the region path
+        // speaks the pin's shout.
+        return pure_invoke(L, FERROAN_PURE_OS_STRING_LAST_INDEX_OF_RANGE, args,
+                           /* kill_on_throw = */ true);
+    }
+    args.ints[0] = pure_int(L, 3);
+    args.int_count = 1;
+    return pure_invoke(L, FERROAN_PURE_OS_STRING_LAST_INDEX_OF, args);
+}
+
+int ll_os_string_remove(lua_State *L) {
+    // Ungated upstream (12531): it answers with the switch off.
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    args.ints[0] = pure_int(L, 2);
+    args.ints[1] = pure_int(L, 3);
+    args.int_count = 2;
+    return pure_invoke(L, FERROAN_PURE_OS_STRING_REMOVE, args);
+}
+
+int ll_os_string_replace(lua_State *L) {
+    // Ungated upstream (12541). The cap refusal is Ferroan's, reported
+    // under script.replace-chars like llReplaceSubString's.
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    size_t old_len = 0;
+    args.str[1] = pure_string(L, 2, &old_len);
+    args.str_len[1] = old_len;
+    size_t new_len = 0;
+    args.str[2] = pure_string(L, 3, &new_len);
+    args.str_len[2] = new_len;
+    args.str_count = 3;
+    return pure_invoke(L, FERROAN_PURE_OS_STRING_REPLACE, args);
+}
+
+int ll_os_string_sub_string(lua_State *L) {
+    int n = lua_gettop(L);
+    if (n != 2 && n != 3) {
+        luaL_error(L, "osStringSubString takes two or three arguments");
+        return 0;
+    }
+    ossl_gate_stop(L);
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    args.ints[0] = pure_int(L, 2);
+    args.int_count = 1;
+    if (n == 3) {
+        args.ints[1] = pure_int(L, 3);
+        args.int_count = 2;
+        return pure_invoke(L, FERROAN_PURE_OS_STRING_SUB_STRING_LEN, args);
+    }
+    return pure_invoke(L, FERROAN_PURE_OS_STRING_SUB_STRING, args);
+}
+
+int ll_iw_replace_string(lua_State *L) {
+    // Ungated upstream (15674); not OSSL, so no gate. The cap refusal is
+    // Ferroan's, reported under script.replace-chars like llReplaceSubString's.
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    size_t pattern_len = 0;
+    args.str[1] = pure_string(L, 2, &pattern_len);
+    args.str_len[1] = pattern_len;
+    size_t replacement_len = 0;
+    args.str[2] = pure_string(L, 3, &replacement_len);
+    args.str_len[2] = replacement_len;
+    args.str_count = 3;
+    return pure_invoke(L, FERROAN_PURE_IW_REPLACE_STRING, args);
+}
+
+int ll_iw_validate_url(lua_State *L) {
+    // Ungated (15423); not OSSL, so no gate.
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    return pure_invoke(L, FERROAN_PURE_IW_VALIDATE_URL, args);
+}
+
+// The P4.F1.12 bindings: the seven gated-or-not `os*` names on the `ossl`
+// table and the two `iw` helpers on the `iw` table, each under its full
+// name the patched LSL compiler imports (D167), the iw helpers under their
+// cut names too, the way register_iw binds the F1.7 family. register_ossl
+// keeps every name bound here, so this runs before it at all three sites.
+void populate_string_helpers(lua_State *L) {
+    lua_getglobal(L, "ossl");
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        lua_createtable(L, 0, 0);
+    }
+    // The table stays on the stack while the entries go in; `lua_setglobal`
+    // pops it last, so both paths leave the stack where they found it - the
+    // way register_iw does. register_ossl runs after this at all three
+    // sites, so the missing-table path is the one a fresh state takes.
+    pure_set(L, "osStringStartsWith", ll_os_string_starts_with);
+    pure_set(L, "osStringEndsWith", ll_os_string_ends_with);
+    pure_set(L, "osStringIndexOf", ll_os_string_index_of);
+    pure_set(L, "osStringLastIndexOf", ll_os_string_last_index_of);
+    pure_set(L, "osStringRemove", ll_os_string_remove);
+    pure_set(L, "osStringReplace", ll_os_string_replace);
+    pure_set(L, "osStringSubString", ll_os_string_sub_string);
+    lua_setglobal(L, "ossl");
+
+    lua_getglobal(L, "iw");
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        lua_createtable(L, 0, 0);
+    }
+    pure_set(L, "ReplaceString", ll_iw_replace_string);
+    pure_set(L, "ValidateURL", ll_iw_validate_url);
+    pure_set(L, "iwReplaceString", ll_iw_replace_string);
+    pure_set(L, "iwValidateURL", ll_iw_validate_url);
+    lua_setglobal(L, "iw");
 }
 
 // The F1.2 family installs into both builtin tables from this one setup
@@ -2075,6 +2349,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_json(L);
+    populate_string_helpers(L);
     register_ossl(L);
 }
 
@@ -2808,6 +3083,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_json(L);
+    populate_string_helpers(L);
     register_ossl(L);
 }
 
@@ -4296,6 +4572,7 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ll");
     register_iw(L);
     populate_json(L);
+    populate_string_helpers(L);
     register_ossl(L);
 }
 

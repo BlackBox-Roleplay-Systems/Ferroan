@@ -90,9 +90,11 @@
 //! [`the_parse_string2list_cases_match_the_phlox_recording`] compares every
 //! case against it.
 
+mod collation_tables;
 mod dotnet_tables;
 mod net;
 mod omv;
+mod ossl_strings;
 // The merge of origin/main into this branch met the two `functions` modules:
 // Q341's `src/functions.rs` (the fifteen string bodies of P4.F1.7) and this
 // branch's `src/functions/` directory, and rustc refuses both files for one
@@ -101,6 +103,12 @@ mod omv;
 // `crate::functions::` paths keep resolving for the shim's C entry.
 mod strings;
 
+pub(crate) use ossl_strings::{
+    LAST_INDEX_OF_COUNT_MSG, WindowThrow, iw_replace_string, iw_validate_url, os_string_ends_with,
+    os_string_index_of, os_string_index_of_range, os_string_last_index_of,
+    os_string_last_index_of_range, os_string_remove, os_string_replace, os_string_starts_with,
+    os_string_sub_string, os_string_sub_string_len,
+};
 pub(crate) use strings::{
     PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int, delete_sub_string,
     get_sub_string, insert_string, int_to_char, ordinal_at, replace_sub_string, reverse_string,

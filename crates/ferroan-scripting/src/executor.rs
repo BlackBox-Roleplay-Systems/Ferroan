@@ -2753,14 +2753,14 @@ unsafe extern "C" {
 // ---------------------------------------------------------------------------
 
 /// The argument block, mirroring `FerroanPureArgs` in `executor.cpp`. Up to
-/// three string arguments and up to two integer arguments, in call order
+/// three string arguments and up to three integer arguments, in call order
 /// within each kind. The ids know the layout.
 #[repr(C)]
 pub(crate) struct FerroanPureArgs {
     pub(crate) str_ptr: [*const u8; 3],
     pub(crate) str_len: [usize; 3],
     pub(crate) str_count: c_int,
-    pub(crate) ints: [c_int; 2],
+    pub(crate) ints: [c_int; 3],
     pub(crate) int_count: c_int,
 }
 
@@ -2781,6 +2781,22 @@ pub(crate) const PURE_IW_SUB_STRING_INDEX: c_int = 11;
 pub(crate) const PURE_IW_REVERSE_STRING: c_int = 12;
 pub(crate) const PURE_IW_CHAR2INT: c_int = 13;
 pub(crate) const PURE_IW_INT2CHAR: c_int = 14;
+/// The plain string helpers of P4.F1.12 (Q346): the `osString*` family and
+/// the two `iw*` helpers. The five-argument forms and the three-argument
+/// forms of the two overloaded names are distinct ids; the arity-cut
+/// entries in `executor.cpp` pick between them.
+pub(crate) const PURE_OS_STRING_STARTS_WITH: c_int = 15;
+pub(crate) const PURE_OS_STRING_ENDS_WITH: c_int = 16;
+pub(crate) const PURE_OS_STRING_INDEX_OF: c_int = 17;
+pub(crate) const PURE_OS_STRING_INDEX_OF_RANGE: c_int = 18;
+pub(crate) const PURE_OS_STRING_LAST_INDEX_OF: c_int = 19;
+pub(crate) const PURE_OS_STRING_LAST_INDEX_OF_RANGE: c_int = 20;
+pub(crate) const PURE_OS_STRING_REMOVE: c_int = 21;
+pub(crate) const PURE_OS_STRING_REPLACE: c_int = 22;
+pub(crate) const PURE_OS_STRING_SUB_STRING: c_int = 23;
+pub(crate) const PURE_OS_STRING_SUB_STRING_LEN: c_int = 24;
+pub(crate) const PURE_IW_REPLACE_STRING: c_int = 25;
+pub(crate) const PURE_IW_VALIDATE_URL: c_int = 26;
 
 /// The status codes [`ferroan_pure_call`] returns.
 pub(crate) const PURE_OK_INT: c_int = 0;
@@ -2839,10 +2855,13 @@ pub unsafe extern "C" fn ferroan_pure_call(
     err_cap: usize,
 ) -> c_int {
     use crate::functions::{
-        PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int,
-        delete_sub_string, get_sub_string, insert_string, int_to_char, ordinal_at,
-        replace_sub_string, reverse_string, string_length, string_trim, sub_string_index,
-        sub_string_index_iw, to_lower, to_upper,
+        LAST_INDEX_OF_COUNT_MSG, PastEnd, REPLACE_MAX_CHARS, ReplaceError, WindowThrow,
+        char_from_code_point, char_to_int, delete_sub_string, get_sub_string, insert_string,
+        int_to_char, iw_replace_string, iw_validate_url, ordinal_at, os_string_ends_with,
+        os_string_index_of, os_string_index_of_range, os_string_last_index_of,
+        os_string_last_index_of_range, os_string_remove, os_string_replace, os_string_starts_with,
+        os_string_sub_string, os_string_sub_string_len, replace_sub_string, reverse_string,
+        string_length, string_trim, sub_string_index, sub_string_index_iw, to_lower, to_upper,
     };
 
     if args.is_null() {
@@ -2960,6 +2979,110 @@ pub unsafe extern "C" fn ferroan_pure_call(
         PURE_IW_REVERSE_STRING => checked(1, 0).map(|()| Outcome::Str(reverse_string(str_at(0)))),
         PURE_IW_CHAR2INT => checked(1, 1).map(|()| Outcome::Int(char_to_int(str_at(0), int_at(0)))),
         PURE_IW_INT2CHAR => checked(0, 1).map(|()| Outcome::Str(int_to_char(int_at(0)))),
+        // The plain string helpers of P4.F1.12 (Q346). Within each kind the
+        // arguments are in the call order the C++ entries marshal: the
+        // strings first, then the integers — `osStringIndexOf`'s five
+        // arguments carry `(src, value)` and `(offset, count, ignorecase)`.
+        PURE_OS_STRING_STARTS_WITH => checked(2, 1)
+            .map(|()| Outcome::Int(os_string_starts_with(str_at(0), str_at(1), int_at(0)))),
+        PURE_OS_STRING_ENDS_WITH => checked(2, 1)
+            .map(|()| Outcome::Int(os_string_ends_with(str_at(0), str_at(1), int_at(0)))),
+        PURE_OS_STRING_INDEX_OF => checked(2, 1)
+            .map(|()| Outcome::Int(os_string_index_of(str_at(0), str_at(1), int_at(0)))),
+        PURE_OS_STRING_INDEX_OF_RANGE => checked(2, 3).map(|()| {
+            Outcome::Int(os_string_index_of_range(
+                str_at(0),
+                str_at(1),
+                int_at(0),
+                int_at(1),
+                int_at(2),
+            ))
+        }),
+        PURE_OS_STRING_LAST_INDEX_OF => checked(2, 1)
+            .map(|()| Outcome::Int(os_string_last_index_of(str_at(0), str_at(1), int_at(0)))),
+        PURE_OS_STRING_LAST_INDEX_OF_RANGE => checked(2, 3).map(|()| {
+            match os_string_last_index_of_range(
+                str_at(0),
+                str_at(1),
+                int_at(0),
+                int_at(1),
+                int_at(2),
+            ) {
+                Ok(at) => Outcome::Int(at),
+                Err(WindowThrow) => {
+                    // TB167: the pin's `String.LastIndexOf` throws here,
+                    // and the throw is the kill — the shim marks this
+                    // exact text as the fault (its `kLastIndexOfCountThrow`
+                    // is the same literal) and raises it, and the region
+                    // path's shout carries it (docs/found/Q346.md).
+                    write_err(err, err_cap, LAST_INDEX_OF_COUNT_MSG);
+                    Outcome::Throw
+                }
+            }
+        }),
+        PURE_OS_STRING_REMOVE => {
+            checked(1, 2).map(|()| Outcome::Str(os_string_remove(str_at(0), int_at(0), int_at(1))))
+        }
+        PURE_OS_STRING_REPLACE => checked(3, 0).map(|()| {
+            match os_string_replace(str_at(0), str_at(1), str_at(2)) {
+                Ok(value) => Outcome::Str(value),
+                Err(observed) => {
+                    // The cap, as llReplaceSubString runs it: the refusal
+                    // reports `script.replace-chars` and the script dies
+                    // with the text below. The cap is Ferroan's own — the
+                    // pin builds the result with no cap.
+                    refuse(
+                        SCRIPT_REPLACE_CHARS,
+                        Kind::Hard,
+                        REPLACE_MAX_CHARS,
+                        observed,
+                        "script.replace",
+                    );
+                    write_err(
+                        err,
+                        err_cap,
+                        &format!(
+                            "osStringReplace: the result would be {} UTF-16 code \
+                             units, over the {} cap ({})",
+                            observed, REPLACE_MAX_CHARS, SCRIPT_REPLACE_CHARS
+                        ),
+                    );
+                    Outcome::Throw
+                }
+            }
+        }),
+        PURE_OS_STRING_SUB_STRING => {
+            checked(1, 1).map(|()| Outcome::Str(os_string_sub_string(str_at(0), int_at(0))))
+        }
+        PURE_OS_STRING_SUB_STRING_LEN => checked(1, 2)
+            .map(|()| Outcome::Str(os_string_sub_string_len(str_at(0), int_at(0), int_at(1)))),
+        PURE_IW_REPLACE_STRING => {
+            checked(3, 0).map(
+                |()| match iw_replace_string(str_at(0), str_at(1), str_at(2)) {
+                    Ok(value) => Outcome::Str(value),
+                    Err(observed) => {
+                        refuse(
+                            SCRIPT_REPLACE_CHARS,
+                            Kind::Hard,
+                            REPLACE_MAX_CHARS,
+                            observed,
+                            "script.replace",
+                        );
+                        write_err(
+                            err,
+                            err_cap,
+                            &format!(
+                                "iwReplaceString: the result would be {} UTF-16 code \
+                             units, over the {} cap ({})",
+                                observed, REPLACE_MAX_CHARS, SCRIPT_REPLACE_CHARS
+                            ),
+                        );
+                        Outcome::Throw
+                    }
+                },
+            )
+        }
+        PURE_IW_VALIDATE_URL => checked(1, 0).map(|()| Outcome::Int(iw_validate_url(str_at(0)))),
         _ => {
             write_err(err, err_cap, "pure call without a function id");
             Err(PURE_INTERNAL)
