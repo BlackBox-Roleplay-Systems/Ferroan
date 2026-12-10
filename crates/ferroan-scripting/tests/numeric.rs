@@ -573,6 +573,105 @@ fn a_scheduled_script_sees_the_phlox_numeric_values() {
     }
 }
 
+/// The three `iw*` bodies through the other key: the cut name an SLua script
+/// calls them by, which `register_numeric` binds beside the full name the
+/// patched compiler imports (D124, D167). The test above drives the full name
+/// only, so this is the key nothing else reaches, and a key that is not there
+/// is not a wrong answer but a fault: `iw.ClampInt` reads nil, and calling it
+/// stops the script. Each name's type is therefore printed and asserted before
+/// the count is compared, and each call is guarded by its own type, so a
+/// missing key prints its nil and is skipped and the assertion names it rather
+/// than leaving the engine to report a bare "runtime error" from inside
+/// `begin_script`. Every answer is then the recorded case its full name
+/// answers, both keys reaching one body.
+#[test]
+fn the_iw_cut_names_reach_the_same_bodies() {
+    // The cut key, the call an SLua script writes, the recorded case it must
+    // answer, and whether that answer is the script's exact float text.
+    const CUT: [(&str, &str, &str, bool); 3] = [
+        (
+            "ClampInt",
+            "iw.ClampInt(2147483647, 2147483647, -2147483647 - 1)",
+            "clamp_int_reversed_bounds",
+            false,
+        ),
+        ("ClampFloat", "iw.ClampFloat(20.0, 1.0, 10.0)", "clamp_float_above", true),
+        ("VerifyType", "iw.VerifyType(\"42\", 1)", "verify_integer", false),
+    ];
+
+    let recording = recording();
+    let mut source = String::new();
+    for (key, _, _, _) in CUT {
+        source.push_str(&format!("print(tostring(type(iw.{key})))\n"));
+    }
+    let mut wanted: Vec<(f32, Option<String>)> = Vec::new();
+    for (key, call, case, float) in CUT {
+        source.push_str(&format!(
+            "if type(iw.{key}) == \"function\" then print(tostring({call})) end\n"
+        ));
+        let answer = String::from_utf8(recorded_answer(&recording, case)).unwrap();
+        wanted.push((
+            if float {
+                exact_float(&answer)
+            } else {
+                f32::NAN
+            },
+            if float { None } else { Some(answer) },
+        ));
+    }
+
+    let mut worker = ScriptThread::start().unwrap();
+    let mut slice = worker
+        .begin_script(1, source.as_bytes(), 0.001, 1.0)
+        .unwrap();
+    let mut steps = 0;
+    while slice.status == 1 && steps < 64 {
+        slice = worker.resume_script(1).unwrap();
+        steps += 1;
+    }
+    worker.stop().unwrap();
+    assert_eq!(
+        slice.status, 0,
+        "the script did not finish: {}",
+        slice.printed
+    );
+
+    let printed: Vec<&str> = slice.printed.lines().collect();
+    // The types first: a guarded call that found no function prints nothing, so
+    // the line count alone would report five lines for three names and leave the
+    // reader to work out which key was missing.
+    for ((key, _, _, _), line) in CUT.iter().zip(&printed) {
+        assert_eq!(
+            *line, "function",
+            "iw.{key} is not a function in the scheduled entry, so a script \
+             calling the cut name faults instead of reaching the body"
+        );
+    }
+    assert_eq!(
+        printed.len(),
+        CUT.len() * 2,
+        "printed {:?}, wanted {} lines",
+        slice.printed,
+        CUT.len() * 2
+    );
+    for (((_, _, case, _), (want_float, want_text)), line) in
+        CUT.iter().zip(&wanted).zip(printed[CUT.len()..].iter())
+    {
+        match want_text {
+            Some(want) => assert_eq!(*line, want.as_str(), "case {case}"),
+            None => {
+                let got: f32 = (*line).parse::<f64>().unwrap() as f32;
+                assert!(
+                    (got.is_nan() && want_float.is_nan())
+                        || got.to_bits() == want_float.to_bits(),
+                    "case {case}: the scheduled entry printed {line}, the \
+                     recording's is {want_float:e}"
+                );
+            }
+        }
+    }
+}
+
 /// `osMax` under the key its body reads, against the pin: the script says
 /// "before", `osMax(1.5, 2.5)` stops it with the gate's text, the stop's shout
 /// carries the asset key on DEBUG_CHANNEL with the recorded bytes, the start

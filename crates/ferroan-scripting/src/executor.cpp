@@ -2612,6 +2612,13 @@ int os_unix_time_to_timestamp(lua_State *L) {
 // a row has already bound, so the eleven keep their bodies and every other
 // declared name keeps its placeholder.
 //
+// The three `iw*` names also go on under the cut name SLua scripts call, the
+// two keys per body Q341's four carry (D124, D167): a compiled LSL call
+// reaches `iw.iwClampInt`, a scheduled script written in SLua reaches
+// `iw.ClampInt`, and both must find the body rather than nil. The `iw` table
+// is Ferroan's own — the engine does not create it, `register_iw` does — so
+// these three keys are additive and no compiled call reads them.
+//
 // `osApproxEquals` is one entry for its six forms: the compiler picked the
 // form and the call reaches the name, so the body reads the form off the
 // arguments.
@@ -2644,6 +2651,13 @@ void register_numeric(lua_State *L) {
     bind_numeric(L, "iw", "iwClampInt", iw_clamp_int_entry);
     bind_numeric(L, "iw", "iwClampFloat", iw_clamp_float_entry);
     bind_numeric(L, "iw", "iwVerifyType", iw_verify_type);
+    // The same three bodies under the cut name an SLua script calls them by,
+    // beside the full name the patched compiler imports (D124, D167). Without
+    // these a scheduled script's `iw.ClampInt(1, 0, 2)` reads nil and the call
+    // faults, which is what Q341's four keys already prevent.
+    bind_numeric(L, "iw", "ClampInt", iw_clamp_int_entry);
+    bind_numeric(L, "iw", "ClampFloat", iw_clamp_float_entry);
+    bind_numeric(L, "iw", "VerifyType", iw_verify_type);
 }
 
 // The F1.11 family installs where the other families do: at the
