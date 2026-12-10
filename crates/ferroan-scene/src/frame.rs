@@ -5494,7 +5494,7 @@ impl Scene {
                 let (squared, written) =
                     crate::sound::trigger_radius(target.sound_radius, max_distance);
                 if let Some(radius) = written {
-                    // `part.SoundRadius = MaxDistance` (196). The pin schedules
+                    // `part.SoundRadius = MaxDistance` (195). The pin schedules
                     // no update for it and neither does this.
                     let _ = self
                         .objects
@@ -22313,10 +22313,13 @@ mod tests {
     }
 
     /// `SoundModule.TriggerSoundLimited` (`SoundModule.cs` 427–454) end to end.
-    /// The distance limit is `MaxDistance` and is not inclusive of what is past
-    /// it (440); the box is inclusive on all six faces (`Util.IsInsideBox`,
-    /// `Util.cs` 1622–1626); the gain scales in `double` and narrows once (447,
-    /// 452). A zero sound is refused before the part is looked up (430), and an
+    /// The distance limit is `MaxDistance` and refuses what is past it (440); the
+    /// box is inclusive on all six faces (`Util.IsInsideBox`, `Util.cs`
+    /// 1622–1626); the gain scales in `double` and narrows once (447, 452). The
+    /// box reaches 300 m past the part in x and z, wider than the 200 m limit, so
+    /// the two refusals are isolated: `past_limit` stands inside the box and only
+    /// 440 refuses it, and `out_box` stands inside the limit and only 443 does.
+    /// A zero sound is refused before the part is looked up (430), and an
     /// unknown part sends nothing.
     #[test]
     fn a_limited_sound_reaches_the_roots_in_the_box_within_the_limit() {
@@ -22336,29 +22339,32 @@ mod tests {
             parts: vec![part],
         }];
         let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
-        // On the minimum face, on the part, 20 m out, exactly at the limit and
-        // on the maximum face, past the limit, and inside the limit but outside
-        // the box in y.
+        // 10 m in on the minimum x face, on the part, 20 m out, 10 m out on the
+        // maximum y face, exactly at the 200 m limit, 310 m out but still inside
+        // the box, and 62 m out but outside the box in y.
         let on_min = Uuid::from_u128(1);
         let at_part = Uuid::from_u128(2);
         let near = Uuid::from_u128(3);
-        let on_max = Uuid::from_u128(4);
-        let over = Uuid::from_u128(5);
-        let out_box = Uuid::from_u128(6);
+        let on_max_y = Uuid::from_u128(4);
+        let at_limit = Uuid::from_u128(5);
+        let past_limit = Uuid::from_u128(6);
+        let out_box = Uuid::from_u128(7);
         let feeds = [
             (on_min, attach(&frame, on_min).1),
             (at_part, attach(&frame, at_part).1),
             (near, attach(&frame, near).1),
-            (on_max, attach(&frame, on_max).1),
-            (over, attach(&frame, over).1),
+            (on_max_y, attach(&frame, on_max_y).1),
+            (at_limit, attach(&frame, at_limit).1),
+            (past_limit, attach(&frame, past_limit).1),
             (out_box, attach(&frame, out_box).1),
         ];
         for (agent, position) in [
             (on_min, [118.0, 128.0, 30.0]),
             (at_part, [128.0, 128.0, 30.0]),
             (near, [148.0, 128.0, 30.0]),
-            (on_max, [328.0, 128.0, 30.0]),
-            (over, [329.0, 128.0, 30.0]),
+            (on_max_y, [128.0, 138.0, 30.0]),
+            (at_limit, [328.0, 128.0, 30.0]),
+            (past_limit, [128.0, 128.0, 340.0]),
             (out_box, [128.0, 190.0, 30.0]),
         ] {
             login(&frame, agent, pose_at(position));
@@ -22377,18 +22383,19 @@ mod tests {
             sound,
             volume: 0.8,
             min: [118.0, 118.0, 20.0],
-            max: [328.0, 138.0, 40.0],
+            max: [428.0, 138.0, 400.0],
         };
         frame.trigger_sound_limited(limited()).unwrap();
         wait_frames(&frame, 2);
 
         // `volume * ((MaxDistance - dis) / MaxDistance)`, all in `double` and
         // narrowed once at 452.
-        let expected: [(Uuid, f32); 4] = [
-            (on_min, 0.76), // 10 m: 0.8 * 190 / 200
-            (at_part, 0.8), // 0 m: 0.8 * 200 / 200
-            (near, 0.72),   // 20 m: 0.8 * 180 / 200
-            (on_max, 0.0),  // 200 m: 0.8 * 0 / 200
+        let expected: [(Uuid, f32); 5] = [
+            (on_min, 0.76),   // 10 m: 0.8 * 190 / 200
+            (at_part, 0.8),   // 0 m: 0.8 * 200 / 200
+            (near, 0.72),     // 20 m: 0.8 * 180 / 200
+            (on_max_y, 0.76), // 10 m: the same scale as the minimum face
+            (at_limit, 0.0),  // 200 m: 0.8 * 0 / 200
         ];
         let mut carried = None;
         for (agent, feed) in &feeds {
