@@ -270,15 +270,20 @@ async fn the_shared_server_answers_only_its_root() {
     let base = format!("http://{address}");
     let client = reqwest::Client::new();
 
+    // A body the dispatch answers if it ever sees one: `admin_broadcast` with a
+    // password the pin refuses, which `fixtures/remote-admin/http.json` records
+    // as 200 and a `wrong password` fault carrying `Access-Control-Allow-Origin:
+    // *`. The two requests below must pass the middleware on, and an empty or
+    // unparsable body answers 404 from the dispatch too, so only a body that
+    // would answer 200 tells the two guards from no guards at all.
+    let dispatchable = "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct>\
+                        <member><name>password</name><value><string>nope</string></value></member>\
+                        </struct></value></param></params></methodCall>";
+
     let wrong = client
         .post(format!("{base}/"))
         .header(reqwest::header::CONTENT_TYPE, "text/xml")
-        .body(
-            "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct>\
-             <member><name>password</name><value><string>nope</string></value></member>\
-             </struct></value></param></params></methodCall>"
-                .to_owned(),
-        )
+        .body(dispatchable.to_owned())
         .send()
         .await
         .expect("the root answers");
@@ -292,7 +297,7 @@ async fn the_shared_server_answers_only_its_root() {
     let elsewhere = client
         .post(format!("{base}/simstatus"))
         .header(reqwest::header::CONTENT_TYPE, "text/xml")
-        .body("not xml-rpc".to_owned())
+        .body(dispatchable.to_owned())
         .send()
         .await
         .expect("another path answers");
@@ -301,9 +306,18 @@ async fn the_shared_server_answers_only_its_root() {
         404,
         "a path that is not the root is not dispatched to XML-RPC (HandleRequest 639)"
     );
+    assert!(
+        elsewhere
+            .headers()
+            .get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none(),
+        "the dispatch's CORS header is not on a reply the middleware passed on"
+    );
 
     let options = client
         .request(reqwest::Method::OPTIONS, format!("{base}/"))
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(dispatchable.to_owned())
         .send()
         .await
         .expect("OPTIONS answers");
@@ -311,6 +325,15 @@ async fn the_shared_server_answers_only_its_root() {
         options.status().as_u16(),
         404,
         "OPTIONS at the root still reaches the fallback, as it does when remote admin is off"
+    );
+    assert!(
+        options
+            .headers()
+            .get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none(),
+        "the pin answers OPTIONS itself before the path test (622-637); Ferroan's \
+         shared server passes it to the region, which answers it as it does today \
+         (docs/found/Q688.md)"
     );
 }
 
