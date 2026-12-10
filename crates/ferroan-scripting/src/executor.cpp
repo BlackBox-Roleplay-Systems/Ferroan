@@ -1288,6 +1288,13 @@ extern "C" {
 /// Whether a list's entry count is inside the port's bound
 /// (`script.sort-items`), reporting the refusal in Rust when it is not. The
 /// shim charges the length before it resizes its block.
+///
+/// The Rust side answers `c_int`, 0 or 1, and not `bool`: this declaration is
+/// `int32_t` and the call below tests it with `!`, and a Rust `bool` across
+/// `extern "C"` carries no guarantee about the upper bits of EAX — measured, the
+/// `bool` form emits `setae %al` with nothing zeroing EAX first, so read as
+/// `int32_t` it is non-zero either way and the gate would never refuse. The same
+/// pairing `ferroan_json_entries_ok` uses.
 int32_t ferroan_list_items_ok(uint64_t entries);
 /// `llListSort`. The result block is a heap block the shim reads, pushes and
 /// frees with `ferroan_list_block_free`. A refusal carries its text in `err`.

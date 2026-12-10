@@ -3722,9 +3722,22 @@ fn write_list_block(
 /// crossing is reported once, here. The same count the port charges inside the
 /// two sorts is the backstop for a Rust caller that did not come through the
 /// shim.
+///
+/// The answer is a `c_int` and not a `bool`, which is what
+/// [`ferroan_json_entries_ok`] does for the same reason and what every other
+/// entry in this boundary does: the shim declares the symbol `int32_t` and tests
+/// it with `!`, and a Rust `bool` returned across `extern "C"` carries no
+/// guarantee about the upper bits of EAX. Measured on this host's rustc with an
+/// opaque call in the body, the `bool` form emits `setae %al` and nothing that
+/// zeroes EAX first, so the upper three bytes are whatever the call left, while
+/// the `c_int` form emits `xorl %eax, %eax` before the same `setae`. Read as
+/// `int32_t`, a `bool` answer is therefore non-zero either way and `!` is false
+/// either way: the gate would never refuse and the shim would resize past the
+/// bound. The port's own `charge_items` still refuses the call, so the outcome
+/// would be a refusal after the allocation rather than before it.
 #[unsafe(no_mangle)]
-pub extern "C" fn ferroan_list_items_ok(entries: u64) -> bool {
-    crate::functions::sort_items_ok(entries)
+pub extern "C" fn ferroan_list_items_ok(entries: u64) -> c_int {
+    i32::from(crate::functions::sort_items_ok(entries))
 }
 
 /// `llListSort` (`LSLSystemAPI.cs` 16159-16188) through the boundary.
@@ -4956,6 +4969,25 @@ mod tests {
             "a tag the pin's lists cannot hold stops the call"
         );
         assert_eq!(list_values_of(std::ptr::null(), 0), Some(Vec::new()));
+    }
+
+    /// The C entry the shim charges a list against answers 0 or 1 as an
+    /// `int32_t`, which is what `executor.cpp` declares and what its `!` tests.
+    /// These two assertions do not compile against a Rust `bool`, and that is
+    /// the point of them: the upper bits of EAX are unspecified for a `bool`
+    /// across `extern "C"`, so read as `int32_t` the answer is non-zero either
+    /// way, `!` is false either way, and the gate would never refuse — the shim
+    /// would resize past `script.sort-items` and the port's own `charge_items`
+    /// would catch the call after the allocation instead of before it.
+    #[test]
+    fn the_shims_entry_answers_zero_or_one() {
+        // The annotation is half the pin: `bool` does not coerce to `c_int`, so
+        // this does not compile if the entry goes back to one, and neither do
+        // the two comparisons below it.
+        let kept: c_int = ferroan_list_items_ok(1);
+        let refused: c_int = ferroan_list_items_ok(u64::MAX);
+        assert_eq!(kept, 1, "a source inside the bound is kept");
+        assert_eq!(refused, 0, "a source past the bound is refused");
     }
 
     /// The routing a region-start test hands the script thread: no stored
