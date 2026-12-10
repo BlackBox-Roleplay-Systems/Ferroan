@@ -92,6 +92,7 @@
 
 mod dotnet_tables;
 mod net;
+mod numeric;
 mod omv;
 // The merge of origin/main into this branch met the two `functions` modules:
 // Q341's `src/functions.rs` (the fifteen string bodies of P4.F1.7) and this
@@ -101,6 +102,7 @@ mod omv;
 // `crate::functions::` paths keep resolving for the shim's C entry.
 mod strings;
 
+pub(crate) use numeric::{is_uuid, unix_time_to_timestamp, verify_type};
 pub(crate) use strings::{
     PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int, delete_sub_string,
     get_sub_string, insert_string, int_to_char, ordinal_at, replace_sub_string, reverse_string,

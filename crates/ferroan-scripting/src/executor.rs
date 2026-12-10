@@ -705,6 +705,87 @@ pub(crate) fn set_ossl_denial(denial: Option<&str>) -> bool {
     code == 0
 }
 
+/// The longest count of named OSSL verdicts the shim takes, in entries, and
+/// the longest a verdict's name is, in bytes. Keep these equal to
+/// `FERROAN_EXECUTOR_OSSL_NAMED_MAX` and `FERROAN_EXECUTOR_OSSL_NAME_BYTES` in
+/// `src/ferroan_executor.h`. A row gates on a key of its own only where the
+/// pin's body passes one, which is one name in this row's eleven; eight leaves
+/// room for a family to grow. A name is an LSL function name, far under 64
+/// bytes. Neither cap bounds outside input, so neither carries a limit id in
+/// `docs/LIMITS.md`: the table is built here from `NAMED_GATE_KEYS` in
+/// `thread.rs`, a compile-time constant, and the denial text is the gate's own,
+/// capped the way `OSSL_DENIAL_BYTES` caps the master switch's.
+pub(crate) const OSSL_NAMED_MAX: usize = 8;
+pub(crate) const OSSL_NAMED_NAME_BYTES: usize = 64;
+
+/// One named OSSL verdict across the boundary: the name the patched compiler
+/// imports a call of from, and the gate's denial text for it. Mirrors
+/// `FerroanOsslNamedVerdict` in `ferroan_executor.h`.
+#[repr(C)]
+struct FerroanOsslNamedVerdict {
+    name: *const c_char,
+    name_len: usize,
+    denial: *const c_char,
+    denial_len: usize,
+}
+
+/// Installs the named OSSL verdicts for every script the calling thread runs
+/// from now on (Q345), replacing whatever was there. Each entry is a name the
+/// shim asks about and the gate's denial text for it; a name the gate allows
+/// is left out, and an empty denial is one the shim reads as allowed. A body
+/// the pin gates on a key of its own — `osMax`, which the pin gates on
+/// `osGetRezzingObject` (`LSLSystemAPI.cs` 12406-12410, TB288) — asks for its
+/// name and kills the script with the text when the table carries one, as the
+/// pin's gate throws a `VMException` the tick catch stops the script on
+/// (`OsslGate.cs` 121-128).
+///
+/// Returns false, and changes nothing, when `verdicts` is longer than
+/// [`OSSL_NAMED_MAX`], a name is longer than [`OSSL_NAMED_NAME_BYTES`], a
+/// denial is longer than [`OSSL_DENIAL_BYTES`], or two entries carry one name.
+pub(crate) fn set_ossl_named_verdicts(verdicts: &[(&str, &str)]) -> bool {
+    if verdicts.len() > OSSL_NAMED_MAX {
+        return false;
+    }
+    let mut block: Vec<FerroanOsslNamedVerdict> = Vec::with_capacity(verdicts.len());
+    let mut seen: Vec<&str> = Vec::with_capacity(verdicts.len());
+    for (name, denial) in verdicts {
+        let name_bytes = name.as_bytes();
+        let denial_bytes = denial.as_bytes();
+        if name_bytes.len() > OSSL_NAMED_NAME_BYTES || denial_bytes.len() > OSSL_DENIAL_BYTES {
+            return false;
+        }
+        // Two entries for one name would leave the shim answering whichever
+        // came first, which is a bug here rather than a verdict.
+        if seen.contains(name) {
+            return false;
+        }
+        seen.push(name);
+        block.push(FerroanOsslNamedVerdict {
+            name: name_bytes.as_ptr().cast(),
+            name_len: name_bytes.len(),
+            denial: denial_bytes.as_ptr().cast(),
+            denial_len: denial_bytes.len(),
+        });
+    }
+    let count = match i32::try_from(block.len()) {
+        Ok(count) => count,
+        // Unreachable: `verdicts` is at most OSSL_NAMED_MAX entries.
+        Err(_) => return false,
+    };
+    // SAFETY: ownership: `block` is owned here and outlives the call, and the
+    // shim copies every entry into its own thread-local table before
+    // returning; it keeps no pointer into this block or into `verdicts`.
+    // Lifetime: the two byte slices each borrow a `&str` the caller's slice
+    // outlives the call with. Threading: the table is thread-local in the
+    // shim, so it only affects scripts this thread runs, and the call touches
+    // no engine state. Bounds: `count` is `block.len()`, at most
+    // OSSL_NAMED_MAX, and every length above was checked against its own cap
+    // before the pointer was taken; an empty name or denial passes a dangling
+    // but unread pointer with length 0, which the shim checks again.
+    let code = unsafe { ferroan_executor_set_ossl_named_verdicts(block.as_ptr(), count) };
+    code == 0
+}
+
 /// Open one fresh region start of a loaded prim's LSL item through the shim
 /// and keep it.
 ///
@@ -2601,6 +2682,10 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_set_ossl_denial(text: *const c_char, len: usize) -> c_int;
+    fn ferroan_executor_set_ossl_named_verdicts(
+        entries: *const FerroanOsslNamedVerdict,
+        count: c_int,
+    ) -> c_int;
     fn ferroan_executor_run_quanta(
         source: *const u8,
         len: usize,
@@ -2781,6 +2866,10 @@ pub(crate) const PURE_IW_SUB_STRING_INDEX: c_int = 11;
 pub(crate) const PURE_IW_REVERSE_STRING: c_int = 12;
 pub(crate) const PURE_IW_CHAR2INT: c_int = 13;
 pub(crate) const PURE_IW_INT2CHAR: c_int = 14;
+/// The three P4.F1.11 bodies whose answers are .NET's own rules (Q345).
+pub(crate) const PURE_OS_IS_UUID: c_int = 15;
+pub(crate) const PURE_IW_VERIFY_TYPE: c_int = 16;
+pub(crate) const PURE_OS_UNIX_TIME_TO_TIMESTAMP: c_int = 17;
 
 /// The status codes [`ferroan_pure_call`] returns.
 pub(crate) const PURE_OK_INT: c_int = 0;
@@ -2840,9 +2929,9 @@ pub unsafe extern "C" fn ferroan_pure_call(
 ) -> c_int {
     use crate::functions::{
         PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int,
-        delete_sub_string, get_sub_string, insert_string, int_to_char, ordinal_at,
+        delete_sub_string, get_sub_string, insert_string, int_to_char, is_uuid, ordinal_at,
         replace_sub_string, reverse_string, string_length, string_trim, sub_string_index,
-        sub_string_index_iw, to_lower, to_upper,
+        sub_string_index_iw, to_lower, to_upper, unix_time_to_timestamp, verify_type,
     };
 
     if args.is_null() {
@@ -2960,6 +3049,17 @@ pub unsafe extern "C" fn ferroan_pure_call(
         PURE_IW_REVERSE_STRING => checked(1, 0).map(|()| Outcome::Str(reverse_string(str_at(0)))),
         PURE_IW_CHAR2INT => checked(1, 1).map(|()| Outcome::Int(char_to_int(str_at(0), int_at(0)))),
         PURE_IW_INT2CHAR => checked(0, 1).map(|()| Outcome::Str(int_to_char(int_at(0)))),
+        // The three P4.F1.11 bodies that answer with .NET's own rules (Q345):
+        // `UUID.TryParse` (LSLSystemAPI.cs 12340-12343), the type switch at
+        // 18350-18377 and `Util.ToDateTime(time).ToString(...)` at
+        // 12568-12571.
+        PURE_OS_IS_UUID => checked(1, 0).map(|()| Outcome::Int(is_uuid(str_at(0)))),
+        PURE_IW_VERIFY_TYPE => {
+            checked(1, 1).map(|()| Outcome::Int(verify_type(str_at(0), int_at(0))))
+        }
+        PURE_OS_UNIX_TIME_TO_TIMESTAMP => {
+            checked(0, 1).map(|()| Outcome::Str(unix_time_to_timestamp(int_at(0))))
+        }
         _ => {
             write_err(err, err_cap, "pure call without a function id");
             Err(PURE_INTERNAL)
