@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 //! Two viewer-driven group-position edits, following LLClientView.HandleMultipleObjUpdate
-//! at Pin8 c401bceecd. Both viewers remain in their original regions. With a
-//! Ferroan home (Q77) the run stops once the C# neighbour's viewer sees the
-//! linkset arrive: crossing back into Ferroan is P2.10c.
+//! at Pin8 c401bceecd. Both viewers remain in their original regions. The
+//! eastbound edit crosses the linkset into the C# neighbour; the westbound
+//! edit sends it back, and with a Ferroan home (Q78) the return arrival is
+//! the POST the home takes in through its `/object` route.
 
 use super::{Account, HANDSHAKE, Harness, STEP, Session, enter, leave, world};
 use ferroan_protocol::{
@@ -128,9 +129,6 @@ pub(super) async fn run(http: &reqwest::Client, h: &Harness) -> Result<String, S
         share_move(&mut home, root).await?;
         edit(&mut home, root, 264.).await?;
         let arrived = root_at(&mut east, 8.).await?;
-        if h.home_ferroan {
-            return Ok::<_, String>(());
-        }
         edit(&mut east, arrived, -8.).await?;
         root_at(&mut home, 248.).await?;
         Ok::<_, String>(())
@@ -140,8 +138,5 @@ pub(super) async fn run(http: &reqwest::Client, h: &Harness) -> Result<String, S
     result?;
     left?;
     right?;
-    if h.home_ferroan {
-        return Ok("object cross: linkset observed on the C# neighbour".into());
-    }
     Ok("object cross: linkset observed on both arrivals".into())
 }

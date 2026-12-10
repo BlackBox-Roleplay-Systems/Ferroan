@@ -5,9 +5,12 @@
 //! captures. Raw grid traffic stays in scratch; only this object's data leaves it.
 //!
 //! With a Ferroan home (Q77, `--region ferroan`), [`compare_ferroan`] checks
-//! the one eastbound crossing instead: the object POST the C# neighbour's
-//! proxy recorded against the Pin8 capture, the neighbour viewer's arrival,
-//! and the home viewer's silence after the edit.
+//! both legs: the eastbound object POST the C# neighbour's proxy recorded
+//! against the Pin8 capture, the neighbour viewer's arrival, and the home
+//! viewer's silence after the edit (Q77); the return POST the home-facing
+//! proxy recorded against the riderless westbound capture, the home viewer's
+//! arrival at (248, 128, 40) with the child linked to it, and the two
+//! stores' fate of the source (Q78).
 
 use super::{MAX_CAPTURE, Message, bounded, paired};
 use crate::grid::{HOME_NAME, NEIGHBOUR_NAME};
@@ -336,13 +339,18 @@ fn neighbour_arrival(records: &[Record]) -> Result<u32, String> {
     Ok(root)
 }
 
-/// The Ferroan home viewer: the linkset arrived at (130, 128, 40), the owner
-/// sent one group-position edit to (264, 128, 40), and after it no kill,
-/// terse or full update named the linkset (`DeleteSceneObject` is silent and
-/// an in-transit group sends nothing, as in the Pin8 home stream).
+/// The Ferroan home viewer, both legs (Q78): the linkset arrived at
+/// (130, 128, 40), the owner sent one group-position edit to (264, 128, 40),
+/// and while the object was in transit no kill, terse or full update named it
+/// (`DeleteSceneObject` is silent and an in-transit group sends nothing, as
+/// in the Pin8 home stream). The return arrival then came back as full
+/// updates — the root at (248, 128, 40) unparented, the child carrying its
+/// (1, 2, 0.5) offset and linked to the root's new local id.
 fn ferroan_home(records: &[Record]) -> Result<(), String> {
     let mut locals = BTreeSet::new();
     let mut edited = false;
+    let mut returned_root: Option<u32> = None;
+    let mut returned_children: Vec<u32> = Vec::new();
     let target = [264.0f32, 128., 40.].map(f32::to_le_bytes).concat();
     for record in records {
         let packet = parse_packet(&record.bytes).map_err(|e| e.to_string())?;
@@ -350,15 +358,35 @@ fn ferroan_home(records: &[Record]) -> Result<(), String> {
             (Kind::UdpOut, ObjectUpdate::ID) => {
                 let update = packet.decode::<ObjectUpdate>().map_err(|e| e.to_string())?;
                 for b in update.object_data {
-                    if !matches!(b.full_id, ROOT | CHILD) {
+                    if !matches!(b.full_id, ROOT | CHILD) || b.object_data.len() != 60 {
                         continue;
                     }
-                    if edited {
-                        return Err(
-                            "the Ferroan home sent the linkset again after the crossing".into()
-                        );
+                    let pos = ferroan_protocol::Reader::new(&b.object_data)
+                        .vec3()
+                        .map_err(|e| e.to_string())?
+                        .to_array();
+                    if !edited {
+                        locals.insert(b.id);
+                    } else if (b.full_id == ROOT && pos == [248., 128., 40.])
+                        || (b.full_id == CHILD && pos == [1., 2., 0.5])
+                    {
+                        // The return arrival: the root at the entry position,
+                        // the child carrying its offset, as every full-update
+                        // block does.
+                        if b.full_id == ROOT {
+                            if b.parent_id != 0 {
+                                return Err("the returned root carries a parent".into());
+                            }
+                            returned_root = Some(b.id);
+                        } else {
+                            returned_children.push(b.parent_id);
+                        }
+                    } else {
+                        return Err(format!(
+                            "the Ferroan home sent the linkset {} again after the crossing at {pos:?}",
+                            short(b.full_id)
+                        ));
                     }
-                    locals.insert(b.id);
                 }
             }
             (Kind::UdpIn, MultipleObjectUpdate::ID) => {
@@ -402,7 +430,148 @@ fn ferroan_home(records: &[Record]) -> Result<(), String> {
     if locals.len() != 2 || !edited {
         return Err("the Ferroan home viewer did not see the linkset and send the edit".into());
     }
+    let Some(returned_root) = returned_root else {
+        return Err("the home viewer never saw the linkset return at (248, 128, 40)".into());
+    };
+    if !returned_children.contains(&returned_root) {
+        return Err(
+            "the home viewer did not see the returned child linked to the returned root".into(),
+        );
+    }
     Ok(())
+}
+
+/// The first byte two normalized exchanges differ at, or the shorter one's
+/// length when one is a prefix of the other.
+fn differs_at(got: &str, want: &str) -> usize {
+    got.bytes()
+        .zip(want.bytes())
+        .position(|(a, b)| a != b)
+        .unwrap_or(got.len().min(want.len()))
+}
+
+/// One leg's exchange against the Pin8 capture, with the normalized request
+/// and the raw answer written beside the run's other evidence.
+fn compare_leg(
+    dir: &Path,
+    leg: &str,
+    request: &str,
+    response: &str,
+    fixture: &Path,
+    answer: &str,
+) -> Result<(), String> {
+    let expected_request = String::from_utf8(bounded(
+        &fixture.join(format!("{leg}.request.http")),
+        super::MAX_BODY,
+    )?)
+    .map_err(|e| e.to_string())?;
+    let expected_response = String::from_utf8(bounded(
+        &fixture.join(format!("{leg}.response.http")),
+        4096,
+    )?)
+    .map_err(|e| e.to_string())?;
+    let got = normalized_post(request)?;
+    let want = normalized_post(&expected_request)?;
+    write(
+        &dir.join(format!("ferroan-{leg}.request.http")),
+        got.as_bytes(),
+    )?;
+    write(
+        &dir.join(format!("ferroan-{leg}.response.http")),
+        response.as_bytes(),
+    )?;
+    if got != want {
+        return Err(format!(
+            "the Ferroan {leg} object POST differs from the Pin8 capture at byte {}; see {}",
+            differs_at(&got, &want),
+            dir.display()
+        ));
+    }
+    if response != expected_response {
+        return Err(format!("{answer} differs from the Pin8 capture"));
+    }
+    Ok(())
+}
+
+/// The two stores after the run (Q78): the Ferroan home's store holds the
+/// arrived linkset where it stands — the commit leaves the root the dirty
+/// mark `ForceInventoryPersistence` leaves, and the shutdown backup writes
+/// the group at its placed position — and the C# neighbour's store no longer
+/// holds the source: a successful create deletes it
+/// (`EntityTransferModule.cs` 2978–2988, the local delete runs only after
+/// the call succeeds).
+fn stores(run: &Path) -> Result<(), String> {
+    let home = prim_rows(&run.join("home").join("OpenSim.db"))?;
+    for (uuid, placed) in [(ROOT, [248.0f32, 128., 40.]), (CHILD, [248.0, 128., 40.])] {
+        let rows: Vec<_> = home.iter().filter(|(found, _)| *found == uuid).collect();
+        let [(_, position)] = rows.as_slice() else {
+            return Err(format!(
+                "the home store holds {} rows for {} after the return arrival",
+                rows.len(),
+                short(uuid)
+            ));
+        };
+        if position
+            .iter()
+            .zip(placed)
+            .any(|(got, want)| (got - want).abs() > 0.01)
+        {
+            return Err(format!(
+                "the home store holds {} at {position:?}, not the placed {placed:?}",
+                short(uuid)
+            ));
+        }
+    }
+    let neighbour = prim_rows(&run.join("neighbour").join("OpenSim.db"))?;
+    if neighbour
+        .iter()
+        .any(|(uuid, _)| *uuid == ROOT || *uuid == CHILD)
+    {
+        return Err(
+            "the neighbour store still holds the crossing source; a successful create deletes it"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn short(uuid: Uuid) -> String {
+    format!("{}..{}", &uuid.to_string()[..8], &uuid.to_string()[32..])
+}
+
+/// Every prim's uuid and group position in one region store.
+fn prim_rows(db: &Path) -> Result<Vec<(Uuid, [f32; 3])>, String> {
+    use sqlx::{Connection, Row, SqliteConnection, sqlite::SqliteConnectOptions};
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?
+        .block_on(async {
+            let mut conn =
+                SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(db))
+                    .await
+                    .map_err(|error| format!("{}: {error}", db.display()))?;
+            let rows = sqlx::query(
+                "SELECT UUID, GroupPositionX, GroupPositionY, GroupPositionZ FROM prims",
+            )
+            .fetch_all(&mut conn)
+            .await
+            .map_err(|error| format!("{}: {error}", db.display()))?;
+            let mut out = Vec::new();
+            for row in rows {
+                let uuid: String = row.try_get("UUID").map_err(|e| e.to_string())?;
+                let x: f32 = row.try_get("GroupPositionX").map_err(|e| e.to_string())?;
+                let y: f32 = row.try_get("GroupPositionY").map_err(|e| e.to_string())?;
+                let z: f32 = row.try_get("GroupPositionZ").map_err(|e| e.to_string())?;
+                out.push((
+                    uuid.parse()
+                        .map_err(|error| format!("UUID {uuid}: {error}"))?,
+                    [x, y, z],
+                ));
+            }
+            conn.close().await.map_err(|error| error.to_string())?;
+            Ok(out)
+        })
 }
 
 /// `live run object-cross grid --region ferroan --physics basicphysics`.
@@ -410,41 +579,35 @@ pub(in crate::grid) fn compare_ferroan(run: &Path) -> Result<String, String> {
     let http = read(&run.join("proxy-neighbour.cap"))?;
     let (request, response) = exchange(&http, NEIGHBOUR_NAME)?;
     let fixture = crate::repo_root().join("fixtures/object-cross");
-    let expected_request = String::from_utf8(bounded(
-        &fixture.join("eastbound.request.http"),
-        super::MAX_BODY,
-    )?)
-    .map_err(|e| e.to_string())?;
-    let expected_response =
-        String::from_utf8(bounded(&fixture.join("eastbound.response.http"), 4096)?)
-            .map_err(|e| e.to_string())?;
-    let got = normalized_post(&request)?;
-    let want = normalized_post(&expected_request)?;
     let dir = run.join("object-cross");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    write(&dir.join("ferroan-eastbound.request.http"), got.as_bytes())?;
-    write(
-        &dir.join("ferroan-eastbound.response.http"),
-        response.as_bytes(),
+    compare_leg(
+        &dir,
+        "eastbound",
+        &request,
+        &response,
+        &fixture,
+        "the C# neighbour's answer",
     )?;
-    if got != want {
-        let at = got
-            .bytes()
-            .zip(want.bytes())
-            .position(|(a, b)| a != b)
-            .unwrap_or(got.len().min(want.len()));
-        return Err(format!(
-            "the Ferroan eastbound object POST differs from the Pin8 capture at byte {at}; see {}",
-            dir.display()
-        ));
-    }
-    if response != expected_response {
-        return Err("the C# neighbour's answer differs from the Pin8 capture".into());
-    }
+
+    // The return leg (Q78): the C# neighbour's POST to the Ferroan home,
+    // from the home-facing proxy, against the riderless P2.10a capture.
+    let home_http = read(&run.join("proxy-home.cap"))?;
+    let (request, response) = exchange(&home_http, HOME_NAME)?;
+    compare_leg(
+        &dir,
+        "westbound",
+        &request,
+        &response,
+        &fixture,
+        "the Ferroan home's answer",
+    )?;
+
     neighbour_arrival(&read(&run.join("capture-udp-neighbour.cap"))?)?;
     ferroan_home(&read(&run.join("capture-udp.cap"))?)?;
+    stores(run)?;
     Ok(format!(
-        "object cross: the Ferroan eastbound POST matches the Pin8 capture apart from local ids, the C# neighbour answered True and showed the linkset at (8, 128, 40), and the home viewer got no kill or update after the edit; evidence in {}",
+        "object cross: pass both ways — the Ferroan eastbound POST matches the Pin8 capture apart from local ids, the C# neighbour answered True and showed the linkset at (8, 128, 40); the westbound POST matches the riderless capture, the Ferroan home answered True, its viewer saw the linkset return at (248, 128, 40) with the child linked to it, and the home store holds the arrived group at 248 while the neighbour store no longer holds the source; evidence in {}",
         dir.display()
     ))
 }
@@ -764,19 +927,30 @@ mod tests {
             .replace(&link.root.to_string(), "7001")
             .replace(&link.child.to_string(), "7002");
         assert_eq!(normalized_post(&moved).unwrap(), normalized);
+        // The westbound capture normalizes the same way: it is what the live
+        // run's return POST compares against (Q78).
+        let westbound =
+            String::from_utf8(bounded(&dir.join("westbound.request.http"), MAX_CAPTURE).unwrap())
+                .unwrap();
+        let west_normalized = normalized_post(&westbound).unwrap();
+        assert!(west_normalized.contains("<LocalId>ROOT</LocalId>"));
+        assert!(west_normalized.contains("<LocalId>CHILD</LocalId>"));
+        assert!(west_normalized.contains("<ParentID>ROOT</ParentID>"));
         // The neighbour's viewer saw the arrival in the Pin8 capture.
         let neighbour = read(&dir.join("neighbour.cap")).unwrap();
         assert!(neighbour_arrival(&neighbour).is_ok());
-        // The Pin8 home stream sends the linkset again on the way back, which
-        // a Ferroan home that only sends it east must not do.
+        // The Pin8 home stream sends the linkset back on the return trip, and
+        // the Ferroan home now takes that arrival in (Q78): the full capture
+        // passes, and the prefix that stops at the edit — no arrival yet — is
+        // refused for exactly that absence.
         let home = read(&dir.join("home.cap")).unwrap();
-        let error = ferroan_home(&home).unwrap_err();
-        assert!(error.contains("after the crossing"), "{error}");
+        ferroan_home(&home).expect("the Pin8 return arrival is the one Q78 takes in");
         let edit_at = home
             .iter()
             .position(|r| parse_packet(&r.bytes).unwrap().id == MultipleObjectUpdate::ID)
             .unwrap();
-        assert!(ferroan_home(&home[..=edit_at]).is_ok());
+        let error = ferroan_home(&home[..=edit_at]).unwrap_err();
+        assert!(error.contains("never saw the linkset return"), "{error}");
     }
 
     #[test]

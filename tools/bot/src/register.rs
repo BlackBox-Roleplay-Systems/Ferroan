@@ -33,7 +33,8 @@ pub enum Flags {
     ChildMirror,
     /// `grid --physics basicphysics`, with or without `--region ferroan`.
     /// The neighbour stays C#. `object-cross` uses this: the Pin8 capture, or
-    /// a Ferroan home that sends the linkset to the C# neighbour.
+    /// a Ferroan home that sends the linkset to the C# neighbour and takes it
+    /// back when the neighbour sends it home (Q78).
     CrossOut,
 }
 
