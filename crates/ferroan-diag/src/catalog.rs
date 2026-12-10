@@ -415,3 +415,6 @@ pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";
 
 /// Column entries one PostgreSQL regions realm's field-type map holds.
 pub const REGIONS_FIELD_TYPES: &str = "regions.field-types";
+
+/// Bytes in one remote-admin XML-RPC request body.
+pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";

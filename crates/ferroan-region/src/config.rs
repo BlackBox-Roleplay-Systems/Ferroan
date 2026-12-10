@@ -207,6 +207,9 @@ pub struct RegionConfig {
     pub library_file: Option<PathBuf>,
     pub cap_grants: CapGrantSet,
     pub monitoring: MonitoringSettings,
+    /// `[RemoteAdmin]`. The XML-RPC admin listener and its password and address
+    /// checks (P5.74, Q688). Not `Debug`: `access_password` is private.
+    pub remote_admin: RemoteAdminSettings,
     /// Stdout, `LOGDIR`, JSON, OTLP and the remote console. Not `Debug`.
     pub logs: ferroan_log::Settings,
     /// `[Terrain] InitialTerrain` (`pinhead-island` when absent): the map a
@@ -313,6 +316,35 @@ pub struct MonitoringSettings {
     pub managed_stats_password: String,
     /// `[WebStats] enabled`. Absent means false.
     pub web_stats: bool,
+}
+
+/// `[RemoteAdmin]`, read as `RemoteAdminPlugin.Initialise` reads it at Pin10
+/// `7dbaf74dd6` (`RemoteAdminPlugin.cs` 91–121 and 170). Not `Debug`:
+/// `access_password` is the admin password.
+#[derive(Clone)]
+pub struct RemoteAdminSettings {
+    /// `[RemoteAdmin] enabled`. Absent means false, as at `RemoteAdminPlugin.cs`
+    /// 91–92, where a missing section or a false key leaves the plugin off.
+    pub enabled: bool,
+    /// `[RemoteAdmin] port`. Zero means the region's own HTTP server:
+    /// `MainServer.GetHttpServer` answers `DefaultServer` for port 0
+    /// (`MainServer.cs` 377–380) and ignores the bind address in that case.
+    pub port: u16,
+    /// `[RemoteAdmin] bind_ip_address`, trimmed as at `RemoteAdminPlugin.cs`
+    /// 119. Empty means the server binds where `[Network] bind_ip_address`
+    /// says, because the plugin passes `null` for the address (120).
+    pub bind_ip_address: String,
+    /// `[RemoteAdmin] access_password`. Not trimmed: the pin compares the key
+    /// as written (`RemoteAdminPlugin.cs` 100). Empty is the pin's default.
+    pub access_password: String,
+    /// `[RemoteAdmin] access_ip_addresses`, split on commas and trimmed with
+    /// empty entries dropped (`RemoteAdminPlugin.cs` 102–115,
+    /// `Util.SplitCommaArray` is `','`). Empty means every address is allowed.
+    pub access_ip_addresses: Vec<String>,
+    /// `[RemoteAdmin] enabled_methods`. Absent means `"all"`
+    /// (`RemoteAdminPlugin.cs` 170). Not trimmed and not lower-cased here: the
+    /// pin lower-cases only the comparison against `"all"` (181).
+    pub enabled_methods: String,
 }
 
 impl RegionConfig {
@@ -566,6 +598,7 @@ impl RegionConfig {
             library_file: None,
             cap_grants: crate::caps_policy::cap_grants(server),
             monitoring: monitoring_settings(server)?,
+            remote_admin: remote_admin_settings(server)?,
             logs: ferroan_log::Settings::from_config(
                 "ferroan-region",
                 server,
@@ -1146,6 +1179,39 @@ fn monitoring_settings(server: &Config) -> Result<MonitoringSettings, RegionConf
         managed_stats_password,
         web_stats: boolean(server, "WebStats", "enabled")?,
     })
+}
+
+/// `[RemoteAdmin]`, as `RemoteAdminPlugin.Initialise` reads it at Pin10
+/// `7dbaf74dd6` (`RemoteAdminPlugin.cs` 98–121 and 170). A key the pin reads as
+/// a string is kept as written: only `bind_ip_address` is trimmed, because only
+/// that one is trimmed at 119.
+fn remote_admin_settings(server: &Config) -> Result<RemoteAdminSettings, RegionConfigError> {
+    let raw = |key: &'static str| server.get("RemoteAdmin", key).unwrap_or("").to_owned();
+    Ok(RemoteAdminSettings {
+        enabled: boolean(server, "RemoteAdmin", "enabled")?,
+        port: remote_admin_port(server)?,
+        bind_ip_address: raw("bind_ip_address").trim().to_owned(),
+        access_password: raw("access_password"),
+        access_ip_addresses: raw("access_ip_addresses")
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        enabled_methods: server
+            .get("RemoteAdmin", "enabled_methods")
+            .unwrap_or("all")
+            .to_owned(),
+    })
+}
+
+/// `[RemoteAdmin] port`. Unlike [`port`], zero is allowed: it is the shipped
+/// value and it means the region's own HTTP server
+/// (`MainServer.GetHttpServer` 377–380). A value outside `u16` stops startup,
+/// as the pin's `(uint)port` cast and the listener's bind fail there.
+fn remote_admin_port(server: &Config) -> Result<u16, RegionConfigError> {
+    let port = number(server, "RemoteAdmin", "port", "0")?;
+    u16::try_from(port).map_err(|_| value("RemoteAdmin", "port", "expected a port from 0 to 65535"))
 }
 
 fn metrics_listen_address(server: &Config) -> Result<SocketAddr, RegionConfigError> {

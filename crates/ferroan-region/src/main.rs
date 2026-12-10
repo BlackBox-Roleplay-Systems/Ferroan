@@ -63,6 +63,7 @@ use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridClient, GridError, GridUserClient, PresenceClient};
 use ferroan_region::inventory::InventoryClient;
+use ferroan_region::remote_admin::{BindPolicy, RemoteAdmin};
 use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::simulation::{
     AcceptedAgent, DISPATCH_CAPACITY, SimulationState, release_callback,
@@ -84,6 +85,12 @@ enum RunError {
     Arguments(&'static str),
     #[error(transparent)]
     Config(#[from] RegionConfigError),
+    /// `[RemoteAdmin] enabled_methods` names a method the plugin does not
+    /// register (TB242). The pin throws `KeyNotFoundException` out of
+    /// `Initialise`, because its catch is `NullReferenceException` only, so
+    /// startup stops here too.
+    #[error(transparent)]
+    RemoteAdmin(#[from] ferroan_region::remote_admin::UnknownMethod),
     #[error(transparent)]
     Log(#[from] ferroan_log::LogError),
     #[error(transparent)]
@@ -302,6 +309,36 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let metrics_listener = match config.monitoring.metrics_listen {
         Some(listen) => Some(TcpListener::bind(listen).await?),
         None => None,
+    };
+    // [RemoteAdmin] (P5.74, Q688). `enabled` false binds nothing, and section 5
+    // item 4 of the Phase 5 region plan refuses to bind while the password is
+    // empty or still the shipped word. A whitelist name that is not a method
+    // stops startup, as the pin's does (TB242).
+    let remote_admin_policy =
+        RemoteAdmin::bind_policy(&config.remote_admin, config.http_bind.port());
+    let remote_admin_shared = match &remote_admin_policy {
+        // Port 0: the plugin gets the region's own HTTP server, so the dispatch
+        // goes on that server's root and no socket of its own is bound.
+        BindPolicy::Shared => Some(Arc::new(RemoteAdmin::new(&config.remote_admin)?)),
+        BindPolicy::Refused(refusal) => {
+            tracing::error!(
+                "ferroan-region: [RemoteAdmin] is enabled but {}; refusing to bind a remote-admin listener",
+                refusal.reason()
+            );
+            None
+        }
+        BindPolicy::Off | BindPolicy::Listen { .. } => None,
+    };
+    let remote_admin_listener = match &remote_admin_policy {
+        BindPolicy::Listen { address, port } => {
+            let admin = Arc::new(RemoteAdmin::new(&config.remote_admin)?);
+            // An empty bind_ip_address binds where [Network] bind_ip_address
+            // says, which is what MainServer.DefaultListenIPAddress holds.
+            let socket = SocketAddr::new(address.unwrap_or(config.http_bind.ip()), *port);
+            tracing::info!("ferroan-region: remote admin listening on {socket}");
+            Some((admin, TcpListener::bind(socket).await?))
+        }
+        BindPolicy::Off | BindPolicy::Refused(_) | BindPolicy::Shared => None,
     };
     // PresenceDetector.AddRegion and ActivityDetector.AddRegion clear users
     // stranded by a previous process. Finish before exposing admission: stale
@@ -568,6 +605,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }
+    if let Some(admin) = remote_admin_shared.clone() {
+        // The middleware answers the root for every method but OPTIONS and
+        // passes everything else on, so the caps fallback keeps answering `/`
+        // for OPTIONS as it does when remote admin is off.
+        app = app.layer(axum::middleware::from_fn_with_state(
+            admin,
+            RemoteAdmin::middleware,
+        ));
+    }
     let app = with_request_counts(app, meters.clone());
     let (stop_http, stopped) = oneshot::channel();
     let mut http = tokio::spawn(async move {
@@ -594,6 +640,23 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     } else {
         (None, None)
     };
+    let (stop_remote_admin, mut remote_admin_task) =
+        if let Some((admin, listener)) = remote_admin_listener {
+            let (stop_remote_admin, stopped_remote_admin) = oneshot::channel();
+            let task = tokio::spawn(async move {
+                axum::serve(
+                    ferroan_http::accepted_nodelay(listener),
+                    RemoteAdmin::router(admin).into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .with_graceful_shutdown(async {
+                    let _ = stopped_remote_admin.await;
+                })
+                .await
+            });
+            (Some(stop_remote_admin), Some(task))
+        } else {
+            (None, None)
+        };
     let grid = GridClient::new(&config);
     if let Err(error) = grid.register(&config).await {
         if let Some(task) = child_drive.as_mut() {
@@ -625,6 +688,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             let _ = stop.send(());
         }
         if let Some(task) = metrics_task.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        if let Some(stop) = stop_remote_admin {
+            let _ = stop.send(());
+        }
+        if let Some(task) = remote_admin_task.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -728,6 +798,18 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         let _ = stop.send(());
     }
     if let Some(task) = metrics_task.as_mut()
+        && !task.is_finished()
+        && tokio::time::timeout(Duration::from_secs(5), &mut *task)
+            .await
+            .is_err()
+    {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(stop) = stop_remote_admin {
+        let _ = stop.send(());
+    }
+    if let Some(task) = remote_admin_task.as_mut()
         && !task.is_finished()
         && tokio::time::timeout(Duration::from_secs(5), &mut *task)
             .await

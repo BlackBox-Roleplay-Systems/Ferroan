@@ -1,0 +1,1013 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+using System.Collections;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using System.Xml;
+using Nini.Config;
+using Nwc.XmlRpc;
+using OpenSim.ApplicationPlugins.RemoteController;
+using OpenSim.Framework.Servers.HttpServer;
+
+/// <summary>
+/// The remote-admin listener and auth fixtures for P5.74 (Q688), recorded from
+/// the pinned C# and not from any Ferroan code.
+///
+/// Four recordings, all from the checkout <c>FerroanRef</c> names:
+///
+/// <c>auth.json</c> runs the plugin's own <c>InvokeXmlRpcMethod</c>
+/// (<c>RemoteAdminPlugin.cs</c> 215-242), which is the only place the password
+/// and the address list are tested (<c>FailIfRemoteAdminNotAllowed</c> 244-259,
+/// <c>CheckStringParameters</c> 2431-2446). The plugin is never constructed:
+/// its constructor needs a whole <c>IOpenSimBase</c>, and none of the three
+/// methods reads one. Each case gets an uninitialised instance, the two private
+/// fields the checks read, and the pinned reply serialized exactly as
+/// <c>BaseHttpServer.HandleXmlRpcRequests</c> serializes it (1272-1283).
+///
+/// <c>http.json</c> starts the pinned <c>BaseHttpServer</c> on a loopback port,
+/// registers a handler through <c>AddXmlRPCHandler</c> and posts real requests
+/// to it, so the dispatch, the faults, the status codes, the content type and
+/// the connection policy come from the pinned server and not from a reading of
+/// it.
+///
+/// <c>methods.json</c> is the two-way cross-read of the registered name table:
+/// the names are lifted out of the pinned <c>RemoteAdminPlugin.cs</c> source in
+/// the order the plugin adds them, because the table is a local of
+/// <c>Initialise</c> and cannot be read from a running instance.
+///
+/// <c>ini.json</c> reads the shipped <c>RegionServerDefaults.ini</c> with the
+/// pin's own Nini, and probes Nini's <c>GetBoolean</c>, <c>GetInt</c> and
+/// <c>GetString</c> so the config reader Ferroan writes is checked against the
+/// reader the pin uses rather than against a guess.
+///
+/// A reply's struct members are written in ordinal key order. A <c>Hashtable</c>
+/// of strings enumerates in a per-process order because .NET randomises string
+/// hashes, so the pin's own member order is not reproducible between runs;
+/// <see cref="Ordered"/> makes the order the fixture records, as
+/// <c>tools/login-oracle</c> does for the same reason. Ferroan writes ordinal
+/// order to match.
+/// </summary>
+static class Program
+{
+    /// <summary>The method names the fixture registers, in the plugin's order.</summary>
+    const string FixtureMethod = "admin_broadcast";
+
+    static int Main(string[] args)
+    {
+        var writing = false;
+        var revision = "";
+        var fixtures = "";
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "generate")
+                writing = true;
+            else if (args[i] == "verify")
+                writing = false;
+            else if (args[i] == "--revision" && i + 1 < args.Length)
+                revision = args[++i];
+            else if (!args[i].StartsWith("--"))
+                fixtures = args[i];
+        }
+        if (fixtures.Length == 0 || revision.Length == 0)
+        {
+            Console.Error.WriteLine("usage: RemoteAdminOracle generate|verify <dir> --revision <sha>");
+            return 2;
+        }
+        if (!Directory.Exists(fixtures))
+            Directory.CreateDirectory(fixtures);
+
+        var root = ReferenceRoot();
+        if (root.Length == 0)
+        {
+            Console.Error.WriteLine("remote-admin: pass the checkout root as FERROAN_REMOTE_ADMIN_REF");
+            return 2;
+        }
+
+        var outputs = new SortedDictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            ["auth.json"] = Json(AuthCases(revision)),
+            ["http.json"] = Json(HttpCases(revision)),
+            ["methods.json"] = Json(MethodCases(root, revision)),
+            ["ini.json"] = Json(InICases(root, revision)),
+        };
+        var failed = false;
+        foreach (var (name, bytes) in outputs)
+        {
+            var path = Path.Combine(fixtures, name);
+            if (writing)
+            {
+                File.WriteAllBytes(path, bytes);
+                Console.WriteLine($"remote-admin: wrote {path}");
+            }
+            else if (!File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
+            {
+                Console.Error.WriteLine($"remote-admin: {name} does not match the pinned C#");
+                failed = true;
+            }
+        }
+        return failed ? 1 : 0;
+    }
+
+    /// <summary>
+    /// Where the pinned checkout is. <c>xtask</c> passes the scratch clone root
+    /// through <c>FerroanRef</c>; a hand run sets the variable itself.
+    /// </summary>
+    static string ReferenceRoot()
+    {
+        foreach (var name in new[] { "FERROAN_REMOTE_ADMIN_REF", "FERROAN_REF" })
+        {
+            var value = Environment.GetEnvironmentVariable(name);
+            if (!string.IsNullOrEmpty(value) && Directory.Exists(Path.Combine(value, "OpenSim-Tranquillity")))
+                return Path.GetFullPath(value);
+        }
+        return "";
+    }
+
+    static byte[] Json(JsonNode node) => Encoding.UTF8.GetBytes(node.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }) + "\n");
+
+    // ---------------------------------------------------------------- auth
+
+    /// <summary>One configured password, one address list, one request, one reply.</summary>
+    sealed class AuthCase
+    {
+        public string Label;
+        public string ConfiguredPassword;
+        public string[] AccessIps;
+        public string CallerAddress = "127.0.0.1";
+        public byte[] Body;
+    }
+
+    static JsonNode AuthCases(string revision)
+    {
+        var root = new JsonObject { ["revision"] = revision };
+        var cases = new JsonArray();
+        foreach (var test in AuthCaseList())
+        {
+            var plugin = Plugin(test.ConfiguredPassword, test.AccessIps);
+            var request = Parse(test.Body);
+            // BaseHttpServer.HandleXmlRpcRequests 1216-1220 hands the handler the
+            // caller, the URL and the forwarded-for header as Params 1 to 3.
+            var caller = new IPEndPoint(IPAddress.Parse(test.CallerAddress), 50000);
+            request.Params.Add(caller);
+            request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+            request.Params.Add(null);
+
+            var ran = new[] { false };
+            var reply = Invoke(plugin, request, caller, ran);
+            var bytes = Serialize(reply);
+
+            var entry = new JsonObject
+            {
+                ["label"] = test.Label,
+                ["configured_password"] = test.ConfiguredPassword,
+                ["access_ip_addresses"] = new JsonArray(test.AccessIps.Select(ip => (JsonNode)ip).ToArray()),
+                ["caller"] = test.CallerAddress,
+                ["request"] = Encoding.UTF8.GetString(test.Body),
+                ["body_ran"] = ran[0],
+                ["reply_hex"] = Convert.ToHexStringLower(bytes),
+                ["reply"] = Encoding.UTF8.GetString(bytes),
+                ["reply_members"] = Members(reply),
+            };
+            cases.Add(entry);
+        }
+        root["cases"] = cases;
+        return root;
+    }
+
+    static IEnumerable<AuthCase> AuthCaseList()
+    {
+        const string good = "s3cret-pass";
+
+        yield return new AuthCase
+        {
+            Label = "password matches and no address list is configured",
+            ConfiguredPassword = good,
+            AccessIps = [],
+            Body = Call(FixtureMethod, ("password", good), ("message", "hello")),
+        };
+        yield return new AuthCase
+        {
+            Label = "wrong password",
+            ConfiguredPassword = good,
+            AccessIps = [],
+            Body = Call(FixtureMethod, ("password", "not-the-password"), ("message", "hello")),
+        };
+        yield return new AuthCase
+        {
+            Label = "the caller is not in the address list",
+            ConfiguredPassword = good,
+            AccessIps = ["192.0.2.7"],
+            Body = Call(FixtureMethod, ("password", good), ("message", "hello")),
+        };
+        yield return new AuthCase
+        {
+            // FailIfRemoteAdminNotAllowed tests the address list at 246 and the
+            // password at 253, so a caller that fails both receives the address's
+            // failure. No other case fails both, and one that checked the password
+            // first would match every recording without it.
+            Label = "the caller is not in the address list and the password is wrong too",
+            ConfiguredPassword = good,
+            AccessIps = ["192.0.2.7"],
+            Body = Call(FixtureMethod, ("password", "not-the-password"), ("message", "hello")),
+        };
+        yield return new AuthCase
+        {
+            Label = "the address list admits the caller and the password is wrong",
+            ConfiguredPassword = good,
+            AccessIps = ["127.0.0.1", "192.0.2.7"],
+            Body = Call(FixtureMethod, ("password", "not-the-password"), ("message", "hello")),
+        };
+        yield return new AuthCase
+        {
+            Label = "the address list is empty and the caller is refused by nothing",
+            ConfiguredPassword = good,
+            AccessIps = [],
+            CallerAddress = "203.0.113.9",
+            Body = Call(FixtureMethod, ("password", good), ("message", "hello")),
+        };
+        yield return new AuthCase
+        {
+            Label = "the password key is missing",
+            ConfiguredPassword = good,
+            AccessIps = [],
+            Body = Call(FixtureMethod, ("message", "hello")),
+        };
+        yield return new AuthCase
+        {
+            Label = "the password is empty",
+            ConfiguredPassword = good,
+            AccessIps = [],
+            Body = Call(FixtureMethod, ("password", "")),
+        };
+        yield return new AuthCase
+        {
+            Label = "no password is configured and any non-empty one is accepted (TB226)",
+            ConfiguredPassword = "",
+            AccessIps = [],
+            Body = Call(FixtureMethod, ("password", "anything-at-all"), ("message", "hello")),
+        };
+        yield return new AuthCase
+        {
+            Label = "no password is configured and the request carries none",
+            ConfiguredPassword = "",
+            AccessIps = [],
+            Body = Call(FixtureMethod, ("message", "hello")),
+        };
+        yield return new AuthCase
+        {
+            Label = "the shipped password word is configured and the request carries it",
+            ConfiguredPassword = "unknown",
+            AccessIps = [],
+            Body = Call(FixtureMethod, ("password", "unknown"), ("message", "hello")),
+        };
+        yield return new AuthCase
+        {
+            Label = "the shipped password word is configured and the request carries another",
+            ConfiguredPassword = "unknown",
+            AccessIps = [],
+            Body = Call(FixtureMethod, ("password", "s3cret-pass"), ("message", "hello")),
+        };
+        yield return new AuthCase
+        {
+            Label = "the address list holds one entry and the caller matches it exactly",
+            ConfiguredPassword = good,
+            AccessIps = ["127.0.0.1"],
+            Body = Call(FixtureMethod, ("password", good), ("message", "hello")),
+        };
+        yield return new AuthCase
+        {
+            Label = "the address list holds a spaced entry that only trims to the caller",
+            ConfiguredPassword = good,
+            AccessIps = [" 127.0.0.1 "],
+            Body = Call(FixtureMethod, ("password", good), ("message", "hello")),
+        };
+        yield return new AuthCase
+        {
+            Label = "the password is an integer, not a string",
+            ConfiguredPassword = good,
+            AccessIps = [],
+            Body = IntCall(FixtureMethod, 7),
+        };
+        yield return new AuthCase
+        {
+            Label = "the request carries no parameter at all",
+            ConfiguredPassword = good,
+            AccessIps = [],
+            Body = "<methodCall><methodName>admin_broadcast</methodName></methodCall>"u8.ToArray(),
+        };
+        yield return new AuthCase
+        {
+            Label = "the first parameter is not a struct",
+            ConfiguredPassword = good,
+            AccessIps = [],
+            Body = "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string>plain</string></value></param></params></methodCall>"u8.ToArray(),
+        };
+
+        // The cast at 223 succeeds on a null Hashtable, so the throw comes from
+        // inside CheckStringParameters instead, and the reply carries only the
+        // two members the catch at 236-241 writes.
+        yield return new AuthCase
+        {
+            Label = "the first parameter is nil",
+            ConfiguredPassword = good,
+            AccessIps = [],
+            Body = "<methodCall><methodName>admin_broadcast</methodName><params><param><value><nil/></value></param></params></methodCall>"u8.ToArray(),
+        };
+    }
+
+    /// <summary>
+    /// An uninitialised plugin carrying the two fields the checks read. The
+    /// constructor needs an <c>IOpenSimBase</c> and binds a server; neither is
+    /// reachable here, and <c>InvokeXmlRpcMethod</c>,
+    /// <c>FailIfRemoteAdminNotAllowed</c> and <c>CheckStringParameters</c> read
+    /// only <c>m_requiredPassword</c>, <c>m_accessIP</c> and the static logger.
+    /// </summary>
+    static object Plugin(string password, string[] accessIps)
+    {
+        var type = typeof(RemoteAdminPlugin);
+        var plugin = RuntimeHelpers.GetUninitializedObject(type);
+        type.GetField("m_requiredPassword", BindingFlags.Instance | BindingFlags.NonPublic)
+            .SetValue(plugin, password);
+        type.GetField("m_accessIP", BindingFlags.Instance | BindingFlags.NonPublic)
+            .SetValue(plugin, new HashSet<string>(accessIps));
+        return plugin;
+    }
+
+    /// <summary>
+    /// The bytes of the <c>faultString</c> member's text, which do not depend on
+    /// the Hashtable order of the reply they sit in.
+    /// </summary>
+    static string FaultStringHex(byte[] reply)
+    {
+        const string marker = "<name>faultString</name><value><string>";
+        string text = Encoding.UTF8.GetString(reply);
+        int start = text.IndexOf(marker, StringComparison.Ordinal);
+        if (start < 0)
+            return "";
+        start += marker.Length;
+        int end = text.IndexOf("</string>", start, StringComparison.Ordinal);
+        return end < 0 ? "" : Convert.ToHexStringLower(Encoding.UTF8.GetBytes(text.Substring(start, end - start)));
+    }
+
+    static XmlRpcRequest Parse(byte[] body)
+    {
+        using var reader = new StreamReader(new MemoryStream(body), Encoding.UTF8);
+        return (XmlRpcRequest)new XmlRpcRequestDeserializer().Deserialize(reader);
+    }
+
+    /// <summary>
+    /// <c>RemoteAdminPlugin.InvokeXmlRpcMethod</c> (215-242) with a body that
+    /// records that it ran and adds one value, so a reply that reached the body
+    /// is told from one that stopped at the checks.
+    /// </summary>
+    static XmlRpcResponse Invoke(object plugin, XmlRpcRequest request, IPEndPoint caller, bool[] ran)
+    {
+        var method = typeof(RemoteAdminPlugin).GetMethod(
+            "InvokeXmlRpcMethod", BindingFlags.Instance | BindingFlags.NonPublic);
+        if (method is null)
+            throw new InvalidOperationException("InvokeXmlRpcMethod is not on RemoteAdminPlugin");
+        Action<XmlRpcRequest, XmlRpcResponse, IPEndPoint> body = (_, response, _) =>
+        {
+            ran[0] = true;
+            ((Hashtable)response.Value)["body_ran"] = true;
+        };
+        try
+        {
+            return (XmlRpcResponse)method.Invoke(plugin, [request, caller, body]);
+        }
+        catch (TargetInvocationException error) when (error.InnerException is not null)
+        {
+            // The method catches Exception around the checks, so anything that
+            // reaches here is the logger or the cast itself. Record it as the
+            // fixture's failure rather than guessing at a reply.
+            throw error.InnerException;
+        }
+    }
+
+    /// <summary>
+    /// The reply's struct members as ordinal key/value pairs, in the order the
+    /// serializer wrote them, for a recording that does not depend on the
+    /// per-process hash order of a <c>Hashtable</c>.
+    /// </summary>
+    static JsonNode Members(XmlRpcResponse reply)
+    {
+        if (reply.IsFault)
+        {
+            var fault = new JsonArray();
+            fault.Add(new JsonObject { ["fault"] = true, ["code"] = reply.FaultCode, ["string"] = reply.FaultString });
+            return fault;
+        }
+        return reply.Value is IDictionary table ? MembersOf(table) : new JsonArray();
+    }
+
+    /// <summary>
+    /// One member per entry, with the CLR type the plugin stored beside the
+    /// value. The type is what decides the XML-RPC element the serializer
+    /// writes, so a recording without it cannot say whether Ferroan wrote
+    /// <c>boolean</c> or <c>i4</c> for the same answer.
+    /// </summary>
+    static JsonNode MembersOf(IDictionary table)
+    {
+        var node = new JsonArray();
+        foreach (DictionaryEntry entry in table)
+        {
+            node.Add(new JsonObject
+            {
+                ["name"] = (string)entry.Key,
+                ["type"] = entry.Value?.GetType().Name ?? "null",
+                ["value"] = Value(entry.Value),
+            });
+        }
+        return node;
+    }
+
+    static JsonNode Value(object value) => value switch
+    {
+        null => null,
+        bool flag => flag ? 1 : 0,
+        string text => text,
+        int number => number,
+        long number => number,
+        double number => number,
+        IDictionary table => MembersOf(table),
+        ArrayList list => new JsonArray(list.Cast<object>().Select(Value).ToArray()),
+        _ => value.ToString(),
+    };
+
+    // ---------------------------------------------------------------- http
+
+    static JsonNode HttpCases(string revision)
+    {
+        var root = new JsonObject { ["revision"] = revision };
+        var cases = new JsonArray();
+        var port = FreePort();
+        var plugin = Plugin("s3cret-pass", []);
+        var server = new BaseHttpServer((uint)port) { ListenIPAddress = IPAddress.Loopback };
+        // The plugin registers every method with keepAlive false (185, 192).
+        server.AddXmlRPCHandler(FixtureMethod, (request, client) => Invoke(plugin, request, client, new[] { false }), false);
+        server.Start(false, false);
+        try
+        {
+            using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
+            void Post(string label, string path, string contentType, byte[]? body, HttpMethod? method = null,
+                string? contentEncoding = null)
+            {
+                using var request = new HttpRequestMessage(method ?? HttpMethod.Post, "http://127.0.0.1:" + port + path);
+                if (body is null)
+                {
+                    using var empty = client.Send(request);
+                    byte[] bare = empty.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                    cases.Add(Record(label, (method ?? HttpMethod.Post).Method, path, contentType, [], empty, bare,
+                        contentEncoding ?? ""));
+                    return;
+                }
+                var content = new ByteArrayContent(body);
+                if (contentType is not null)
+                {
+                    if (!content.Headers.TryAddWithoutValidation("Content-Type", contentType))
+                        throw new InvalidOperationException("the client refused the Content-Type header");
+                }
+                // A content header belongs on the content: `HttpRequestHeaders`
+                // refuses `Content-Encoding` and `TryAddWithoutValidation` then
+                // returns false, which would silently record a request the pin
+                // never saw the header on.
+                if (contentEncoding is not null)
+                {
+                    if (!content.Headers.TryAddWithoutValidation("Content-Encoding", contentEncoding))
+                        throw new InvalidOperationException("the client refused the Content-Encoding header");
+                }
+                request.Content = content;
+                using var response = client.Send(request);
+                byte[] reply = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                // The reply's struct member order is the per-process hash order
+                // of a Hashtable, so the raw bytes are not reproducible between
+                // runs and are not recorded. What the dispatch decides is: the
+                // status, the content type, the connection policy, the CORS
+                // header, and the reply's contents read back as XML-RPC.
+                cases.Add(Record(label, (method ?? HttpMethod.Post).Method, path, contentType, body, response, reply,
+                    contentEncoding ?? ""));
+            }
+
+            // The reply's member order is the per-process hash order of a
+            // Hashtable, so the whole reply is not reproducible. The fault
+            // string is one member's own text and is: it carries the requested
+            // method name, which a caller controls, so the writer's escaping of
+            // it is the pin's escaping of caller-supplied text.
+            JsonObject Record(string label, string method, string path, string contentType, byte[] body,
+                HttpResponseMessage response, byte[] reply, string contentEncoding = "") => new()
+            {
+                ["label"] = label,
+                ["method"] = method,
+                ["path"] = path,
+                ["content_type"] = contentType ?? "",
+                ["content_encoding"] = contentEncoding,
+                ["request_hex"] = Convert.ToHexStringLower(body),
+                ["status"] = (int)response.StatusCode,
+                ["reply_content_type"] = response.Content.Headers.ContentType?.ToString() ?? "",
+                ["connection"] = string.Join(",", response.Headers.TryGetValues("Connection", out var values) ? values : []),
+                ["access_control_allow_origin"] = string.Join(",", response.Headers.TryGetValues("Access-Control-Allow-Origin", out var origins) ? origins : []),
+                ["reply_length"] = reply.Length,
+                ["fault_string_hex"] = FaultStringHex(reply),
+                ["reply"] = ParseReply(reply),
+            };
+
+            // HandleXmlRpcRequests 1155-1171 inflates a body whose Content-Encoding
+            // says gzip before it deserializes, and answers 400 one the stream
+            // refuses.
+            byte[] Gzip(string text)
+            {
+                using var buffer = new MemoryStream();
+                var bytes = Encoding.UTF8.GetBytes(text);
+                using (var gzip = new System.IO.Compression.GZipStream(buffer,
+                           System.IO.Compression.CompressionLevel.Optimal, true))
+                {
+                    gzip.Write(bytes, 0, bytes.Length);
+                }
+                return buffer.ToArray();
+            }
+
+            string Call(string password) =>
+                "<methodCall><methodName>" + FixtureMethod + "</methodName><params><param><value><struct>"
+                + "<member><name>password</name><value><string>" + password + "</string></value></member>"
+                + "</struct></value></param></params></methodCall>";
+
+            Post("a registered method with the right password", "/", "text/xml", Encoding.UTF8.GetBytes(Call("s3cret-pass")));
+            Post("a registered method with the wrong password", "/", "text/xml", Encoding.UTF8.GetBytes(Call("nope")));
+            Post("a method nobody registered", "/", "text/xml",
+                Encoding.UTF8.GetBytes("<methodCall><methodName>admin_not_a_method</methodName><params><param><value><struct><member><name>password</name><value><string>s3cret-pass</string></value></member></struct></value></param></params></methodCall>"));
+            Post("an empty body", "/", "text/xml", []);
+            Post("a body that is not XML-RPC", "/", "text/xml", Encoding.UTF8.GetBytes("<html><body>no</body></html>"));
+            Post("a body with no method name", "/", "text/xml", Encoding.UTF8.GetBytes("<methodCall><params/></methodCall>"));
+            Post("no content type at all", "/", null, Encoding.UTF8.GetBytes(Call("s3cret-pass")));
+            Post("application/xml", "/", "application/xml", Encoding.UTF8.GetBytes(Call("s3cret-pass")));
+            Post("text/html", "/", "text/html", Encoding.UTF8.GetBytes(Call("s3cret-pass")));
+            Post("a path that is not the root", "/RPC_2", "text/xml", Encoding.UTF8.GetBytes(Call("s3cret-pass")));
+            // HandleRequest tests the path at 637 and never the method, so a GET
+            // at the root reaches HandleXmlRpcRequests like a POST does.
+            Post("a GET at the root with a body", "/", "text/xml", Encoding.UTF8.GetBytes(Call("s3cret-pass")), HttpMethod.Get);
+            Post("a GET at the root with no body", "/", "text/xml", null, HttpMethod.Get);
+            // The OPTIONS test at 620 comes before the path test at 637.
+            using (var optionsElsewhere = new HttpRequestMessage(HttpMethod.Options, "http://127.0.0.1:" + port + "/RPC_2"))
+            {
+                optionsElsewhere.Content = new ByteArrayContent([]);
+                using var optionsResponse = client.Send(optionsElsewhere);
+                byte[] optionsReply = optionsResponse.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                cases.Add(Record("OPTIONS on a path that is not the root", "OPTIONS", "/RPC_2", "", [], optionsResponse, optionsReply));
+            }
+            // The method name a caller controls is written back into the fault
+            // (1262-1270). The request is XML, so `&`, `<` and `>` are escaped
+            // here and the parser hands the writer the raw characters; a CR in
+            // element text is normalised to LF before the writer sees it.
+            string specials = "a&b<c>d\"e'f\tg\nh\ri é 中 \U0001F600";
+            string escaped = specials.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+            Post("a gzip body", "/", "text/xml", Gzip(Call("s3cret-pass")), null, "gzip");
+            Post("a gzip body that is not gzip", "/", "text/xml", Encoding.UTF8.GetBytes("<html>no</html>"), null, "gzip");
+            Post("a method name the writer must escape", "/", "text/xml",
+                Encoding.UTF8.GetBytes("<methodCall><methodName>" + escaped + "</methodName><params><param><value><struct>"
+                    + "<member><name>password</name><value><string>s3cret-pass</string></value></member>"
+                    + "</struct></value></param></params></methodCall>"));
+            var options = new HttpRequestMessage(HttpMethod.Options, "http://127.0.0.1:" + port + "/");
+            using (options)
+            {
+                options.Content = new ByteArrayContent([]);
+                using var response = client.Send(options);
+                byte[] reply = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                cases.Add(Record("OPTIONS on the root", "OPTIONS", "/", "", [], response, reply));
+            }
+        }
+        finally
+        {
+            server.Stop(true);
+        }
+        root["cases"] = cases;
+            root["error_codes"] = ErrorCodes();
+        return root;
+    }
+
+
+    /// <summary>
+    /// Every code <c>Nwc.XmlRpc.XmlRpcErrorCodes</c> declares. The fault a
+    /// server answers for a method nobody registered carries
+    /// <c>SERVER_ERROR_METHOD</c> (BaseHttpServer 1265-1269), and the reply's
+    /// member order is the per-process hash order, so the number is recorded
+    /// here rather than read back out of a reply.
+    /// </summary>
+    static JsonObject ErrorCodes()
+    {
+        var node = new JsonObject();
+        foreach (var field in typeof(XmlRpcErrorCodes).GetFields(BindingFlags.Public | BindingFlags.Static))
+            node[field.Name] = field.GetValue(null)?.ToString() ?? "";
+        return node;
+    }
+    /// <summary>A loopback port nothing is listening on, found by binding it.</summary>
+    static int FreePort()
+    {
+        for (var port = 19400; port < 19600; port++)
+        {
+            try
+            {
+                using var probe = new TcpListener(IPAddress.Loopback, port);
+                probe.Start();
+                probe.Stop();
+                return port;
+            }
+            catch (SocketException)
+            {
+                // Taken; try the next one.
+            }
+        }
+        throw new InvalidOperationException("no free loopback port in 19400-19599");
+    }
+
+    /// <summary>
+    /// A reply read back as XML-RPC. The struct members come out in ordinal key
+    /// order, so the recording does not depend on the per-process hash order the
+    /// server happened to write them in.
+    /// </summary>
+    static JsonNode ParseReply(byte[] body)
+    {
+        if (body.Length == 0)
+            return new JsonObject { ["empty"] = true };
+        XmlDocument document;
+        try
+        {
+            document = new XmlDocument();
+            document.LoadXml(Encoding.UTF8.GetString(body));
+        }
+        catch (Exception error)
+        {
+            return new JsonObject
+            {
+                ["unparseable"] = true,
+                ["error"] = error.GetType().Name,
+                ["message"] = error.Message,
+            };
+        }
+        var root = document.DocumentElement;
+        if (root is null)
+            return new JsonObject { ["no_root"] = true };
+        var node = new JsonObject { ["root"] = root.Name };
+        var attributes = new JsonObject();
+        foreach (XmlAttribute attribute in root.Attributes)
+            attributes[attribute.Name] = attribute.Value;
+        node["root_attributes"] = attributes;
+
+        var fault = root["fault"];
+        if (fault is not null)
+        {
+            node["fault"] = true;
+            // The member names are the text of a <name> element, not element
+            // names, so the struct is read the way a params struct is read.
+            var value = Child(fault, "value");
+            node["members"] = value is null ? new JsonArray() : XmlValue(value);
+            return node;
+        }
+        var paramsNode = new JsonArray();
+        var paramsElement = root["params"];
+        if (paramsElement is not null)
+        {
+            foreach (XmlNode child in paramsElement.ChildNodes)
+            {
+                if (child is not XmlElement param || param.Name != "param")
+                    continue;
+                var value = param["value"];
+                paramsNode.Add(value is null ? new JsonObject { ["none"] = true } : XmlValue(value));
+            }
+        }
+        node["params"] = paramsNode;
+        return node;
+    }
+
+    /// <summary>
+    /// One <c>&lt;value&gt;</c> element read as JSON. The type is the name of
+    /// its first child element, so a struct comes back with its members in
+    /// ordinal key order and a reply's contents can be compared field by field
+    /// rather than as one flattened string.
+    /// </summary>
+    static JsonNode XmlValue(XmlNode node)
+    {
+        if (node is not XmlElement element)
+            return new JsonObject { ["type"] = "text", ["text"] = node?.InnerText ?? "" };
+        var kind = FirstChild(element);
+        if (kind is null)
+            return new JsonObject { ["type"] = "bare", ["text"] = element.InnerText };
+        switch (kind.Name)
+        {
+            case "array":
+            {
+                var items = new JsonArray();
+                var data = Child(kind, "data");
+                if (data is not null)
+                {
+                    foreach (XmlNode child in data.ChildNodes)
+                        if (child is XmlElement value && value.Name == "value")
+                            items.Add(XmlValue(value));
+                }
+                return new JsonObject { ["type"] = "array", ["items"] = items };
+            }
+            case "struct":
+            {
+                var entries = new List<(string Name, JsonNode Value)>();
+                foreach (XmlNode child in kind.ChildNodes)
+                {
+                    if (child is not XmlElement member || member.Name != "member")
+                        continue;
+                    var name = Child(member, "name")?.InnerText ?? "";
+                    var value = Child(member, "value");
+                    entries.Add((name, value is null ? new JsonObject { ["none"] = true } : XmlValue(value)));
+                }
+                entries.Sort((left, right) => string.CompareOrdinal(left.Name, right.Name));
+                var members = new JsonArray();
+                foreach (var (name, value) in entries)
+                    members.Add(new JsonObject { ["name"] = name, ["value"] = value });
+                return new JsonObject { ["type"] = "struct", ["members"] = members };
+            }
+            case "nil":
+                return new JsonObject { ["type"] = "nil" };
+            default:
+                return new JsonObject { ["type"] = kind.Name, ["text"] = kind.InnerText };
+        }
+    }
+
+    static XmlElement FirstChild(XmlElement element)
+    {
+        foreach (XmlNode child in element.ChildNodes)
+            if (child is XmlElement found)
+                return found;
+        return null;
+    }
+
+    static XmlElement Child(XmlElement element, string name)
+    {
+        foreach (XmlNode child in element.ChildNodes)
+            if (child is XmlElement found && found.Name == name)
+                return found;
+        return null;
+    }
+
+    // ------------------------------------------------------------- methods
+
+    /// <summary>
+    /// The names the plugin puts in its <c>availableMethods</c> table, in source
+    /// order, lifted from the pinned file. The table is a local of
+    /// <c>Initialise</c> (123-177), so a running instance cannot be asked for
+    /// it; this is the cross-read the row's whitelist behaviour is checked
+    /// against.
+    /// </summary>
+    static JsonNode MethodCases(string root, string revision)
+    {
+        var path = Path.Combine(root, "OpenSim-Tranquillity/Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs");
+        var text = File.ReadAllText(path);
+        var node = new JsonObject { ["revision"] = revision, ["source"] = "RemoteAdminPlugin.cs" };
+        var names = new JsonArray();
+        var match = new Regex("availableMethods\\[\"([^\"]+)\"\\]\\s*=");
+        foreach (Match found in match.Matches(text))
+        {
+            var line = text[..found.Index].CountNewlines() + 1;
+            names.Add(new JsonObject { ["name"] = found.Groups[1].Value, ["line"] = line });
+        }
+        node["names"] = names;
+        node["count"] = names.Count();
+
+        // The two registration branches and the conditional console command.
+        var source = text.Replace("\r\n", "\n").Split('\n');
+        var anchors = new JsonObject();
+        foreach (var (key, needle) in new[]
+        {
+            ("enabled_methods_default", "GetString(\"enabled_methods\""),
+            ("console_command_guard", "if (!String.IsNullOrEmpty(enabledMethods))"),
+            ("all_branch", "enabledMethods.ToLower() == \"all\""),
+            ("whitelist_branch", "enabledMethods.Split('|')"),
+            ("add_handler_all", "AddXmlRPCHandler(method, availableMethods[method], false)"),
+            ("add_handler_whitelist", "AddXmlRPCHandler(enabledMethod, availableMethods[enabledMethod], false)"),
+            ("catch_null_reference", "catch (NullReferenceException)"),
+        })
+        {
+            for (var i = 0; i < source.Length; i++)
+            {
+                if (source[i].Contains(needle))
+                {
+                    anchors[key] = i + 1;
+                    break;
+                }
+            }
+        }
+        node["anchors"] = anchors;
+        return node;
+    }
+
+    // ----------------------------------------------------------------- ini
+
+    /// <summary>
+    /// What the pin's own Nini answers for the shipped file and for the probes
+    /// below, so the config reader Ferroan writes is checked against Nini and
+    /// not against a reading of its documentation.
+    /// </summary>
+    static JsonNode InICases(string root, string revision)
+    {
+        var path = Path.Combine(root, "OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini");
+        var node = new JsonObject { ["revision"] = revision, ["source"] = "RegionServerDefaults.ini" };
+
+        var shipped = new IniConfigSource(path);
+        var section = shipped.Configs["RemoteAdmin"];
+        var values = new JsonObject { ["section_present"] = section is not null };
+        if (section is not null)
+        {
+            foreach (var (key, def) in new (string, object)[]
+                     {
+                         ("enabled", false),
+                         ("port", 0),
+                         ("access_password", ""),
+                         ("access_ip_addresses", ""),
+                         ("bind_ip_address", ""),
+                         ("enabled_methods", "all"),
+                     })
+            {
+                values[key] = Read(section, key, def);
+            }
+            var keys = new JsonArray();
+            foreach (string name in section.GetKeys())
+                keys.Add(name);
+            values["keys"] = keys;
+        }
+        node["shipped"] = values;
+
+        // Nini's GetBoolean, GetInt and GetString on values an operator writes.
+        var probes = new JsonArray();
+        foreach (var text in new[] { "true", "false", "TRUE", "False", "True", "1", "0", "yes", "no", "on", "off", "", "ture", " true " })
+            probes.Add(BooleanProbe(text));
+        node["boolean_probes"] = probes;
+
+        var integers = new JsonArray();
+        foreach (var text in new[] { "0", "8080", "65535", "65536", "-1", "abc", "", " 9000 ", "9000.0" })
+            integers.Add(IntProbe(text));
+        node["int_probes"] = integers;
+
+        var strings = new JsonArray();
+        foreach (var text in new[] { "", "  spaced  ", "a,b , c", "unknown" })
+            strings.Add(StringProbe(text));
+        node["string_probes"] = strings;
+        return node;
+    }
+
+    static JsonNode Read(IConfig section, string key, object fallback)
+    {
+        try
+        {
+            object value = fallback switch
+            {
+                bool => section.GetBoolean(key, (bool)fallback),
+                int => section.GetInt(key, (int)fallback),
+                _ => section.GetString(key, (string)fallback),
+            };
+            return new JsonObject { ["ok"] = true, ["value"] = value?.ToString() ?? "" };
+        }
+        catch (Exception error)
+        {
+            return new JsonObject { ["ok"] = false, ["error"] = error.GetType().Name, ["message"] = error.Message };
+        }
+    }
+
+    static JsonNode BooleanProbe(string text)
+    {
+        var config = new IniConfigSource();
+        var section = config.AddConfig("RemoteAdmin");
+        section.Set("enabled", text);
+        var node = Read(section, "enabled", false);
+        node["text"] = text;
+        node["default_when_absent"] = new IniConfigSource().AddConfig("RemoteAdmin").GetBoolean("enabled", false);
+        return node;
+    }
+
+    static JsonNode IntProbe(string text)
+    {
+        var config = new IniConfigSource();
+        var section = config.AddConfig("RemoteAdmin");
+        section.Set("port", text);
+        var node = Read(section, "port", 0);
+        node["text"] = text;
+        return node;
+    }
+
+    static JsonNode StringProbe(string text)
+    {
+        var config = new IniConfigSource();
+        var section = config.AddConfig("RemoteAdmin");
+        section.Set("access_ip_addresses", text);
+        var node = Read(section, "access_ip_addresses", "");
+        node["text"] = text;
+        return node;
+    }
+
+    // ------------------------------------------------------------- helpers
+
+    static byte[] Call(string method, params (string, string)[] members)
+    {
+        var builder = new StringBuilder();
+        builder.Append("<methodCall><methodName>").Append(method).Append("</methodName><params><param><value><struct>");
+        foreach (var (name, value) in members)
+        {
+            builder.Append("<member><name>").Append(name).Append("</name><value><string>")
+                .Append(WebUtility.HtmlEncode(value)).Append("</string></value></member>");
+        }
+        builder.Append("</struct></value></param></params></methodCall>");
+        return Encoding.UTF8.GetBytes(builder.ToString());
+    }
+
+    static byte[] IntCall(string method, int value) => Encoding.UTF8.GetBytes(
+        "<methodCall><methodName>" + method + "</methodName><params><param><value><struct>"
+        + "<member><name>password</name><value><i4>" + value + "</i4></value></member>"
+        + "</struct></value></param></params></methodCall>");
+
+    /// <summary>Serialize as BaseHttpServer does: UTF-8 without a BOM, no formatting.</summary>
+    static byte[] Serialize(XmlRpcResponse response)
+    {
+        if (response.Value is Hashtable table)
+            response.Value = Ordered(table);
+        using var outs = new MemoryStream(64 * 1024);
+        using (var writer = new XmlTextWriter(outs, new UTF8Encoding(false)))
+        {
+            writer.Formatting = Formatting.None;
+            new XmlRpcResponseSerializer().Serialize(writer, response);
+            writer.Flush();
+        }
+        return outs.ToArray();
+    }
+
+    /// <summary>
+    /// The same contents with members in ordinal key order, because a
+    /// <c>Hashtable</c> of strings enumerates in a per-process order.
+    /// </summary>
+    static object Ordered(object value)
+    {
+        switch (value)
+        {
+            case Hashtable table:
+                var ordered = new OrderedTable();
+                foreach (DictionaryEntry entry in table)
+                    ordered[entry.Key] = Ordered(entry.Value);
+                return ordered;
+            case ArrayList list:
+                var copy = new ArrayList();
+                foreach (var item in list)
+                    copy.Add(Ordered(item));
+                return copy;
+            default:
+                return value;
+        }
+    }
+}
+
+/// <summary>A Hashtable that enumerates its keys in ordinal order.</summary>
+sealed class OrderedTable : Hashtable
+{
+    List<DictionaryEntry> Entries()
+    {
+        var entries = new List<DictionaryEntry>();
+        var keys = new List<string>();
+        foreach (var key in base.Keys)
+            keys.Add((string)key);
+        keys.Sort(StringComparer.Ordinal);
+        foreach (var key in keys)
+            entries.Add(new DictionaryEntry(key, base[key]));
+        return entries;
+    }
+
+    public override ICollection Keys => Entries().Select(entry => entry.Key).ToList();
+
+    public override ICollection Values => Entries().Select(entry => entry.Value).ToList();
+
+    public override IDictionaryEnumerator GetEnumerator() => new Enumerator(Entries());
+
+    sealed class Enumerator : IDictionaryEnumerator
+    {
+        readonly List<DictionaryEntry> m_entries;
+        int m_index = -1;
+
+        public Enumerator(List<DictionaryEntry> entries) => m_entries = entries;
+        public DictionaryEntry Entry => m_entries[m_index];
+        public object Key => Entry.Key;
+        public object Value => Entry.Value;
+        public object Current => Entry;
+        public bool MoveNext() => ++m_index < m_entries.Count;
+        public void Reset() => m_index = -1;
+    }
+}
+
+static class SourceExtensions
+{
+    public static int CountNewlines(this string text)
+    {
+        var count = 0;
+        foreach (var c in text)
+            if (c == '\n')
+                count++;
+        return count;
+    }
+}

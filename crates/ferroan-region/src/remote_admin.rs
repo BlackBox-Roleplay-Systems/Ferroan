@@ -1,0 +1,980 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs
+//   Source/OpenSim.Framework.Servers.HttpServer/BaseHttpServer.cs
+//   Source/OpenSim.Framework.Servers/MainServer.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The remote-admin XML-RPC listener and its auth (P5.74, Q688).
+//!
+//! Everything here follows `RemoteAdminPlugin.cs` at Pin10 `7dbaf74dd6`: the
+//! configuration read (91–121 and 170), the name table (124–167 and 177), the
+//! registration branches (176–194), the request dispatch
+//! (`BaseHttpServer.HandleXmlRpcRequests` 1133–1287) and the auth
+//! (`InvokeXmlRpcMethod` 215–242, `FailIfRemoteAdminNotAllowed` 244–259,
+//! `CheckStringParameters` 2431–2446). The recordings are
+//! `fixtures/remote-admin/`, written by `tools/remote-admin-oracle` from the
+//! pinned C#: `auth.json` runs the plugin's own `InvokeXmlRpcMethod`,
+//! `http.json` runs the pinned `BaseHttpServer` and posts to it, `methods.json`
+//! is the two-way cross-read of the name table and `ini.json` is the pin's own
+//! Nini answering for the shipped file.
+//!
+//! # What this module is not
+//!
+//! It carries no method body. Every name in [`METHOD_NAMES`] belongs to a later
+//! row: P5.75 creates a region, P5.75b alerts, broadcasts, dialogs and reports
+//! the version, P5.76 lists agents and teleports, P5.76a manages users, P5.76b
+//! resets land, P5.77 loads and saves an OAR, P5.77b reads the access list and
+//! runs a console command, and P5.77a does the XML and the heightmap. A
+//! registered name whose body has not landed answers what the pin answers when
+//! a method throws — `InvokeXmlRpcMethod`'s catch at 232–239, so `success`
+//! false and a message. The message is Ferroan's own and is recorded in
+//! [docs/found/Q688.md](../../../docs/found/Q688.md); the shape is the pin's.
+//!
+//! # The bind policy
+//!
+//! Section 5 item 4 of [the Phase 5 region
+//! plan](../../../docs/plans/PHASE5-REGION-FEATURES.md) was accepted on
+//! 10 December 2026: stay off unless `enabled` is true, and refuse to bind
+//! while the password is empty or still the shipped word. The last clause is a
+//! departure from the pin, which binds and then accepts any non-empty password
+//! when none is configured (TB226, recorded in `auth.json` under "no password is
+//! configured"). The shipped `RegionServerDefaults.ini` sets
+//! `access_password = unknown` (1893), so [`SHIPPED_PASSWORD`] is the word that
+//! trips it, and the shipped file's `enabled = false` (1883) already leaves the
+//! listener off.
+//!
+//! # Member order
+//!
+//! A reply's struct members go out in ordinal key order. A `Hashtable` of
+//! strings enumerates in a per-process order because .NET randomises string
+//! hashes, so the pin's own member order is not reproducible between runs;
+//! `tools/login-oracle` sorts for the same reason and `auth.json` records the
+//! sorted order.
+
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::State;
+use axum::extract::connect_info::ConnectInfo;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::any;
+use base64::Engine;
+use flate2::read::GzDecoder;
+use std::io::Read;
+
+use ferroan_diag::{self, Kind, REMOTE_ADMIN_REQUEST_BODY};
+use ferroan_llsd::xml::{self, Element};
+
+use crate::config::RemoteAdminSettings;
+
+/// Bytes in one remote-admin XML-RPC request body (`remote-admin.request-body`).
+///
+/// The pin's only cap is the one its HTTP parser puts on every request:
+/// `OSHttpServer/HttpRequest.cs` 15 declares `MAXCONTENTLENGTH` as
+/// `250 * 1024 * 1024`, and 327–328 answers `413 Request Entity Too Large` when
+/// the declared `Content-Length` is past it. `XmlRpcRequestDeserializer` itself
+/// has no cap, so this bound is the pin's HTTP-layer one and nothing tighter.
+pub const MAX_REQUEST_BODY: usize = 250 * 1024 * 1024;
+
+/// The password the shipped `RegionServerDefaults.ini` sets (1893).
+///
+/// Section 5 item 4 refuses to bind while the configured password is this word,
+/// because an operator who left it has not chosen one.
+pub const SHIPPED_PASSWORD: &str = "unknown";
+
+/// `XmlRpcErrorCodes.SERVER_ERROR_METHOD`, the fault code
+/// `BaseHttpServer.HandleXmlRpcRequests` answers for a method nobody registered
+/// (1266–1268). `fixtures/remote-admin/http.json` records the value under
+/// `error_codes`.
+pub const SERVER_ERROR_METHOD: i32 = -32601;
+
+/// The method `RemoteAdminPlugin.cs` 176–177 adds only when `enabled_methods`
+/// is not empty, and P5.77b gives its body.
+pub const CONSOLE_COMMAND_METHOD: &str = "admin_console_command";
+
+/// The names `RemoteAdminPlugin.Initialise` puts in its `availableMethods`
+/// table, in the order it adds them (124–167), before the conditional
+/// [`CONSOLE_COMMAND_METHOD`] (177).
+///
+/// `fixtures/remote-admin/methods.json` is the cross-read: the oracle lifts
+/// these names out of the pinned source in source order and the test compares
+/// the two, so a name the pin adds or drops fails the build.
+pub const METHOD_NAMES: &[&str] = &[
+    "admin_alert_user",
+    "admin_broadcast",
+    "admin_create_region",
+    "admin_delete_region",
+    "admin_close_region",
+    "admin_modify_region",
+    "admin_region_query",
+    "admin_shutdown",
+    "admin_dialog",
+    "admin_restart",
+    "admin_load_heightmap",
+    "admin_save_heightmap",
+    "admin_reset_land",
+    "admin_get_agents",
+    "admin_teleport_agent",
+    "admin_create_user",
+    "admin_create_user_email",
+    "admin_exists_user",
+    "admin_update_user",
+    "admin_authenticate_user",
+    "admin_load_xml",
+    "admin_save_xml",
+    "admin_load_oar",
+    "admin_save_oar",
+    "admin_acl_clear",
+    "admin_acl_add",
+    "admin_acl_remove",
+    "admin_acl_list",
+    "admin_estate_reload",
+    "admin_refresh_search",
+    "admin_refresh_map",
+    "admin_get_opensim_version",
+    "admin_get_agent_count",
+];
+
+/// What the configuration decides about the listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindPolicy {
+    /// `[RemoteAdmin]` is absent or `enabled` is false (91–95). Nothing binds
+    /// and no route is served, which is what the shipped file gives.
+    Off,
+    /// Section 5 item 4: `enabled` is true but no usable password is configured.
+    /// Nothing binds, and the refusal is logged.
+    Refused(BindRefusal),
+    /// `port` is zero, so the plugin gets the region's own HTTP server
+    /// (`MainServer.GetHttpServer` 377–380 answers `DefaultServer` for port 0
+    /// and never reads the address). The XML-RPC dispatch goes on that server's
+    /// root, which is the only path `BaseHttpServer.HandleRequest` dispatches it
+    /// from (639–701).
+    Shared,
+    /// `port` is non-zero, so a server of its own is created and started
+    /// (`MainServer.cs` 387–399). `address` is `None` when `bind_ip_address` is
+    /// empty, and the server then binds where `[Network] bind_ip_address` says
+    /// (118–120).
+    Listen { address: Option<IpAddr>, port: u16 },
+}
+
+/// Why section 5 item 4 refused to bind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindRefusal {
+    /// `access_password` is absent or empty. The pin binds here and accepts any
+    /// non-empty password (TB226, `FailIfRemoteAdminNotAllowed` 253).
+    EmptyPassword,
+    /// `access_password` is still [`SHIPPED_PASSWORD`].
+    ShippedPassword,
+    /// `bind_ip_address` is not an address. `RemoteAdminPlugin.cs` 120 parses it
+    /// with `IPAddress.Parse`, not `TryParse`, so the pin throws an
+    /// `ArgumentException` that its `catch (NullReferenceException)` at 197 does
+    /// not catch and no listener is created. Ferroan refuses to bind and logs
+    /// the value instead of falling back to every interface, which is the other
+    /// way a typo would move a listener.
+    BadAddress(String),
+}
+
+impl BindRefusal {
+    /// The reason the log line and the found record carry.
+    pub fn reason(&self) -> Cow<'_, str> {
+        match self {
+            Self::EmptyPassword => Cow::Borrowed("access_password is empty"),
+            Self::ShippedPassword => Cow::Borrowed("access_password is still the shipped word"),
+            Self::BadAddress(value) => Cow::Owned(format!(
+                "[RemoteAdmin] bind_ip_address \"{value}\" is not an IP address"
+            )),
+        }
+    }
+}
+
+/// A configured name that is not a registered method (TB242).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownMethod(pub String);
+
+impl std::fmt::Display for UnknownMethod {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "[RemoteAdmin] enabled_methods names {0}, which RemoteAdminPlugin does not register",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnknownMethod {}
+
+/// The listener's state: the password, the address list and the registered
+/// names. Built once from the configuration, as the plugin builds them once in
+/// `Initialise`.
+#[derive(Clone)]
+pub struct RemoteAdmin {
+    /// `m_requiredPassword` (100). Empty means the pin accepts any non-empty
+    /// password; [`BindPolicy::Refused`] keeps that case from binding, so the
+    /// listener never runs with it empty.
+    password: String,
+    /// `m_accessIP` (103–115). Empty means every address is allowed (246).
+    allowed: HashSet<String>,
+    /// The names `AddXmlRPCHandler` registered (185, 192).
+    registered: HashSet<String>,
+}
+
+impl RemoteAdmin {
+    /// Build the listener from the configuration, or report the configured name
+    /// that is not a method (TB242).
+    ///
+    /// The pin lower-cases only the comparison against `"all"` (181) and looks
+    /// every whitelist name up case-sensitively (192), so the whitelist is
+    /// case-sensitive here too. A name it does not know throws
+    /// `KeyNotFoundException`, and `Initialise` catches only
+    /// `NullReferenceException` (197), so the pin fails to start. Ferroan
+    /// returns the error and the caller stops startup rather than serve a
+    /// whitelist it did not apply.
+    pub fn new(settings: &RemoteAdminSettings) -> Result<Self, UnknownMethod> {
+        Ok(Self {
+            password: settings.access_password.clone(),
+            allowed: settings.access_ip_addresses.iter().cloned().collect(),
+            registered: register(&settings.enabled_methods)?,
+        })
+    }
+
+    /// What the configuration decides about the listener.
+    ///
+    /// A [`BindPolicy::Listen`] whose `address` is `None` binds where
+    /// `[Network] bind_ip_address` says: the plugin passes `null` for the
+    /// address when `bind_ip_address` is empty (118–120) and
+    /// `MainServer.GetHttpServer` then uses `DefaultListenIPAddress`
+    /// (`MainServer.cs` 394).
+    pub fn bind_policy(settings: &RemoteAdminSettings, http_port: u16) -> BindPolicy {
+        if !settings.enabled {
+            return BindPolicy::Off;
+        }
+        if settings.access_password.is_empty() {
+            return BindPolicy::Refused(BindRefusal::EmptyPassword);
+        }
+        if settings.access_password == SHIPPED_PASSWORD {
+            return BindPolicy::Refused(BindRefusal::ShippedPassword);
+        }
+        // 119-120 reads and parses the address before 121 asks for the server,
+        // so an unusable one is refused even when the port is zero and the
+        // address would not be used.
+        let address = match settings.bind_ip_address.as_str() {
+            "" => None,
+            text => match text.parse() {
+                Ok(address) => Some(address),
+                Err(_) => {
+                    return BindPolicy::Refused(BindRefusal::BadAddress(text.to_owned()));
+                }
+            },
+        };
+        // GetHttpServer answers DefaultServer for port 0 (377–380) and again
+        // when the port is the default server's own (382–385), so the dispatch
+        // lands on the region's HTTP server and no socket of its own is bound.
+        // Ferroan refuses `http_listener_ssl` and `https_listener` outright
+        // (`config.rs` 437–445), so the default server is always that server and
+        // the second test is `http_port`; where the pin's default server could be
+        // the SSL one on `http_listener_sslport`, that configuration does not
+        // start here.
+        if settings.port == 0 || settings.port == http_port {
+            return BindPolicy::Shared;
+        }
+        BindPolicy::Listen {
+            address,
+            port: settings.port,
+        }
+    }
+
+    /// `BaseHttpServer.HandleXmlRpcRequests` (1133–1287) for one request body,
+    /// with `RemoteAdminPlugin.InvokeXmlRpcMethod` (215–242) inside it.
+    ///
+    /// `caller` is the address the pin compares against the list, which is
+    /// `remoteClient.Address.ToString()` (228). `gzip` is true when either
+    /// `Content-Encoding` or `X-Content-Encoding` says `gzip` (1158).
+    pub fn handle(&self, body: &[u8], caller: IpAddr, gzip: bool) -> Reply {
+        // 1140–1153: an unreadable or empty body is 404 with no body and the
+        // connection closed.
+        if body.is_empty() {
+            return Reply::NotFound;
+        }
+        let plain;
+        let body: &[u8] = if gzip {
+            let mut decoder = GzDecoder::new(body);
+            let mut inflated = Vec::new();
+            // 1155–1163 wraps the stream when either header says gzip, and the
+            // catch at 1164–1173 covers only that construction, which reads nothing.
+            // A body that is not gzip therefore fails inside the deserialize
+            // block at 1176–1189, whose catch logs and leaves the request null,
+            // so the answer is the 404 set at 1137 and not a 400. `http.json`
+            // records both halves: a gzip body runs the method, and a body that
+            // is not gzip answers 404 with no body. The reason here is flate2's
+            // and not .NET's, which the pin logs instead.
+            if let Some(error) = decoder.read_to_end(&mut inflated).err() {
+                tracing::warn!(
+                    target: "ferroan::remote-admin",
+                    "Fail to decode XMLRPC request from {caller}: {error}"
+                );
+                return Reply::NotFound;
+            }
+            // The inflated size is bounded by the same id, so a gzip body that
+            // expands past the cap is refused before it is parsed.
+            if inflated.len() > MAX_REQUEST_BODY {
+                refuse_body(inflated.len());
+                return Reply::TooLarge;
+            }
+            plain = inflated;
+            &plain
+        } else {
+            body
+        };
+        self.dispatch(body, caller)
+    }
+
+    /// The dispatch once the body is plain text.
+    fn dispatch(&self, body: &[u8], caller: IpAddr) -> Reply {
+        let request = match MethodCall::parse(body) {
+            Ok(request) => request,
+            Err(error) => {
+                // 1176–1189: a body the deserializer refuses is logged as a
+                // warning and answered 404 with no body.
+                ferroan_diag::log_malformed("remote-admin", body, &error);
+                tracing::warn!(
+                    target: "ferroan::remote-admin",
+                    "Fail to decode XMLRPC request from {caller}: {error}"
+                );
+                return Reply::NotFound;
+            }
+        };
+        // 1201–1203: a blank method name is 404 with no body.
+        let name = request.method.trim();
+        if name.is_empty() {
+            return Reply::NotFound;
+        }
+        if !self.registered.contains(name) {
+            // 1262–1269: nobody registered the name, so the server answers a
+            // fault. The CORS header is added only inside the branch where a
+            // method was found (1260), so this reply carries none.
+            return Reply::Xml {
+                body: fault(
+                    SERVER_ERROR_METHOD,
+                    &format!("Requested method [{name}] not found"),
+                ),
+                cors: false,
+            };
+        }
+        Reply::Xml {
+            body: self.invoke(name, &request, caller),
+            cors: true,
+        }
+    }
+
+    /// `InvokeXmlRpcMethod` (215–242): the password and address checks, then
+    /// the method body, with every failure answered as the pin answers it.
+    fn invoke(&self, name: &str, request: &MethodCall, caller: IpAddr) -> Vec<u8> {
+        let mut data: Vec<(String, Value)> = Vec::new();
+        if let Err(message) = self.check(request, caller, &mut data) {
+            // 232–239: a check threw, the catch logs and records the message.
+            // `accepted` is already false when a check set it.
+            tracing::error!(
+                target: "ferroan::remote-admin",
+                "Method {name} failed.  Exception {message}"
+            );
+            data.push(("success".to_owned(), Value::Boolean(false)));
+            data.push(("error".to_owned(), Value::String(message)));
+        } else {
+            // The body of a method this row does not own. What the pin answers
+            // when a method throws is what answers here.
+            let message = format!("method {name} is not implemented in this build");
+            tracing::error!(
+                target: "ferroan::remote-admin",
+                "Method {name} failed.  Exception {message}"
+            );
+            data.push(("success".to_owned(), Value::Boolean(false)));
+            data.push(("error".to_owned(), Value::String(message)));
+        }
+        data.sort_by(|left, right| left.0.cmp(&right.0));
+        response(&data)
+    }
+
+    /// The two checks and the body call, in the pin's order.
+    fn check(
+        &self,
+        request: &MethodCall,
+        caller: IpAddr,
+        data: &mut Vec<(String, Value)>,
+    ) -> Result<(), String> {
+        // 224: the first parameter must be the request struct. A parameter that
+        // is missing or of another type throws here, before any check runs, and
+        // the reply then carries only `success` and `error`.
+        let endpoint = Value::Endpoint;
+        let first = request.params.first().unwrap_or(&endpoint);
+        let members = match first {
+            Value::Struct(members) => members,
+            Value::Nil => {
+                // A `<nil/>` parameter casts to a null `Hashtable`, so the cast
+                // at 224 succeeds and `CheckStringParameters`' `Contains` at
+                // 2435 throws instead. The message is .NET's null-reference
+                // text, which `auth.json` records under "the first parameter is
+                // nil" rather than Ferroan reading it.
+                return Err("Object reference not set to an instance of an object.".to_owned());
+            }
+            other => {
+                return Err(format!(
+                    "Unable to cast object of type '{0}' to type 'System.Collections.Hashtable'.",
+                    other.clr_type()
+                ));
+            }
+        };
+        // 226 -> 2431-2446: the password key must be present and not empty.
+        let password = match members.iter().find(|(key, _)| key == "password") {
+            None => {
+                data.push(("accepted".to_owned(), Value::Boolean(false)));
+                return Err("missing string parameter password".to_owned());
+            }
+            Some((_, Value::String(text))) if text.is_empty() => {
+                data.push(("accepted".to_owned(), Value::Boolean(false)));
+                return Err("parameter password is empty".to_owned());
+            }
+            Some((_, Value::String(text))) => text,
+            Some((_, other)) => {
+                return Err(format!(
+                    "Unable to cast object of type '{0}' to type 'System.String'.",
+                    other.clr_type()
+                ));
+            }
+        };
+        // 228 -> 244-259: the address list first, then the password.
+        let address = caller.to_string();
+        if !self.allowed.is_empty() && !self.allowed.contains(&address) {
+            tracing::warn!(
+                target: "ferroan::remote-admin",
+                "Unauthorized access blocked from IP {address}"
+            );
+            data.push(("accepted".to_owned(), Value::Boolean(false)));
+            return Err("not authorized".to_owned());
+        }
+        if !self.password.is_empty() && password != &self.password {
+            tracing::warn!(
+                target: "ferroan::remote-admin",
+                "Wrong password, blocked access from IP {address}"
+            );
+            data.push(("accepted".to_owned(), Value::Boolean(false)));
+            return Err("wrong password".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The router a server of its own serves (`MainServer.cs` 387–399).
+    ///
+    /// A fresh `BaseHttpServer` carries the root handler and nothing else, so
+    /// the root is the only path that answers anything. `HandleRequest` tests
+    /// the path at 639 and never the method, so a GET at the root reaches the
+    /// XML-RPC dispatch like a POST does; every other path finds no handler and
+    /// falls out with no buffer, which is 200, no body and the default content
+    /// type. `OPTIONS` is answered before the path is tested (622–637), on any
+    /// path. `fixtures/remote-admin/http.json` records each of those.
+    pub fn router(admin: Arc<RemoteAdmin>) -> Router {
+        Router::new()
+            .route("/", any(root))
+            .fallback(unmatched)
+            .with_state(admin)
+    }
+
+    /// The middleware the region's own HTTP server carries when `port` is zero.
+    ///
+    /// Applied to the whole app, it answers the root for every method except
+    /// `OPTIONS` and passes everything else on, so the caps fallback keeps
+    /// answering `/` for `OPTIONS` exactly as it does today and no other route
+    /// changes.
+    pub async fn middleware(
+        State(admin): State<Arc<RemoteAdmin>>,
+        request: BoxedRequest,
+        next: axum::middleware::Next,
+    ) -> Response {
+        if request.method() == Method::OPTIONS || request.uri().path() != "/" {
+            return next.run(request).await;
+        }
+        root_with(&admin, request).await
+    }
+}
+
+/// The names `AddXmlRPCHandler` would register for `enabled_methods`.
+///
+/// 176–177 adds [`CONSOLE_COMMAND_METHOD`] whenever the key is not empty, and
+/// 181–194 then either registers every name in the table or only the named ones.
+/// An empty key therefore registers everything except the console command,
+/// which is what the pin's own comment (172–175) says and what the code does.
+pub fn registered_names(enabled_methods: &str) -> Vec<String> {
+    let mut names: Vec<String> = METHOD_NAMES.iter().map(|name| (*name).to_owned()).collect();
+    if !enabled_methods.is_empty() {
+        names.push(CONSOLE_COMMAND_METHOD.to_owned());
+    }
+    if enabled_methods.to_lowercase() == "all" || enabled_methods.is_empty() {
+        names
+    } else {
+        enabled_methods.split('|').map(str::to_owned).collect()
+    }
+}
+
+/// The registered set, or [`UnknownMethod`] for the first configured name that
+/// is not in the table (TB242).
+fn register(enabled_methods: &str) -> Result<HashSet<String>, UnknownMethod> {
+    let known: HashSet<String> = METHOD_NAMES
+        .iter()
+        .copied()
+        .chain([CONSOLE_COMMAND_METHOD])
+        .map(|name| name.to_owned())
+        .collect();
+    let names = registered_names(enabled_methods);
+    for name in &names {
+        if !known.contains(name) {
+            return Err(UnknownMethod(name.clone()));
+        }
+    }
+    Ok(names.into_iter().collect())
+}
+
+fn refuse_body(observed: usize) {
+    ferroan_diag::refuse(
+        REMOTE_ADMIN_REQUEST_BODY,
+        Kind::Hard,
+        MAX_REQUEST_BODY as u64,
+        observed as u64,
+        "remote-admin",
+    );
+}
+
+/// The request type an axum handler or middleware receives.
+type BoxedRequest = axum::http::Request<Body>;
+
+/// What the dispatch answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    /// 404 with no body and the connection closed (1137–1153, 1198–1199).
+    NotFound,
+    /// 413 with no body: a body past [`MAX_REQUEST_BODY`], the refusal
+    /// `HttpRequest.cs` 327–328 answers for an oversized `Content-Length`.
+    TooLarge,
+    /// A serialized `methodResponse`, answered 200 with `text/xml` and the
+    /// connection closed, because the plugin registers every handler with
+    /// `keepAlive` false (185, 192).
+    Xml { body: Vec<u8>, cors: bool },
+}
+
+/// The content type the pin's server leaves on a reply that carries no body of
+/// its own (`OSHttpResponse`'s default, recorded in `http.json`).
+const DEFAULT_MIME: &str = "text/html; charset=UTF-8";
+
+impl Reply {
+    /// The HTTP answer. `Connection: close` is what the pin's `KeepAlive = false`
+    /// writes (1285), and the CORS header is the one 1260 adds only when a
+    /// method was found.
+    pub fn into_response(self) -> Response {
+        match self {
+            Self::NotFound => bare(StatusCode::NOT_FOUND),
+            Self::TooLarge => bare(StatusCode::PAYLOAD_TOO_LARGE),
+            Self::Xml { body, cors } => {
+                let mut headers = HeaderMap::new();
+                headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/xml"));
+                if cors {
+                    headers.insert(
+                        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                        HeaderValue::from_static("*"),
+                    );
+                }
+                headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+                (StatusCode::OK, headers, Body::from(body)).into_response()
+            }
+        }
+    }
+}
+
+fn bare(status: StatusCode) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(DEFAULT_MIME));
+    headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+    (status, headers, Body::from(Vec::new())).into_response()
+}
+
+/// The root handler of a server of its own.
+/// `BaseHttpServer.HandleRequest` 622–637: `OPTIONS` is answered before the
+/// path is tested at 639, on any path, with these three headers, a 200, no body
+/// and the connection left open.
+fn cors_reply() -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, DELETE, PUT, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("Content-Type"),
+    );
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(DEFAULT_MIME));
+    headers.insert(header::CONNECTION, HeaderValue::from_static("Keep-Alive"));
+    (StatusCode::OK, headers, Body::from(Vec::new())).into_response()
+}
+
+async fn root(State(admin): State<Arc<RemoteAdmin>>, request: BoxedRequest) -> Response {
+    if request.method() == Method::OPTIONS {
+        return cors_reply();
+    }
+    root_with(&admin, request).await
+}
+
+/// A server of its own carries the root handler and nothing else, so every path
+/// but `/` finds no handler and falls out of the dispatch with no buffer: 200,
+/// no body, the default content type and the connection left open. The recorded
+/// case is `fixtures/remote-admin/http.json`, "a path that is not the root".
+async fn unmatched(request: BoxedRequest) -> Response {
+    if request.method() == Method::OPTIONS {
+        return cors_reply();
+    }
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(DEFAULT_MIME));
+    headers.insert(header::CONNECTION, HeaderValue::from_static("Keep-Alive"));
+    (StatusCode::OK, headers, Body::from(Vec::new())).into_response()
+}
+
+/// Read the body, dispatch, and answer. The caller address is the connect info
+/// the server was started with, which is what `remoteClient.Address` is.
+async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
+    let gzip = is_gzip(request.headers());
+    let caller = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip());
+    let Some(caller) = caller else {
+        // A server started without connect info has no address to check the
+        // list against. Refusing is the only answer that is not a guess.
+        tracing::error!(
+            target: "ferroan::remote-admin",
+            "A remote-admin request arrived with no connect info"
+        );
+        return Reply::NotFound.into_response();
+    };
+    // HttpRequest.cs 327-328 refuses on the declared Content-Length before any
+    // handler runs, so that is the check first; to_bytes then covers a body with
+    // no header at all, which a chunked request has.
+    if let Some(declared) = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        && declared > MAX_REQUEST_BODY as u64
+    {
+        refuse_body(declared as usize);
+        return Reply::TooLarge.into_response();
+    }
+    let body = match axum::body::to_bytes(request.into_body(), MAX_REQUEST_BODY).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            refuse_body(MAX_REQUEST_BODY.saturating_add(1));
+            return Reply::TooLarge.into_response();
+        }
+    };
+    admin.handle(&body, caller, gzip).into_response()
+}
+
+/// `HandleXmlRpcRequests` 1158: either header saying `gzip` selects the
+/// decompressing stream. The comparison is the pin's own, `== "gzip"` on the
+/// header value, which is ordinal and case-sensitive: `GZIP` does not select
+/// the stream there and is refused by the deserializer, so it does not here.
+/// A header name is not case-sensitive and `HeaderMap` folds it.
+fn is_gzip(headers: &axum::http::HeaderMap) -> bool {
+    ["content-encoding", "x-content-encoding"]
+        .iter()
+        .any(|name| {
+            headers
+                .get(*name)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value == "gzip")
+        })
+}
+
+/// One parsed `methodCall`.
+struct MethodCall {
+    method: String,
+    params: Vec<Value>,
+}
+
+impl MethodCall {
+    /// `Nwc.XmlRpc.XmlRpcRequestDeserializer`, which `HandleXmlRpcRequests`
+    /// runs over the body (1178–1181).
+    fn parse(body: &[u8]) -> Result<Self, String> {
+        let document = xml::parse_document(body).map_err(|error| error.to_string())?;
+        if document.name != "methodCall" {
+            return Err(format!("the root element is {}", document.name));
+        }
+        let method = document
+            .child("methodName")
+            .map(|element| element.text())
+            .unwrap_or_default();
+        let mut params = Vec::new();
+        if let Some(parameters) = document.child("params") {
+            for param in parameters.elements() {
+                if param.name != "param" {
+                    continue;
+                }
+                for value in param.elements() {
+                    if value.name == "value" {
+                        params.push(Value::parse(value)?);
+                    }
+                }
+            }
+        }
+        Ok(Self { method, params })
+    }
+}
+
+/// One XML-RPC value. The types are the ones `XmlRpcRequestDeserializer` boxes
+/// them as, because the auth casts the first parameter to a `Hashtable` and the
+/// password to a `String`, and a value of another type is a failure the pin
+/// records (`fixtures/remote-admin/auth.json`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    String(String),
+    Integer(i64),
+    Double(f64),
+    Boolean(bool),
+    DateTime(String),
+    Base64(Vec<u8>),
+    Nil,
+    Array(Vec<Value>),
+    Struct(Vec<(String, Value)>),
+    /// The `IPEndPoint` `HandleXmlRpcRequests` appends as `Params[1]` (1219–1220).
+    /// It is `Params[0]` when the request carries no `<params>` at all, which is
+    /// the case `auth.json` records for "the request carries no parameter at
+    /// all".
+    Endpoint,
+}
+
+impl Value {
+    /// The .NET type name the pinned deserializer boxes this value as, which is
+    /// what its cast exception names.
+    fn clr_type(&self) -> &'static str {
+        match self {
+            Self::String(_) => "System.String",
+            Self::Integer(_) => "System.Int32",
+            Self::Double(_) => "System.Double",
+            Self::Boolean(_) => "System.Boolean",
+            Self::DateTime(_) => "System.DateTime",
+            Self::Base64(_) => "System.Byte[]",
+            Self::Nil => "System.Object",
+            Self::Array(_) => "System.Collections.ArrayList",
+            Self::Struct(_) => "System.Collections.Hashtable",
+            Self::Endpoint => "System.Net.IPEndPoint",
+        }
+    }
+
+    fn parse(element: &Element) -> Result<Self, String> {
+        // A bare `<value>text</value>` is a string, as the spec and the
+        // deserializer both read it.
+        let Some(kind) = element.elements().next() else {
+            return Ok(Self::String(element.text()));
+        };
+        Ok(match kind.name.as_str() {
+            "string" => Self::String(kind.text()),
+            "i4" | "int" => Self::Integer(
+                kind.text()
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| format!("'{}' is not an integer", kind.text()))?,
+            ),
+            "boolean" => Self::Boolean(matches!(kind.text().trim(), "1" | "true")),
+            "double" => Self::Double(
+                kind.text()
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|_| format!("'{}' is not a number", kind.text()))?,
+            ),
+            "dateTime.iso8601" => Self::DateTime(kind.text()),
+            "base64" => Self::Base64(
+                kind.text()
+                    .chars()
+                    .filter(|character| !character.is_whitespace())
+                    .collect::<String>()
+                    .into_bytes(),
+            ),
+            "nil" => Self::Nil,
+            "array" => {
+                let mut items = Vec::new();
+                if let Some(data) = kind.child("data") {
+                    for value in data.elements() {
+                        if value.name == "value" {
+                            items.push(Self::parse(value)?);
+                        }
+                    }
+                }
+                Self::Array(items)
+            }
+            "struct" => {
+                let mut members = Vec::new();
+                for member in kind.elements() {
+                    if member.name != "member" {
+                        continue;
+                    }
+                    let name = member
+                        .child("name")
+                        .map(|element| element.text())
+                        .unwrap_or_default();
+                    let value = match member.child("value") {
+                        Some(element) => Self::parse(element)?,
+                        None => Self::Nil,
+                    };
+                    members.push((name, value));
+                }
+                Self::Struct(members)
+            }
+            other => return Err(format!("the value element is {other}")),
+        })
+    }
+}
+
+/// A `methodResponse` carrying one struct.
+///
+/// Members go out in ordinal key order, for the reason the module doc gives.
+fn response(members: &[(String, Value)]) -> Vec<u8> {
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse><params><param><value><struct>",
+    );
+    for (name, value) in members {
+        out.push_str("<member><name>");
+        rpc_escape(name, &mut out);
+        out.push_str("</name><value>");
+        write_value(&mut out, value);
+        out.push_str("</value></member>");
+    }
+    out.push_str("</struct></value></param></params></methodResponse>");
+    out.into_bytes()
+}
+
+/// A `methodResponse` carrying a fault, in the layout `http.json` records for
+/// "a method nobody registered": `faultCode` as an `i4` and `faultString` as a
+/// string, members in ordinal order.
+fn fault(code: i32, message: &str) -> Vec<u8> {
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse><fault><value><struct>",
+    );
+    out.push_str("<member><name>faultCode</name><value><i4>");
+    out.push_str(&code.to_string());
+    out.push_str("</i4></value></member><member><name>faultString</name><value><string>");
+    rpc_escape(message, &mut out);
+    out.push_str("</string></value></member></struct></value></fault></methodResponse>");
+    out.into_bytes()
+}
+
+/// Escape text for an XML-RPC reply the way the pinned writer escapes it.
+///
+/// `XmlRpcResponseSerializer` writes through `XmlTextWriter`
+/// (`tools/remote-admin-oracle/Program.cs`, `Serialize`), which escapes `&`, `<`
+/// and `>` in element text and leaves `"`, `'`, tab and line feed alone: the
+/// recorded fault string for a method name carrying all five is byte-exact only
+/// under those three. That is not [`xml::escape`], which writes all five
+/// predefined entities, and the difference shows in a reply a caller can shape,
+/// because `HandleXmlRpcRequests` 1262-1269 writes the requested method name
+/// back into the fault.
+///
+/// A character XML 1.0 forbids cannot reach here: the request is parsed as XML
+/// first, and the pin's reader refuses one and answers 404.
+fn rpc_escape(text: &str, out: &mut String) {
+    for character in text.chars() {
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(character),
+        }
+    }
+}
+
+fn write_value(out: &mut String, value: &Value) {
+    match value {
+        Value::String(text) => {
+            out.push_str("<string>");
+            rpc_escape(text, out);
+            out.push_str("</string>");
+        }
+        Value::Integer(number) => {
+            out.push_str("<i4>");
+            out.push_str(&number.to_string());
+            out.push_str("</i4>");
+        }
+        Value::Double(number) => {
+            out.push_str("<double>");
+            out.push_str(&number.to_string());
+            out.push_str("</double>");
+        }
+        Value::Boolean(flag) => {
+            out.push_str("<boolean>");
+            out.push_str(if *flag { "1" } else { "0" });
+            out.push_str("</boolean>");
+        }
+        Value::DateTime(text) => {
+            out.push_str("<dateTime.iso8601>");
+            rpc_escape(text, out);
+            out.push_str("</dateTime.iso8601>");
+        }
+        Value::Base64(bytes) => {
+            out.push_str("<base64>");
+            out.push_str(&base64::engine::general_purpose::STANDARD.encode(bytes));
+            out.push_str("</base64>");
+        }
+        Value::Nil => out.push_str("<nil/>"),
+        Value::Array(items) => {
+            out.push_str("<array><data>");
+            for item in items {
+                out.push_str("<value>");
+                write_value(out, item);
+                out.push_str("</value>");
+            }
+            out.push_str("</data></array>");
+        }
+        Value::Struct(members) => {
+            out.push_str("<struct>");
+            for (name, item) in members {
+                out.push_str("<member><name>");
+                rpc_escape(name, out);
+                out.push_str("</name><value>");
+                write_value(out, item);
+                out.push_str("</value></member>");
+            }
+            out.push_str("</struct>");
+        }
+        Value::Endpoint => out.push_str("<nil/>"),
+    }
+}

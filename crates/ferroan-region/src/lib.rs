@@ -31,6 +31,7 @@ pub mod objects;
 mod ordinal_case;
 pub mod owners;
 pub mod region_scripts;
+pub mod remote_admin;
 pub mod remote_asset;
 pub mod rez_drive;
 pub mod script_http;
