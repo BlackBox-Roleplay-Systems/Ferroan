@@ -331,6 +331,12 @@ impl RemoteAdmin {
         let body: &[u8] = if gzip {
             let mut decoder = GzDecoder::new(body);
             let mut inflated = Vec::new();
+            // The reader stops one byte past the cap, so the buffer can never
+            // grow past it. Checking the length after `read_to_end` would admit
+            // a few hundred KiB of gzip that expands to gigabytes and allocate
+            // all of it first; the declared `Content-Length` check above says
+            // nothing about what the stream holds.
+            let mut bounded = (&mut decoder).take(MAX_REQUEST_BODY as u64 + 1);
             // 1155–1163 wraps the stream when either header says gzip, and the
             // catch at 1164–1173 covers only that construction, which reads nothing.
             // A body that is not gzip therefore fails inside the deserialize
@@ -339,15 +345,15 @@ impl RemoteAdmin {
             // records both halves: a gzip body runs the method, and a body that
             // is not gzip answers 404 with no body. The reason here is flate2's
             // and not .NET's, which the pin logs instead.
-            if let Some(error) = decoder.read_to_end(&mut inflated).err() {
+            if let Some(error) = bounded.read_to_end(&mut inflated).err() {
                 tracing::warn!(
                     target: "ferroan::remote-admin",
                     "Fail to decode XMLRPC request from {caller}: {error}"
                 );
                 return Reply::NotFound;
             }
-            // The inflated size is bounded by the same id, so a gzip body that
-            // expands past the cap is refused before it is parsed.
+            // One byte past the cap means the stream held more than the cap,
+            // and it is refused before it is parsed.
             if inflated.len() > MAX_REQUEST_BODY {
                 refuse_body(inflated.len());
                 return Reply::TooLarge;

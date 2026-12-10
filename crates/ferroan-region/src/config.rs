@@ -3407,4 +3407,122 @@ mod tests {
         ));
         fs::remove_dir_all(dir).unwrap();
     }
+
+    /// Every answer `fixtures/remote-admin/ini.json` records from the pin's own
+    /// Nini, driven through the reader the region actually uses. The fixture's
+    /// probes are of `GetBoolean`, `GetInt` and `GetString`; each is mapped onto
+    /// the key the plugin reads it for, so a change to `remote_admin_settings`
+    /// cannot leave the fixture's claims standing next to it.
+    #[test]
+    fn the_remote_admin_reader_gives_every_answer_the_pins_nini_gives() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/remote-admin/ini.json"
+        );
+        let text = fs::read_to_string(path).expect("the fixture");
+        let fixture: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
+        let probes = |name: &str| {
+            fixture[name]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name} is an array"))
+                .clone()
+        };
+        let read = |key: &str, value: &str| {
+            let mut server = server();
+            server.set("RemoteAdmin", key, value);
+            RegionConfig::from_configs(&server, &regions()).map(|config| config.remote_admin)
+        };
+
+        // `enabled`, as `GetBoolean` reads it (92). Nini accepts only true and
+        // false in any case and throws on anything else.
+        for probe in probes("boolean_probes") {
+            let written = probe["text"].as_str().expect("text");
+            let outcome = read("enabled", written);
+            if probe["ok"].as_bool().expect("ok") {
+                assert_eq!(
+                    outcome.expect("Nini accepted it").enabled,
+                    probe["value"].as_str().expect("value") == "True",
+                    "{written:?}"
+                );
+            } else {
+                assert!(
+                    outcome.is_err(),
+                    "{written:?} is refused, as Nini refuses it, and the plugin's throw escapes its catch"
+                );
+            }
+        }
+
+        // `port`, as `GetInt` reads it (101). Nini accepts a number outside a
+        // port and the plugin casts it to `uint` at 121; Ferroan refuses one.
+        for probe in probes("int_probes") {
+            let written = probe["text"].as_str().expect("text");
+            let outcome = read("port", written);
+            if !probe["ok"].as_bool().expect("ok") {
+                assert!(outcome.is_err(), "{written:?}");
+                continue;
+            }
+            let number: i64 = probe["value"]
+                .as_str()
+                .expect("value")
+                .parse()
+                .expect("an int");
+            match u16::try_from(number) {
+                Ok(expected) => assert_eq!(
+                    outcome.expect("inside a port").port,
+                    expected,
+                    "{written:?}"
+                ),
+                Err(_) => assert!(
+                    outcome.is_err(),
+                    "{written:?} is not a port, and the cast at 121 would carry it to a listener"
+                ),
+            }
+        }
+
+        // The string keys, as `GetString` reads them (100, 103, 119, 170).
+        // `bind_ip_address` is the one the pin trims at 119, and `ferroan-config`
+        // trims the end of every value, so both sides meet at the same text.
+        for probe in probes("string_probes") {
+            let written = probe["text"].as_str().expect("text");
+            let settings = read("bind_ip_address", written).expect("a string is always read");
+            assert_eq!(
+                settings.bind_ip_address,
+                probe["value"].as_str().expect("value").trim(),
+                "{written:?}"
+            );
+        }
+
+        // The shipped section's six keys, as the fixture records Nini answering
+        // them from `RegionServerDefaults.ini`.
+        let mut server = server();
+        let shipped = fixture["shipped"].as_object().expect("an object");
+        for (key, answer) in shipped {
+            if key == "section_present" || key == "keys" {
+                continue;
+            }
+            let value = answer["value"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{key} has a value"));
+            server.set("RemoteAdmin", key, value);
+        }
+        let loaded = RegionConfig::from_configs(&server, &regions())
+            .expect("the shipped section loads")
+            .remote_admin;
+        let answer = |key: &str| shipped[key]["value"].as_str().expect("a value");
+        assert_eq!(
+            loaded.enabled,
+            answer("enabled") == "True",
+            "the shipped section is off"
+        );
+        assert_eq!(loaded.port, answer("port").parse::<u16>().expect("a port"));
+        assert_eq!(loaded.access_password, answer("access_password"));
+        assert_eq!(loaded.bind_ip_address, answer("bind_ip_address").trim());
+        assert_eq!(loaded.enabled_methods, answer("enabled_methods"));
+        assert!(
+            loaded.access_ip_addresses.is_empty(),
+            "the shipped file comments the list out, so Nini answers an empty string and no entry survives"
+        );
+        assert_eq!(shipped["section_present"].as_bool(), Some(true));
+        assert_eq!(shipped["keys"].as_array().expect("an array").len(), 7);
+    }
 }

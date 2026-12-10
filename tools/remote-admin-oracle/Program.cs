@@ -456,7 +456,7 @@ static class Program
         {
             using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
             void Post(string label, string path, string contentType, byte[]? body, HttpMethod? method = null,
-                string? contentEncoding = null)
+                string? contentEncoding = null, string encodingHeader = "Content-Encoding")
             {
                 using var request = new HttpRequestMessage(method ?? HttpMethod.Post, "http://127.0.0.1:" + port + path);
                 if (body is null)
@@ -464,7 +464,7 @@ static class Program
                     using var empty = client.Send(request);
                     byte[] bare = empty.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
                     cases.Add(Record(label, (method ?? HttpMethod.Post).Method, path, contentType, [], empty, bare,
-                        contentEncoding ?? ""));
+                        contentEncoding ?? "", encodingHeader));
                     return;
                 }
                 var content = new ByteArrayContent(body);
@@ -479,8 +479,8 @@ static class Program
                 // never saw the header on.
                 if (contentEncoding is not null)
                 {
-                    if (!content.Headers.TryAddWithoutValidation("Content-Encoding", contentEncoding))
-                        throw new InvalidOperationException("the client refused the Content-Encoding header");
+                    if (!content.Headers.TryAddWithoutValidation(encodingHeader, contentEncoding))
+                        throw new InvalidOperationException($"the client refused the {encodingHeader} header");
                 }
                 request.Content = content;
                 using var response = client.Send(request);
@@ -491,7 +491,7 @@ static class Program
                 // status, the content type, the connection policy, the CORS
                 // header, and the reply's contents read back as XML-RPC.
                 cases.Add(Record(label, (method ?? HttpMethod.Post).Method, path, contentType, body, response, reply,
-                    contentEncoding ?? ""));
+                    contentEncoding ?? "", encodingHeader));
             }
 
             // The reply's member order is the per-process hash order of a
@@ -500,13 +500,15 @@ static class Program
             // method name, which a caller controls, so the writer's escaping of
             // it is the pin's escaping of caller-supplied text.
             JsonObject Record(string label, string method, string path, string contentType, byte[] body,
-                HttpResponseMessage response, byte[] reply, string contentEncoding = "") => new()
+                HttpResponseMessage response, byte[] reply, string contentEncoding = "",
+                string encodingHeader = "Content-Encoding") => new()
             {
                 ["label"] = label,
                 ["method"] = method,
                 ["path"] = path,
                 ["content_type"] = contentType ?? "",
                 ["content_encoding"] = contentEncoding,
+                ["encoding_header"] = contentEncoding.Length == 0 ? "" : encodingHeader,
                 ["request_hex"] = Convert.ToHexStringLower(body),
                 ["status"] = (int)response.StatusCode,
                 ["reply_content_type"] = response.Content.Headers.ContentType?.ToString() ?? "",
@@ -568,6 +570,9 @@ static class Program
             string escaped = specials.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
             Post("a gzip body", "/", "text/xml", Gzip(Call("s3cret-pass")), null, "gzip");
             Post("a gzip body that is not gzip", "/", "text/xml", Encoding.UTF8.GetBytes("<html>no</html>"), null, "gzip");
+            // 1158 reads either header, so the second one has a case of its own.
+            Post("a gzip body sent as X-Content-Encoding", "/", "text/xml", Gzip(Call("s3cret-pass")), null, "gzip",
+                "X-Content-Encoding");
             Post("a method name the writer must escape", "/", "text/xml",
                 Encoding.UTF8.GetBytes("<methodCall><methodName>" + escaped + "</methodName><params><param><value><struct>"
                     + "<member><name>password</name><value><string>s3cret-pass</string></value></member>"

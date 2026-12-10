@@ -170,16 +170,14 @@ async fn the_dispatch_is_the_pinned_one() {
         if !content_type.is_empty() {
             request = request.header(reqwest::header::CONTENT_TYPE, content_type);
         }
-        // 1158 reads either header, so a recorded gzip case is replayed with the
-        // header the pin saw and not with one Ferroan invented.
+        // 1158 reads either header, so a recorded gzip case is replayed with
+        // the header the pin saw and not with one Ferroan invented.
         let encoding = case["content_encoding"].as_str().expect("an encoding");
         if !encoding.is_empty() {
-            request = request.header(reqwest::header::CONTENT_ENCODING, encoding);
-        }
-        // 1159-1163 wraps the stream when either header says gzip.
-        let encoding = case["content_encoding"].as_str().expect("an encoding");
-        if !encoding.is_empty() {
-            request = request.header(reqwest::header::CONTENT_ENCODING, encoding);
+            let name = case["encoding_header"].as_str().expect("a header name");
+            let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                .expect("a header name the fixture records");
+            request = request.header(name, encoding);
         }
         let response = request.send().await.expect("the listener answers");
         assert_eq!(
