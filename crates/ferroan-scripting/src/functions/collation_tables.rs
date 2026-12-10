@@ -2381,6 +2381,10 @@ mod tests {
     /// ligature do not.
     #[test]
     fn sw_reject_table_holds_the_recorded_rows() {
+        // The body this table serves does not scan it linearly:
+        // `os_string_starts_with` asks `dotnet_tables::in_ranges`
+        // (`ossl_strings.rs` 215), a binary search over these same rows.
+        use super::super::dotnet_tables::in_ranges;
         let cps: usize = SW_REJECT_AFTER
             .iter()
             .map(|&(lo, hi)| (hi - lo + 1) as usize)
@@ -2393,5 +2397,28 @@ mod tests {
         assert!(has(0x1E948), "the recording's Adlam letter rejects");
         assert!(!has(0x1F3FB), "the skin-tone modifier does not reject");
         assert!(!has(0xFB00), "the ligature does not reject");
+        // A binary search answers like a linear scan only while the rows stay
+        // sorted and non-overlapping, so the two oracles are compared over
+        // every range's bounds, its midpoint and both neighbours — 1141 code
+        // points — and an inversion or an overlap anywhere in the cover
+        // reddens here rather than misclassifying a code point in the shim.
+        for &(lo, hi) in SW_REJECT_AFTER {
+            let mid = lo + (hi - lo) / 2;
+            for cp in [
+                lo.saturating_sub(1),
+                lo,
+                lo.saturating_add(1),
+                mid,
+                hi.saturating_sub(1),
+                hi,
+                hi.saturating_add(1),
+            ] {
+                assert_eq!(
+                    has(cp),
+                    in_ranges(SW_REJECT_AFTER, cp),
+                    "the binary search and the linear scan disagree at {cp:#06X}"
+                );
+            }
+        }
     }
 }
