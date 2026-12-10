@@ -466,7 +466,7 @@ mod tests {
     /// here. The three-cycle is a test's own and not one `llListSort`'s hybrid
     /// compare makes, and over 24 elements with three residues it does not reach
     /// the refusal at all — the module docs say why, and the count below is
-    /// reported rather than bounded.
+    /// asserted at zero.
     #[test]
     fn a_cyclic_comparator_neither_panics_nor_loses_an_element() {
         let cycle = |a: &u32, b: &u32| {
@@ -488,10 +488,13 @@ mod tests {
                 Err(SortFailure) => refusals += 1,
             }
         }
-        // Not a bound: `refusals` cannot exceed 32, so asserting it could not
-        // fail. What the count says is reported, and the refusal itself is the
-        // test below, which reaches it.
-        println!("the three-cycle refused {refusals} of 32 rotations");
+        // Zero, and not an upper bound: `refusals <= 32` could not fail, and a
+        // printed count would not be seen either, because CI captures stdout.
+        // The zero is the claim the doc comment makes — a comparator that is
+        // reflexive and antisymmetric but not transitive still stops both
+        // scans — and the refusal itself is the test below, which reaches it on
+        // a comparator that is not reflexive.
+        assert_eq!(refusals, 0, "neither scan walks off a cycling comparator");
     }
 
     /// The refusal itself. A comparator that is not reflexive makes the left
