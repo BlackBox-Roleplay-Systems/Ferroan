@@ -672,61 +672,112 @@ mod tests {
     }
 
     /// The type arms pick the rule by the two elements' types (16352-16355):
-    /// two ints compare as ints, so 10 answers above 9, and an int against a
-    /// string falls to the ordinal text.
+    /// two ints compare as ints, so 9 answers below 10, and an int against a
+    /// string falls to the ordinal text, whose "10" is below "z".
+    ///
+    /// The arms run only at a non-zero index. `stride_index` 0 delegates to
+    /// `ll_list_sort` (16335), and its hybrid compare answers the same 9, 10,
+    /// "z" for these three keys, so a test reading index 0 passes with either
+    /// comparator and proves nothing about which one ran.
     #[test]
     fn the_type_arms_pick_the_rule() {
         let groups: Vec<LslValue> = vec![
+            LslValue::Int(1),
             LslValue::Int(10),
-            LslValue::Int(0),
+            LslValue::Int(2),
             LslValue::Int(9),
-            LslValue::Int(0),
+            LslValue::Int(3),
             LslValue::Str("z".into()),
-            LslValue::Int(0),
         ];
-        // Index 1 is the key. The three keys are 10, 9 and "z": the ints
-        // compare by value and the string ordinally above both.
-        let out = ll_sort_list_strided(&groups, 2, 0, 1).expect("no refusal");
-        let keys: Vec<LslValue> = out.chunks(2).map(|g| g[0].clone()).collect();
+        // The key is at index 1 and the call reads index 1, because index 0
+        // delegates to `ll_list_sort` (16335) and never reaches the arms this
+        // test is named for. The three keys are 10, 9 and "z": the two integers
+        // take the `va is int` arm and compare 9 below 10 by value, and the
+        // string takes the ordinal fall-through, whose text "10" is below "z"
+        // because '1' (U+0031) is below 'z' (U+007A).
+        //
+        // Comparing the integer arm by the ordinal text of its two numbers would
+        // answer 10, 9, "z" instead, because '1' is below '9', so the mutation
+        // fails here rather than passing. (Q357: the first pass read index 0
+        // over a layout whose key was at index 0, which is the delegation the
+        // recording's six type-arm cases had to be moved off as well.)
+        let out = ll_sort_list_strided(&groups, 2, 1, 1).expect("no refusal");
         assert_eq!(
-            keys,
+            out,
             vec![
+                LslValue::Int(2),
                 LslValue::Int(9),
+                LslValue::Int(1),
                 LslValue::Int(10),
-                LslValue::Str("z".into())
+                LslValue::Int(3),
+                LslValue::Str("z".into()),
             ],
-            "the ints by value, the string ordinally above them"
+            "the ints by value, the string ordinally above them, each group whole"
         );
     }
 
     /// A float key compares by value through `CompareTo`, so a NaN sorts below
-    /// every value and the two zeros are equal (16352, Q357's probe).
+    /// every value (16352, Q357's probe). The three keys are 1.0, NaN and -0.0
+    /// and no two of them are equal to `CompareTo`, so the order is determined
+    /// and not left to the algorithm the way two zeros would have been.
+    ///
+    /// (Q357: the first pass read `stride_index` 0, which delegates to
+    /// `ll_list_sort` and never reaches this arm, and closed on
+    /// `assert_eq!(rest.len(), 2)`, which cannot fail because `gather` preserves
+    /// the length. Both are gone.)
     #[test]
     fn float_keys_compare_by_value_with_nan_below() {
         let groups: Vec<LslValue> = vec![
+            LslValue::Int(1),
             LslValue::Float(1.0),
-            LslValue::Int(0),
+            LslValue::Int(2),
             LslValue::Float(f32::NAN),
-            LslValue::Int(0),
+            LslValue::Int(3),
             LslValue::Float(-0.0),
-            LslValue::Int(0),
         ];
-        let out = ll_sort_list_strided(&groups, 2, 0, 1).expect("no refusal");
-        let keys: Vec<LslValue> = out.chunks(2).map(|g| g[0].clone()).collect();
-        let LslValue::Float(first) = keys[0] else {
-            panic!("the NaN key should sort first, got {:?}", keys[0])
-        };
-        assert!(first.is_nan(), "NaN sorts below every value");
-        // -0.0 and 0.0 are equal to CompareTo, so their order is the
-        // algorithm's; what is pinned here is that the NaN is first.
-        let rest: Vec<String> = keys[1..]
-            .iter()
-            .map(|key| match key {
-                LslValue::Float(f) => format!("{f}"),
-                other => format!("{other:?}"),
+        // Index 1, for the reason `the_type_arms_pick_the_rule` gives.
+        let out = ll_sort_list_strided(&groups, 2, 1, 1).expect("no refusal");
+        // The group order is pinned by the payloads, which are ints and compare.
+        // It is not pinned by comparing `out` against a vector holding the NaN:
+        // `LslValue`'s `PartialEq` is derived, so that comparison reaches
+        // `f32::PartialEq` and a NaN is not equal to the same NaN, and the
+        // assertion fails with left and right printing as the same six elements.
+        let payloads: Vec<i32> = out
+            .chunks(2)
+            .map(|group| match &group[0] {
+                LslValue::Int(value) => *value,
+                other => panic!("the payload should be an int, got {other:?}"),
             })
             .collect();
-        assert_eq!(rest.len(), 2);
+        assert_eq!(
+            payloads,
+            vec![2, 3, 1],
+            "the NaN group first, then -0.0 below 1.0, each group whole"
+        );
+        // Each key is then checked on its own: the NaN by `is_nan`, the other
+        // two by value, and the order is 2's group, 3's, 1's.
+        let keys: Vec<&LslValue> = out.chunks(2).map(|group| &group[1]).collect();
+        let LslValue::Float(nan) = keys[0] else {
+            panic!("the first key should be a float, got {:?}", keys[0])
+        };
+        assert!(nan.is_nan(), "NaN sorts below every value, got {nan}");
+        let LslValue::Float(negative_zero) = keys[1] else {
+            panic!("the second key should be a float, got {:?}", keys[1])
+        };
+        assert_eq!(*negative_zero, -0.0, "-0.0 is below 1.0");
+        let LslValue::Float(one) = keys[2] else {
+            panic!("the third key should be a float, got {:?}", keys[2])
+        };
+        assert_eq!(*one, 1.0, "1.0 is above -0.0");
+        // The NaN branch of `compare_to_f32` is what puts NaN first: Rust's
+        // `partial_cmp` answers None for a NaN and an unguarded sort would panic,
+        // so the arm answers Less and Greater by hand. Both directions are
+        // checked because the sort above only ever asks one of them.
+        assert!(
+            net::compare_to_f32(f32::NAN, 1.0) == Ordering::Less
+                && net::compare_to_f32(1.0, f32::NAN) == Ordering::Greater,
+            "the arm answers both directions"
+        );
     }
 
     /// `llListSortStrided` is `llSortListStrided` under the SL name
