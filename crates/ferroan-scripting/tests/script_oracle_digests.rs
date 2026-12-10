@@ -9,7 +9,7 @@
 //! instead of listing the sets, and holds three things: every `<set>.sha256` it
 //! finds must match its recording; every `<set>.txt` that is not a `*-cases.txt`
 //! input must have its `<set>.sha256`; and the count must not fall below the
-//! twenty the tool records. So neither a digest lost from those twenty nor a
+//! twenty-one the tool records. So neither a digest lost from those twenty-one nor a
 //! digest never written at all passes unseen, and no row has to keep a list
 //! here. `verify` adds the other half, failing on any file in the directory no
 //! set writes.
@@ -51,14 +51,15 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The twenty sets the oracle records. The digests split at eleven
+    // The twenty-one sets the oracle records. The digests split at eleven
     // (Q432; timers landed with Q258 before the split), and Q337's `vec` and
     // Q360's three `json*` sets joined before this test was carried onto main;
     // Q361's `json-set` joined with that merge and Q339's `rot` with the next,
-    // which left eighteen on disk including Q418's `ossl`. Q260's `sensors`
-    // and Q345's `numeric` have joined since, so the floor is twenty. A set is
-    // only ever added, so fewer means a digest went missing.
-    assert!(sets >= 20, "found {sets} recording sets");
+    // which left eighteen on disk including Q418's `ossl`. Q260's `sensors`,
+    // Q345's `numeric` and Q363's `listmatch` have joined since — the last with
+    // the merge that carried this row onto current main — so the floor is
+    // twenty-one. A set is only ever added, so fewer means a digest went missing.
+    assert!(sets >= 21, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
