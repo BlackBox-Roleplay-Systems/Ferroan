@@ -65,10 +65,15 @@ using Luau::Executor::kDefaultMemoryLimit;
 
 // ---------------------------------------------------------------------------
 // The pure script functions of P4.F1.7 (Q341). The bodies are Rust, in
-// crates/ferroan-scripting/src/functions/strings.rs, and the C entry the trampolines
-// below call is in crates/ferroan-scripting/src/executor.rs, the D123
-// boundary that marshals the Lua values. The ids and the status codes match
-// the constants in that file.
+// crates/ferroan-scripting/src/functions/strings.rs, and the C entry the
+// trampolines call is in crates/ferroan-scripting/src/executor.rs, the D123
+// boundary that marshals the Lua values. Since Q432b the trampolines, the
+// function ids and the registration are generated: every binding is its own
+// file under src/bindings/, build.rs scans that directory and writes
+// ferroan_bindings.inc under OUT_DIR, and the include where register_pure
+// used to sit carries the enum, the fragments and the generated
+// register_pure. The status codes stay hand-written: they are the call
+// contract, and no binding adds one.
 // ---------------------------------------------------------------------------
 
 /// The argument block, mirroring `FerroanPureArgs` in executor.rs. Up to
@@ -80,29 +85,6 @@ struct FerroanPureArgs {
     int32_t str_count;
     int32_t ints[2];
     int32_t int_count;
-};
-
-/// The function ids, matching `PURE_*` in executor.rs.
-enum : int32_t {
-    FERROAN_PURE_STRING_LENGTH = 0,
-    FERROAN_PURE_TO_UPPER = 1,
-    FERROAN_PURE_TO_LOWER = 2,
-    FERROAN_PURE_GET_SUB_STRING = 3,
-    FERROAN_PURE_DELETE_SUB_STRING = 4,
-    FERROAN_PURE_INSERT_STRING = 5,
-    FERROAN_PURE_STRING_TRIM = 6,
-    FERROAN_PURE_SUB_STRING_INDEX = 7,
-    FERROAN_PURE_REPLACE_SUB_STRING = 8,
-    FERROAN_PURE_CHAR = 9,
-    FERROAN_PURE_ORD = 10,
-    FERROAN_PURE_IW_SUB_STRING_INDEX = 11,
-    FERROAN_PURE_IW_REVERSE_STRING = 12,
-    FERROAN_PURE_IW_CHAR2INT = 13,
-    FERROAN_PURE_IW_INT2CHAR = 14,
-    // The three P4.F1.11 bodies whose answers are .NET's own rules (Q345).
-    FERROAN_PURE_OS_IS_UUID = 15,
-    FERROAN_PURE_IW_VERIFY_TYPE = 16,
-    FERROAN_PURE_OS_UNIX_TIME_TO_TIMESTAMP = 17,
 };
 
 /// The status codes `ferroan_pure_call` returns, matching `PURE_*` in
@@ -1335,206 +1317,17 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
     return 0;
 }
 
-// One entry per LSL function, each marshalling its documented signature.
-// The ids match `PURE_*` in executor.rs.
-
-int ll_string_length(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    return pure_invoke(L, FERROAN_PURE_STRING_LENGTH, args);
-}
-
-int ll_to_upper(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    return pure_invoke(L, FERROAN_PURE_TO_UPPER, args);
-}
-
-int ll_to_lower(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    return pure_invoke(L, FERROAN_PURE_TO_LOWER, args);
-}
-
-int ll_get_substring(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    args.ints[0] = pure_int(L, 2);
-    args.ints[1] = pure_int(L, 3);
-    args.int_count = 2;
-    return pure_invoke(L, FERROAN_PURE_GET_SUB_STRING, args);
-}
-
-int ll_delete_substring(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    args.ints[0] = pure_int(L, 2);
-    args.ints[1] = pure_int(L, 3);
-    args.int_count = 2;
-    return pure_invoke(L, FERROAN_PURE_DELETE_SUB_STRING, args);
-}
-
-int ll_insert_string(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    size_t src_len = 0;
-    args.str[1] = pure_string(L, 3, &src_len);
-    args.str_len[1] = src_len;
-    args.str_count = 2;
-    args.ints[0] = pure_int(L, 2);
-    args.int_count = 1;
-    return pure_invoke(L, FERROAN_PURE_INSERT_STRING, args);
-}
-
-int ll_string_trim(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    args.ints[0] = pure_int(L, 2);
-    args.int_count = 1;
-    return pure_invoke(L, FERROAN_PURE_STRING_TRIM, args);
-}
-
-// One entry for two LSL functions. `llSubStringIndex` imports
-// `ll.SubStringIndex` (the compiler cuts `ll`, LSLCompiler.cpp 2066-2071) and
-// `iwSubStringIndex` imports `iw.iwSubStringIndex` (D167); register_iw binds
-// this same entry there. The arity tells them apart: two arguments are
-// `llSubStringIndex(source, pattern)`, four are
-// `iwSubStringIndex(source, pattern, offset, isCaseSensitive)`.
-// The builtins file declares those signatures, and a call with another
-// count is not a call to either function.
-int ll_substring_index(lua_State *L) {
-    int n = lua_gettop(L);
-    if (n == 2 || n == 4) {
-        FerroanPureArgs args{};
-        size_t len = 0;
-        args.str[0] = pure_string(L, 1, &len);
-        args.str_len[0] = len;
-        size_t pattern_len = 0;
-        args.str[1] = pure_string(L, 2, &pattern_len);
-        args.str_len[1] = pattern_len;
-        args.str_count = 2;
-        if (n == 4) {
-            args.ints[0] = pure_int(L, 3);
-            args.ints[1] = pure_int(L, 4);
-            args.int_count = 2;
-            return pure_invoke(L, FERROAN_PURE_IW_SUB_STRING_INDEX, args);
-        }
-        return pure_invoke(L, FERROAN_PURE_SUB_STRING_INDEX, args);
-    }
-    luaL_error(L, "SubStringIndex takes two or four arguments");
-    return 0;
-}
-
-int ll_replace_substring(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    size_t pattern_len = 0;
-    args.str[1] = pure_string(L, 2, &pattern_len);
-    args.str_len[1] = pattern_len;
-    size_t replacement_len = 0;
-    args.str[2] = pure_string(L, 3, &replacement_len);
-    args.str_len[2] = replacement_len;
-    args.str_count = 3;
-    args.ints[0] = pure_int(L, 4);
-    args.int_count = 1;
-    return pure_invoke(L, FERROAN_PURE_REPLACE_SUB_STRING, args);
-}
-
-int ll_char(lua_State *L) {
-    FerroanPureArgs args{};
-    args.ints[0] = pure_int(L, 1);
-    args.int_count = 1;
-    return pure_invoke(L, FERROAN_PURE_CHAR, args);
-}
-
-int ll_ord(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    args.ints[0] = pure_int(L, 2);
-    args.int_count = 1;
-    return pure_invoke(L, FERROAN_PURE_ORD, args);
-}
-
-int ll_reverse_string(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    return pure_invoke(L, FERROAN_PURE_IW_REVERSE_STRING, args);
-}
-
-int ll_char2int(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    args.ints[0] = pure_int(L, 2);
-    args.int_count = 1;
-    return pure_invoke(L, FERROAN_PURE_IW_CHAR2INT, args);
-}
-
-int ll_int2char(lua_State *L) {
-    FerroanPureArgs args{};
-    args.ints[0] = pure_int(L, 1);
-    args.int_count = 1;
-    return pure_invoke(L, FERROAN_PURE_IW_INT2CHAR, args);
-}
-
 void pure_set(lua_State *L, const char *name, int (*fn)(lua_State *)) {
     lua_pushcfunction(L, fn, name);
     lua_rawsetfield(L, -2, name);
 }
 
-// Registers the stripped names the LSL compiler imports on a table: the
-// eleven `ll` functions of P4.F1.7 and the four `iw` functions whose LSL
-// names strip to the same shape (`SubStringIndex` is the dispatch entry).
-void register_pure(lua_State *L, const char *table) {
-    lua_getglobal(L, table);
-    if (lua_istable(L, -1)) {
-        pure_set(L, "StringLength", ll_string_length);
-        pure_set(L, "ToUpper", ll_to_upper);
-        pure_set(L, "ToLower", ll_to_lower);
-        pure_set(L, "GetSubString", ll_get_substring);
-        pure_set(L, "DeleteSubString", ll_delete_substring);
-        pure_set(L, "InsertString", ll_insert_string);
-        pure_set(L, "StringTrim", ll_string_trim);
-        pure_set(L, "SubStringIndex", ll_substring_index);
-        pure_set(L, "ReplaceSubString", ll_replace_substring);
-        pure_set(L, "Char", ll_char);
-        pure_set(L, "Ord", ll_ord);
-        pure_set(L, "ReverseString", ll_reverse_string);
-        pure_set(L, "Char2Int", ll_char2int);
-        pure_set(L, "Int2Char", ll_int2char);
-    }
-    lua_pop(L, 1);
-}
+// The generated host bindings of Q432b: the function ids, the trampolines
+// from src/bindings/ and register_pure, from the one marker scan build.rs
+// runs. A binding row adds a file under src/bindings/ and edits nothing
+// here; the file is regenerated under OUT_DIR whenever the scan's inputs
+// change.
+#include "ferroan_bindings.inc"
 
 // The F1.2 integer conversion and modular power family (Q336). Phlox at
 // Pin10 7dbaf74dd6 declares the four at LSLSystemAPI.cs 1377-1379 and
@@ -1737,11 +1530,14 @@ void register_intconv(lua_State *L, const char *table) {
 }
 
 // The `iw` table of D124. The engine does not create it; this makes it, with
-// the four `iw` functions of P4.F1.7, each under two keys: the cut name SLua
-// scripts call (`iw.ReverseString`), and the full name the patched LSL
-// compiler imports (`iw.iwReverseString`, D167), so an LSL call reaches the
-// body and not register_ossl's placeholder. `SubStringIndex` is the same
-// arity-dispatch entry the `ll` table carries.
+// the four `iw` functions of P4.F1.7 and the one of P4.F1.11 whose marker
+// carries the `IW_` prefix, each under two keys: the cut name SLua scripts
+// call (`iw.ReverseString`), and the full name the patched LSL compiler
+// imports (`iw.iwReverseString`, D167), so an LSL call reaches the body and
+// not register_ossl's placeholder. `SubStringIndex` is the same
+// arity-dispatch entry the `ll` table carries. Q345's other two `iw*` names,
+// `iwClampInt` and `iwClampFloat`, are arithmetic bodies with no marker, so
+// `register_numeric` carries their two keys.
 void register_iw(lua_State *L) {
     lua_getglobal(L, "iw");
     if (!lua_istable(L, -1)) {
@@ -1758,6 +1554,8 @@ void register_iw(lua_State *L) {
     pure_set(L, "iwReverseString", ll_reverse_string);
     pure_set(L, "iwChar2Int", ll_char2int);
     pure_set(L, "iwInt2Char", ll_int2char);
+    pure_set(L, "VerifyType", iw_verify_type);
+    pure_set(L, "iwVerifyType", iw_verify_type);
     lua_setglobal(L, "iw");
 }
 
@@ -2147,11 +1945,16 @@ void populate_vector(IEnvironment &, lua_State *L) {
 // parser, a culture, a format — is Rust, in `src/functions/numeric.rs`, and
 // reaches the script through the pure boundary above; a body that is
 // arithmetic is here. The three Rust ones are osIsUUID, iwVerifyType and
-// osUnixTimeToTimestamp. The recording is
-// `fixtures/script-oracle/numeric.txt`, and the rules the probe against the
-// runtime the pin runs on settled — the saturating `(int)` cast, the NaN bits
-// `Math.Max` and `Math.Min` answer, and `Math.Round`'s scale-round-unscale —
-// are in `docs/found/Q345.md`.
+// osUnixTimeToTimestamp, and since Q432b their three trampolines are not in
+// this file either: each is its own file under `src/bindings/` with one
+// marker line carrying the id (34500, 34501 and 34502, this row's block),
+// and build.rs generates the enum, the registration and the Rust dispatch
+// from the scan, so this row lists no id here. The eight arithmetic bodies
+// stay below: a marker describes a body that crosses into Rust, and these do
+// not. The recording is `fixtures/script-oracle/numeric.txt`, and the rules
+// the probe against the runtime the pin runs on settled — the saturating
+// `(int)` cast, the NaN bits `Math.Max` and `Math.Min` answer, and
+// `Math.Round`'s scale-round-unscale — are in `docs/found/Q345.md`.
 //
 // Two widths the row's floats cross are kept as the pin writes them. The
 // scalar `osApproxEquals` compares in double, because `1.0e-6` is a C# double
@@ -2574,50 +2377,30 @@ int iw_clamp_float_entry(lua_State *L) {
     return 1;
 }
 
-// The three bodies whose answers are .NET's own rules, over the pure boundary
-// P4.F1.7 built. `osIsUUID` is `UUID.TryParse ? 1 : 0` (12340-12343);
-// `iwVerifyType` is the type switch at 18350-18377; `osUnixTimeToTimestamp`
-// is `Util.ToDateTime(time).ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ")`
-// (12568-12571). None of the three is gated.
-int os_is_uuid(lua_State *L) {
-    size_t len = 0;
-    FerroanPureArgs args{};
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    return pure_invoke(L, FERROAN_PURE_OS_IS_UUID, args);
-}
-
-int iw_verify_type(lua_State *L) {
-    size_t len = 0;
-    FerroanPureArgs args{};
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    args.ints[0] = pure_int(L, 2);
-    args.int_count = 1;
-    return pure_invoke(L, FERROAN_PURE_IW_VERIFY_TYPE, args);
-}
-
-int os_unix_time_to_timestamp(lua_State *L) {
-    FerroanPureArgs args{};
-    args.ints[0] = pure_int(L, 1);
-    args.int_count = 1;
-    return pure_invoke(L, FERROAN_PURE_OS_UNIX_TIME_TO_TIMESTAMP, args);
-}
-
+// The three bodies whose answers are .NET's own rules — `osIsUUID`
+// (12340-12343), `iwVerifyType` (the type switch at 18350-18377) and
+// `osUnixTimeToTimestamp` (`Util.ToDateTime(time).ToString(
+// "yyyy-MM-ddTHH:mm:ss.fffffffZ")`, 12568-12571) — have their trampolines in
+// `src/bindings/is_uuid.cpp`, `src/bindings/verify_type.cpp` and
+// `src/bindings/unix_time_to_timestamp.cpp`, each with the marker line that
+// generates its id. None of the three is gated. They are named here only
+// because `register_numeric` below binds them.
+//
 // The row's eleven names into the two tables the patched compiler imports
 // from (D167, Q418): the `os*` names on `ossl` and the `iw*` names on `iw`,
 // each under its full name. `register_ossl` runs after these and keeps a name
 // a row has already bound, so the eleven keep their bodies and every other
 // declared name keeps its placeholder.
 //
-// The three `iw*` names also go on under the cut name SLua scripts call, the
-// two keys per body Q341's four carry (D124, D167): a compiled LSL call
-// reaches `iw.iwClampInt`, a scheduled script written in SLua reaches
+// The two `iw*` arithmetic names also go on under the cut name SLua scripts
+// call, the two keys per body Q341's four carry (D124, D167): a compiled LSL
+// call reaches `iw.iwClampInt`, a scheduled script written in SLua reaches
 // `iw.ClampInt`, and both must find the body rather than nil. The `iw` table
 // is Ferroan's own — the engine does not create it, `register_iw` does — so
-// these three keys are additive and no compiled call reads them.
+// these two keys are additive and no compiled call reads them. The third,
+// `iwVerifyType`, is not here: its marker carries the `IW_` prefix, so
+// `register_iw` carries both of its keys beside Q341's four, and
+// `tests/bindings_generated.rs` ties that hand-written list to the markers.
 //
 // `osApproxEquals` is one entry for its six forms: the compiler picked the
 // form and the call reaches the name, so the body reads the form off the
@@ -2650,14 +2433,13 @@ void register_numeric(lua_State *L) {
     bind_numeric(L, "ossl", "osUnixTimeToTimestamp", os_unix_time_to_timestamp);
     bind_numeric(L, "iw", "iwClampInt", iw_clamp_int_entry);
     bind_numeric(L, "iw", "iwClampFloat", iw_clamp_float_entry);
-    bind_numeric(L, "iw", "iwVerifyType", iw_verify_type);
-    // The same three bodies under the cut name an SLua script calls them by,
+    // The same two bodies under the cut name an SLua script calls them by,
     // beside the full name the patched compiler imports (D124, D167). Without
     // these a scheduled script's `iw.ClampInt(1, 0, 2)` reads nil and the call
-    // faults, which is what Q341's four keys already prevent.
+    // faults, which is what Q341's four keys already prevent. `iwVerifyType`
+    // carries both of its keys in `register_iw`, beside those four.
     bind_numeric(L, "iw", "ClampInt", iw_clamp_int_entry);
     bind_numeric(L, "iw", "ClampFloat", iw_clamp_float_entry);
-    bind_numeric(L, "iw", "VerifyType", iw_verify_type);
 }
 
 // The F1.11 family installs where the other families do: at the

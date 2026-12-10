@@ -574,9 +574,12 @@ fn a_scheduled_script_sees_the_phlox_numeric_values() {
 }
 
 /// The three `iw*` bodies through the other key: the cut name an SLua script
-/// calls them by, which `register_numeric` binds beside the full name the
-/// patched compiler imports (D124, D167). The test above drives the full name
-/// only, so this is the key nothing else reaches, and a key that is not there
+/// calls them by, which the shim binds beside the full name the patched
+/// compiler imports (D124, D167) — `register_iw` for `VerifyType`, whose
+/// marker carries the `IW_` prefix, and `register_numeric` for the two
+/// arithmetic `iwClamp*` bodies, which have no marker. The test above drives
+/// the full name only, so this is the key nothing else reaches, and a key
+/// that is not there
 /// is not a wrong answer but a fault: `iw.ClampInt` reads nil, and calling it
 /// stops the script. Each name's type is therefore printed and asserted before
 /// the count is compared, and each call is guarded by its own type, so a
