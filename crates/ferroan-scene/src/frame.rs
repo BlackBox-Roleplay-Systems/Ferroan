@@ -6950,7 +6950,10 @@ impl Scene {
     /// arriving `CreateObject` (Q78). The gates run in the pin's order, the
     /// group places and commits over the runtime layer (Q71), and the answer
     /// is the bool `RespondWithBool` posts back; every refusal keeps the
-    /// sending region's source (`EntityTransferModule.cs` 2978–2988).
+    /// sending region's source (`EntityTransferModule.cs` 2978–2988). One
+    /// gate has no pin counterpart: the region's object bound, spent before
+    /// the commit as every other runtime add path spends it (D42;
+    /// docs/found/Q71.md records the duplicate path's).
     ///
     /// Four divergences the pin does not have a Ferroan counterpart for:
     /// the estate-ban gates (`EntityTransferModule.cs` 3073–3079,
@@ -7056,6 +7059,25 @@ impl Scene {
         {
             log::warn!(
                 "ferroan-scene: the scene graph already contains object {} {}; refused",
+                root.name,
+                root.uuid
+            );
+            return IncomingCreateOutcome::Refused;
+        }
+
+        // The region's object bound has no C# counterpart — the pin checks
+        // no capacity on its incoming path — but it is Ferroan's documented
+        // bound (D42, docs/LIMITS.md), and every other runtime add path
+        // spends it before it commits: a rez takes room for its parts and a
+        // duplicate counts its whole prim list (docs/found/Q71.md). An
+        // arriving group counts its whole part list the same way, refused
+        // before any local id is drawn, so the refusal keeps the sending
+        // region's source. The linkset bound needs no gate here: the reader
+        // that parsed the group already refused one past
+        // `region.linkset-prims` (`accept_parts` in xml_read.rs).
+        if !self.objects.room_for(parts.len() as u64, "cross-in") {
+            log::warn!(
+                "ferroan-scene: refused arriving object {}({}): the region's prims are at their bound; the source keeps it",
                 root.name,
                 root.uuid
             );

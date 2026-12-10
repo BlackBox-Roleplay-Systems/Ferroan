@@ -402,3 +402,60 @@ fn the_arrived_group_reaches_the_backup_where_it_stands() {
         );
     }
 }
+
+#[test]
+fn an_arriving_group_past_the_region_bound_is_refused_and_commits_nothing() {
+    // The region's object bound (D42, docs/LIMITS.md) is Ferroan's own: the
+    // pin checks no capacity on its incoming path, as no pin path does.
+    // Every other runtime add path spends the bound before it commits — the
+    // rez paths take room for their parts and a duplicate counts its whole
+    // prim list (docs/found/Q71.md) — and an arriving group counts its whole
+    // part list the same way, refused before any local id is drawn.
+    let frame = link_test_frame(link_parcels(OWNER), vec![]);
+    let (_viewer_id, feed, _seeds) = attach(&frame, Uuid::from_u128(503));
+    let _ = wire_fulls_and_kills(&feed);
+    let hits = || crate::parcels::limit_hits("region.objects", "refuse");
+
+    // The bound is strict: the group goes in when the kept prims plus its
+    // part list land on the cap, and comes out when they would pass it.
+    frame.objects.set_object_cap(2);
+    let before = hits();
+    assert_eq!(
+        create(
+            &frame,
+            arriving(0x7880, 0x7881, OWNER, [248.0, 128.0, 40.0])
+        ),
+        IncomingCreateOutcome::Added,
+        "kept prims plus the group at exactly the cap has room"
+    );
+    let mut landed = frame.objects.runtime_ids();
+    landed.sort_unstable();
+    assert_eq!(landed.len(), 2);
+
+    assert_eq!(
+        create(
+            &frame,
+            arriving(0x7882, 0x7883, OWNER, [248.0, 128.0, 40.0])
+        ),
+        IncomingCreateOutcome::Refused
+    );
+    // The refusal counter is process-global and another test's bound refusal
+    // can land between the two reads, so this asserts "went up", as the
+    // duplicate bound test does; the exact behaviour is asserted below.
+    assert!(hits() > before, "the refusal reports the bound");
+    let mut runtime = frame.objects.runtime_ids();
+    runtime.sort_unstable();
+    assert_eq!(runtime, landed, "the refused group commits nothing");
+
+    // The refusal left the path working: with room again the next group in.
+    frame
+        .objects
+        .set_object_cap(crate::objects::MAX_REGION_OBJECTS);
+    assert_eq!(
+        create(
+            &frame,
+            arriving(0x7884, 0x7885, OWNER, [248.0, 128.0, 40.0])
+        ),
+        IncomingCreateOutcome::Added
+    );
+}
