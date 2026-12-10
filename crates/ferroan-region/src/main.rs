@@ -7369,4 +7369,157 @@ mod tests {
         );
         harness.finish().await.unwrap();
     }
+
+    /// `[Sounds] MaxDistance` and `RegionInfo.RegionHandle` reach the frame only
+    /// through `load_terrain`, and every frame test installs both by calling
+    /// `TerrainFrame::set_sound` itself, so dropping that call would leave the
+    /// suite green while the distance fell back to the 100 m default and the
+    /// handle to 0. This drives `load_terrain` over the seeded store and reads
+    /// both back out of one `TriggerSoundLimited`: the cut-off is the configured
+    /// 42.5 m and not 100, and the packet carries the configured handle.
+    /// `TriggerSoundLimited` reads no `SoundRadius`, so the stored part's 0 is
+    /// not in the way.
+    #[tokio::test]
+    async fn load_terrain_installs_the_sounds_distance_and_the_region_handle() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-sound");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+
+        let mut server = Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        server.set("DatabaseService", "StorageProvider", "SQLite");
+        server.set("DatabaseService", "ConnectionString", &connection);
+        server.set("Sounds", "MaxDistance", "42.5");
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\nExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            config.sound_max_distance, 42.5,
+            "the ini reached the config"
+        );
+        let handle = config.handle();
+        assert_ne!(handle, 0, "Location gives a non-zero handle");
+        assert!(
+            config.object_store.is_some(),
+            "the store reached the config"
+        );
+
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+        let part = &frame.stored_groups()[0].parts[0];
+        let at = part.group_position;
+        let prim = part.uuid;
+
+        // One viewer inside the configured distance and one past it. `arrive` is
+        // what gives a posted pose the actor that makes it a root.
+        let agents = [
+            (Uuid::from_u128(0x710), at[0] + 20.0),
+            (Uuid::from_u128(0x711), at[0] + 45.0),
+        ];
+        let mut feeds = Vec::new();
+        for (agent, x) in agents {
+            let feed = frame.new_feed();
+            frame
+                .attach(
+                    agent,
+                    ferroan_scene::ViewerLink {
+                        feed: Arc::clone(&feed),
+                        seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                        look: Arc::new(ferroan_scene::AvatarLook {
+                            first_name: "Sound".to_owned(),
+                            last_name: "Resident".to_owned(),
+                            title: String::new(),
+                            visual_params: vec![1],
+                            texture: vec![4],
+                            height: 1.9,
+                            hover: 0.0,
+                        }),
+                        teleport_flags: 1 << 7,
+                        rights: ferroan_scene::DeleteRights::default(),
+                        viewer_god: false,
+                    },
+                )
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            let pose = ferroan_scene::Presence {
+                position: [x, at[1], at[2]],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0, 0.0, 0.0],
+                control_flags: 0,
+                draw_distance: 255.0,
+            };
+            frame
+                .post_login(agent, pose, Uuid::nil())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            frame
+                .arrive(agent, pose, [1.0, 0.0, 0.0])
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            feeds.push((agent, feed));
+        }
+
+        frame
+            .trigger_sound_limited(ferroan_scene::sound::TriggerSoundLimited {
+                object_id: prim,
+                sound: Uuid::from_u128(0x610),
+                volume: 0.8,
+                min: [at[0] - 200.0, at[1] - 200.0, at[2] - 200.0],
+                max: [at[0] + 200.0, at[1] + 200.0, at[2] + 200.0],
+            })
+            .unwrap();
+        // A round trip through the frame thread, so the trigger above has been
+        // served by the time it answers.
+        let placed = frame
+            .chat_positions(&agents.iter().map(|(agent, _)| *agent).collect::<Vec<_>>())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        for (agent, x) in agents {
+            let found = *placed
+                .get(&agent)
+                .unwrap_or_else(|| panic!("{agent}: not a logged-in presence"));
+            assert_eq!(found, [x, at[1], at[2]], "{agent}: the pose moved");
+        }
+
+        let mut heard = Vec::new();
+        for (agent, feed) in &feeds {
+            for packet in feed.take_avatar_packets(usize::MAX) {
+                if let ferroan_scene::AvatarPacket::TriggeredSound(sound) = packet {
+                    heard.push((*agent, sound));
+                }
+            }
+        }
+        assert_eq!(
+            heard.len(),
+            1,
+            "only the presence inside the configured 42.5 m is served, got {heard:?}"
+        );
+        let (served, packet) = &heard[0];
+        assert_eq!(*served, agents[0].0, "the farther presence was served");
+        assert_eq!(packet.sound_id, Uuid::from_u128(0x610));
+        assert_eq!(
+            packet.handle, handle,
+            "the frame carries RegionInfo.RegionHandle, not 0"
+        );
+        assert_eq!(packet.position, part.group_position);
+    }
 }

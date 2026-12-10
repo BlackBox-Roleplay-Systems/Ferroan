@@ -5696,9 +5696,8 @@ fn the_triggered_sound_packet_is_the_pinned_bytes() {
             case["flags"].as_i64().expect("number"),
             "{name}: the flag byte differs from the pin's"
         );
-        assert_eq!(
-            case["zerocoded"].as_bool().expect("boolean"),
-            false,
+        assert!(
+            !case["zerocoded"].as_bool().expect("boolean"),
             "{name}: the recording says zero-coded"
         );
         assert_eq!(
