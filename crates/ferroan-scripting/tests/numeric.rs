@@ -45,8 +45,8 @@ use std::time::Duration;
 
 use ferroan_config::Config;
 use ferroan_scripting::{
-    CHANGED_REGION_START, EngineLayout, HostSay, OsslGate, RegionNote, RegionSink, ScheduleError,
-    ScriptThread, StartRouting,
+    CHANGED_REGION_START, EngineLayout, HostSay, OsslGate, RanEvent, RegionNote, RegionSink,
+    ScheduleError, ScriptThread, StartRouting,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -319,6 +319,23 @@ fn notes(rx: &mpsc::Receiver<RegionNote>) -> Vec<RegionNote> {
     out
 }
 
+/// The ran-event traces one start left, in order. Q240's timer row added the
+/// note: a region start that completed events hands them to the sink beside its
+/// says (`hand_ran`, `crates/ferroan-scripting/src/thread.rs` 1134-1138), so a
+/// test written before it that allowed says alone fails on a note main's own
+/// drive makes. The three tests below compare this against the state entry
+/// alone and then exclude every other kind of note, which is what keeps their
+/// point — that nothing stopped the script — intact.
+fn ran_events(notes: &[RegionNote]) -> Vec<Vec<RanEvent>> {
+    notes
+        .iter()
+        .filter_map(|note| match note {
+            RegionNote::Ran(events) => Some(events.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn says(notes: &[RegionNote]) -> Vec<HostSay> {
     notes
         .iter()
@@ -496,9 +513,21 @@ fn a_region_start_sees_the_phlox_numeric_values() {
         Ok(other) => panic!("the sink got {other:?}"),
         Err(error) => panic!("no say note arrived: {error}"),
     }
-    if let Ok(note) = rx.recv_timeout(SETTLE) {
-        panic!("a note arrived inside the settle window: {note:?}");
+    // The window may carry the drive's ran-event trace and nothing else: no
+    // second trace, no fault, no kill. The events are the state entry alone,
+    // the generated script carrying no other handler for the start to run.
+    let mut traces: Vec<Vec<RanEvent>> = Vec::new();
+    while let Ok(note) = rx.recv_timeout(SETTLE) {
+        match note {
+            RegionNote::Ran(events) => traces.push(events),
+            other => panic!("a note arrived inside the settle window: {other:?}"),
+        }
     }
+    assert_eq!(
+        traces,
+        vec![vec![RanEvent::StateEntry]],
+        "the start's ran events are not the state entry alone"
+    );
     assert!(
         worker.region_state(item).unwrap().is_some(),
         "the finished start stays held"
@@ -794,9 +823,23 @@ fn the_wrong_gate_key_does_not_stop_os_max() {
     let (result, notes) = start(&worker, 0x3450_0013, Uuid::nil(), source.as_bytes());
     result.unwrap();
     assert_eq!(says(&notes), section.says, "the says are not the pin's");
+    // The start hands the pin's says and the events it ran, and nothing
+    // else. The ran note is Q240's timer row: a region start that completed
+    // events hands them as `RegionNote::Ran` beside the says, so the
+    // exclusion below is that no `Fault` and no `Killed` accompanies them,
+    // which is what this section's own point means: the gate stops nothing
+    // here. The events are the state entry alone: the script's whole work
+    // sits inside it and the start stays `Waiting`.
+    assert_eq!(
+        ran_events(&notes),
+        vec![vec![RanEvent::StateEntry]],
+        "the max-other-key start's ran events are not the state entry alone: {notes:?}"
+    );
     assert!(
-        notes.iter().all(|note| matches!(note, RegionNote::Says(_))),
-        "the start left a note other than says: {notes:?}"
+        notes
+            .iter()
+            .all(|note| matches!(note, RegionNote::Says(_) | RegionNote::Ran(_))),
+        "the max-other-key start left a note other than the pin's says and its ran events: {notes:?}"
     );
     worker.stop().unwrap();
 }
@@ -842,9 +885,23 @@ fn the_master_switch_does_not_stop_the_ungated_names() {
     let (result, notes) = start(&worker, 0x3450_0016, Uuid::nil(), source.as_bytes());
     result.unwrap();
     assert_eq!(says(&notes), section.says, "the says are not the pin's");
+    // The start hands the pin's says and the events it ran, and nothing
+    // else. The ran note is Q240's timer row: a region start that completed
+    // events hands them as `RegionNote::Ran` beside the says, so the
+    // exclusion below is that no `Fault` and no `Killed` accompanies them,
+    // which is what this section's own point means: the gate stops nothing
+    // here. The events are the state entry alone: the script's whole work
+    // sits inside it and the start stays `Waiting`.
+    assert_eq!(
+        ran_events(&notes),
+        vec![vec![RanEvent::StateEntry]],
+        "the ungated-off start's ran events are not the state entry alone: {notes:?}"
+    );
     assert!(
-        notes.iter().all(|note| matches!(note, RegionNote::Says(_))),
-        "the start left a note other than says: {notes:?}"
+        notes
+            .iter()
+            .all(|note| matches!(note, RegionNote::Says(_) | RegionNote::Ran(_))),
+        "the ungated-off start left a note other than the pin's says and its ran events: {notes:?}"
     );
     worker.stop().unwrap();
 }
