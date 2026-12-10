@@ -5784,12 +5784,13 @@ int capture_print(lua_State *L) {
 }
 
 // A quanta script sees the memory functions, the F1.2, F1.3, F1.5 and F1.9
-// families, the P4.F1.7 pure string bindings and the five JSON functions of
-// P4.F2.6 and P4.F2.7 (Q360, Q361) too: the scheduled scripts run the same
+// families, the P4.F1.7 pure string bindings, the three list sorts of
+// P4.F2.4 (Q357) and the five JSON functions of P4.F2.6 and P4.F2.7
+// (Q360, Q361) too: the scheduled scripts run the same
 // fifteen functions on `ll` and the four `iw` names the default script's
 // environment carries (populate_say), resolve `ll.Floor`, `ll.VecMag`,
 // `ll.Rot2Axis` and the rest the same way (Q336, Q337, Q339), and resolve
-// every JSON getter and setter the same way. Both quanta entries
+// every JSON getter, setter and list sort the same way. Both quanta entries
 // (`ferroan_executor_run_quanta` and `ferroan_executor_quanta_open`, which
 // the scheduled `begin_script`/`resume_script` sessions build on) cover the
 // scheduled entry from this one install. The say functions stay out: the
