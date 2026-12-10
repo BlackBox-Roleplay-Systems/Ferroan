@@ -1225,11 +1225,19 @@ void populate_json(lua_State *L) {
 // element, so the recording carries none and docs/found/Q357.md records the
 // divergence rather than reproducing it.
 //
-// Every error path leaves the marshalling scope before it raises. luaL_error
-// unwinds with longjmp, which does not run a C++ destructor, so a vector or a
-// deque still holding its buffers when one is raised leaks them; scoping the
-// two and raising after the scope closes keeps that to the one path where the
-// buffers are already gone.
+// A raise unwinds with longjmp, which does not run a C++ destructor, so a
+// vector or a deque still holding its buffers when one is raised leaks them.
+// `sort_call` scopes its two and runs every raise this row's own code makes
+// after the scope closes — the trailing `luaL_error`, and `push_list_block`,
+// which raises on the index cap, on `luaL_checkstack` and on an allocation
+// inside `lua_createtable` — so neither leaves a buffer behind. What that
+// cannot cover is the marshalling itself: `marshal_sort_list` calls
+// `luaL_checktype`, `luaL_checkstack` and the element readers, all of which can
+// raise while the two are alive, and a raise there leaks whatever it had
+// copied. Those need a stack exhaustion or an allocation failure. The complete
+// fix is a protected call around the marshalling, so a Lua error returns instead
+// of unwinding through C++ frames, and that is a change to every boundary in
+// this file rather than to this one; docs/found/Q357.md records it.
 
 /// The integer argument reader the pure-function entries below share, defined
 /// with the other readers further down. Declared here because the sort
@@ -1452,6 +1460,13 @@ int sort_call(lua_State *L, const char *which, int stride_index, bool strided) {
     char err[512];
     err[0] = '\0';
     int32_t status = FERROAN_LIST_SORT_INTERNAL;
+    // The block is declared out here so the push can run after the scope closes.
+    // `push_list_block` raises three ways — the index cap, `luaL_checkstack`, an
+    // allocation inside `lua_createtable` — and a raise longjmps past every C++
+    // destructor, so it must not run while `values` and `texts` are alive. The
+    // block itself is heap storage the Rust side owns and frees, not a
+    // destructor, so declaring it out loses nothing.
+    FerroanListBlock *block = nullptr;
     {
         std::vector<FerroanListElement> values;
         std::deque<std::string> texts;
@@ -1459,7 +1474,6 @@ int sort_call(lua_State *L, const char *which, int stride_index, bool strided) {
             // The entries bound refused the list and reported it in Rust.
             std::snprintf(err, sizeof(err), "%s: the list is past the entry bound", which);
         } else {
-            FerroanListBlock *block = nullptr;
             status = strided
                            ? ferroan_list_sort_strided(
                                  values.empty() ? nullptr : values.data(), values.size(), stride,
@@ -1467,19 +1481,23 @@ int sort_call(lua_State *L, const char *which, int stride_index, bool strided) {
                            : ferroan_list_sort(values.empty() ? nullptr : values.data(),
                                                values.size(), stride, ascending, &block, err,
                                                sizeof(err));
-            if (status == FERROAN_LIST_SORT_OK && block != nullptr) {
-                push_list_block(L, block);
-                ferroan_list_block_free(block);
-                return 1;
-            }
-            ferroan_list_block_free(block);
-            if (err[0] == '\0') {
+            if (err[0] == '\0' && !(status == FERROAN_LIST_SORT_OK && block != nullptr)) {
                 std::snprintf(err, sizeof(err), "%s failed", which);
             }
         }
-        // The scope closes here, so the two containers are destroyed before the
-        // raise below unwinds past them.
+        // The scope closes here, so the two containers are destroyed before
+        // anything below raises past them.
     }
+    if (status == FERROAN_LIST_SORT_OK && block != nullptr) {
+        push_list_block(L, block);
+        // A raise inside `push_list_block` skips this free, which is the one
+        // buffer the scoping above cannot reach; the block is bounded by the
+        // entry count the same bound charged, and the script has stopped.
+        ferroan_list_block_free(block);
+        return 1;
+    }
+    // Null does nothing, so the refused-at-the-bound path needs no guard.
+    ferroan_list_block_free(block);
     luaL_error(L, "%s", err);
     return 0;
 }
