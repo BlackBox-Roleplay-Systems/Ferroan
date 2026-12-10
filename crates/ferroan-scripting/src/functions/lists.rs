@@ -145,8 +145,10 @@ pub enum ListSortError {
     /// catch turns into a stopped script
     /// (`PhloxExecutionScheduler.cs` 1442-1452). [`super::dotnet_sort`] reports
     /// the same refusal instead of indexing past the slice, because a Rust panic
-    /// cannot cross the executor's FFI. The field is the runtime's wording,
-    /// which is what the shout carries.
+    /// cannot cross the executor's FFI. The field is the text the boundary
+    /// writes into the throw, and it is a Ferroan explanation of the refusal
+    /// rather than the pin's `ArgumentException` text: no fixture carries the
+    /// runtime's wording, and docs/found/Q357.md records that.
     BadComparer { message: String },
 }
 
@@ -444,19 +446,38 @@ mod tests {
         };
 
         let got = payloads_of(&sorted);
+        // Both sides sorted the same way, or the check compares a lexicographic
+        // order against the input's numeric one and can never pass.
         let mut sorted_payloads = got.clone();
         sorted_payloads.sort();
-        assert_eq!(sorted_payloads, payloads, "every payload survived the sort");
+        let mut input_payloads = payloads.clone();
+        input_payloads.sort();
+        assert_eq!(
+            sorted_payloads, input_payloads,
+            "every payload survived the sort"
+        );
         assert_ne!(got, payloads, "a stable sort would answer the input order");
     }
 
     /// A stride that does not divide the length drops the tail (16163,
-    /// 16184-16187): seven elements at stride 2 answer six.
+    /// 16184-16187): seven elements at stride 2 answer six. The sort is over
+    /// whole chunks, so the tail element is gone and the three chunks are ordered
+    /// by their own first element — 5, 7, 9 — and not by their elements sorted
+    /// between themselves. `sort_ragged_tail_dropped` in
+    /// `fixtures/script-oracle/sort.txt` is the pin's answer to this exact input,
+    /// `6|5|2|7|3|9|1`.
+    ///
+    /// (Q357: expected `[1, 2, 3, 5, 7, 8]` at the first pass, which is neither
+    /// the chunk order nor the input without its tail.)
     #[test]
     fn a_ragged_stride_drops_the_tail() {
         let src = ints(&[7, 3, 9, 1, 5, 2, 8]);
         let out = ll_list_sort(&src, 2, 1).expect("no refusal");
-        assert_eq!(out, ints(&[1, 2, 3, 5, 7, 8]), "the last 8 is dropped");
+        assert_eq!(
+            out,
+            ints(&[5, 2, 7, 3, 9, 1]),
+            "the chunks in key order, and the 8 dropped"
+        );
     }
 
     /// A stride under 1 becomes 1 (16161), and a stride wider than the source
@@ -551,17 +572,31 @@ mod tests {
             src,
             "a length that is not a whole number of strides is unchanged"
         );
+        // The index guards need a length that is a whole number of strides: the
+        // ragged check at 16330 runs before the index is read, so a bad index
+        // over a ragged length answers the source and not the empty list.
+        let whole = ints(&[1, 2, 3, 4, 5, 6]);
         assert_eq!(
-            ll_sort_list_strided(&src, 3, 5, 1).expect("no refusal"),
+            ll_sort_list_strided(&whole, 3, 3, 1).expect("no refusal"),
             Vec::<LslValue>::new(),
-            "an index at or past the stride is empty"
+            "an index at the stride is empty"
         );
         assert_eq!(
-            ll_sort_list_strided(&src, 3, -4, 1).expect("no refusal"),
+            ll_sort_list_strided(&whole, 3, -4, 1).expect("no refusal"),
             Vec::<LslValue>::new(),
             "an index past -stride is empty"
         );
-        // Index 0 delegates, so ascending 2 ascends here and not at index 1.
+        // A bad index over a ragged length is the source, because 16330 answers
+        // first. `strided_ragged_length_unchanged` and
+        // `strided_index_at_the_stride` in the recording are the pin's two halves.
+        assert_eq!(
+            ll_sort_list_strided(&src, 3, 5, 1).expect("no refusal"),
+            src,
+            "the ragged check answers before the index is read"
+        );
+        // Index 0 delegates, so ascending 2 ascends here and not at index 1. The
+        // chunks are (3,1) and (1,2), whose keys 3 and 1 sort to 1 and 3, and the
+        // answer is each chunk whole: 1,2,3,1.
         let pairs: Vec<LslValue> = vec![
             LslValue::Int(3),
             LslValue::Int(1),
@@ -572,9 +607,9 @@ mod tests {
             ll_sort_list_strided(&pairs, 2, 0, 2).expect("no refusal"),
             vec![
                 LslValue::Int(1),
-                LslValue::Int(1),
                 LslValue::Int(2),
-                LslValue::Int(3)
+                LslValue::Int(3),
+                LslValue::Int(1)
             ],
             "index 0 delegates to llListSort, which ascends on any non-zero"
         );
@@ -593,15 +628,19 @@ mod tests {
             LslValue::Int(7),
         ];
         // -1 of stride 2 is index 1: sort by the second element, ascending 1.
+        // The groups are (2,9), (1,8) and (3,7), whose keys 9, 8 and 7 sort to 7,
+        // 8 and 9, so the answer is each group whole: 3,7,1,8,2,9.
+        // `strided_index_negative_counts_from_the_end` in the recording is the
+        // pin's answer to the same shape with string payloads.
         assert_eq!(
             ll_sort_list_strided(&groups, 2, -1, 1).expect("no refusal"),
             vec![
                 LslValue::Int(3),
                 LslValue::Int(7),
-                LslValue::Int(2),
-                LslValue::Int(9),
                 LslValue::Int(1),
                 LslValue::Int(8),
+                LslValue::Int(2),
+                LslValue::Int(9),
             ],
             "the groups ordered by their second element"
         );
@@ -735,23 +774,25 @@ mod tests {
         assert_eq!(element_text_of(&LslValue::Int(-2147483648)), "-2147483648");
     }
 
-    /// The ordinal compare reads UTF-16 code units, not UTF-8 bytes: a
-    /// supplementary character's high surrogate orders below U+FFFD there and
-    /// above it by code point, so the two orders part company.
+    /// The ordinal compare reads UTF-16 code units, not UTF-8 bytes, and the two
+    /// orders part company on every supplementary character against a
+    /// U+0800..U+FFFF one: a supplementary character's high surrogate is
+    /// D800..DBFF, below the other's unit, while its UTF-8 starts with F0..F4,
+    /// above the other's E0..EF.
     #[test]
     fn the_ordinal_compare_reads_code_units() {
-        let astral = "\u{1F98A}"; // fox face, a surrogate pair
-        let private = "\u{FFFD}";
+        let astral = "\u{1F98A}"; // fox face, the surrogate pair D83E DD8A
+        let private = "\u{FFFD}"; // one unit, EF BF BD in UTF-8
         assert!(
             ordinal(astral, private) == Ordering::Less,
             "U+D83E orders below U+FFFD in UTF-16"
         );
         assert!(
-            astral.as_bytes() < private.as_bytes(),
-            "and the UTF-8 bytes happen to agree here"
+            astral.as_bytes() > private.as_bytes(),
+            "while the UTF-8 bytes say the opposite: F0 is above EF"
         );
-        // A code point the two orders disagree on: U+10000 against U+FFFD.
-        let high = "\u{10000}";
+        // The same parting at the first code point of the supplementary planes.
+        let high = "\u{10000}"; // D800 DC00 in UTF-16, F0 90 80 80 in UTF-8
         assert_eq!(
             ordinal(high, private),
             Ordering::Less,
@@ -792,24 +833,36 @@ mod tests {
         );
     }
 
-    /// A comparator that cycles is refused rather than allowed to index past the
-    /// slice. The hybrid numeric-then-ordinal compare is not a total preorder,
-    /// so this is reachable from the row's own comparator and not only from a
-    /// test's.
+    /// The hybrid compare's three relations on a mixed list are consistent and not
+    /// a cycle: "9" is below "10" numerically and both are below "abc"
+    /// ordinally, because '9' (U+0039) and '1' (U+0031) are below 'a' (U+0061).
+    /// So the call answers, in that order, and insertion sort — which is what
+    /// nine chunks route to, `INTROSORT_SIZE_THRESHOLD` being sixteen — keeps the
+    /// three of each key in the order they came.
+    ///
+    /// This is not a refusal case and cannot be: nine elements never enter
+    /// `pick_pivot_and_partition`, the only producer of `SortFailure`, and the
+    /// relations are consistent besides. The refusal is
+    /// `dotnet_sort::tests::a_comparator_that_is_not_reflexive_is_refused`, and
+    /// `dotnet_sort.rs`'s module docs say why no input through this comparator
+    /// was found to reach it. (Q357: named
+    /// `a_cyclic_compare_is_refused_rather_than_panicking` at the first pass,
+    /// over an input that neither cycles nor reaches the scan, and asserting
+    /// neither outcome.)
     #[test]
-    fn a_cyclic_compare_is_refused_rather_than_panicking() {
-        // "10" > "9", "9" < "abc", "abc" > "10": three keys that cycle. Driven
-        // through the real comparator, over a partition above the threshold.
+    fn the_hybrid_compare_of_a_mixed_list_is_consistent() {
         let src = strs(&["10", "9", "abc", "10", "9", "abc", "10", "9", "abc"]);
-        // Whatever the order, the call must answer: a refusal here would be the
-        // port's own, and the pin's answer to the same input is the recording's.
-        let out = ll_list_sort(&src, 1, 1);
-        match out {
-            Ok(values) => assert_eq!(values.len(), 9),
-            Err(ListSortError::BadComparer { message }) => {
-                assert!(!message.is_empty(), "the refusal carries its wording");
-            }
-            Err(other) => panic!("a bound refusal is not this case: {other:?}"),
-        }
+        let out = ll_list_sort(&src, 1, 1).expect("a consistent comparator answers");
+        let texts: Vec<&str> = out
+            .iter()
+            .map(|value| match value {
+                LslValue::Str(text) => text.as_str(),
+                other => panic!("the list answers strings, not {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec!["9", "9", "9", "10", "10", "10", "abc", "abc", "abc"]
+        );
     }
 }
