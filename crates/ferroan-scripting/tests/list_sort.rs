@@ -494,3 +494,61 @@ fn the_recording_carries_every_case_the_row_names() {
         recording.twins().len()
     );
 }
+
+/// The quanta install. `populate_print` carries `populate_list_sort(L);` beside
+/// the JSON getters `json_host.rs` replays through the same two entries, and the
+/// replay above runs the default-script entry only, so a `populate_list_sort`
+/// call lost at the quanta site would leave every test in this file green while
+/// a quanta or scheduled script's `ll.ListSort` resolved to nothing.
+///
+/// The entry takes Luau, not the LSL the default-script entry takes, so the
+/// three names arrive as the table keys `register_list_sort` installs —
+/// `ListSort`, `ListSortStrided` and `SortListStrided`, the `ll` prefix chopped
+/// under the rule the LSL compiler's imports follow — and the source is the
+/// recorded expression rewritten into that form. A dropped install leaves
+/// `ll.ListSort` nil, so the call fails rather than printing `nil`, and
+/// `first_status` is what catches it.
+///
+/// Every expected line is the pin's: the length the recording's own `R`
+/// renderer printed for the case, then each element it printed, in order. The
+/// cases are `sort_ints_ascending_1`, `strided_ints_by_value` and its Phlox
+/// twin, the third being how the recording says one body answers under the
+/// second spelling; the twin is replayed here because it is the case that proves
+/// the `SortListStrided` key reaches that body through the quanta table. The
+/// strided case is the one whose recorded answer is not its input's own order,
+/// so a body that returned its argument unchanged fails, and every element in
+/// all three is an integer or a string, so no float, vector or rotation
+/// rendering convention enters the expectation.
+#[test]
+fn a_quanta_script_sees_the_three_list_sorts() {
+    let source = br#"local function show(src)
+    print(tostring(#src))
+    for i = 1, #src do
+        print(tostring(src[i]))
+    end
+end
+show(ll.ListSort({3,1,2}, 1, 1))
+show(ll.ListSortStrided({"x",10,"y",9,"z",100}, 2, 1, 1))
+show(ll.SortListStrided({"x",10,"y",9,"z",100}, 2, 1, 1))
+"#;
+    let mut worker = ScriptThread::start().unwrap();
+    // The script neither sleeps nor shouts, so the first resume finishes it.
+    let run = worker
+        .run_quanta(source, 0.001, 1.0)
+        .expect("the run was refused");
+    worker.stop().unwrap();
+    assert_eq!(
+        run.first_status, 0,
+        "the script did not finish, which is how a name the quanta install \
+         dropped shows: {}",
+        run.printed
+    );
+    let lines: Vec<&str> = run.printed.lines().collect();
+    assert_eq!(lines, QUANTA_LIST_SORT_LINES, "printed: {:?}", run.printed);
+}
+
+/// The pin's answers for the three cases above: each call's recorded length
+/// followed by its recorded elements, in order.
+const QUANTA_LIST_SORT_LINES: [&str; 18] = [
+    "3", "1", "2", "3", "6", "y", "9", "x", "10", "z", "100", "6", "y", "9", "x", "10", "z", "100",
+];
