@@ -781,8 +781,13 @@ static class Program
         node["count"] = names.Count();
 
         // The two registration branches and the conditional console command.
+        // `anchor_lines` records the text of each line beside its number, because
+        // a number alone cannot show what the line says: 181 registers every name
+        // for an empty key *and* for "all", and only the text separates that from
+        // a reading of the needle the number was found by.
         var source = text.Replace("\r\n", "\n").Split('\n');
         var anchors = new JsonObject();
+        var anchorLines = new JsonObject();
         foreach (var (key, needle) in new[]
         {
             ("enabled_methods_default", "GetString(\"enabled_methods\""),
@@ -799,11 +804,13 @@ static class Program
                 if (source[i].Contains(needle))
                 {
                     anchors[key] = i + 1;
+                    anchorLines[key] = source[i].Trim();
                     break;
                 }
             }
         }
         node["anchors"] = anchors;
+        node["anchor_lines"] = anchorLines;
         return node;
     }
 

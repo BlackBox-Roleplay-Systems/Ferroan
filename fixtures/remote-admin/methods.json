@@ -148,5 +148,14 @@
     "add_handler_all": 185,
     "add_handler_whitelist": 192,
     "catch_null_reference": 197
+  },
+  "anchor_lines": {
+    "enabled_methods_default": "string enabledMethods = m_config.GetString(\u0022enabled_methods\u0022, \u0022all\u0022);",
+    "console_command_guard": "if (!String.IsNullOrEmpty(enabledMethods))",
+    "all_branch": "if (enabledMethods.ToLower() == \u0022all\u0022 || String.IsNullOrEmpty(enabledMethods))",
+    "whitelist_branch": "foreach (string enabledMethod in enabledMethods.Split(\u0027|\u0027))",
+    "add_handler_all": "m_httpServer.AddXmlRPCHandler(method, availableMethods[method], false);",
+    "add_handler_whitelist": "m_httpServer.AddXmlRPCHandler(enabledMethod, availableMethods[enabledMethod], false);",
+    "catch_null_reference": "catch (NullReferenceException)"
   }
 }

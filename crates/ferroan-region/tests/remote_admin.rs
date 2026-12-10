@@ -379,6 +379,65 @@ async fn an_oversized_body_is_refused() {
     );
 }
 
+/// A body deeper than the XML reader follows is a refused body, not a crash.
+///
+/// `Value::parse` walks the tree `ferroan_llsd::xml::parse_document` already
+/// built, and that reader stops at 256 levels of nesting and reports
+/// `llsd.xml-depth` (`crates/ferroan-llsd/src/xml.rs` 30 and 301-307), so the
+/// recursion this row's dispatch performs cannot grow past it however deep the
+/// body is and no second bound is needed here. The body below is about 900
+/// elements deep, three times past that bound, and answers the 404 a refused
+/// body answers; the listener is still serving after it.
+#[tokio::test]
+async fn a_body_deeper_than_the_xml_reader_is_refused() {
+    let admin = RemoteAdmin::new(&settings("s3cret-pass", &[])).expect("a listener");
+    let base = listener(admin).await;
+    let client = reqwest::Client::new();
+
+    let deep = "<methodCall><methodName>admin_broadcast</methodName><params><param><value>"
+        .to_owned()
+        + &"<array><data><value>".repeat(300)
+        + &"</value></data></array>".repeat(300)
+        + "</value></param></params></methodCall>";
+    assert!(deep.len() > 8_000, "the body is deep, not merely long");
+
+    let refused = client
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(deep)
+        .send()
+        .await
+        .expect("the deep body answers");
+    assert_eq!(
+        refused.status().as_u16(),
+        404,
+        "a body past the reader's depth bound is refused, as 1176-1189 refuses one"
+    );
+    assert_eq!(
+        refused.bytes().await.expect("the reply").len(),
+        0,
+        "the 404 carries no body, as the recorded cases do"
+    );
+
+    let after = client
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(
+            "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct>\
+             <member><name>password</name><value><string>nope</string></value></member>\
+             </struct></value></param></params></methodCall>"
+                .to_owned(),
+        )
+        .send()
+        .await
+        .expect("the listener still serves");
+    assert_eq!(
+        after.status().as_u16(),
+        200,
+        "the listener survived a body three times the reader's depth bound"
+    );
+}
+
 /// The name table is the pin's, in the pin's order.
 #[test]
 fn the_name_table_is_the_pinned_one() {
@@ -420,19 +479,91 @@ fn the_cited_lines_hold_the_cited_code() {
             "{key} is not on the line the row cites"
         );
     }
+    // The number is half of the claim and the text is the other half: 181
+    // registers every name for an empty key *and* for `"all"`, and a needle
+    // search for `enabledMethods.ToLower() == "all"` cannot show the second
+    // half. `anchor_lines` carries each line out of the pin, so the empty-key
+    // reading `the_whitelist_is_the_pins_and_an_unknown_name_stops_startup`
+    // rests on the pin's own source and not on a reading of it.
+    let lines = fixture("methods.json")["anchor_lines"]
+        .as_object()
+        .expect("an object")
+        .clone();
+    for (key, expected) in [
+        (
+            "enabled_methods_default",
+            r#"string enabledMethods = m_config.GetString("enabled_methods", "all");"#,
+        ),
+        (
+            "console_command_guard",
+            "if (!String.IsNullOrEmpty(enabledMethods))",
+        ),
+        (
+            "all_branch",
+            r#"if (enabledMethods.ToLower() == "all" || String.IsNullOrEmpty(enabledMethods))"#,
+        ),
+        (
+            "whitelist_branch",
+            "foreach (string enabledMethod in enabledMethods.Split('|'))",
+        ),
+        (
+            "add_handler_all",
+            "m_httpServer.AddXmlRPCHandler(method, availableMethods[method], false);",
+        ),
+        (
+            "add_handler_whitelist",
+            "m_httpServer.AddXmlRPCHandler(enabledMethod, availableMethods[enabledMethod], false);",
+        ),
+        ("catch_null_reference", "catch (NullReferenceException)"),
+    ] {
+        assert_eq!(
+            lines[key].as_str().expect("the recorded text"),
+            expected,
+            "{key} is not the line the row cites"
+        );
+    }
 }
 
 /// A configured name the plugin does not register stops startup (TB242), and
 /// the whitelist is registered exactly as 176-194 registers it.
 #[test]
 fn the_whitelist_is_the_pins_and_an_unknown_name_stops_startup() {
-    // An empty key is not a whitelist: 181 registers every name, and 176 does
-    // not add the console command.
+    let recorded = fixture("methods.json");
+    let pinned: Vec<String> = recorded["names"]
+        .as_array()
+        .expect("an array of names")
+        .iter()
+        .map(|entry| entry["name"].as_str().expect("a name").to_owned())
+        .collect();
+    let console = pinned
+        .iter()
+        .position(|name| name == CONSOLE_COMMAND_METHOD)
+        .expect("the console command is in the pinned table");
+    let without_console: Vec<String> = pinned
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != console)
+        .map(|(_, name)| name.to_owned())
+        .collect();
+
+    // An empty key is not a whitelist. 181 reads
+    // `enabledMethods.ToLower() == "all" || String.IsNullOrEmpty(enabledMethods)`
+    // and `anchor_lines` records that text out of the pin, so the empty half is
+    // the pin's and not a reading of it; 176 guards the console command on
+    // `!String.IsNullOrEmpty(enabledMethods)`, so an empty key registers the
+    // other names and not it. Both sides of the two comparisons below come from
+    // the fixture, so neither follows a change to `METHOD_NAMES`.
     assert_eq!(
-        ferroan_region::remote_admin::registered_names("").len(),
-        METHOD_NAMES.len(),
-        "an empty key registers every name but the console command"
+        ferroan_region::remote_admin::registered_names(""),
+        without_console,
+        "an empty key registers every pinned name but the console command"
     );
+    assert_eq!(
+        ferroan_region::remote_admin::registered_names("all"),
+        pinned,
+        "\"all\" registers the pinned table in source order"
+    );
+
     for (configured, expected) in [
         ("admin_nope", "admin_nope"),
         ("admin_broadcast ", "admin_broadcast "),
@@ -447,15 +578,25 @@ fn the_whitelist_is_the_pins_and_an_unknown_name_stops_startup() {
         .unwrap_or_else(|| panic!("{configured:?} must be refused (TB242)"));
         assert_eq!(error.0, expected, "{configured:?}");
     }
+
+    // 190-192 registers the configured names and nothing else: split on `|`, in
+    // the order they were written, with no lookup into the table, which is why
+    // `Admin_Broadcast` above is refused rather than matched.
     for (configured, expected) in [
-        ("all", METHOD_NAMES.len() + 1),
-        ("ALL", METHOD_NAMES.len() + 1),
-        ("admin_broadcast", 1),
-        ("admin_broadcast|admin_alert_user", 2),
-        (CONSOLE_COMMAND_METHOD, 1),
+        ("all", pinned.clone()),
+        ("ALL", pinned.clone()),
+        ("admin_broadcast", vec!["admin_broadcast".to_owned()]),
+        (
+            "admin_broadcast|admin_alert_user",
+            vec!["admin_broadcast".to_owned(), "admin_alert_user".to_owned()],
+        ),
+        (
+            CONSOLE_COMMAND_METHOD,
+            vec![CONSOLE_COMMAND_METHOD.to_owned()],
+        ),
     ] {
         assert_eq!(
-            ferroan_region::remote_admin::registered_names(configured).len(),
+            ferroan_region::remote_admin::registered_names(configured),
             expected,
             "enabled_methods = {configured:?}"
         );
