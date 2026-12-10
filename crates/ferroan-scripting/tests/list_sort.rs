@@ -30,6 +30,16 @@
 //! script being `sort.lsl` less exactly those nineteen lines, so neither half can
 //! drift from the other.
 //!
+//! "Replayed nowhere" is a claim about this entry, and the quanta replay at the
+//! end of this file is the exception: it executes the Phlox spelling once,
+//! through the table key `register_list_sort` installs, and pins it to the answer
+//! the recording gives for that case. It has to be a different entry to mean
+//! anything. The refusal above is the LSL compiler's builtin table, and the
+//! quanta entry parses Luau rather than LSL, so that table is not what governs
+//! it: a key a dropped install left unregistered is a nil call there and the
+//! script fails when it runs. The two entries therefore fail differently, and
+//! only this one can show the install is present.
+//!
 //! The recording is the pin's, and its own digest (`sort.sha256`, written by the
 //! oracle beside it) covers it, so the comparison is against Phlox's answers and
 //! not a Ferroan round trip.
