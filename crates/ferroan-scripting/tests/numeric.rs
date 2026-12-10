@@ -14,7 +14,7 @@
 //! answer goes across as `(string)`'s text. `numeric-cases.txt` is the name
 //! and expression of every said line, both from the tool's one case list.
 //!
-//! The three gate sections are the row's evidence for the two paths the pin's
+//! The four gate sections are the row's evidence for the two paths the pin's
 //! gate takes and for the one it does not. `max-denied` turns off
 //! `Allow_osGetRezzingObject`, the key `osMax`'s body actually reads
 //! (`LSLSystemAPI.cs` 12406-12410, TB288), and the script stops with the
@@ -24,7 +24,12 @@
 //! function's own name would read; the pin finds no line for
 //! `osGetRezzingObject`, answers the threat test at `None`, and the script
 //! says both its lines and stays `Waiting` — the negative control that tells
-//! the two verdicts apart.
+//! the two verdicts apart. `ungated-off` turns the master switch off a third
+//! time, over the six names of the row the pin leaves ungated —
+//! `osApproxEquals` in all six of its forms, `osMin`, `osRound`,
+//! `osIsNotValidNumber`, `osIsUUID` and `osUnixTimeToTimestamp` — and all
+//! eleven lines answer, which is the other half: a gate that stopped one of
+//! them would be a gate the pin does not have.
 //!
 //! Every section is replayed here on the Ferroan engine through the entries
 //! the production path uses, and the text must match the recording byte for
@@ -676,6 +681,54 @@ fn the_wrong_gate_key_does_not_stop_os_max() {
         .set_ossl_gate(&gate("[OSSL]\nAllow_osMax = false\n"))
         .unwrap();
     let (result, notes) = start(&worker, 0x3450_0013, Uuid::nil(), source.as_bytes());
+    result.unwrap();
+    assert_eq!(says(&notes), section.says, "the says are not the pin's");
+    assert!(
+        notes.iter().all(|note| matches!(note, RegionNote::Says(_))),
+        "the start left a note other than says: {notes:?}"
+    );
+    worker.stop().unwrap();
+}
+
+/// The other half of the gate (Q345): the master switch off stops `osMax` and
+/// `osPerlinNoise2D`, and must stop nothing else in this row. Six of the
+/// eleven names carry no `OsslCheck()` at the pin — `osApproxEquals` in all six
+/// of its forms, `osMin`, `osRound`, `osIsNotValidNumber`, `osIsUUID` and
+/// `osUnixTimeToTimestamp` (`LSLSystemAPI.cs` 12284-12343, 12413-12416,
+/// 12428-12433 and 12568-12571, every one of those bodies' own doc comment
+/// reading "ungated upstream") — and Q418's placeholder stopped every declared
+/// `os*` name on the master switch, so binding these bodies moves them from
+/// stopped to answering. That move is the pin's, and before this section
+/// nothing recorded it: a port that gated any one of the six on
+/// `ossl_master_stop()` passed every test binary of the crate, which is why the
+/// section exists. The pin answers all eleven lines and stays `Waiting`.
+#[test]
+fn the_master_switch_does_not_stop_the_ungated_names() {
+    let recording = recording();
+    let section = &recording["ungated-off"];
+    let source = include_str!("../../../fixtures/script-oracle/numeric-ungated-off.lsl");
+    assert_eq!(
+        section.script.as_deref(),
+        Some(sha256_hex(source.as_bytes()).as_str()),
+        "the recording is not of numeric-ungated-off.lsl"
+    );
+    assert_eq!(section.run_state.as_deref(), Some("Waiting"));
+    assert_eq!(
+        section.says.len(),
+        11,
+        "the pin recorded {} says, not the eleven the script makes",
+        section.says.len()
+    );
+    assert!(
+        section.status.is_none() && section.on_run_queue.is_none(),
+        "the pin recorded a kill for names its gate does not read"
+    );
+
+    let mut worker = ScriptThread::start().unwrap();
+    worker
+        .set_ossl_gate(&gate("[OSSL]\nAllowOSFunctions = false\n"))
+        .unwrap();
+    let (result, notes) = start(&worker, 0x3450_0016, Uuid::nil(), source.as_bytes());
     result.unwrap();
     assert_eq!(says(&notes), section.says, "the says are not the pin's");
     assert!(

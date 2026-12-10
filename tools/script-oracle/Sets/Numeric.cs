@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// numeric.txt: P4.F1.11's numeric helpers (Q345), four sections. "values": one
+// numeric.txt: P4.F1.11's numeric helpers (Q345), five sections. "values": one
 // llSay line per case in the exact text of the vector script's own F and V
 // functions, for osApproxEquals (all six forms), osMax, osMin, osRound,
 // osIsNotValidNumber, osIsUUID, osPerlinNoise2D, osUnixTimeToTimestamp,
@@ -11,9 +11,15 @@
 // master switch off, which stops it with the master-switch text.
 // "max-other-key": Allow_osMax = false, the key a wrong port would read; osMax
 // still answers, because the pin reads Allow_osGetRezzingObject and finds no
-// line for it. numeric.lsl is the value script, numeric-cases.txt the name and
-// expression of every said line, and the three gate scripts are written beside
-// them, all from the same lists. The Rust compare in
+// line for it. "ungated-off": the master switch off with the six `os*` names the
+// pin leaves ungated — osApproxEquals in all six of its forms, osMin, osRound,
+// osIsNotValidNumber, osIsUUID and osUnixTimeToTimestamp, eleven lines — all of
+// which answer, because the only body of the row carrying a bare OsslCheck() is
+// osPerlinNoise2D's (12190) and the only one passing a key of its own is osMax's
+// (12408). The three `iw*` names are ungated too but sit on the `iw` table,
+// which this setting does not reach. numeric.lsl is the value script,
+// numeric-cases.txt the name and expression of every said line, and the four
+// gate scripts are written beside them, all from the same lists. The Rust compare in
 // crates/ferroan-scripting/tests/numeric.rs replays every section on the
 // Ferroan engine and reads the same text back.
 
@@ -35,6 +41,7 @@ internal static partial class Program
                 ("numeric-max-denied.lsl", NumericMaxDeniedScript),
                 ("numeric-perlin-off.lsl", NumericPerlinOffScript),
                 ("numeric-max-other-key.lsl", NumericMaxOtherKeyScript),
+                ("numeric-ungated-off.lsl", NumericUngatedOffScript),
             };
     }
 
@@ -259,13 +266,14 @@ internal static partial class Program
         ("verify_large_type", "(string)(iwVerifyType(\"42\",2147483647))"),
     };
 
-    // The assets the three gate runs rez with, for the same reason as
+    // The assets the four gate runs rez with, for the same reason as
     // OsslAsset and KillAsset: a stopped run's shout carries the asset id
     // (Q418), and the harness's asset service is shared by every run of one
     // process, so each section takes its own. No other set uses any of them.
     private static readonly UUID NumericMaxAsset = new("00000000-0000-0000-0000-000000003451");
     private static readonly UUID NumericPerlinAsset = new("00000000-0000-0000-0000-000000003452");
     private static readonly UUID NumericOtherKeyAsset = new("00000000-0000-0000-0000-000000003453");
+    private static readonly UUID NumericUngatedAsset = new("00000000-0000-0000-0000-000000003454");
 
     // osMax under `Allow_osGetRezzingObject = false`. The pin's gate reads the
     // key the body passes (LSLSystemAPI.cs 12406-12410, TB288), finds
@@ -298,6 +306,30 @@ internal static partial class Program
         + "        llSay(0, \"min \" + (string)osMin(1.5, 2.5));\n"
         + "    }\n}\n";
 
+    // The master switch off with the six `os*` names of this row the pin leaves
+    // ungated. The re-read the row's fourth self-review asked for:
+    // LSLSystemAPI.cs 12284-12287, 12290-12294, 12297-12298, 12300-12301,
+    // 12303-12304, 12306-12307, 12331-12337, 12340-12343, 12413-12416,
+    // 12428-12433 and 12568-12571, and every one of those bodies' own doc
+    // comment says "ungated upstream". `osApproxEquals` is six C# bodies behind
+    // one Ferroan entry, so all six forms are recorded and the other five names
+    // are one call each. Gating any of them on the master switch would stop this
+    // script, and the section would record a kill instead of eleven answers.
+    private const string NumericUngatedOffScript =
+        "default\n{\n    state_entry()\n    {\n"
+        + "        llSay(0, \"approx_float \" + (string)osApproxEquals(1.0, 1.0));\n"
+        + "        llSay(0, \"approx_float_margin \" + (string)osApproxEquals(1.0, 1.0, 0.5));\n"
+        + "        llSay(0, \"approx_vector \" + (string)osApproxEquals(<1.0,2.0,3.0>,<1.0,2.0,3.0>));\n"
+        + "        llSay(0, \"approx_vector_margin \" + (string)osApproxEquals(<1.0,2.0,3.0>,<1.0,2.0,3.0>,1.0));\n"
+        + "        llSay(0, \"approx_rotation \" + (string)osApproxEquals(<1.0,0.0,0.0,0.0>,<1.0,0.0,0.0,0.0>));\n"
+        + "        llSay(0, \"approx_rotation_margin \" + (string)osApproxEquals(<1.0,0.0,0.0,0.0>,<1.0,0.0,0.0,0.0>,0.01));\n"
+        + "        llSay(0, \"min \" + (string)osMin(1.5, 2.5));\n"
+        + "        llSay(0, \"round \" + (string)osRound(2.5, 0));\n"
+        + "        llSay(0, \"not_valid \" + (string)osIsNotValidNumber(1.5));\n"
+        + "        llSay(0, \"is_uuid \" + (string)osIsUUID(\"550e8400-e29b-41d4-a716-446655440000\"));\n"
+        + "        llSay(0, \"timestamp \" + osUnixTimeToTimestamp(0));\n"
+        + "    }\n}\n";
+
     private static string RunNumeric(string revision, bool yengine)
     {
         var sb = new StringBuilder();
@@ -319,6 +351,11 @@ internal static partial class Program
         AppendGateSection(sb, yengine, "max-other-key",
             cfg => cfg.AddConfig("OSSL").Set("Allow_osMax", "false"),
             NumericMaxOtherKeyScript, NumericOtherKeyAsset, kill: false, says: 2);
+
+        Line(sb, "section ungated-off");
+        AppendGateSection(sb, yengine, "ungated-off",
+            cfg => cfg.AddConfig("OSSL").Set("AllowOSFunctions", "false"),
+            NumericUngatedOffScript, NumericUngatedAsset, kill: false, says: 11);
         return sb.ToString();
     }
 
