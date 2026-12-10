@@ -49,6 +49,15 @@
 // body carries the same pair as `strided_float_text_scientific`, so the text the
 // ordinal fall-through at 16355 compares is pinned in that arm and not only in
 // `llListSort`'s at 16175-16176.
+//
+// A third group pins what the numeric branch parses at. `double.TryParse` at
+// 16179 is a double parse and 16180 compares two doubles, so
+// `sort_width_past_the_significand` alternates 2^25 and 2^25+1 — different
+// doubles, the same float — and `sort_nan_key_sorts_first` puts the word NaN,
+// which the parse takes back, among two integers where .NET orders it below
+// every value. A port that narrowed the parse to the float width, or compared
+// with Rust's `partial_cmp` instead of `CompareTo`, answers the other list and
+// the recording says so; neither property is reachable from any other case.
 
 namespace Ferroan.ScriptOracle;
 
@@ -241,6 +250,24 @@ internal static partial class Program
         // which the relations do not support.)
         ("sort_branch_mix", "R(llListSort([\"10\",\"9\",\"abc\",\"10\",\"9\",\"abc\",\"10\",\"9\",\"abc\",\"10\",\"9\",\"abc\",\"10\",\"9\",\"abc\",\"10\",\"9\",\"abc\"], 1, 1))"),
         ("sort_branch_mix_descending", "R(llListSort([\"10\",\"9\",\"abc\",\"10\",\"9\",\"abc\",\"10\",\"9\",\"abc\",\"10\",\"9\",\"abc\",\"10\",\"9\",\"abc\",\"10\",\"9\",\"abc\"], 1, 0))"),
+
+        // ── llListSort: the width of the numeric branch (16179-16180) ────────
+        // The comparator parses each key with `double.TryParse` and answers
+        // `da.CompareTo(db)`, so a key whose digits need more than f32's 24-bit
+        // significand must not be narrowed before it compares. Eighteen chunks
+        // alternate 2^25 and 2^25+1: as doubles every 33554432 is below every
+        // 33554433 and the answer is the nine of one then the nine of the other,
+        // while as floats all eighteen are the same value, every comparison
+        // answers Equal, and the sort hands back a permutation of the input. A
+        // port that narrowed the parse to the float width answers the other
+        // list, and the recording is what says which one the pin answers.
+        ("sort_width_past_the_significand", "R(llListSort([\"33554433\",\"33554432\",\"33554433\",\"33554432\",\"33554433\",\"33554432\",\"33554433\",\"33554432\",\"33554433\",\"33554432\",\"33554433\",\"33554432\",\"33554433\",\"33554432\",\"33554433\",\"33554432\",\"33554433\",\"33554432\"], 1, 1))"),
+        // `double.TryParse` takes the word NaN back, and .NET orders NaN below
+        // every value and equal to itself, so a NaN key sorts first. A port that
+        // compared with Rust's `partial_cmp` would answer None for a NaN pair and,
+        // falling back to Equal, would leave the integers where the input put
+        // them; the recording is what says the pin does not.
+        ("sort_nan_key_sorts_first", "R(llListSort([\"5\",\"NaN\",\"3\",\"NaN\"], 1, 1))"),
     };
 
     // ── The strided body (16323-16362) ───────────────────────────────────────

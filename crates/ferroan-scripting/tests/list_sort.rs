@@ -19,7 +19,7 @@
 //! the answer crosses back as a Lua table and the script renders it. A case
 //! whose order, element type or element text differs from the pin's fails here.
 //!
-//! Nineteen of the sixty-six recorded cases call `llSortListStrided`, the Phlox
+//! Nineteen of the sixty-eight recorded cases call `llSortListStrided`, the Phlox
 //! spelling of the strided body. The pinned SLua engine's builtin table declares
 //! `llListSort` and `llListSortStrided` but not that name (`builtins.txt`
 //! 295-296 at a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1), and the engine parses
@@ -422,6 +422,11 @@ fn the_recording_carries_every_case_the_row_names() {
         "sort_sixteen_equal_keys",
         "sort_branch_mix",
         "sort_branch_mix_descending",
+        // The width of the numeric branch and its NaN: keys past f32's
+        // significand, which are different doubles, and the word the double
+        // parse takes back as NaN, which .NET orders below every value.
+        "sort_width_past_the_significand",
+        "sort_nan_key_sorts_first",
         // The strided body (llSortListStrided, 16323-16362): the guards, the
         // direction and the type arms, under both spellings.
         "strided_ragged_length_unchanged",
@@ -472,8 +477,8 @@ fn the_recording_carries_every_case_the_row_names() {
     }
     assert_eq!(
         names.len(),
-        66,
-        "the recording carries {} cases and the case list holds 66",
+        68,
+        "the recording carries {} cases and the case list holds 68",
         names.len()
     );
     assert_eq!(

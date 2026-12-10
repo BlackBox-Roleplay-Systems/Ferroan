@@ -26,6 +26,8 @@ sort_equal_keys_descending	R(llListSort([5,"p0",5,"p1",5,"p2",5,"p3",5,"p4",5,"p
 sort_sixteen_equal_keys	R(llListSort([5,"p0",5,"p1",5,"p2",5,"p3",5,"p4",5,"p5",5,"p6",5,"p7",5,"p8",5,"p9",5,"p10",5,"p11",5,"p12",5,"p13",5,"p14",5,"p15"], 2, 1))
 sort_branch_mix	R(llListSort(["10","9","abc","10","9","abc","10","9","abc","10","9","abc","10","9","abc","10","9","abc"], 1, 1))
 sort_branch_mix_descending	R(llListSort(["10","9","abc","10","9","abc","10","9","abc","10","9","abc","10","9","abc","10","9","abc"], 1, 0))
+sort_width_past_the_significand	R(llListSort(["33554433","33554432","33554433","33554432","33554433","33554432","33554433","33554432","33554433","33554432","33554433","33554432","33554433","33554432","33554433","33554432","33554433","33554432"], 1, 1))
+sort_nan_key_sorts_first	R(llListSort(["5","NaN","3","NaN"], 1, 1))
 strided_ragged_length_unchanged	R(llListSortStrided([1,2,3,4,5], 2, 1, 1))
 strided_ragged_length_unchanged_via_phlox	R(llSortListStrided([1,2,3,4,5], 2, 1, 1))
 strided_index_at_the_stride	R(llListSortStrided([1,2,3,4,5,6], 3, 3, 1))
