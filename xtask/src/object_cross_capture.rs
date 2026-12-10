@@ -451,7 +451,9 @@ fn neighbour_arrival(records: &[Record]) -> Result<u32, String> {
 /// (`DeleteSceneObject` is silent and an in-transit group sends nothing, as
 /// in the Pin8 home stream). The return arrival then came back as full
 /// updates — the root at (248, 128, 40) unparented, the child carrying its
-/// (1, 2, 0.5) offset and linked to the root's new local id.
+/// (1, 2, 0.5) offset and linked to the root's new local id. A ROOT/CHILD
+/// full block of any size but 60 — the one shape both streams carry — is
+/// refused in either window rather than skipped.
 fn ferroan_home(records: &[Record]) -> Result<(), String> {
     let mut locals = BTreeSet::new();
     let mut edited = false;
@@ -464,8 +466,21 @@ fn ferroan_home(records: &[Record]) -> Result<(), String> {
             (Kind::UdpOut, ObjectUpdate::ID) => {
                 let update = packet.decode::<ObjectUpdate>().map_err(|e| e.to_string())?;
                 for b in update.object_data {
-                    if !matches!(b.full_id, ROOT | CHILD) || b.object_data.len() != 60 {
+                    if !matches!(b.full_id, ROOT | CHILD) {
                         continue;
+                    }
+                    if b.object_data.len() != 60 {
+                        // The comparison reads a full-update block's position
+                        // from its first twelve bytes, and every ROOT/CHILD
+                        // block in the pin's home capture and in the live runs
+                        // is 60 bytes. A block of any other size is an update
+                        // the comparison cannot read; skipping it would let
+                        // the home send the linkset again unnoticed.
+                        return Err(format!(
+                            "the Ferroan home sent the linkset {} in a {}-byte block the crossing comparison cannot read",
+                            short(b.full_id),
+                            b.object_data.len()
+                        ));
                     }
                     let pos = ferroan_protocol::Reader::new(&b.object_data)
                         .vec3()
@@ -1057,6 +1072,46 @@ mod tests {
             .unwrap();
         let error = ferroan_home(&home[..=edit_at]).unwrap_err();
         assert!(error.contains("never saw the linkset return"), "{error}");
+    }
+
+    /// Every ROOT/CHILD full-update block in the pin's home capture and in
+    /// the live runs is 60 bytes — the shape the comparison reads a position
+    /// from. A block of any other size is an update the comparison cannot
+    /// read, and it must be refused rather than skipped, so the home cannot
+    /// send the linkset again unnoticed. The mutation shrinks the first
+    /// post-edit ROOT block by one byte; the unmutated capture passes above
+    /// and in the sibling test, so only the refusal can fail this one.
+    #[test]
+    fn a_full_block_of_an_unreadable_size_is_refused_not_skipped() {
+        let dir = crate::repo_root().join("fixtures/object-cross");
+        let home = read(&dir.join("home.cap")).unwrap();
+        let edit_at = home
+            .iter()
+            .position(|r| parse_packet(&r.bytes).unwrap().id == MultipleObjectUpdate::ID)
+            .unwrap();
+        let mut mutated = home.clone();
+        let mut touched = false;
+        for record in mutated.iter_mut().skip(edit_at) {
+            let packet = parse_packet(&record.bytes).unwrap();
+            if packet.id != ObjectUpdate::ID {
+                continue;
+            }
+            let mut update = packet.decode::<ObjectUpdate>().unwrap();
+            for b in update.object_data.iter_mut() {
+                if b.full_id == ROOT && b.object_data.len() == 60 {
+                    b.object_data.pop();
+                    touched = true;
+                    break;
+                }
+            }
+            record.bytes = project(&packet, &update);
+            if touched {
+                break;
+            }
+        }
+        assert!(touched, "no 60-byte ROOT block found after the edit");
+        let error = ferroan_home(&mutated).unwrap_err();
+        assert!(error.contains("cannot read"), "{error}");
     }
 
     /// The live Pin10 sender appends its measured `sample_age_ms` key — the
