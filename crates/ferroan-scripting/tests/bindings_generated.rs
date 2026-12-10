@@ -535,8 +535,9 @@ fn the_markers_tables_are_the_tables_the_call_sites_fill() {
         found, expected,
         "the register_pure call sites are not the environments the shim makes: \
          parsed {parsed:?}, expected {expected:?}. A setup that stops calling \
-         register_pure leaves its scripts without the fifteen functions, with \
-         no build error and nothing else to catch it."
+         register_pure leaves its scripts without the functions the \
+         generated registration binds, with no build error and nothing else \
+         to catch it."
     );
 
     let files = shipped_bindings();

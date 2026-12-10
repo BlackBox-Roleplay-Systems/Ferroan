@@ -110,7 +110,7 @@ A row that records one run against the pin adds its own files and edits no share
 
 ### Generated host bindings (Q432b)
 
-The fifteen pure string bindings of P4.F1.7 are no longer a hand-kept list mirrored in three places. Each binding is one file under `src/bindings/` — fourteen files for the fifteen ids, because `SubStringIndex` is one trampoline serving `llSubStringIndex` and `iwSubStringIndex` — holding the C++ trampoline and one machine-readable marker line per id it serves:
+The fifteen pure string bindings of P4.F1.7 are no longer a hand-kept list mirrored in three places. Each binding is one file under `src/bindings/` holding the C++ trampoline and one machine-readable marker line per id it serves, and one file can carry more than one id: `SubStringIndex` is one trampoline serving `llSubStringIndex` and `iwSubStringIndex` under ids 7 and 11, and each of P4.F1.12's three overloaded names — `osStringIndexOf`, `osStringLastIndexOf`, `osStringSubString` — is one trampoline serving its two arities:
 
 ```text
 // ferroan-binding id=7 name=SUB_STRING_INDEX rust=sub_string_index args=ss result=int lsl=SubStringIndex cfn=ll_substring_index tables=ll

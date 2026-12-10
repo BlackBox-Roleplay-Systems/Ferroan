@@ -4160,8 +4160,9 @@ int capture_print(lua_State *L) {
 // A quanta script sees the memory functions, the F1.2, F1.3 and F1.5
 // families, the P4.F1.7 pure string bindings and the five JSON functions of
 // P4.F2.6 and P4.F2.7 (Q360, Q361) too: the scheduled scripts run the same
-// fifteen functions on `ll` and the four `iw` names the default script's
-// environment carries (populate_say), resolve `ll.Floor`, `ll.VecMag`,
+// pure functions on `ll` and the same `iw` names the default script's
+// environment carries (populate_say), and the same P4.F1.12 `os*` bodies on
+// `ossl` (Q346), resolve `ll.Floor`, `ll.VecMag`,
 // `ll.Rot2Axis` and the rest the same way (Q336, Q337, Q339), and resolve
 // every JSON getter and setter the same way. Both quanta entries
 // (`ferroan_executor_run_quanta` and `ferroan_executor_quanta_open`, which
