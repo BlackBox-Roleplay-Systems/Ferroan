@@ -595,8 +595,18 @@ fn the_iw_cut_names_reach_the_same_bodies() {
             "clamp_int_reversed_bounds",
             false,
         ),
-        ("ClampFloat", "iw.ClampFloat(20.0, 1.0, 10.0)", "clamp_float_above", true),
-        ("VerifyType", "iw.VerifyType(\"42\", 1)", "verify_integer", false),
+        (
+            "ClampFloat",
+            "iw.ClampFloat(20.0, 1.0, 10.0)",
+            "clamp_float_above",
+            true,
+        ),
+        (
+            "VerifyType",
+            "iw.VerifyType(\"42\", 1)",
+            "verify_integer",
+            false,
+        ),
     ];
 
     let recording = recording();
@@ -662,8 +672,7 @@ fn the_iw_cut_names_reach_the_same_bodies() {
             None => {
                 let got: f32 = (*line).parse::<f64>().unwrap() as f32;
                 assert!(
-                    (got.is_nan() && want_float.is_nan())
-                        || got.to_bits() == want_float.to_bits(),
+                    (got.is_nan() && want_float.is_nan()) || got.to_bits() == want_float.to_bits(),
                     "case {case}: the scheduled entry printed {line}, the \
                      recording's is {want_float:e}"
                 );
