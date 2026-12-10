@@ -554,6 +554,75 @@ mod tests {
         }
     }
 
+    /// The depth-limit fallback, reached through [`sort`] and not by calling
+    /// [`heap_sort`] directly: an input whose median-of-three pivot lands at the
+    /// front of every partition, so the tail loses two elements per depth unit and
+    /// the limit runs out while the partition is still above the threshold.
+    ///
+    /// The input is built from the algorithm's own constants rather than written
+    /// down. At level `k` the partition is `[2k, n-1]`: index `2k` holds its
+    /// smallest value and index `2k + ((n - 2k - 1) >> 1)` its second smallest, so
+    /// the three sample swaps never fire, the pivot is the second smallest, the
+    /// left scan breaks at relative 1 and the right scan walks down to relative 0.
+    /// The partition then swaps relative 1 against the parked pivot and returns 1,
+    /// the front is a single element so the loop ends, and the tail recurses with
+    /// one depth unit fewer. Every level therefore costs one depth unit and two
+    /// elements, which reaches the fallback only when `n - 2 * depth_limit(n)` is
+    /// above the threshold; `n` also has to keep a level's two forced positions
+    /// distinct, and 48 is the smallest length that does both.
+    ///
+    /// The answer is the runtime's and not the port's. Sorting these same 48
+    /// elements as `List<(int, int)>` on .NET 10.0.15, with a comparison that
+    /// reads only the key and counts its own calls, gives 534 comparisons
+    /// and the id order asserted below. The test builds the elements the probe
+    /// sorted, so re-running the probe needs nothing beyond this construction and
+    /// no fixture. The count is what tells the two paths apart when every key is
+    /// tied, and so is the order: a partition that stopped going to heap sort at
+    /// the limit answers differently on both, which is the mutation this test
+    /// exists to fail.
+    #[test]
+    fn a_partition_that_outruns_its_depth_goes_to_heap_sort() {
+        const N: usize = 48;
+        let levels = depth_limit(N) as usize;
+        assert_eq!(levels, 12, "48 elements carry a depth limit of 2 * (5 + 1)");
+        // Every unplaced slot takes one value above every placed one, so the
+        // smallest and the second smallest of each partition stay unique and the
+        // ties are among the elements the two paths move differently.
+        let mut keys: Vec<(u32, usize)> = (0..N).map(|i| ((2 * levels) as u32, i)).collect();
+        for k in 0..levels {
+            let lo = 2 * k;
+            let mid = lo + ((N - lo - 1) >> 1);
+            keys[lo] = (lo as u32, lo);
+            keys[mid] = ((lo + 1) as u32, mid);
+        }
+
+        let mut sorted = keys.clone();
+        let mut compared = 0usize;
+        sort(&mut sorted, |a, b| {
+            compared += 1;
+            a.0.cmp(&b.0)
+        })
+        .expect("no refusal");
+
+        assert_eq!(compared, 534, "the runtime makes this many comparisons");
+        let ids: Vec<usize> = sorted.iter().map(|e| e.1).collect();
+        assert_eq!(
+            ids,
+            [
+                0usize, 23, 2, 24, 4, 25, 6, 26, 8, 27, 10, 28, 12, 29, 14, 30, 16, 31, 18, 32, 20,
+                33, 22, 34, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 35, 36, 37, 38, 39, 40, 41, 42, 43,
+                44, 45, 46, 47, 1,
+            ],
+            "the runtime's arrangement of the tied elements"
+        );
+        // The keys are sorted, which the count and the order above already imply
+        // and which states the property the row is about in one line.
+        assert!(
+            sorted.windows(2).all(|w| w[0].0 <= w[1].0),
+            "the keys are sorted"
+        );
+    }
+
     /// An all-equal slice is the instability the row is about: `SwapIfGreater`
     /// never fires on it, so a stable sort leaves it alone, while the partition
     /// scan still moves elements across each other. The recording of the pin
