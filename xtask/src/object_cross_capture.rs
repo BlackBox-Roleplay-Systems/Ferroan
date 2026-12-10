@@ -284,26 +284,132 @@ pub(in crate::grid) fn extract(run: &Path) -> Result<String, String> {
 
 /// The eastbound POST and its paired answer, with each run's local ids
 /// replaced by names: the root's and child's `LocalId`, and the child's
-/// `ParentID`. Everything else must match the capture byte for byte.
+/// `ParentID`. The Pin10 sender's sample-age keys — which the Pin8 captures
+/// do not carry and whose values are measured per run — are dropped;
+/// everything else must match the capture byte for byte.
 fn normalized_post(request: &str) -> Result<String, String> {
     let message = Message::parse(request.as_bytes())?;
     let body: serde_json::Value =
         serde_json::from_str(&message.text()?).map_err(|e| e.to_string())?;
     let xml = body["sog"].as_str().ok_or("object POST lacks sog")?;
     let link = source_link(xml)?;
-    Ok(request
-        .replace(
-            &format!("<LocalId>{}</LocalId>", link.root),
-            "<LocalId>ROOT</LocalId>",
-        )
-        .replace(
-            &format!("<LocalId>{}</LocalId>", link.child),
-            "<LocalId>CHILD</LocalId>",
-        )
-        .replace(
-            &format!("<ParentID>{}</ParentID>", link.root),
-            "<ParentID>ROOT</ParentID>",
-        ))
+    Ok(strip_sample_age_keys(
+        &request
+            .replace(
+                &format!("<LocalId>{}</LocalId>", link.root),
+                "<LocalId>ROOT</LocalId>",
+            )
+            .replace(
+                &format!("<LocalId>{}</LocalId>", link.child),
+                "<LocalId>CHILD</LocalId>",
+            )
+            .replace(
+                &format!("<ParentID>{}</ParentID>", link.root),
+                "<ParentID>ROOT</ParentID>",
+            ),
+    ))
+}
+
+/// The Pin10 sender's sample-age keys, dropped from the comparison.
+/// `AddSampleAge` (`SimulationServiceConnector.cs` 548–561 at Pin10, called
+/// last from `CreateObject` 524) writes `sample_age_ms` as a real whenever
+/// the sending region's measured age is finite, plus `sample_cut_offset` as
+/// a three-real array and `sample_avatars_aboard` as a boolean when the
+/// engine cut the position back. The Pin8 captures carry none of the keys,
+/// and the age is a measurement that changes every run — the 2026-12-10
+/// live run measured 13.089… on the riderless westbound POST, whose receiver
+/// side is inert here (`docs/found/Q78.md` records both) — so the comparison
+/// drops each key and its value and keeps every other byte.
+fn strip_sample_age_keys(post: &str) -> String {
+    let mut out = String::with_capacity(post.len());
+    let mut rest = post;
+    for key in [
+        "sample_age_ms",
+        "sample_cut_offset",
+        "sample_avatars_aboard",
+    ] {
+        let needle = format!(",\"{key}\":");
+        while let Some(at) = rest.find(&needle) {
+            out.push_str(&rest[..at]);
+            rest = &rest[skip_json_value(rest, at + needle.len())..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The end of one JSON value starting at `from`: a bracketed array or object
+/// counted to its matching close with the strings inside it skipped, a quoted
+/// string to its escape-aware close, and anything else — a number, `true`,
+/// `false`, `null` — up to the next structural byte.
+fn skip_json_value(s: &str, from: usize) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = from;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return i;
+    }
+    match bytes[i] {
+        b'[' | b'{' => {
+            let (open, close) = if bytes[i] == b'[' {
+                (b'[', b']')
+            } else {
+                (b'{', b'}')
+            };
+            let mut depth = 0;
+            let mut in_string = false;
+            let mut escaped = false;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if in_string {
+                    if escaped {
+                        escaped = false;
+                    } else if c == b'\\' {
+                        escaped = true;
+                    } else if c == b'"' {
+                        in_string = false;
+                    }
+                } else if c == b'"' {
+                    in_string = true;
+                } else if c == open {
+                    depth += 1;
+                } else if c == close {
+                    depth -= 1;
+                    if depth == 0 {
+                        return i + 1;
+                    }
+                }
+                i += 1;
+            }
+            i
+        }
+        b'"' => {
+            let mut j = i + 1;
+            let mut escaped = false;
+            while j < bytes.len() {
+                let c = bytes[j];
+                if escaped {
+                    escaped = false;
+                } else if c == b'\\' {
+                    escaped = true;
+                } else if c == b'"' {
+                    return j + 1;
+                }
+                j += 1;
+            }
+            j
+        }
+        _ => {
+            while i < bytes.len()
+                && !matches!(bytes[i], b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t')
+            {
+                i += 1;
+            }
+            i
+        }
+    }
 }
 
 /// The C# neighbour's viewer saw the root at (8, 128, 40) with the child
@@ -607,7 +713,7 @@ pub(in crate::grid) fn compare_ferroan(run: &Path) -> Result<String, String> {
     ferroan_home(&read(&run.join("capture-udp.cap"))?)?;
     stores(run)?;
     Ok(format!(
-        "object cross: pass both ways — the Ferroan eastbound POST matches the Pin8 capture apart from local ids, the C# neighbour answered True and showed the linkset at (8, 128, 40); the westbound POST matches the riderless capture, the Ferroan home answered True, its viewer saw the linkset return at (248, 128, 40) with the child linked to it, and the home store holds the arrived group at 248 while the neighbour store no longer holds the source; evidence in {}",
+        "object cross: pass both ways — the Ferroan eastbound POST matches the Pin8 capture apart from local ids, the C# neighbour answered True and showed the linkset at (8, 128, 40); the westbound POST matches the riderless capture apart from local ids and the Pin10 sender's sample-age keys, the Ferroan home answered True, its viewer saw the linkset return at (248, 128, 40) with the child linked to it, and the home store holds the arrived group at 248 while the neighbour store no longer holds the source; evidence in {}",
         dir.display()
     ))
 }
@@ -951,6 +1057,62 @@ mod tests {
             .unwrap();
         let error = ferroan_home(&home[..=edit_at]).unwrap_err();
         assert!(error.contains("never saw the linkset return"), "{error}");
+    }
+
+    /// The live Pin10 sender appends its measured `sample_age_ms` key — the
+    /// 2026-12-10 run measured 13.089… on the riderless westbound POST, and
+    /// the Pin8 fixture carries none of the three keys
+    /// (`SimulationServiceConnector.cs` 548–561 at Pin10). The stripper
+    /// drops each key with its value — a real, a three-real array, a
+    /// boolean, a string — and leaves a POST without them untouched.
+    #[test]
+    fn the_sample_age_strip_drops_the_pins_sender_keys() {
+        let base = r#"{"sog":"x","destination_uuid":"u"}"#;
+        assert_eq!(strip_sample_age_keys(base), base);
+        assert_eq!(
+            strip_sample_age_keys(r#"{"a":1,"sample_age_ms":13.089048981666565}"#),
+            r#"{"a":1}"#
+        );
+        assert_eq!(
+            strip_sample_age_keys(
+                r#"{"a":1,"sample_cut_offset":[1.5,-2,0.25],"sample_avatars_aboard":true}"#
+            ),
+            r#"{"a":1}"#
+        );
+        assert_eq!(
+            strip_sample_age_keys(r#"{"a":1,"sample_age_ms":"12","b":2}"#),
+            r#"{"a":1,"b":2}"#
+        );
+        assert_eq!(
+            strip_sample_age_keys(r#"{"a":1,"sample_age_ms":1.5e3,"sample_age_ms":2.5}"#),
+            r#"{"a":1}"#
+        );
+    }
+
+    /// The keyed westbound POST must normalize to exactly the fixture's
+    /// text: the comparison the live run makes, against the bytes the live
+    /// run measured.
+    #[test]
+    fn the_westbound_post_with_the_pins_sample_age_key_normalizes_to_the_fixture() {
+        let dir = crate::repo_root().join("fixtures/object-cross");
+        let westbound =
+            String::from_utf8(bounded(&dir.join("westbound.request.http"), MAX_CAPTURE).unwrap())
+                .unwrap();
+        let keyed = westbound.replace(
+            "\"destination_uuid\":\"6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\"}",
+            concat!(
+                "\"destination_uuid\":\"6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\",",
+                "\"sample_age_ms\":13.089048981666565}",
+            ),
+        );
+        assert_ne!(
+            keyed, westbound,
+            "the keyed body must differ from the fixture"
+        );
+        assert_eq!(
+            normalized_post(&keyed).expect("the keyed POST normalizes"),
+            normalized_post(&westbound).expect("the fixture normalizes")
+        );
     }
 
     #[test]
