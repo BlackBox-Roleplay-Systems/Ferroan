@@ -4925,6 +4925,39 @@ mod tests {
     use super::*;
     use crate::ScriptThread;
 
+    /// A kind the pin's lists cannot hold — the shim's `FERROAN_LIST_OTHER`, 5 —
+    /// is refused rather than compared. The shim will not hand one over, so the
+    /// block is built here: this is the backstop for a caller that did, and the
+    /// divergence it stands for is docs/found/Q357.md's.
+    #[test]
+    fn an_element_the_pin_cannot_hold_is_refused() {
+        let text = b"nested";
+        let elements = [
+            FerroanListElement {
+                tag: LIST_INT,
+                int_value: 7,
+                float_value: 0.0,
+                components: [0.0; 4],
+                str_ptr: std::ptr::null(),
+                str_len: 0,
+            },
+            FerroanListElement {
+                tag: 5,
+                int_value: 0,
+                float_value: 0.0,
+                components: [0.0; 4],
+                str_ptr: text.as_ptr(),
+                str_len: text.len(),
+            },
+        ];
+        assert!(list_values_of(elements.as_ptr(), 1).is_some());
+        assert!(
+            list_values_of(elements.as_ptr(), 2).is_none(),
+            "a tag the pin's lists cannot hold stops the call"
+        );
+        assert_eq!(list_values_of(std::ptr::null(), 0), Some(Vec::new()));
+    }
+
     /// The routing a region-start test hands the script thread: no stored
     /// choice, on a region with the shipped ini's layout (Phlox the default,
     /// both engines loaded, no saved state). Its sources carry no

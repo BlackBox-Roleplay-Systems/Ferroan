@@ -58,12 +58,21 @@
 //! which the engine's tick catch turns into a stopped script. Rust would panic
 //! instead, and a panic across the executor's FFI is not an error the script
 //! host can carry, so [`SortFailure`] reports the same refusal and the caller
-//! turns it into the stop. [`super::lists`] reaches it through a comparator that
-//! derives both keys from the elements it compares, so an element always
-//! compares Equal against itself and the left scan always meets the pivot; the
-//! right scan is the one a cyclic comparator opens, and `llListSort`'s hybrid
-//! numeric-then-ordinal compare is exactly such a comparator ("10" > "9",
-//! "9" < "abc", "abc" > "10").
+//! turns it into the stop.
+//!
+//! No input through [`super::lists`] was found to reach it, and the bound is
+//! stated as the defence .NET's unbounded scans need rather than as a path this
+//! row walks. Both of that module's comparators derive their two keys from the
+//! elements they compare, so an element always compares Equal against itself and
+//! the left scan meets the pivot; and each is antisymmetric — `Double.CompareTo`
+//! and the ordinal `string.Compare` both are, and the direction negates both — so
+//! `compare(pivot, x) < 0` and `compare(x, pivot) > 0` stand or fall together and
+//! the right scan meets an element the median of three already ordered against
+//! the pivot. Neither is transitive, which is what a cycle needs: "9" is below
+//! "10" numerically and both are below "abc" ordinally, which is consistent, but
+//! "9", "10" and "5x" do cycle, 9 < 10 numerically and 10 < "5x" and "5x" < 9
+//! ordinally. Eighteen chunks of that cycle answer rather than refuse, and a
+//! test's own three-cycle over 24 elements refused in none of 32 rotations.
 //!
 //! Insertion and heap sort move an element out of a hole, which Rust expresses
 //! with [`Clone`]. [`super::lists`] sorts chunk *indices*, so the clone is a
@@ -450,14 +459,16 @@ mod tests {
         assert_eq!(depth_limit(1024), 22);
     }
 
-    /// A comparator that cycles cannot order the slice. The port reports the
-    /// refusal instead of indexing past the end, and when it does finish the
-    /// slice is the same length it came in.
+    /// A comparator whose relations cycle cannot order the slice, and the port
+    /// answers it rather than indexing past the end: every rotation keeps the
+    /// length and none panics, which is the whole point, because a scan that
+    /// walked off the slice would abort the script thread instead of failing
+    /// here. The three-cycle is a test's own and not one `llListSort`'s hybrid
+    /// compare makes, and over 24 elements with three residues it does not reach
+    /// the refusal at all — the module docs say why, and the count below is
+    /// reported rather than bounded.
     #[test]
-    fn a_cyclic_comparator_is_refused_not_panicked() {
-        // The three-cycle llListSort's hybrid compare makes over a mixed list:
-        // "10" > "9", "9" < "abc" and "abc" > "10". Three keys standing in for
-        // those three texts, compared by position in the cycle.
+    fn a_cyclic_comparator_neither_panics_nor_loses_an_element() {
         let cycle = |a: &u32, b: &u32| {
             let (ra, rb) = (a % 3, b % 3);
             if ra == rb {
@@ -473,15 +484,36 @@ mod tests {
             let mut keys: Vec<u32> = (0..24).map(|i| (i + rotation) as u32).collect();
             let before = keys.len();
             match sort(&mut keys, cycle) {
-                Ok(()) => assert_eq!(keys.len(), before, "the refusal keeps the length"),
+                Ok(()) => assert_eq!(keys.len(), before, "the answer keeps the length"),
                 Err(SortFailure) => refusals += 1,
             }
         }
-        // The point of the test is that no rotation panicked. That a cyclic
-        // comparator does reach the refusal is recorded by the count being
-        // non-zero for at least one input shape; the recording of the pin is
-        // what decides whether the pin throws where this refuses.
-        assert!(refusals <= 32);
+        // Not a bound: `refusals` cannot exceed 32, so asserting it could not
+        // fail. What the count says is reported, and the refusal itself is the
+        // test below, which reaches it.
+        println!("the three-cycle refused {refusals} of 32 rotations");
+    }
+
+    /// The refusal itself. A comparator that is not reflexive makes the left
+    /// scan's `compare(keys[++left], pivot) < 0` true of every element in the
+    /// partition, so the scan walks off the end — the `IndexOutOfRangeException`
+    /// `ArraySortHelper.Sort` catches and rethrows as the `ArgumentException` the
+    /// module docs name. A comparator that is not transitive but is reflexive and
+    /// antisymmetric does not: both scans meet an element they have already
+    /// ordered against the pivot.
+    #[test]
+    fn a_comparator_that_is_not_reflexive_is_refused() {
+        let mut keys: Vec<usize> = (0..24).collect();
+        assert_eq!(
+            sort(&mut keys, |_, _| Ordering::Less),
+            Err(SortFailure),
+            "the left scan walks off the end of the partition"
+        );
+        // The mirror image stops both scans at once instead, so the refusal is
+        // not a blanket answer to any comparator that is not a total order.
+        let mut keys: Vec<usize> = (0..24).collect();
+        assert_eq!(sort(&mut keys, |_, _| Ordering::Greater), Ok(()));
+        assert_eq!(keys.len(), 24, "neither answer loses an element");
     }
 
     /// Heap sort is the depth-limit fallback. Reached directly, it answers the
