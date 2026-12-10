@@ -86,13 +86,25 @@
 //! literal or reg-name host, port — stated below with the round that
 //! settled each rule.
 //!
-//! The shim (`executor.cpp`) binds the eight gated names on the `ossl`
-//! table and the two `iw` helpers on the `iw` table, each under its full
-//! name the patched LSL compiler imports (D167), and the three overloaded
-//! names dispatch on arity the way `llSubStringIndex` does. The gated
+//! The shim binds these through Q432b's generated host bindings: one file
+//! under `src/bindings/` per entry, its marker naming the id, the Rust body
+//! and the table. The eight gated declared forms of the `os*` family sit on
+//! the `ossl` table under the full names the patched LSL compiler imports
+//! (D167), and the two `iw` helpers sit on the `ll` table under their cut
+//! names with `register_iw` binding the `iw` namespace the way P4.F1.7's do.
+//! The three overloaded names dispatch on arity inside their one trampoline,
+//! the way `llSubStringIndex` does, and each form has its own id. The gated
 //! names make the master-switch stop first — the pin's `OsslCheck()` — and
 //! `osStringRemove`, `osStringReplace` and the two `iw` helpers are ungated
 //! upstream and answer with the switch off.
+//!
+//! The three bodies that throw answer an [`Outcome`] themselves, so the
+//! generated dispatch arm needs no error handling of its own:
+//! [`os_string_last_index_of_range_entry`], [`os_string_replace_entry`] and
+//! [`iw_replace_string_entry`], the way `llReplaceSubString`'s does.
+
+use crate::executor::Outcome;
+use ferroan_diag::{Kind, SCRIPT_REPLACE_CHARS, refuse};
 
 use super::collation_tables::{CI_REPS, CS_REPS, SW_REJECT_AFTER, class_rep};
 use super::dotnet_tables::{IGNORABLE, decompose, in_ranges};
@@ -378,6 +390,34 @@ pub(crate) fn os_string_last_index_of_range(
     ))
 }
 
+/// The five-argument `osStringLastIndexOf` binding entry the generated
+/// dispatch calls (Q432b): [`os_string_last_index_of_range`] mapped onto the
+/// outcome, with the pin's window throw. The throw text moved here from the
+/// dispatch arm, the way [`super::strings::sub_string_index_iw_entry`] carries
+/// the `iwSubStringIndex` one, so a binding's error behaviour stays beside its
+/// body. The shim marks this exact text as the fault when the trampoline asks
+/// for the kill (TB167), and `kLastIndexOfCountThrow` in executor.cpp is the
+/// same literal; the replay's byte-exact shout is the referee.
+pub(crate) fn os_string_last_index_of_range_entry(
+    src: &[u8],
+    value: &[u8],
+    offset: i32,
+    count: i32,
+    ignorecase: i32,
+) -> Outcome {
+    match os_string_last_index_of_range(src, value, offset, count, ignorecase) {
+        Ok(at) => Outcome::Int(at),
+        Err(WindowThrow) => {
+            // TB167: the pin's `String.LastIndexOf` throws
+            // ArgumentOutOfRangeException here and the tick catch stops the
+            // script with the message, so the throw is the kill. The text is
+            // the .NET 10 message exactly, probed against the runtime the pin
+            // runs on (docs/found/Q346.md).
+            Outcome::Throw(LAST_INDEX_OF_COUNT_MSG.into())
+        }
+    }
+}
+
 // ── Remove, replace and substring ─────────────────────────────────────────
 
 /// `osStringRemove` (LSLSystemAPI.cs 12531-12539): ungated. An empty
@@ -422,6 +462,71 @@ pub(crate) fn os_string_replace(src: &[u8], old: &[u8], new: &[u8]) -> Result<Ve
         return replace_all(&units(src), &units(old), &[], src);
     }
     replace_all(&units(src), &units(old), &units(new), src)
+}
+
+/// The `osStringReplace` binding entry the generated dispatch calls (Q432b):
+/// [`os_string_replace`] mapped onto the outcome, with the cap refusal and its
+/// readout. The refusal moved here from the dispatch arm, the way
+/// [`super::strings::replace_sub_string_entry`] runs the same bound for
+/// `llReplaceSubString`, so a binding's error behaviour stays beside its body.
+pub(crate) fn os_string_replace_entry(src: &[u8], old: &[u8], new: &[u8]) -> Outcome {
+    match os_string_replace(src, old, new) {
+        Ok(value) => Outcome::Str(value),
+        Err(observed) => {
+            // The bound refuses before the grow loop, so a script cannot
+            // drive a multi-gigabyte allocation on the script thread. The
+            // readout is `script.replace-chars`, the limit id
+            // `llReplaceSubString` carries, and the script dies with the text
+            // below, the way the pin's exception stops it (the
+            // `Outcome::Throw` path). The cap is Ferroan's own — the pin
+            // builds the result with no cap (LSLSystemAPI.cs 12541-12546).
+            refuse(
+                SCRIPT_REPLACE_CHARS,
+                Kind::Hard,
+                REPLACE_MAX_CHARS,
+                observed,
+                "script.replace",
+            );
+            Outcome::Throw(
+                format!(
+                    "osStringReplace: the result would be {} UTF-16 code \
+                     units, over the {} cap ({})",
+                    observed, REPLACE_MAX_CHARS, SCRIPT_REPLACE_CHARS
+                )
+                .into(),
+            )
+        }
+    }
+}
+
+/// The `iwReplaceString` binding entry the generated dispatch calls (Q432b):
+/// [`iw_replace_string`] mapped onto the outcome, with the same cap refusal
+/// and readout as [`os_string_replace_entry`], under this function's own name
+/// in the death text.
+pub(crate) fn iw_replace_string_entry(src: &[u8], pattern: &[u8], replacement: &[u8]) -> Outcome {
+    match iw_replace_string(src, pattern, replacement) {
+        Ok(value) => Outcome::Str(value),
+        Err(observed) => {
+            // As above: the refusal is Ferroan's, the readout is
+            // `script.replace-chars`, and the pin builds the result with no
+            // cap (LSLSystemAPI.cs 15674-15679).
+            refuse(
+                SCRIPT_REPLACE_CHARS,
+                Kind::Hard,
+                REPLACE_MAX_CHARS,
+                observed,
+                "script.replace",
+            );
+            Outcome::Throw(
+                format!(
+                    "iwReplaceString: the result would be {} UTF-16 code \
+                     units, over the {} cap ({})",
+                    observed, REPLACE_MAX_CHARS, SCRIPT_REPLACE_CHARS
+                )
+                .into(),
+            )
+        }
+    }
 }
 
 /// `iwReplaceString` (LSLSystemAPI.cs 15674-15679): the original when the

@@ -9,10 +9,10 @@
 //! instead of listing the sets, and holds three things: every `<set>.sha256` it
 //! finds must match its recording; every `<set>.txt` that is not a `*-cases.txt`
 //! input must have its `<set>.sha256`; and the count must not fall below the
-//! twenty the tool records. So neither a digest lost from those twenty nor a
-//! digest never written at all passes unseen, and no row has to keep a list
-//! here. `verify` adds the other half, failing on any file in the directory no
-//! set writes.
+//! twenty-one the tool records. So neither a digest lost from those
+//! twenty-one nor a digest never written at all passes unseen, and no row has
+//! to keep a list here. `verify` adds the other half, failing on any file in
+//! the directory no set writes.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -51,15 +51,15 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The twenty sets the oracle records. The digests split at eleven
+    // The twenty-one sets the oracle records. The digests split at eleven
     // (Q432; timers landed with Q258 before the split), and Q337's `vec` and
     // Q360's three `json*` sets joined before this test was carried onto main;
     // Q361's `json-set` joined with that merge, Q339's `rot` with the next,
     // Q418's `ossl` made eighteen without raising the floor, and Q260's
-    // `sensors` and Q346's `plainstrings` join with this merge, so the floor
-    // is twenty. A set is only ever added, so fewer means a digest went
-    // missing.
-    assert!(sets >= 20, "found {sets} recording sets");
+    // `sensors`, Q363's `listmatch` and Q346's `plainstrings` join with this
+    // merge, so the floor is twenty-one. A set is only ever added, so fewer
+    // means a digest went missing.
+    assert!(sets >= 21, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
