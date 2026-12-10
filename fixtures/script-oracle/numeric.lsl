@@ -111,6 +111,7 @@ default
         llSay(0, "round_neg_inf " + F(osRound(0.0 - llPow(0.0,-1.0),2)));
         llSay(0, "round_zero " + F(osRound(0.0,2)));
         llSay(0, "not_valid_finite " + (string)(osIsNotValidNumber(1.5)));
+        llSay(0, "not_valid_neg_finite " + (string)(osIsNotValidNumber(-1.5)));
         llSay(0, "not_valid_zero " + (string)(osIsNotValidNumber(0.0)));
         llSay(0, "not_valid_neg_zero " + (string)(osIsNotValidNumber((-1.0 * llSqrt(0.0)))));
         llSay(0, "not_valid_nan " + (string)(osIsNotValidNumber(llSqrt(-1.0))));

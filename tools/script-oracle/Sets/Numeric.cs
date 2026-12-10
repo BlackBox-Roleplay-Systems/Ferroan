@@ -152,6 +152,12 @@ internal static partial class Program
         ("round_zero", "F(osRound(0.0,2))"),
         // osIsNotValidNumber (12331-12336)
         ("not_valid_finite", "(string)(osIsNotValidNumber(1.5))"),
+        // The negative finite is the case that tells the pin's rule apart from
+        // the looser one: `float.IsNegativeInfinity(v)` is false for -1.5, so
+        // the pin answers 0, while a body that tested the sign alone would
+        // answer 2. No other case here does — -0.0 is not less than 0.0, and
+        // the two infinities are the answers 2 and 3 already.
+        ("not_valid_neg_finite", "(string)(osIsNotValidNumber(-1.5))"),
         ("not_valid_zero", "(string)(osIsNotValidNumber(0.0))"),
         ("not_valid_neg_zero", "(string)(osIsNotValidNumber(" + NegZero + "))"),
         ("not_valid_nan", "(string)(osIsNotValidNumber(" + Nan + "))"),
