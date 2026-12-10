@@ -146,6 +146,14 @@ fn rotate_offset(rotation: [f32; 4], offset: [f32; 3]) -> [f32; 3] {
 /// World position, name and owner of a live part against its linkset root:
 /// the root's group position for the root itself, the root position plus the
 /// root-turned offset for a member (Q71).
+/// `SceneObjectPart.AbsolutePosition`: the root's group position for a root
+/// (`_parentID == 0`), and the root's group position plus the turned offset
+/// for a child. [`StoredScene::speaker`] reads it for a chat speaker; a sound
+/// reads it for the position it sends.
+pub(crate) fn absolute_position(part: &ObjectPart, root: &ObjectPart) -> [f32; 3] {
+    world_speaker(part, root).0
+}
+
 fn world_speaker(part: &ObjectPart, root: &ObjectPart) -> ([f32; 3], String, Uuid) {
     let position = if part.local_id == root.local_id {
         root.group_position
@@ -569,6 +577,11 @@ struct RuntimeObjects {
     selected: HashSet<u32>,
     /// Name and description written onto an admitted part.
     text: HashMap<u32, (Option<String>, Option<String>)>,
+    /// `SoundRadius` written onto an admitted part by `SoundModule.TriggerSound`
+    /// when the part held 0 (`SoundModule.cs` 192–196). No column carries it,
+    /// so a restored part is 0 again, and XML2 and the compressed sound block
+    /// read what a trigger left here.
+    sound_radius: HashMap<u32, f64>,
     /// `timeLastChanged` for a root. Absent means the group has not been edited.
     changed: HashMap<u32, i64>,
     /// `RootPart.Rezzed` after a non-root shape edit. Absent means startup.
@@ -782,6 +795,29 @@ pub(crate) struct PartFacts {
     pub is_root: bool,
     /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`). The setter is the
     /// only writer, and a group restored from the store never calls it.
+    pub attachment: bool,
+}
+
+/// What `SoundModule.TriggerSound` and `TriggerSoundLimited` read off
+/// `Scene.TryGetSceneObjectPart`'s result. [`StoredScene::sound_target`]
+/// builds it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SoundTarget {
+    /// The addressed part's own local id. A radius write-back names this, not
+    /// the root, because `SceneObjectPart.SoundRadius` is a field of the part.
+    pub local_id: u32,
+    /// `SceneObjectPart.OwnerID`, which `TriggerSoundLimited` sends.
+    pub owner_id: Uuid,
+    /// `SceneObjectPart.UUID`, the `objectID` `TriggerSoundLimited` sends.
+    pub uuid: Uuid,
+    /// `SceneObjectPart.ParentGroup.UUID`, the `parentID` it sends.
+    pub parent_id: Uuid,
+    /// `SceneObjectPart.AbsolutePosition`: the position the distance tests use
+    /// and the packet carries.
+    pub position: [f32; 3],
+    /// `SceneObjectPart.SoundRadius`.
+    pub sound_radius: f64,
+    /// `SceneObjectGroup.IsAttachment`.
     pub attachment: bool,
 }
 
@@ -1517,7 +1553,7 @@ impl StoredScene {
                 .get(&root_local)
                 .map(|posed| Arc::clone(&posed.part))
                 .unwrap_or_else(|| Arc::clone(&root.snapshot));
-            return Some((self.with_text(part), self.with_text(root_part)));
+            return Some((self.with_overlays(part), self.with_overlays(root_part)));
         }
         None
     }
@@ -1844,6 +1880,43 @@ impl StoredScene {
             .map(|prim| prim.part.local_id)
     }
 
+    /// The local id of the live part with this uuid, a child of a linkset as
+    /// well as a root. `Scene.TryGetSceneObjectPart` answers for either, and
+    /// [`Self::parts_of`] then gives the part and its root. A hidden part of
+    /// a removed group is absent, as [`Self::view`] answers none for it.
+    pub(crate) fn local_id_of_uuid(&self, uuid: Uuid) -> Option<u32> {
+        if let Some(local_id) = self.by_uuid.get(&uuid).copied() {
+            return self.view(local_id).map(|_| local_id);
+        }
+        let runtime = self.runtime();
+        runtime
+            .parts
+            .values()
+            .find(|prim| prim.part.uuid == uuid)
+            .map(|prim| prim.part.local_id)
+    }
+
+    /// `Scene.TryGetSceneObjectPart(objectID)` with the seven things the two
+    /// sound methods read off the result: the part's own local id, owner, uuid
+    /// and `AbsolutePosition`, its root's uuid (`ParentGroup.UUID`), its
+    /// `SoundRadius`, and `SceneObjectGroup.IsAttachment`. The overlays
+    /// [`Self::with_overlays`] applies are already in the part, so a radius a
+    /// trigger wrote back reads as the pin reads it.
+    pub(crate) fn sound_target(&self, uuid: Uuid) -> Option<SoundTarget> {
+        let local_id = self.local_id_of_uuid(uuid)?;
+        let (part, root) = self.parts_of(local_id)?;
+        let facts = self.describe(local_id)?;
+        Some(SoundTarget {
+            local_id,
+            owner_id: part.owner_id,
+            uuid: part.uuid,
+            parent_id: root.uuid,
+            position: absolute_position(&part, &root),
+            sound_radius: part.sound_radius,
+            attachment: facts.attachment,
+        })
+    }
+
     pub(crate) fn insert_runtime(
         &self,
         part: ObjectPart,
@@ -1931,6 +2004,7 @@ impl StoredScene {
                 None => runtime.selected.contains(id),
             };
             runtime.text.remove(id);
+            runtime.sound_radius.remove(id);
             runtime.selected.remove(id);
             runtime.posed.remove(id);
             overrides.forget(*id);
@@ -1983,6 +2057,7 @@ impl StoredScene {
             None => runtime.selected.contains(&id),
         };
         runtime.text.remove(&id);
+        runtime.sound_radius.remove(&id);
         runtime.selected.remove(&id);
         runtime.posed.remove(&id);
         self.actor_overrides().forget(id);
@@ -2466,6 +2541,28 @@ impl StoredScene {
         true
     }
 
+    /// `part.SoundRadius = value` (`SoundModule.cs` 195), the write-back a
+    /// zero radius gets. A runtime part takes it directly; an admitted part
+    /// keeps it in the overlay [`Self::with_overlays`] applies, because its
+    /// group is immutable. A removed or hidden part refuses, as
+    /// `TryGetSceneObjectPart` would not have found it.
+    pub(crate) fn set_sound_radius(&self, local_id: u32, radius: f64) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let stored = self.by_local_id.contains_key(&local_id);
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part.sound_radius = radius;
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        runtime.sound_radius.insert(local_id, radius);
+        true
+    }
+
     /// `ClientChangeObject` and `doChangeObject` for one live part.
     /// A rezzed prim has no physics actor, so the scale clamp is the nonphysical limit.
     pub(crate) fn apply_change(
@@ -2646,7 +2743,7 @@ impl StoredScene {
         let Some(view) = self.view(local_id) else {
             return none;
         };
-        let mut part = (*self.with_text(Arc::clone(&view.part))).clone();
+        let mut part = (*self.with_overlays(Arc::clone(&view.part))).clone();
         let mut effect = crate::prim_appearance::apply_edit(&mut part, edit);
         // `UpdateExtraParam` calls `ScheduleFullAnimUpdate` after the shape write.
         if matches!(edit, crate::prim_appearance::AppearanceEdit::Extra { .. }) && effect.full {
@@ -2712,7 +2809,7 @@ impl StoredScene {
         };
         let mut parts: Vec<ObjectPart> = views
             .iter()
-            .map(|view| (*self.with_text(Arc::clone(&view.part))).clone())
+            .map(|view| (*self.with_overlays(Arc::clone(&view.part))).clone())
             .collect();
         let before = parts.clone();
         let effect = crate::prim_flags::apply_group(&mut parts, edit);
@@ -2794,7 +2891,7 @@ impl StoredScene {
             .collect::<Option<Vec<_>>>()?;
         let mut parts: Vec<ObjectPart> = views
             .iter()
-            .map(|view| (*self.with_text(Arc::clone(&view.part))).clone())
+            .map(|view| (*self.with_overlays(Arc::clone(&view.part))).clone())
             .collect();
         // The split below guards this same list; an empty one would index past
         // its end on a database-derived id. `admit` prepares no part for an
@@ -2958,7 +3055,7 @@ impl StoredScene {
             if id == local_id {
                 parts.push((*part).clone());
             } else {
-                parts.push((*self.with_text(part)).clone());
+                parts.push((*self.with_overlays(part)).clone());
             }
         }
         let Some((root, children)) = parts.split_first() else {
@@ -3011,6 +3108,7 @@ impl StoredScene {
                     runtime.rezzed.remove(id);
                     runtime.link_meta.remove(id);
                     runtime.text.remove(id);
+                    runtime.sound_radius.remove(id);
                     runtime.selected.remove(id);
                     runtime.posed.remove(id);
                     runtime.link_of.remove(id);
@@ -3375,8 +3473,8 @@ impl StoredScene {
             let group = self.parts[index].group;
             let root_local = self.groups[group].parts[0].local_id;
             let &root_index = self.by_local_id.get(&root_local)?;
-            let part = self.with_text(Arc::clone(&self.parts[index].snapshot));
-            let root = self.with_text(Arc::clone(&self.parts[root_index].snapshot));
+            let part = self.with_overlays(Arc::clone(&self.parts[index].snapshot));
+            let root = self.with_overlays(Arc::clone(&self.parts[root_index].snapshot));
             let mut children = Vec::new();
             for prepared in &self.parts {
                 if prepared.group != group || prepared.part == 0 {
@@ -3385,7 +3483,7 @@ impl StoredScene {
                 if self.hidden(prepared.snapshot.local_id) {
                     continue;
                 }
-                children.push((*self.with_text(Arc::clone(&prepared.snapshot))).clone());
+                children.push((*self.with_overlays(Arc::clone(&prepared.snapshot))).clone());
             }
             return Some((part, root, children));
         }
@@ -3789,7 +3887,7 @@ impl StoredScene {
                     return None;
                 }
                 let view = self.view(part.local_id)?;
-                parts.push((*self.with_text(Arc::clone(&view.part))).clone());
+                parts.push((*self.with_overlays(Arc::clone(&view.part))).clone());
             }
             return Some(crate::ObjectGroup {
                 from_item_id: stored.from_item_id,
@@ -3850,19 +3948,27 @@ impl StoredScene {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    /// The part with the name and description overlay applied. A link commit
-    /// bakes the overlay into the live part and drops the entry (Q71).
-    pub(crate) fn with_text(&self, part: Arc<ObjectPart>) -> Arc<ObjectPart> {
+    /// The part with the admitted-part overlays applied: the name and
+    /// description, and a `SoundRadius` a trigger wrote back. A link commit
+    /// bakes the overlays into the live part and drops the entries (Q71).
+    pub(crate) fn with_overlays(&self, part: Arc<ObjectPart>) -> Arc<ObjectPart> {
         let runtime = self.runtime();
-        let Some((name, description)) = runtime.text.get(&part.local_id) else {
+        let text = runtime.text.get(&part.local_id);
+        let radius = runtime.sound_radius.get(&part.local_id).copied();
+        if text.is_none() && radius.is_none() {
             return part;
-        };
-        let mut owned = (*part).clone();
-        if let Some(name) = name {
-            owned.name.clone_from(name);
         }
-        if let Some(description) = description {
-            owned.description.clone_from(description);
+        let mut owned = (*part).clone();
+        if let Some((name, description)) = text {
+            if let Some(name) = name {
+                owned.name.clone_from(name);
+            }
+            if let Some(description) = description {
+                owned.description.clone_from(description);
+            }
+        }
+        if let Some(radius) = radius {
+            owned.sound_radius = radius;
         }
         Arc::new(owned)
     }
@@ -6045,5 +6151,171 @@ mod link_runtime_tests {
         assert_eq!(position, [80.0, 80.0, 43.0]);
         assert_eq!(name, "live solo");
         assert_eq!(owner, Uuid::from_u128(99));
+    }
+}
+
+#[cfg(test)]
+mod sound_tests {
+    use super::*;
+
+    /// A two-part group and a solo, admitted with local ids from 10: the group
+    /// owns 10 and 11, the solo owns 12. The child sits four metres east of its
+    /// root, so the two absolute positions differ and the root's uuid is the
+    /// only `parentID` either answer can carry.
+    fn admitted() -> (StoredScene, u32, u32, u32) {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.owner_id = Uuid::from_u128(0xA1);
+        root.group_position = [128.0, 128.0, 30.0];
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(2);
+        child.offset = [4.0, 0.0, 0.0];
+        child.link_num = 2;
+        let mut solo = crate::xml::blank_part();
+        solo.uuid = Uuid::from_u128(3);
+        solo.owner_id = Uuid::from_u128(0xB2);
+        solo.group_position = [10.0, 20.0, 30.0];
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root, child],
+                },
+                ObjectGroup {
+                    from_item_id: Uuid::from_u128(0xF1),
+                    rez_parameter: Some("rez param".to_owned()),
+                    parts: vec![solo],
+                },
+            ]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let solo_id = scene.groups[1].parts[0].local_id;
+        (scene, root_id, child_id, solo_id)
+    }
+
+    /// `Scene.TryGetSceneObjectPart`'s seven sound reads, for a root, a child
+    /// and a solo. The child's position is its root's turned offset and its
+    /// `parentID` is the root's uuid, not its own; an unknown uuid answers
+    /// nothing, which is the branch `TriggerSound` takes for an agent.
+    #[test]
+    fn sound_target_reads_the_part_and_its_root() {
+        let (scene, root_id, child_id, solo_id) = admitted();
+        let root = scene.sound_target(Uuid::from_u128(1)).expect("the root");
+        assert_eq!(root.local_id, root_id);
+        assert_eq!(root.uuid, Uuid::from_u128(1));
+        assert_eq!(root.owner_id, Uuid::from_u128(0xA1));
+        assert_eq!(
+            root.parent_id,
+            Uuid::from_u128(1),
+            "a root is its own group"
+        );
+        assert_eq!(root.position, [128.0, 128.0, 30.0]);
+        assert_eq!(root.sound_radius, 0.0, "every loader leaves it 0");
+        assert!(!root.attachment);
+
+        let child = scene.sound_target(Uuid::from_u128(2)).expect("the child");
+        assert_eq!(child.local_id, child_id);
+        assert_eq!(child.parent_id, Uuid::from_u128(1), "the root's uuid");
+        assert_eq!(
+            child.owner_id,
+            Uuid::nil(),
+            "a blank child part has no owner of its own"
+        );
+        assert_eq!(child.position, [132.0, 128.0, 30.0], "the turned offset");
+
+        let solo = scene.sound_target(Uuid::from_u128(3)).expect("the solo");
+        assert_eq!(solo.local_id, solo_id);
+        assert_eq!(solo.owner_id, Uuid::from_u128(0xB2));
+        assert_eq!(solo.parent_id, Uuid::from_u128(3));
+        assert_eq!(solo.position, [10.0, 20.0, 30.0]);
+
+        assert!(scene.sound_target(Uuid::from_u128(99)).is_none());
+        assert!(scene.sound_target(Uuid::nil()).is_none());
+    }
+
+    /// `part.SoundRadius = value` on an admitted part, whose group is
+    /// immutable: the radius lands in the overlay [`StoredScene::with_overlays`]
+    /// applies, and every sound read sees it. An unknown id and a removed group
+    /// both refuse, as `TryGetSceneObjectPart` would not have found them.
+    #[test]
+    fn the_radius_overlay_is_applied_and_a_removed_group_refuses() {
+        let (scene, root_id, child_id, _solo_id) = admitted();
+        assert!(scene.set_sound_radius(root_id, 12.5));
+        assert!(scene.set_sound_radius(child_id, 3.25));
+        assert_eq!(
+            scene
+                .sound_target(Uuid::from_u128(1))
+                .expect("the root")
+                .sound_radius,
+            12.5
+        );
+        assert_eq!(
+            scene
+                .sound_target(Uuid::from_u128(2))
+                .expect("the child")
+                .sound_radius,
+            3.25,
+            "the overlay is per part, not per group"
+        );
+        // The admitted snapshot itself is unchanged: the overlay is the only
+        // writer, so a restore reads 0 again and no column carries it.
+        assert_eq!(scene.groups[0].parts[0].sound_radius, 0.0);
+        assert_eq!(scene.groups[0].parts[1].sound_radius, 0.0);
+        // Overwriting the same part replaces the overlay rather than adding.
+        assert!(scene.set_sound_radius(root_id, 40.0));
+        assert_eq!(
+            scene
+                .sound_target(Uuid::from_u128(1))
+                .expect("the root")
+                .sound_radius,
+            40.0
+        );
+        assert!(!scene.set_sound_radius(999, 1.0), "an unknown id");
+        assert!(scene.remove_group(root_id));
+        assert!(!scene.set_sound_radius(root_id, 1.0), "a removed group");
+        assert!(scene.sound_target(Uuid::from_u128(1)).is_none());
+        // The removal took the child's overlay with it, as it takes the name.
+        assert!(scene.sound_target(Uuid::from_u128(2)).is_none());
+    }
+
+    /// A runtime part takes the radius in place, because its `ObjectPart` is
+    /// mutable and there is no immutable group behind it. The admitted snapshot
+    /// it shadows keeps its own 0.
+    #[test]
+    fn a_runtime_part_takes_the_radius_in_place() {
+        let (scene, root_id, _child_id, _solo_id) = admitted();
+        let part = scene.view(root_id).expect("the admitted root").part;
+        let mut live = (*part).clone();
+        live.group_position = [200.0, 100.0, 40.0];
+        let update = StoredPrimUpdate::from_store(
+            &live,
+            &LinksetUpdateFlags::from_parts(&live, &[]),
+            root_id,
+            root_id,
+            false,
+        );
+        scene.insert_runtime(live, update, FULL_UPDATE, false);
+        assert!(scene.set_sound_radius(root_id, 7.5));
+        let target = scene
+            .sound_target(Uuid::from_u128(1))
+            .expect("the runtime root");
+        assert_eq!(target.sound_radius, 7.5);
+        assert_eq!(target.position, [200.0, 100.0, 40.0]);
+        assert_eq!(target.local_id, root_id);
+        // The shadowed admitted entry is untouched, and so is the overlay,
+        // which a runtime part never reads.
+        assert_eq!(scene.groups[0].parts[0].sound_radius, 0.0);
     }
 }

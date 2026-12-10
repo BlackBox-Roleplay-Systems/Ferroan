@@ -284,6 +284,15 @@ pub struct RegionConfig {
     /// `[InterestManagement] RootReprioritizationDistance`, already clamped
     /// to at least 32 m. Absent is 32. The shipped file sets 10.0.
     pub root_reprioritization_distance: f32,
+    /// `[Sounds] MaxDistance`, the cut-off `SoundModule` uses for a triggered
+    /// sound. Absent leaves 100, which is both the code default
+    /// (`SoundModule.cs` 64–80: the no-section branch sets 100.0f at 71 and
+    /// the section branch defaults the key to 100.0f at 78) and the shipped
+    /// value (`RegionServerDefaults.ini` 2957–2962). A radius of 0 on a part
+    /// becomes this and is written back onto the part
+    /// (`SoundModule.cs` 192–196). The section's `Module` key is not read
+    /// here: whether a disabled module registers is P5.73a.
+    pub sound_max_distance: f32,
     /// `[InterestManagement] ObjectsCullingByDistance`. Absent is false.
     /// Applied when true; the viewer object cache no longer turns it off
     /// (Q387), because a returning group is queued `CancelKill | UpdateProbe`
@@ -609,6 +618,7 @@ impl RegionConfig {
                 32.0,
             )?
             .max(32.0),
+            sound_max_distance: sounds_max_distance(server)?,
             objects_culling_by_distance: boolean_or(
                 server,
                 "InterestManagement",
@@ -1432,6 +1442,28 @@ fn interest_f32(
     }
 }
 
+/// `[Sounds] MaxDistance`, read the way `SoundModule.Initialise`
+/// (`SoundModule.cs` 64–80) reads it: an absent section is 100.0f and so is an
+/// absent key inside it, and `RegionServerDefaults.ini` 2957–2962 ships that
+/// same 100.0. `ferroan_scene`'s own fallback for a scene with no region
+/// installed is the same number. Nini's `GetFloat` on a key that is not a
+/// number throws, and this reader stops startup as the other float keys do.
+///
+/// The section's `Module` key is not read here. Whether a module whose name
+/// does not match registers at all is P5.73a; the fixture
+/// `fixtures/sound/geometry.json` records the pin's answer for both.
+fn sounds_max_distance(server: &Config) -> Result<f32, RegionConfigError> {
+    match server.get("Sounds", "MaxDistance") {
+        None => Ok(100.0),
+        Some(text) => text
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| value("Sounds", "MaxDistance", "expected a finite number")),
+    }
+}
+
 /// `UseSceneBackup` defaults true. `UpdateStorageEveryNFrames` defaults to 200.
 /// A value outside 1..=`MAX_BACKUP_FRAMES` stops startup. The second counts are
 /// `GetLong` results multiplied by 10_000_000. Overflow stops startup.
@@ -2233,6 +2265,55 @@ mod tests {
         server.set("InterestManagement", "ObjectsCullingByDistance", "false");
         server.set("InterestManagement", "ReprioritizationInterval", "nope");
         assert!(RegionConfig::from_configs(&server, &regions()).is_err());
+    }
+
+    /// `[Sounds] MaxDistance`, read the way `SoundModule.Initialise`
+    /// (`SoundModule.cs` 64–80) reads it: an absent section and an absent key
+    /// inside it are both the code default 100.0f, a key is read as a `float`,
+    /// and a value that is not a finite number stops startup. The section's
+    /// `Module` key changes nothing here — whether a module whose name does not
+    /// match registers at all is P5.73a, and
+    /// `fixtures/sound/geometry.json` records the pin's answer for both.
+    #[test]
+    fn sounds_max_distance_defaults_to_a_hundred_and_reads_no_module_gate() {
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        assert_eq!(read(&server()).unwrap().sound_max_distance, 100.0);
+
+        let mut keyed = server();
+        keyed.set("Sounds", "MaxDistance", "42.5");
+        assert_eq!(read(&keyed).unwrap().sound_max_distance, 42.5);
+        keyed.set("Sounds", "MaxDistance", " 100.0 ");
+        assert_eq!(read(&keyed).unwrap().sound_max_distance, 100.0);
+
+        // A section with no key is the code default, and a `Module` naming this
+        // assembly or another changes neither the default nor the read: the gate
+        // is not this reader's.
+        let mut named = server();
+        named.set(
+            "Sounds",
+            "Module",
+            "OpenSim.Region.CoreModules.dll:SoundModule",
+        );
+        assert_eq!(read(&named).unwrap().sound_max_distance, 100.0);
+        named.set("Sounds", "MaxDistance", "25");
+        named.set(
+            "Sounds",
+            "Module",
+            "OpenSim.Region.CoreModules.dll:OtherModule",
+        );
+        assert_eq!(read(&named).unwrap().sound_max_distance, 25.0);
+
+        for junk in ["", "  ", "nope", "inf", "-inf", "nan", "1e40", "1.0.0"] {
+            let mut bad = server();
+            bad.set("Sounds", "MaxDistance", junk);
+            assert!(
+                matches!(
+                    read(&bad),
+                    Err(RegionConfigError::Value { key, .. }) if key == "MaxDistance"
+                ),
+                "{junk:?} must be refused as a MaxDistance value"
+            );
+        }
     }
 
     #[test]

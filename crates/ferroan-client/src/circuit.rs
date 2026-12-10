@@ -97,8 +97,8 @@ use ferroan_protocol::msgs::{
     ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectPermissions,
     ObjectSelect, ObjectShape, PacketAck, ParcelOverlay, ParcelPropertiesRequest,
     RegionHandshakeReply, RequestMultipleObjects, RequestObjectPropertiesFamily, RezObject,
-    SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
-    UseCircuitCode, logout_reply, packet_ack, start_ping_check,
+    SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -449,6 +449,17 @@ pub enum SceneCall {
     },
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
+    /// A viewer's `SoundTrigger`. `HandleSoundTrigger`
+    /// (`LLClientView.cs` 9516–9525) reads the packet's `SoundID`, `Gain`,
+    /// `Position` and `Handle`, and substitutes the circuit's own agent id for
+    /// the owner, object and parent, so those three are not carried here. One
+    /// post, no answer. A full inbound queue drops it.
+    SoundTrigger {
+        sound_id: Uuid,
+        gain: f32,
+        position: [f32; 3],
+        handle: u64,
+    },
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -796,7 +807,7 @@ impl DatagramIo for CountingSocket {
         result
     }
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Coding {
     Plain,
     Zero,
@@ -1264,6 +1275,11 @@ impl State {
                 // `SendMoneyBalance` writes a reliable zero-coded reply
                 // (2320–2338), as the template says.
                 AvatarPacket::MoneyBalanceReply(packet) => encode_payload(packet)?,
+                // `SendTriggeredSound` is `OutPacket` on the task category, and
+                // the generated `SoundTriggerPacket` sets `Header.Reliable`
+                // while leaving `Zerocoded` clear, so `encode_payload`'s
+                // defaults are the pin's.
+                AvatarPacket::TriggeredSound(sound) => encode_payload(sound)?,
             };
             self.pending_task.push_back(payload);
         }
@@ -2317,6 +2333,25 @@ impl State {
                         offset: [offset.x, offset.y, offset.z],
                         flags: request.shared_data.duplicate_flags,
                         local_ids,
+                    },
+                );
+            }
+        } else if packet.id == SoundTrigger::ID {
+            // HandleSoundTrigger (`LLClientView.cs` 9516–9525) reads the
+            // sound, the gain, the position and the handle, and substitutes
+            // the circuit's own agent id for the owner, object and parent, so
+            // those three never reach the frame. The template marks this
+            // message NotTrusted and `NeedValidateIDs` is false, so no id
+            // check ran above and none runs here, as in the pin.
+            if let Ok(trigger) = packet.decode::<SoundTrigger>() {
+                let position = trigger.sound_data.position;
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::SoundTrigger {
+                        sound_id: trigger.sound_data.sound_id,
+                        gain: trigger.sound_data.gain,
+                        position: [position.x, position.y, position.z],
+                        handle: trigger.sound_data.handle,
                     },
                 );
             }
@@ -5009,7 +5044,8 @@ mod tests {
                 | SceneCall::ObjectDelink(_)
                 | SceneCall::EconomyDataRequest
                 | SceneCall::MoneyBalance { .. }
-                | SceneCall::ObjectDuplicate { .. } => Ok(SceneReply::Applied),
+                | SceneCall::ObjectDuplicate { .. }
+                | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
                     pose: crate::source_hop::HopPose::default(),

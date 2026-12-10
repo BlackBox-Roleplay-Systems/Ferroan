@@ -51,7 +51,7 @@ pub use circuit::{
 };
 pub use entity_feed::{
     AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, agent_alert_message,
-    alert_message, avatar_animation, coarse_update, kill_packets,
+    alert_message, avatar_animation, coarse_update, kill_packets, triggered_sound,
 };
 pub use event_queue::EventQueueError;
 pub use handshake::{HandshakeConfig, StoredHandshake};

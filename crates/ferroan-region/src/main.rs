@@ -1101,6 +1101,14 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // `[Sounds] MaxDistance` and `RegionInfo.RegionHandle`, the two
+    // `SoundModule` values the frame does not own.
+    frame
+        .set_sound(config.sound_max_distance, config.handle())
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     Ok(Some(Arc::new(frame)))
 }
 
@@ -1543,6 +1551,24 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             flags,
             local_ids,
         } => queued(frame.object_duplicate(agent, group_id, offset, flags, local_ids)),
+        // `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes
+        // `OnSoundTrigger` with the circuit's agent id as the owner, the
+        // object and the parent, so all three are this agent. The packet's own
+        // three ids are never read.
+        SceneCall::SoundTrigger {
+            sound_id,
+            gain,
+            position,
+            handle,
+        } => queued(frame.trigger_sound(ferroan_scene::sound::TriggerSound {
+            sound_id,
+            owner_id: agent,
+            object_id: agent,
+            parent_id: agent,
+            gain: f64::from(gain),
+            position,
+            handle,
+        })),
     }
 }
 
@@ -2384,6 +2410,11 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 }
                 ferroan_scene::AvatarPacket::MoneyBalanceReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::MoneyBalanceReply(packet));
+                }
+                ferroan_scene::AvatarPacket::TriggeredSound(sound) => {
+                    out.push(ferroan_client::AvatarPacket::TriggeredSound(
+                        ferroan_client::triggered_sound(&sound),
+                    ));
                 }
             }
         }

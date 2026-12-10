@@ -269,6 +269,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask script-engine verify
        cargo xtask viewer-bakes generate
        cargo xtask viewer-bakes verify
+       cargo xtask sound generate
+       cargo xtask sound verify
        cargo xtask jolt substeps
        cargo xtask jolt substeps-verify
        cargo xtask jolt config
@@ -581,6 +583,18 @@ fn main() -> ExitCode {
             "viewer-bakes",
             "ViewerBakesOracle.csproj",
             &repo_root().join("fixtures/viewer-bakes"),
+            "verify",
+        ),
+        ["sound", "generate"] => fixture_oracle::run(
+            "sound",
+            "SoundOracle.csproj",
+            &repo_root().join("fixtures/sound"),
+            "generate",
+        ),
+        ["sound", "verify"] => fixture_oracle::run(
+            "sound",
+            "SoundOracle.csproj",
+            &repo_root().join("fixtures/sound"),
             "verify",
         ),
         ["jolt", "substeps"] => jolt::substeps(true),
