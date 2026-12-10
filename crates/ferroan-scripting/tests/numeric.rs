@@ -1,0 +1,717 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The P4.F1.11 numeric helpers (Q345) against the Phlox recording.
+//!
+//! The recording is `fixtures/script-oracle/numeric.txt`, written by
+//! `tools/script-oracle` from a real Phlox engine on the pin, in four
+//! sections. `values` runs `numeric.lsl` — 170 cases over the row's eleven
+//! names — and says one line per case on channel 0 as the case name and the
+//! answer's exact text: the vector script's own `F` and `V` functions write
+//! each float as its sign, its 24-bit significand and its power of two
+//! (`+8388608p-22` is 2.0), `+0` or `-0`, `+inf` or `-inf`, or `nan`, so an
+//! answer one ulp off the pin's does not match, and every integer and string
+//! answer goes across as `(string)`'s text. `numeric-cases.txt` is the name
+//! and expression of every said line, both from the tool's one case list.
+//!
+//! The three gate sections are the row's evidence for the two paths the pin's
+//! gate takes and for the one it does not. `max-denied` turns off
+//! `Allow_osGetRezzingObject`, the key `osMax`'s body actually reads
+//! (`LSLSystemAPI.cs` 12406-12410, TB288), and the script stops with the
+//! gate's text. `perlin-off` turns off the master switch and
+//! `osPerlinNoise2D` stops with its text, the bare `OsslCheck()` at 12190.
+//! `max-other-key` turns off `Allow_osMax`, the key a port that read the
+//! function's own name would read; the pin finds no line for
+//! `osGetRezzingObject`, answers the threat test at `None`, and the script
+//! says both its lines and stays `Waiting` — the negative control that tells
+//! the two verdicts apart.
+//!
+//! Every section is replayed here on the Ferroan engine through the entries
+//! the production path uses, and the text must match the recording byte for
+//! byte. The recording is the pin's own and its digest (`numeric.sha256`,
+//! written by the oracle beside it) covers it, so the comparison is against
+//! Phlox's answers, not a Ferroan round trip.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use ferroan_config::Config;
+use ferroan_scripting::{
+    CHANGED_REGION_START, EngineLayout, HostSay, OsslGate, RegionNote, RegionSink, ScheduleError,
+    ScriptThread, StartRouting,
+};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+/// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
+const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The longest a test waits for the script thread's scheduler loop.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// The window that proves nothing more arrived.
+const SETTLE: Duration = Duration::from_millis(500);
+
+/// One of the row's eleven names, the recorded case that proves it and the
+/// SLua call that reaches the same body through the scheduled entry.
+struct Entry {
+    /// The LSL name the patched compiler imports.
+    name: &'static str,
+    /// The recorded case, from the tool's one case list.
+    case: &'static str,
+    /// The SLua call the scheduled entry runs. The scheduled entry has no
+    /// compiler to type an argument, so the values are written as the
+    /// recording's expression reads and the tables are read directly.
+    slua: &'static str,
+    /// The recorded answer is the script's exact float text, so it is
+    /// compared as a float bit for bit; the six integer and string answers
+    /// are compared as the text they are.
+    float: bool,
+}
+
+/// One case of every one of the eleven, each answering a value the
+/// placeholder could not: every one says something other than the type's
+/// zero, so a name left on its placeholder fails in all three entries.
+const ELEVEN: [Entry; 11] = [
+    Entry {
+        name: "osApproxEquals",
+        case: "approx_float_equal",
+        slua: "ossl.osApproxEquals(1.0, 1.0)",
+        float: false,
+    },
+    Entry {
+        name: "osMax",
+        case: "max_plain",
+        slua: "ossl.osMax(1.0, 2.0)",
+        float: true,
+    },
+    Entry {
+        name: "osMin",
+        case: "min_plain",
+        slua: "ossl.osMin(1.0, 2.0)",
+        float: true,
+    },
+    Entry {
+        name: "osRound",
+        case: "round_ndigits_two_half",
+        slua: "ossl.osRound(0.125, 2)",
+        float: true,
+    },
+    Entry {
+        name: "osIsNotValidNumber",
+        case: "not_valid_pos_inf",
+        slua: "ossl.osIsNotValidNumber(math.huge)",
+        float: false,
+    },
+    Entry {
+        name: "osIsUUID",
+        case: "is_uuid_real",
+        slua: "ossl.osIsUUID(\"550e8400-e29b-41d4-a716-446655440000\")",
+        float: false,
+    },
+    Entry {
+        name: "osPerlinNoise2D",
+        case: "perlin_two_octaves",
+        slua: "ossl.osPerlinNoise2D(0.5, 0.5, 2, 0.5)",
+        float: true,
+    },
+    Entry {
+        name: "osUnixTimeToTimestamp",
+        case: "timestamp_modern",
+        slua: "ossl.osUnixTimeToTimestamp(1700000000)",
+        float: false,
+    },
+    Entry {
+        name: "iwClampInt",
+        case: "clamp_int_reversed_bounds",
+        slua: "iw.iwClampInt(2147483647, 2147483647, -2147483647 - 1)",
+        float: false,
+    },
+    Entry {
+        name: "iwClampFloat",
+        case: "clamp_float_above",
+        slua: "iw.iwClampFloat(20.0, 1.0, 10.0)",
+        float: true,
+    },
+    Entry {
+        name: "iwVerifyType",
+        case: "verify_integer",
+        slua: "iw.iwVerifyType(\"42\", 1)",
+        float: false,
+    },
+];
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn hex_decode(text: &str) -> Vec<u8> {
+    assert!(
+        text.len().is_multiple_of(2),
+        "the hex in the recording has a half byte"
+    );
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+/// One section of `numeric.txt`, after its own header lines.
+#[derive(Default)]
+struct Section {
+    script: Option<String>,
+    asset: Option<String>,
+    says: Vec<HostSay>,
+    status: Option<String>,
+    on_run_queue: Option<String>,
+    run_state: Option<String>,
+    queue: Option<usize>,
+}
+
+/// `numeric.txt` by section, after checking its digest, the pin and the
+/// engine, and that every case the tool lists has the line the engine said.
+fn recording() -> BTreeMap<String, Section> {
+    let text = include_str!("../../../fixtures/script-oracle/numeric.txt");
+    let digest = include_str!("../../../fixtures/script-oracle/numeric.sha256");
+    assert_eq!(
+        digest.trim(),
+        sha256_hex(text.as_bytes()),
+        "numeric.sha256 is not the digest of numeric.txt"
+    );
+    let mut sections: BTreeMap<String, Section> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    for line in text.lines() {
+        let (key, rest) = line
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("a numeric.txt line has no value: {line}"));
+        match key {
+            "pin" => assert_eq!(rest, PIN, "numeric.txt is not the recording at the pin"),
+            "engine" => assert_eq!(
+                rest, "InWorldz.Phlox",
+                "numeric.txt was not recorded on the pinned Phlox engine"
+            ),
+            "section" => {
+                current = Some(rest.to_owned());
+                sections.entry(rest.to_owned()).or_default();
+            }
+            "script" => current_section(&mut sections, &mut current).script = Some(rest.to_owned()),
+            "asset" => current_section(&mut sections, &mut current).asset = Some(rest.to_owned()),
+            "status" => {
+                current_section(&mut sections, &mut current).status = Some(rest.to_owned());
+            }
+            "on-run-queue" => {
+                current_section(&mut sections, &mut current).on_run_queue = Some(rest.to_owned());
+            }
+            "run-state" => {
+                current_section(&mut sections, &mut current).run_state = Some(rest.to_owned());
+            }
+            "queue" => {
+                current_section(&mut sections, &mut current).queue = rest.parse().ok();
+            }
+            "said" => {
+                let (channel, bytes) = rest.split_once(' ').expect("a said line has two words");
+                current_section(&mut sections, &mut current)
+                    .says
+                    .push(HostSay {
+                        channel: channel.parse().unwrap(),
+                        message: hex_decode(bytes),
+                    });
+            }
+            other => panic!("unknown line in numeric.txt: {other}"),
+        }
+    }
+    let cases = value_cases();
+    let values = &sections["values"];
+    assert_eq!(
+        cases.len(),
+        values.says.len(),
+        "one recording line per case in numeric-cases.txt"
+    );
+    assert!(!cases.is_empty(), "the case list is empty");
+    sections
+}
+
+fn current_section<'a>(
+    sections: &'a mut BTreeMap<String, Section>,
+    current: &mut Option<String>,
+) -> &'a mut Section {
+    let name = current
+        .as_deref()
+        .expect("a numeric.txt line before the first section");
+    sections.get_mut(name).expect("the section is registered")
+}
+
+/// The recording's value cases: the name and expression of every said line,
+/// in the file's order.
+fn value_cases() -> Vec<(&'static str, &'static str)> {
+    include_str!("../../../fixtures/script-oracle/numeric-cases.txt")
+        .lines()
+        .map(|line| {
+            line.split_once('\t')
+                .unwrap_or_else(|| panic!("a case line has no tab: {line}"))
+        })
+        .collect()
+}
+
+/// The recorded answer of one value case: the bytes after its name and the
+/// space the tool's script puts between them.
+fn recorded_answer(recording: &BTreeMap<String, Section>, name: &str) -> Vec<u8> {
+    let values = &recording["values"];
+    let index = value_cases()
+        .iter()
+        .position(|(case, _)| *case == name)
+        .unwrap_or_else(|| panic!("numeric-cases.txt has no {name} case"));
+    let say = &values.says[index];
+    assert_eq!(say.channel, 0, "the recorded {name} is not on channel 0");
+    let prefix = format!("{name} ");
+    say.message
+        .strip_prefix(prefix.as_bytes())
+        .unwrap_or_else(|| panic!("the recorded {name} does not start with its name"))
+        .to_vec()
+}
+
+/// The whole recorded say of one value case: the name, the space and the
+/// answer. That is what the tool's script says and what a replay of the same
+/// line says, so a region start's says compare against it directly.
+fn recorded_say(recording: &BTreeMap<String, Section>, name: &str) -> HostSay {
+    let values = &recording["values"];
+    let index = value_cases()
+        .iter()
+        .position(|(case, _)| *case == name)
+        .unwrap_or_else(|| panic!("numeric-cases.txt has no {name} case"));
+    values.says[index].clone()
+}
+
+fn gate(ini: &str) -> OsslGate {
+    OsslGate::new(&Config::parse(ini).expect("the [OSSL] text parses")).expect("the gate reads")
+}
+
+/// The routing a region-start test hands the script thread: no stored
+/// choice, on a region with the shipped ini's layout (Phlox the default, both
+/// engines loaded, no saved state). The row's sources carry no `//YEngine:`
+/// header, so the routing selects nothing and the start stays on Phlox.
+fn test_routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
+
+/// The notes one region start leaves, until the sink is quiet.
+fn notes(rx: &mpsc::Receiver<RegionNote>) -> Vec<RegionNote> {
+    let mut out = Vec::new();
+    let mut wait = WAIT;
+    while let Ok(note) = rx.recv_timeout(wait) {
+        out.push(note);
+        wait = SETTLE;
+    }
+    out
+}
+
+fn says(notes: &[RegionNote]) -> Vec<HostSay> {
+    notes
+        .iter()
+        .flat_map(|note| match note {
+            RegionNote::Says(says) => says.clone(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+fn start(
+    worker: &ScriptThread,
+    item: u128,
+    asset: Uuid,
+    source: &[u8],
+) -> (Result<(), ScheduleError>, Vec<RegionNote>) {
+    let (tx, rx) = mpsc::channel::<RegionNote>();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let result = worker
+        .region_start(
+            Uuid::from_u128(item),
+            asset,
+            source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+        )
+        .map(|_| ());
+    (result, notes(&rx))
+}
+
+/// The termination reason a killed section recorded, after checking the kill
+/// and the queue the pin recorded with it.
+fn kill_status(section: &Section) -> String {
+    let status = section.status.as_deref().expect("a status line");
+    assert!(
+        status.contains("RunState=Killed") && status.contains("GeneralEnable=False"),
+        "the pin did not record the kill: {status}"
+    );
+    assert_eq!(section.on_run_queue.as_deref(), Some("false"));
+    status
+        .split_once("terminated=")
+        .map(|(_, message)| message.to_owned())
+        .expect("the status records the termination reason")
+}
+
+/// All 170 recorded cases, replayed on the default-script entry: one run of
+/// `numeric.lsl` says the recorded text byte for byte, in order.
+///
+/// The digest check in [`recording`] ties the file to `numeric.sha256`, the
+/// oracle's own, and the `script` line ties it to the script the tool wrote,
+/// so what is compared here is the pin's answers and not a Ferroan round
+/// trip.
+#[test]
+fn the_numeric_values_match_the_phlox_recording() {
+    let recording = recording();
+    let values = &recording["values"];
+    let source = include_str!("../../../fixtures/script-oracle/numeric.lsl");
+    assert_eq!(
+        values.script.as_deref(),
+        Some(sha256_hex(source.as_bytes()).as_str()),
+        "the recording is not of numeric.lsl"
+    );
+    assert_eq!(
+        values.queue,
+        Some(0),
+        "the recording left events in the queue"
+    );
+
+    // The recorded script calls each of the eleven by name, and the case list
+    // and the script come from the tool's one list, so a name the list dropped
+    // cannot pass unnoticed behind a shorter comparison.
+    for entry in &ELEVEN {
+        assert!(
+            source.contains(entry.name),
+            "numeric.lsl does not call {} and numeric-cases.txt has no case of it",
+            entry.name
+        );
+    }
+
+    let cases = value_cases();
+    let mut worker = ScriptThread::start().unwrap();
+    let run = worker.run_script_says(source.as_bytes(), true).unwrap();
+    worker.stop().unwrap();
+    assert_eq!(
+        run.fault, None,
+        "the run stopped before the end of the 170 cases"
+    );
+    assert_eq!(
+        run.says.len(),
+        values.says.len(),
+        "Ferroan said {} lines, the recording says {}",
+        run.says.len(),
+        values.says.len()
+    );
+    for (index, (got, want)) in run.says.iter().zip(&values.says).enumerate() {
+        let (name, _) = cases[index];
+        assert_eq!(got.channel, 0, "case {name} did not say on channel 0");
+        assert_eq!(
+            got.message,
+            want.message,
+            "case {name}: Ferroan says {:?}, the Phlox recording says {:?}",
+            String::from_utf8_lossy(&got.message),
+            String::from_utf8_lossy(&want.message)
+        );
+    }
+}
+
+/// One case of every one of the row's eleven names through the region start —
+/// the entry the production path runs a loaded prim's LSL on, and the one
+/// `populate_start` installs the family for. `numeric.lsl`'s prelude is the
+/// tool's own exact-text functions, so the source is that prelude and a
+/// `default` saying the eleven lines with the tool's own expressions, and
+/// each expected answer is the pin's recorded bytes.
+///
+/// Eleven lines, not 170: one drive of a held start hands out at most
+/// [`START_SAYS`] says, and the values run above carries the rest.
+#[test]
+fn a_region_start_sees_the_phlox_numeric_values() {
+    let recording = recording();
+    let full = include_str!("../../../fixtures/script-oracle/numeric.lsl");
+    let prelude = &full[..full
+        .find("default\n")
+        .expect("numeric.lsl has no default state")];
+    assert!(
+        prelude.contains("string F(float f)") && prelude.contains("string V(vector v)"),
+        "numeric.lsl does not start with the exact-text functions"
+    );
+    let cases = value_cases();
+    let mut source = String::from(prelude);
+    source.push_str("default\n{\n    state_entry()\n    {\n");
+    let mut expected = Vec::new();
+    for entry in &ELEVEN {
+        let (_, expr) = cases
+            .iter()
+            .find(|(listed, _)| *listed == entry.case)
+            .unwrap_or_else(|| panic!("numeric-cases.txt has no {} case", entry.case));
+        source.push_str(&format!(
+            "        llSay(0, \"{} \" + {expr});\n",
+            entry.case
+        ));
+        expected.push(recorded_say(&recording, entry.case));
+    }
+    source.push_str("    }\n}\n");
+
+    let mut worker = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x3450_0001);
+    let asset = Uuid::parse_str("00000000-0000-0000-0000-000000003459").unwrap();
+    let (tx, rx) = mpsc::channel::<RegionNote>();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let opened = worker
+        .region_start(
+            item,
+            asset,
+            source.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+        )
+        .unwrap();
+    assert!(opened.finished, "the region start did not finish");
+    assert!(opened.ran_state_entry, "state_entry did not run");
+    assert!(!opened.says_truncated, "the start's says were cut short");
+    assert_eq!(opened.says, expected, "the says the start recorded");
+    match rx.recv_timeout(WAIT) {
+        Ok(RegionNote::Says(delivered)) => {
+            assert_eq!(delivered, expected, "the says the sink was handed")
+        }
+        Ok(other) => panic!("the sink got {other:?}"),
+        Err(error) => panic!("no say note arrived: {error}"),
+    }
+    if let Ok(note) = rx.recv_timeout(SETTLE) {
+        panic!("a note arrived inside the settle window: {note:?}");
+    }
+    assert!(
+        worker.region_state(item).unwrap().is_some(),
+        "the finished start stays held"
+    );
+    worker.stop().unwrap();
+}
+
+/// The same eleven answers through the scheduled entry, which is the one
+/// `populate_print` installs the family for: a SLua script reads the two
+/// tables the patched compiler routes `os*` and `iw*` calls from, and each of
+/// the eleven prints the value the pin recorded.
+///
+/// The five float answers are compared as floats, bit for bit, because the
+/// recording writes them in the script's exact text and Luau's `tostring`
+/// writes a number as the shortest text that reads back as the same double;
+/// the engine holds an LSL float as a double holding a float value, so the
+/// text reads back to the answer's exact float. The six integer and string
+/// answers are compared as the text they are.
+#[test]
+fn a_scheduled_script_sees_the_phlox_numeric_values() {
+    let recording = recording();
+    let mut source = String::new();
+    let mut wanted: Vec<(f32, Option<String>)> = Vec::new();
+    for entry in &ELEVEN {
+        source.push_str(&format!("print(tostring({}))\n", entry.slua));
+        let answer = String::from_utf8(recorded_answer(&recording, entry.case)).unwrap();
+        wanted.push((
+            if entry.float {
+                exact_float(&answer)
+            } else {
+                f32::NAN
+            },
+            if entry.float { None } else { Some(answer) },
+        ));
+    }
+
+    let mut worker = ScriptThread::start().unwrap();
+    let mut slice = worker
+        .begin_script(1, source.as_bytes(), 0.001, 1.0)
+        .unwrap();
+    let mut steps = 0;
+    while slice.status == 1 && steps < 64 {
+        slice = worker.resume_script(1).unwrap();
+        steps += 1;
+    }
+    worker.stop().unwrap();
+    assert_eq!(
+        slice.status, 0,
+        "the script did not finish: {}",
+        slice.printed
+    );
+    let printed: Vec<&str> = slice.printed.lines().collect();
+    assert_eq!(
+        printed.len(),
+        ELEVEN.len(),
+        "printed {:?}, wanted {} lines",
+        slice.printed,
+        ELEVEN.len()
+    );
+    for ((entry, (want_float, want_text)), line) in ELEVEN.iter().zip(&wanted).zip(&printed) {
+        match want_text {
+            Some(want) => assert_eq!(*line, want.as_str(), "case {}", entry.case),
+            None => {
+                let got: f32 = (*line).parse::<f64>().unwrap() as f32;
+                assert!(
+                    (got.is_nan() && want_float.is_nan()) || got.to_bits() == want_float.to_bits(),
+                    "case {}: the scheduled entry printed {line}, the recording's is {want_float:e}",
+                    entry.case
+                );
+            }
+        }
+    }
+}
+
+/// `osMax` under the key its body reads, against the pin: the script says
+/// "before", `osMax(1.5, 2.5)` stops it with the gate's text, the stop's shout
+/// carries the asset key on DEBUG_CHANNEL with the recorded bytes, the start
+/// answers the pin's termination reason, and the item is no longer held.
+/// "after" is never said.
+#[test]
+fn the_named_gate_key_stops_os_max() {
+    let recording = recording();
+    let section = &recording["max-denied"];
+    let source = include_str!("../../../fixtures/script-oracle/numeric-max-denied.lsl");
+    assert_eq!(
+        section.script.as_deref(),
+        Some(sha256_hex(source.as_bytes()).as_str()),
+        "the recording is not of numeric-max-denied.lsl"
+    );
+    let terminated = kill_status(section);
+    assert!(
+        terminated.contains("osGetRezzingObject"),
+        "the recorded stop is not the named key's: {terminated}"
+    );
+    let asset = Uuid::parse_str(section.asset.as_deref().expect("an asset line")).unwrap();
+
+    let mut worker = ScriptThread::start().unwrap();
+    worker
+        .set_ossl_gate(&gate("[OSSL]\nAllow_osGetRezzingObject = false\n"))
+        .unwrap();
+    let item = Uuid::from_u128(0x3450_0011);
+    let (result, notes) = start(&worker, item.as_u128(), asset, source.as_bytes());
+    assert_eq!(result, Err(ScheduleError::Engine(terminated.clone())));
+    assert_eq!(says(&notes), section.says, "the says are not the pin's");
+    assert!(
+        matches!(notes.last(), Some(RegionNote::Killed { message }) if *message == terminated),
+        "the last note is not the pin's stop: {notes:?}"
+    );
+    assert!(
+        worker.region_state(item).unwrap().is_none(),
+        "the stopped script is still held"
+    );
+    worker.stop().unwrap();
+}
+
+/// `osPerlinNoise2D` under the master switch, against the pin: the body's
+/// first statement is the bare `OsslCheck()` (`LSLSystemAPI.cs` 12190), so the
+/// switch alone stops it, with the switch's own text and no named key in it.
+#[test]
+fn the_master_switch_stops_os_perlin_noise() {
+    let recording = recording();
+    let section = &recording["perlin-off"];
+    let source = include_str!("../../../fixtures/script-oracle/numeric-perlin-off.lsl");
+    assert_eq!(
+        section.script.as_deref(),
+        Some(sha256_hex(source.as_bytes()).as_str()),
+        "the recording is not of numeric-perlin-off.lsl"
+    );
+    let terminated = kill_status(section);
+    assert_eq!(
+        terminated, "OSSL Permission Error: All unsafe OSSL funtions disabled",
+        "the recorded stop is not the master switch's"
+    );
+    let asset = Uuid::parse_str(section.asset.as_deref().expect("an asset line")).unwrap();
+
+    let mut worker = ScriptThread::start().unwrap();
+    worker
+        .set_ossl_gate(&gate("[OSSL]\nAllowOSFunctions = false\n"))
+        .unwrap();
+    let item = Uuid::from_u128(0x3450_0012);
+    let (result, notes) = start(&worker, item.as_u128(), asset, source.as_bytes());
+    assert_eq!(result, Err(ScheduleError::Engine(terminated.clone())));
+    assert_eq!(says(&notes), section.says, "the says are not the pin's");
+    assert!(
+        matches!(notes.last(), Some(RegionNote::Killed { message }) if *message == terminated),
+        "the last note is not the pin's stop: {notes:?}"
+    );
+    worker.stop().unwrap();
+}
+
+/// The negative control (TB288): `Allow_osMax` is not the key `osMax`'s body
+/// reads, so turning it off stops nothing. The pin finds no line for
+/// `osGetRezzingObject`, answers the threat test at `None`, and the script
+/// says both its lines and stays `Waiting`. A port that gated `osMax` on its
+/// own name — the mistake this key invites — stops here and fails.
+#[test]
+fn the_wrong_gate_key_does_not_stop_os_max() {
+    let recording = recording();
+    let section = &recording["max-other-key"];
+    let source = include_str!("../../../fixtures/script-oracle/numeric-max-other-key.lsl");
+    assert_eq!(
+        section.script.as_deref(),
+        Some(sha256_hex(source.as_bytes()).as_str()),
+        "the recording is not of numeric-max-other-key.lsl"
+    );
+    assert_eq!(section.run_state.as_deref(), Some("Waiting"));
+    assert_eq!(
+        section.says.len(),
+        2,
+        "the pin recorded {} says, not the two the script makes",
+        section.says.len()
+    );
+    assert!(
+        section.status.is_none() && section.on_run_queue.is_none(),
+        "the pin recorded a kill for a key it does not read"
+    );
+
+    let mut worker = ScriptThread::start().unwrap();
+    worker
+        .set_ossl_gate(&gate("[OSSL]\nAllow_osMax = false\n"))
+        .unwrap();
+    let (result, notes) = start(&worker, 0x3450_0013, Uuid::nil(), source.as_bytes());
+    result.unwrap();
+    assert_eq!(says(&notes), section.says, "the says are not the pin's");
+    assert!(
+        notes.iter().all(|note| matches!(note, RegionNote::Says(_))),
+        "the start left a note other than says: {notes:?}"
+    );
+    worker.stop().unwrap();
+}
+
+/// The script's exact float text (`F` in `numeric.lsl`) as the float it names.
+fn exact_float(text: &str) -> f32 {
+    if text == "nan" {
+        return f32::NAN;
+    }
+    let (negative, body) = match text.split_at(1) {
+        ("+", body) => (false, body),
+        ("-", body) => (true, body),
+        _ => panic!("not an exact float: {text}"),
+    };
+    let magnitude = match body {
+        "0" => 0.0,
+        "inf" => f32::INFINITY,
+        _ => {
+            let (significand, power) = body
+                .split_once('p')
+                .unwrap_or_else(|| panic!("not an exact float: {text}"));
+            let significand: i32 = significand.parse().unwrap();
+            let power: i32 = power.parse().unwrap();
+            assert!(
+                (1 << 23..1 << 24).contains(&significand),
+                "the significand of {text} is not 24 bits"
+            );
+            // Exact in f64: a 24-bit integer times a power of two inside the
+            // float range, and the f32 cast keeps every bit.
+            (f64::from(significand) * 2f64.powi(power)) as f32
+        }
+    };
+    if negative { -magnitude } else { magnitude }
+}
