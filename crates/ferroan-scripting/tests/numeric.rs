@@ -4,7 +4,7 @@
 //! The P4.F1.11 numeric helpers (Q345) against the Phlox recording.
 //!
 //! The recording is `fixtures/script-oracle/numeric.txt`, written by
-//! `tools/script-oracle` from a real Phlox engine on the pin, in four
+//! `tools/script-oracle` from a real Phlox engine on the pin, in five
 //! sections. `values` runs `numeric.lsl` — 175 cases over the row's eleven
 //! names — and says one line per case on channel 0 as the case name and the
 //! answer's exact text: the vector script's own `F` and `V` functions write
@@ -15,7 +15,7 @@
 //! and expression of every said line, both from the tool's one case list.
 //!
 //! The four gate sections are the row's evidence for the two paths the pin's
-//! gate takes and for the one it does not. `max-denied` turns off
+//! gate takes and for the two it does not. `max-denied` turns off
 //! `Allow_osGetRezzingObject`, the key `osMax`'s body actually reads
 //! (`LSLSystemAPI.cs` 12406-12410, TB288), and the script stops with the
 //! gate's text. `perlin-off` turns off the master switch and
@@ -24,7 +24,7 @@
 //! function's own name would read; the pin finds no line for
 //! `osGetRezzingObject`, answers the threat test at `None`, and the script
 //! says both its lines and stays `Waiting` — the negative control that tells
-//! the two verdicts apart. `ungated-off` turns the master switch off a third
+//! the two verdicts apart. `ungated-off` turns the master switch off a second
 //! time, over the six names of the row the pin leaves ungated —
 //! `osApproxEquals` in all six of its forms, `osMin`, `osRound`,
 //! `osIsNotValidNumber`, `osIsUUID` and `osUnixTimeToTimestamp` — and all
