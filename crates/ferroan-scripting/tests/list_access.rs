@@ -22,7 +22,8 @@
 //! keeps, the shape the recording's own bad-string cases (`vec_at_5`) carry.
 //!
 //! The osListAs* half of the row waits on the Q418 OSSL routing; when it
-//! lands, its recording joins this one and the digest moves with it.
+//! lands it is a recording set of its own beside this one, writing its own
+//! `<set>.sha256` beside its recording, and no shared listing moves (Q432).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -148,37 +149,17 @@ fn list_access_recording() -> ListAccessRecording {
 
 /// Every case, replayed on the Ferroan engine: the whole fixture script —
 /// the very source the pin ran — says the recorded text byte for byte, in
-/// order, with no fault. The recording is the pin's, and the digest covers
-/// the whole recording set, so the comparison is against Phlox's own
-/// answers, not a Ferroan round trip.
+/// order, with no fault. The recording is the pin's, and its own digest
+/// (`list-access.sha256`, written by the oracle beside it) covers it, so
+/// the comparison is against Phlox's own answers, not a Ferroan round trip.
 #[test]
 fn the_list_access_cases_match_the_phlox_recording() {
-    let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-    let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-    let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
-    let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-    let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-    let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
-    let int = include_str!("../../../fixtures/script-oracle/int.txt");
-    let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-    let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-    let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
-    let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
-    let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
-    let json = include_str!("../../../fixtures/script-oracle/json.txt");
-    let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
-    let json_list = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
-    let list_access = include_str!("../../../fixtures/script-oracle/list-access.txt");
-    let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+    let text = include_str!("../../../fixtures/script-oracle/list-access.txt");
+    let digest = include_str!("../../../fixtures/script-oracle/list-access.sha256");
     assert_eq!(
-        sha256_hex(
-            format!(
-                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}{list_access}"
-            )
-            .as_bytes(),
-        ),
+        sha256_hex(text.as_bytes()),
         digest.trim(),
-        "the digest does not cover the recordings"
+        "the digest does not cover the recording"
     );
 
     let recording = list_access_recording();
