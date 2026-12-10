@@ -173,6 +173,18 @@ internal static partial class Program
         ("perlin_persistence_irregular", "F(osPerlinNoise2D(0.5,0.5,2,0.3))"),
         ("perlin_large", "F(osPerlinNoise2D(1000.5,-2000.25,2,0.5))"),
         ("perlin_negative_point", "F(osPerlinNoise2D(-0.75,12.5,2,0.5))"),
+        // The counts above stop at three and `script.perlin-octaves` admits up
+        // to 1,024 (Q345), so four more tie the chain to the pin inside the
+        // range the bound allows and not only below it. At x = y = 0.5 neither
+        // saturating cast is reached below 24 octaves: the `y * 749` term of
+        // `Noise` (TerrainUtil.cs 73) leaves the int range from 24 up and
+        // `integer_X` (93) from 33 up, so 8 and 16 are ordinary noise, 32 is
+        // past the first of the two, and 1,024 is the cap, where the pin's own
+        // sum is already non-finite (docs/found/Q345.md).
+        ("perlin_eight_octaves", "F(osPerlinNoise2D(0.5,0.5,8,0.5))"),
+        ("perlin_sixteen_octaves", "F(osPerlinNoise2D(0.5,0.5,16,0.5))"),
+        ("perlin_thirty_two_octaves", "F(osPerlinNoise2D(0.5,0.5,32,0.5))"),
+        ("perlin_at_the_cap", "F(osPerlinNoise2D(0.5,0.5,1024,0.5))"),
         // osUnixTimeToTimestamp (12568-12570, Util.cs 185-186 and 1170-1172)
         ("timestamp_epoch", "osUnixTimeToTimestamp(0)"),
         ("timestamp_neg_one", "osUnixTimeToTimestamp(-1)"),
