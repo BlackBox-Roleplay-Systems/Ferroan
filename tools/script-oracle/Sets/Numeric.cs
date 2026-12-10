@@ -178,6 +178,13 @@ internal static partial class Program
         ("perlin_origin", "F(osPerlinNoise2D(0.0,0.0,2,0.5))"),
         ("perlin_persistence_one", "F(osPerlinNoise2D(2.5,7.5,3,1.0))"),
         ("perlin_persistence_irregular", "F(osPerlinNoise2D(0.5,0.5,2,0.3))"),
+        // The same persistence past the second octave (Q345). At two octaves the
+        // amplitudes are 1 and 0.3, which `Math.Pow(persistence, i)` and an
+        // `amplitude *= persistence` accumulation give identically; from the
+        // fourth they differ in the last double bits, so this is the first
+        // recorded case that walks a persistence which is not an exact power of
+        // two past its first step (TerrainUtil.cs 117).
+        ("perlin_persistence_irregular_deep", "F(osPerlinNoise2D(0.5,0.5,4,0.3))"),
         ("perlin_large", "F(osPerlinNoise2D(1000.5,-2000.25,2,0.5))"),
         ("perlin_negative_point", "F(osPerlinNoise2D(-0.75,12.5,2,0.5))"),
         // The counts above stop at three and `script.perlin-octaves` admits up

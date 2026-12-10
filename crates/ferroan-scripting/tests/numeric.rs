@@ -5,7 +5,7 @@
 //!
 //! The recording is `fixtures/script-oracle/numeric.txt`, written by
 //! `tools/script-oracle` from a real Phlox engine on the pin, in four
-//! sections. `values` runs `numeric.lsl` — 174 cases over the row's eleven
+//! sections. `values` runs `numeric.lsl` — 175 cases over the row's eleven
 //! names — and says one line per case on channel 0 as the case name and the
 //! answer's exact text: the vector script's own `F` and `V` functions write
 //! each float as its sign, its 24-bit significand and its power of two
@@ -368,7 +368,7 @@ fn kill_status(section: &Section) -> String {
         .expect("the status records the termination reason")
 }
 
-/// All 174 recorded cases, replayed on the default-script entry: one run of
+/// All 175 recorded cases, replayed on the default-script entry: one run of
 /// `numeric.lsl` says the recorded text byte for byte, in order.
 ///
 /// The digest check in [`recording`] ties the file to `numeric.sha256`, the
@@ -408,7 +408,7 @@ fn the_numeric_values_match_the_phlox_recording() {
     worker.stop().unwrap();
     assert_eq!(
         run.fault, None,
-        "the run stopped before the end of the 174 cases"
+        "the run stopped before the end of the 175 cases"
     );
     assert_eq!(
         run.says.len(),
@@ -437,7 +437,7 @@ fn the_numeric_values_match_the_phlox_recording() {
 /// `default` saying the eleven lines with the tool's own expressions, and
 /// each expected answer is the pin's recorded bytes.
 ///
-/// Eleven lines, not 174: one drive of a held start hands out at most
+/// Eleven lines, not 175: one drive of a held start hands out at most
 /// [`START_SAYS`] says, and the values run above carries the rest.
 #[test]
 fn a_region_start_sees_the_phlox_numeric_values() {

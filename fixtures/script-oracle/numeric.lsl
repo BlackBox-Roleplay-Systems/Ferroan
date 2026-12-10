@@ -135,6 +135,7 @@ default
         llSay(0, "perlin_origin " + F(osPerlinNoise2D(0.0,0.0,2,0.5)));
         llSay(0, "perlin_persistence_one " + F(osPerlinNoise2D(2.5,7.5,3,1.0)));
         llSay(0, "perlin_persistence_irregular " + F(osPerlinNoise2D(0.5,0.5,2,0.3)));
+        llSay(0, "perlin_persistence_irregular_deep " + F(osPerlinNoise2D(0.5,0.5,4,0.3)));
         llSay(0, "perlin_large " + F(osPerlinNoise2D(1000.5,-2000.25,2,0.5)));
         llSay(0, "perlin_negative_point " + F(osPerlinNoise2D(-0.75,12.5,2,0.5)));
         llSay(0, "perlin_eight_octaves " + F(osPerlinNoise2D(0.5,0.5,8,0.5)));
