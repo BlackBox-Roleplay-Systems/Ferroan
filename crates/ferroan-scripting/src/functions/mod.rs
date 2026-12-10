@@ -90,7 +90,9 @@
 //! [`the_parse_string2list_cases_match_the_phlox_recording`] compares every
 //! case against it.
 
+mod dotnet_sort;
 mod dotnet_tables;
+mod lists;
 mod net;
 mod omv;
 // The merge of origin/main into this branch met the two `functions` modules:
@@ -105,6 +107,11 @@ pub(crate) use strings::{
     PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int, delete_sub_string,
     get_sub_string, insert_string, int_to_char, ordinal_at, replace_sub_string, reverse_string,
     string_length, string_trim, sub_string_index, sub_string_index_iw, to_lower, to_upper,
+};
+
+// The list sort of P4.F2.4 (Q357), reached from the shim's two sort entries.
+pub use lists::{
+    ListSortError, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, sort_items_ok,
 };
 
 use std::collections::HashSet;

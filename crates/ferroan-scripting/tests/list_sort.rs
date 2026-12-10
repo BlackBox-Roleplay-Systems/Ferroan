@@ -1,0 +1,479 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The P4.F2.4 list sort cases (Q357, the `ll` half) against the Phlox
+//! recording. The recording is `fixtures/script-oracle/sort.txt`, written by
+//! `tools/script-oracle` from a real Phlox engine on the pin: every case said
+//! with `llSay` on channel 0 as the case name and the whole answer list, the
+//! elements rendered by the script's own `R`, `F`, `V` and `Q` functions so a
+//! float, a vector and a rotation are compared bit for bit. `sort.lsl` is the
+//! script the recording is of, `sort-replay.lsl` the same script with the cases
+//! the pinned engine cannot parse dropped, and `sort-cases.txt` the name and
+//! expression of every said line, all three from the tool's one case list.
+//!
+//! The replay script runs here on the Ferroan engine through the
+//! default-script entry — the path a region start and a scheduled run both take
+//! — and every said line must match the recording byte for byte. That is the
+//! end-to-end compare: the list crosses the boundary as a Lua table, the shim
+//! marshals it, `functions/lists.rs` sorts it with .NET's introspective sort,
+//! the answer crosses back as a Lua table and the script renders it. A case
+//! whose order, element type or element text differs from the pin's fails here.
+//!
+//! Sixteen of the sixty recorded cases call `llSortListStrided`, the Phlox
+//! spelling of the strided body. The pinned SLua engine's builtin table declares
+//! `llListSort` and `llListSortStrided` but not that name (`builtins.txt`
+//! 295-296 at a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1), and the engine parses
+//! the whole script before it runs any of it, so one undeclared name refuses
+//! every case. Those sixteen are recorded at the pin under their own name and
+//! replayed nowhere. Two tests hold them: one to the same answer as the
+//! `llListSortStrided` case they were generated from, and one to the replay
+//! script being `sort.lsl` less exactly those sixteen lines, so neither half can
+//! drift from the other.
+//!
+//! The recording is the pin's, and its own digest (`sort.sha256`, written by the
+//! oracle beside it) covers it, so the comparison is against Phlox's answers and
+//! not a Ferroan round trip.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::HashMap;
+
+use ferroan_scripting::ScriptThread;
+use sha2::{Digest, Sha256};
+
+/// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
+const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The suffix the tool gives the case recorded under the Phlox spelling.
+const TWIN: &str = "_via_phlox";
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn hex_decode(text: &str) -> Vec<u8> {
+    assert!(
+        text.len().is_multiple_of(2),
+        "the hex in the recording has a half byte"
+    );
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+/// One recorded case: the name, the expression that produced it and the said
+/// bytes.
+struct Case {
+    name: String,
+    expr: String,
+    said: Vec<u8>,
+}
+
+impl Case {
+    /// Whether this is the case recorded under the Phlox spelling rather than
+    /// the one the pinned engine can parse.
+    fn is_twin(&self) -> bool {
+        self.name.ends_with(TWIN)
+    }
+
+    /// The name of the case this twin was generated from.
+    fn base_name(&self) -> &str {
+        self.name
+            .strip_suffix(TWIN)
+            .expect("a twin has its base name")
+    }
+}
+
+/// The pin's recording of the sort run, its case list and the two scripts.
+struct SortRecording {
+    script: &'static str,
+    replay: &'static str,
+    cases: Vec<Case>,
+}
+
+impl SortRecording {
+    fn by_name(&self) -> HashMap<&str, &Case> {
+        self.cases
+            .iter()
+            .map(|case| (case.name.as_str(), case))
+            .collect()
+    }
+
+    /// The cases in recording order that the pinned engine can parse.
+    fn replayable(&self) -> Vec<&Case> {
+        self.cases.iter().filter(|case| !case.is_twin()).collect()
+    }
+
+    /// The cases recorded under the Phlox spelling, in recording order.
+    fn twins(&self) -> Vec<&Case> {
+        self.cases.iter().filter(|case| case.is_twin()).collect()
+    }
+}
+
+fn sort_recording() -> SortRecording {
+    let text = include_str!("../../../fixtures/script-oracle/sort.txt");
+    let digest = include_str!("../../../fixtures/script-oracle/sort.sha256");
+    assert_eq!(
+        sha256_hex(text.as_bytes()),
+        digest.trim(),
+        "the digest does not cover the recording"
+    );
+    let cases = include_str!("../../../fixtures/script-oracle/sort-cases.txt");
+    let script = include_str!("../../../fixtures/script-oracle/sort.lsl");
+    let replay = include_str!("../../../fixtures/script-oracle/sort-replay.lsl");
+
+    let mut script_hash: Option<String> = None;
+    let mut queue: Option<usize> = None;
+    let mut said: Vec<(i32, Vec<u8>)> = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split(' ');
+        match words.next() {
+            Some("pin") => assert_eq!(
+                words.next(),
+                Some(PIN),
+                "sort.txt is not the recording at the pin"
+            ),
+            Some("engine") => assert_eq!(
+                words.next(),
+                Some("InWorldz.Phlox"),
+                "sort.txt was not recorded on the pinned Phlox engine"
+            ),
+            Some("script") => script_hash = words.next().map(str::to_owned),
+            Some("said") => {
+                let channel: i32 = words.next().unwrap().parse().unwrap();
+                let bytes = hex_decode(words.next().unwrap());
+                assert!(words.next().is_none(), "a said line has extra words");
+                said.push((channel, bytes));
+            }
+            Some("queue") => queue = words.next().and_then(|n| n.parse::<usize>().ok()),
+            _ => panic!("unknown line in sort.txt: {line}"),
+        }
+    }
+    assert_eq!(
+        script_hash.as_deref(),
+        Some(sha256_hex(script.as_bytes()).as_str()),
+        "sort.txt is not the recording of sort.lsl"
+    );
+    assert_eq!(queue, Some(0), "the recording left events in the queue");
+    // The renderers the recording's text depends on sit before `default`, and
+    // the whole script is what the pin ran.
+    for (what, script) in [("sort.lsl", script), ("sort-replay.lsl", replay)] {
+        let prelude = &script[..script
+            .find("default\n")
+            .expect("the script has no default state")];
+        for wanted in [
+            "string F(float f)",
+            "string V(vector v)",
+            "string Q(rotation q)",
+            "string R(list l)",
+        ] {
+            assert!(
+                prelude.contains(wanted),
+                "{what} does not start with the exact-text and list renderers: \
+                 no {wanted}"
+            );
+        }
+    }
+
+    let names: Vec<(&str, &str)> = cases
+        .lines()
+        .map(|line| {
+            line.split_once('\t')
+                .unwrap_or_else(|| panic!("a case line has no tab: {line}"))
+        })
+        .collect();
+    assert_eq!(names.len(), said.len(), "one recording line per case");
+    assert!(!names.is_empty(), "the recording carries no cases");
+    let mut seen = std::collections::HashSet::new();
+    let cases = names
+        .iter()
+        .zip(said.iter())
+        .map(|((name, expr), (channel, bytes))| {
+            assert_eq!(*channel, 0, "the case {name} was not said on channel 0");
+            assert!(
+                seen.insert(*name),
+                "the recording names the case {name} twice"
+            );
+            Case {
+                name: (*name).to_owned(),
+                expr: (*expr).to_owned(),
+                said: bytes.clone(),
+            }
+        })
+        .collect();
+    SortRecording {
+        script,
+        replay,
+        cases,
+    }
+}
+
+/// Every case the pinned engine can parse, replayed on the Ferroan engine
+/// through the default-script entry: the whole replay script runs once and its
+/// said lines must match the recording in order, byte for byte.
+#[test]
+fn the_sort_cases_match_the_phlox_recording() {
+    let recording = sort_recording();
+    let expected = recording.replayable();
+    let mut worker = ScriptThread::start().unwrap();
+    let run = worker
+        .run_script_says(recording.replay.as_bytes(), true)
+        .expect("the run was refused");
+    worker.stop().unwrap();
+    assert_eq!(
+        run.fault, None,
+        "the script faulted, and a fault stops the run before the rest of the \
+         cases are said"
+    );
+    assert_eq!(
+        run.says.len(),
+        expected.len(),
+        "the script said {} lines and the recording holds {} cases it can parse",
+        run.says.len(),
+        expected.len()
+    );
+    for (case, got) in expected.iter().zip(run.says.iter()) {
+        assert_eq!(
+            got.channel, 0,
+            "the case {} did not say on channel 0",
+            case.name
+        );
+        assert_eq!(
+            got.message,
+            case.said,
+            "case {} ({}): Ferroan says {:?}, the Phlox recording says {:?}",
+            case.name,
+            case.expr,
+            String::from_utf8_lossy(&got.message),
+            String::from_utf8_lossy(&case.said)
+        );
+        let line = String::from_utf8(case.said.clone()).unwrap();
+        assert!(
+            line.starts_with(&case.name),
+            "the recorded line of {} does not start with its name",
+            case.name
+        );
+    }
+}
+
+/// The sixteen cases recorded under `llSortListStrided` — the name this row
+/// lists and the pinned engine does not declare — answer exactly what their
+/// `llListSortStrided` twin answers, and were generated from the same argument
+/// list. The pin forwards one to the other (`LSLSystemAPI.cs` 21554-21555), so
+/// this is the recording proving that forward rather than the Rust port proving
+/// it; `lists.rs`'s unit tests cover the port.
+#[test]
+fn the_phlox_spelling_records_what_the_sl_spelling_records() {
+    let recording = sort_recording();
+    let by_name = recording.by_name();
+    let twins = recording.twins();
+    assert!(
+        !twins.is_empty(),
+        "the recording carries no Phlox-spelling case"
+    );
+    for twin in twins {
+        let base = by_name.get(twin.base_name()).unwrap_or_else(|| {
+            panic!(
+                "the recording holds {} but no {} case for it",
+                twin.name,
+                twin.base_name()
+            )
+        });
+        // One argument list generated both expressions, so the two differ in the
+        // name they call and nowhere else. Without this the equal answers below
+        // would only show that two different inputs happened to agree.
+        let renamed = twin
+            .expr
+            .replace("llSortListStrided(", "llListSortStrided(");
+        assert_ne!(
+            renamed, twin.expr,
+            "{} does not call llSortListStrided: {}",
+            twin.name, twin.expr
+        );
+        assert_eq!(
+            renamed, base.expr,
+            "{} and {} were not generated from one argument list",
+            twin.name, base.name
+        );
+        // The said line is the case name, a space and the answer, so the names
+        // are cut off before the answers are compared: the twin's own name is
+        // eleven bytes longer than its base's and would otherwise differ.
+        let answer = |case: &Case| {
+            let line = String::from_utf8(case.said.clone()).unwrap();
+            let prefix = format!("{} ", case.name);
+            assert!(
+                line.starts_with(&prefix),
+                "the recorded line of {} does not start with {:?}: {:?}",
+                case.name,
+                prefix,
+                line
+            );
+            line[prefix.len()..].to_owned()
+        };
+        assert_eq!(
+            answer(twin),
+            answer(base),
+            "{} and {} answer different lists from the same arguments",
+            twin.name,
+            base.name
+        );
+    }
+}
+
+/// `sort-replay.lsl` is `sort.lsl` with the undeclared cases' lines dropped and
+/// nothing else changed, so the script Ferroan runs is the script the pin ran
+/// less exactly the sixteen names its engine cannot parse.
+#[test]
+fn the_replay_script_is_the_recording_minus_the_undeclared_cases() {
+    let recording = sort_recording();
+    let twins = recording.twins();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut dropped = 0;
+    for line in recording.script.lines() {
+        let is_twin_line = twins
+            .iter()
+            .any(|twin| line.contains(&format!("llSay(0, \"{} \"", twin.name)));
+        if is_twin_line {
+            dropped += 1;
+        } else {
+            kept.push(line);
+        }
+    }
+    assert_eq!(
+        dropped,
+        twins.len(),
+        "sort.lsl holds {} lines for the {} undeclared cases",
+        dropped,
+        twins.len()
+    );
+    let mut rebuilt = String::new();
+    for line in kept {
+        rebuilt.push_str(line);
+        rebuilt.push('\n');
+    }
+    assert_eq!(
+        rebuilt, recording.replay,
+        "sort-replay.lsl is not sort.lsl less the undeclared cases' lines"
+    );
+    // The partition is by the name the engine declares, not by the suffix: every
+    // case the replay script keeps calls one of the two `builtins.txt` declares
+    // (295-296), and every case it drops calls the one it does not.
+    for case in recording.replayable() {
+        assert!(
+            case.expr.contains("llListSort(") || case.expr.contains("llListSortStrided("),
+            "{} calls no name the engine declares: {}",
+            case.name,
+            case.expr
+        );
+    }
+    for twin in twins {
+        assert!(
+            twin.expr.contains("llSortListStrided("),
+            "{} does not call the undeclared name it was dropped for: {}",
+            twin.name,
+            twin.expr
+        );
+    }
+}
+
+/// The cases the recording carries are the ones the row names, so a case lost
+/// from the list is a failure and not a shorter run. The three names of the
+/// `ll` half must each appear, and the plan's oracle cases must each be present.
+#[test]
+fn the_recording_carries_every_case_the_row_names() {
+    let recording = sort_recording();
+    let names: Vec<&str> = recording
+        .cases
+        .iter()
+        .map(|case| case.name.as_str())
+        .collect();
+    for wanted in [
+        // llListSort: the guards, the direction and the two branches.
+        "sort_empty",
+        "sort_one",
+        "sort_stride_zero_is_one",
+        "sort_stride_negative_is_one",
+        "sort_stride_wider_than_source",
+        "sort_ints_ascending_1",
+        "sort_ints_ascending_2",
+        "sort_ints_ascending_negative",
+        "sort_ints_descending_0",
+        "sort_mixed_ascending_1",
+        "sort_mixed_ascending_2",
+        "sort_mixed_descending",
+        "sort_numeric_strings",
+        "sort_grouped_number",
+        "sort_words_ordinal",
+        "sort_floats_and_ints",
+        "sort_float_text_scientific",
+        "sort_float_text_scientific_reversed",
+        "sort_float_text_parses_both",
+        "sort_pairs_ascending",
+        "sort_pairs_descending",
+        "sort_ragged_tail_dropped",
+        "sort_ragged_tail_kept_when_stride_is_one",
+        // The instability: equal keys above and at the threshold, and the
+        // comparator that is not a total preorder.
+        "sort_equal_keys",
+        "sort_equal_keys_descending",
+        "sort_sixteen_equal_keys",
+        "sort_branch_mix",
+        "sort_branch_mix_descending",
+        // The strided body (llSortListStrided, 16323-16362): the guards, the
+        // direction and the type arms, under both spellings.
+        "strided_ragged_length_unchanged",
+        "strided_index_at_the_stride",
+        "strided_index_past_negative_stride",
+        "strided_index_negative_counts_from_the_end",
+        "strided_index_zero_ascending_2",
+        "strided_index_zero_ascending_0",
+        "strided_ascending_1",
+        "strided_ascending_2",
+        "strided_ascending_0",
+        "strided_ascending_negative",
+        "strided_ints_by_value",
+        "strided_floats_by_value",
+        "strided_float_and_int",
+        "strided_vector_keys",
+        "strided_vector_keys_descending",
+        "strided_rotation_keys",
+        // llListSortStrided (21554-21555) forwards to llSortListStrided, and the
+        // pinned engine declares only this spelling.
+        "strided_ragged_length_unchanged_via_phlox",
+        "strided_index_at_the_stride_via_phlox",
+        "strided_index_past_negative_stride_via_phlox",
+        "strided_index_negative_counts_from_the_end_via_phlox",
+        "strided_index_zero_ascending_2_via_phlox",
+        "strided_index_zero_ascending_0_via_phlox",
+        "strided_ascending_1_via_phlox",
+        "strided_ascending_2_via_phlox",
+        "strided_ascending_0_via_phlox",
+        "strided_ascending_negative_via_phlox",
+        "strided_ints_by_value_via_phlox",
+        "strided_floats_by_value_via_phlox",
+        "strided_float_and_int_via_phlox",
+        "strided_vector_keys_via_phlox",
+        "strided_vector_keys_descending_via_phlox",
+        "strided_rotation_keys_via_phlox",
+    ] {
+        assert!(
+            names.contains(&wanted),
+            "the recording carries no {wanted} case"
+        );
+    }
+    assert_eq!(
+        names.len(),
+        60,
+        "the recording carries {} cases and the case list holds 60",
+        names.len()
+    );
+    assert_eq!(
+        recording.twins().len(),
+        16,
+        "the recording holds {} Phlox-spelling cases and the list carries 16",
+        recording.twins().len()
+    );
+}

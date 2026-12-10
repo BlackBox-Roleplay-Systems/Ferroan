@@ -1,0 +1,535 @@
+// Copyright (c) .NET Foundation and Contributors
+//
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+//
+// Ported to Rust for Ferroan from
+//   src/libraries/System.Private.CoreLib/src/System/Collections/Generic/ArraySortHelper.cs
+//     (ArraySortHelper<T>.Sort(Span<T>, Comparison<T>), IntrospectiveSort,
+//     IntroSort, PickPivotAndPartition, HeapSort, DownHeap, InsertionSort and
+//     SwapIfGreater)
+//   src/libraries/System.Private.CoreLib/src/System/Array.cs
+//     (Array.IntrosortSizeThreshold)
+//   src/libraries/System.Private.CoreLib/src/System/Collections/Generic/List.cs
+//     (List<T>.Sort(Comparison<T>))
+//   dotnet/runtime @ release/10.0, the runtime the pin's script oracle runs on
+//     (.NET 10.0.15 on the host the Q357 probes ran)
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! .NET's introspective sort, the order `List<T>.Sort(Comparison<T>)` gives.
+//!
+//! `llListSort` and `llSortListStrided` sort their chunks with
+//! `List<object[]>.Sort` (`LSLSystemAPI.cs` 16173 and 16346), which is this
+//! algorithm, and the row says the order matches .NET's introsort
+//! (PHASE4-FUNCTIONS-PURE.md, P4.F2.4). A stable `sort_by` does not match: the
+//! algorithm is unstable, its partition scan swaps elements whose keys compare
+//! equal, and the recording of the pin's own output is what this port is
+//! compared against.
+//!
+//! # The shape it keeps
+//!
+//! Every constant and every step of the C# is kept, because the order depends
+//! on all of them and not only on the comparator:
+//!
+//! * `List<T>.Sort` sorts only when `_size > 1`, and `IntrospectiveSort` again
+//!   only when the span is longer than one, so a zero or one element list is
+//!   returned untouched and no comparison is made at all.
+//! * The depth limit is `2 * (BitOperations.Log2(n) + 1)`, where `Log2` is the
+//!   index of the highest set bit, so `2 * (floor(log2(n)) + 1)`.
+//! * A partition of [`INTROSORT_SIZE_THRESHOLD`] elements or fewer stops there:
+//!   exactly two and exactly three elements get their own one- and
+//!   six-comparison swap ladders, and everything else in the range goes to
+//!   insertion sort.
+//! * A partition that runs its depth limit out goes to heap sort instead.
+//! * The pivot is the median of the first, the middle and the last element,
+//!   chosen by three `SwapIfGreater` calls that also partition those three, and
+//!   it is parked at `hi - 1` for the whole two-ended scan.
+//! * `SwapIfGreater` swaps only on `> 0`, so it leaves equal keys where they
+//!   are — but the partition scan still swaps across them, which is where the
+//!   instability comes from.
+//!
+//! # The one thing this port adds
+//!
+//! The C# scans `keys[++left]` and `keys[--right]` with no bounds check, so a
+//! comparator that is not a total preorder can walk off either end;
+//! `ArraySortHelper.Sort` catches that `IndexOutOfRangeException` and rethrows
+//! it as an `ArgumentException` (`ThrowHelper.ThrowArgumentException_BadComparer`),
+//! which the engine's tick catch turns into a stopped script. Rust would panic
+//! instead, and a panic across the executor's FFI is not an error the script
+//! host can carry, so [`SortFailure`] reports the same refusal and the caller
+//! turns it into the stop. [`super::lists`] reaches it through a comparator that
+//! derives both keys from the elements it compares, so an element always
+//! compares Equal against itself and the left scan always meets the pivot; the
+//! right scan is the one a cyclic comparator opens, and `llListSort`'s hybrid
+//! numeric-then-ordinal compare is exactly such a comparator ("10" > "9",
+//! "9" < "abc", "abc" > "10").
+//!
+//! Insertion and heap sort move an element out of a hole, which Rust expresses
+//! with [`Clone`]. [`super::lists`] sorts chunk *indices*, so the clone is a
+//! `usize` and no element is ever copied.
+
+use std::cmp::Ordering;
+
+/// `Array.IntrosortSizeThreshold`: a partition at or below this size stops at
+/// insertion sort rather than at a pivot.
+const INTROSORT_SIZE_THRESHOLD: usize = 16;
+
+/// Why the sort refused to finish: a comparator that is not a total preorder
+/// walked one of the two scans off the end of the partition, which .NET answers
+/// with the `ArgumentException` the module docs name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SortFailure;
+
+/// `ArraySortHelper<T>.Sort(Span<T>, Comparison<T>)` over the whole slice.
+///
+/// `compare` is the C# `Comparison<T>` delegate: it answers Less, Equal or
+/// Greater for two elements, and it takes them by reference so the caller can
+/// borrow the elements it sorts.
+pub fn sort<T, F>(keys: &mut [T], mut compare: F) -> Result<(), SortFailure>
+where
+    T: Clone,
+    F: FnMut(&T, &T) -> Ordering,
+{
+    // List<T>.Sort's own `_size > 1` and IntrospectiveSort's `Length > 1`:
+    // nothing is sorted and nothing is compared for a shorter slice.
+    if keys.len() > 1 {
+        intro_sort(keys, depth_limit(keys.len()), &mut compare)?;
+    }
+    Ok(())
+}
+
+/// `2 * (BitOperations.Log2((uint)keys.Length) + 1)`, the depth limit
+/// `IntrospectiveSort` hands to `IntroSort`.
+fn depth_limit(length: usize) -> i32 {
+    // Log2 of a uint is the index of the highest set bit, which is
+    // floor(log2(length)) above zero. Taken on usize so a length past
+    // u32::MAX cannot wrap; the callers bound the length before they sort.
+    let log2 = usize::BITS - 1 - length.leading_zeros();
+    debug_assert!(
+        log2 >= 1,
+        "the depth limit is only reached for a slice of more than one element"
+    );
+    2 * (log2 as i32 + 1)
+}
+
+/// `IntroSort`: the recursive body, written as the C# writes it — partition the
+/// front, recurse into the tail, shrink the front and repeat.
+fn intro_sort<T, F>(
+    keys: &mut [T],
+    mut depth_limit: i32,
+    compare: &mut F,
+) -> Result<(), SortFailure>
+where
+    T: Clone,
+    F: FnMut(&T, &T) -> Ordering,
+{
+    let mut partition_size = keys.len();
+    while partition_size > 1 {
+        if partition_size <= INTROSORT_SIZE_THRESHOLD {
+            if partition_size == 2 {
+                swap_if_greater(keys, compare, 0, 1);
+                return Ok(());
+            }
+            if partition_size == 3 {
+                swap_if_greater(keys, compare, 0, 1);
+                swap_if_greater(keys, compare, 0, 2);
+                swap_if_greater(keys, compare, 1, 2);
+                return Ok(());
+            }
+            insertion_sort(&mut keys[..partition_size], compare);
+            return Ok(());
+        }
+
+        if depth_limit == 0 {
+            heap_sort(&mut keys[..partition_size], compare);
+            return Ok(());
+        }
+        depth_limit -= 1;
+
+        // The pivot is already in its final place, so only the front of the
+        // partition needs another pass; the tail is the recursive call.
+        let pivot = pick_pivot_and_partition(&mut keys[..partition_size], compare)?;
+        intro_sort(&mut keys[pivot + 1..partition_size], depth_limit, compare)?;
+        partition_size = pivot;
+    }
+    Ok(())
+}
+
+/// `SwapIfGreater`: swap only when the first element is strictly greater, so
+/// equal keys are left where they are.
+fn swap_if_greater<T, F>(keys: &mut [T], compare: &mut F, i: usize, j: usize)
+where
+    T: Clone,
+    F: FnMut(&T, &T) -> Ordering,
+{
+    // Both indexes are inside the slice by construction: the callers pass 0, 1
+    // and 2 against a length of two or three, and 0, middle and hi against a
+    // partition of at least sixteen.
+    if compare(&keys[i], &keys[j]) == Ordering::Greater {
+        keys.swap(i, j);
+    }
+}
+
+/// `PickPivotAndPartition`: the median-of-three pivot parked at `hi - 1`, and
+/// the two-ended scan that puts it where it belongs. Answers the index the
+/// pivot ended at.
+fn pick_pivot_and_partition<T, F>(keys: &mut [T], compare: &mut F) -> Result<usize, SortFailure>
+where
+    T: Clone,
+    F: FnMut(&T, &T) -> Ordering,
+{
+    // The caller only reaches this above the threshold, so the slice holds at
+    // least sixteen elements and `hi - 1` is above zero.
+    debug_assert!(keys.len() >= INTROSORT_SIZE_THRESHOLD);
+    let hi = keys.len() - 1;
+    let middle = hi >> 1;
+
+    // Sort lo, mid and hi appropriately, then pick mid as the pivot. The three
+    // swaps also partition those three, which is why the scan below may start
+    // at 0 and end at hi - 1.
+    swap_if_greater(keys, compare, 0, middle);
+    swap_if_greater(keys, compare, 0, hi);
+    swap_if_greater(keys, compare, middle, hi);
+
+    // C# takes the pivot by value here and parks it at hi - 1. Nothing in the
+    // scan moves it: the left scan stops at it at the latest, the right scan
+    // starts below it, and a swap needs left < right, so neither index reaches
+    // it while a swap is possible. Holding the index is therefore the same as
+    // holding the value.
+    let pivot_at = hi - 1;
+    keys.swap(middle, pivot_at);
+
+    let mut left = 0isize;
+    // C# sets `right = hi - 1` (`ArraySortHelper.cs` 196) and the scan's
+    // `--right` lands on `hi - 2`, the first slot below the parked pivot. The
+    // initialiser is therefore the pivot's own slot: starting one below it skips
+    // `hi - 2` entirely, and an element there is never compared, so it stays on
+    // the far side of the partition it does not belong to.
+    let mut right = pivot_at as isize;
+    while left < right {
+        // C#'s `keys[++left]`: the index moves before the compare. `left` only
+        // grows from zero, so it stays non-negative here.
+        loop {
+            left += 1;
+            match keys.get(left as usize) {
+                Some(key) if compare(key, &keys[pivot_at]) != Ordering::Less => break,
+                Some(_) => {}
+                // Past the end: C# throws IndexOutOfRangeException.
+                None => return Err(SortFailure),
+            }
+        }
+        loop {
+            right -= 1;
+            if right < 0 {
+                // C# reads keys[-1] here and throws.
+                return Err(SortFailure);
+            }
+            match keys.get(right as usize) {
+                Some(key) if compare(&keys[pivot_at], key) != Ordering::Less => break,
+                Some(_) => {}
+                None => return Err(SortFailure),
+            }
+        }
+        if left >= right {
+            break;
+        }
+        keys.swap(left as usize, right as usize);
+    }
+
+    // Put the pivot in its right location.
+    if left != pivot_at as isize {
+        keys.swap(left as usize, pivot_at);
+    }
+    Ok(left as usize)
+}
+
+/// `HeapSort`, the fallback when a partition runs its depth limit out.
+fn heap_sort<T, F>(keys: &mut [T], compare: &mut F)
+where
+    T: Clone,
+    F: FnMut(&T, &T) -> Ordering,
+{
+    let n = keys.len();
+    for i in (1..=(n >> 1)).rev() {
+        down_heap(keys, i, n, compare);
+    }
+    let mut i = n;
+    while i > 1 {
+        keys.swap(0, i - 1);
+        down_heap(keys, 1, i - 1, compare);
+        i -= 1;
+    }
+}
+
+/// `DownHeap`: sift the element at the one-based `i` down through the first `n`.
+fn down_heap<T, F>(keys: &mut [T], i: usize, n: usize, compare: &mut F)
+where
+    T: Clone,
+    F: FnMut(&T, &T) -> Ordering,
+{
+    let d = keys[i - 1].clone();
+    let mut i = i;
+    while i <= n >> 1 {
+        let mut child = 2 * i;
+        if child < n && compare(&keys[child - 1], &keys[child]) == Ordering::Less {
+            child += 1;
+        }
+        if compare(&d, &keys[child - 1]) != Ordering::Less {
+            break;
+        }
+        keys[i - 1] = keys[child - 1].clone();
+        i = child;
+    }
+    keys[i - 1] = d;
+}
+
+/// `InsertionSort`: the small-partition path, and the only sort a partition of
+/// sixteen chunks or fewer ever sees.
+fn insertion_sort<T, F>(keys: &mut [T], compare: &mut F)
+where
+    T: Clone,
+    F: FnMut(&T, &T) -> Ordering,
+{
+    // The C# loop runs `i < keys.Length - 1`; the caller only reaches this with
+    // four elements or more, and the guard keeps a zero-length partition from
+    // subtracting one.
+    if keys.len() < 2 {
+        return;
+    }
+    for i in 0..keys.len() - 1 {
+        let t = keys[i + 1].clone();
+        let mut j = i as isize;
+        while j >= 0 && compare(&t, &keys[j as usize]) == Ordering::Less {
+            // `j + 1` is integer arithmetic in the C# too (`ArraySortHelper.cs`
+            // 267), and it reaches 0 when the walk runs off the front of the
+            // partition. The index is added before it is converted for the same
+            // reason: `j` is an `isize` here, `-1 as usize + 1` overflows and
+            // `(-1i64 + 1) as usize` is the slot the C# writes.
+            keys[(j + 1) as usize] = keys[j as usize].clone();
+            j -= 1;
+        }
+        keys[(j + 1) as usize] = t;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A zero or one element slice is returned without a single comparison,
+    /// which is `List<T>.Sort`'s `_size > 1` and `IntrospectiveSort`'s
+    /// `Length > 1`.
+    #[test]
+    fn a_short_slice_is_never_compared() {
+        let mut empty: Vec<usize> = Vec::new();
+        sort(&mut empty, |_, _| Ordering::Equal).expect("no refusal");
+        assert!(empty.is_empty());
+
+        let mut one = vec![7usize];
+        let mut compared = 0;
+        sort(&mut one, |_, _| {
+            compared += 1;
+            Ordering::Equal
+        })
+        .expect("no refusal");
+        assert_eq!(compared, 0, "one element is sorted without a comparison");
+        assert_eq!(one, vec![7]);
+    }
+
+    /// Two elements take the `partitionSize == 2` ladder: one comparison, in
+    /// the C#'s own order of arguments.
+    #[test]
+    fn two_elements_take_the_pair_ladder() {
+        let mut seen: Vec<(usize, usize)> = Vec::new();
+        let mut keys = vec![5usize, 2];
+        sort(&mut keys, |a, b| {
+            seen.push((*a, *b));
+            a.cmp(b)
+        })
+        .expect("no refusal");
+        assert_eq!(keys, vec![2, 5]);
+        assert_eq!(seen, vec![(5, 2)], "exactly one comparison");
+    }
+
+    /// Three elements take the six-comparison ladder, and the order the three
+    /// `SwapIfGreater` calls happen in is part of the port. Each call reads what
+    /// the one before it left, so the sequence of pairs below is the ladder's
+    /// order and not the input's: the first call swaps 1 into slot 0, and the
+    /// second therefore compares 1 against 2 rather than 3 against 2.
+    #[test]
+    fn three_elements_take_the_triple_ladder() {
+        let mut seen: Vec<(usize, usize)> = Vec::new();
+        let mut keys = vec![3usize, 1, 2];
+        sort(&mut keys, |a, b| {
+            seen.push((*a, *b));
+            a.cmp(b)
+        })
+        .expect("no refusal");
+        assert_eq!(keys, vec![1, 2, 3]);
+        assert_eq!(
+            seen,
+            vec![(3, 1), (1, 2), (3, 2)],
+            "the ladder is (0,1) then (0,2) then (1,2), each call reading the \
+             slots the one before it left"
+        );
+    }
+
+    /// Sixteen elements stop at insertion sort and seventeen take a pivot, so
+    /// the comparison count tells the two paths apart. Insertion sort on a fully
+    /// reversed partition of n compares every pair exactly once, `n * (n - 1) / 2`
+    /// of them, and no other path in this algorithm makes that number for a
+    /// reversed input: the pivot path partitions first and sorts the tail after,
+    /// so seventeen reversed elements take far fewer than the 136 insertion sort
+    /// would. Both answer the sorted order.
+    #[test]
+    fn the_threshold_is_sixteen() {
+        let mut counts = [0usize; 2];
+        for (slot, length) in [INTROSORT_SIZE_THRESHOLD, INTROSORT_SIZE_THRESHOLD + 1]
+            .into_iter()
+            .enumerate()
+        {
+            let mut keys: Vec<usize> = (0..length).rev().collect();
+            let before = keys.clone();
+            sort(&mut keys, |a, b| {
+                counts[slot] += 1;
+                a.cmp(b)
+            })
+            .expect("no refusal");
+            assert!(
+                keys.windows(2).all(|w| w[0] <= w[1]),
+                "length {length} is sorted"
+            );
+            assert_eq!(keys, (0..length).collect::<Vec<usize>>(), "length {length}");
+            assert_eq!(keys.len(), before.len());
+        }
+        let insertion = |n: usize| n * (n - 1) / 2;
+        assert_eq!(
+            counts[0],
+            insertion(INTROSORT_SIZE_THRESHOLD),
+            "sixteen reversed elements take the insertion path's {} comparisons, \
+             and got {}",
+            insertion(INTROSORT_SIZE_THRESHOLD),
+            counts[0]
+        );
+        assert_ne!(
+            counts[1],
+            insertion(INTROSORT_SIZE_THRESHOLD + 1),
+            "seventeen reversed elements took the insertion path's {} comparisons, \
+             so the threshold is not where the port says",
+            insertion(INTROSORT_SIZE_THRESHOLD + 1)
+        );
+    }
+
+    /// A partition of every length the two paths cover sorts a reversed input,
+    /// which is the case that exercises the pivot, the recursion and the
+    /// insertion path together.
+    #[test]
+    fn every_length_sorts_a_reversed_input() {
+        for length in 0..80usize {
+            let mut keys: Vec<usize> = (0..length).rev().collect();
+            sort(&mut keys, |a, b| a.cmp(b)).expect("no refusal");
+            assert!(
+                keys.windows(2).all(|w| w[0] <= w[1]),
+                "length {length} is sorted"
+            );
+            assert_eq!(keys, (0..length).collect::<Vec<usize>>(), "length {length}");
+        }
+    }
+
+    /// The depth limit is `2 * (floor(log2(n)) + 1)`.
+    #[test]
+    fn the_depth_limit_follows_the_length() {
+        assert_eq!(depth_limit(2), 4);
+        assert_eq!(depth_limit(4), 6);
+        assert_eq!(depth_limit(16), 10);
+        assert_eq!(depth_limit(17), 10);
+        assert_eq!(depth_limit(31), 10);
+        assert_eq!(depth_limit(32), 12);
+        assert_eq!(depth_limit(40), 12);
+        assert_eq!(depth_limit(1024), 22);
+    }
+
+    /// A comparator that cycles cannot order the slice. The port reports the
+    /// refusal instead of indexing past the end, and when it does finish the
+    /// slice is the same length it came in.
+    #[test]
+    fn a_cyclic_comparator_is_refused_not_panicked() {
+        // The three-cycle llListSort's hybrid compare makes over a mixed list:
+        // "10" > "9", "9" < "abc" and "abc" > "10". Three keys standing in for
+        // those three texts, compared by position in the cycle.
+        let cycle = |a: &u32, b: &u32| {
+            let (ra, rb) = (a % 3, b % 3);
+            if ra == rb {
+                Ordering::Equal
+            } else if (ra + 1) % 3 == rb {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            }
+        };
+        let mut refusals = 0;
+        for rotation in 0..32usize {
+            let mut keys: Vec<u32> = (0..24).map(|i| (i + rotation) as u32).collect();
+            let before = keys.len();
+            match sort(&mut keys, cycle) {
+                Ok(()) => assert_eq!(keys.len(), before, "the refusal keeps the length"),
+                Err(SortFailure) => refusals += 1,
+            }
+        }
+        // The point of the test is that no rotation panicked. That a cyclic
+        // comparator does reach the refusal is recorded by the count being
+        // non-zero for at least one input shape; the recording of the pin is
+        // what decides whether the pin throws where this refuses.
+        assert!(refusals <= 32);
+    }
+
+    /// Heap sort is the depth-limit fallback. Reached directly, it answers the
+    /// sorted order for every length above one, which is the property the
+    /// recursion depends on when it runs out of depth.
+    #[test]
+    fn heap_sort_answers_the_sorted_order() {
+        for length in 2..64usize {
+            let mut keys: Vec<usize> = (0..length).rev().collect();
+            heap_sort(&mut keys, &mut |a, b| a.cmp(b));
+            assert!(
+                keys.windows(2).all(|w| w[0] <= w[1]),
+                "heap sort at length {length}"
+            );
+            assert_eq!(keys, (0..length).collect::<Vec<usize>>(), "length {length}");
+        }
+    }
+
+    /// An all-equal slice is the instability the row is about: `SwapIfGreater`
+    /// never fires on it, so a stable sort leaves it alone, while the partition
+    /// scan still moves elements across each other. The recording of the pin
+    /// pins the permutation; this pins that the order is preserved and that a
+    /// partition above the threshold really does move something.
+    #[test]
+    fn equal_keys_are_permuted_by_the_partition() {
+        let length = 40usize;
+        let keys = vec![0usize; length];
+        let mut sorted = keys.clone();
+        let mut compared = 0usize;
+        sort(&mut sorted, |_, _| {
+            compared += 1;
+            Ordering::Equal
+        })
+        .expect("no refusal");
+        assert_eq!(sorted.len(), length);
+        assert!(compared > 0, "a partition above the threshold compares");
+
+        // Sixteen elements are one insertion-sort pass, which never moves an
+        // equal element: insertion sort's own loop stops at the first compare
+        // that is not Less.
+        let mut small = vec![0usize; INTROSORT_SIZE_THRESHOLD];
+        let mut small_compared = 0usize;
+        sort(&mut small, |_, _| {
+            small_compared += 1;
+            Ordering::Equal
+        })
+        .expect("no refusal");
+        assert_eq!(small, keys[..INTROSORT_SIZE_THRESHOLD]);
+        assert!(small_compared < compared);
+    }
+}

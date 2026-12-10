@@ -149,7 +149,10 @@ pub use executor::{
 
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
-pub use functions::{IwParseError, LslValue, iw_parse_string2_list};
+pub use functions::{
+    IwParseError, ListSortError, LslValue, iw_parse_string2_list, ll_list_sort,
+    ll_list_sort_strided, ll_sort_list_strided,
+};
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
     JSON_STRING, JSON_TRUE, JsonThrow, Specifier, json_2_list, json_get_value, json_value_type,

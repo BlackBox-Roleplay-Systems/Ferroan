@@ -318,6 +318,9 @@ pub const SCRIPT_PARSE_RESULT_ITEMS: &str = "script.parse-result-items";
 /// Code points the `iwParseString2List` delimiter searches decode or compare in one call.
 pub const SCRIPT_PARSE_SEARCH_STEPS: &str = "script.parse-search-steps";
 
+/// Entries in the source list one `llListSort` or `llSortListStrided` call sorts.
+pub const SCRIPT_SORT_ITEMS: &str = "script.sort-items";
+
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
 
