@@ -318,7 +318,7 @@ static class Program
         var cases = new (string Name, double Volume, double Dis, float Max)[]
         {
             ("none-of-the-limit", 0.8, 0.0, 100.0f),
-            ("a-quarter-of-the-limit", 0.8, 20.0, 100.0f),
+            ("a-fifth-of-the-limit", 0.8, 20.0, 100.0f),
             ("half-the-limit", 0.8, 50.0, 100.0f),
             ("at-the-limit", 0.8, 100.0, 100.0f),
             ("just-inside-the-limit", 0.8, 99.99999, 100.0f),
