@@ -85,11 +85,48 @@ pub enum IncomingCreateOutcome {
     Refused,
 }
 
+/// The uuid forms the pin's two inbound reads accept, measured against the
+/// shipped `UtopiaSkye.OpenMetaverse` 1.2.9 assemblies: `OSD.AsUUID` (the
+/// `destination_uuid` coercion) and `UUID.TryParse` (the `ExtraFromXmlString`
+/// parse, `SceneObjectGroup.cs` 6857–6859) agree on every form probed — the
+/// strict 8-4-4-4-12 hyphenated form and the bare 32-digit form, both
+/// case-insensitive, with spaces trimmed and only spaces: a tab fails.
+/// Braces, parentheses, the `urn:` prefix, a 35th or 37th character and an
+/// inner space all give `UUID.Zero`, and `default(UUID)` is `UUID.Zero`, so a
+/// failed parse leaves the field's nil. `Uuid::parse_str` (uuid 1.29.3,
+/// `parser.rs` 147–168) is looser — it also reads the braced and `urn:uuid:`
+/// forms and trims nothing — so the shape is checked first, the spaces both
+/// measured parses trim are trimmed here, and `Uuid::parse_str` only
+/// completes an already-valid shape.
+pub fn strict_uuid(text: &str) -> Option<Uuid> {
+    let text = text.trim_matches(' ');
+    let bytes = text.as_bytes();
+    let valid = match bytes.len() {
+        36 => {
+            [(8, b'-'), (13, b'-'), (18, b'-'), (23, b'-')]
+                .iter()
+                .all(|(index, expected)| bytes[*index] == *expected)
+                && bytes.iter().enumerate().all(|(index, byte)| {
+                    matches!(index, 8 | 13 | 18 | 23) || byte.is_ascii_hexdigit()
+                })
+        }
+        32 => bytes.iter().all(|byte| byte.is_ascii_hexdigit()),
+        _ => false,
+    };
+    if !valid {
+        return None;
+    }
+    Uuid::parse_str(text).ok()
+}
+
 /// `SceneObjectGroup.ExtraFromXmlString` (`SceneObjectGroup.cs` 6833–6861 at
 /// Pin10): the `<ExtraFromItemID>` value the crossing carries separately from
 /// the `sog`. An empty document, a missing field, a truncated value or one
 /// that is not a uuid all leave the nil item id; the closing tag is optional
-/// and the value runs to the document's end without one.
+/// and the value runs to the document's end without one. The value itself is
+/// read by `UUID.TryParse` on the raw span (6857–6859), so the item id goes
+/// through the same measured grammar the region's `destination_uuid` read
+/// does: `strict_uuid`, which trims the spaces both measured parses trim.
 pub fn extra_from_xml_string(xml: &str) -> Uuid {
     const OPEN: &str = "<ExtraFromItemID>";
     const CLOSE: &str = "</ExtraFromItemID>";
@@ -103,7 +140,7 @@ pub fn extra_from_xml_string(xml: &str) -> Uuid {
     let end = xml[start..]
         .find(CLOSE)
         .map_or(xml.len(), |close| start + close);
-    Uuid::parse_str(&xml[start..end]).unwrap_or_else(|_| Uuid::nil())
+    strict_uuid(&xml[start..end]).unwrap_or_default()
 }
 
 /// The `AddRestoredSceneObject` position clamp (`SceneGraph.cs` 293–362 at

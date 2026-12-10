@@ -110,7 +110,9 @@ use axum::{
 };
 use ferroan_diag::{self, Kind, REGION_CROSS_IN_BYTES, log_boundary, log_malformed, refuse};
 use ferroan_scene::{
-    IncomingCreate, IncomingCreateOutcome, ObjectGroup, arrival::extra_from_xml_string, from_xml2,
+    IncomingCreate, IncomingCreateOutcome, ObjectGroup,
+    arrival::{extra_from_xml_string, strict_uuid},
+    from_xml2,
 };
 use flate2::read::GzDecoder;
 use serde_json::{Map, Value};
@@ -405,36 +407,10 @@ fn osd_as_string(value: Option<&Value>) -> String {
 /// anything that is not one — a missing key, a JSON null, an integer, a
 /// real, a boolean, a braced or a short form.
 fn osd_as_uuid(value: Option<&Value>) -> Uuid {
-    let text = osd_as_string(value);
     // The measured parse trims spaces — and only spaces: a trailing tab
-    // fails it — then reads the form below.
-    strict_uuid(text.trim_matches(' ')).unwrap_or_default()
-}
-
-/// The uuid forms `UUID.TryParse` accepts, measured: the strict 8-4-4-4-12
-/// hyphenated form and the bare 32-digit form, both case-insensitive.
-/// Braces, parentheses, the `urn:` prefix, a 37th character and an inner
-/// space all fail. `Uuid::parse_str` is looser than the measured parse — it
-/// also reads the braced forms — so the shape is checked first and the parse
-/// only completes it.
-fn strict_uuid(text: &str) -> Option<Uuid> {
-    let bytes = text.as_bytes();
-    let valid = match bytes.len() {
-        36 => {
-            [(8, b'-'), (13, b'-'), (18, b'-'), (23, b'-')]
-                .iter()
-                .all(|(index, expected)| bytes[*index] == *expected)
-                && bytes.iter().enumerate().all(|(index, byte)| {
-                    matches!(index, 8 | 13 | 18 | 23) || byte.is_ascii_hexdigit()
-                })
-        }
-        32 => bytes.iter().all(|byte| byte.is_ascii_hexdigit()),
-        _ => false,
-    };
-    if !valid {
-        return None;
-    }
-    Uuid::parse_str(text).ok()
+    // fails it — then reads the strict form; `strict_uuid` owns both, and the
+    // scene's `extra` field read runs the same grammar.
+    strict_uuid(&osd_as_string(value)).unwrap_or_default()
 }
 
 /// `Vector3.TryParse` for the string the `new_position` value coerces to
@@ -664,6 +640,45 @@ mod tests {
             "<ExtraFromItemID>garbage</ExtraFromItemID>",
         ] {
             assert_eq!(extra_from_xml_string(text), Uuid::nil(), "{text}");
+        }
+    }
+
+    /// The item id rides `UUID.TryParse` (`SceneObjectGroup.cs` 6857–6859),
+    /// so it answers on the same measured grammar as `destination_uuid`: the
+    /// hyphenated and bare forms, case-insensitive and space-trimmed; braces,
+    /// `urn:uuid:`, parentheses, a tab, a wrong length and an inner space
+    /// leave the nil item id. The probe is `.scratch/probe-uuid-tryparse`
+    /// (ephemeral, so the lines live here), and `strict_uuid` in
+    /// `ferroan_scene::arrival` is the shared parse both reads run.
+    #[test]
+    fn the_extra_item_id_answers_on_the_measured_uuid_grammar() {
+        let item = Uuid::parse_str("6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01").unwrap();
+        for value in [
+            "6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01",
+            "6D1A7F4E-0C3B-4F53-9A1E-5F0E3C2A9B01",
+            "6d1a7f4e0c3b4f539a1e5f0e3c2a9b01",
+            " 6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01 ",
+        ] {
+            assert_eq!(
+                extra_from_xml_string(&format!("<ExtraFromItemID>{value}</ExtraFromItemID>")),
+                item,
+                "{value}"
+            );
+        }
+        for value in [
+            "{6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01}",
+            "urn:uuid:6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01",
+            "(6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01)",
+            "\t6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01",
+            "6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b0",
+            "6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b012",
+            "6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a 9b01",
+        ] {
+            assert_eq!(
+                extra_from_xml_string(&format!("<ExtraFromItemID>{value}</ExtraFromItemID>")),
+                Uuid::nil(),
+                "{value}"
+            );
         }
     }
 
