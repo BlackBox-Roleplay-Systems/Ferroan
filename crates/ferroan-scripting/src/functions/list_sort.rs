@@ -392,11 +392,14 @@ fn ordinal(left: &str, right: &str) -> Ordering {
     left.encode_utf16().cmp(right.encode_utf16())
 }
 
-/// The runtime's wording for a comparator the scans cannot order with. The pin
-/// throws it from `ThrowHelper.ThrowArgumentException_BadComparer`, the engine's
-/// tick catch carries it into `TerminateWithError`'s shout, and a script that
-/// meets it stops. Recorded rather than guessed at once the pin's own output is
-/// in a fixture; until then it names the failure and the C# that raises it.
+/// Ferroan's own explanation of the refusal, and not the runtime's wording.
+/// The pin throws `ArgumentException(SR.Format(SR.Arg_BogusIComparer, comparer))`
+/// from `ThrowHelper.ThrowArgumentException_BadComparer` (`ThrowHelper.cs`
+/// 155-158), no fixture or probe on this host carries that string, and the
+/// engine's tick catch carries whatever the boundary writes into
+/// `TerminateWithError`'s shout, so a script that meets it stops. Capturing the
+/// runtime's text needs a fixture of its own and is left to a row that
+/// reproduces the stop; `docs/found/Q357.md` records the deviation.
 fn bad_comparer_message() -> String {
     "The comparison implementation cannot be used to sort: the comparator is not \
      a total preorder, which the pin answers with an ArgumentException from \
