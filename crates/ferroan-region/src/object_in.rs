@@ -1,0 +1,1292 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Server.Handlers/Simulation/ObjectHandlers.cs (ProcessRequest
+//     55–99, DoObjectPost 102–246, RespondWithBool 260–264, ReadIds 266–275)
+//   Source/OpenSim.Server.Handlers/Simulation/Utils.cs (DeserializeJSONOSMap
+//     78–101, falseStrBytes 44)
+//   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Simulation/LocalSimulationConnector.cs
+//     (GetScene 154–166, CreateObject 314–353 and 355–374, SupportsHeldCrossing
+//     348–353, RecallObject 376–382, CrossingCompleted 384–391)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs (m_allowScriptCrossings
+//     230 and 1071, AllowScriptCrossings 6149–6153)
+//   Source/OpenSim.Server.Handlers/Base/ControlPlaneAccess.cs (Authorize
+//     98–117, read for the 403 the agent route already answers)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// The OSD coercion rules — AsString, AsUUID and the Vector3.TryParse grammar
+// the new_position read binds through — were measured on the shipped
+// UtopiaSkye.OpenMetaverse 1.2.9 assemblies, the logs under the worktree's
+// .scratch/probe-objectpost*, and are recorded in docs/found/Q78.md.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The inbound `CreateObject` (P2.10c, Q78): `POST /object/{id}/` from a
+//! sending region, answered the way `ObjectSimpleHandler` answers it. The
+//! route takes the whole POST the way the pin's handler does — the object id
+//! in the path is decoration, `Utils.GetParams` being commented out
+//! (`ObjectHandlers.cs` 67–74) — and hands the parsed job to the frame
+//! thread, which runs the receiving gates and commits the group (D39,
+//! [`TerrainFrame::incoming_create`]).
+//!
+//! The status map, `ObjectHandlers.cs` 55–99 and 102–264 at Pin10:
+//!
+//! * a non-`POST` method, 405 with no body;
+//! * the script marker header or an untrusted peer, 403 with no body, as the
+//!   agent route answers it;
+//! * a body that will not parse as a JSON object, 400 with `false`;
+//! * a body past [`CROSS_IN_BYTES`], 413 with `false` — Ferroan's own bound
+//!   (`region.cross-in-bytes`), the pin having none;
+//! * an unknown `action`, 400 with no body;
+//! * a `sog` that will not deserialize, 400 with no body: the pin's
+//!   `FromXml2Format` returns null for malformed XML, for a document with no
+//!   `SceneObjectPart` element and for a repeated part uuid, and the null
+//!   fails `ExtraFromXmlString` with a NullReferenceException inside the
+//!   handler's try, so every parse failure lands on this one shape;
+//! * `supports_held`, `recall` and `complete`, 200 with the bool below;
+//! * everything else, 200 with the raw `True` or `False` the sender's
+//!   `CanonicalizeResults` reads.
+//!
+//! The three held-crossing actions answer the way D39 leaves them:
+//! `supports_held` is always `False` (`EnableStandingRiderCrossing` is never
+//! on), `recall` answers `True` when the destination names this region
+//! (`RecallHeldObject` answers true when no hold exists, and Ferroan holds
+//! nothing), and `complete` answers `True` likewise (the connector answers
+//! true whenever the region is one of its scenes). A `hold_riders` list the
+//! pin would hold the object for is refused `False` with a log: Ferroan has
+//! no arrival hold, and taking the object in without its riders would split
+//! the crossing.
+//!
+//! Four keys the pin reads have no counterpart here and are not read: the
+//! destination coordinates and name (only `destination_uuid` reaches the
+//! receiving path — `LocalSimulationConnector.CreateObject` looks the scene
+//! up by region id), `modified` (`AddRestoredSceneObject` overwrites
+//! `HasGroupChanged` to true on every admitted group) and the three
+//! sample-age keys (Ferroan's engine does not apply a crossing sample age,
+//! and `IncomingCreateObject` clears them again for such an engine). A
+//! non-empty `state` is logged and dropped: the pin stores script state
+//! through `SetState`, and Ferroan starts no scripts on arrival (Phase 4, as
+//! every other add path), so the state has nowhere to go — the pin's own
+//! failure path ignores it and continues, and so does this.
+//!
+//! Every reply carries the content type the C# stack sends when the handler
+//! sets none (`OSHttpServer/HttpResponse.cs` 10 and 262): the fixture's
+//! lowercase `utf-8` spelling is the capture extractor's own normalization —
+//! `Message::parse` lowercases the header value before it writes the `.http`
+//! file — not what the server put on the wire. The `Date`, `Content-Length`
+//! and `Server` headers the stack adds are omitted, as every verified
+//! Ferroan fixture reply omits them.
+
+use std::io::Read;
+use std::net::SocketAddr;
+
+use axum::{
+    body::to_bytes,
+    extract::{ConnectInfo, Request, State},
+    http::{Method, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use ferroan_diag::{self, Kind, REGION_CROSS_IN_BYTES, log_boundary, log_malformed, refuse};
+use ferroan_scene::{
+    IncomingCreate, IncomingCreateOutcome, ObjectGroup, arrival::extra_from_xml_string, from_xml2,
+};
+use flate2::read::GzDecoder;
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+use crate::simulation::{SimulationState, is_gzip};
+
+/// The largest inbound `CreateObject` body this handler reads
+/// (`region.cross-in-bytes`, `docs/LIMITS.md`). The pin caps no inbound
+/// object body; the ceiling mirrors the sender's `region.cross-post-bytes`
+/// and the reader's `object.xml-bytes`, so the two ends of one crossing agree
+/// on the largest body either sends.
+const CROSS_IN_BYTES: usize = 50_000_000;
+
+/// The content type every reply on this route carries (`ObjectHandlers.cs`
+/// sets none, so the stack's default answers — `HttpResponse.cs` 10 and 262
+/// at Pin10).
+const CONTENT_TYPE: &str = "text/html;charset=UTF-8";
+
+/// `ObjectSimpleHandler.ProcessRequest` and `DoObjectPost`
+/// (`ObjectHandlers.cs` 55–246 at Pin10), over the frame the region serves.
+/// Ferroan's router is only built with its simulation service present, so
+/// the pin's no-service 500 has no counterpart; a frame that is gone answers
+/// the 500 an empty scene list would throw into the handler's catch.
+pub(crate) async fn handle(
+    State(state): State<SimulationState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+) -> Response {
+    // `KeepAlive` is false on every reply, so every answer carries
+    // `Connection: close` (`ObjectHandlers.cs` 57, `HttpResponse.cs`
+    // 273–292). The method switch runs before the control-plane gate, as the
+    // pin's does: a non-POST answers 405 from any address.
+    if request.method() != Method::POST {
+        return object_reply(StatusCode::METHOD_NOT_ALLOWED, "");
+    }
+    if request.headers().contains_key("x-secondlife-shard")
+        || !state.control_plane().allows(peer.ip()).await
+    {
+        return object_reply(StatusCode::FORBIDDEN, "");
+    }
+    let gzip = is_gzip(request.headers());
+    let body = match to_bytes(request.into_body(), CROSS_IN_BYTES).await {
+        Ok(body) => body,
+        Err(_) => {
+            refuse(
+                REGION_CROSS_IN_BYTES,
+                Kind::Hard,
+                CROSS_IN_BYTES as u64,
+                CROSS_IN_BYTES as u64 + 1,
+                "/object",
+            );
+            return object_reply(StatusCode::PAYLOAD_TOO_LARGE, "false");
+        }
+    };
+    let args = match decode_body(&body, gzip) {
+        Ok(args) => args,
+        Err(DecodeError::BodyLimit) => {
+            return object_reply(StatusCode::PAYLOAD_TOO_LARGE, "false");
+        }
+        Err(_) => {
+            // `DeserializeJSONOSMap` turns any parse failure into null, and
+            // null is this 400 with the lower-case `false` the pin writes
+            // (`Utils.cs` 44, `ObjectHandlers.cs` 84–89).
+            return object_reply(StatusCode::BAD_REQUEST, "false");
+        }
+    };
+
+    // The destination fields (`ObjectHandlers.cs` 106–121): only
+    // `destination_uuid` reaches the receiving path, so the coordinates and
+    // the name are not read. The action switch runs before the `sog` parse
+    // (129–149).
+    let action = osd_as_string(args.get("action"));
+    match action.as_str() {
+        // D39: Ferroan has no rider crossing, so
+        // `EnableStandingRiderCrossing` (`Scene.cs` 244–250, default false)
+        // is never on and the answer is `False` whether or not the
+        // destination names this region (`LocalSimulationConnector.cs`
+        // 348–353).
+        "supports_held" => return object_reply(StatusCode::OK, "False"),
+        // `RecallObject` (376–382) answers the scene's `RecallHeldObject`,
+        // which is true when no hold exists for the id
+        // (`Scene.CrossingHold.cs` 142–152) — always, Ferroan holding
+        // nothing — and `CrossingCompleted` (384–391) answers true whenever
+        // the region is one of its scenes, the scene's own no-op on an
+        // object that was never held (`Scene.CrossingHold.cs` 167–185). The
+        // `object_id` and `missing` reads change neither answer.
+        "recall" | "complete" => {
+            let destination = osd_as_uuid(args.get("destination_uuid"));
+            return object_reply(
+                StatusCode::OK,
+                if destination == state.region_id() {
+                    "True"
+                } else {
+                    "False"
+                },
+            );
+        }
+        "" | "create" => {}
+        _ => {
+            tracing::info!("ferroan-region: unknown object action {action}");
+            return object_reply(StatusCode::BAD_REQUEST, "");
+        }
+    }
+
+    // A frame that is gone answers the 500 the pin's empty scene list throws
+    // into `SimpleStreamHandler.Handle`'s catch (`SimpleStreamHandler.cs`
+    // 97–101): no body.
+    let Some(frame) = state.frame() else {
+        tracing::warn!("ferroan-region: an object POST arrived with no frame");
+        return object_reply(StatusCode::INTERNAL_SERVER_ERROR, "");
+    };
+
+    // The `sog` and `extra` strings (155–158) and the deserialization the
+    // pin runs in a try whose failure answers 400 with no body (160–170).
+    // The reader's ceilings (`object.xml-bytes`, `region.linkset-prims`) sit
+    // behind this one and report their own limits; a refusal there is this
+    // 400 as well.
+    let Some(group) = from_xml2(&osd_as_string(args.get("sog"))) else {
+        return object_reply(StatusCode::BAD_REQUEST, "");
+    };
+    let from_item_id = extra_from_xml_string(&osd_as_string(args.get("extra")));
+
+    // The state gate (177–195): `AllowScriptCrossings` defaults true
+    // (`Scene.cs` 230, 1071) and Ferroan has no key that turns it off, so
+    // the gate always runs; a non-empty state is dropped with a log, as
+    // above.
+    if !osd_as_string(args.get("state")).is_empty() {
+        tracing::info!(
+            "ferroan-region: an arriving object carries script state; Ferroan starts no scripts on arrival, so the state is dropped"
+        );
+    }
+
+    // `LocalSimulationConnector.CreateObject` (314–353): the destination id
+    // is the only destination field the receiver acts on. A POST naming
+    // another region answers false without a log, and the source keeps the
+    // object.
+    let destination = osd_as_uuid(args.get("destination_uuid"));
+    if destination != state.region_id() {
+        return object_reply(StatusCode::OK, "False");
+    }
+
+    // The hold (218–231): a rider list the pin holds the object for until
+    // the riders arrive. Ferroan has no arrival hold (D39), so it refuses
+    // the crossing rather than take the object in without its riders.
+    if args
+        .get("hold_riders")
+        .is_some_and(|riders| riders.as_array().is_some_and(|list| !list.is_empty()))
+    {
+        tracing::warn!(
+            "ferroan-region: refused a crossing with riders to hold; Ferroan has no arrival hold, so the source keeps the object"
+        );
+        return object_reply(StatusCode::OK, "False");
+    }
+
+    // `new_position` (119–120): the string the value coerces to, parsed by
+    // `Vector3.TryParse`, whose grammar the probe logs record. A parse
+    // failure leaves `Vector3.Zero`, and a zero leaves the group where its
+    // XML put it (`EntityTransferModule.cs` 3091–3092). Ferroan diverges on
+    // the non-finite: the pin stores a NaN or an infinity position and
+    // places the object with it; this refuses those components, so a
+    // non-finite position answers as a failed parse. A conforming sender
+    // never writes one.
+    let new_position = parse_position(&osd_as_string(args.get("new_position"))).unwrap_or([0.0; 3]);
+
+    // `RespondWithBool` (260–264): 200 with the raw `True` or `False`. The
+    // create runs on the frame thread (D39); the answer is that bool. The
+    // sender reads any HTTP error as a failed create and keeps its source
+    // (`WebUtil.CanonicalizeResults`), so the frame's absence answers the
+    // same 500 as above.
+    let job = IncomingCreate {
+        group: ObjectGroup {
+            from_item_id,
+            rez_parameter: group.rez_parameter,
+            parts: group.parts,
+        },
+        new_position,
+    };
+    match frame.incoming_create(job) {
+        Ok(pending) => match pending.wait().await {
+            Ok(IncomingCreateOutcome::Added) => object_reply(StatusCode::OK, "True"),
+            Ok(IncomingCreateOutcome::Refused) => object_reply(StatusCode::OK, "False"),
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the frame stopped before the crossing finished: {error}"
+                );
+                object_reply(StatusCode::INTERNAL_SERVER_ERROR, "")
+            }
+        },
+        Err(error) => {
+            tracing::warn!("ferroan-region: the crossing was not queued: {error}");
+            object_reply(StatusCode::INTERNAL_SERVER_ERROR, "")
+        }
+    }
+}
+
+/// One reply on this route: the status, the stack's default content type,
+/// `Connection: close` and the raw body. An empty body is the pin's shape
+/// for the 405, the 403, the unknown action and the `sog` failure — those
+/// set only the status (`ObjectHandlers.cs` 96, 145–148, 168, 173,
+/// `ControlPlaneAccess.cs` 104–105).
+fn object_reply(status: StatusCode, body: &str) -> Response {
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, CONTENT_TYPE),
+            (header::CONNECTION, "close"),
+        ],
+        body.to_owned(),
+    )
+        .into_response()
+}
+
+/// Why a body did not decode. The body limit already reported its limit.
+enum DecodeError {
+    Json,
+    Compression,
+    BodyLimit,
+}
+
+/// `Utils.DeserializeJSONOSMap` (`Simulation/Utils.cs` 78–101 at Pin10): the
+/// three gzip markers this crate already sniffs for the agent route, then a
+/// JSON parse whose every failure — malformed text, a non-object value, a
+/// stream that will not inflate — is the same null the handler turns into
+/// the 400 with `false`. The inflated size is bounded here; the raw body was
+/// bounded before this ran.
+fn decode_body(body: &[u8], gzip: bool) -> Result<Map<String, Value>, DecodeError> {
+    let decoded;
+    let bytes: &[u8] = if gzip {
+        let mut inflated = Vec::new();
+        GzDecoder::new(body)
+            .take((CROSS_IN_BYTES + 1) as u64)
+            .read_to_end(&mut inflated)
+            .map_err(|_| DecodeError::Compression)?;
+        if inflated.len() > CROSS_IN_BYTES {
+            refuse(
+                REGION_CROSS_IN_BYTES,
+                Kind::Hard,
+                CROSS_IN_BYTES as u64,
+                inflated.len() as u64,
+                "/object",
+            );
+            return Err(DecodeError::BodyLimit);
+        }
+        decoded = inflated;
+        &decoded
+    } else {
+        body
+    };
+    match serde_json::from_slice(bytes) {
+        Ok(Value::Object(map)) => Ok(map),
+        Ok(_) => {
+            log_malformed("/object", bytes, "json value is not an object");
+            log_boundary("/object", "json value is not an object");
+            Err(DecodeError::Json)
+        }
+        Err(error) => {
+            log_malformed("/object", bytes, &error.to_string());
+            log_boundary("/object", &error.to_string());
+            Err(DecodeError::Json)
+        }
+    }
+}
+
+/// `OSD.AsString` for the JSON values a body can carry, measured on the
+/// shipped `UtopiaSkye.OpenMetaverse` 1.2.9 assemblies: a string coerces to
+/// itself, an integer to its digits, a real to its shortest round-trip form
+/// (a whole real loses the `.0`), a boolean to `1` or `0`, and an array, an
+/// object or a JSON null — which the parser leaves an `Unknown` OSD, the
+/// same value a missing key's indexer answers — to the empty string.
+fn osd_as_string(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Number(number)) => {
+            if let Some(digits) = number.as_i64() {
+                digits.to_string()
+            } else if let Some(digits) = number.as_u64() {
+                digits.to_string()
+            } else {
+                number
+                    .as_f64()
+                    .map(|real| real.to_string())
+                    .unwrap_or_default()
+            }
+        }
+        Some(Value::Bool(flag)) => u8::from(*flag).to_string(),
+        _ => String::new(),
+    }
+}
+
+/// `OSD.AsUUID`: the string coercion parsed as a uuid, and the nil uuid for
+/// anything that is not one — a missing key, a JSON null, an integer, a
+/// real, a boolean, a braced or a short form.
+fn osd_as_uuid(value: Option<&Value>) -> Uuid {
+    let text = osd_as_string(value);
+    // The measured parse trims spaces — and only spaces: a trailing tab
+    // fails it — then reads the form below.
+    strict_uuid(text.trim_matches(' ')).unwrap_or_default()
+}
+
+/// The uuid forms `UUID.TryParse` accepts, measured: the strict 8-4-4-4-12
+/// hyphenated form and the bare 32-digit form, both case-insensitive.
+/// Braces, parentheses, the `urn:` prefix, a 37th character and an inner
+/// space all fail. `Uuid::parse_str` is looser than the measured parse — it
+/// also reads the braced forms — so the shape is checked first and the parse
+/// only completes it.
+fn strict_uuid(text: &str) -> Option<Uuid> {
+    let bytes = text.as_bytes();
+    let valid = match bytes.len() {
+        36 => {
+            [(8, b'-'), (13, b'-'), (18, b'-'), (23, b'-')]
+                .iter()
+                .all(|(index, expected)| bytes[*index] == *expected)
+                && bytes.iter().enumerate().all(|(index, byte)| {
+                    matches!(index, 8 | 13 | 18 | 23) || byte.is_ascii_hexdigit()
+                })
+        }
+        32 => bytes.iter().all(|byte| byte.is_ascii_hexdigit()),
+        _ => false,
+    };
+    if !valid {
+        return None;
+    }
+    Uuid::parse_str(text).ok()
+}
+
+/// `Vector3.TryParse` for the string the `new_position` value coerces to
+/// (`OpenMetaverse.Types/Vector3.cs`), per the grammar probes 3 through 7
+/// record line by line: whitespace trimmed, one leading `<` and one trailing
+/// `>` stripped, everything from the first `>` on dropped, then exactly three
+/// comma-separated components. The first two parse strictly; the third keeps
+/// its first space-separated token and drops what follows, so `3 4`, `3 x`
+/// and `3 - 4` all read as 3 while `3x`, a tab and `3-4` fail. A failure
+/// leaves the zero position the caller supplies. Ferroan diverges on the
+/// non-finite: the pin stores a NaN or an infinity and places the object
+/// with it, while this refuses those components, so a non-finite position
+/// answers as a failed parse. A conforming sender never writes one.
+fn parse_position(text: &str) -> Option<[f32; 3]> {
+    let trimmed = text.trim();
+    let mut inner = trimmed.strip_prefix('<').unwrap_or(trimmed);
+    inner = inner.strip_suffix('>').unwrap_or(inner);
+    if let Some(cut) = inner.find('>') {
+        inner = &inner[..cut];
+    }
+    let mut parts = inner.split(',');
+    let x = parts.next()?.trim();
+    let y = parts.next()?.trim();
+    let z = parts.next()?.trim();
+    if parts.next().is_some() {
+        return None;
+    }
+    let x: f32 = x.parse().ok()?;
+    let y: f32 = y.parse().ok()?;
+    let z: f32 = z.split(' ').next()?.parse().ok()?;
+    if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+        return None;
+    }
+    Some([x, y, z])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The coercion tables the probe logs record, pinned value for value.
+
+    #[test]
+    fn as_string_matches_the_measured_osd_table() {
+        let string = Value::String("Ferroan Test".into());
+        assert_eq!(osd_as_string(Some(&string)), "Ferroan Test");
+        let integer = serde_json::from_str::<Value>("256000").unwrap();
+        assert_eq!(osd_as_string(Some(&integer)), "256000");
+        let real = serde_json::from_str::<Value>("256000.7").unwrap();
+        assert_eq!(osd_as_string(Some(&real)), "256000.7");
+        // A whole real loses the `.0`, as C#'s double form does.
+        let whole = serde_json::from_str::<Value>("256000.0").unwrap();
+        assert_eq!(osd_as_string(Some(&whole)), "256000");
+        let half = serde_json::from_str::<Value>("2.5").unwrap();
+        assert_eq!(osd_as_string(Some(&half)), "2.5");
+        let flag = Value::Bool(true);
+        assert_eq!(osd_as_string(Some(&flag)), "1");
+        let down = Value::Bool(false);
+        assert_eq!(osd_as_string(Some(&down)), "0");
+        let array = serde_json::from_str::<Value>("[]").unwrap();
+        assert_eq!(osd_as_string(Some(&array)), "");
+        let object = serde_json::from_str::<Value>("{}").unwrap();
+        assert_eq!(osd_as_string(Some(&object)), "");
+        let null = serde_json::from_str::<Value>("null").unwrap();
+        assert_eq!(osd_as_string(Some(&null)), "");
+        assert_eq!(osd_as_string(None), "");
+    }
+
+    #[test]
+    fn as_uuid_matches_the_measured_osd_table() {
+        let expected = Uuid::parse_str("6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01").unwrap();
+        for text in [
+            "6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01",
+            "6D1A7F4E-0C3B-4F53-9A1E-5F0E3C2A9B01",
+            // The bare 32-digit form and space padding the parse also reads.
+            "6d1a7f4e0c3b4f539a1e5f0e3c2a9b01",
+            "6D1A7F4E0C3B4F539A1E5F0E3C2A9B01",
+            " 6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01",
+            "6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01 ",
+            "  6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01  ",
+        ] {
+            let value = Value::String(text.into());
+            assert_eq!(osd_as_uuid(Some(&value)), expected, "{text}");
+        }
+        for text in [
+            "{6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01}",
+            "(6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01)",
+            "urn:uuid:6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01",
+            "6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b0",
+            "6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01x",
+            "6d1a7f4e -0c3b-4f53-9a1e-5f0e3c2a9b01",
+            // The trailing tab the measured parse refuses.
+            "6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\t",
+            "5",
+            "",
+            "   ",
+        ] {
+            let value = Value::String(text.into());
+            assert_eq!(osd_as_uuid(Some(&value)), Uuid::nil(), "{text:?}");
+        }
+        let integer = serde_json::from_str::<Value>("5").unwrap();
+        assert_eq!(osd_as_uuid(Some(&integer)), Uuid::nil());
+        let real = serde_json::from_str::<Value>("5.0").unwrap();
+        assert_eq!(osd_as_uuid(Some(&real)), Uuid::nil());
+        let flag = Value::Bool(true);
+        assert_eq!(osd_as_uuid(Some(&flag)), Uuid::nil());
+        assert_eq!(osd_as_uuid(None), Uuid::nil());
+    }
+
+    #[test]
+    fn position_parse_matches_the_measured_grammar() {
+        // Probes 3 through 7, every case. The first two components parse
+        // strictly; the third keeps its first space-separated token.
+        assert_eq!(parse_position("<248, 128, 40>"), Some([248.0, 128.0, 40.0]));
+        assert_eq!(parse_position("248, 128, 40"), Some([248.0, 128.0, 40.0]));
+        assert_eq!(
+            parse_position("  248, 128, 40  "),
+            Some([248.0, 128.0, 40.0])
+        );
+        assert_eq!(
+            parse_position("< 248 , 128 , 40 >"),
+            Some([248.0, 128.0, 40.0])
+        );
+        // One bracket may be missing from either side; the pin parses both.
+        assert_eq!(parse_position("<248, 128, 40"), Some([248.0, 128.0, 40.0]));
+        assert_eq!(parse_position("248, 128, 40>"), Some([248.0, 128.0, 40.0]));
+        assert_eq!(parse_position("<1, 2, 3> "), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_position("  <1, 2, 3>  "), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_position("<248,128,40>"), Some([248.0, 128.0, 40.0]));
+        assert_eq!(parse_position("<+1, -2.5, 3e2>"), Some([1.0, -2.5, 300.0]));
+        assert_eq!(parse_position("<.5, 2, 3>"), Some([0.5, 2.0, 3.0]));
+        assert_eq!(parse_position("<5., 2, 3>"), Some([5.0, 2.0, 3.0]));
+        assert_eq!(parse_position("<1E2, 2, 3>"), Some([100.0, 2.0, 3.0]));
+        assert_eq!(parse_position("<1e+2, 2E-2, 3>"), Some([100.0, 0.02, 3.0]));
+        assert_eq!(
+            parse_position("<2147483648, 0, 0>"),
+            Some([2147483648.0, 0.0, 0.0])
+        );
+        assert_eq!(parse_position("<-0, 0, 0>"), Some([-0.0, 0.0, 0.0]));
+        // Everything from the first `>` on is dropped.
+        assert_eq!(parse_position("<1,2,3>4"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_position("1, 2, 3>"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_position("1, 2, 3>>>"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_position("<1, 2, 3>x"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_position("<1, 2, 3> <4, 5, 6>"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_position("1, 2, 3 <4"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_position("<1, 2, 3><>"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_position("<1, 2, 3>#4"), Some([1.0, 2.0, 3.0]));
+        // The third component's space token; the first two stay strict.
+        assert_eq!(parse_position("1, 2, 3 #4"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_position("1, 2, 3 4"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_position("1, 2, 3  4"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_position("1, 2, 3 4 5"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_position("1, 2, 3 x"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_position("1, 2, 3 - 4"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_position("1, 2, 3.5 4"), Some([1.0, 2.0, 3.5]));
+        assert_eq!(parse_position("1, 2, 3e5 4"), Some([1.0, 2.0, 300000.0]));
+        assert_eq!(parse_position("1, 2, -3 4"), Some([1.0, 2.0, -3.0]));
+        assert_eq!(parse_position("1, 2, 3."), Some([1.0, 2.0, 3.0]));
+        for text in [
+            "<248, 128>",
+            "248, 128, 40, 50",
+            "<248, 128, 40,>",
+            "1, 2, 3,",
+            "1, 2, 3, 4, 5",
+            "",
+            "   ",
+            "248 128 40",
+            "<,1,2>",
+            "<1,,2>",
+            "<  , 2, 3>",
+            "<0x10, 0, 0>",
+            "3x, 2, 3",
+            "3 4, 2, 3",
+            "1, 2 3, 3",
+            "+ 1, 2, 3",
+            "- 1, 2, 3",
+            "1, 2, 3x",
+            "1, 2, 3\t4",
+            "1, 2, 3;4",
+            "1, 2, 3)4",
+            "1, 2, 3-4",
+            "1, 2, 3.4.5",
+            "1, 2, 3e",
+            "1, 2, 3e+",
+            "1, 2, 3e5x",
+            "1, 2, 3..",
+            "1, 2, 3+",
+            "1, 2, 3<4",
+            "1, 2, 3<<",
+            "<1, 2, 3<<",
+            ">1, 2, 3",
+            "x1, 2, 3",
+            "<<1, 2, 3>>",
+            "<<<1, 2, 3>>>",
+            "<1;2;3>",
+            "<>+1, +2, +3>",
+            // The non-finite divergence: the pin stores these, this refuses.
+            "<nan, 0, 0>",
+            "<NAN, 0, 0>",
+            "<inf, 0, 0>",
+            "<1e40, 0, 0>",
+        ] {
+            assert_eq!(parse_position(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn extra_from_xml_string_reads_the_crossing_field() {
+        let item = Uuid::parse_str("65000000-0000-4000-8000-000000000009").unwrap();
+        assert_eq!(
+            extra_from_xml_string(&format!("<ExtraFromItemID>{item}</ExtraFromItemID>")),
+            item
+        );
+        assert_eq!(
+            extra_from_xml_string(&format!("<Other>1</Other><ExtraFromItemID>{item}")),
+            item
+        );
+        // Every one of these leaves the nil item id: an empty document, a
+        // missing field, a truncated value, a value that is not a uuid, and
+        // the capture's own field, which carries the nil uuid.
+        for text in [
+            "",
+            "<Other>1</Other>",
+            "<ExtraFromItemID>",
+            "<ExtraFromItemID>00000000-0000-0000-0000-000000000000</ExtraFromItemID>",
+            "<ExtraFromItemID>garbage</ExtraFromItemID>",
+        ] {
+            assert_eq!(extra_from_xml_string(text), Uuid::nil(), "{text}");
+        }
+    }
+
+    // The handler tests serve the real router against the captured westbound
+    // POST, over a real frame whose default parcel belongs to the object's
+    // owner, so the create path runs end to end. The fixture is the Pin8
+    // capture `fixtures/object-cross/westbound.request.http`: a two-part
+    // linkset crossing into the region the file names.
+
+    use super::CROSS_IN_BYTES;
+    use crate::config::RegionConfig;
+    use ferroan_client::CapsRegistry;
+    use ferroan_config::Config;
+    use ferroan_scene::{
+        AvatarLook, DeleteRights, ObjectStoreKind, PhysicsScaleLimits, TerrainFrame, ViewerLink,
+        terse::ViewerUpdate,
+    };
+    use serde_json::json;
+    use std::io::Write;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+    use tokio::sync::mpsc;
+
+    const REGION: Uuid = Uuid::from_u128(0x6d1a_7f4e_0c3b_4f53_9a1e_5f0e_3c2a_9b01);
+    const ROOT: &str = "65000000-0000-4000-8000-000000000001";
+    const OWNER: &str = "00000000-0000-0000-0000-000000000064";
+    const OBJECT_PATH: &str = "/object/65000000-0000-4000-8000-000000000001/";
+    const WESTBOUND: &str = include_str!("../../../fixtures/object-cross/westbound.request.http");
+
+    fn westbound_body() -> Value {
+        let raw = WESTBOUND
+            .split_once("\r\n\r\n")
+            .expect("the fixture has a header block");
+        serde_json::from_str(raw.1).expect("the fixture body is JSON")
+    }
+
+    /// The captured body with the root's uuid replaced, so several accepted
+    /// crossings can share one region. The uuid also sits in the `FolderID`,
+    /// which no gate reads.
+    fn with_root(mut body: Value, root: Uuid) -> Value {
+        let sog = body["sog"]
+            .as_str()
+            .expect("the fixture carries a sog")
+            .replace(ROOT, &root.to_string());
+        body["sog"] = json!(sog);
+        body
+    }
+
+    fn test_config(base: &str, region: Uuid) -> RegionConfig {
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n[GridService]\nGridServerURI={base}\n[PresenceService]\nPresenceServerURI={base}\n[GridUserService]\nGridUserServerURI={base}\n[Map]\nGenerateMaptiles=false\n"
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(&format!(
+            "[Fixture Region]\nRegionUUID={region}\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n"
+        ))
+        .unwrap();
+        RegionConfig::from_configs(&server, &regions).unwrap()
+    }
+
+    /// A frame whose default parcel belongs to `estate`: the seed store has
+    /// no land rows, and `open_stored_parcels` with no connection keeps the
+    /// generated default in memory, as a fresh region's store does.
+    async fn arrival_frame(estate: Uuid) -> Arc<TerrainFrame> {
+        let parcels = ferroan_scene::parcels::open_stored_parcels(
+            None,
+            ObjectStoreKind::Sqlite,
+            REGION,
+            [256, 256],
+            estate,
+        )
+        .await
+        .unwrap();
+        Arc::new(
+            TerrainFrame::with_object_settings(
+                None,
+                Some(parcels),
+                Arc::new(Vec::new()),
+                None,
+                PhysicsScaleLimits::default(),
+                true,
+                true,
+                Config::parse("[Startup]\nphysics = Jolt\n").unwrap(),
+            )
+            .unwrap(),
+        )
+    }
+
+    async fn serve(frame: Option<Arc<TerrainFrame>>) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let caps = CapsRegistry::new(&base).unwrap();
+        let (sender, _receiver) = mpsc::channel(2);
+        let mut state = SimulationState::new(&test_config(&base, REGION), caps, sender);
+        if let Some(frame) = frame {
+            state.keep_scene(frame);
+        }
+        let app = state.router();
+        let task = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        (base, task)
+    }
+
+    fn client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap()
+    }
+
+    async fn post_object(client: &reqwest::Client, base: &str, body: Value) -> reqwest::Response {
+        client
+            .post(format!("{base}{OBJECT_PATH}"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap()
+    }
+
+    /// One attached viewer on an open circuit, the shape the arrival offers
+    /// its full updates to.
+    async fn attach_viewer(
+        frame: &TerrainFrame,
+        agent: Uuid,
+    ) -> Arc<ferroan_scene::terse::ViewerFeed> {
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(false)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Test".to_string(),
+                last_name: "User".to_string(),
+                title: String::new(),
+                visual_params: Vec::new(),
+                texture: Vec::new(),
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        feed
+    }
+
+    /// The parts the arrival offered, in whatever order the queue delivers
+    /// them. Anything else on the feed is counted, not asserted on: the
+    /// subject is the arrival's own offers.
+    struct Landed {
+        uuid: Uuid,
+        local_id: u32,
+        parent_id: u32,
+        position: [f32; 3],
+        link_num: i32,
+    }
+
+    fn drain_full(feed: &ferroan_scene::terse::ViewerFeed) -> (Vec<Landed>, usize) {
+        let mut landed = Vec::new();
+        let mut other = 0;
+        while let Some(update) = feed.take_update() {
+            let ViewerUpdate::Full { part, update, .. } = update else {
+                other += 1;
+                continue;
+            };
+            assert!(
+                update.as_ref().is_ok(),
+                "the arrival's update block failed to build"
+            );
+            landed.push(Landed {
+                uuid: part.uuid,
+                local_id: part.local_id,
+                parent_id: part.parent_id,
+                position: part.group_position,
+                link_num: part.link_num,
+            });
+        }
+        (landed, other)
+    }
+
+    #[tokio::test]
+    async fn the_captured_post_is_taken_in_and_the_linkset_lands() {
+        let frame = arrival_frame(Uuid::parse_str(OWNER).unwrap()).await;
+        let (base, task) = serve(Some(Arc::clone(&frame))).await;
+        let client = client();
+        let feed = attach_viewer(&frame, Uuid::from_u128(500)).await;
+
+        let response = post_object(&client, &base, westbound_body()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()["content-type"],
+            "text/html;charset=UTF-8"
+        );
+        assert_eq!(response.headers()["connection"], "close");
+        assert_eq!(response.text().await.unwrap(), "True");
+
+        let (landed, _) = drain_full(&feed);
+        assert_eq!(landed.len(), 2, "the arrival offers the root and the child");
+        let root = landed
+            .iter()
+            .find(|part| part.uuid == Uuid::parse_str(ROOT).unwrap())
+            .expect("the root landed");
+        let child = landed
+            .iter()
+            .find(|part| part.uuid != root.uuid)
+            .expect("the child landed");
+        assert_ne!(root.local_id, 0);
+        assert_eq!(
+            root.local_id,
+            child.local_id - 1,
+            "the ids allocate root first"
+        );
+        assert_eq!(root.parent_id, 0, "the root parents to nothing");
+        assert_eq!(
+            child.parent_id, root.local_id,
+            "the child parents to the new root"
+        );
+        assert_eq!(root.link_num, 1);
+        assert_eq!(child.link_num, 2);
+        for part in [root, child] {
+            assert_eq!(
+                part.position,
+                [248.0, 128.0, 40.0],
+                "the entry position places both parts"
+            );
+        }
+
+        // The same crossing again is a duplicate the gate refuses, and a
+        // refusal offers nothing.
+        let again = post_object(&client, &base, westbound_body()).await;
+        assert_eq!(again.status(), StatusCode::OK);
+        assert_eq!(again.text().await.unwrap(), "False");
+        let (landed, _) = drain_full(&feed);
+        assert!(landed.is_empty(), "a refusal offers nothing");
+
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn the_extra_field_rides_the_commit_as_the_item_id() {
+        // The handler's `extra` read reaches the frame's job and the commit's
+        // metadata, which the backup batch carries out: the only view the
+        // region crate has of what the crossing's metadata became.
+        let frame = arrival_frame(Uuid::parse_str(OWNER).unwrap()).await;
+        frame
+            .install_backup(ferroan_scene::BackupPolicy::default())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let (base, task) = serve(Some(Arc::clone(&frame))).await;
+        let client = client();
+        let item_id = "00000000-0000-4000-8000-0000000000aa";
+        let mut body = westbound_body();
+        body["extra"] = json!(format!("<ExtraFromItemID>{item_id}</ExtraFromItemID>"));
+        let answer = post_object(&client, &base, body).await;
+        assert_eq!(answer.text().await.unwrap(), "True");
+
+        let batch = frame.force_backup().unwrap().wait().await.unwrap();
+        assert_eq!(batch.save.len(), 1);
+        assert!(batch.delete.is_empty());
+        assert_eq!(
+            batch.save[0].from_item_id,
+            Uuid::parse_str(item_id).unwrap()
+        );
+
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn the_status_shapes_match_the_handler_contract() {
+        let (base, task) = serve(None).await;
+        let client = client();
+
+        // A non-POST method: 405 with no body, before the control-plane gate.
+        let get = client
+            .get(format!("{base}{OBJECT_PATH}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(get.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(get.text().await.unwrap(), "");
+
+        // The script marker: 403 with no body.
+        let marked = client
+            .post(format!("{base}{OBJECT_PATH}"))
+            .header("x-secondlife-shard", "1")
+            .body(westbound_body().to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(marked.status(), StatusCode::FORBIDDEN);
+        assert_eq!(marked.text().await.unwrap(), "");
+
+        // A body that will not parse as a JSON object: 400 with the
+        // lower-case `false`.
+        for body in ["not json", "[1,2]", "null", "\"text\"", ""] {
+            let bad = client
+                .post(format!("{base}{OBJECT_PATH}"))
+                .header("content-type", "application/json")
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad.status(), StatusCode::BAD_REQUEST, "{body:?}");
+            assert_eq!(bad.text().await.unwrap(), "false", "{body:?}");
+        }
+
+        // An unknown action: 400 with no body.
+        let mut unknown = westbound_body();
+        unknown["action"] = json!("bogus");
+        let answer = post_object(&client, &base, unknown).await;
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(answer.text().await.unwrap(), "");
+
+        // `supports_held` answers before the `sog` is read: `False` always,
+        // D39, even with a broken `sog` beside it.
+        let mut held = westbound_body();
+        held["action"] = json!("supports_held");
+        held["sog"] = json!("<broken");
+        let answer = post_object(&client, &base, held).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(answer.text().await.unwrap(), "False");
+
+        // `recall` and `complete`: `True` when the destination names this
+        // region, `False` when it does not. The object id is not read.
+        for action in ["recall", "complete"] {
+            let mut body = westbound_body();
+            body["action"] = json!(action);
+            let answer = post_object(&client, &base, body.clone()).await;
+            assert_eq!(answer.text().await.unwrap(), "True", "{action}");
+
+            let mut elsewhere = body.clone();
+            elsewhere["destination_uuid"] = json!("00000000-0000-0000-0000-000000000002");
+            let answer = post_object(&client, &base, elsewhere).await;
+            assert_eq!(answer.text().await.unwrap(), "False", "{action}");
+
+            let mut missing = body;
+            missing
+                .as_object_mut()
+                .expect("an object")
+                .remove("destination_uuid");
+            let answer = post_object(&client, &base, missing).await;
+            assert_eq!(answer.text().await.unwrap(), "False", "{action}");
+        }
+
+        // The create with no frame: the 500 an empty scene list throws into
+        // the handler's catch, with no body.
+        let create = post_object(&client, &base, westbound_body()).await;
+        assert_eq!(create.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(create.text().await.unwrap(), "");
+
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn the_frame_gates_refuse_what_the_pin_refuses() {
+        let frame = arrival_frame(Uuid::parse_str(OWNER).unwrap()).await;
+        let (base, task) = serve(Some(Arc::clone(&frame))).await;
+        let client = client();
+
+        // A zero owner, in every owner field the capture carries.
+        let mut body = westbound_body();
+        let sog = body["sog"]
+            .as_str()
+            .expect("the fixture carries a sog")
+            .replace(OWNER, &Uuid::nil().to_string());
+        body["sog"] = json!(sog);
+        let answer = post_object(&client, &base, body).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(answer.text().await.unwrap(), "False");
+
+        // An attachment-shaped root: refused, the source keeps it. Only the
+        // root's state changes; the child stays a box.
+        let mut body = westbound_body();
+        let sog = body["sog"]
+            .as_str()
+            .expect("the fixture carries a sog")
+            .replacen("<State>0</State>", "<State>1</State>", 1);
+        body["sog"] = json!(sog);
+        let answer = post_object(&client, &base, body).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(answer.text().await.unwrap(), "False");
+
+        // A rider list to hold: refused, D39 has no arrival hold. An empty
+        // list is not a hold, and the create proceeds.
+        let mut body = westbound_body();
+        body["hold_riders"] = json!([ROOT]);
+        let answer = post_object(&client, &base, body).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(answer.text().await.unwrap(), "False");
+
+        // A destination naming another region: `False` before the frame runs,
+        // and the source keeps the object.
+        let mut body = westbound_body();
+        body["destination_uuid"] = json!("00000000-0000-0000-0000-000000000002");
+        let answer = post_object(&client, &base, body).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(answer.text().await.unwrap(), "False");
+
+        // A missing, a malformed and a part-less `sog`: 400 with no body,
+        // the pin's null-collapse.
+        let mut missing = westbound_body();
+        missing.as_object_mut().expect("an object").remove("sog");
+        let answer = post_object(&client, &base, missing).await;
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(answer.text().await.unwrap(), "");
+
+        for sog in [
+            "<SceneObjectGroup>",
+            "<SceneObjectGroup></SceneObjectGroup>",
+        ] {
+            let mut body = westbound_body();
+            body["sog"] = json!(sog);
+            let answer = post_object(&client, &base, body).await;
+            assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{sog}");
+            assert_eq!(answer.text().await.unwrap(), "", "{sog}");
+        }
+
+        // The accepted shapes, each with its own root uuid: an empty rider
+        // list, a `state` the pin would store and this drops, an explicit
+        // `create` action, and a path id that is decoration — the pin's
+        // `GetParams` is commented out, so the path names nothing.
+        let empty_holders = with_root(
+            {
+                let mut body = westbound_body();
+                body["hold_riders"] = json!([]);
+                body
+            },
+            Uuid::from_u128(0x6500_0000_0000_4000_8000_0000_00b0_0001),
+        );
+        let answer = post_object(&client, &base, empty_holders).await;
+        assert_eq!(answer.text().await.unwrap(), "True");
+
+        let with_state = with_root(
+            {
+                let mut body = westbound_body();
+                body["state"] = json!("<ScriptState><Var Name=\"x\"/></ScriptState>");
+                body
+            },
+            Uuid::from_u128(0x6500_0000_0000_4000_8000_0000_00b0_0002),
+        );
+        let answer = post_object(&client, &base, with_state).await;
+        assert_eq!(answer.text().await.unwrap(), "True");
+
+        let explicit = with_root(
+            {
+                let mut body = westbound_body();
+                body["action"] = json!("create");
+                body
+            },
+            Uuid::from_u128(0x6500_0000_0000_4000_8000_0000_00b0_0003),
+        );
+        let answer = client
+            .post(format!("{base}/object/deeply/nested/path/"))
+            .header("content-type", "application/json")
+            .body(explicit.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(answer.text().await.unwrap(), "True");
+
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_can_object_entry_refusal_deletes_the_object_it_added() {
+        // A parcel owned by someone else, without the estate default's entry
+        // bit: the crossing is refused at the parcel settings, after the add.
+        let other = Uuid::from_u128(999);
+        let frame = Arc::new(
+            TerrainFrame::with_object_settings(
+                None,
+                Some(ferroan_scene::parcels::test_parcel_cover(other, 0)),
+                Arc::new(Vec::new()),
+                None,
+                PhysicsScaleLimits::default(),
+                true,
+                true,
+                Config::parse("[Startup]\nphysics = Jolt\n").unwrap(),
+            )
+            .unwrap(),
+        );
+        let (base, task) = serve(Some(Arc::clone(&frame))).await;
+        let client = client();
+
+        let first = post_object(&client, &base, westbound_body()).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(first.text().await.unwrap(), "False");
+
+        // The refused object is gone: the same uuid crosses again, now owned
+        // by the parcel's owner, and is taken. Had the refusal kept the
+        // object, the duplicate gate would answer `False` here.
+        let owned = {
+            let mut body = westbound_body();
+            let sog = body["sog"]
+                .as_str()
+                .expect("the fixture carries a sog")
+                .replace(OWNER, &other.to_string());
+            body["sog"] = json!(sog);
+            body
+        };
+        let second = post_object(&client, &base, owned.clone()).await;
+        assert_eq!(second.status(), StatusCode::OK);
+        assert_eq!(second.text().await.unwrap(), "True");
+
+        // And it is there now: the same crossing once more is a duplicate.
+        let third = post_object(&client, &base, owned).await;
+        assert_eq!(third.status(), StatusCode::OK);
+        assert_eq!(third.text().await.unwrap(), "False");
+
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn the_entry_position_clamps_into_the_region() {
+        let frame = arrival_frame(Uuid::parse_str(OWNER).unwrap()).await;
+        let (base, task) = serve(Some(Arc::clone(&frame))).await;
+        let client = client();
+        let feed = attach_viewer(&frame, Uuid::from_u128(501)).await;
+
+        let cases: [(&str, u128, [f32; 3]); 4] = [
+            // X past the border clamps to the size less one.
+            (
+                "<300, 128, 40>",
+                0x6500_0000_0000_4000_8000_0000_00c0_0001,
+                [255.0, 128.0, 40.0],
+            ),
+            // X below zero clamps to one.
+            (
+                "< -5, 128, 40>",
+                0x6500_0000_0000_4000_8000_0000_00c0_0002,
+                [1.0, 128.0, 40.0],
+            ),
+            // Z below the minimum height clamps to it.
+            (
+                "<248, 128, -200>",
+                0x6500_0000_0000_4000_8000_0000_00c0_0003,
+                [248.0, 128.0, -100.0],
+            ),
+            // A position that will not parse leaves the group where its XML
+            // put it: (8, 128, 40).
+            (
+                "",
+                0x6500_0000_0000_4000_8000_0000_00c0_0004,
+                [8.0, 128.0, 40.0],
+            ),
+        ];
+        for (position, root, expected) in cases {
+            let body = with_root(
+                {
+                    let mut body = westbound_body();
+                    body["new_position"] = json!(position);
+                    body
+                },
+                Uuid::from_u128(root),
+            );
+            let answer = post_object(&client, &base, body).await;
+            assert_eq!(answer.text().await.unwrap(), "True", "{position:?}");
+            let (landed, _) = drain_full(&feed);
+            assert_eq!(landed.len(), 2, "{position:?}");
+            for part in &landed {
+                assert_eq!(part.position, expected, "{position:?}");
+            }
+        }
+
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_gzipped_body_is_inflated_and_taken() {
+        let frame = arrival_frame(Uuid::parse_str(OWNER).unwrap()).await;
+        let (base, task) = serve(Some(Arc::clone(&frame))).await;
+        let client = client();
+        let body = with_root(
+            westbound_body(),
+            Uuid::from_u128(0x6500_0000_0000_4000_8000_0000_00d0_0001),
+        );
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(body.to_string().as_bytes()).unwrap();
+        let gz = encoder.finish().unwrap();
+        let answer = client
+            .post(format!("{base}{OBJECT_PATH}"))
+            .header("content-type", "application/x-gzip")
+            .body(gz)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(answer.text().await.unwrap(), "True");
+
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn an_oversized_body_is_refused_with_the_limit() {
+        let (base, task) = serve(None).await;
+        let client = client();
+        // A gzip body that inflates past the ceiling: the compressed form is
+        // small, the inflated one is not.
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&vec![b'x'; CROSS_IN_BYTES + 1]).unwrap();
+        let gz = encoder.finish().unwrap();
+        let answer = client
+            .post(format!("{base}{OBJECT_PATH}"))
+            .header("x-content-encoding", "gzip")
+            .body(gz)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(answer.text().await.unwrap(), "false");
+
+        task.abort();
+    }
+}
