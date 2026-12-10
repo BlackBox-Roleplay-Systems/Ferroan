@@ -32,7 +32,7 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
-// Cite LSLSystemAPI.cs 1-6 and the 2015 notice at 8-37. The full Halcyon terms
+// Cite LSLSystemAPI.cs 1–7 and 9–37. The full Halcyon terms
 // are also in licenses/Halcyon.txt; NOTICE.md records the Phlox.ScriptEngine
 // Apache-2.0 origin, licenses/Phlox.txt.
 //
@@ -249,7 +249,7 @@ pub fn ll_sort_list_strided(
     // 16330: a length that is not a whole number of strides, with a
     // stride over 1, is the source unchanged. This runs before the stride index
     // is read, so a bad index over a ragged length still answers the source.
-    if stride > 1 && len % stride != 0 {
+    if stride > 1 && !len.is_multiple_of(stride) {
         return Ok(src.to_vec());
     }
     // 16332-16333: a negative index counts from the end, and one outside

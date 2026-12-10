@@ -3611,7 +3611,7 @@ fn list_text(element: &FerroanListElement) -> String {
 ///
 /// Returns `None` when an element carries a kind the pin's lists cannot hold,
 /// so the caller can name it in the refusal instead of comparing it.
-fn list_values_of<'a>(
+fn list_values_of(
     src: *const FerroanListElement,
     src_len: usize,
 ) -> Option<Vec<crate::functions::LslValue>> {
@@ -3621,7 +3621,7 @@ fn list_values_of<'a>(
     // SAFETY: the caller guarantees the pointer names `src_len` elements the
     // shim built for this call, valid for the call, and a null pointer is only
     // allowed with a zero length.
-    let elements: &'a [FerroanListElement] = unsafe { std::slice::from_raw_parts(src, src_len) };
+    let elements: &[FerroanListElement] = unsafe { std::slice::from_raw_parts(src, src_len) };
     let mut values = Vec::with_capacity(elements.len());
     for element in elements {
         values.push(list_value_of(element)?);
