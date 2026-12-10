@@ -168,8 +168,9 @@ pub use executor::{
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
 pub use functions::{
-    IwParseError, ListSortError, LslValue, iw_parse_string2_list, ll_list_sort,
-    ll_list_sort_strided, ll_sort_list_strided,
+    IwInt, IwList, IwListError, IwParseError, ListSortError, LslValue, iw_list_includes_elements,
+    iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list, iw_parse_string2_list,
+    iw_reverse_list, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided,
 };
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,

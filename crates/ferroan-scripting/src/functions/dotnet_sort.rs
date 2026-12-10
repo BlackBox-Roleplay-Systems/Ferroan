@@ -60,7 +60,7 @@
 //! host can carry, so [`SortFailure`] reports the same refusal and the caller
 //! turns it into the stop.
 //!
-//! No input through [`super::lists`] was found to reach it, and the bound is
+//! No input through [`super::list_sort`] was found to reach it, and the bound is
 //! stated as the defence .NET's unbounded scans need rather than as a path this
 //! row walks. Both of that module's comparators derive their two keys from the
 //! elements they compare, so an element always compares Equal against itself and
@@ -75,7 +75,7 @@
 //! test's own three-cycle over 24 elements refused in none of 32 rotations.
 //!
 //! Insertion and heap sort move an element out of a hole, which Rust expresses
-//! with [`Clone`]. [`super::lists`] sorts chunk *indices*, so the clone is a
+//! with [`Clone`]. [`super::list_sort`] sorts chunk *indices*, so the clone is a
 //! `usize` and no element is ever copied.
 
 use std::cmp::Ordering;

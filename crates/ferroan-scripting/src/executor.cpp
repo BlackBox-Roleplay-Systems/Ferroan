@@ -1179,7 +1179,7 @@ void populate_json(lua_State *L) {
 // ── The list sort (P4.F2.4, Q357) ───────────────────────────────────────────
 //
 // llListSort, llSortListStrided and llListSortStrided on the ll and llcompat
-// tables. The logic is Rust, in crates/ferroan-scripting/src/functions/lists.rs
+// tables. The logic is Rust, in crates/ferroan-scripting/src/functions/list_sort.rs
 // with .NET's introspective sort in functions/dotnet_sort.rs; the declarations
 // and the trampolines below are the D123 boundary that marshals the Lua values,
 // the same split the JSON functions of P4.F2.6 and P4.F2.7 use. The engine has

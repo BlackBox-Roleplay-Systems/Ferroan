@@ -15,7 +15,7 @@
 //! default-script entry — the path a region start and a scheduled run both take
 //! — and every said line must match the recording byte for byte. That is the
 //! end-to-end compare: the list crosses the boundary as a Lua table, the shim
-//! marshals it, `functions/lists.rs` sorts it with .NET's introspective sort,
+//! marshals it, `functions/list_sort.rs` sorts it with .NET's introspective sort,
 //! the answer crosses back as a Lua table and the script renders it. A case
 //! whose order, element type or element text differs from the pin's fails here.
 //!
@@ -264,7 +264,7 @@ fn the_sort_cases_match_the_phlox_recording() {
 /// `llListSortStrided` twin answers, and were generated from the same argument
 /// list. The pin forwards one to the other (`LSLSystemAPI.cs` 21554-21555), so
 /// this is the recording proving that forward rather than the Rust port proving
-/// it; `lists.rs`'s unit tests cover the port.
+/// it; `list_sort.rs`'s unit tests cover the port.
 #[test]
 fn the_phlox_spelling_records_what_the_sl_spelling_records() {
     let recording = sort_recording();

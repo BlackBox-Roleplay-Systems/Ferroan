@@ -3397,7 +3397,7 @@ pub unsafe extern "C" fn ferroan_json_list_free(list: *mut FerroanJsonList) {
 // ── The list sort boundary (P4.F2.4, Q357) ──────────────────────────────────
 //
 // `llListSort`, `llSortListStrided` and `llListSortStrided` are Rust in
-// `crate::functions::lists` and the shim's declarations and trampolines are the
+// `crate::functions::list_sort` and the shim's declarations and trampolines are the
 // D123 boundary that marshals the Lua values, the same split the JSON functions
 // of P4.F2.6 and P4.F2.7 use. The bodies follow Phlox's LSLSystemAPI.cs at the
 // OpenSim-Tranquillity pin in REFERENCES.md

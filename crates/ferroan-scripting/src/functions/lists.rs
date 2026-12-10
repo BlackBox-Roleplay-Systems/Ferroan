@@ -32,938 +32,1506 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
-// Cite LSLSystemAPI.cs 1–7 and 9–37. The full Halcyon terms
+// Cite LSLSystemAPI.cs 1-6 and the 2015 notice at 8-37. The full Halcyon terms
 // are also in licenses/Halcyon.txt; NOTICE.md records the Phlox.ScriptEngine
 // Apache-2.0 origin, licenses/Phlox.txt.
 //
+// From HalcyonGrid/phlox (Source/Halcyon.Phlox/Types/LSLList.cs, commit e805a56).
+// Licence: Apache License 2.0, see ThirdPartyLicenses/Phlox.txt and licenses/Phlox.txt.
+// Modified 2026 by Legion Builds.
+//
 // Ported to Rust for Ferroan from
-//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs 16159-16188 (llListSort),
-//     16323-16362 (llSortListStrided) and 21554-21555 (llListSortStrided)
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs 16617-16758
+//     (listCompare, iwMatchList, iwListIncludesElements, iwReverseList,
+//      iwListRemoveElements, iwListRemoveDuplicates)
+//   Source/InWorldz.Phlox/Types/LSLList.cs 151-168, 252-343, 345-464
+//     (Append and operator +, GetSublist, GetVector3Item, GetQuaternionItem,
+//      GetLSLFloatItem, GetLSLIntegerItem, GetLSLStringItem)
+//   Source/InWorldz.Phlox/Util/MemoryCalc.cs 19-56 (CalcSizeOf)
+//   Source/InWorldz.Phlox/Types/LSLList.cs 75-96, 113-125 (the three
+//     constructors that run it, CheckMemorySize, CalcMemSize)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// This file was changed: it keeps those three bodies, their guards and their
-// comparators. The sort itself is .NET's introsort, ported in dotnet_sort.rs;
-// the .NET number and text rules the comparators read live in net.rs.
-// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// This file was changed: it keeps the six bodies above, the element reads they
+// make and the size each result construction is checked against. The list
+// equality the three edits use is the pinned runtime's boxed comparison, which
+// is not the primitive comparison `listCompare` makes; both are here, and
+// docs/found/Q363.md records the probes. Ferroan changes: Copyright (c) 2026
+// Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! Phlox's list sort (P4.F2.4, Q357): [`ll_list_sort`],
-//! [`ll_sort_list_strided`] and the [`ll_list_sort_strided`] alias.
+//! Phlox's list match and edit (P4.F2.9, Q363): [`iw_match_list`],
+//! [`iw_list_includes_elements`], [`iw_reverse_list`],
+//! [`iw_list_remove_elements`] and [`iw_list_remove_duplicates`].
 //!
-//! The three names the row delivers on the `ll` side. The two `osListSortInPlace`
-//! names are the same row's `os` half and are not here: the pin's own builtin
-//! table declares no `os*` name, the ones a Ferroan build compiles come from
-//! `slua-patch/ossl-builtins.txt` 369-370 (Q418, appended by `build.rs`), and a
-//! script calling one meets the placeholder until a row binds it.
+//! The five bodies are `LSLSystemAPI.cs` 16617-16758 at the pin, read over an
+//! [`LslValue`] list the way `LSLList.Data` holds it. Two of them answer with
+//! an integer and three with a list, and three calls can shout: the text they
+//! hand `ScriptShoutError` comes back in [`IwInt::shout`] and [`IwList::shout`],
+//! and the value comes back either way, so the script keeps running. The engine speaks that text on
+//! `DEBUG_CHANNEL` as `Script error: ` plus it, and then writes the 15 ms
+//! `ChatSleep` (`LSLSystemAPI.cs` 269-272); the sleep is the engine's and
+//! P4.23's, not this row's.
 //!
-//! # What the pin does
+//! The equality is not one rule. `listCompare` (16617-16632) reads two elements
+//! through the typed getters and compares them as primitives, so a NaN float
+//! never matches itself there. `iwListIncludesElements` and
+//! `iwListRemoveElements` compare boxed objects with `object.Equals`
+//! (16675, 16719, 16725, 16743), and the pinned .NET 10 answers that a boxed
+//! NaN equals a boxed NaN while `-0.0` equals `0.0`. `iwListRemoveDuplicates`
+//! runs `Distinct()` (16758), which compares a hash and then `Equals`, so it
+//! collapses those same two pairs but keeps two NaN vectors apart, because a
+//! `Vector3` compares its components as primitives. [`boxed_equals`] and
+//! [`DistinctKey`] are those two rules, and the recording compares them.
 //!
-//! `llListSort` (16159-16188) does not call `LSLList.Sort`; TB169 records that
-//! and [D124](../../../docs/DECISIONS.md) makes the API method the reference.
-//! It cuts the source into `length / stride` chunks, drops the tail a stride
-//! does not fill, sorts the chunks with `List<object[]>.Sort` and writes them
-//! back at their own offsets. Its comparator never looks past element 0 of a
-//! chunk: it stringifies that element, tries `double.TryParse` on both texts
-//! under the en-US culture, and compares the numbers when both parse and the
-//! ordinally compared strings otherwise. Any `ascending` other than zero sorts
-//! ascending, including 2, and a stride under 1 becomes 1.
-//!
-//! `llSortListStrided` (16323-16362) is a different function. It returns the
-//! source unchanged when the length is not a whole number of strides and the
-//! stride is over 1, answers a new empty list when the stride index falls
-//! outside `[-stride, stride)`, and delegates index 0 to `llListSort` — so
-//! index 0 sorts ascending for any non-zero `ascending`, while every other
-//! index sorts ascending only for `ascending == 1` and negates the comparison
-//! otherwise, 2 and 0 included. Its comparator reads element `stride_index` of
-//! each group and picks its rule by the two elements' types: ints and floats
-//! compare by value, and everything else by the ordinal text of their
-//! `ToString()`. `llListSortStrided` (21554-21555) forwards to it.
-//!
-//! Both sort with `List<T>.Sort`, which is .NET's introspective sort
-//! ([`super::dotnet_sort`]) and is not stable. The order a stable sort gives is
-//! not the pin's order wherever two keys compare equal, because the partition
-//! scan swaps across them; the recording of the pin's engine output is what
-//! [`crate`] compares this port against.
-//!
-//! # Bounds
-//!
-//! The source list is outside input: a script builds it and the engine's heap
-//! is what stops it growing, and Phlox caps no list. [`SORT_ITEMS`] bounds it
-//! before the chunk index vector or the result vector is allocated, on the same
-//! heap reasoning `script.parse-list-entries` uses, and reports through
-//! `script.sort-items`. No work bound is needed beside it: with the length
-//! bounded the sort is `O(n log n)` comparisons — the depth limit caps the
-//! recursion at `2 * (floor(log2 n) + 1)` and the fallback is heap sort — which
-//! for 131,072 entries is a few million, milliseconds on the script thread, and
-//! not the hours a naive scan leaves open.
+//! One bound, and it is the reference's own: every construction of a new
+//! `LSLList` from elements runs `CheckMemorySize` (`LSLList.cs` 88-96), which
+//! throws `CheckException("Out of memory")` once `MemoryCalc.CalcSizeOf` reads
+//! more than `MAX_MEMORY` (0x20000) estimated bytes. Nothing catches it, so the
+//! scheduler stops the script with that shout (PHASE4-FUNCTIONS-PURE.md
+//! section 1). Ferroan refuses at the same size before it keeps the result, and
+//! reports it through ferroan-diag at `script.listedit-heap-bytes`
+//! ([`IwListError::OverHeap`]). The paths that return the list they were given
+//! construct nothing and are not checked, as at the pin.
 
-use std::cmp::Ordering;
+use std::collections::HashMap;
 
-use ferroan_diag::{Kind, SCRIPT_SORT_ITEMS, refuse};
+use ferroan_diag::{Kind, SCRIPT_LISTEDIT_HEAP_BYTES, refuse};
 
 use super::LslValue;
-use super::dotnet_sort::{self, SortFailure};
-use super::net;
+use super::omv;
 
-/// The entries one call sorts (`script.sort-items`). The same count
-/// `script.parse-list-entries` uses and for the same reason: a list entry costs
-/// 8 heap bytes (`LSL_Types.cs` 825) and 131,072 is the count that reasoning
-/// scales to. The chunk index vector and the result are both bounded by it.
-pub const SORT_ITEMS: u64 = 131_072;
+/// `LSLList.MAX_MEMORY` (`LSLList.cs` 91): the largest estimated size a new
+/// list may hold before `CheckMemorySize` throws.
+const MAX_MEMORY: u64 = 0x20000;
 
-/// Whether a list's entry count is inside [`SORT_ITEMS`], reporting the refusal
-/// through `script.sort-items` when it is not.
-///
-/// The shim charges a list's length before it resizes the block it builds, so
-/// the boundary reports the crossing once, here, and never hands an over-budget
-/// list to the sort. [`charge_items`] inside the two sorts is the backstop for
-/// a Rust caller that did not, and the two report the same id and the same
-/// observed count.
-pub fn sort_items_ok(entries: u64) -> bool {
-    if entries > SORT_ITEMS {
-        refuse(
-            SCRIPT_SORT_ITEMS,
-            Kind::Hard,
-            SORT_ITEMS,
-            entries,
-            "script.sort",
-        );
-        return false;
-    }
-    true
-}
-
-/// Why a sort call did not answer a list.
+/// The answer of a call the pin answers with an integer.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ListSortError {
-    /// A Ferroan refusal, not a Phlox throw: Phlox caps no list and
-    /// `script.sort-items` stands in for the heap that would otherwise bound
-    /// it. The fields are the limit id and the observed count.
-    OverBudget { id: &'static str, observed: u64 },
-    /// The pin's comparator walked one of the partition's two scans off the end
-    /// of the slice, which .NET answers with an `ArgumentException` from
-    /// `ThrowHelper.ThrowArgumentException_BadComparer` and the engine's tick
-    /// catch turns into a stopped script
-    /// (`PhloxExecutionScheduler.cs` 1442-1452). [`super::dotnet_sort`] reports
-    /// the same refusal instead of indexing past the slice, because a Rust panic
-    /// cannot cross the executor's FFI. The field is the text the boundary
-    /// writes into the throw, and it is a Ferroan explanation of the refusal
-    /// rather than the pin's `ArgumentException` text: no fixture carries the
-    /// runtime's wording, and docs/found/Q357.md records that.
-    BadComparer { message: String },
+pub struct IwInt {
+    /// The integer the call returns.
+    pub value: i32,
+    /// The text handed `ScriptShoutError`, when the call shouts.
+    pub shout: Option<String>,
 }
 
-impl std::fmt::Display for ListSortError {
+/// The answer of a call the pin answers with a list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IwList {
+    /// The list the call returns. The paths that return their input hand back
+    /// the same elements, as the pin hands back the same `LSLList`.
+    pub value: Vec<LslValue>,
+    /// The text handed `ScriptShoutError`, when the call shouts.
+    pub shout: Option<String>,
+}
+
+/// What a list construction that the pin refuses returns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IwListError {
+    /// `LSLList.CheckMemorySize` (88-96) threw `CheckException("Out of
+    /// memory")`: `MemoryCalc.CalcSizeOf` read more than `MAX_MEMORY` bytes for
+    /// the elements this construction was about to store. Nothing in these six
+    /// bodies catches it, so the engine stops the script and shouts
+    /// `Script error: Script {asset} encountered a problem and was stopped:
+    /// Out of memory`. The field is the estimated size that crossed the cap.
+    OverHeap { size: u64 },
+}
+
+impl std::fmt::Display for IwListError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::OverBudget { id, observed } => {
-                write!(f, "the call was refused: {id} observed {observed}")
-            }
-            Self::BadComparer { message } => write!(f, "{message}"),
-        }
-    }
-}
-
-impl std::error::Error for ListSortError {}
-
-/// `llListSort` (`LSLSystemAPI.cs` 16159-16188) at the pin.
-///
-/// `src` is the source list, `stride` the chunk width and `ascending` the
-/// direction: any value other than zero sorts ascending. A stride under 1
-/// becomes 1, the tail a stride does not fill is dropped, and a source with no
-/// whole chunk answers the empty list.
-pub fn ll_list_sort(
-    src: &[LslValue],
-    stride: i32,
-    ascending: i32,
-) -> Result<Vec<LslValue>, ListSortError> {
-    charge_items(src.len())?;
-    // 16161: a null or empty source is the empty list. An LSL script cannot
-    // hand a null list, so the null arm is the empty source.
-    if src.is_empty() {
-        return Ok(Vec::new());
-    }
-    // 16162: a stride under 1 becomes 1.
-    let stride = if stride < 1 { 1 } else { stride as usize };
-    // 16163-16172: the chunks, and the tail a stride does not fill is not one
-    // of them. Sorting their positions answers the same order as sorting the
-    // chunks, because the comparator reads the source and only the arrangement
-    // moves; a `usize` also keeps the sort's element clone free.
-    let chunks = src.len() / stride;
-    let mut order: Vec<usize> = (0..chunks).collect();
-    // 16173-16183: the numeric branch when both key texts parse, the ordinal
-    // one otherwise, and any non-zero ascending reads as ascending.
-    let numeric = ascending != 0;
-    let sorted = dotnet_sort::sort(&mut order, |a, b| {
-        let left = element_text_of(&src[*a * stride]);
-        let right = element_text_of(&src[*b * stride]);
-        match (net::try_parse_double(&left), net::try_parse_double(&right)) {
-            (Some(da), Some(db)) => {
-                if numeric {
-                    net::compare_to_f64(da, db)
-                } else {
-                    net::compare_to_f64(db, da)
-                }
-            }
-            _ => {
-                if numeric {
-                    ordinal(&left, &right)
-                } else {
-                    ordinal(&right, &left)
-                }
+            Self::OverHeap { size } => {
+                write!(f, "Out of memory (the list would hold {size} bytes)")
             }
         }
-    });
-    match sorted {
-        // 16184-16187: written back at each chunk's own offset, so the length
-        // is the whole chunks times the stride and the dropped tail stays out.
-        Ok(()) => Ok(gather(src, &order, stride)),
-        Err(SortFailure) => Err(ListSortError::BadComparer {
-            message: bad_comparer_message(),
-        }),
     }
 }
 
-/// `llSortListStrided` (`LSLSystemAPI.cs` 16323-16362) at the pin.
-///
-/// `stride` is the group width, `stride_index` the element of each group the
-/// comparison reads and `ascending` the direction. A stride under 1 is 1
-/// (16327), before the guard below reads it. A length that is not a whole number
-/// of strides comes back unchanged when the stride is over 1; a stride index
-/// outside `[-stride, stride)` answers a new empty list; index 0 delegates to
-/// [`ll_list_sort`], so it sorts ascending for any non-zero `ascending`.
-/// Every other index sorts ascending only for `ascending == 1` and negates the
-/// comparison otherwise.
-///
-/// The unchanged source is returned as a new list holding the same elements.
-/// The C# returns the caller's own `LSLList`, which Phlox treats as immutable,
-/// so nothing a script can observe tells the two apart.
-pub fn ll_sort_list_strided(
-    src: &[LslValue],
-    stride: i32,
-    stride_index: i32,
-    ascending: i32,
-) -> Result<Vec<LslValue>, ListSortError> {
-    charge_items(src.len())?;
-    if src.is_empty() {
-        return Ok(Vec::new());
-    }
-    // 16327: a stride under 1 is 1, and it runs before the two guards below read
-    // the stride, so it is load-bearing rather than cosmetic. With a stride of 0
-    // unclamped, `stride_index` 0 fails the `>= stride` test at 16333 and answers
-    // the empty list; clamped to 1 it passes that test and reaches the delegation
-    // at 16335, and a negative index counts from 1 instead of from 0. The
-    // recording carries both (`strided_stride_zero_delegates`,
-    // `strided_stride_negative_delegates`) and `the_strided_clamp_makes_index_zero_delegate`
-    // in this file's test module holds each half.
-    let stride = if stride < 1 { 1 } else { stride as usize };
-    let len = src.len();
-    // 16330: a length that is not a whole number of strides, with a
-    // stride over 1, is the source unchanged. This runs before the stride index
-    // is read, so a bad index over a ragged length still answers the source.
-    if stride > 1 && !len.is_multiple_of(stride) {
-        return Ok(src.to_vec());
-    }
-    // 16332-16333: a negative index counts from the end, and one outside
-    // [-stride, stride) is a new empty list.
-    let mut index = stride_index;
-    if index < 0 {
-        // `index` is negative and `stride` is at most i32::MAX, so the sum
-        // cannot overflow; saturating keeps that an invariant of this line
-        // rather than of the arithmetic.
-        index = index.saturating_add(stride as i32);
-    }
-    if index < 0 || index as usize >= stride {
-        return Ok(Vec::new());
-    }
-    let index = index as usize;
-    // 16335: index 0 delegates, so it takes llListSort's rule that any
-    // non-zero ascending sorts ascending.
-    if index == 0 {
-        return ll_list_sort(src, stride as i32, ascending);
-    }
-    // 16337-16345: the groups, which are the source's own strides.
-    let groups = len / stride;
-    let mut order: Vec<usize> = (0..groups).collect();
-    // 16346-16356: ints and floats compare by value, everything else by the
-    // ordinal text of their ToString(), and only ascending == 1 ascends.
-    let ascends = ascending == 1;
-    let sorted = dotnet_sort::sort(&mut order, |a, b| {
-        let left = &src[*a * stride + index];
-        let right = &src[*b * stride + index];
-        let compared = match (left, right) {
-            (LslValue::Int(x), LslValue::Int(y)) => x.cmp(y),
-            (LslValue::Float(x), LslValue::Float(y)) => net::compare_to_f32(*x, *y),
-            // The C# has a `va is double` arm at 16354 that no LSL list can
-            // reach: Phlox stores an int, a float, a string, a Vector3 or a
-            // Quaternion ([`LslValue`] is those five), and never a double. It
-            // is kept as a comment rather than an arm because there is no
-            // element kind to match it against.
-            _ => ordinal(&element_text_of(left), &element_text_of(right)),
-        };
-        if ascends {
-            compared
-        } else {
-            compared.reverse()
-        }
-    });
-    match sorted {
-        Ok(()) => Ok(gather(src, &order, stride)),
-        Err(SortFailure) => Err(ListSortError::BadComparer {
-            message: bad_comparer_message(),
-        }),
+impl std::error::Error for IwListError {}
+
+/// `MemoryCalc.CalcSizeOf` (`MemoryCalc.cs` 19-56) for one element: an integer
+/// or a float is 4 bytes, a string is 4 plus two per UTF-16 unit, a vector 12
+/// and a rotation 16. A nested list recurses, and an LSL script cannot build
+/// one, so [`LslValue`] has no such case.
+fn size_of_item(value: &LslValue) -> u64 {
+    match value {
+        LslValue::Int(_) | LslValue::Float(_) => 4,
+        LslValue::Str(text) => 4 + 2 * text.encode_utf16().count() as u64,
+        LslValue::Vector(_) => 12,
+        LslValue::Rotation(_) => 16,
     }
 }
 
-/// `llListSortStrided` (`LSLSystemAPI.cs` 21554-21555), which is
-/// [`ll_sort_list_strided`] under the SL name. The two are one body at the pin,
-/// so this forwards rather than repeating it.
-pub fn ll_list_sort_strided(
-    src: &[LslValue],
-    stride: i32,
-    stride_index: i32,
-    ascending: i32,
-) -> Result<Vec<LslValue>, ListSortError> {
-    ll_sort_list_strided(src, stride, stride_index, ascending)
-}
-
-/// The source bound, before any allocation (`script.sort-items`).
-fn charge_items(len: usize) -> Result<(), ListSortError> {
-    let items = len as u64;
-    if !sort_items_ok(items) {
-        return Err(ListSortError::OverBudget {
-            id: SCRIPT_SORT_ITEMS,
-            observed: items,
-        });
+/// `MemoryCalc.CalcSizeOf` over a run of elements, and the check
+/// `LSLList.CheckMemorySize` makes of it. Every construction of a new list from
+/// elements in these six bodies runs it, so the refusal stands where C# throws,
+/// before the result is kept.
+fn check_heap(items: &[LslValue]) -> Result<(), IwListError> {
+    let mut size = 0u64;
+    for item in items {
+        size += size_of_item(item);
+    }
+    if size > MAX_MEMORY {
+        refuse(
+            SCRIPT_LISTEDIT_HEAP_BYTES,
+            Kind::Hard,
+            MAX_MEMORY,
+            size,
+            "script.listedit",
+        );
+        return Err(IwListError::OverHeap { size });
     }
     Ok(())
 }
 
-/// Write the sorted groups back at their own offsets (16184-16187,
-/// 16358-16360), which is the whole `groups * stride` elements.
-fn gather(src: &[LslValue], order: &[usize], stride: usize) -> Vec<LslValue> {
-    let mut out = Vec::with_capacity(order.len() * stride);
-    for &start in order {
-        let from = start * stride;
-        out.extend_from_slice(&src[from..from + stride]);
-    }
-    out
-}
-
-/// One element as the pin's `ToString()` renders it: an int as its decimal, a
-/// float by [`net::float_text`], a string as itself, and the two OpenMetaverse
-/// kinds by their overrides, `<x, y, z>` and `<x, y, z, w>` with each component
-/// written by the same float text (Q357's probe of `OpenMetaverse.Types` 1.2.9
-/// read `<1E+20, 0, 0>`, `<NaN, ∞, -∞>` and `<-0, 0, 1E+20, 1E-05>`).
-///
-/// The `a[0]?.ToString() ?? string.Empty` null arm at 16175 and 16355 is not
-/// here: Phlox's lists hold no null, and an LSL script cannot build one, so
-/// there is no element to render as empty.
-fn element_text_of(value: &LslValue) -> String {
+/// `llGetListEntryType` (`LSLSystemAPI.cs` 16119-16134) for one element of an
+/// [`LslValue`] list: an integer is 1, a float 2, a string that `UUID.TryParse`
+/// accepts 4 and any other string 3, a vector 5 and a rotation 6. The type 0
+/// arm is a nested list, which an LSL script cannot build.
+fn entry_type(value: &LslValue) -> i32 {
     match value {
-        LslValue::Int(int) => int.to_string(),
-        LslValue::Float(float) => net::float_text(*float),
-        LslValue::Str(text) => text.clone(),
-        LslValue::Vector(v) => format!(
-            "<{}, {}, {}>",
-            net::float_text(v[0]),
-            net::float_text(v[1]),
-            net::float_text(v[2])
-        ),
-        LslValue::Rotation(q) => format!(
-            "<{}, {}, {}, {}>",
-            net::float_text(q[0]),
-            net::float_text(q[1]),
-            net::float_text(q[2]),
-            net::float_text(q[3])
-        ),
+        LslValue::Int(_) => 1,
+        LslValue::Float(_) => 2,
+        LslValue::Str(text) => {
+            if omv::uuid_try_parse(text).is_some() {
+                4
+            } else {
+                3
+            }
+        }
+        LslValue::Vector(_) => 5,
+        LslValue::Rotation(_) => 6,
     }
 }
 
-/// `string.Compare(left, right, StringComparison.Ordinal)` (16180, 16181,
-/// 16355): the UTF-16 code units in order, one being a prefix of the other
-/// answering less.
+/// `listCompare` (`LSLSystemAPI.cs` 16617-16632): 1 when the two lists hold the
+/// same length of the same types at the same values, 0 otherwise.
 ///
-/// Rust's `str` ordering is by UTF-8 bytes, which agrees with the code units
-/// only while no astral character meets one below U+E000: a supplementary code
-/// point's high surrogate (U+D800..=U+DBFF) orders below U+FFFD in UTF-16 and
-/// above it by code point, so the two orders part company on an emoji against a
-/// private-use or CJK character. The code units are what .NET compares.
-fn ordinal(left: &str, right: &str) -> Ordering {
-    left.encode_utf16().cmp(right.encode_utf16())
+/// The types must be equal and non-zero, so each typed getter reads the one
+/// kind both elements hold, and the comparison is the primitive one the line
+/// writes: `!=` on two integers, on two floats, on two strings, on two vectors
+/// and on two rotations. A float pair therefore compares as IEEE does, and a
+/// NaN never matches itself here, which is the difference from
+/// [`boxed_equals`]. Rust's `f32` inequality is that IEEE inequality, and its
+/// array equality compares component by component, so both arms carry over
+/// unchanged.
+fn list_compare(list1: &[LslValue], list2: &[LslValue]) -> i32 {
+    if list1.len() != list2.len() {
+        return 0;
+    }
+    for (one, two) in list1.iter().zip(list2) {
+        let t1 = entry_type(one);
+        let t2 = entry_type(two);
+        if t1 != t2 || (t1 == 0 && t2 == 0) {
+            return 0;
+        }
+        let differs = match t1 {
+            1 => matches!(
+                (one, two),
+                (LslValue::Int(a), LslValue::Int(b)) if a != b
+            ),
+            2 => matches!(
+                (one, two),
+                (LslValue::Float(a), LslValue::Float(b)) if a != b
+            ),
+            3 | 4 => matches!(
+                (one, two),
+                (LslValue::Str(a), LslValue::Str(b)) if a != b
+            ),
+            5 => matches!(
+                (one, two),
+                (LslValue::Vector(a), LslValue::Vector(b)) if a != b
+            ),
+            6 => matches!(
+                (one, two),
+                (LslValue::Rotation(a), LslValue::Rotation(b)) if a != b
+            ),
+            _ => false,
+        };
+        if differs {
+            return 0;
+        }
+    }
+    1
 }
 
-/// The runtime's wording for a comparator the scans cannot order with. The pin
-/// throws it from `ThrowHelper.ThrowArgumentException_BadComparer`, the engine's
-/// tick catch carries it into `TerminateWithError`'s shout, and a script that
-/// meets it stops. Recorded rather than guessed at once the pin's own output is
-/// in a fixture; until then it names the failure and the C# that raises it.
-fn bad_comparer_message() -> String {
-    "The comparison implementation cannot be used to sort: the comparator is not \
-     a total preorder, which the pin answers with an ArgumentException from \
-     ArraySortHelper.Sort."
-        .to_string()
+/// `LSLList.GetSublist` (`LSLList.cs` 252-343) for the ranges these six bodies
+/// ask for. Both indices are normalised against the length once, as the C# does,
+/// and a start past the end or an end still negative after that is the empty
+/// list. The segmented case (start past end) is the prefix joined with the rest,
+/// which is what `operator +` and `Append` do; no call in this row reaches it,
+/// and it is here so the port is total over the indices C# can pass.
+fn get_sublist(list: &[LslValue], start: i32, end: i32) -> Result<Vec<LslValue>, IwListError> {
+    // An empty list has no sublist. C# answers the empty list for any indices,
+    // and without this guard the clamps below raise `start` to 0 and drive `end`
+    // to -1, so the inclusive slice at the foot of the first branch runs past
+    // the end. This keeps the totality the doc above claims.
+    if list.is_empty() {
+        return Ok(Vec::new());
+    }
+    let len = list.len() as i32;
+    let mut start = start;
+    let mut end = end;
+    if start < 0 {
+        start += len;
+    }
+    if end < 0 {
+        end += len;
+    }
+    if start <= end {
+        if start >= len || end < 0 {
+            return Ok(Vec::new());
+        }
+        let mut end = end;
+        if end >= len {
+            end = len - 1;
+        }
+        let mut start = start;
+        if start < 0 {
+            start = 0;
+        }
+        // The arithmetic above keeps 0 <= start <= end < len: `end` was
+        // clamped down to len - 1 and `start` up to 0, and `start <= end`
+        // held before either clamp. So this slice is in range.
+        let piece = &list[start as usize..=end as usize];
+        check_heap(piece)?;
+        return Ok(piece.to_vec());
+    }
+    // The segmented case: the prefix [0, end], then the rest [start, len).
+    let mut prefix = if end < 0 {
+        if start < 0 {
+            return Ok(list.to_vec());
+        }
+        Vec::new()
+    } else {
+        get_sublist(list, 0, end)?
+    };
+    if start >= len {
+        return Ok(prefix);
+    }
+    // start is non-negative here — the end-still-negative branch returned
+    // above when start was negative too, and otherwise start > end >= 0 —
+    // and under len, so the slice is in range.
+    let tail = &list[start as usize..];
+    check_heap(tail)?;
+    prefix.extend_from_slice(tail);
+    check_heap(&prefix)?;
+    Ok(prefix)
+}
+
+/// `src.Data[b].Equals(elements.Data[a])` (16675) and the same call the two
+/// edits make (16719, 16725, 16743): the pinned .NET 10 boxed comparison.
+///
+/// Two elements of different kinds are never equal, so an integer 1 does not
+/// match a float 1.0. Two strings compare ordinally, as `String.Equals` does.
+/// Two floats compare as `Single.Equals` does, which the pinned runtime answers
+/// for two NaNs as equal and for `-0.0` and `0.0` as equal, where the primitive
+/// `!=` of [`list_compare`] says the opposite about a NaN. A vector and a
+/// rotation compare their components as primitives, so two NaN vectors are not
+/// equal here even though two NaN floats are.
+fn boxed_equals(one: &LslValue, two: &LslValue) -> bool {
+    match (one, two) {
+        (LslValue::Int(a), LslValue::Int(b)) => a == b,
+        (LslValue::Float(a), LslValue::Float(b)) => boxed_float_equals(*a, *b),
+        (LslValue::Str(a), LslValue::Str(b)) => a == b,
+        (LslValue::Vector(a), LslValue::Vector(b)) => a == b,
+        (LslValue::Rotation(a), LslValue::Rotation(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// `Single.Equals` on two boxed floats: `a == b`, or both NaN.
+fn boxed_float_equals(a: f32, b: f32) -> bool {
+    a == b || (a.is_nan() && b.is_nan())
+}
+
+/// The bucket `Enumerable.Distinct` (16758) puts an element in: its hash code,
+/// in the shape the pinned runtime writes it. `Distinct` keeps an element only
+/// when no element already kept shares its bucket and is `Equals` to it, so the
+/// bucket is where two elements that could be equal meet, and
+/// [`boxed_equals`] decides inside it.
+///
+/// A float's bucket is its bits with `-0.0` written as `0.0` and every NaN as
+/// one NaN, because `Single.GetHashCode` gives `-0.0` and `0.0` the same hash
+/// and gives every NaN the same one. A vector's and a rotation's is their
+/// components' buckets, and there a NaN also folds to the one bucket: the
+/// components' hashes fold the same way, yet their `Equals` compares components
+/// as primitives, so two NaN vectors meet in one bucket and stay two elements
+/// there. That is why the bucket alone does not decide.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum DistinctKey {
+    Int(i32),
+    Float(u32),
+    Str(String),
+    Vector([u32; 3]),
+    Rotation([u32; 4]),
+}
+
+impl DistinctKey {
+    fn of(value: &LslValue) -> Self {
+        match value {
+            LslValue::Int(value) => Self::Int(*value),
+            LslValue::Float(value) => Self::Float(hash_key(*value)),
+            LslValue::Str(text) => Self::Str(text.clone()),
+            LslValue::Vector(components) => Self::Vector(hash_components(components)),
+            LslValue::Rotation(components) => Self::Rotation(hash_components(components)),
+        }
+    }
+}
+
+/// One float's hash key: the bits, with `-0.0` as `0.0` and every NaN as one
+/// NaN.
+fn hash_key(value: f32) -> u32 {
+    if value.is_nan() {
+        return f32::from_bits(0x7FC0_0000).to_bits();
+    }
+    if value == 0.0 {
+        return 0.0f32.to_bits();
+    }
+    value.to_bits()
+}
+
+/// The components' hash keys, in order.
+fn hash_components<const N: usize>(components: &[f32]) -> [u32; N] {
+    let mut key = [0u32; N];
+    for (slot, value) in key.iter_mut().zip(components) {
+        *slot = hash_key(*value);
+    }
+    key
+}
+
+/// `iwMatchList` (`LSLSystemAPI.cs` 16635-16665).
+///
+/// An empty list on either side answers before the switch: `match_type` at most
+/// 1 gives 1 only when both are empty and 0 otherwise, and every other
+/// `match_type` gives 0. `-1` (`IW_MATCH_EQUAL`) compares the whole lists and
+/// needs equal lengths, `0` (`IW_MATCH_HEAD`) compares the head of `list1` the
+/// length of `list2` and `1` (`IW_MATCH_TAIL`) its tail. Types 2, 3 and 4 shout
+/// their "not implemented" text and answer 0, and the script keeps running.
+/// Any other type falls out of the switch and answers 0 with no shout.
+pub fn iw_match_list(
+    list1: &[LslValue],
+    list2: &[LslValue],
+    match_type: i32,
+) -> Result<IwInt, IwListError> {
+    let len1 = list1.len() as i32;
+    let len2 = list2.len() as i32;
+    if len1 == 0 || len2 == 0 {
+        if match_type <= 1 {
+            return Ok(IwInt {
+                value: if len1 == 0 && len2 == 0 { 1 } else { 0 },
+                shout: None,
+            });
+        }
+        return Ok(IwInt {
+            value: 0,
+            shout: None,
+        });
+    }
+    let answer = match match_type {
+        -1 => {
+            if len1 != len2 {
+                0
+            } else {
+                list_compare(list1, list2)
+            }
+        }
+        0 => {
+            if len1 < len2 {
+                0
+            } else {
+                list_compare(&get_sublist(list1, 0, len2 - 1)?, list2)
+            }
+        }
+        1 => {
+            if len1 < len2 {
+                0
+            } else {
+                list_compare(&get_sublist(list1, len1 - len2, len1 - 1)?, list2)
+            }
+        }
+        2 => {
+            return Ok(IwInt {
+                value: 0,
+                shout: Some("IW_MATCH_REGEX not implemented for iwMatchList.".to_string()),
+            });
+        }
+        3 => {
+            return Ok(IwInt {
+                value: 0,
+                shout: Some("IW_MATCH_COUNT not implemented for iwMatchList.".to_string()),
+            });
+        }
+        4 => {
+            return Ok(IwInt {
+                value: 0,
+                shout: Some("IW_MATCH_COUNT_REGEX not implemented for iwMatchList.".to_string()),
+            });
+        }
+        _ => 0,
+    };
+    Ok(IwInt {
+        value: answer,
+        shout: None,
+    })
+}
+
+/// `iwListIncludesElements` (`LSLSystemAPI.cs` 16667-16690).
+///
+/// An empty list on either side is 0. With `any` 1 the call answers 1 at the
+/// first element of `elements` that `src` holds and 0 when none is; with any
+/// other `any` it answers 0 at the first element `src` does not hold and 1 when
+/// every element is there. The comparison is the boxed one ([`boxed_equals`]),
+/// so an integer 1 does not match a float 1.0. Nothing here shouts.
+pub fn iw_list_includes_elements(src: &[LslValue], elements: &[LslValue], any: i32) -> i32 {
+    if elements.is_empty() || src.is_empty() {
+        return 0;
+    }
+    for wanted in elements {
+        let found = src.iter().any(|held| boxed_equals(held, wanted));
+        if any == 1 {
+            if found {
+                return 1;
+            }
+        } else if !found {
+            return 0;
+        }
+    }
+    if any == 1 { 0 } else { 1 }
+}
+
+/// `iwReverseList` (`LSLSystemAPI.cs` 16692-16706).
+///
+/// A list of no more than one element comes back as it is. A stride under 1
+/// reverses the whole list. A stride that does not divide the length shouts
+/// `Error: stride argument is {n}, but source list length is not divisible by
+/// {n}` and answers the empty list. Otherwise the blocks keep their own order
+/// and run last to first, so `[1, 2, 3, 4]` with stride 2 is `[3, 4, 1, 2]`.
+pub fn iw_reverse_list(src: &[LslValue], stride: i32) -> Result<IwList, IwListError> {
+    if src.len() as i32 <= 1 {
+        return Ok(IwList {
+            value: src.to_vec(),
+            shout: None,
+        });
+    }
+    if stride < 1 {
+        let mut value = src.to_vec();
+        value.reverse();
+        check_heap(&value)?;
+        return Ok(IwList { value, shout: None });
+    }
+    let len = src.len() as i32;
+    if len % stride != 0 {
+        // string.Format writes the stride twice, once for each {0}, under the
+        // current culture; a stride here is at least 1, so the text is the
+        // plain digits.
+        return Ok(IwList {
+            value: Vec::new(),
+            shout: Some(format!(
+                "Error: stride argument is {stride}, but source list length is not divisible by {stride}"
+            )),
+        });
+    }
+    let stride = stride as usize;
+    let mut value: Vec<LslValue> = Vec::new();
+    let mut a = len - 1;
+    while a >= 0 {
+        let block = get_sublist(src, a - (stride as i32 - 1), a)?;
+        value.extend_from_slice(&block);
+        a -= stride as i32;
+    }
+    check_heap(&value)?;
+    Ok(IwList { value, shout: None })
+}
+
+/// `iwListRemoveElements` (`LSLSystemAPI.cs` 16708-16753).
+///
+/// An empty list on either side comes back as it is, and a count of 0 becomes
+/// -1, which means all. Mode 0 looks for a contiguous run equal to `elements`
+/// with the boxed comparison and drops up to `count` of them; its scan stops at
+/// `src.len() - elements.len()`, so a non-matching tail shorter than the
+/// pattern is left out of the result, and once `count` runs have gone a later
+/// match is kept like any other element. Any other mode keeps an element that
+/// is not in `elements`, and only while the kept count is under `count`, so the
+/// rest of the list is dropped once that count is reached.
+pub fn iw_list_remove_elements(
+    src: &[LslValue],
+    elements: &[LslValue],
+    count: i32,
+    mode: i32,
+) -> Result<IwList, IwListError> {
+    if src.is_empty() || elements.is_empty() {
+        return Ok(IwList {
+            value: src.to_vec(),
+            shout: None,
+        });
+    }
+    let mut count = count;
+    if count == 0 {
+        count = -1;
+    }
+    let mut counted: i32 = 0;
+    let mut value: Vec<LslValue> = Vec::new();
+    if mode == 0 {
+        let len = src.len() as i32 - elements.len() as i32 + 1;
+        let mut i: i32 = 0;
+        while i < len {
+            let index = i as usize;
+            // The C# nests the two tests (16719 and 16721); one condition here
+            // is the same test, and the run check reads src[index + x] for
+            // x < elements.len(), which i < len keeps under src.len().
+            if boxed_equals(&src[index], &elements[0]) && (count == -1 || counted < count) {
+                let mut x = 1usize;
+                let mut matched = true;
+                while x < elements.len() {
+                    if !boxed_equals(&src[index + x], &elements[x]) {
+                        matched = false;
+                        break;
+                    }
+                    x += 1;
+                }
+                if matched {
+                    counted += 1;
+                    // 16730 adds elements.Length - 1 and the loop's own step
+                    // adds the last, so a removed run moves the scan past it.
+                    i += elements.len() as i32;
+                    continue;
+                }
+            }
+            value.push(src[index].clone());
+            i += 1;
+        }
+    } else {
+        for item in src {
+            // The same two nested tests (16743 and 16745). Once the kept count
+            // reaches `count`, the rest of the list is dropped too, matches and
+            // non-matches alike.
+            if !elements.iter().any(|held| boxed_equals(held, item))
+                && (count == -1 || counted < count)
+            {
+                value.push(item.clone());
+                counted += 1;
+            }
+        }
+    }
+    check_heap(&value)?;
+    Ok(IwList { value, shout: None })
+}
+
+/// `iwListRemoveDuplicates` (`LSLSystemAPI.cs` 16755-16758).
+///
+/// A list of no more than one element comes back as it is. Otherwise
+/// `Distinct()` runs, which keeps an element only when no element kept before
+/// it shares its hash bucket and is `Equals` to it, and drops the rest.
+/// [`DistinctKey`] is the bucket and [`boxed_equals`] the test inside it, which
+/// is why two NaN vectors both survive and two NaN floats do not.
+pub fn iw_list_remove_duplicates(src: &[LslValue]) -> Result<IwList, IwListError> {
+    if src.len() <= 1 {
+        return Ok(IwList {
+            value: src.to_vec(),
+            shout: None,
+        });
+    }
+    let mut buckets: HashMap<DistinctKey, Vec<LslValue>> = HashMap::with_capacity(src.len());
+    let mut value: Vec<LslValue> = Vec::new();
+    for item in src {
+        let bucket = buckets.entry(DistinctKey::of(item)).or_default();
+        if !bucket.iter().any(|kept| boxed_equals(kept, item)) {
+            bucket.push(item.clone());
+            value.push(item.clone());
+        }
+    }
+    check_heap(&value)?;
+    Ok(IwList { value, shout: None })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::functions::render;
 
-    fn ints(values: &[i32]) -> Vec<LslValue> {
-        values.iter().map(|v| LslValue::Int(*v)).collect()
+    /// One case of the recording: the call the tool passed the engine, the
+    /// shout the engine made, and the answer it gave.
+    struct Case {
+        n: i32,
+        name: String,
+        kind: String,
+        a: Vec<LslValue>,
+        b: Vec<LslValue>,
+        p: i32,
+        q: i32,
+        shout: Option<String>,
+        out: i32,
+        elems: Vec<(i32, i32, String)>,
+        list: bool,
     }
 
-    fn strs(values: &[&str]) -> Vec<LslValue> {
-        values
-            .iter()
-            .map(|v| LslValue::Str((*v).to_string()))
+    fn bytes_of(hex: &str) -> Vec<u8> {
+        if hex == "-" {
+            return Vec::new();
+        }
+        assert!(
+            hex.len().is_multiple_of(2),
+            "the recorded text is not hex: {hex}"
+        );
+        (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("hex digits"))
             .collect()
     }
 
-    /// Equal keys are permuted by the partition scan, which is what makes the
-    /// pin's order unreachable by a stable sort: `SwapIfGreater` never fires on
-    /// two elements that compare equal, but `PickPivotAndPartition` still swaps
-    /// across them. The payloads differ so the permutation is visible; the exact
-    /// sequence is what the recording pins, and this test pins only that the
-    /// port is a permutation and not the input order.
-    #[test]
-    fn equal_keys_are_permuted_by_the_partition() {
-        // Stride 2 keeps the key in element 0 and the payload in element 1, and
-        // every key is the same 5, so every pair the comparator sees is Equal.
-        let payloads: Vec<String> = (0..20).map(|i| format!("k{i}")).collect();
-        let src: Vec<LslValue> = payloads
-            .iter()
-            .flat_map(|payload| vec![LslValue::Int(5), LslValue::Str(payload.clone())])
-            .collect();
-        let sorted = ll_list_sort(&src, 2, 1).expect("no refusal");
-        assert_eq!(sorted.len(), src.len());
+    fn text_of(hex: &str) -> String {
+        String::from_utf8(bytes_of(hex)).expect("the recorded text is UTF-8")
+    }
 
-        let payloads_of = |values: &[LslValue]| -> Vec<String> {
-            values
-                .chunks(2)
-                .map(|chunk| {
-                    assert!(
-                        chunk[0] == LslValue::Int(5),
-                        "the key moved or changed: {:?}",
-                        chunk[0]
-                    );
-                    match &chunk[1] {
-                        LslValue::Str(text) => text.clone(),
-                        other => panic!("a payload is missing: {other:?}"),
+    fn f32_bits(hex: &str) -> f32 {
+        assert_eq!(
+            hex.len(),
+            8,
+            "the recorded float is not eight digits: {hex}"
+        );
+        let bits = u32::from_str_radix(hex, 16).expect("hex digits");
+        f32::from_bits(bits)
+    }
+
+    /// One item token: `i<decimal>`, `s<hex UTF-8>`, `f<eight digits of the
+    /// f32 bits>`, `v<three groups>`, `q<four groups>`.
+    fn decode_item(token: &str) -> LslValue {
+        let (kind, rest) = token.split_at(1);
+        match kind {
+            "i" => LslValue::Int(rest.parse().expect("the recorded integer")),
+            "f" => LslValue::Float(f32_bits(rest)),
+            "v" => LslValue::Vector(groups(rest, 3).try_into().expect("three components")),
+            "q" => LslValue::Rotation(groups(rest, 4).try_into().expect("four components")),
+            "s" => LslValue::Str(text_of(rest)),
+            other => panic!("the recording has an unknown item token '{other}'"),
+        }
+    }
+
+    fn groups(rest: &str, count: usize) -> Vec<f32> {
+        assert!(
+            rest.len() == 8 * count,
+            "the recorded components are not {count} groups"
+        );
+        (0..count)
+            .map(|slot| f32_bits(&rest[8 * slot..8 * slot + 8]))
+            .collect()
+    }
+
+    fn decode_items(text: &str) -> Vec<LslValue> {
+        if text == "-" {
+            return Vec::new();
+        }
+        text.split(',').map(decode_item).collect()
+    }
+
+    fn field(line: &str, at: usize) -> &str {
+        line.split(' ')
+            .nth(at)
+            .unwrap_or_else(|| panic!("the line '{line}' has no field {at}"))
+    }
+
+    /// The recording `fixtures/script-oracle/listmatch.txt`, written by
+    /// `tools/script-oracle` on the real Phlox engine at the pin and checked
+    /// against the digest the tool writes beside it (`listmatch.sha256`,
+    /// Q432), as every recording set's replay test checks its own.
+    fn recording() -> &'static str {
+        let text = include_str!("../../../../fixtures/script-oracle/listmatch.txt");
+        let digest = include_str!("../../../../fixtures/script-oracle/listmatch.sha256");
+        assert_eq!(
+            sha256_hex(text.as_bytes()),
+            digest.trim(),
+            "listmatch.txt does not match listmatch.sha256"
+        );
+        text
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// The value cases, in the order the tool ran them.
+    fn value_cases() -> Vec<Case> {
+        let mut cases: Vec<Case> = Vec::new();
+        let mut in_section = false;
+        for line in recording().lines() {
+            match line.strip_prefix("section ") {
+                Some("values") => {
+                    in_section = true;
+                    continue;
+                }
+                Some(_) => {
+                    in_section = false;
+                    continue;
+                }
+                None => {}
+            }
+            if !in_section {
+                continue;
+            }
+            let Some(rest) = line.strip_prefix("case ") else {
+                continue;
+            };
+            let Some((head, tail)) = rest.split_once(' ') else {
+                continue;
+            };
+            let n: i32 = head.parse().expect("the case number");
+            // `case <n> <name>` opens a case; `case <n> in `, `shout `, `out `
+            // and `elem ` fill one in.
+            if !["in ", "shout ", "out ", "elem "]
+                .iter()
+                .any(|word| tail.starts_with(*word))
+            {
+                cases.push(Case {
+                    n,
+                    name: tail.to_string(),
+                    kind: String::new(),
+                    a: Vec::new(),
+                    b: Vec::new(),
+                    p: 0,
+                    q: 0,
+                    shout: None,
+                    out: 0,
+                    elems: Vec::new(),
+                    list: false,
+                });
+            }
+            let at = cases
+                .iter()
+                .rposition(|case| case.n == n)
+                .expect("every case detail line follows its name line");
+            let case = &mut cases[at];
+            if let Some(rest) = line.strip_prefix(&format!("case {n} in ")) {
+                case.kind = field(rest, 0).to_string();
+                match case.kind.as_str() {
+                    "match" | "includes" => {
+                        case.a = decode_items(field(rest, 1));
+                        case.b = decode_items(field(rest, 2));
+                        case.p = field(rest, 3)[1..]
+                            .parse()
+                            .expect("the recorded match type");
                     }
-                })
-                .collect()
-        };
-
-        let got = payloads_of(&sorted);
-        // Both sides sorted the same way, or the check compares a lexicographic
-        // order against the input's numeric one and can never pass.
-        let mut sorted_payloads = got.clone();
-        sorted_payloads.sort();
-        let mut input_payloads = payloads.clone();
-        input_payloads.sort();
-        assert_eq!(
-            sorted_payloads, input_payloads,
-            "every payload survived the sort"
-        );
-        assert_ne!(got, payloads, "a stable sort would answer the input order");
+                    "reverse" => {
+                        case.a = decode_items(field(rest, 1));
+                        case.p = field(rest, 2)[1..].parse().expect("the recorded stride");
+                    }
+                    "remove" => {
+                        case.a = decode_items(field(rest, 1));
+                        case.b = decode_items(field(rest, 2));
+                        case.p = field(rest, 3)[1..].parse().expect("the recorded count");
+                        case.q = field(rest, 4)[1..].parse().expect("the recorded mode");
+                    }
+                    "dupes" => {
+                        case.a = decode_items(field(rest, 1));
+                    }
+                    other => panic!("the recording has an unknown case kind '{other}'"),
+                }
+                case.list = matches!(case.kind.as_str(), "reverse" | "remove" | "dupes");
+            } else if let Some(rest) = line.strip_prefix(&format!("case {n} shout ")) {
+                case.shout = if rest == "-" {
+                    None
+                } else {
+                    Some(text_of(rest))
+                };
+            } else if let Some(rest) = line.strip_prefix(&format!("case {n} out ")) {
+                case.out = rest.parse().expect("the recorded answer");
+            } else if let Some(rest) = line.strip_prefix(&format!("case {n} elem ")) {
+                // `elem <i> <type> <text>`: the index, the code
+                // llGetListEntryType answered, and the llList2String text.
+                case.elems.push((
+                    field(rest, 0).parse().expect("the element index"),
+                    field(rest, 1).parse().expect("the element type"),
+                    text_of(field(rest, 2)),
+                ));
+            }
+        }
+        cases
     }
 
-    /// A stride that does not divide the length drops the tail (16163,
-    /// 16184-16187): seven elements at stride 2 answer six. The sort is over
-    /// whole chunks, so the tail element is gone and the three chunks are ordered
-    /// by their own first element — 5, 7, 9 — and not by their elements sorted
-    /// between themselves. `sort_ragged_tail_dropped` in
-    /// `fixtures/script-oracle/sort.txt` is the pin's answer to this exact input,
-    /// `6|5|2|7|3|9|1`.
-    ///
-    /// (Q357: expected `[1, 2, 3, 5, 7, 8]` at the first pass, which is neither
-    /// the chunk order nor the input without its tail.)
-    #[test]
-    fn a_ragged_stride_drops_the_tail() {
-        let src = ints(&[7, 3, 9, 1, 5, 2, 8]);
-        let out = ll_list_sort(&src, 2, 1).expect("no refusal");
-        assert_eq!(
-            out,
-            ints(&[5, 2, 7, 3, 9, 1]),
-            "the chunks in key order, and the 8 dropped"
-        );
+    /// The name line of every case, in order, so a case the recording names
+    /// twice or drops is caught.
+    fn case_names() -> Vec<String> {
+        recording()
+            .lines()
+            .filter_map(|line| line.strip_prefix("case "))
+            .filter(|line| {
+                !matches!(
+                    line.split(' ').nth(1),
+                    Some("in" | "shout" | "out" | "elem")
+                )
+            })
+            .map(|line| line.to_string())
+            .collect()
     }
 
-    /// A stride under 1 becomes 1 (16161), and a stride wider than the source
-    /// leaves no whole chunk, so the answer is the empty list.
+    /// The P4.F2.9 recording against the Phlox engine (Q363). Every `in` line
+    /// is what the tool passed the engine; every `out`, `elem` and `shout` line
+    /// is what the engine said. The five ports must reproduce all of it, the
+    /// shout text included, since the engine speaks `Script error: ` plus the
+    /// text the call hands `ScriptShoutError`.
     #[test]
-    fn the_stride_clamp_and_the_empty_chunk_count() {
-        let src = ints(&[3, 1, 2]);
-        assert_eq!(
-            ll_list_sort(&src, 0, 1).expect("no refusal"),
-            ints(&[1, 2, 3]),
-            "stride 0 becomes 1"
-        );
-        assert_eq!(
-            ll_list_sort(&src, -5, 1).expect("no refusal"),
-            ints(&[1, 2, 3]),
-            "a negative stride becomes 1"
-        );
-        assert_eq!(
-            ll_list_sort(&src, 7, 1).expect("no refusal"),
-            Vec::<LslValue>::new(),
-            "no whole chunk"
-        );
-    }
-
-    /// The strided body clamps a stride under 1 the same way (16327), and the
-    /// clamp is what makes index 0 delegate instead of answering the empty list:
-    /// clamped to 1, `stride_index` 0 passes the `>= stride` test at 16333 and
-    /// reaches 16335, while an unclamped stride of 0 fails it at once. A negative
-    /// index counts from the clamped stride, so -1 becomes 0 and delegates too.
-    /// The first four assertions answer the sorted source and not the empty list,
-    /// so dropping the clamp turns each of them red; the last one is the other
-    /// half of the same line and answers the empty list either way, pinning that
-    /// the clamp narrows the stride without widening the index range.
-    #[test]
-    fn the_strided_clamp_makes_index_zero_delegate() {
-        let src = ints(&[3, 1, 2]);
-        assert_eq!(
-            ll_sort_list_strided(&src, 0, 0, 1).expect("no refusal"),
-            ints(&[1, 2, 3]),
-            "stride 0 with index 0 delegates to ll_list_sort"
-        );
-        assert_eq!(
-            ll_sort_list_strided(&src, 0, -1, 1).expect("no refusal"),
-            ints(&[1, 2, 3]),
-            "a negative index counts from the clamped stride"
-        );
-        assert_eq!(
-            ll_sort_list_strided(&src, -3, -1, 1).expect("no refusal"),
-            ints(&[1, 2, 3]),
-            "a negative stride clamps to 1 as well"
-        );
-        assert_eq!(
-            ll_sort_list_strided(&src, 0, 0, 2).expect("no refusal"),
-            ints(&[1, 2, 3]),
-            "the delegation takes llListSort's rule, so ascending 2 ascends"
-        );
-        // The clamp does not widen the index range: with stride 1 the only index
-        // in [-1, 1) is -1, which becomes 0, so index 1 is still out of range.
-        assert_eq!(
-            ll_sort_list_strided(&src, 0, 1, 1).expect("no refusal"),
-            Vec::<LslValue>::new(),
-            "index 1 is outside [-stride, stride) at stride 1"
-        );
-    }
-
-    /// An empty source is the empty list, whatever the stride (16161).
-    #[test]
-    fn an_empty_source_is_the_empty_list() {
-        assert_eq!(
-            ll_list_sort(&[], 3, 1).expect("no refusal"),
-            Vec::<LslValue>::new()
-        );
-        assert_eq!(
-            ll_sort_list_strided(&[], 3, 1, 1).expect("no refusal"),
-            Vec::<LslValue>::new()
-        );
-    }
-
-    /// Any non-zero `ascending` sorts ascending, including 2 and -1 (16180,
-    /// 16181); zero sorts descending.
-    #[test]
-    fn only_zero_ascending_descends() {
-        let src = ints(&[3, 1, 2]);
-        for ascending in [1, 2, -1, 99] {
+    fn the_list_cases_match_the_phlox_recording() {
+        let names = case_names();
+        assert_eq!(names.len(), 76, "the recording names 76 cases");
+        let cases = value_cases();
+        assert_eq!(cases.len(), 76, "the recording carries 76 cases");
+        for case in &cases {
+            // The answer the port gives: the integer the call returns, the text
+            // it hands ScriptShoutError, and, for the three list calls, the
+            // elements the way the two list functions read them.
+            let (value, shout, rendered) = match case.kind.as_str() {
+                "match" => {
+                    let answer = iw_match_list(&case.a, &case.b, case.p).expect("no refusal");
+                    (answer.value, answer.shout, Vec::new())
+                }
+                "includes" => (
+                    iw_list_includes_elements(&case.a, &case.b, case.p),
+                    None,
+                    Vec::new(),
+                ),
+                "reverse" => {
+                    let answer = iw_reverse_list(&case.a, case.p).expect("no refusal");
+                    let rendered = answer.value.iter().map(render).collect();
+                    (answer.value.len() as i32, answer.shout, rendered)
+                }
+                "remove" => {
+                    let answer = iw_list_remove_elements(&case.a, &case.b, case.p, case.q)
+                        .expect("no refusal");
+                    let rendered = answer.value.iter().map(render).collect();
+                    (answer.value.len() as i32, answer.shout, rendered)
+                }
+                "dupes" => {
+                    let answer = iw_list_remove_duplicates(&case.a).expect("no refusal");
+                    let rendered = answer.value.iter().map(render).collect();
+                    (answer.value.len() as i32, answer.shout, rendered)
+                }
+                other => panic!("unknown case kind '{other}'"),
+            };
+            assert_eq!(value, case.out, "case {} answer", case.n);
+            let spoken = shout.map(|text| format!("Script error: {text}"));
             assert_eq!(
-                ll_list_sort(&src, 1, ascending).expect("no refusal"),
-                ints(&[1, 2, 3]),
-                "ascending {ascending} ascends"
+                spoken.as_ref(),
+                case.shout.as_ref(),
+                "case {} ({}) shout",
+                case.n,
+                case.name
             );
+            if !case.list {
+                assert!(
+                    rendered.is_empty(),
+                    "case {} ({}) is not a list but recorded elements",
+                    case.n,
+                    case.name
+                );
+                assert!(
+                    case.elems.is_empty(),
+                    "case {} ({}) recorded elements it is not",
+                    case.n,
+                    case.name
+                );
+                continue;
+            }
+            assert_eq!(
+                rendered.len(),
+                case.elems.len(),
+                "case {} ({}) element count",
+                case.n,
+                case.name
+            );
+            for (index, (recorded_index, expected_type, expected_text)) in
+                case.elems.iter().enumerate()
+            {
+                assert_eq!(
+                    *recorded_index, index as i32,
+                    "case {} ({}) elem {} is out of order",
+                    case.n, case.name, index
+                );
+                let (got_type, got_text) = &rendered[index];
+                assert_eq!(
+                    (*got_type, got_text.as_str()),
+                    (*expected_type, expected_text.as_str()),
+                    "case {} ({}) elem {}",
+                    case.n,
+                    case.name,
+                    index
+                );
+            }
+        }
+    }
+
+    /// One named shout of the shout section, as the tool recorded it.
+    struct ShoutRecord {
+        name: String,
+        text: String,
+        wake: u64,
+        runstate: String,
+    }
+
+    fn shout_records() -> (Vec<ShoutRecord>, bool) {
+        let mut records: Vec<ShoutRecord> = Vec::new();
+        let mut kept = false;
+        let mut in_section = false;
+        for line in recording().lines() {
+            match line.strip_prefix("section ") {
+                Some("shouts") => {
+                    in_section = true;
+                    continue;
+                }
+                Some(_) => {
+                    in_section = false;
+                    continue;
+                }
+                None => {}
+            }
+            if !in_section {
+                continue;
+            }
+            if line == "shout script kept running yes" {
+                kept = true;
+                continue;
+            }
+            let Some(rest) = line.strip_prefix("shout ") else {
+                continue;
+            };
+            let name = field(rest, 0).to_string();
+            if rest.split(' ').count() < 2 {
+                // The bare `shout <name>` line opens the record.
+                continue;
+            }
+            let mut at = records.iter().position(|record| record.name == name);
+            if at.is_none() {
+                records.push(ShoutRecord {
+                    name: name.clone(),
+                    text: String::new(),
+                    wake: 0,
+                    runstate: String::new(),
+                });
+                at = Some(records.len() - 1);
+            }
+            let record = &mut records[at.expect("the position was just set")];
+            match field(rest, 1) {
+                "text" => record.text = text_of(field(rest, 2)),
+                "wake" => record.wake = field(rest, 2).parse().expect("the recorded wake"),
+                "runstate" => record.runstate = field(rest, 2).to_string(),
+                other => panic!("the recording has an unknown shout field '{other}'"),
+            }
+        }
+        (records, kept)
+    }
+
+    /// The four calls the shout run drives, in the tool's order. Each one says
+    /// nothing in its handler, so the wake the tool recorded is the shout's own
+    /// 15 ms and no say blots it (`ScriptShoutError`, `LSLSystemAPI.cs`
+    /// 269-272, with `ChatThrottle` on). The port answers the same text, and
+    /// the answer is a value rather than a stop, which is what "the script kept
+    /// running" records.
+    #[test]
+    fn the_shouting_calls_match_the_phlox_recording() {
+        let calls: &[(&str, &str, i32)] = &[
+            ("match-regex", "match", 2),
+            ("match-count", "match", 3),
+            ("match-count-regex", "match", 4),
+            ("reverse-stride", "reverse", 3),
+        ];
+        let (records, kept) = shout_records();
+        assert!(kept, "the recording does not say the script kept running");
+        assert_eq!(records.len(), calls.len(), "the recording has four shouts");
+        for (index, (name, kind, first)) in calls.iter().enumerate() {
+            let record = &records[index];
+            assert_eq!(&record.name, name, "the recording's shout order");
+            // The match calls answer the integer 0; the reverse call answers
+            // the empty list. Either way the call returns and the script goes
+            // on, which is what the recorded run state and the last line show.
+            let (nothing, shout) = match *kind {
+                "match" => {
+                    let answer = iw_match_list(
+                        &[LslValue::Int(1), LslValue::Int(2)],
+                        &[LslValue::Int(1), LslValue::Int(2)],
+                        *first,
+                    )
+                    .expect("no refusal");
+                    (answer.value == 0, answer.shout)
+                }
+                _ => {
+                    let answer = iw_reverse_list(&[1, 2, 3, 4].map(LslValue::Int), *first)
+                        .expect("no refusal");
+                    (answer.value.is_empty(), answer.shout)
+                }
+            };
+            assert!(
+                nothing,
+                "{name} answers nothing and the script keeps running"
+            );
+            assert_eq!(
+                shout.map(|text| format!("Script error: {text}")),
+                Some(record.text.clone()),
+                "{name} shouts the text the engine made"
+            );
+            assert_eq!(record.wake, 15, "{name} slept 15 ms at the pin");
+            assert_eq!(record.runstate, "Sleeping", "{name} left the script asleep");
+        }
+    }
+
+    /// The three equalities are three rules, and the recording holds all three.
+    /// A NaN float does not match itself under `listCompare`'s primitive `!=`
+    /// (16627), the same NaN matches itself under `object.Equals` (16675), and
+    /// `Distinct` (16758) collapses two NaN floats while keeping two NaN
+    /// vectors, because a `Vector3` compares its components as primitives.
+    #[test]
+    fn the_three_equalities_are_three_rules() {
+        let nan = LslValue::Float(f32::NAN);
+        assert_eq!(
+            iw_match_list(std::slice::from_ref(&nan), std::slice::from_ref(&nan), -1)
+                .expect("no refusal")
+                .value,
+            0,
+            "listCompare's != leaves a NaN apart from itself"
+        );
+        assert_eq!(
+            iw_list_includes_elements(
+                &[nan.clone(), LslValue::Int(1)],
+                std::slice::from_ref(&nan),
+                1
+            ),
+            1,
+            "object.Equals calls two boxed NaNs equal"
+        );
+        assert_eq!(
+            iw_list_remove_elements(
+                &[nan.clone(), LslValue::Int(1)],
+                std::slice::from_ref(&nan),
+                -1,
+                1
+            )
+            .expect("no refusal")
+            .value,
+            vec![LslValue::Int(1)],
+            "List.Contains drops the NaN element"
+        );
+        let floats = iw_list_remove_duplicates(&[nan.clone(), nan.clone(), LslValue::Int(1)])
+            .expect("no refusal")
+            .value;
+        assert_eq!(floats.len(), 2, "Distinct collapses two NaN floats");
+        let vectors = [
+            LslValue::Vector([f32::NAN, 0.0, 0.0]),
+            LslValue::Vector([f32::NAN, 0.0, 0.0]),
+            LslValue::Int(1),
+        ];
+        let kept = iw_list_remove_duplicates(&vectors)
+            .expect("no refusal")
+            .value;
+        assert_eq!(
+            kept.len(),
+            3,
+            "Distinct keeps two NaN vectors apart, whose Equals is false"
+        );
+    }
+
+    /// An integer 1 does not match a float 1.0 under `object.Equals` (16675),
+    /// and `any` other than 1 takes the "every element" arm (16685-16690).
+    #[test]
+    fn an_integer_does_not_match_a_float_and_any_two_is_all() {
+        let one = LslValue::Int(1);
+        let whole = LslValue::Float(1.0);
+        assert_eq!(
+            iw_list_includes_elements(
+                &[one.clone(), LslValue::Int(2)],
+                std::slice::from_ref(&whole),
+                1
+            ),
+            0
+        );
+        assert_eq!(
+            iw_list_includes_elements(
+                &[one.clone(), LslValue::Int(2)],
+                &[one.clone(), LslValue::Int(2)],
+                2
+            ),
+            1,
+            "any 2 is not 1, so the call answers for every element"
+        );
+        assert_eq!(
+            iw_list_includes_elements(std::slice::from_ref(&one), &[], 1),
+            0,
+            "an empty element list is 0 on both arms"
+        );
+    }
+
+    /// `iwReverseList` (16692-16706): a stride under 1 reverses the whole list
+    /// and never reaches the divisibility shout, and a stride that does not
+    /// divide shouts and answers the empty list.
+    #[test]
+    fn the_stride_rules_of_iw_reverse_list() {
+        let four = [1, 2, 3, 4].map(LslValue::Int);
+        for stride in [0, -1, -7] {
+            let answer = iw_reverse_list(&four, stride).expect("no refusal");
+            assert_eq!(
+                answer.value,
+                vec![
+                    LslValue::Int(4),
+                    LslValue::Int(3),
+                    LslValue::Int(2),
+                    LslValue::Int(1)
+                ],
+                "stride {stride} reverses the whole list"
+            );
+            assert_eq!(answer.shout, None, "stride {stride} does not shout");
         }
         assert_eq!(
-            ll_list_sort(&src, 1, 0).expect("no refusal"),
-            ints(&[3, 2, 1]),
-            "ascending 0 descends"
-        );
-    }
-
-    /// The numeric branch: a key text that parses compares as a number, so
-    /// "10" answers above "9" where an ordinal compare would answer below.
-    #[test]
-    fn numeric_key_texts_compare_as_numbers() {
-        let src = strs(&["10", "9", "100", "1"]);
-        assert_eq!(
-            ll_list_sort(&src, 1, 1).expect("no refusal"),
-            strs(&["1", "9", "10", "100"]),
-            "ordinal text order would be 1, 10, 100, 9"
-        );
-    }
-
-    /// The ordinal branch, and the culture the parse reads: en-US takes a
-    /// grouping comma, so "1,000" parses and compares as one thousand.
-    #[test]
-    fn a_grouped_number_text_is_numeric_and_a_word_is_ordinal() {
-        let src = strs(&["1,000", "999", "abc", "10"]);
-        // "1,000" and "10" and "999" parse; "abc" does not, so it compares
-        // ordinally against their text: 'a' is above every digit.
-        let out = ll_list_sort(&src, 1, 1).expect("no refusal");
-        assert_eq!(
-            out,
-            strs(&["10", "999", "1,000", "abc"]),
-            "the numbers ascending, then the word"
-        );
-    }
-
-    /// `llSortListStrided`'s guards: a ragged length is the source unchanged, a
-    /// bad stride index is the empty list, and index 0 delegates
-    /// (16330-16335).
-    #[test]
-    fn the_strided_guards() {
-        let src = ints(&[1, 2, 3, 4, 5]);
-        assert_eq!(
-            ll_sort_list_strided(&src, 2, 1, 1).expect("no refusal"),
-            src,
-            "a length that is not a whole number of strides is unchanged"
-        );
-        // The index guards need a length that is a whole number of strides: the
-        // ragged check at 16330 runs before the index is read, so a bad index
-        // over a ragged length answers the source and not the empty list.
-        let whole = ints(&[1, 2, 3, 4, 5, 6]);
-        assert_eq!(
-            ll_sort_list_strided(&whole, 3, 3, 1).expect("no refusal"),
-            Vec::<LslValue>::new(),
-            "an index at the stride is empty"
-        );
-        assert_eq!(
-            ll_sort_list_strided(&whole, 3, -4, 1).expect("no refusal"),
-            Vec::<LslValue>::new(),
-            "an index past -stride is empty"
-        );
-        // A bad index over a ragged length is the source, because 16330 answers
-        // first. `strided_ragged_length_unchanged` and
-        // `strided_index_at_the_stride` in the recording are the pin's two halves.
-        assert_eq!(
-            ll_sort_list_strided(&src, 3, 5, 1).expect("no refusal"),
-            src,
-            "the ragged check answers before the index is read"
-        );
-        // Index 0 delegates, so ascending 2 ascends here and not at index 1. The
-        // chunks are (3,1) and (1,2), whose keys 3 and 1 sort to 1 and 3, and the
-        // answer is each chunk whole: 1,2,3,1.
-        let pairs: Vec<LslValue> = vec![
-            LslValue::Int(3),
-            LslValue::Int(1),
-            LslValue::Int(1),
-            LslValue::Int(2),
-        ];
-        assert_eq!(
-            ll_sort_list_strided(&pairs, 2, 0, 2).expect("no refusal"),
-            vec![
-                LslValue::Int(1),
-                LslValue::Int(2),
-                LslValue::Int(3),
-                LslValue::Int(1)
-            ],
-            "index 0 delegates to llListSort, which ascends on any non-zero"
-        );
-    }
-
-    /// A negative stride index counts from the end (16332), and index -1 of a
-    /// stride of 2 reads the second element of each group.
-    #[test]
-    fn a_negative_index_counts_from_the_end() {
-        let groups: Vec<LslValue> = vec![
-            LslValue::Int(2),
-            LslValue::Int(9),
-            LslValue::Int(1),
-            LslValue::Int(8),
-            LslValue::Int(3),
-            LslValue::Int(7),
-        ];
-        // -1 of stride 2 is index 1: sort by the second element, ascending 1.
-        // The groups are (2,9), (1,8) and (3,7), whose keys 9, 8 and 7 sort to 7,
-        // 8 and 9, so the answer is each group whole: 3,7,1,8,2,9.
-        // `strided_index_negative_counts_from_the_end` in the recording is the
-        // pin's answer to the same shape with string payloads.
-        assert_eq!(
-            ll_sort_list_strided(&groups, 2, -1, 1).expect("no refusal"),
+            iw_reverse_list(&four, 2).expect("no refusal").value,
             vec![
                 LslValue::Int(3),
-                LslValue::Int(7),
+                LslValue::Int(4),
                 LslValue::Int(1),
-                LslValue::Int(8),
-                LslValue::Int(2),
-                LslValue::Int(9),
+                LslValue::Int(2)
             ],
-            "the groups ordered by their second element"
+            "the blocks keep their order and run last to first"
+        );
+        let bad = iw_reverse_list(&four, 3).expect("no refusal");
+        assert!(
+            bad.value.is_empty(),
+            "a stride that does not divide empties"
+        );
+        assert_eq!(
+            bad.shout.as_deref(),
+            Some("Error: stride argument is 3, but source list length is not divisible by 3"),
+            "the shout names the stride twice, as string.Format does"
+        );
+        // A list of one element comes back before the stride is read, so a
+        // stride that would not divide it does not shout.
+        let one = iw_reverse_list(&[LslValue::Int(7)], 2).expect("no refusal");
+        assert_eq!(one.value, vec![LslValue::Int(7)]);
+        assert_eq!(one.shout, None);
+    }
+
+    /// `iwListRemoveElements` (16708-16753): the mode 0 scan stops at
+    /// `src.len() - elements.len()`, so a tail shorter than the pattern is left
+    /// out; once `count` runs or kept elements are gone the rest of the list is
+    /// dropped too; and a count of 0 becomes -1, which means all.
+    #[test]
+    fn the_control_flow_of_iw_list_remove_elements() {
+        let int = |values: &[i32]| -> Vec<LslValue> {
+            values.iter().map(|v| LslValue::Int(*v)).collect()
+        };
+        // The scan stops at 4 - 3 + 1 = 2, so the [3, 4] tail is never looked at.
+        assert_eq!(
+            iw_list_remove_elements(&int(&[1, 2, 3, 4]), &int(&[3, 4, 5]), -1, 0)
+                .expect("no refusal")
+                .value,
+            int(&[1, 2]),
+            "the tail shorter than the pattern is left out"
+        );
+        // A pattern longer than the source leaves the scan bound at 0.
+        assert!(
+            iw_list_remove_elements(&int(&[1, 2, 3]), &int(&[1, 2, 3, 4]), -1, 0)
+                .expect("no refusal")
+                .value
+                .is_empty()
+        );
+        // Mode 1 with count 1 keeps the first non-match and drops the rest.
+        assert_eq!(
+            iw_list_remove_elements(&int(&[1, 2, 3]), &int(&[2]), 1, 1)
+                .expect("no refusal")
+                .value,
+            int(&[1]),
+            "the kept count stops the scan"
+        );
+        // A count of 0 becomes -1, which means all, on both modes.
+        assert_eq!(
+            iw_list_remove_elements(&int(&[2, 3, 2, 3]), &int(&[2, 3]), 0, 0)
+                .expect("no refusal")
+                .value,
+            Vec::<LslValue>::new()
+        );
+        assert_eq!(
+            iw_list_remove_elements(&int(&[1, 2, 3]), &int(&[2]), 0, 1)
+                .expect("no refusal")
+                .value,
+            int(&[1, 3])
+        );
+        // A count that is neither 0 nor -1 is compared as it is, so a negative
+        // one other than -1 keeps nothing at all.
+        assert!(
+            iw_list_remove_elements(&int(&[1, 2, 3]), &int(&[9]), -2, 1)
+                .expect("no refusal")
+                .value
+                .is_empty()
+        );
+        // An empty list on either side comes back as it is.
+        assert_eq!(
+            iw_list_remove_elements(&[], &int(&[1]), -1, 0)
+                .expect("no refusal")
+                .value,
+            Vec::<LslValue>::new()
+        );
+        assert_eq!(
+            iw_list_remove_elements(&int(&[1, 2]), &[], -1, 1)
+                .expect("no refusal")
+                .value,
+            int(&[1, 2])
         );
     }
 
-    /// Only `ascending == 1` ascends at an index other than zero; 2 and 0 both
-    /// negate the comparison (16356).
+    /// The pin's own cap: every construction of a new list runs
+    /// `CheckMemorySize`, which throws once `MemoryCalc.CalcSizeOf` reads more
+    /// than `MAX_MEMORY` (0x20000). Ferroan refuses at the same size and
+    /// reports it at `script.listedit-heap-bytes`. The paths that hand back the
+    /// list they were given construct nothing, so they are not checked.
     #[test]
-    fn only_one_ascends_at_a_non_zero_index() {
-        let groups: Vec<LslValue> = vec![
-            LslValue::Int(1),
-            LslValue::Int(3),
-            LslValue::Int(2),
-            LslValue::Int(2),
-            LslValue::Int(3),
-            LslValue::Int(1),
+    fn the_heap_cap_is_the_pins_own() {
+        // 32,768 integers are exactly MAX_MEMORY at 4 bytes each.
+        let exact = vec![LslValue::Int(0); 32_768];
+        assert_eq!(
+            iw_reverse_list(&exact, 1)
+                .expect("exactly the cap is allowed")
+                .value
+                .len(),
+            32_768
+        );
+        let over = vec![LslValue::Int(0); 32_769];
+        assert_eq!(
+            iw_reverse_list(&over, 1),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "one entry past the cap is refused"
+        );
+        // The same cap reads a string at 4 plus two per UTF-16 unit, so a
+        // shorter list of long strings crosses it sooner.
+        let long = vec![
+            LslValue::Str("x".repeat(65_532)),
+            LslValue::Str("y".repeat(65_532)),
+            LslValue::Str("z".repeat(65_532)),
         ];
         assert_eq!(
-            ll_sort_list_strided(&groups, 2, 0, 1).expect("no refusal")[0],
-            LslValue::Int(1),
-            "ascending, at the delegating index"
+            iw_list_remove_duplicates(&long),
+            Err(IwListError::OverHeap {
+                size: 3 * (4 + 2 * 65_532)
+            })
         );
-        let by_second = ll_sort_list_strided(&groups, 2, 1, 1).expect("no refusal");
-        assert_eq!(by_second[1], LslValue::Int(1), "ascending == 1 ascends");
-        let down = ll_sort_list_strided(&groups, 2, 1, 2).expect("no refusal");
-        assert_eq!(down[1], LslValue::Int(3), "ascending 2 descends");
-        let zero = ll_sort_list_strided(&groups, 2, 1, 0).expect("no refusal");
-        assert_eq!(zero[1], LslValue::Int(3), "ascending 0 descends too");
-    }
-
-    /// The type arms pick the rule by the two elements' types (16352-16355):
-    /// two ints compare as ints, so 9 answers below 10, and an int against a
-    /// string falls to the ordinal text, whose "10" is below "z".
-    ///
-    /// The arms run only at a non-zero index. `stride_index` 0 delegates to
-    /// `ll_list_sort` (16335), and its hybrid compare answers the same 9, 10,
-    /// "z" for these three keys, so a test reading index 0 passes with either
-    /// comparator and proves nothing about which one ran.
-    #[test]
-    fn the_type_arms_pick_the_rule() {
-        let groups: Vec<LslValue> = vec![
-            LslValue::Int(1),
-            LslValue::Int(10),
-            LslValue::Int(2),
-            LslValue::Int(9),
-            LslValue::Int(3),
-            LslValue::Str("z".into()),
-        ];
-        // The key is at index 1 and the call reads index 1, because index 0
-        // delegates to `ll_list_sort` (16335) and never reaches the arms this
-        // test is named for. The three keys are 10, 9 and "z": the two integers
-        // take the `va is int` arm and compare 9 below 10 by value, and the
-        // string takes the ordinal fall-through, whose text "10" is below "z"
-        // because '1' (U+0031) is below 'z' (U+007A).
+        // The same site accepts exactly the cap and refuses one past it on
+        // plain integers: 32,768 distinct integers build a result of the cap
+        // itself, and one more is refused at its own size.
+        let distinct = (0..32_768).map(LslValue::Int).collect::<Vec<_>>();
+        assert_eq!(
+            iw_list_remove_duplicates(&distinct)
+                .expect("exactly the cap is allowed")
+                .value,
+            distinct
+        );
+        let one_past = (0..32_769).map(LslValue::Int).collect::<Vec<_>>();
+        assert_eq!(
+            iw_list_remove_duplicates(&one_past),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "one integer past the cap is refused here too"
+        );
+        // A list of one element comes back as it is and is not checked, even
+        // when one element alone is over the cap.
+        let one = vec![LslValue::Str("x".repeat(70_000))];
+        assert_eq!(
+            iw_list_remove_duplicates(&one)
+                .expect("the input path is not checked")
+                .value
+                .len(),
+            1
+        );
+        // Every construction of a new list runs the same check, so the other
+        // three ports refuse at their own site too, and each of the seven
+        // checked places is exercised at the cap and one past it.
         //
-        // Comparing the integer arm by the ordinal text of its two numbers would
-        // answer 10, 9, "z" instead, because '1' is below '9', so the mutation
-        // fails here rather than passing. (Q357: the first pass read index 0
-        // over a layout whose key was at index 0, which is the delegation the
-        // recording's six type-arm cases had to be moved off as well.)
-        let out = ll_sort_list_strided(&groups, 2, 1, 1).expect("no refusal");
+        // `iwReverseList` with a stride under 1 builds the reversed copy
+        // (16695) and checks it, apart from the block walk below.
         assert_eq!(
-            out,
-            vec![
-                LslValue::Int(2),
-                LslValue::Int(9),
-                LslValue::Int(1),
-                LslValue::Int(10),
-                LslValue::Int(3),
-                LslValue::Str("z".into()),
-            ],
-            "the ints by value, the string ordinally above them, each group whole"
+            iw_reverse_list(&over, 0),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "the reversed copy is checked too"
+        );
+        assert_eq!(
+            iw_reverse_list(&exact, -1)
+                .expect("the copy is exactly the cap")
+                .value
+                .len(),
+            32_768
+        );
+        // `iwListRemoveElements` checks the list it builds in both modes — the
+        // one `return new LSLList(ret)` at 16753 serves both. Mode 0 keeps all
+        // 32,769 entries when nothing matches; mode 1 drops the one match and
+        // is refused on the 32,769 it keeps.
+        let wide = vec![LslValue::Int(0); 32_769];
+        assert_eq!(
+            iw_list_remove_elements(&wide, &[LslValue::Int(1)], -1, 0),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "mode 0 keeps all 32,769 entries"
+        );
+        let with_match = std::iter::once(LslValue::Str("a".to_string()))
+            .chain(std::iter::repeat_n(LslValue::Int(0), 32_769))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            iw_list_remove_elements(&with_match, &[LslValue::Str("a".to_string())], -1, 1),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "mode 1 drops the match and keeps 32,769 integers"
+        );
+        // Both modes accept exactly the cap: mode 0 keeps all 32,768 integers
+        // when nothing matches, and mode 1 drops the one match and keeps the
+        // 32,768 it has left.
+        assert_eq!(
+            iw_list_remove_elements(&exact, &[LslValue::Int(1)], -1, 0)
+                .expect("mode 0 keeps exactly the cap")
+                .value,
+            exact
+        );
+        let kept = std::iter::once(LslValue::Str("a".to_string()))
+            .chain(std::iter::repeat_n(LslValue::Int(0), 32_768))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            iw_list_remove_elements(&kept, &[LslValue::Str("a".to_string())], -1, 1)
+                .expect("mode 1 keeps exactly the cap")
+                .value,
+            exact
+        );
+        // `iwMatchList` reaches the cap through `GetSublist` (16651, 16654): a
+        // head or tail match builds the sublist the comparison reads, and the
+        // helper checks it before the comparison runs.
+        assert_eq!(
+            iw_match_list(&wide, &wide, 0),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "a head match builds a 32,769 entry sublist"
+        );
+        assert_eq!(
+            iw_match_list(&wide, &wide, 1),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "a tail match builds the same sublist"
+        );
+        assert_eq!(
+            iw_match_list(&exact, &exact, 0)
+                .expect("the sublist is exactly the cap")
+                .value,
+            1,
+            "the cap itself is allowed"
+        );
+        // `GetSublist` checks the piece it returns, and in the segmented case
+        // the list the `+` joins. None of the five call shapes above reaches
+        // that case, because each asks for a contiguous range, so the helper is
+        // checked here on its own terms (`LSLList.cs` 252-343).
+        let small = vec![LslValue::Int(1), LslValue::Int(2), LslValue::Int(3)];
+        assert_eq!(
+            get_sublist(&small, 2, 0).expect("inside the cap"),
+            vec![LslValue::Int(1), LslValue::Int(3)],
+            "a segmented ask joins [0, end] to [start, end of list]"
+        );
+        assert_eq!(
+            get_sublist(&vec![LslValue::Int(0); 40_000], 1, 0),
+            Err(IwListError::OverHeap { size: 39_999 * 4 }),
+            "the tail of a segmented ask crosses the cap on its own"
+        );
+        assert_eq!(
+            get_sublist(&vec![LslValue::Int(0); 32_769], 1, 0),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "the tail is within the cap but the joined list is not"
+        );
+        // Each of the two segmented checks accepts exactly the cap as well.
+        // The joined case: a 32,768-integer list asked from 1 joins a
+        // one-entry prefix to a 32,767-entry tail, and the join lands on
+        // 131,072 bytes and is the list it was given.
+        assert_eq!(
+            get_sublist(&exact, 1, 0).expect("the joined list is exactly the cap"),
+            exact,
+            "the segmented join at the cap is allowed"
+        );
+        // The tail at exactly the cap, with the empty prefix: an end still
+        // negative after normalising makes the prefix empty (`LSLList.cs`
+        // 315-327), so the tail is the whole list at the cap and the join is
+        // the same cap again.
+        assert_eq!(
+            get_sublist(&exact, 0, -40_000).expect("the tail is exactly the cap"),
+            exact
+        );
+        // One past at the tail's own site: a 32,770-integer list asked from 1
+        // has a 32,769-entry tail, refused before the join is built.
+        assert_eq!(
+            get_sublist(&vec![LslValue::Int(0); 32_770], 1, 0),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "the tail one past the cap is refused"
         );
     }
 
-    /// A float key compares by value through `CompareTo`, so a NaN sorts below
-    /// every value (16352, Q357's probe). The three keys are 1.0, NaN and -0.0
-    /// and no two of them are equal to `CompareTo`, so the order is determined
-    /// and not left to the algorithm the way two zeros would have been.
-    ///
-    /// (Q357: the first pass read `stride_index` 0, which delegates to
-    /// `ll_list_sort` and never reaches this arm, and closed on
-    /// `assert_eq!(rest.len(), 2)`, which cannot fail because `gather` preserves
-    /// the length. Both are gone.)
+    /// An empty list has no sublist for any pair of indices, which is what the
+    /// pin does (`LSLList.cs` 252-343) and what the helper's doc claims. The
+    /// clamps alone cannot say it: at `len` 0 a negative `start` with a
+    /// non-negative `end` passes the `start >= len || end < 0` test at 284,
+    /// then 290-292 drives `end` down to -1 and 296-298 raises `start` to 0,
+    /// so the inclusive slice at the foot of the branch runs past the end. The
+    /// helper answers before the clamps, and this pins it over the shape of
+    /// every path the pin takes on an empty list. Of the five calls of this
+    /// row only `iwMatchList` and `iwReverseList` reach the helper, and
+    /// neither reaches it with an empty list: `iwMatchList` answers an empty
+    /// side before its switch, and `iwReverseList` returns at a length of one
+    /// or less before it asks for a block. `GetSublist` is the shared helper
+    /// `llGetSubList` and `llDeleteSubList` call, so its totality is pinned
+    /// here rather than left to those rows.
     #[test]
-    fn float_keys_compare_by_value_with_nan_below() {
-        let groups: Vec<LslValue> = vec![
-            LslValue::Int(1),
-            LslValue::Float(1.0),
-            LslValue::Int(2),
-            LslValue::Float(f32::NAN),
-            LslValue::Int(3),
-            LslValue::Float(-0.0),
+    fn get_sublist_answers_an_empty_list_for_any_indices() {
+        let empty: [LslValue; 0] = [];
+        // Each ask beside the C# path that answers it on an empty list.
+        let asks = [
+            (0, 5),               // beyond the length: 284-286
+            (-5, -3),             // both still negative: 284-286
+            (-1, 0),              // end clamps to -1, start to 0, copies none: 290-304
+            (i32::MIN, i32::MAX), // the same at the extremes of the range
+            (-1, -5),             // segmented, both negative: returns `this`, 316-324
+            (2, -1),              // segmented, start beyond: the empty prefix, 316-337
+            (5, 3),               // segmented, contiguous: the empty prefix, 328-337
         ];
-        // Index 1, for the reason `the_type_arms_pick_the_rule` gives.
-        let out = ll_sort_list_strided(&groups, 2, 1, 1).expect("no refusal");
-        // The group order is pinned by the payloads, which are ints and compare.
-        // It is not pinned by comparing `out` against a vector holding the NaN:
-        // `LslValue`'s `PartialEq` is derived, so that comparison reaches
-        // `f32::PartialEq` and a NaN is not equal to the same NaN, and the
-        // assertion fails with left and right printing as the same six elements.
-        let payloads: Vec<i32> = out
-            .chunks(2)
-            .map(|group| match &group[0] {
-                LslValue::Int(value) => *value,
-                other => panic!("the payload should be an int, got {other:?}"),
-            })
-            .collect();
-        assert_eq!(
-            payloads,
-            vec![2, 3, 1],
-            "the NaN group first, then -0.0 below 1.0, each group whole"
-        );
-        // Each key is then checked on its own: the NaN by `is_nan`, the other
-        // two by value, and the order is 2's group, 3's, 1's.
-        let keys: Vec<&LslValue> = out.chunks(2).map(|group| &group[1]).collect();
-        let LslValue::Float(nan) = keys[0] else {
-            panic!("the first key should be a float, got {:?}", keys[0])
-        };
-        assert!(nan.is_nan(), "NaN sorts below every value, got {nan}");
-        let LslValue::Float(negative_zero) = keys[1] else {
-            panic!("the second key should be a float, got {:?}", keys[1])
-        };
-        assert_eq!(*negative_zero, -0.0, "-0.0 is below 1.0");
-        let LslValue::Float(one) = keys[2] else {
-            panic!("the third key should be a float, got {:?}", keys[2])
-        };
-        assert_eq!(*one, 1.0, "1.0 is above -0.0");
-        // The NaN branch of `compare_to_f32` is what puts NaN first: Rust's
-        // `partial_cmp` answers None for a NaN and an unguarded sort would panic,
-        // so the arm answers Less and Greater by hand. Both directions are
-        // checked because the sort above only ever asks one of them.
-        assert!(
-            net::compare_to_f32(f32::NAN, 1.0) == Ordering::Less
-                && net::compare_to_f32(1.0, f32::NAN) == Ordering::Greater,
-            "the arm answers both directions"
-        );
-    }
-
-    /// `llListSortStrided` is `llSortListStrided` under the SL name
-    /// (21554-21555): one body, so the two answer the same for every argument.
-    #[test]
-    fn the_strided_alias_answers_the_same() {
-        let groups: Vec<LslValue> = vec![
-            LslValue::Int(3),
-            LslValue::Int(1),
-            LslValue::Int(1),
-            LslValue::Int(2),
-        ];
-        for (stride, index, ascending) in [(2, 0, 1), (2, 0, 2), (2, 1, 1), (2, 1, 0), (2, -1, 1)] {
+        for (start, end) in asks {
             assert_eq!(
-                ll_list_sort_strided(&groups, stride, index, ascending).expect("no refusal"),
-                ll_sort_list_strided(&groups, stride, index, ascending).expect("no refusal"),
-                "stride {stride} index {index} ascending {ascending}"
+                get_sublist(&empty, start, end),
+                Ok(Vec::new()),
+                "an empty list has no sublist at ({start}, {end})"
             );
         }
     }
 
-    /// The vector and rotation elements take the ordinal fall-through, and the
-    /// text is OpenMetaverse's override: `<x, y, z>` and `<x, y, z, w>`, each
-    /// component by the same float text.
+    /// `-0.0` and `0.0` are one element, the row's third equality and a rule
+    /// the round probed on .NET 10 against the package the pin binds:
+    /// `Single.GetHashCode` gives the pair the same hash code and
+    /// `Single.Equals` calls them equal (`docs/found/Q363.md`). `hash_key`
+    /// writes `-0.0` as `0.0` so the two land in one bucket, `Distinct` keeps
+    /// the first with its own bits, and the two calls that compare boxed
+    /// objects treat them as one. No recorded case carries a negative zero —
+    /// `80000000` appears nowhere in `listmatch.txt` — so the fold is pinned
+    /// here until the oracle grows a case for it.
     #[test]
-    fn the_openmetaverse_elements_render_their_override() {
+    fn a_negative_zero_and_zero_are_one_element() {
+        let neg = LslValue::Float(f32::from_bits(0x8000_0000));
+        let pos = LslValue::Float(0.0);
+        // The two hash to one bucket, which is what lets `Distinct` collapse
+        // them: without the fold they are two keys and the pair survives.
         assert_eq!(
-            element_text_of(&LslValue::Vector([1.0, 2.0, 3.0])),
-            "<1, 2, 3>"
+            hash_key(f32::from_bits(0x8000_0000)),
+            hash_key(0.0),
+            "`Single.GetHashCode` gives -0.0 and 0.0 the same code"
         );
         assert_eq!(
-            element_text_of(&LslValue::Vector([1e20, 0.0, 0.0])),
-            "<1E+20, 0, 0>",
-            "the probe read exactly this"
+            iw_list_remove_duplicates(&[neg.clone(), pos.clone()])
+                .expect("one element is inside the cap")
+                .value,
+            vec![neg.clone()],
+            "`Distinct` keeps the first of the pair, with its own bits"
         );
+        // The same pair is one element to the two calls that compare boxed
+        // objects instead of hashing them.
+        let just_pos = std::slice::from_ref(&pos);
+        let just_neg = std::slice::from_ref(&neg);
         assert_eq!(
-            element_text_of(&LslValue::Rotation([0.0, 0.0, 0.0, 1.0])),
-            "<0, 0, 0, 1>"
-        );
-        assert_eq!(
-            element_text_of(&LslValue::Float(f32::NEG_INFINITY)),
-            "-∞",
-            "the en-US symbol, not the invariant word"
-        );
-        assert_eq!(element_text_of(&LslValue::Int(-2147483648)), "-2147483648");
-    }
-
-    /// The ordinal compare reads UTF-16 code units, not UTF-8 bytes, and the two
-    /// orders part company on every supplementary character against a
-    /// U+0800..U+FFFF one: a supplementary character's high surrogate is
-    /// D800..DBFF, below the other's unit, while its UTF-8 starts with F0..F4,
-    /// above the other's E0..EF.
-    #[test]
-    fn the_ordinal_compare_reads_code_units() {
-        let astral = "\u{1F98A}"; // fox face, the surrogate pair D83E DD8A
-        let private = "\u{FFFD}"; // one unit, EF BF BD in UTF-8
-        assert!(
-            ordinal(astral, private) == Ordering::Less,
-            "U+D83E orders below U+FFFD in UTF-16"
+            iw_list_includes_elements(just_pos, just_neg, 1),
+            1,
+            "`object.Equals` calls -0.0 and 0.0 equal"
         );
         assert!(
-            astral.as_bytes() > private.as_bytes(),
-            "while the UTF-8 bytes say the opposite: F0 is above EF"
-        );
-        // The same parting at the first code point of the supplementary planes.
-        let high = "\u{10000}"; // D800 DC00 in UTF-16, F0 90 80 80 in UTF-8
-        assert_eq!(
-            ordinal(high, private),
-            Ordering::Less,
-            "U+D800 < U+FFFD in UTF-16"
-        );
-        assert!(
-            high.as_bytes() > private.as_bytes(),
-            "while the UTF-8 bytes say the opposite, which is why the port \
-             compares code units"
-        );
-    }
-
-    /// The source bound is charged before anything is allocated
-    /// (`script.sort-items`).
-    #[test]
-    fn the_source_bound_is_charged_before_the_allocation() {
-        let src = vec![LslValue::Int(1); (SORT_ITEMS as usize) + 1];
-        let err = ll_list_sort(&src, 1, 1).expect_err("the refusal");
-        assert_eq!(
-            err,
-            ListSortError::OverBudget {
-                id: SCRIPT_SORT_ITEMS,
-                observed: SORT_ITEMS + 1,
-            }
-        );
-        assert_eq!(
-            ll_sort_list_strided(&src, 2, 0, 1).expect_err("the refusal"),
-            ListSortError::OverBudget {
-                id: SCRIPT_SORT_ITEMS,
-                observed: SORT_ITEMS + 1,
-            }
-        );
-        // A source at the cap is kept.
-        let at_cap = vec![LslValue::Int(1); SORT_ITEMS as usize];
-        assert_eq!(
-            ll_list_sort(&at_cap, 1, 1).expect("no refusal").len(),
-            SORT_ITEMS as usize
-        );
-    }
-
-    /// The hybrid compare's three relations on a mixed list are consistent and not
-    /// a cycle: "9" is below "10" numerically and both are below "abc"
-    /// ordinally, because '9' (U+0039) and '1' (U+0031) are below 'a' (U+0061).
-    /// So the call answers, in that order, and insertion sort — which is what
-    /// nine chunks route to, `INTROSORT_SIZE_THRESHOLD` being sixteen — keeps the
-    /// three of each key in the order they came.
-    ///
-    /// This is not a refusal case and cannot be: nine elements never enter
-    /// `pick_pivot_and_partition`, the only producer of `SortFailure`, and the
-    /// relations are consistent besides. The refusal is
-    /// `dotnet_sort::tests::a_comparator_that_is_not_reflexive_is_refused`, and
-    /// `dotnet_sort.rs`'s module docs say why no input through this comparator
-    /// was found to reach it. (Q357: named
-    /// `a_cyclic_compare_is_refused_rather_than_panicking` at the first pass,
-    /// over an input that neither cycles nor reaches the scan, and asserting
-    /// neither outcome.)
-    #[test]
-    fn the_hybrid_compare_of_a_mixed_list_is_consistent() {
-        let src = strs(&["10", "9", "abc", "10", "9", "abc", "10", "9", "abc"]);
-        let out = ll_list_sort(&src, 1, 1).expect("a consistent comparator answers");
-        let texts: Vec<&str> = out
-            .iter()
-            .map(|value| match value {
-                LslValue::Str(text) => text.as_str(),
-                other => panic!("the list answers strings, not {other:?}"),
-            })
-            .collect();
-        assert_eq!(
-            texts,
-            vec!["9", "9", "9", "10", "10", "10", "abc", "abc", "abc"]
+            iw_list_remove_elements(&[neg.clone(), pos.clone()], just_pos, 0, 1)
+                .expect("inside the cap")
+                .value
+                .is_empty(),
+            "mode 1 drops an element equal to the pattern"
         );
     }
 }
