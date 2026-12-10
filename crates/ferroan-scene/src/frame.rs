@@ -22037,7 +22037,11 @@ mod tests {
     /// the radius is `MaxDistance` (`SoundModule.cs` 168–176), squared at 199
     /// and compared at 202.
     /// A presence exactly at the radius is served and one past it is not; a
-    /// child is not a root and is never served, however close.
+    /// child is not a root and is never served, however close. The region handle
+    /// installed here is a different number from the one the request carries, so
+    /// `packet.handle` says which of the two `TriggerSound` sent: the request's
+    /// own (206), as the pin does, and not `m_scene.RegionInfo.RegionHandle`,
+    /// which only `TriggerSoundLimited` sends (451).
     #[test]
     fn a_viewer_sound_trigger_reaches_the_roots_within_the_max_distance() {
         let frame = TerrainFrame::start_without_map().unwrap();
@@ -22070,7 +22074,7 @@ mod tests {
         }
         frame.set_child(child, true).unwrap();
         frame
-            .set_sound(100.0, 0x101_0000_0003)
+            .set_sound(100.0, 0x202_0000_0007)
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -22117,7 +22121,10 @@ mod tests {
         assert_eq!(packet.owner_id, nearer);
         assert_eq!(packet.object_id, nearer);
         assert_eq!(packet.parent_id, nearer);
-        assert_eq!(packet.handle, 0x101_0000_0003);
+        assert_eq!(
+            packet.handle, 0x101_0000_0003,
+            "the request's own handle, not the region's 0x202_0000_0007"
+        );
         assert_eq!(packet.position, at);
         assert_eq!(packet.gain, 0.75);
     }
