@@ -183,6 +183,16 @@ pub const PRESENCE_ROW_BYTES: &str = "presence.row-bytes";
 pub const PRESENCE_RESULTS: &str = "presence.results";
 pub const GRIDUSER_CACHE_ENTRIES: &str = "griduser.cache-entries";
 
+/// Bytes in the `NAME` field of a grid name lookup, measured before the
+/// `RegionURI` parse and before the `LIKE` pattern is built from it. C# reads
+/// any length the request body carries.
+pub const GRID_NAME_BYTES: &str = "grid.name-bytes";
+
+/// The `MAX` field of `get_regions_by_name`. C# reads any `Int32`; Ferroan
+/// refuses past the rows one regions lookup can return, because a larger value
+/// cannot answer more rows than `regions.results` allows.
+pub const GRID_SEARCH_MAX: &str = "grid.search-max";
+
 /// Rows one `Friends` read may return. C#'s plugins return every row the query
 /// finds; Ferroan refuses past this, because the reply copies every row.
 pub const FRIENDS_ROWS: &str = "friends.rows";
