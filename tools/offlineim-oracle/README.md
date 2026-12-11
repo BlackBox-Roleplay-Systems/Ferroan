@@ -18,7 +18,7 @@ differs is the store, which `cross` compares instead;
 
 `cross` alternates writes between the two implementations on all three backends
 and compares the rows each side reads after every write. That is what measures
-TB258 — PostgreSQL replaces a second message from one sender to one recipient and
+TB335 — PostgreSQL replaces a second message from one sender to one recipient and
 SQLite and MySQL add one — rather than asserting a row count from either
 implementation alone. It calls the `deleteold` mode per backend as well, so the
 two-week expiry runs against live MySQL and PostgreSQL rows on the pinned
