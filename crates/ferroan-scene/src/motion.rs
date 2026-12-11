@@ -1738,6 +1738,68 @@ mod tests {
         assert!(body.view().angular_velocity[2] > 0.0);
     }
 
+    /// Q198a: the object-seated body holds its state until it stands. The
+    /// frame's seat path sets `object_seat`, and the two guards the README's
+    /// "skips physics, movement and the animation walk" claim rests on are
+    /// `handle_movement`'s seated return and `step_physics`'s guard: a walk
+    /// command applied while seated changes neither the target velocity nor
+    /// the integrated position, and the body walks again after `stand_up`.
+    #[test]
+    fn an_object_seated_body_holds_its_state_until_it_stands() {
+        let mut pose = login_pose();
+        let mut body = Body::new(&pose);
+        body.apply(&update(1_000, 1, CONTROL_AT_POS), &mut pose);
+        body.step_physics(
+            &mut pose,
+            21.0,
+            256.0,
+            256.0,
+            crate::frame::FRAME_TIME,
+            1_050,
+        );
+        let walked = pose.position[0];
+        assert!(walked > 128.0, "the baseline walk moves");
+        let held = body.view().target_velocity;
+        assert_ne!(held, [0.0, 0.0, 0.0], "the command set a velocity");
+
+        // Seated: a faster walk command changes nothing, and the tick holds.
+        body.set_object_seat(true);
+        body.apply(
+            &update(2_000, 2, CONTROL_AT_POS | CONTROL_FAST_AT),
+            &mut pose,
+        );
+        assert_eq!(
+            body.view().target_velocity,
+            held,
+            "the seated body takes no new command"
+        );
+        let frozen = pose.position;
+        body.step_physics(
+            &mut pose,
+            21.0,
+            256.0,
+            256.0,
+            crate::frame::FRAME_TIME,
+            2_050,
+        );
+        assert_eq!(pose.position, frozen, "the seated body does not integrate");
+
+        // Standing releases it: the tick walks the body again.
+        body.stand_up();
+        body.step_physics(
+            &mut pose,
+            21.0,
+            256.0,
+            256.0,
+            crate::frame::FRAME_TIME,
+            2_100,
+        );
+        assert!(
+            pose.position[0] > frozen[0],
+            "the standing body walks again"
+        );
+    }
+
     #[test]
     fn a_tick_uses_the_physics_velocity_and_the_stop_lands_after_that_move() {
         let mut pose = login_pose();

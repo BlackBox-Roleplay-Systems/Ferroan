@@ -13555,6 +13555,21 @@ mod tests {
             scene.presences.get(&agent).unwrap().seat.is_none(),
             "a child seats nothing"
         );
+
+        // The child's `AgentSit` confirmation raises the same circuit-layer
+        // alert, which Ferroan collapses into `agent_sit`: the pin's
+        // `IsChildAgent` layer answers every inbound sit packet from a child.
+        apply(Inbound::AgentSit { agent }, &mut scene);
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the child's confirmation alerts again");
+        let AvatarPacket::Alert(text) = &packets[0] else {
+            panic!("expected the child alert, got {:?}", packets[0]);
+        };
+        assert_eq!(text, CANT_SIT_CHILD_AGENT);
+        assert!(
+            scene.presences.get(&agent).unwrap().seat.is_none(),
+            "the confirmation seats nothing"
+        );
     }
 
     /// Q198a: `PRIM_SCRIPTED_SIT_ONLY` refuses the manual sit
@@ -14067,6 +14082,150 @@ mod tests {
         );
         assert_eq!(avatar.seat.as_ref().map(|seat| seat.part), Some(seat_uuid));
         assert!(scene.sit_claims.contains_key(&seat_uuid));
+    }
+
+    /// Q198a: the seated block reaches every open viewer, not only the
+    /// sitter. `SendAvatarDataToAllAgents` (4455-4472) walks every presence
+    /// and sends each a full update; `send_avatar_data_to_all` takes its
+    /// recipients from the open circuits, the sitter's own included. A second
+    /// open viewer receives the same seated `Full` block.
+    #[test]
+    fn the_seated_block_reaches_every_open_viewer() {
+        let seat_uuid = Uuid::from_u128(0x7198_000b);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let sitter = Uuid::from_u128(7211);
+        let observer = Uuid::from_u128(7212);
+        let sitter_feed = open_stored_viewer(&mut scene, sitter);
+        let observer_feed = open_stored_viewer(&mut scene, observer);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent: sitter,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        // The arrival's packets are not this test's subject.
+        let _ = sitter_feed.take_avatar_packets(usize::MAX);
+        let _ = observer_feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent: sitter,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let mine = sitter_feed.take_avatar_packets(usize::MAX);
+        assert_eq!(mine.len(), 2, "the response and the seated block");
+        let theirs = observer_feed.take_avatar_packets(usize::MAX);
+        assert_eq!(
+            theirs.len(),
+            1,
+            "the observer receives the seated block too"
+        );
+        let AvatarPacket::Full(full) = &theirs[0] else {
+            panic!("expected the seated block, got {:?}", theirs[0]);
+        };
+        let root_local = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        assert_eq!(full.parent, root_local);
+        for (value, expected) in full.position.iter().zip([0.0, 0.0, 1.35]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "seat offset {value}, expected {expected}"
+            );
+        }
+    }
+
+    /// Q198a: a refused sit reaches nobody else. The scripted-sit-only
+    /// refusal answers the asker with the alert and returns (3579-3583); the
+    /// broadcast never runs, so the other open viewers stay empty.
+    #[test]
+    fn a_refused_sit_sends_nothing_to_the_other_viewers() {
+        let seat_uuid = Uuid::from_u128(0x7198_000d);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        part.scripted_sit_only = true;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let sitter = Uuid::from_u128(7213);
+        let observer = Uuid::from_u128(7214);
+        let sitter_feed = open_stored_viewer(&mut scene, sitter);
+        let observer_feed = open_stored_viewer(&mut scene, observer);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent: sitter,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = sitter_feed.take_avatar_packets(usize::MAX);
+        let _ = observer_feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent: sitter,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let mine = sitter_feed.take_avatar_packets(usize::MAX);
+        assert_eq!(mine.len(), 1, "the refusal alert only");
+        assert!(matches!(mine[0], AvatarPacket::AgentAlert(_)));
+        assert!(
+            observer_feed.take_avatar_packets(usize::MAX).is_empty(),
+            "a refused sit reaches no other viewer"
+        );
+        assert!(
+            scene.presences.get(&sitter).unwrap().seat.is_none(),
+            "the refusal seats nothing"
+        );
     }
 
     /// Q198a: the engine seat against the captured sit exchange.
