@@ -6854,3 +6854,79 @@ async fn the_captured_sit_requests_reach_the_scene_as_sit_calls() {
     assert_eq!(*target, answered.sit_object.id);
     assert!(matches!(calls[1], SceneCall::AgentSit));
 }
+
+/// Q198a: the `AvatarSitResponse` the circuit encodes is the datagram C#
+/// wrote for the same response. The frame test compares decoded structs;
+/// this compares the wire. The capture's `UdpOut` record decodes to the
+/// message the frame composes field for field
+/// (`an_engine_seat_matches_the_captured_sit_exchange`), and encoding is a
+/// function of the message, so feeding that decoded message back through the
+/// real task outbox and reading the datagram off the fake socket pins the
+/// encoder's layout — widths, framing, flag bits and every non-zero field
+/// slot — against the bytes C# accepted. A width or flag difference turns
+/// this red. The camera offsets this capture carries are both zero, so the
+/// wire order of the two (eye before at, `message_template.msg` 3624-3625,
+/// the reverse of the order `LLClientView.SendSitResponse` 3498-3513 assigns
+/// them) is verified beside it: the compiled pinned C# — OpenMetaverse.dll
+/// 1.2.9, the package the pin references, serialized through the same
+/// `ToBytes` `LLUDPServer.SendPacket` 705 calls — puts the eye offsets before
+/// the at offsets (`docs/found/Q198a.md` records the probe and its result).
+#[tokio::test(start_paused = true)]
+async fn a_fed_sit_response_is_the_captured_datagram() {
+    use ferroan_protocol::PacketFlags;
+    use ferroan_protocol::msgs::AvatarSitResponse;
+
+    let capture = ferroan_capture::read_capture(include_bytes!(
+        "../../../fixtures/seated-cross/rider-home.cap"
+    ))
+    .unwrap();
+    let record = capture
+        .iter()
+        .find(|r| {
+            r.kind == ferroan_capture::Kind::UdpOut
+                && parse_packet(&r.bytes).is_ok_and(|p| p.id == AvatarSitResponse::ID)
+        })
+        .expect("the capture keeps C#'s AvatarSitResponse");
+    let captured = parse_packet(&record.bytes).unwrap();
+    let message: AvatarSitResponse = captured.clone().decode().unwrap();
+
+    let source = Arc::new(BlockFeed::default());
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::SitResponse(message));
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let sent = io.sent.lock().unwrap();
+    let found: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == AvatarSitResponse::ID)
+        .collect();
+    assert_eq!(found.len(), 1, "one AvatarSitResponse on the wire");
+    let outgoing = parse_packet(found[0]).unwrap();
+    assert_eq!(outgoing.id, captured.id, "the template's message number");
+    assert_eq!(outgoing.extra, captured.extra);
+    assert_eq!(
+        outgoing.body, captured.body,
+        "the encoded message is the captured C# bytes"
+    );
+    let bits = PacketFlags::ZEROCODED | PacketFlags::RELIABLE;
+    assert_eq!(
+        outgoing.flags & bits,
+        captured.flags & bits,
+        "the flags the capture shows are the flags the template declares"
+    );
+}
