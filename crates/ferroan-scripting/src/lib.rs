@@ -173,8 +173,9 @@ pub use executor::{
 
 pub use error::Failure;
 pub use events::{
-    EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, ListenPost, OTHER_ANSWER_LIMIT,
-    POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedQueue, SessionPost,
+    EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, ListenPost, OTHER_ANSWER_LIMIT, POST_DATA_BYTES,
+    POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedQueue,
+    RemoteDataPost, SessionPost,
 };
 pub use functions::{
     IwInt, IwList, IwListError, IwParseError, LslValue, iw_list_includes_elements,

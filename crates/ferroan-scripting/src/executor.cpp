@@ -3641,6 +3641,7 @@ int ran_code(int event) {
     case Luau::LSLEvent::Changed: return FERROAN_RAN_CHANGED;
     case Luau::LSLEvent::Timer: return FERROAN_RAN_TIMER;
     case Luau::LSLEvent::Listen: return FERROAN_RAN_LISTEN;
+    case Luau::LSLEvent::RemoteData: return FERROAN_RAN_REMOTE_DATA;
     default: return 0;
     }
 }
@@ -3949,6 +3950,18 @@ struct HeadEvent {
     const uint8_t *key = nullptr; // 16 bytes
     const uint8_t *message = nullptr;
     size_t message_len = 0;
+    // The `remote_data` event's values (Q443): the type, the channel and
+    // message-id texts, the data's integer and text. The sender argument the
+    // pin passes on all three kinds is the empty string, which the pusher
+    // pushes itself (XmlRequest.cs 72, 94; LSLSystemAPI.cs 15497).
+    int32_t rd_type = 0;
+    const uint8_t *rd_channel = nullptr;
+    size_t rd_channel_len = 0;
+    const uint8_t *rd_message = nullptr;
+    size_t rd_message_len = 0;
+    int32_t rd_idata = 0;
+    const uint8_t *rd_sdata = nullptr;
+    size_t rd_sdata_len = 0;
 };
 
 // The `listen()` handler's four arguments (integer channel, string name, key
@@ -3960,6 +3973,28 @@ void push_listen_args(lua_State *handler, void *ctx) {
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->name), head->name_len);
     luaSL_pushuuidbytes(handler, head->key);
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->message), head->message_len);
+}
+
+// The `remote_data()` handler's six arguments (integer type, string channel,
+// string message id, string sender, integer data, string data), pushed from
+// the head the drive was handed (Q443). The order and the types are the pin's
+// resobj: `XmlRequest.cs` 65-75 and 89-97 build the three kinds' arguments in
+// this order, and the handler's declaration reads
+// `remote_data(int event_type, string channel, string message_id, string
+// sender, int idata, string sdata)` (`MMRIEventHandlers.cs` 63). The sender
+// is the empty string on every kind, as all three posts pass it
+// (`XmlRequest.cs` 72, 94; `LSLSystemAPI.cs` 15497). The bounds are the caps
+// ferroan_executor_region_continue refuses a longer event at.
+void push_remote_data_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushnativeinteger(handler, head->rd_type);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->rd_channel),
+                    head->rd_channel_len);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->rd_message),
+                    head->rd_message_len);
+    lua_pushliteral(handler, "");
+    luaSL_pushnativeinteger(handler, head->rd_idata);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->rd_sdata), head->rd_sdata_len);
 }
 
 // Why a drive stopped.
@@ -4047,9 +4082,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             } else if (session.changed_owed && session.has_changed) {
                 event = Luau::LSLEvent::Changed;
             } else if (head.kind != FERROAN_HEAD_NONE) {
-                // The posted event: the fired timer's TIMER or the region's
-                // LISTEN (P4.6). A timer request recorded during this drive
-                // already removed it — SetTimer's RemovePendingTimerEvent
+                // The posted event: the fired timer's TIMER, the region's
+                // LISTEN (P4.6) or the module's REMOTE_DATA (Q443) — the
+                // drained inbound request and send answer, and the open's
+                // own channel. A timer request recorded during this drive
+                // already removed a TIMER — SetTimer's RemovePendingTimerEvent
                 // (PhloxExecutionScheduler.cs 1248) runs while the handler
                 // is in flight, before this delivery point — and a state
                 // without the handler drops it, as the pin's delivery does
@@ -4061,14 +4098,19 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 }
                 const uint64_t bit = head.kind == FERROAN_HEAD_TIMER
                                          ? Luau::LSLEventBit::Timer
-                                         : Luau::LSLEventBit::Listen;
+                                         : (head.kind == FERROAN_HEAD_LISTEN
+                                                    ? Luau::LSLEventBit::Listen
+                                                    : Luau::LSLEventBit::RemoteData);
                 if ((script->getEventHandlers() & bit) == 0) {
                     out.head_outcome = FERROAN_HEAD_DROPPED;
                     out.finished = true;
                     return 0;
                 }
-                event = head.kind == FERROAN_HEAD_TIMER ? Luau::LSLEvent::Timer
-                                                        : Luau::LSLEvent::Listen;
+                event = head.kind == FERROAN_HEAD_TIMER
+                            ? Luau::LSLEvent::Timer
+                            : (head.kind == FERROAN_HEAD_LISTEN
+                                       ? Luau::LSLEvent::Listen
+                                       : Luau::LSLEvent::RemoteData);
                 out.head_outcome = FERROAN_HEAD_DELIVERED;
                 head.kind = FERROAN_HEAD_NONE;
             } else {
@@ -4092,6 +4134,8 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             result = script->callEventHandler(event, push_start_change, &session.change);
         } else if (event == Luau::LSLEvent::Listen) {
             result = script->callEventHandler(event, push_listen_args, &head);
+        } else if (event == Luau::LSLEvent::RemoteData) {
+            result = script->callEventHandler(event, push_remote_data_args, &head);
         } else if (event != Luau::LSLEvent::None) {
             result = script->callEventHandler(event, nullptr);
         } else {
@@ -5461,6 +5505,13 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 const uint8_t *head_name, size_t head_name_len,
                                                 const uint8_t *head_key, const uint8_t *head_message,
                                                 size_t head_message_len,
+                                                int32_t head_rd_type,
+                                                const uint8_t *head_rd_channel,
+                                                size_t head_rd_channel_len,
+                                                const uint8_t *head_rd_message,
+                                                size_t head_rd_message_len, int32_t head_rd_idata,
+                                                const uint8_t *head_rd_sdata,
+                                                size_t head_rd_sdata_len,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
@@ -5497,8 +5548,9 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     // The posted head is the boundary's input: its kind and lengths are
     // checked here, before anything copies or keeps them. The Rust side has
     // already refused a longer name or message and reported it under
-    // script.chat-name / script.chat-bytes; these are the same caps at the
-    // C boundary.
+    // script.chat-name / script.chat-bytes, and a longer remote_data text
+    // under script.remote-data-post-bytes (Q443); these are the same caps at
+    // the C boundary.
     HeadEvent head;
     head.kind = head_kind;
     head.channel = head_channel;
@@ -5507,8 +5559,16 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.key = head_key;
     head.message = head_message;
     head.message_len = head_message_len;
+    head.rd_type = head_rd_type;
+    head.rd_channel = head_rd_channel;
+    head.rd_channel_len = head_rd_channel_len;
+    head.rd_message = head_rd_message;
+    head.rd_message_len = head_rd_message_len;
+    head.rd_idata = head_rd_idata;
+    head.rd_sdata = head_rd_sdata;
+    head.rd_sdata_len = head_rd_sdata_len;
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
-        head_kind != FERROAN_HEAD_LISTEN) {
+        head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -5517,6 +5577,14 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
          head_name_len > FERROAN_EXECUTOR_POST_NAME_BYTES ||
          head_message_len > FERROAN_EXECUTOR_POST_MESSAGE_BYTES)) {
         write_cstr(err, err_cap, "posted listen event is not valid");
+        return 1;
+    }
+    if (head_kind == FERROAN_HEAD_REMOTE_DATA &&
+        (head_rd_channel == nullptr || head_rd_message == nullptr || head_rd_sdata == nullptr ||
+         head_rd_channel_len > FERROAN_EXECUTOR_POST_KEY_BYTES ||
+         head_rd_message_len > FERROAN_EXECUTOR_POST_KEY_BYTES ||
+         head_rd_sdata_len > FERROAN_EXECUTOR_POST_DATA_BYTES)) {
+        write_cstr(err, err_cap, "posted remote_data event is not valid");
         return 1;
     }
     auto *session = reinterpret_cast<RegionSession *>(handle);
