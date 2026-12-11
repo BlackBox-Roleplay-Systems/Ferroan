@@ -31,13 +31,17 @@ and the Rust provider against one database and compares them in both directions.
 
 `service.json` and `service-mysql.json` are the recorded `POST /grid` replies of
 the pinned `GridService` and `GridServerPostHandler` on a loopback server over
-the Null provider and over MySQL, at the same pin. `cargo xtask grid
+the Null provider and over MySQL, at the same pin, beside a `uri` step per
+recorded `RegionURI` form: the parse the pin's parser gives it, field by field,
+because over the wire a name the parser refuses and one it accepts with no
+matching row answer the same document. `cargo xtask grid
 service-generate` writes them and `cargo xtask grid service-verify` compares a
 repeat run byte for byte, then replays both through the Rust handler: the seed
 rows through the store the service holds, the POST bodies through its router,
-and the status, the content type and the reply bytes against the recording. The
-fixture carries the realm and the behavior keys the run used, so the replay
-builds the same settings the pin ran with. Where the two providers disagree — a
+and the status, the content type and the reply bytes against the recording, and
+it parses each recorded `NAME` form with the Rust `RegionURI` and compares every
+field. The fixture carries the realm and the behavior keys the run used, so the
+replay builds the same settings the pin ran with. Where the two providers disagree — a
 malformed flags cell the Null provider keeps and MySQL refuses, a row without an
 endpoint, a scoped read, and a take of a zero-scope row under another scope,
 which Null refuses and MySQL registers because its overlap search carries the
