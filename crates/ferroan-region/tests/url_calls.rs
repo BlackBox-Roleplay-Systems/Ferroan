@@ -70,6 +70,10 @@ fn group_id() -> Uuid {
 
 const RECORDING: &str = include_str!("../../../fixtures/script-oracle/url.txt");
 const SCRIPT: &str = include_str!("../../../fixtures/script-oracle/url.lsl");
+// The digest is this set's own (`url.sha256`, written by the oracle beside
+// the recording, Q432's per-set convention), so no other set's files are
+// joined here.
+const DIGEST: &str = include_str!("../../../fixtures/script-oracle/url.sha256");
 
 /// One recorded section: its name, the module line and the said lines the
 /// recording holds (already normalized by the tool).
@@ -243,6 +247,9 @@ fn says_then_settle(notes: &mpsc::Receiver<RegionNote>, count: usize) -> Vec<Hos
     while says.len() < count {
         match notes.recv_timeout(WAIT) {
             Ok(RegionNote::Says(more)) => says.extend(more),
+            // The drive's event trace: this test reads the says, and the
+            // region's delivery ignores these too (P4.6).
+            Ok(RegionNote::Ran(_)) => {}
             Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
             Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
             Err(error) => panic!("only {} says arrived: {error}", says.len()),
@@ -443,9 +450,15 @@ fn compare(section: &Section, says: &[HostSay], k1: &str, k2: &str) {
     }
 }
 
-/// The recording is the pin's, and it is of this script.
+/// The recording is the pin's, it is of this script, and the set's own
+/// digest covers it.
 #[test]
 fn the_recording_is_the_pins_and_of_this_script() {
+    assert_eq!(
+        sha256_hex(RECORDING.as_bytes()),
+        DIGEST.trim(),
+        "url.txt does not match its url.sha256"
+    );
     let mut pin: Option<&str> = None;
     let mut engine: Option<&str> = None;
     let mut script: Option<&str> = None;

@@ -130,6 +130,9 @@ fn says_then_settle(notes: &mpsc::Receiver<RegionNote>, count: usize) -> Vec<Hos
     while says.len() < count {
         match notes.recv_timeout(WAIT) {
             Ok(RegionNote::Says(more)) => says.extend(more),
+            // The drive's event trace: this test reads the says, and the
+            // region's delivery ignores these too (P4.6).
+            Ok(RegionNote::Ran(_)) => {}
             Ok(RegionNote::Fault(message)) => panic!("the session faulted: {message}"),
             Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
             Err(error) => panic!("only {} says arrived: {error}", says.len()),
