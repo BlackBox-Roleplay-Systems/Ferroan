@@ -11344,7 +11344,13 @@ mod tests {
                 .expect("the later drive said nothing")
             {
                 ferroan_scripting::RegionNote::Says(says) => said.extend(says),
-                // The ran-event trace (P4.6): this test carries the says.
+                // The ran-event trace (P4.6): RegionNote::Ran carries the
+                // events this drive ran to completion, in order — the pin's
+                // completion list, which the recording holds, and the region's
+                // delivery ignores them; a verification harness collects them.
+                // This test carries the says of the granted drive and rules a
+                // fault or a kill out by panicking on either below, so the
+                // trace rides along and is dropped.
                 ferroan_scripting::RegionNote::Ran(_) => {}
                 ferroan_scripting::RegionNote::Fault(fault) => {
                     panic!("the granted drive faulted: {fault}")
@@ -11394,7 +11400,13 @@ mod tests {
                 .expect("the denied drive sent no note at all")
             {
                 ferroan_scripting::RegionNote::Says(says) => said.extend(says),
-                // The ran-event trace (P4.6): this test carries the says.
+                // The ran-event trace (P4.6): RegionNote::Ran carries the
+                // events this drive ran to completion, in order — the pin's
+                // completion list, which the recording holds, and the region's
+                // delivery ignores them; a verification harness collects them.
+                // This test carries the says and the gate's denial, which the
+                // Fault and Killed arms below capture rather than refuse, so
+                // the trace rides along and is dropped.
                 ferroan_scripting::RegionNote::Ran(_) => {}
                 ferroan_scripting::RegionNote::Fault(fault) => denial = Some(fault.to_string()),
                 ferroan_scripting::RegionNote::Killed { message } => denial = Some(message),
