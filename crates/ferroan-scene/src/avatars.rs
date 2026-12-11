@@ -106,12 +106,16 @@ pub struct AvatarFull {
     pub local_id: u32,
     pub look: Arc<AvatarLook>,
     pub collision_plane: [f32; 4],
-    /// `OffsetPosition`: the region position of an avatar that does not sit.
+    /// `OffsetPosition`: the region position of an avatar that does not sit,
+    /// and the group-relative seat offset (`m_pos`) of one that does.
     pub position: [f32; 3],
     pub velocity: [f32; 3],
     /// `Rotation`, with X and Y already zeroed when the avatar neither flies
     /// nor sits on an object.
     pub rotation: [f32; 4],
+    /// `ParentID`: the linkset root's local id when the avatar sits on a prim,
+    /// else 0 (`CreateAvatarUpdateBlock` 7537-7541).
+    pub parent: u32,
 }
 
 /// One packet for one viewer, in queue order.
@@ -165,6 +169,10 @@ pub enum AvatarPacket {
     /// the damage door hand the presence's own viewer, as a `HealthMessage` on
     /// the task throttle (`LLClientView.cs` 3439–3445).
     Health(f32),
+    /// `SendSitResponse` (Q198a): the sit response the frame builds for a
+    /// viewer that asked to sit on a prim. `LLClientView.SendSitResponse`
+    /// (3498–3512) writes it on the task throttle.
+    SitResponse(ferroan_protocol::msgs::AvatarSitResponse),
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.

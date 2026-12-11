@@ -1683,6 +1683,10 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::RequestPayPrice { object_id } => {
             queued(frame.request_pay_price(agent, object_id))
         }
+        SceneCall::SitRequest { target, offset } => {
+            queued(frame.sit_request(agent, target, offset))
+        }
+        SceneCall::AgentSit => queued(frame.agent_sit(agent)),
         SceneCall::MultipleObjectUpdate(edits) => {
             queued(frame.object_change(agent, edits_of(edits)))
         }
@@ -2504,12 +2508,16 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         position: full.position,
                         velocity: full.velocity,
                         rotation: full.rotation,
+                        parent: full.parent,
                     };
                     out.push(ferroan_client::AvatarPacket::Full(wire.live_update(
                         self.region_handle,
                         &live,
                         self.feed.time_dilation(),
                     )));
+                }
+                ferroan_scene::AvatarPacket::SitResponse(response) => {
+                    out.push(ferroan_client::AvatarPacket::SitResponse(response));
                 }
                 ferroan_scene::AvatarPacket::Appearance { agent, look } => {
                     out.push(ferroan_client::AvatarPacket::Appearance(

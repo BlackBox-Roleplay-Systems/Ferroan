@@ -94,7 +94,8 @@ use ferroan_diag::{
 };
 use ferroan_protocol::msgs::{
     AgentAnimation, AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest, AgentPause,
-    AgentResume, AgentSetAppearance, AgentThrottle, AgentUpdate, AgentWearablesRequest,
+    AgentRequestSit, AgentResume, AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate,
+    AgentWearablesRequest,
     ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject, DisableSimulator,
     EconomyDataRequest, KickUser, LayerData, LogoutReply, LogoutRequest, MoneyBalanceRequest,
     MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDelink, ObjectDescription,
@@ -467,6 +468,14 @@ pub enum SceneCall {
     /// full id. The frame answers with the root part's pay price, or
     /// nothing. One post, no answer.
     RequestPayPrice { object_id: Uuid },
+    /// `AgentRequestSit` (Q198a): the viewer asks to sit on the part `target`
+    /// at `offset`. The frame runs the sit pipeline and answers with the
+    /// `AvatarSitResponse` on the viewer's feed. One post, no answer.
+    SitRequest { target: Uuid, offset: [f32; 3] },
+    /// `AgentSit` (Q198a): the viewer confirms the sit. `SendSitResponse`
+    /// already seated the avatar inline, so this is the child and
+    /// already-seated guards and nothing else. One post, no answer.
+    AgentSit,
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
     /// `AgentDataUpdateRequest`. The frame answers with the agent's active
@@ -1371,6 +1380,9 @@ impl State {
                         },
                     })?
                 }
+                // `SendSitResponse` writes the reply on the task throttle
+                // (3498-3512); the template declares it trusted and zero-coded.
+                AvatarPacket::SitResponse(packet) => encode_payload(packet)?,
             };
             self.pending_task.push_back(payload);
         }
@@ -2289,6 +2301,23 @@ impl State {
             if let Ok(update) = packet.decode::<SetAlwaysRun>() {
                 self.forward_always_run(expect, update.agent_data.always_run);
             }
+        } else if packet.id == AgentRequestSit::ID {
+            // `LLClientView.HandleAgentRequestSit` (9477-9491) reads the target
+            // and the offset; the agent id is the circuit's own.
+            if let Ok(request) = packet.decode::<AgentRequestSit>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::SitRequest {
+                        target: request.target_object.target_id,
+                        offset: request.target_object.offset.to_array(),
+                    },
+                );
+            }
+        } else if packet.id == AgentSit::ID {
+            // `LLClientView.HandleAgentSit` (9493-9506) reads only the agent id,
+            // which the authenticated context already holds, so the unencoded
+            // body needs no decode.
+            self.post_scene(expect.agent_id, SceneCall::AgentSit);
         } else if packet.id == RequestObjectPropertiesFamily::ID {
             if let Ok(request) = packet.decode::<RequestObjectPropertiesFamily>() {
                 self.post_scene(
@@ -5356,6 +5385,8 @@ mod tests {
                 | SceneCall::EconomyDataRequest
                 | SceneCall::MoneyBalance { .. }
                 | SceneCall::RequestPayPrice { .. }
+                | SceneCall::SitRequest { .. }
+                | SceneCall::AgentSit
                 | SceneCall::ObjectDuplicate { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {

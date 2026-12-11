@@ -126,6 +126,9 @@ pub struct LiveAvatar {
     pub position: [f32; 3],
     pub velocity: [f32; 3],
     pub rotation: [f32; 4],
+    /// `ParentID`: the linkset root's local id when the avatar sits on a prim,
+    /// else 0 (`CreateAvatarUpdateBlock` 7537-7541).
+    pub parent: u32,
 }
 
 /// Fields `ToAvatarAppearance` copies onto the constructor defaults.
@@ -206,6 +209,9 @@ impl AvatarWire {
         write_vec3(&mut blob[28..40], live.velocity);
         write_vec3(&mut blob[52..64], pack_rotation(live.rotation));
         update.object_data[0].object_data = blob;
+        // The block's parent follows the object data (7537-7541): the linkset
+        // root's local id for a seated avatar, else zero.
+        update.object_data[0].parent_id = live.parent;
         update
     }
 
@@ -340,6 +346,7 @@ mod tests {
             position: [128.0, 128.0, 25.96],
             velocity: [0.0; 3],
             rotation: [0.0, 0.0, half.sin(), half.cos()],
+            parent: 0,
         };
         assert_eq!(wire.live_update(99, &still, 1.0), arrival);
         let moving = LiveAvatar {
@@ -347,6 +354,7 @@ mod tests {
             position: [130.0, 128.0, 22.0],
             velocity: [2.0, 0.5, 0.0],
             rotation: [0.0, 0.0, -0.6, -0.8],
+            parent: 0,
         };
         let update = wire.live_update(99, &moving, 1.0);
         let blob = &update.object_data[0].object_data;

@@ -301,6 +301,11 @@ pub(crate) struct Body {
     colliding: bool,
     /// No physics actor: sitting on the ground. Later updates skip the command.
     seated: bool,
+    /// `ScenePresence.IsSatOnObject`: seated on a prim's sit target, so
+    /// `ParentID` is not zero and the physics actor is removed
+    /// (`RemoveFromPhysicalScene`, `SendSitResponse` 3519-3520). The tick, the
+    /// animator and a later `AgentUpdate` skip it as [`Self::seated`] does.
+    object_seat: bool,
     /// Away in another region. The record stays. The tick does not move it.
     child: bool,
     /// False until the arrival packet has sampled the pose. The tick does not
@@ -370,6 +375,7 @@ impl Body {
             physics_velocity: [0.0, 0.0, 0.0],
             colliding: false,
             seated: false,
+            object_seat: false,
             child: false,
             // Direct steps in tests have an actor. A login pose holds it.
             actor: true,
@@ -414,7 +420,7 @@ impl Body {
     /// What the animator reads now. The actor is the physics actor: none
     /// while sitting on the ground, away, or before the arrival.
     fn animator_inputs(&self, now_ms: u64) -> Inputs {
-        let actor = (!self.seated && !self.child && self.actor).then_some(Actor {
+        let actor = (!self.seated && !self.object_seat && !self.child && self.actor).then_some(Actor {
             flying: self.motion.flying,
             colliding: self.colliding,
             velocity_z: self.physics_velocity[2],
@@ -494,18 +500,32 @@ impl Body {
     /// `StandUp`: a ground sitter gets a new actor, not flying and not yet
     /// colliding. `STAND` is set either way.
     pub(crate) fn stand_up(&mut self) {
-        if self.seated {
+        if self.seated || self.object_seat {
             self.motion.flying = false;
             self.colliding = false;
         }
         self.motion.sit_ground = false;
         self.seated = false;
+        self.object_seat = false;
         self.animator.stand_up();
     }
 
-    /// `IsSitting`: on the ground here; nothing sits on an object yet.
+    /// `IsSitting` (`ScenePresence.cs` 1020): `SitGround || IsSatOnObject`.
     pub(crate) fn is_sitting(&self) -> bool {
-        self.motion.sit_ground
+        self.motion.sit_ground || self.object_seat
+    }
+
+    /// `IsSatOnObject`: seated on a prim's sit target. The frame sets this when
+    /// `HandleAgentSit` parents the avatar to a part and clears it on a stand,
+    /// a teleport or a removal.
+    pub(crate) fn set_object_seat(&mut self, seated: bool) {
+        self.object_seat = seated;
+    }
+
+    /// Whether the avatar sits on a prim, as `CreateAvatarUpdateBlock`'s
+    /// rotation rule reads (`!Flying && !IsSatOnObject`, 7438 and 7511).
+    pub(crate) fn sits_on_object(&self) -> bool {
+        self.object_seat
     }
 
     /// The physics actor. A view child has none. A login hold also has none
@@ -564,7 +584,7 @@ impl Body {
     /// `ScenePresence.Flying`: true only with a physics actor that flies. A
     /// ground sit, a child, and a pose the arrival has not sampled have no actor.
     pub(crate) fn flying(&self) -> bool {
-        self.motion.flying && self.actor && !self.seated && !self.child
+        self.motion.flying && self.actor && !self.seated && !self.object_seat && !self.child
     }
 
     /// The returning `UpdateAgent`, as `CopyFrom` stores it, then the flying
@@ -681,7 +701,7 @@ impl Body {
         self.motion.control_flags = update.control_flags;
         pose.control_flags = update.control_flags;
 
-        if self.seated {
+        if self.seated || self.object_seat {
             return;
         }
 
@@ -873,7 +893,7 @@ impl Body {
         dt: f32,
         now_ms: u64,
     ) {
-        if self.seated || self.child || !self.actor {
+        if self.seated || self.object_seat || self.child || !self.actor {
             return;
         }
         let step = crate::walk::integrate(
