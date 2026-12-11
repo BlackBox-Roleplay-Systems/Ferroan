@@ -600,12 +600,13 @@ fn the_module_section_matches_the_pin_recording() {
         .blocking_wait()
         .unwrap();
     // The start is answered at once and finished by the script thread's own
-    // scheduler loop (the section's sleeps park the first drive), so the
-    // answer only proves the start was accepted; the says below are the
-    // proof that state_entry ran and what it ran.
+    // scheduler loop, and the answer's park is this section's proof the open
+    // ran its body: the open's one-second sleep (LSLSystemAPI.cs 15509)
+    // parks the first drive ahead of the send's three seconds. The says
+    // below are the proof that state_entry ran and what it ran.
     assert!(
-        matches!(started, RegionScriptOutcome::Started { .. }),
-        "the section did not start: {started:?}"
+        matches!(started, RegionScriptOutcome::Started { sleep, .. } if sleep == 1.0),
+        "the section did not start with the open's one-second park: {started:?}"
     );
 
     // The open event: four marker lines and the channel say.
@@ -717,9 +718,12 @@ fn the_nomodule_section_matches_the_pin_recording() {
         .unwrap()
         .blocking_wait()
         .unwrap();
+    // The open returns without sleeping (15490), so the park is the send's
+    // three seconds (15523): a handler or trampoline that sleeps where the
+    // pin returns moves this number.
     assert!(
-        matches!(started, RegionScriptOutcome::Started { .. }),
-        "the section did not start: {started:?}"
+        matches!(started, RegionScriptOutcome::Started { sleep, .. } if sleep == 3.0),
+        "the no-module section did not start with the send's three-second park: {started:?}"
     );
 
     let mut all = Notes::default();
@@ -819,10 +823,12 @@ fn the_send_answer_rides_the_pump_as_a_type_three_event() {
         .blocking_wait()
         .unwrap();
     // As in the sections above, the start is answered before the sleeping
-    // first drive finishes; the says collected below carry the proof.
+    // first drive finishes; this script's only sleep is the send's three
+    // seconds (15523), so the park names it. The says collected below carry
+    // the rest of the proof.
     assert!(
-        matches!(started, RegionScriptOutcome::Started { .. }),
-        "the send script did not start: {started:?}"
+        matches!(started, RegionScriptOutcome::Started { sleep, .. } if sleep == 3.0),
+        "the send script did not start with its three-second park: {started:?}"
     );
 
     let mut all = Notes::default();
