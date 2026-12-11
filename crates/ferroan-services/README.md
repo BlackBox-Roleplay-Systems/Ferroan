@@ -150,7 +150,11 @@ use a type test, so a repeated `NAME` never reaches the service, while
 `GetRegionsByName` uses `ToString()`, so the same body arrives as the list's
 type name and the parser reads that as a host. `MAX` keeps its declared zero
 when it is absent or unparsable, and a `MAX` of 0 on an exact match asks the
-pin for `RemoveAt(-1)`, which is the bare failure document. Three bounds the
+pin for `RemoveAt(-1)`, which is the bare failure document. The three
+`!HasRegionName` branches read `GetDefaultRegions` (`GridService.cs` 776–790),
+and a URI that is valid without a region name has a host, so before P1.14 none
+of them is reachable; its `RegionOnline` filter and its `defregs[0]` refusal are
+covered by a store double rather than by the oracle. Three bounds the
 pin does not have report through [docs/LIMITS.md](../../docs/LIMITS.md):
 `grid.name-bytes` (8,192, the `NAME` before the parse) and `grid.search-max`
 (1,024, the `MAX`), beside the body's `http.query-bytes`; the reply rows carry

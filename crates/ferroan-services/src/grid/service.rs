@@ -27,8 +27,8 @@
 //   Source/OpenSim.Services.GridService/GridService.cs (RegisterRegion 235–400,
 //     RegionString 401, DeregisterRegion 414, GetNeighbours 446,
 //     GetRegionByUUID 483, GetRegionByHandle 492, GetRegionByPosition 505,
-//     GetRegionByName 527, GetRegionByURI 535, GetLocalRegionByName 585,
-//     GetLocalRegionByURI 592, GetRegionsByName 620, GetRegionsByURI 631,
+//     GetRegionByName 527, GetRegionByURI 535, GetLocalRegionByName 588,
+//     GetLocalRegionByURI 594, GetRegionsByName 622, GetRegionsByURI 633,
 //     RegionInfo2RegionData 745, RegionData2RegionInfo 760, GetDefaultRegions
 //     776, ParseFlags 1074)
 //   Source/OpenSim.Framework/Constants.cs (MaximumRegionSize 49)
@@ -787,13 +787,15 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
     /// rows that also carry `RegionOnline`, in the store's order. The `flags`
     /// cell is read through `row_flags`, as the pin's `Convert.ToInt32` does.
     ///
-    /// Nothing in this item reaches the `RegionOnline` filter. The three
-    /// callers are the `!HasRegionName` branches at 559, 615 and 662, and each
-    /// of them needs a URI that is valid without a region name, which means a
-    /// host — and a host is not local without a linker, so all three answer
-    /// before they get here. The method stays because the pin has it and P1.14
-    /// is what makes a host local; a test for the filter needs a store with a
-    /// process-wide instance, which `regions/tests.rs` holds in its own binary.
+    /// The six name lookups do not reach this. Each of their three
+    /// `!HasRegionName` branches (559, 615 and 662) needs a URI that is valid
+    /// without a region name, which means a host, and a host is not local
+    /// without a linker to ask whether it is this grid's, so all three answer
+    /// before they get here (D189). What reaches it is
+    /// `the_default_regions_are_the_online_default_rows_in_the_stores_order`,
+    /// which drives a store double: P1.14 is what makes a host local, and the
+    /// Null provider answers a flag list from the process-wide `Instance`,
+    /// which no test in this binary may install.
     async fn default_regions(&self, scope: Uuid) -> Result<Vec<GridRegion>, GridServiceError> {
         let mut regions = Vec::new();
         for row in self.store.get_default_regions(scope).await? {
@@ -870,7 +872,7 @@ fn row_flags(row: &RegionData, field: &'static str) -> Result<i32, GridServiceEr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::regions::NullRegionData;
+    use crate::regions::{NullRegionData, RegionFuture};
     use std::collections::BTreeMap;
 
     fn data(pairs: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {
@@ -1769,9 +1771,10 @@ mod tests {
     /// `RegionOnline` filter itself is not reachable from the six name lookups:
     /// `IsValid` is `HasHost | HasRegionName`, so the `!HasRegionName` branch at
     /// 559, 615 and 662 needs a URI with a host, and a host is not local
-    /// without a linker. What a test can reach is the refusal, and it is the
-    /// store's own rule rather than this method's: `shared()` would install a
-    /// process-wide map that another test in this binary may already hold.
+    /// without a linker. What this test can reach is the store's own rule rather
+    /// than this method's: `shared()` would install a process-wide map that
+    /// another test in this binary may already hold. The filter is reached
+    /// below, by a store that carries no global state.
     #[tokio::test]
     async fn the_default_regions_of_a_static_instance_refuse_as_the_pin_throws() {
         let service = svc(GridSettings {
@@ -1783,6 +1786,162 @@ mod tests {
             other => {
                 panic!("a static instance with no process instance must refuse, answered {other:?}")
             }
+        }
+    }
+
+    /// A store that answers one fixed list of rows and nothing else.
+    ///
+    /// `GridService` is generic over the store (253), so this double carries no
+    /// global state and no test in this binary can race it. The Null provider
+    /// cannot stand in: `get_flagged` (`regions/mod.rs` 747–751) answers a flag
+    /// list from the process-wide `Instance` unless the instance is a static
+    /// one, and installing a static instance here would race whichever test
+    /// already holds one.
+    ///
+    /// The seven methods beside `get_flagged` are unreachable from the two
+    /// tests below and answer the shape each provider answers when nothing
+    /// matched, so a path that reached one would read as an empty result
+    /// rather than as a panic.
+    struct FlaggedStore(Vec<Arc<RegionData>>);
+
+    impl RegionStore for FlaggedStore {
+        fn store(&self, _row: Arc<RegionData>) -> RegionFuture<'_, bool> {
+            Box::pin(async { Ok(false) })
+        }
+
+        fn get_by_id(
+            &self,
+            _region_id: Uuid,
+            _scope: Uuid,
+        ) -> RegionFuture<'_, Option<Arc<RegionData>>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_by_name<'a>(
+            &'a self,
+            _pattern: &'a str,
+            _scope: Uuid,
+        ) -> RegionFuture<'a, Option<Vec<Arc<RegionData>>>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_specific<'a>(
+            &'a self,
+            _name: &'a str,
+            _scope: Uuid,
+        ) -> RegionFuture<'a, Option<Arc<RegionData>>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_at(
+            &self,
+            _pos_x: i32,
+            _pos_y: i32,
+            _scope: Uuid,
+        ) -> RegionFuture<'_, Option<Arc<RegionData>>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_range(
+            &self,
+            _start_x: i32,
+            _start_y: i32,
+            _end_x: i32,
+            _end_y: i32,
+            _scope: Uuid,
+        ) -> RegionFuture<'_, Vec<Arc<RegionData>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn delete(&self, _region_id: Uuid) -> RegionFuture<'_, bool> {
+            Box::pin(async { Ok(false) })
+        }
+
+        /// The private `Get(int regionFlags, UUID ScopeID)`
+        /// (`MySQLRegionData.cs` 403): the rows whose `flags` cell carries the
+        /// requested bit, in the order the list was given.
+        fn get_flagged(
+            &self,
+            flag: RegionFlag,
+            _scope: Uuid,
+        ) -> RegionFuture<'_, Vec<Arc<RegionData>>> {
+            let bit = flag.as_bits();
+            Box::pin(async move {
+                Ok(self
+                    .0
+                    .iter()
+                    .filter(|row| row_flags(row, "flags").is_ok_and(|value| value & bit != 0))
+                    .cloned()
+                    .collect())
+            })
+        }
+    }
+
+    fn flagged_service(rows: Vec<Arc<RegionData>>) -> GridService<FlaggedStore, SystemClock> {
+        GridService::new(
+            Arc::new(FlaggedStore(rows)),
+            Arc::new(SystemClock),
+            GridSettings::default(),
+        )
+    }
+
+    /// `DefaultRegion` is 1 and `RegionOnline` is 4, so `5` is a default row
+    /// that is online, `1` one that is not and `4` an online row that is not a
+    /// default. The four rows are in the order the store was given them.
+    #[tokio::test]
+    async fn the_default_regions_are_the_online_default_rows_in_the_stores_order() {
+        let service = flagged_service(vec![
+            Arc::new(row(1, 1024, 4352, 256, "1", &[])),
+            Arc::new(row(2, 1024, 4352, 256, "5", &[])),
+            Arc::new(row(3, 1024, 4352, 256, "4", &[])),
+            Arc::new(row(4, 2048, 4352, 256, "5", &[])),
+        ]);
+
+        let regions = service
+            .default_regions(Uuid::nil())
+            .await
+            .expect("the double answers a list");
+        let names: Vec<Option<&str>> = regions
+            .iter()
+            .map(|region| region.region_name.as_deref())
+            .collect();
+        assert_eq!(
+            names,
+            vec![Some("Region 2"), Some("Region 4")],
+            "the DefaultRegion rows that also carry RegionOnline, in the store's order"
+        );
+
+        let first = service
+            .first_default(Uuid::nil())
+            .await
+            .expect("the double answers")
+            .expect("two online defaults are in the list");
+        assert_eq!(
+            first.region_name.as_deref(),
+            Some("Region 2"),
+            "defregs[0] is the first online default, not the first row the store holds"
+        );
+    }
+
+    /// An empty list is the pin's `defregs[0]` `ArgumentOutOfRangeException` and
+    /// not a null, which is why 559 and 615 carry no `defregs != null` guard and
+    /// why the refusal is an error rather than `Ok(None)`.
+    #[tokio::test]
+    async fn an_empty_default_list_is_the_refusal_and_not_a_null() {
+        let service = flagged_service(vec![Arc::new(row(1, 1024, 4352, 256, "4", &[]))]);
+
+        assert!(
+            service
+                .default_regions(Uuid::nil())
+                .await
+                .expect("the double answers a list")
+                .is_empty(),
+            "the one row is online but is not a DefaultRegion"
+        );
+
+        match service.first_default(Uuid::nil()).await {
+            Err(GridServiceError::NoDefaultRegion) => {}
+            other => panic!("an empty list is the pin's refusal, answered {other:?}"),
         }
     }
 }
