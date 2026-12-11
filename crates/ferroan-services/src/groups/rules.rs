@@ -52,6 +52,8 @@
 //! caller at the pin — `IsMember` (82) and `RoleExists` (91) — and are not
 //! ported; `docs/found/Q33e.md` records both.
 
+use std::sync::Arc;
+
 use uuid::Uuid;
 
 use super::model::{GroupData, RoleData, RoleMembershipData, omv_uuid, parse_u64};
@@ -164,14 +166,17 @@ pub fn powers_of(held: &[RoleMembershipData], roles: &[RoleData], owner_role_id:
 /// three reads `GroupRules.For` makes. The owners role id, the group's role
 /// list and the held role ids are what the write paths' rules read; the role
 /// list is kept because `ForOther` (71-77) reuses the list `For` already read
-/// instead of reading it again. The two members that would read it for their
-/// own answer (`IsMember` 82 and `RoleExists` 91) have no caller at the pin.
+/// instead of reading it again — behind an `Arc` where C# shares the array
+/// reference, because a `BAN` runs `ForOther` once per entry and the pin's
+/// sharing copies nothing per entry. The two members that would read it for
+/// their own answer (`IsMember` 82 and `RoleExists` 91) have no caller at the
+/// pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rules {
     exists: bool,
     group_id: Uuid,
     owner_role_id: Uuid,
-    roles: Vec<RoleData>,
+    roles: Arc<[RoleData]>,
     held: Vec<Uuid>,
     powers: u64,
 }
@@ -193,7 +198,7 @@ impl Rules {
                 false,
                 group_id,
                 Uuid::nil(),
-                Vec::new(),
+                Arc::from(Vec::new()),
                 Vec::new(),
                 0,
             ));
@@ -216,7 +221,7 @@ impl Rules {
             true,
             group_id,
             owner_role_id,
-            roles,
+            Arc::from(roles),
             held.iter().map(|entry| entry.role_id).collect(),
             powers,
         ))
@@ -258,7 +263,7 @@ impl Rules {
         exists: bool,
         group_id: Uuid,
         owner_role_id: Uuid,
-        roles: Vec<RoleData>,
+        roles: Arc<[RoleData]>,
         held: Vec<Uuid>,
         powers: u64,
     ) -> Self {
