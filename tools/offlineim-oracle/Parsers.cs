@@ -174,11 +174,17 @@ static class Parsers
     // answer to all of them. The rest put a child under a string, a byte, a
     // byte array and the position, at one and two levels deep, and three put a
     // child beside or inside the position's own elements: an unknown one is
-    // skipped, a wrapped axis value is not text. The last two are not about a
-    // child at all but about an element written twice, the one shape this group
-    // did not reach: `decode` keeps the first occurrence of a field at depth two
-    // and the last of an axis at depth three, and nothing recorded said which of
-    // the two the serializer does.
+    // skipped, a wrapped axis value is not text. The thirteenth and fourteenth
+    // are not about a child at all but about an element written twice, the one
+    // shape this group did not reach: `decode` keeps the first occurrence of a
+    // field at depth two and the first of an axis at depth three, which is what
+    // the recording says the serializer does with both. The last two are the
+    // namespaced pair the second self-review pass of 11 December asked for: the
+    // serializer's members carry no namespace, so a namespaced `<m:message>` or
+    // `<m:X>` is an element it has no member for and skips with its subtree,
+    // while `decode` read these by local name alone. The prefixes are declared
+    // inline so the documents stay well-formed and the recording carries the
+    // namespace mismatch and not a parse error.
     static readonly string[] NestedDocuments =
     {
         "<message>first</message>",
@@ -195,6 +201,8 @@ static class Parsers
         "<Position><X>1</X><Unknown><b>2</b></Unknown><Y>0</Y><Z>0</Z></Position>",
         "<Position><X>1</X><X>2</X><Y>0</Y><Z>0</Z></Position>",
         "<message>first</message><message>second</message>",
+        "<m:message xmlns:m=\"urn:offlineim-probe\">x</m:message>",
+        "<Position><m:X xmlns:m=\"urn:offlineim-probe\">1</m:X><Y>0</Y><Z>0</Z></Position>",
     };
 
     // The code points and the texts the pinned writer refuses, normalizes and

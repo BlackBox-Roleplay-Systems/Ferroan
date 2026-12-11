@@ -849,7 +849,13 @@ pub(crate) fn decode(text: &str) -> Result<StoredMessage, DecodeFailure> {
                         axes = false;
                         current.clear();
                         match FIELDS.iter().position(|key| *key == name.local_name) {
-                            Some(index) if !seen[index] => {
+                            // The namespace check is what makes this arm the
+                            // "first *unqualified* occurrence" the doc above
+                            // states: the serializer's members carry no
+                            // namespace, so `<m:message>` is an element it has
+                            // no member for and skips, and a namespaced name
+                            // takes the same route as an unknown one.
+                            Some(index) if !seen[index] && name.namespace.is_none() => {
                                 seen[index] = true;
                                 field = Some(index);
                                 // `assign` leaves this field alone and its three
@@ -858,8 +864,9 @@ pub(crate) fn decode(text: &str) -> Result<StoredMessage, DecodeFailure> {
                                 // field, which the serializer skips.
                                 axes = name.local_name == "Position";
                             }
-                            // An unknown element, or a field already read: the
-                            // serializer skips the whole subtree.
+                            // An unknown element, a namespaced one, or a field
+                            // already read: the serializer skips the whole
+                            // subtree.
                             _ => skip = Some(depth),
                         }
                     }
@@ -868,7 +875,12 @@ pub(crate) fn decode(text: &str) -> Result<StoredMessage, DecodeFailure> {
                             .iter()
                             .position(|axis| *axis == name.local_name)
                         {
-                            Some(index) if !seen_axis[index] => {
+                            // The same namespace check as depth two: the
+                            // serializer reads `Position` as one complex type
+                            // whose members are unqualified, so `<m:X>` is an
+                            // element its reader has no member for and skips,
+                            // and the axes around it still arrive.
+                            Some(index) if !seen_axis[index] && name.namespace.is_none() => {
                                 seen_axis[index] = true;
                                 axis = Some(index + 1);
                                 current.clear();
@@ -1346,11 +1358,12 @@ mod tests {
     }
 
     /// What `decode` reads back for a stored document whose field holds a child
-    /// element. The pinned serializer refuses every one of them but the three
-    /// controls and the two `Position` cases its generated reader skips, and the
-    /// refusal is what keeps the whole set in place: `GetMessages` decodes the
-    /// set before it deletes it, so a document read with a field silently
-    /// dropped is delivered and the rows go.
+    /// element, beside the repeated and the namespaced shapes. The pinned
+    /// serializer refuses every one of them but the three controls, the two
+    /// `Position` cases and the two namespaced ones its generated reader skips,
+    /// and the refusal is what keeps the whole set in place: `GetMessages`
+    /// decodes the set before it deletes it, so a document read with a field
+    /// silently dropped is delivered and the rows go.
     #[test]
     fn nested_documents_match_the_pin() {
         let parsers = parsers();
@@ -1366,17 +1379,26 @@ mod tests {
                 continue;
             }
             let message = decoded.unwrap_or_else(|error| panic!("{input:?}: {error}"));
-            // `<null>` is a field the document does not carry, which the port
-            // holds at its default; the recorded text is only compared where the
-            // pinned call produced one.
+            // `<null>` is the pin having produced no text for the field — the
+            // document does not carry it, or carries it in a shape the
+            // serializer skips — and the comparison runs in both directions:
+            // the port must hold its default wherever the pin read nothing, or
+            // a field read by local name alone would slip past the case the
+            // namespace guard exists for. `<m:message>` is that case, and the
+            // mutant that drops the guard reads it.
             for (key, actual) in [
                 ("message", message.message.as_str()),
                 ("fromAgentName", message.from_agent_name.as_str()),
             ] {
-                if let Some(expected) = recorded(case, key)
-                    && expected != "<null>"
-                {
-                    assert_eq!(actual, expected, "{input:?} {key}");
+                match recorded(case, key) {
+                    Some(expected) if expected != "<null>" => {
+                        assert_eq!(actual, expected, "{input:?} {key}");
+                    }
+                    Some(_) => assert!(
+                        actual.is_empty(),
+                        "{input:?} {key}: the pin produced no text and the port read {actual:?}"
+                    ),
+                    None => {}
                 }
             }
             assert_eq!(
