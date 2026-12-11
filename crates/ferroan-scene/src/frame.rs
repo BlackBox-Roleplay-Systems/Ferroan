@@ -1545,7 +1545,10 @@ struct Scene {
     fly_slow: bool,
     /// `ScenePresence.LegacySitOffsets` (182), read from the scene at 1205: the
     /// legacy sit pose lifts the seat by a fixed 0.05, the other by the avatar's
-    /// height. True unless the region installs the stored value (Q198a).
+    /// height. The pin reads `[Startup] LegacySitOffsets` into its scene field
+    /// (`Scene.cs` 985) over a true default (236); no region installs a stored
+    /// value here yet, so this holds the shipped default, and a region setting
+    /// the key false gets the pin's non-legacy lift and not this (D204).
     legacy_sit_offsets: bool,
     /// Each part UUID whose sit target an avatar claimed
     /// (`SceneObjectPart.SitTargetAvatar`, set by `AddSittingAvatar`
