@@ -6714,6 +6714,22 @@ impl Scene {
         self.send_sit_response(agent, &linkset, clicked, offset);
     }
 
+    /// Whether this part's seat claim still binds. The pin's explicit-sit
+    /// condition reads the part's live sit-target owner (`ScenePresence.cs`
+    /// 3503, `part.IsSitTargetSet && part.SitTargetAvatar.IsZero()`), and a
+    /// departing sitter's owner goes with the departure: `Scene.RemoveClient`
+    /// stands a seated avatar up (`Scene.cs` 4060-4062), `StandUp` releases
+    /// the part (`ScenePresence.cs` 3420-3423) and `RemoveSittingAvatar`
+    /// zeroes `SitTargetAvatar` (`SceneObjectPart.cs` 5896-5897). A Ferroan
+    /// claim whose owner is no longer a presence is the same stale state, so
+    /// this read treats it as free; the entry itself stays until Q199 releases
+    /// it at the departure (D203).
+    fn sit_claim_active(&self, part: Uuid) -> bool {
+        self.sit_claims
+            .get(&part)
+            .is_some_and(|owner| self.presences.contains_key(owner))
+    }
+
     /// `SendSitResponse` (3483-3567): find the seat in the clicked part's
     /// linkset, check the sit active range, answer the viewer with the
     /// `AvatarSitResponse`, then run [`Self::seat_avatar`], the `HandleAgentSit`
@@ -6731,7 +6747,7 @@ impl Scene {
         for part in linkset {
             parts.push(crate::sit::SitPart {
                 part,
-                claimed: self.sit_claims.contains_key(&part.uuid),
+                claimed: self.sit_claim_active(part.uuid),
             });
         }
         let Some(target) = parts.iter().position(|part| part.part.local_id == clicked) else {
@@ -6767,7 +6783,7 @@ impl Scene {
         // false — as the pin's BasicPhysics run does, the base
         // `PhysicsScene.SitAvatar` returning 0 (380-383) — leaving the 10 m
         // check (3513) and the height fallback (3516).
-        let explicit = part.sit_target_active && !self.sit_claims.contains_key(&part.uuid);
+        let explicit = part.sit_target_active && !self.sit_claim_active(part.uuid);
         let engine_world = if explicit {
             None
         } else {
@@ -13923,6 +13939,159 @@ mod tests {
         assert!(avatar.body.sits_on_object());
     }
 
+    /// Q198a: a claim whose owner departed does not bind the next sitter. The
+    /// pin releases the sit-target owner with the departure (`Scene.cs`
+    /// 4060-4062 stands a seated avatar up, `ScenePresence.cs` 3420-3423 and
+    /// `SceneObjectPart.cs` 5896-5897 release the part), so the explicit-sit
+    /// read at `ScenePresence.cs` 3503 never sees a departed owner. A
+    /// Ferroan claim does stay in the map until Q199 releases it (D203), so
+    /// [`Scene::sit_claim_active`] treats a departed owner as free at the sit:
+    /// the next sitter takes the explicit branch — the response names the
+    /// part's sit target, not the requested offset — and the claim is
+    /// replaced with the new owner.
+    #[test]
+    fn a_departed_sitters_claim_does_not_bind_the_next_sitter() {
+        let seat_uuid = Uuid::from_u128(0x7198_000e);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let first = Uuid::from_u128(7215);
+        let second = Uuid::from_u128(7216);
+        let first_feed = open_stored_viewer(&mut scene, first);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent: first,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = first_feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent: first,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = first_feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the first sit answers and seats");
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the first sit response, got {:?}", packets[0]);
+        };
+        for (value, expected) in response
+            .sit_transform
+            .sit_position
+            .to_array()
+            .iter()
+            .zip([0.0, 0.0, 1.0])
+        {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the free target seats on the sit target, {value}, expected {expected}"
+            );
+        }
+        assert_eq!(scene.sit_claims.get(&seat_uuid), Some(&first));
+
+        // The departure: the pin's `RemoveClient` path. The claim entry stays
+        // until Q199 releases it (D203); the sit reads must not bind it.
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Remove {
+                agent: first,
+                owner: None,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert!(!scene.presences.contains_key(&first));
+        assert_eq!(
+            scene.sit_claims.get(&seat_uuid),
+            Some(&first),
+            "the departed owner's entry stays until Q199 (D203)"
+        );
+
+        // The next sitter takes the explicit branch: the response names the
+        // part's sit target. A stale claim would divert to the engine branch,
+        // whose response keeps the requested offset [0, 0, 0].
+        let second_feed = open_stored_viewer(&mut scene, second);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent: second,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = second_feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent: second,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = second_feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the second sit answers and seats");
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the second sit response, got {:?}", packets[0]);
+        };
+        for (value, expected) in response
+            .sit_transform
+            .sit_position
+            .to_array()
+            .iter()
+            .zip([0.0, 0.0, 1.0])
+        {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the departed claim must not divert the explicit branch, {value}, expected {expected}"
+            );
+        }
+        assert_eq!(
+            scene.sit_claims.get(&seat_uuid),
+            Some(&second),
+            "the seat is claimed by the sitter who holds it"
+        );
+        let avatar = scene.presences.get(&second).unwrap();
+        assert_eq!(avatar.seat.as_ref().map(|seat| seat.part), Some(seat_uuid));
+    }
+
     /// Q198a: a request on the part the avatar already sits on is the pin's
     /// no-op (`ScenePresence.cs` 3588-3589): nothing goes out and the seat is
     /// untouched.
@@ -14159,6 +14328,74 @@ mod tests {
                 "seat offset {value}, expected {expected}"
             );
         }
+    }
+
+    /// Q198a: the seated block keeps the tilted seat rotation. The
+    /// `CreateAvatarUpdateBlock` rotation keeps X and Y only while the avatar
+    /// flies or sits on an object (7438 and 7511), and `block_rotation`
+    /// zeroes them for a standing avatar; a 90° pitch sit target makes the
+    /// seated block's X term visible, so the keep-term is the difference
+    /// between the target's tilt and a yaw-only block.
+    #[test]
+    fn the_seated_block_keeps_the_tilted_seat_rotation() {
+        let seat_uuid = Uuid::from_u128(0x7198_000f);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        // 90° pitch: X survives the block only while the seat holds it.
+        part.sit_target_rotation = [0.7071, 0.0, 0.0, 0.7071];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7217);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+        let AvatarPacket::Full(full) = &packets[1] else {
+            panic!("expected the seated block, got {:?}", packets[1]);
+        };
+        for (value, expected) in full.rotation.iter().zip([0.7071, 0.0, 0.0, 0.7071]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the seated block keeps the seat tilt, {value}, expected {expected}"
+            );
+        }
+        assert!(scene.presences.get(&agent).unwrap().body.sits_on_object());
     }
 
     /// Q198a: a refused sit reaches nobody else. The scripted-sit-only
