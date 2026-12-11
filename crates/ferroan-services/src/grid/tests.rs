@@ -667,6 +667,23 @@ async fn open_accepts_the_pins_get_boolean_spellings() {
     }
 }
 
+/// The other half of the D201 ruling: `open.rs` reads
+/// `AllowHypergridMapSearch` the pin's way and then drops it, so a
+/// well-formed `true` warns and opens and a well-formed `false` opens
+/// without warning. The refusal test above names the ruling in its
+/// comment; this test is that comment's promise, asserted.
+#[tokio::test]
+async fn open_accepts_a_true_allow_hypergrid_map_search() {
+    for value in ["true", "TRUE", " true ", "false"] {
+        let mut config = null_open_config();
+        config.set("GridService", "AllowHypergridMapSearch", value);
+        assert!(
+            GridHttp::open(&config).await.is_ok(),
+            "AllowHypergridMapSearch={value:?} is the pin's boolean but refused here"
+        );
+    }
+}
+
 #[tokio::test]
 async fn open_refuses_https_main() {
     let mut config = null_open_config();
