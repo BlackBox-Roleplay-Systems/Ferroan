@@ -118,7 +118,7 @@ pub trait IarFolderContents {
 }
 
 /// `SendBulkUpdateInventoryFolder` (2692–2719) for one loaded folder: the
-/// packets its walk sends, in the pin's order — the recursion first, then
+/// packets its walk sends, in the pin's order — the walk first, then
 /// whatever blocks it left unflushed as one final packet with empty item
 /// data. `transaction` is the one every packet carries; the pin draws
 /// `UUID.Random()` per node when the console command passes none.
@@ -146,36 +146,49 @@ pub fn folder_packets(
     packets
 }
 
-/// `SendBulkUpdateInventoryFolderRecursive` (2726–2780), line for line.
+/// `SendBulkUpdateInventoryFolderRecursive` (2726–2780)'s visit order and
+/// block rules, on an explicit stack. The pin recurses natively; the folder
+/// chain it walks can be as deep as `iar.load-folders` allows — 65,536
+/// folders — and a recursion that deep overflows the drive's task stack, so
+/// the port visits the same folders in the same order — depth-first,
+/// subfolders in storage order, items taken from the END — without the
+/// native depth. A collection that names a folder already read ends the
+/// walk where the cycle closes: the drive's collections are read once
+/// (`WalkTree`'s remove-on-read), and the repeat read finds none, where the
+/// pin's recursion stack-overflows.
 fn walk(
     agent: Uuid,
     transaction: Uuid,
-    folder: &PushFolder,
+    root: &PushFolder,
     contents: &mut impl IarFolderContents,
     blocks: &mut Vec<msgs::bulk_update_inventory::FolderData>,
     packets: &mut Vec<msgs::BulkUpdateInventory>,
 ) {
-    blocks.push(folder_block(folder));
+    let mut stack = vec![root.clone()];
+    while let Some(folder) = stack.pop() {
+        blocks.push(folder_block(&folder));
 
-    let got = contents.folder_content(agent, folder.id);
-    let mut items = got.items;
-    let subfolders = got.folders;
+        let got = contents.folder_content(agent, folder.id);
+        let mut items = got.items;
 
-    while !items.is_empty() {
-        let send = items.len().min(MAX_ITEMS_PER_PACKET);
-        // The pin removes from the end of the list, so the first block of
-        // the packet is the last item.
-        let taken: Vec<_> = items.iter().rev().take(send).map(item_block).collect();
-        packets.push(packet(agent, transaction, std::mem::take(blocks), taken));
-        items.truncate(items.len() - send);
-        // The next items packet, if any, carries just this folder.
-        if !items.is_empty() {
-            blocks.push(folder_block(folder));
+        while !items.is_empty() {
+            let send = items.len().min(MAX_ITEMS_PER_PACKET);
+            // The pin removes from the end of the list, so the first block of
+            // the packet is the last item.
+            let taken: Vec<_> = items.iter().rev().take(send).map(item_block).collect();
+            packets.push(packet(agent, transaction, std::mem::take(blocks), taken));
+            items.truncate(items.len() - send);
+            // The next items packet, if any, carries just this folder.
+            if !items.is_empty() {
+                blocks.push(folder_block(&folder));
+            }
         }
-    }
 
-    for subfolder in &subfolders {
-        walk(agent, transaction, subfolder, contents, blocks, packets);
+        // Depth-first in the pin's order: the reversed push leaves the first
+        // subfolder on top, and its whole subtree is visited before the next.
+        for subfolder in got.folders.into_iter().rev() {
+            stack.push(subfolder);
+        }
     }
 }
 
@@ -543,6 +556,53 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![empty.id],
             "the empty folder's block waits for the flush"
+        );
+    }
+
+    /// The pin recurses natively; a chain as deep as `iar.load-folders`
+    /// allows — 65,536 folders — would overflow the drive's task stack
+    /// there. The explicit stack walks the same tree: depth-first, no items
+    /// anywhere to take, so one flush packet carries every level's block,
+    /// deepest last.
+    #[test]
+    fn a_chain_as_deep_as_the_load_cap_walks_without_overflowing() {
+        const DEPTH: u128 = 65_536;
+        struct Chain;
+        impl IarFolderContents for Chain {
+            fn folder_content(&mut self, _agent: Uuid, folder: Uuid) -> FolderContents {
+                let level = folder.as_u128();
+                if level >= DEPTH {
+                    return FolderContents::default();
+                }
+                FolderContents {
+                    items: Vec::new(),
+                    folders: vec![PushFolder {
+                        id: Uuid::from_u128(level + 1),
+                        parent: folder,
+                        type_: -1,
+                        name: "Level".to_owned(),
+                    }],
+                }
+            }
+        }
+        let root = PushFolder {
+            id: Uuid::from_u128(1),
+            parent: Uuid::nil(),
+            type_: -1,
+            name: "Root".to_owned(),
+        };
+        let packets = folder_packets(Uuid::from_u128(9), &root, &mut Chain, Uuid::from_u128(77));
+        assert_eq!(packets.len(), 1, "no items anywhere: one flush packet");
+        assert_eq!(
+            packets[0].folder_data.len(),
+            DEPTH as usize,
+            "every level's block waits for the flush"
+        );
+        assert_eq!(packets[0].folder_data[0].folder_id, root.id);
+        assert_eq!(
+            packets[0].folder_data[DEPTH as usize - 1].folder_id,
+            Uuid::from_u128(DEPTH),
+            "the deepest level's block is last"
         );
     }
 

@@ -30,6 +30,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ferroan_client::CapsRegistry;
+use ferroan_diag::{IAR_WALK_FOLDERS, Kind, refuse};
 use ferroan_scene::TerrainFrame;
 use ferroan_scene::iar::{
     FolderContents, IarFolderContents, LoadedNode, NodeKind, PushFolder, PushItem, folder_packets,
@@ -152,11 +153,20 @@ async fn push_folder_node(
             return false;
         }
     };
-    let mut tree = match fetch_tree(inventory, agent, node.id).await {
+    let mut tree = match fetch_tree(inventory, agent, node.id, MAX_WALK_FOLDERS).await {
         Ok(tree) => tree,
-        Err(error) => {
+        Err(FetchTreeError::Service(error)) => {
             tracing::warn!(
                 "ferroan-region: the inventory service failed reading the walk of loaded folder {id} of {agent}: {error}",
+                id = node.id
+            );
+            return false;
+        }
+        Err(FetchTreeError::TooManyFolders) => {
+            // `refuse` has already reported `iar.walk-folders`; the push
+            // fails as the service failure does, without a partial walk.
+            tracing::warn!(
+                "ferroan-region: the walk of loaded folder {id} of {agent} passed the folder ceiling and was not posted",
                 id = node.id
             );
             return false;
@@ -184,7 +194,8 @@ async fn fetch_tree(
     inventory: &InventoryClient,
     agent: Uuid,
     root: Uuid,
-) -> Result<WalkTree, InventoryError> {
+    max_folders: usize,
+) -> Result<WalkTree, FetchTreeError> {
     let mut contents: HashMap<Uuid, FolderContents> = HashMap::new();
     let mut pending = vec![root];
     while let Some(folder) = pending.pop() {
@@ -199,15 +210,51 @@ async fn fetch_tree(
             // The pin's walk dereferences a null collection and throws;
             // the drive fails the folder's push instead of sending a
             // partial walk.
-            return Err(InventoryError::Reply);
+            return Err(FetchTreeError::Service(InventoryError::Reply));
         };
         pending.extend(collection.folders.iter().map(|sub| sub.id));
         contents.insert(folder, folder_contents(&collection));
+        if contents.len() > max_folders {
+            // The service is outside input: a chain of new folder ids could
+            // go on forever, and the drive reads the whole tree before the
+            // walk starts. Past the ceiling the push fails as the
+            // null-collection refusal does, after the id reports once.
+            refuse(
+                IAR_WALK_FOLDERS,
+                Kind::Hard,
+                max_folders as u64,
+                contents.len() as u64,
+                "iar",
+            );
+            return Err(FetchTreeError::TooManyFolders);
+        }
     }
     Ok(WalkTree { contents })
 }
 
+/// The largest folder count one walk collects: the same value as
+/// `iar.load-folders`, the most folders a single IAR load can place, so a
+/// walk of a legitimately loaded tree never reaches it. One row in
+/// `docs/LIMITS.md` (`iar.walk-folders`).
+const MAX_WALK_FOLDERS: usize = 65_536;
+
+/// Why a walk's collection fetch stopped.
+#[derive(Debug)]
+enum FetchTreeError {
+    /// The service failed the read.
+    Service(InventoryError),
+    /// The service named more folders than the ceiling allows.
+    TooManyFolders,
+}
+
+impl From<InventoryError> for FetchTreeError {
+    fn from(error: InventoryError) -> Self {
+        FetchTreeError::Service(error)
+    }
+}
+
 /// The fetched collections behind the walk's synchronous read.
+#[derive(Debug)]
 struct WalkTree {
     contents: HashMap<Uuid, FolderContents>,
 }
@@ -217,10 +264,13 @@ impl IarFolderContents for WalkTree {
         match self.contents.remove(&folder) {
             Some(contents) => contents,
             None => {
-                // The fetch covers every folder the walk can reach; a read
-                // outside that set is a drive bug, and the walk continues
-                // with the empty collection rather than panicking in the
-                // frame's caller.
+                // Every folder the fetch covered reads once — the
+                // collection is removed as it is read — so a second read
+                // of the same id is either a cycle closing (the pin's
+                // native recursion stack-overflows there) or a read
+                // outside the fetched set, a drive bug. Either way the
+                // walk continues with the empty collection rather than
+                // panicking in the frame's caller.
                 tracing::warn!(
                     "ferroan-region: the walk read folder {folder}, which the fetch did not cover"
                 );
@@ -580,8 +630,9 @@ mod tests {
         mock: Arc<MockInventory>,
     }
 
-    async fn harness(attach_owner: bool) -> (Harness, String) {
-        let mock = Arc::new(served_tree());
+    /// The mock `xinventory` service on a loopback port — the harness and
+    /// the collection tests both need it without the frame.
+    async fn serve_mock(mock: Arc<MockInventory>) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let route_mock = Arc::clone(&mock);
@@ -603,6 +654,12 @@ mod tests {
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
+        base
+    }
+
+    async fn harness(attach_owner: bool) -> (Harness, String) {
+        let mock = Arc::new(served_tree());
+        let base = serve_mock(Arc::clone(&mock)).await;
 
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let feed = frame.new_feed();
@@ -931,5 +988,105 @@ mod tests {
             0,
             "the drive read the service for a child agent"
         );
+    }
+
+    /// The collection ceiling: a service naming more folders than the
+    /// ceiling allows fails the folder's push instead of fetching without
+    /// end. The test injects a small ceiling; the drive's own call passes
+    /// [`MAX_WALK_FOLDERS`].
+    #[tokio::test]
+    async fn a_service_naming_past_the_folder_ceiling_fails_the_walk() {
+        // A chain of ten folders, each naming the next.
+        let mut served = HashMap::new();
+        for step in 0..10u128 {
+            let id = Uuid::from_u128(0x684_0000 + step);
+            let parent = if step == 0 {
+                Uuid::nil()
+            } else {
+                Uuid::from_u128(0x684_0000 + step - 1)
+            };
+            let subfolders: Vec<InvFolder> = if step + 1 < 10 {
+                vec![InvFolder {
+                    id: Uuid::from_u128(0x684_0000 + step + 1),
+                    parent_id: id,
+                    name: format!("Chain{}", step + 1),
+                    type_code: -1,
+                    version: 0,
+                    owner: agent(),
+                }]
+            } else {
+                Vec::new()
+            };
+            served.insert(
+                id,
+                Served {
+                    folder: InvFolder {
+                        id,
+                        parent_id: parent,
+                        name: format!("Chain{step}"),
+                        type_code: -1,
+                        version: 0,
+                        owner: agent(),
+                    },
+                    items: Vec::new(),
+                    subfolders,
+                },
+            );
+        }
+        let mock = Arc::new(MockInventory {
+            served,
+            loose: None,
+            calls: Mutex::new(Vec::new()),
+            count: AtomicUsize::new(0),
+        });
+        let base = serve_mock(mock).await;
+        let client = client(&base);
+        let root = Uuid::from_u128(0x684_0000);
+
+        let tree = fetch_tree(&client, agent(), root, 2).await;
+        assert!(
+            matches!(tree, Err(FetchTreeError::TooManyFolders)),
+            "a chain past the ceiling fails the walk instead of fetching it whole: {tree:?}"
+        );
+
+        let tree = fetch_tree(&client, agent(), root, 99).await.unwrap();
+        assert_eq!(
+            tree.contents.len(),
+            10,
+            "under the ceiling the whole chain is collected"
+        );
+    }
+
+    /// A collection that names a folder already read: the pin's native
+    /// recursion stack-overflows there; the drive's read-once collections
+    /// end the walk where the cycle closes, and the repeat read finds none.
+    #[test]
+    fn a_collection_that_names_itself_ends_the_walk() {
+        let x = PushFolder {
+            id: Uuid::from_u128(0x685_0001),
+            parent: Uuid::nil(),
+            type_: -1,
+            name: "X".to_owned(),
+        };
+        let mut contents = HashMap::new();
+        contents.insert(
+            x.id,
+            FolderContents {
+                items: Vec::new(),
+                folders: vec![x.clone()],
+            },
+        );
+        let mut tree = WalkTree { contents };
+        let packets = folder_packets(Uuid::from_u128(9), &x, &mut tree, Uuid::from_u128(77));
+        assert_eq!(packets.len(), 1, "one flush packet");
+        assert_eq!(
+            packets[0].folder_data.len(),
+            2,
+            "the cycle's block rides twice"
+        );
+        for block in &packets[0].folder_data {
+            assert_eq!(block.folder_id, x.id);
+        }
+        assert!(tree.contents.is_empty(), "the collection was read once");
     }
 }

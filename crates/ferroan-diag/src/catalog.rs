@@ -92,6 +92,8 @@ pub const IAR_ITEM_BYTES: &str = "iar.item-bytes";
 pub const IAR_LINK_BYTES: &str = "iar.link-bytes";
 /// The bytes one `http` or `https` fetch of an IAR load path retains.
 pub const IAR_FETCH_BYTES: &str = "iar.fetch-bytes";
+/// The folders one client-update walk collects from the inventory service.
+pub const IAR_WALK_FOLDERS: &str = "iar.walk-folders";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";
