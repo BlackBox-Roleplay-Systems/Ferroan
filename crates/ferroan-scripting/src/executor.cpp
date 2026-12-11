@@ -2856,10 +2856,13 @@ int ll_get_free_urls(lua_State *L) {
     return 1;
 }
 
-// llReleaseURL (LSLSystemAPI.cs 15415-15419): the shim pops one string
+// llReleaseURL (LSLSystemAPI.cs 15411-15415): the shim pops one string
 // (SyscallShim.cs 4421-4428) and the missing module returns (the pin's
 // `urlMod?.ReleaseURL`). The argument is bounded before the bridge sees
-// it; the module bounds the URL itself before it copies or looks it up.
+// it; over the bound it is the pin's lookup-miss no-op, never a fault:
+// the module's own URL bound is orders of magnitude smaller than the
+// executor's, so its map can never hold a URL over either. The module
+// bounds the URL itself before it copies or looks it up.
 int ll_release_url(lua_State *L) {
     StartRecord *record = url_record(L);
     if (record == nullptr) {
@@ -2870,8 +2873,23 @@ int ll_release_url(lua_State *L) {
     }
     size_t url_len = 0;
     const char *url = lua_tolstring(L, 1, &url_len);
-    if (url == nullptr || url_len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+    if (url == nullptr) {
         luaL_error(L, "llReleaseURL: argument is not a usable string");
+    }
+    if (url_len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        // The pin's ReleaseURL has no failure path at all: it trims the
+        // argument, misses and returns (UrlModule.cs 354-377), and a URL
+        // over the executor's bound is far over the module's own 8 KiB URL
+        // bound, so the map can never hold it - the pin's answer is the
+        // lookup-miss no-op, and url_host.rs's release says the same. The
+        // bridge is not reached: the chunk bound is the FFI's own argument
+        // bound. No running script can hand over such an argument - the
+        // VM's own memory stop (the pin's MemoryInfo.MAX_MEMORY, the same
+        // 131,072 bytes as MEMORY_LIMIT_BYTES) faults the growth first -
+        // so this branch guards the boundary against a restored payload,
+        // which the 8 MiB state cap admits, and answers it the way the pin
+        // answers every length: a miss no-op, the script surviving.
+        return 0;
     }
     if (record->bridge.user == nullptr) {
         return 0;

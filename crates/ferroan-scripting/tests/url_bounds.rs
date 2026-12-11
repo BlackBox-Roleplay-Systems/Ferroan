@@ -428,7 +428,11 @@ fn a_release_argument_that_is_not_text_reaches_the_module_and_no_ops() {
     // The module saw the argument — the lone unit's three-byte encoding
     // crossed the bridge as three replacement characters, one per byte
     // that fails the strict validation — and its lookup missed, so nothing
-    // was released: the pin's observable no-op.
+    // was released: the pin's observable no-op. An argument over the
+    // executor's chunk bound never reaches this bridge at all — no running
+    // script can build one, the VM's own memory stop faulting the growth
+    // first — and the C side answers that case the pin answers every
+    // length: the miss no-op, the script surviving.
     assert_eq!(
         *host.releases.lock().unwrap(),
         vec!["\u{FFFD}\u{FFFD}\u{FFFD}".to_owned()]
