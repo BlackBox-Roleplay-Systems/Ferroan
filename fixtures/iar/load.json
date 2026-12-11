@@ -10688,10 +10688,10 @@
     },
     {
       "name": "windows-path",
-      "path": "C:\\Users\\x.iar",
+      "path": "C:\\Users\\example\\x.iar",
       "kind": "error",
       "error_type": "System.IO.DirectoryNotFoundException",
-      "error_message": "Could not find a part of the path \u0027{scratch}/C:/Users/x.iar\u0027.",
+      "error_message": "Could not find a part of the path \u0027{scratch}/C:/Users/example/x.iar\u0027.",
       "server": []
     },
     {

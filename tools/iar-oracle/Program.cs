@@ -2897,7 +2897,7 @@ static class SourceList
         ("plain-missing", _ => "no-such-file.iar"),
         ("rooted-missing", _ => "/no-such-rooted-file.iar"),
         ("empty-path", _ => ""),
-        ("windows-path", _ => @"C:\Users\x.iar"),
+        ("windows-path", _ => @"C:\Users\example\x.iar"),
         // The file scheme: AbsolutePath stays escaped and drops the host.
         ("file-uri-existing", o => "file://" + Path.Combine(o.ScratchDir, "source-existing.iar")),
         ("file-uri-escaped-name", o => "file://" + Path.Combine(o.ScratchDir, "a%20b.iar")),
