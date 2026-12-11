@@ -33,11 +33,16 @@
   <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
     <!-- A relative root resolves against the invocation directory and can
          name a different checkout than the caller means, so the root must be
-         absolute. The built tree's revision is checked on the Rust side. -->
+         absolute. The built tree's revision is checked on the Rust side.
+         `cargo xtask world-map verify` passes -p:FerroanRef as the scratch
+         clone `oracle_reference::prepare` made and leaves the caller's
+         FERROAN_REF, which names the clone that was made from it, in the
+         environment: the two are meant to differ, so only the property is
+         checked here and the environment variable stays the standalone-run
+         fallback above. The four paths below are what keep a wrong root from
+         building at all. -->
     <Error Condition="!$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))"
            Text="The world-map reference root must be an absolute path. Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare." />
-    <Error Condition="'$(FERROAN_REF)' != '' AND '$(FerroanRef)' != '$(FERROAN_REF)'"
-           Text="FerroanRef ($(FerroanRef)) is not FERROAN_REF ($(FERROAN_REF))" />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/WorldMap/WorldMapModule.cs')"
            Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing WorldMapModule.cs." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs')"
