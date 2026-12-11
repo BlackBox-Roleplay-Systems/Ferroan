@@ -42,6 +42,11 @@ pub const UDP_PENDING_TELEPORTS: &str = "udp.pending-teleports";
 pub const UDP_DEREZ_TRANSACTIONS: &str = "udp.derez-transactions";
 pub const UDP_IMAGE_SEQUENCES: &str = "udp.image-sequences";
 pub const UDP_WEARABLES_PENDING: &str = "udp.wearables-pending";
+/// Queued world-map block requests for one agent (`WorldMapModule.cs` 975).
+pub const UDP_MAP_BLOCK_QUEUE: &str = "udp.map-block-queue";
+/// A world-map block request dropped for an agent inside its 30 second spam
+/// block (`WorldMapModule.cs` 901 and 979).
+pub const UDP_MAP_BLOCK_SPAM: &str = "udp.map-block-spam";
 pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";

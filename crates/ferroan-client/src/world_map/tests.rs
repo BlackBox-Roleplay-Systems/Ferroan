@@ -1,0 +1,988 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The queue, the spam block and the reply shape, against
+//! `fixtures/world-map`.
+//!
+//! Every expectation here comes from bytes the pinned C# wrote: the datagrams
+//! are captured off a real `LLUDPClient` through a real `LLUDPServer`, the rows
+//! are the pin's own `GridRegion` dictionary constructor's answer, and the queue
+//! states are the module's own dictionaries read back by reflection. A Ferroan
+//! value that only agreed with another Ferroan value would not match.
+//!
+//! `cargo xtask world-map generate` writes the fixture and
+//! `cargo xtask world-map verify` repeats the observations.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use super::*;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use ferroan_protocol::{Msg, msgs::map_block_reply, packet::build_packet};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+/// The scope and the rectangle a source was asked for, in metres.
+type Rectangle = (Uuid, i32, i32, i32, i32);
+
+/// A source that answers the rows it was given, and counts the rectangles.
+#[derive(Default)]
+struct Fake {
+    rows: Mutex<Vec<MapBlockRow>>,
+    calls: AtomicUsize,
+    last: Mutex<Option<Rectangle>>,
+}
+
+impl Fake {
+    fn with(rows: Vec<MapBlockRow>) -> Arc<Self> {
+        Arc::new(Self {
+            rows: Mutex::new(rows),
+            calls: AtomicUsize::new(0),
+            last: Mutex::new(None),
+        })
+    }
+}
+
+impl MapBlockSource for Fake {
+    fn range(
+        &self,
+        scope: Uuid,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+    ) -> Pin<Box<dyn Future<Output = Vec<MapBlockRow>> + Send + '_>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) =
+            Some((scope, min_x, max_x, min_y, max_y));
+        let rows = self
+            .rows
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        Box::pin(std::future::ready(rows))
+    }
+}
+
+fn row(name: &str, loc_x: i32, loc_y: i32, size_x: i32, size_y: i32) -> MapBlockRow {
+    MapBlockRow {
+        region_name: name.to_owned(),
+        loc_x,
+        loc_y,
+        size_x,
+        size_y,
+        access: 13,
+        terrain_image: Uuid::from_u128(0x11),
+        parcel_image: Uuid::from_u128(0xaa),
+    }
+}
+
+fn request(min_x: u16, min_y: u16, flags: u32) -> MapBlockRequestData {
+    spanned(min_x, min_y, min_x, min_y, flags)
+}
+
+/// A request over several cells, as the recording's `RequestMapBlocks` calls
+/// make them: `(client, minX, minY, maxX, maxY, flag)`.
+fn spanned(min_x: u16, min_y: u16, max_x: u16, max_y: u16, flags: u32) -> MapBlockRequestData {
+    MapBlockRequestData {
+        min_x,
+        max_x,
+        min_y,
+        max_y,
+        flags,
+    }
+}
+
+fn empty() -> State {
+    State {
+        order: VecDeque::new(),
+        blocked_order: VecDeque::new(),
+        agents: HashMap::new(),
+        blocked: HashMap::new(),
+    }
+}
+
+fn queued(state: &State, agent: Uuid) -> usize {
+    state
+        .agents
+        .get(&agent)
+        .map_or(0, |agent| agent.queue.len())
+}
+
+/// One recorded file, parsed.
+fn fixture(name: &str) -> Value {
+    let path = fixture_path(name);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{path:?}: {error}"))
+}
+
+fn fixture_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("fixtures/world-map")
+        .join(name)
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    let text = text.as_bytes();
+    assert!(
+        text.len().is_multiple_of(2),
+        "an odd hex length is not bytes"
+    );
+    (0..text.len() / 2)
+        .map(|index| {
+            let pair = &text[index * 2..index * 2 + 2];
+            let high = (pair[0] as char).to_digit(16).expect("a hex digit");
+            let low = (pair[1] as char).to_digit(16).expect("a hex digit");
+            (high * 16 + low) as u8
+        })
+        .collect()
+}
+
+/// The datagram `build_packet` frames for one message, which is what the
+/// circuit puts on the wire.
+fn datagram(message: &MapBlockReply) -> Vec<u8> {
+    let mut out = Vec::new();
+    build_packet(message, 1, true, false, &[], &mut out);
+    out
+}
+
+// ------------------------------------------------------------- the fixture ----
+
+/// Both recordings are the ones the pinned C# wrote: the digest beside each is
+/// the SHA-256 of the file, so an edited or half-regenerated fixture fails here
+/// before any case does.
+#[test]
+fn both_recordings_are_what_the_pin_wrote() {
+    for (name, digest) in [
+        ("blocks", "blocks-digest.txt"),
+        ("queue", "queue-digest.txt"),
+    ] {
+        let recorded = std::fs::read_to_string(fixture_path(digest))
+            .unwrap_or_else(|error| panic!("{digest:?}: {error}"));
+        let bytes = std::fs::read(fixture_path(&format!("{name}.json")))
+            .unwrap_or_else(|error| panic!("{name}.json: {error}"));
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes);
+        let computed = hasher.finalize();
+        let expected = recorded.trim();
+        assert_eq!(
+            computed.iter().fold(String::new(), |mut text, byte| {
+                use std::fmt::Write;
+                let _ = write!(text, "{byte:02x}");
+                text
+            }),
+            expected,
+            "{name}.json is not the file {digest} names"
+        );
+    }
+}
+
+/// The revision is Pin10, the pin `docs/REFERENCES.md` names for everything
+/// that is not Jolt or physics.
+#[test]
+fn the_recording_is_from_pin10() {
+    let recorded = fixture("blocks.json");
+    assert_eq!(
+        recorded["revision"].as_str().expect("a revision"),
+        "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+    );
+}
+
+// ------------------------------------------------------------------- rows ----
+
+/// Every recorded block, for every flag, from the row the pin read back. The
+/// copy decides x, y, access and which image the flag names; the size pair is
+/// the region's own.
+#[test]
+fn every_recorded_row_copies_as_the_pin_copies() {
+    let recorded = fixture("blocks.json");
+    let mut checked = 0;
+    for entry in recorded["rows"].as_array().expect("rows") {
+        let id = entry["id"].as_str().expect("an id");
+        if entry["source"].as_str() == Some("null") {
+            // Recorded on its own: `a_null_row_answers_non_existent`.
+            continue;
+        }
+        let Some(parsed) = entry.get("parsed").and_then(Value::as_object) else {
+            // A row the pin's constructor threw on: the region side answers no
+            // range at all, which `parse_range_row`'s test covers.
+            assert!(
+                entry["thrown"].is_string(),
+                "{id} has neither a parsed row nor a thrown name"
+            );
+            continue;
+        };
+        let source = MapBlockRow {
+            region_name: parsed["region_name"].as_str().expect("a name").to_owned(),
+            loc_x: parsed["loc_x"].as_i64().expect("loc_x") as i32,
+            loc_y: parsed["loc_y"].as_i64().expect("loc_y") as i32,
+            size_x: parsed["size_x"].as_i64().expect("size_x") as i32,
+            size_y: parsed["size_y"].as_i64().expect("size_y") as i32,
+            access: parsed["access"].as_u64().expect("access") as u8,
+            terrain_image: Uuid::parse_str(parsed["terrain_image"].as_str().expect("terrain"))
+                .expect("a terrain id"),
+            parcel_image: Uuid::parse_str(parsed["parcel_image"].as_str().expect("parcel"))
+                .expect("a parcel id"),
+        };
+        for block in entry["blocks"].as_array().expect("blocks") {
+            let flag = block["flag"].as_u64().expect("a flag") as u32;
+            let made = map_block_from_grid_region(Some(&source), flag);
+            assert_eq!(
+                made.x,
+                block["x"].as_u64().expect("x") as u16,
+                "{id} flag {flag} x"
+            );
+            assert_eq!(
+                made.y,
+                block["y"].as_u64().expect("y") as u16,
+                "{id} flag {flag} y"
+            );
+            assert_eq!(
+                made.access,
+                block["access"].as_u64().expect("access") as u8,
+                "{id} flag {flag} access"
+            );
+            assert_eq!(
+                made.map_image_id,
+                Uuid::parse_str(block["map_image_id"].as_str().expect("an image id"))
+                    .expect("an image id"),
+                "{id} flag {flag} image"
+            );
+            // The copy never writes these, so `MapBlockData`'s zeros stay.
+            assert_eq!(made.region_flags, 0, "{id} flag {flag} region flags");
+            assert_eq!(made.water_height, 0, "{id} flag {flag} water");
+            assert_eq!(made.agents, 0, "{id} flag {flag} agents");
+            let extent = map_block_size(Some(&source));
+            assert_eq!(
+                extent.size_x,
+                block["size_x"].as_u64().expect("size_x") as u16
+            );
+            assert_eq!(
+                extent.size_y,
+                block["size_y"].as_u64().expect("size_y") as u16
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 100, "only {checked} blocks were checked");
+}
+
+/// A null region answers `NonExistent` and the zero id, and leaves the rest of
+/// the block alone (WorldMapModule.cs 1112-1119).
+#[test]
+fn a_null_row_answers_non_existent() {
+    let recorded = fixture("blocks.json");
+    let entry = recorded["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|entry| entry["id"].as_str() == Some("null-region"))
+        .expect("a null-region row");
+    assert!(entry.get("parsed").is_none_or(Value::is_null));
+    for block in entry["blocks"].as_array().expect("blocks") {
+        let flag = block["flag"].as_u64().expect("a flag") as u32;
+        let made = map_block_from_grid_region(None, flag);
+        assert_eq!(made.access, SIM_ACCESS_NON_EXISTENT, "flag {flag}");
+        assert_eq!(made.map_image_id, Uuid::nil(), "flag {flag}");
+        assert_eq!(made.x, 0, "flag {flag}");
+        assert_eq!(made.y, 0, "flag {flag}");
+        assert!(made.name.is_empty(), "flag {flag}");
+        assert_eq!(map_block_size(None), map_block_reply::Size::default());
+    }
+}
+
+// --------------------------------------------------------------- datagrams ----
+
+/// Every recorded datagram, byte for byte, from the blocks the pin was given.
+/// This is the whole reply: the header, the agent id, the flag, the block count,
+/// each block's field order, the name field's encoding and truncation, and the
+/// Size block — including the cut a batch of long names makes.
+#[test]
+fn every_recorded_datagram_is_the_one_the_pin_sent() {
+    let recorded = fixture("blocks.json");
+    let mut checked = 0;
+    for entry in recorded["packets"].as_array().expect("packets") {
+        let id = entry["id"].as_str().expect("an id");
+        let agent = Uuid::parse_str(entry["agent"].as_str().expect("an agent")).expect("an agent");
+        let flags = entry["flags"].as_u64().expect("flags") as u32;
+        let blocks: Vec<(map_block_reply::Data, map_block_reply::Size)> = entry["blocks"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{id} has no blocks"))
+            .iter()
+            .map(block)
+            .collect();
+        let made: Vec<Vec<u8>> = reply(agent, flags, blocks).iter().map(datagram).collect();
+        let sent: Vec<Vec<u8>> = entry["datagrams"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{id} has no datagrams"))
+            .iter()
+            .map(|datagram| unhex(datagram["hex"].as_str().expect("hex")))
+            .collect();
+        assert_eq!(
+            made.len(),
+            sent.len(),
+            "{id}: {} datagrams, the pin sent {}",
+            made.len(),
+            sent.len()
+        );
+        for (index, (ours, theirs)) in made.iter().zip(&sent).enumerate() {
+            // The sequence number is this circuit's own, not the pin's.
+            assert_eq!(ours.len(), theirs.len(), "{id} datagram {index} length");
+            assert_eq!(ours[0], 0x40, "{id} datagram {index} is not reliable");
+            assert_eq!(ours[5], 0, "{id} datagram {index} has an extra header");
+            assert_eq!(
+                &ours[6..],
+                &theirs[6..],
+                "{id} datagram {index} differs from the recording"
+            );
+        }
+        checked += sent.len();
+    }
+    assert!(checked >= 20, "only {checked} datagrams were checked");
+}
+
+/// The cut the recording names: ten 200-character names cross `MAXPAYLOAD`
+/// three times over, and the block that crossed starts the next datagram.
+#[test]
+fn a_long_named_batch_is_cut_where_the_pin_cuts_it() {
+    let recorded = fixture("blocks.json");
+    let entry = recorded["packets"]
+        .as_array()
+        .expect("packets")
+        .iter()
+        .find(|entry| entry["id"].as_str() == Some("split-long-names"))
+        .expect("a split-long-names case");
+    let lengths: Vec<u64> = entry["datagrams"]
+        .as_array()
+        .expect("datagrams")
+        .iter()
+        .map(|datagram| datagram["length"].as_u64().expect("a length"))
+        .collect();
+    assert_eq!(
+        lengths.len(),
+        3,
+        "the pin cut a ten block batch into {lengths:?}"
+    );
+    let blocks: Vec<(map_block_reply::Data, map_block_reply::Size)> = entry["blocks"]
+        .as_array()
+        .expect("blocks")
+        .iter()
+        .map(block)
+        .collect();
+    let made: Vec<Vec<u8>> = reply(AGENT, 0, blocks).iter().map(datagram).collect();
+    assert_eq!(made.len(), lengths.len());
+    for (ours, length) in made.iter().zip(&lengths) {
+        assert_eq!(ours.len() as u64, *length);
+    }
+    // Every block appears exactly once across the three datagrams.
+    let count: usize = made
+        .iter()
+        .map(|bytes| {
+            let message = MapBlockReply::decode(&bytes[10..]).expect("a reply");
+            message.data.len()
+        })
+        .sum();
+    assert_eq!(count, 10, "the cut lost or repeated a block");
+}
+
+/// One block on the wire is 28 bytes plus its name, which is what the capacity
+/// check measures (LLClientView.cs 2164-2176).
+#[test]
+fn a_block_measures_its_own_bytes() {
+    let mut block = map_block_reply::Data::default();
+    assert_eq!(block_bytes(&block), 28);
+    block.name = vec![0; 9];
+    assert_eq!(block_bytes(&block), 37);
+    block.name = vec![0; NAME_FIELD];
+    assert_eq!(block_bytes(&block), 28 + NAME_FIELD);
+}
+
+/// The capacity a block has to fit in, with and without the Size block
+/// (LLClientView.cs 2155 and 2178-2179).
+#[test]
+fn the_capacity_leaves_room_for_the_size_block() {
+    assert_eq!(
+        capacity_for(REPLY_HEADER, false),
+        MAX_PAYLOAD - REPLY_HEADER
+    );
+    assert_eq!(
+        capacity_for(REPLY_HEADER, true),
+        MAX_PAYLOAD - REPLY_HEADER - SIZE_OVERHEAD
+    );
+    // A position past the bound cannot wrap: the comparison then simply fails.
+    assert_eq!(capacity_for(MAX_PAYLOAD + 100, false), 0);
+}
+
+// -------------------------------------------------------------- name field ----
+
+/// `Util.osUTF8Getbytes` with a 255 byte destination: the terminator, the
+/// 254 byte read limit and the 254 byte write limit each show.
+#[test]
+fn the_name_field_follows_osutf8getbytes() {
+    assert!(
+        name_field("", NAME_FIELD).is_empty(),
+        "an empty name has no field"
+    );
+    assert_eq!(name_field("Home", NAME_FIELD), b"Home\0");
+    // 300 characters: 254 are read and written, then the terminator.
+    let long = name_field(&"n".repeat(300), NAME_FIELD);
+    assert_eq!(long.len(), NAME_FIELD);
+    assert_eq!(&long[..254], &[b'n'; 254], "254 are read and written");
+    assert_eq!(long[254], 0, "and the terminator is the 255th byte");
+    // Two- and three-byte characters fit inside the room, and the room is
+    // checked before the write, so a character is never cut in half.
+    assert_eq!(name_field("É", NAME_FIELD), [0xC3, 0x89, 0]);
+    assert_eq!(name_field("région", NAME_FIELD), b"r\xc3\xa9gion\0");
+    // An astral character is a surrogate pair in the source and four bytes here.
+    assert_eq!(name_field("🦊", NAME_FIELD), [0xF0, 0x9F, 0xA6, 0x8A, 0]);
+    // 254 bytes is the write limit: 127 two-byte characters fill it exactly and
+    // the next one would need two more bytes, so the terminator is the 255th.
+    let wide = name_field(&"É".repeat(200), NAME_FIELD);
+    assert_eq!(wide.len(), NAME_FIELD);
+    let pairs: Vec<u8> = (0..127).flat_map(|_| [0xC3, 0x89]).collect();
+    assert_eq!(wide[..254], pairs[..], "127 two-byte characters");
+    assert_eq!(wide[254], 0, "and the terminator");
+    // One byte short of that, the next character still fits and is written.
+    let nearly = name_field(&"É".repeat(126), NAME_FIELD);
+    assert_eq!(nearly.len(), 253, "252 bytes plus a terminator");
+}
+
+// ------------------------------------------------------------------ queue ----
+
+/// `agentq.Count < 150` keeps every request, and the 151st is refused and
+/// starts the block (WorldMapModule.cs 975-981). The recorded states are the
+/// module's own dictionaries.
+#[test]
+fn the_queue_bound_and_the_block_are_the_pins() {
+    let recorded = fixture("queue.json");
+    assert_eq!(
+        recorded["bound"].as_u64().expect("a bound"),
+        MAX_MAP_BLOCK_QUEUE as u64
+    );
+    assert_eq!(
+        recorded["spam_block_ms"].as_f64().expect("a block"),
+        SPAM_BLOCK_TIME.as_millis() as f64,
+        "SPAMBLOCKTIMEms is read off the module, not typed here"
+    );
+    let now = Instant::now();
+    for case in recorded["cases"].as_array().expect("cases") {
+        let id = case["id"].as_str().expect("an id");
+        if id != "queue-150" && id != "queue-151" {
+            continue;
+        }
+        let count = case["count"].as_u64().expect("a count");
+        let agent = Uuid::parse_str(case["agent"].as_str().expect("an agent")).expect("an id");
+        let mut state = empty();
+        let mut refused = 0;
+        for _ in 0..count {
+            if admit(&mut state, agent, spanned(1, 2, 3, 4, 0), now) != Admitted::Queued {
+                refused += 1;
+            }
+        }
+        let recorded_state = case["state"].as_object().expect("a state");
+        assert_eq!(
+            queued(&state, agent),
+            recorded_state["queued"].as_u64().expect("queued") as usize,
+            "{id}: the queue holds what the module held"
+        );
+        assert_eq!(
+            state.blocked.contains_key(&agent),
+            recorded_state["blocked"].as_bool().expect("blocked"),
+            "{id}: the block is or is not set"
+        );
+        assert!(!recorded_state["expired"].as_bool().expect("expired"));
+        assert_eq!(
+            refused as u64,
+            count.saturating_sub(MAX_MAP_BLOCK_QUEUE as u64)
+        );
+        // The stored request is the one recorded, field for field.
+        for end in ["first", "last"] {
+            let stored = case[end].as_object().expect("a stored request");
+            let want = spanned(
+                stored["min_x"].as_u64().expect("min_x") as u16,
+                stored["min_y"].as_u64().expect("min_y") as u16,
+                stored["max_x"].as_u64().expect("max_x") as u16,
+                stored["max_y"].as_u64().expect("max_y") as u16,
+                stored["flags"].as_u64().expect("flags") as u32,
+            );
+            let queue = state.agents[&agent].queue.clone();
+            let stored_request = if end == "first" {
+                queue.front().copied()
+            } else {
+                queue.back().copied()
+            };
+            assert_eq!(stored_request, Some(want), "{id}: {end}");
+        }
+    }
+}
+
+/// An expired block releases the agent only when its queue has drained
+/// (921-932), and the slow expire pass examines the first blocked key only
+/// (936-953). Both are recorded, so the clock is moved rather than waited out.
+#[test]
+fn the_release_rules_are_the_pins() {
+    let recorded = fixture("queue.json");
+    let cases: Vec<&Value> = recorded["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .collect();
+    // `base` is the moment the recording's own requests were made, and the
+    // deadline the module set beside them. `later` is past that deadline, so a
+    // block reads as expired without waiting 30 seconds.
+    let base = Instant::now();
+    let later = base + SPAM_BLOCK_TIME + Duration::from_secs(1);
+
+    for case in &cases {
+        let id = case["id"].as_str().expect("an id");
+        match id {
+            "block-drops-with-a-queue" | "block-released-when-drained" => {
+                let agent = Uuid::parse_str(case["agent"].as_str().expect("an agent")).expect("id");
+                let drained = case["drained"].as_bool().expect("drained");
+                let mut state = empty();
+                if !drained {
+                    assert_eq!(
+                        admit(&mut state, agent, spanned(1, 2, 3, 4, 0), base),
+                        Admitted::Queued
+                    );
+                }
+                // The deadline 979 would have set, now read as expired.
+                state.blocked.insert(agent, base);
+                state.blocked_order.push_back(agent);
+                let before = case["before"].as_object().expect("before");
+                assert_eq!(
+                    queued(&state, agent),
+                    before["queued"].as_u64().expect("queued") as usize
+                );
+                assert_eq!(
+                    admit(&mut state, agent, spanned(5, 6, 7, 8, 2), later),
+                    if drained {
+                        Admitted::Queued
+                    } else {
+                        Admitted::SpamBlocked(base)
+                    },
+                    "{id}"
+                );
+                let after = case["after"].as_object().expect("after");
+                assert_eq!(
+                    queued(&state, agent),
+                    after["queued"].as_u64().expect("queued") as usize
+                );
+                assert_eq!(
+                    state.blocked.contains_key(&agent),
+                    after["blocked"].as_bool().expect("blocked"),
+                    "{id}"
+                );
+                let stored = case["queued"].as_object().expect("queued");
+                assert_eq!(
+                    state.agents[&agent].queue.back().copied(),
+                    Some(spanned(
+                        stored["min_x"].as_u64().expect("min_x") as u16,
+                        stored["min_y"].as_u64().expect("min_y") as u16,
+                        stored["max_x"].as_u64().expect("max_x") as u16,
+                        stored["max_y"].as_u64().expect("max_y") as u16,
+                        stored["flags"].as_u64().expect("flags") as u32,
+                    )),
+                    "{id}: the request stored is the one recorded"
+                );
+            }
+            "expire-one-releases-one" | "expire-one-releases-none" => {
+                let first = id_value(case, "first");
+                let second = id_value(case, "second");
+                let asker = id_value(case, "asker");
+                let drained = case["drained"].as_bool().expect("drained");
+                let mut state = empty();
+                if !drained {
+                    assert_eq!(
+                        admit(&mut state, first, request(1, 1, 0), base),
+                        Admitted::Queued
+                    );
+                }
+                assert_eq!(
+                    admit(&mut state, second, request(2, 2, 0), base),
+                    Admitted::Queued
+                );
+                state.blocked.insert(first, base);
+                state.blocked_order.push_back(first);
+                state.blocked.insert(second, base);
+                state.blocked_order.push_back(second);
+                let before: Vec<String> =
+                    strings(case["blocked_before"].as_array().expect("before"));
+                assert_eq!(
+                    blocked_order(&state),
+                    before,
+                    "{id}: the order is the recorded one"
+                );
+                assert_eq!(
+                    admit(&mut state, asker, request(3, 3, 0), later),
+                    Admitted::Queued
+                );
+                let after: Vec<String> = strings(case["blocked_after"].as_array().expect("after"));
+                assert_eq!(
+                    blocked_order(&state),
+                    after,
+                    "{id}: one request releases one at most"
+                );
+            }
+            "two-agents-independent" => {
+                let blocked = id_value(case, "blocked");
+                let other = id_value(case, "other");
+                let mut state = empty();
+                for _ in 0..151 {
+                    let _ = admit(&mut state, blocked, request(1, 1, 0), base);
+                }
+                assert_eq!(
+                    admit(&mut state, other, request(2, 2, 2), base),
+                    Admitted::Queued
+                );
+                let theirs = case["other_state"].as_object().expect("other state");
+                assert_eq!(
+                    queued(&state, other),
+                    theirs["queued"].as_u64().expect("queued") as usize
+                );
+                assert!(
+                    !state.blocked.contains_key(&other),
+                    "another agent is not blocked"
+                );
+                let ours = case["blocked_state"].as_object().expect("blocked state");
+                assert_eq!(
+                    queued(&state, blocked),
+                    ours["queued"].as_u64().expect("queued") as usize
+                );
+                assert!(
+                    state.blocked.contains_key(&blocked),
+                    "the spammer is blocked"
+                );
+            }
+            "client-logged-out" => {
+                let agent = id_value(case, "agent");
+                let mut state = empty();
+                assert_eq!(
+                    admit(&mut state, agent, spanned(1, 2, 3, 4, 0), base),
+                    Admitted::Queued
+                );
+                state.blocked.insert(agent, base);
+                state.blocked_order.push_back(agent);
+                // `ClientLoggedOut` (330-340) removes the queue only.
+                state.agents.remove(&agent);
+                state.order.retain(|kept| *kept != agent);
+                let removed = case["removed"].as_object().expect("removed");
+                assert_eq!(
+                    queued(&state, agent),
+                    removed["queued"].as_u64().expect("queued") as usize
+                );
+                assert_eq!(
+                    state.blocked.contains_key(&agent),
+                    removed["blocked"].as_bool().expect("blocked"),
+                    "the block survives the removal, as it does in C#"
+                );
+                assert_eq!(
+                    admit(&mut state, agent, spanned(5, 6, 7, 8, 2), later),
+                    Admitted::Queued
+                );
+                let after = case["after"].as_object().expect("after");
+                assert_eq!(
+                    queued(&state, agent),
+                    after["queued"].as_u64().expect("queued") as usize
+                );
+                assert!(
+                    !state.blocked.contains_key(&agent),
+                    "the request released it"
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn id_value(case: &&Value, key: &str) -> Uuid {
+    Uuid::parse_str(case[key].as_str().expect("an id")).expect("an id")
+}
+
+fn strings(values: &[Value]) -> Vec<String> {
+    values
+        .iter()
+        .map(|value| value.as_str().expect("a string").to_owned())
+        .collect()
+}
+
+fn blocked_order(state: &State) -> Vec<String> {
+    state
+        .blocked_order
+        .iter()
+        .map(|agent| agent.to_string())
+        .collect()
+}
+
+/// A drained agent's entry goes on the next pass, and a closed reply channel
+/// takes the agent with it (MapBlocksProcess 1010-1033).
+#[test]
+fn a_pass_takes_one_request_per_agent_and_prunes_the_drained() {
+    let mut state = empty();
+    let first = Uuid::from_u128(1);
+    let second = Uuid::from_u128(2);
+    let now = Instant::now();
+    assert_eq!(
+        admit(&mut state, first, request(1, 1, 0), now),
+        Admitted::Queued
+    );
+    assert_eq!(
+        admit(&mut state, first, request(2, 2, 0), now),
+        Admitted::Queued
+    );
+    assert_eq!(
+        admit(&mut state, second, request(3, 3, 0), now),
+        Admitted::Queued
+    );
+    let pass = state.drain_pass();
+    assert_eq!(
+        pass,
+        vec![(first, request(1, 1, 0)), (second, request(3, 3, 0)),],
+        "one request per agent, in insertion order"
+    );
+    assert_eq!(queued(&state, first), 1);
+    assert_eq!(queued(&state, second), 0, "one request each");
+
+    // The second agent's queue is empty and it has no reply channel, so this
+    // pass removes it; the first still holds a request and stays.
+    state.agents.get_mut(&first).expect("an agent").replies = None;
+    let pass = state.drain_pass();
+    assert_eq!(pass, vec![(first, request(2, 2, 0))]);
+    assert!(
+        !state.agents.contains_key(&second),
+        "a drained agent with no channel is removed"
+    );
+    assert!(!state.order.contains(&second));
+    assert!(
+        state.agents.contains_key(&first),
+        "one with a request stays"
+    );
+}
+
+// ---------------------------------------------------------------- replies ----
+
+/// An empty range answers one `NonExistent` block only for a single-cell click
+/// that asked for it (WorldMapModule.cs 1068-1081), and the reply carries the
+/// low 16 bits of the flag.
+#[tokio::test]
+async fn an_empty_range_answers_non_existent_only_for_a_single_cell_click() {
+    let source = Fake::with(Vec::new());
+    let agent = Uuid::from_u128(7);
+    let scope = Uuid::from_u128(9);
+
+    let click = replies_for(
+        source.as_ref() as &dyn MapBlockSource,
+        scope,
+        agent,
+        &MapBlockRequestData {
+            min_x: 3,
+            max_x: 3,
+            min_y: 4,
+            max_y: 4,
+            flags: 0x10002,
+        },
+    )
+    .await;
+    assert_eq!(click.len(), 1);
+    assert_eq!(click[0].agent_data.agent_id, agent);
+    assert_eq!(
+        click[0].agent_data.flags, 2,
+        "the reply carries the low 16 bits"
+    );
+    assert_eq!(click[0].data.len(), 1);
+    assert_eq!(click[0].data[0].x, 3);
+    assert_eq!(click[0].data[0].y, 4);
+    assert_eq!(click[0].data[0].access, SIM_ACCESS_NON_EXISTENT);
+    assert_eq!(click[0].data[0].map_image_id, Uuid::nil());
+    assert!(click[0].size.is_empty());
+
+    // The same empty range without the single-cell bit, or over several cells,
+    // answers nothing at all.
+    let drag = replies_for(
+        source.as_ref() as &dyn MapBlockSource,
+        scope,
+        agent,
+        &MapBlockRequestData {
+            min_x: 3,
+            max_x: 3,
+            min_y: 4,
+            max_y: 4,
+            flags: 2,
+        },
+    )
+    .await;
+    assert!(drag.is_empty());
+    let spread = replies_for(
+        source.as_ref() as &dyn MapBlockSource,
+        scope,
+        agent,
+        &MapBlockRequestData {
+            min_x: 1,
+            max_x: 5,
+            min_y: 1,
+            max_y: 5,
+            flags: 0x10000,
+        },
+    )
+    .await;
+    assert!(spread.is_empty());
+
+    // The rectangle reaches the grid service in metres (1059-1063).
+    let last = *source
+        .last
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        last,
+        Some((scope, 256, 1280, 256, 1280)),
+        "minX * RegionSize, maxX * RegionSize, minY * RegionSize, maxY * RegionSize"
+    );
+}
+
+/// Ten regions make one reply and eleven make two, with the batch pause between
+/// them (WorldMapModule.cs 1095-1099).
+#[tokio::test]
+async fn the_batch_bound_is_ten_regions_per_reply() {
+    let rows: Vec<MapBlockRow> = (0..11)
+        .map(|index| row(&format!("Region {index}"), index * 256, 0, 256, 256))
+        .collect();
+    let source = Fake::with(rows);
+    let replies = replies_for(
+        source.as_ref() as &dyn MapBlockSource,
+        Uuid::nil(),
+        Uuid::from_u128(1),
+        &request(0, 0, 0),
+    )
+    .await;
+    assert_eq!(replies.len(), 2, "ten in one, one in the next");
+    assert_eq!(replies[0].data.len(), BLOCKS_PER_REPLY);
+    assert_eq!(replies[1].data.len(), 1);
+    assert_eq!(
+        source.calls.load(Ordering::SeqCst),
+        1,
+        "one query, not one per block"
+    );
+    for message in &replies {
+        assert!(message.size.is_empty(), "every size is within 256");
+    }
+}
+
+/// One size above 256 turns the Size block on for the whole batch, including
+/// the blocks before it (LLClientView.cs 2121-2141).
+#[tokio::test]
+async fn one_large_region_sizes_the_whole_batch() {
+    let rows: Vec<MapBlockRow> = (0..3)
+        .map(|index| {
+            row(
+                "R",
+                index * 256,
+                0,
+                if index == 2 { 1024 } else { 256 },
+                256,
+            )
+        })
+        .collect();
+    let source = Fake::with(rows);
+    let replies = replies_for(
+        source.as_ref() as &dyn MapBlockSource,
+        Uuid::nil(),
+        Uuid::from_u128(1),
+        &request(0, 0, 0),
+    )
+    .await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].data.len(), 3);
+    let sizes: Vec<(u16, u16)> = replies[0]
+        .size
+        .iter()
+        .map(|extent| (extent.size_x, extent.size_y))
+        .collect();
+    assert_eq!(
+        sizes,
+        vec![(256, 256), (256, 256), (1024, 256)],
+        "every block's pair, in block order"
+    );
+}
+
+/// A worker answers the agents it was given, and drops one whose circuit has
+/// stopped reading rather than blocking on it (D6: one task for the region).
+#[tokio::test]
+async fn the_worker_answers_and_prunes_a_closed_circuit() {
+    let source = Fake::with(vec![row("Home", 4096, 8192, 256, 256)]);
+    let world = WorldMap::start(Arc::clone(&source) as Arc<dyn MapBlockSource>, Uuid::nil());
+    let agent = Uuid::from_u128(4);
+    let mut handle = CircuitWorldMap::new(world.clone(), agent);
+    assert_eq!(
+        handle.request(request(16, 32, 0)),
+        MapBlockRequested::Queued
+    );
+    let received = until_answered(&mut handle).await;
+    assert_eq!(received.len(), 1, "one reply batch arrived");
+    assert_eq!(received[0].agent, agent);
+    assert_eq!(received[0].messages.len(), 1);
+    assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        received[0].messages[0].data[0].x, 16,
+        "the row's cell, not the request's"
+    );
+
+    // The circuit is gone, so its channel is closed. A request still gets one
+    // pass, and the agent goes on the pass after it (1010-1033).
+    drop(handle);
+    assert_eq!(
+        world.request(agent, request(16, 32, 0)),
+        MapBlockRequested::Queued
+    );
+    for _ in 0..200 {
+        if !lock(&world.inner.state).agents.contains_key(&agent) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !lock(&world.inner.state).agents.contains_key(&agent),
+        "an agent whose circuit went away is pruned"
+    );
+}
+
+/// The worker's first pass, waited for. An idle worker waits [`PASS_WAIT`] on
+/// its wake channel, so this cannot be a single yield.
+async fn until_answered(handle: &mut CircuitWorldMap) -> Vec<Replies> {
+    for _ in 0..200 {
+        let received = handle.drain();
+        if !received.is_empty() {
+            return received;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Vec::new()
+}
+
+fn block(value: &Value) -> (map_block_reply::Data, map_block_reply::Size) {
+    let data = map_block_reply::Data {
+        x: value["x"].as_u64().expect("x") as u16,
+        y: value["y"].as_u64().expect("y") as u16,
+        name: name_field(value["name"].as_str().expect("name"), NAME_FIELD),
+        access: value["access"].as_u64().expect("access") as u8,
+        region_flags: value["region_flags"].as_u64().expect("region flags") as u32,
+        water_height: value["water_height"].as_u64().expect("water") as u8,
+        agents: value["agents"].as_u64().expect("agents") as u8,
+        map_image_id: Uuid::parse_str(value["map_image_id"].as_str().expect("an image id"))
+            .expect("an image id"),
+    };
+    let size = map_block_reply::Size {
+        size_x: value["size_x"].as_u64().expect("size_x") as u16,
+        size_y: value["size_y"].as_u64().expect("size_y") as u16,
+    };
+    (data, size)
+}
+
+const AGENT: Uuid = Uuid::from_u128(0xcccc_cccc_cccc_cccc_cccc_cccc_cccc);
