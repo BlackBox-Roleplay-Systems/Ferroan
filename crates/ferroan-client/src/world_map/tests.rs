@@ -1416,7 +1416,10 @@ async fn the_first_request_is_answered_after_an_idle_pass_retires_the_entry() {
         retired(&probe, &agent).await,
         "the idle pass never retired the attached entry"
     );
-    assert_eq!(handle.request(request(16, 32, 0)), MapBlockRequested::Queued);
+    assert_eq!(
+        handle.request(request(16, 32, 0)),
+        MapBlockRequested::Queued
+    );
     let received = until_answered(&mut handle).await;
     assert_eq!(
         received.len(),
