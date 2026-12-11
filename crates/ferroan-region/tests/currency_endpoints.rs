@@ -124,16 +124,31 @@ fn unescape(value: &str) -> String {
     out
 }
 
+/// A serving task that stops with the test that started it.
+///
+/// Dropping a `JoinHandle` detaches its task rather than cancelling it, so a
+/// test that binds the handle and never uses it leaves the listener serving
+/// until its runtime ends. Holding the handle in a guard whose `Drop` aborts
+/// the task makes the test's own scope the bound on the work it started.
+struct Server(tokio::task::JoinHandle<()>);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// The region's currency routes on a loopback listener, as `serve` merges them
-/// into the region's own app.
-async fn serve(enabled: bool) -> (String, tokio::task::JoinHandle<()>) {
+/// into the region's own app. The guard the second half of the tuple carries
+/// aborts the serving task when the test that bound it ends.
+async fn serve(enabled: bool) -> (String, Server) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("address"));
     let app: Router = currency::routes(enabled);
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.expect("serve");
     });
-    (base, server)
+    (base, Server(server))
 }
 
 fn client() -> reqwest::Client {
