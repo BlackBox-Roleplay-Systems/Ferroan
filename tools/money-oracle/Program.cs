@@ -29,6 +29,7 @@
 // It writes fixtures/money/. Ordinary `cargo xtask check` does not run it.
 // See README.md.
 
+using System.Collections;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -39,11 +40,16 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Xml;
+using System.Xml.Linq;
 using Nini.Config;
+using Nwc.XmlRpc;
 using OpenMetaverse;
 using OpenMetaverse.Packets;
+using OpenMetaverse.StructuredData;
 using OpenSim.Framework;
 using OpenSim.Region.ClientStack.LindenUDP;
+using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Region.OptionalModules.World.MoneyModule;
 using RegionInfo = OpenSim.Framework.RegionInfo;
@@ -813,10 +819,17 @@ PriceGroupCreate = -2
         table.Append("payprice_deleted_presence ").Append(payDeletedPresence).Append('\n');
         table.Append("payprice_deleted_group ").Append(payDeletedGroup).Append('\n');
         table.Append("disabled_module request_pay_price ").Append(payDisabledModule).Append('\n');
+        // Q709: the currency endpoints and the feature key. The four handlers
+        // `AddRegion` registers are driven directly and each reply serialized
+        // the way `HandleXmlRpcRequests` serializes it; `RegionLoaded` is
+        // driven over a scene shell carrying a recording features module.
+        string currencyText = CurrencyEvidence(
+            shipped, wantPin, description, nini, openmetaverse, checkout);
 
         string output = args[0];
         Directory.CreateDirectory(output);
         File.WriteAllText(Path.Combine(output, "config.txt"), table.ToString());
+        File.WriteAllText(Path.Combine(output, "currency.txt"), currencyText);
 
         WriteCapture(output, "reply", reply, wantPin, description, nini, openmetaverse,
             "sender SampleMoneyModule.SendMoneyBalance LLClientView.SendMoneyBalance LLUDPServer.SendPacketData",
@@ -851,6 +864,7 @@ PriceGroupCreate = -2
             + " economy " + economy.Length + " economy-custom " + economyCustom.Length
             + " payprice " + payPrice.Length + " payprice-custom " + payPriceCustom.Length
             + " payprice-child " + payPriceChild.Length);
+        Console.WriteLine("currency " + currencyText.Length + " bytes of evidence");
         Console.WriteLine("ORACLE:0");
         return 0;
 
@@ -961,6 +975,488 @@ PriceGroupCreate = -2
             File.WriteAllBytes(Path.Combine(output, name + ".bin"), packet);
             File.WriteAllText(Path.Combine(output, name + ".txt"), fieldText);
             File.WriteAllText(Path.Combine(output, name + ".sha256"), digest + "\n");
+        }
+    }
+
+    /// <summary>
+    /// Q709's evidence: the two currency paths and the four method names
+    /// `AddRegion` registers (139-150), the four handlers driven directly and
+    /// each reply serialized exactly as `HandleXmlRpcRequests` (1406-1417)
+    /// serializes it, the fault the same method answers for a name it has no
+    /// handler for (1399-1404), and `RegionLoaded` (176-190) driven over a
+    /// scene shell whose module interfaces hold a recording features module.
+    /// </summary>
+    static string CurrencyEvidence(string shippedSection, string pin, string runtime,
+        string niniVersion, string openmetaverseVersion, string checkout)
+    {
+        string moduleText = File.ReadAllText(Path.Combine(checkout,
+            "Source/OpenSim.Region.OptionalModules/World/MoneyModule/SampleMoneyModule.cs"));
+        string serverText = File.ReadAllText(Path.Combine(checkout,
+            "Source/OpenSim.Framework.Servers.HttpServer/BaseHttpServer.cs"));
+        string featuresText = File.ReadAllText(Path.Combine(checkout,
+            "Source/OpenSim.Region.ClientStack.LindenCaps/SimulatorFeaturesModule.cs"));
+        string utilText = File.ReadAllText(Path.Combine(checkout,
+            "Source/OpenSim.Framework/Util.cs"));
+
+        // The registrations this evidence stands on. `AddRegion` needs
+        // `MainServer.Instance` and the scene's event manager, so it is not
+        // driven; its four `m_rpcHandlers.Add` calls and its two
+        // `AddSimpleStreamHandler` calls are asserted instead, and the
+        // handlers they name are driven below.
+        // Scoped to the one method each assertion is about, so a same-named
+        // overload or a later copy of a line cannot satisfy it.
+        string addRegion = Member(moduleText, "public void AddRegion(Scene scene)");
+        string regionLoaded = Member(moduleText, "public void RegionLoaded(Scene scene)");
+        string processPhp = Member(moduleText, "public void processPHP(IOSHttpRequest request, IOSHttpResponse response)");
+        Require(addRegion, "if (m_enabled)", 0, null);
+        Require(addRegion, "if (m_scenes.Count == 0)", 0, null);
+        Require(regionLoaded, "if (!m_enabled)", 0, null);
+        Require(processPhp,
+            "HandleXmlRpcRequests((OSHttpRequest)request, (OSHttpResponse)response, m_rpcHandlers);", 0, null);
+        Require(moduleText, "m_rpcHandlers.Add(\"getCurrencyQuote\", quote_func);", 0, null);
+        Require(moduleText, "m_rpcHandlers.Add(\"buyCurrency\", buy_func);", 0, null);
+        Require(moduleText, "m_rpcHandlers.Add(\"preflightBuyLandPrep\", preflightBuyLandPrep_func);", 0, null);
+        Require(moduleText, "m_rpcHandlers.Add(\"buyLandPrep\", landBuy_func);", 0, null);
+        Require(moduleText,
+            "MainServer.Instance.DefaultServer.AddSimpleStreamHandler(new SimpleStreamHandler(\"/currency.php\", processPHP));",
+            0, null);
+        Require(moduleText,
+            "MainServer.Instance.DefaultServer.AddSimpleStreamHandler(new SimpleStreamHandler(\"/landtool.php\", processPHP));",
+            0, null);
+        Require(moduleText, "m_localEconomyURL = scene.RegionInfo.ServerURI;", 0, null);
+        Require(moduleText,
+            "MainServer.Instance.DefaultServer.HandleXmlRpcRequests((OSHttpRequest)request, (OSHttpResponse)response, m_rpcHandlers);",
+            0, null);
+
+        // The four handlers' own lines, each scoped to the handler that writes
+        // it: the cast and the read whose failure the `catch` swallows, and the
+        // members and the two `confirm` strings.
+        string quoteFunc = Member(moduleText,
+            "public XmlRpcResponse quote_func(XmlRpcRequest request, IPEndPoint remoteClient)");
+        string buyFunc = Member(moduleText,
+            "public XmlRpcResponse buy_func(XmlRpcRequest request, IPEndPoint remoteClient)");
+        string landPrepFunc = Member(moduleText,
+            "public XmlRpcResponse preflightBuyLandPrep_func(XmlRpcRequest request, IPEndPoint remoteClient)");
+        string landBuyFunc = Member(moduleText,
+            "public XmlRpcResponse landBuy_func(XmlRpcRequest request, IPEndPoint remoteClient)");
+        Require(quoteFunc, "Hashtable requestData = (Hashtable)request.Params[0];", 0, null);
+        Require(quoteFunc, "amount = (int)requestData[\"currencyBuy\"];", 0, null);
+        Require(quoteFunc, "int amount = 0;", 0, null);
+        Require(quoteFunc, "catch{ }", 0, null);
+        Require(quoteFunc, "currencyResponse.Add(\"estimatedCost\", 0);", 0, null);
+        Require(quoteFunc, "currencyResponse.Add(\"currencyBuy\", amount);", 0, null);
+        Require(quoteFunc, "quoteResponse.Add(\"success\", true);", 0, null);
+        Require(quoteFunc, "quoteResponse.Add(\"currency\", currencyResponse);", 0, null);
+        Require(quoteFunc, "quoteResponse.Add(\"confirm\", \"asdfad9fj39ma9fj\");", 0, null);
+        Require(buyFunc, "returnresp.Add(\"success\", true);", 0, null);
+        Require(buyFunc, "returnval.Value = returnresp;", 0, null);
+        Require(landPrepFunc, "currency.Add(\"estimatedCost\", 0);", 0, null);
+        Require(landPrepFunc, "landuse.Add(\"upgrade\", false);", 0, null);
+        Require(landPrepFunc, "landuse.Add(\"action\", \"http://invaliddomaininvalid.com/\");", 0, null);
+        Require(landPrepFunc, "retparam.Add(\"success\", true);", 0, null);
+        Require(landPrepFunc, "retparam.Add(\"currency\", currency);", 0, null);
+        Require(landPrepFunc, "retparam.Add(\"membership\", membership);", 0, null);
+        Require(landPrepFunc, "retparam.Add(\"landuse\", landuse);", 0, null);
+        Require(landPrepFunc, "retparam.Add(\"confirm\", \"asdfajsdkfjasdkfjalsdfjasdf\");", 0, null);
+        // The dead `membershiplevels`/`levels` pair (515-533): the level list is
+        // never put into the reply, and 533 adds the hashtable to itself. The
+        // reply the handler answers is what is recorded, so neither reaches it.
+        Require(landPrepFunc, "//membershiplevels.Add(\"levels\",levels);", 0, null);
+        Require(landPrepFunc, "membershiplevels.Add(\"levels\", membershiplevels);", 0, null);
+        Require(landBuyFunc, "retparam.Add(\"success\", true);", 0, null);
+        Require(landBuyFunc, "ret.Value = retparam;", 0, null);
+
+        // `RegionLoaded`'s four guards (179-188).
+        Require(regionLoaded,
+            "if(scene.SceneGridInfo!= null && !string.IsNullOrEmpty(scene.SceneGridInfo.EconomyURL))", 0, null);
+        Require(regionLoaded,
+            "ISimulatorFeaturesModule fm = scene.RequestModuleInterface<ISimulatorFeaturesModule>();", 0, null);
+        Require(regionLoaded,
+            "if (fm != null && !string.IsNullOrWhiteSpace(m_localEconomyURL))", 0, null);
+        Require(regionLoaded,
+            "if(fm.TryGetOpenSimExtraFeature(\"currency-base-uri\", out OSD tmp))", 0, null);
+        Require(regionLoaded,
+            "fm.AddOpenSimExtraFeature(\"currency-base-uri\", Util.AppendEndSlash(m_localEconomyURL));", 0, null);
+
+        // The dispatch `processPHP` delegates to, scoped to the three-argument
+        // overload the module calls: the two 404 returns, the lookup, the fault
+        // text and code, the headers and the status.
+        string dispatch = Member(serverText,
+            "public void HandleXmlRpcRequests(OSHttpRequest request, OSHttpResponse response, Dictionary<string, XmlRpcMethod> rpcHandlers)");
+        Require(dispatch, "rpcHandlers.TryGetValue(methodName, out XmlRpcMethod method);", 0, null);
+        Require(dispatch, "if (string.IsNullOrWhiteSpace(methodName))", 160, "HttpStatusCode.NotFound");
+        Require(dispatch, "response.StatusCode = (int)HttpStatusCode.NotFound;", 0, null);
+        Require(dispatch, "XmlRpcErrorCodes.SERVER_ERROR_METHOD", 160,
+            "String.Format(\"Requested method [{0}] not found\", methodName)");
+        Require(dispatch, "response.AddHeader(\"Access-Control-Allow-Origin\", \"*\");", 0, null);
+        Require(dispatch, "response.StatusCode = (int)HttpStatusCode.OK;", 0, null);
+        Require(dispatch, "response.ContentType = \"text/xml\";", 0, null);
+        Require(dispatch, "writer.Formatting = Formatting.None;", 120, "new XmlRpcResponseSerializer();");
+        Require(dispatch, "response.StatusCode = (int)HttpStatusCode.BadRequest;", 0, null);
+
+        // The three extra-feature methods the recording double transcribes, and
+        // `AppendEndSlash` it publishes through.
+        Require(Member(featuresText, "public void AddOpenSimExtraFeature(string name, OSD value)"),
+            "m_features[\"OpenSimExtras\"] = extrasMap;", 0, null);
+        Require(Member(featuresText, "public bool TryGetOpenSimExtraFeature(string name, out OSD value)"),
+            "return exm.TryGetValue(name, out value);", 0, null);
+        Require(Member(featuresText, "public bool OpenSimExtraFeatureContains(string name)"),
+            "return exm.ContainsKey(name);", 0, null);
+        Require(Member(utilText, "public static string AppendEndSlash(string path)"),
+            "return path + '/';", 0, null);
+
+        var text = new StringBuilder();
+        text.Append("pin ").Append(pin).Append('\n');
+        text.Append("runtime ").Append(runtime).Append('\n');
+        text.Append("nini ").Append(niniVersion).Append('\n');
+        text.Append("openmetaverse ").Append(openmetaverseVersion).Append('\n');
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/MoneyModule/SampleMoneyModule.cs\n");
+        text.Append("source Source/OpenSim.Framework.Servers.HttpServer/BaseHttpServer.cs\n");
+        text.Append("source Source/OpenSim.Region.ClientStack.LindenCaps/SimulatorFeaturesModule.cs\n");
+        text.Append("source Source/OpenSim.Framework/Util.cs\n");
+        text.Append("sender SampleMoneyModule.quote_func buy_func preflightBuyLandPrep_func landBuy_func\n");
+        text.Append("sender SampleMoneyModule.RegionLoaded Util.AppendEndSlash\n");
+        text.Append("sender Nwc.XmlRpc.XmlRpcRequestDeserializer.Deserialize Nwc.XmlRpc.XmlRpcResponseSerializer.Serialize\n");
+        text.Append("serialize BaseHttpServer.HandleXmlRpcRequests 1406-1417 Formatting.None UTF8NoBOM\n");
+        text.Append("registered paths /currency.php /landtool.php\n");
+        text.Append("registered methods getCurrencyQuote buyCurrency preflightBuyLandPrep buyLandPrep\n");
+        text.Append("fault_code ").Append(XmlRpcErrorCodes.SERVER_ERROR_METHOD).Append('\n');
+
+        var module = new SampleMoneyModule();
+        module.Initialise(LoadIni(shippedSection));
+
+        // The quote's one read, over every shape the pin's deserializer can
+        // deliver into `(int)requestData["currencyBuy"]` (475). Only an
+        // `Int32` survives the cast; everything else throws into the `catch`
+        // at 477 and leaves `amount` at 0.
+        Case(text, "quote-no-params", module, MethodCall("getCurrencyQuote", null));
+        Case(text, "quote-param-not-a-struct", module,
+            MethodCall("getCurrencyQuote", "<string>not a struct</string>"));
+        Case(text, "quote-int", module, MethodCall("getCurrencyQuote", IntMember("currencyBuy", 5)));
+        Case(text, "quote-negative-int", module, MethodCall("getCurrencyQuote", IntMember("currencyBuy", -3)));
+        Case(text, "quote-zero-int", module, MethodCall("getCurrencyQuote", IntMember("currencyBuy", 0)));
+        Case(text, "quote-max-int", module, MethodCall("getCurrencyQuote", IntMember("currencyBuy", int.MaxValue)));
+        Case(text, "quote-string", module,
+            MethodCall("getCurrencyQuote", "<struct><member><name>currencyBuy</name><value><string>5</string></value></member></struct>"));
+        Case(text, "quote-bool", module,
+            MethodCall("getCurrencyQuote", "<struct><member><name>currencyBuy</name><value><boolean>1</boolean></value></member></struct>"));
+        Case(text, "quote-double", module,
+            MethodCall("getCurrencyQuote", "<struct><member><name>currencyBuy</name><value><double>5</double></value></member></struct>"));
+        Case(text, "quote-missing-member", module, MethodCall("getCurrencyQuote",
+            "<struct><member><name>other</name><value><i4>5</i4></value></member></struct>"));
+        Case(text, "quote-empty-struct", module, MethodCall("getCurrencyQuote", "<struct></struct>"));
+        // The two buys and the land preflight take no argument the handlers read.
+        Case(text, "buy-currency", module, MethodCall("buyCurrency", IntMember("currencyBuy", 7)));
+        Case(text, "buy-land-prep", module, MethodCall("preflightBuyLandPrep", null));
+        Case(text, "land-buy-prep", module, MethodCall("buyLandPrep", null));
+        // A name the dictionary has no handler for: the fault at 1399-1404.
+        Case(text, "unknown-method", module, MethodCall("getCurrencyQuot", null),
+            () => Fault("Requested method [getCurrencyQuot] not found"));
+
+        // The request the deserializer refuses: an `<i4>` past `Int32`. The
+        // whole body fails to deserialize, which is what makes the dispatch
+        // answer 404 at 1336-1341 rather than reach a handler.
+        text.Append("[deserialize-overflow]\n");
+        text.Append("request ").Append(Escape(MethodCall("getCurrencyQuote", IntMember("currencyBuy", 2147483648L)))).Append('\n');
+        try
+        {
+            Deserialize(MethodCall("getCurrencyQuote", IntMember("currencyBuy", 2147483648L)));
+            text.Append("deserialized true\n");
+        }
+        catch (Exception error)
+        {
+            text.Append("deserialized false ").Append(error.GetType().Name).Append('\n');
+        }
+
+        // `Util.AppendEndSlash` (2808-2815), the pin's own: a slash is appended
+        // only when the string is longer than one character and does not already
+        // end in one, so a single character and an empty string stay as they are.
+        foreach (string uri in new[]
+        {
+            "", "a", "ab", "/", "//", " ", "  ", "abc/", "abc",
+            "http://host.example:9000/", "http://host.example:9000",
+        })
+        {
+            text.Append("append_end_slash ").Append(Escape(uri))
+                .Append(" -> ").Append(Escape(Util.AppendEndSlash(uri))).Append('\n');
+        }
+
+        // `RegionLoaded` over a scene shell. The features module is a recording
+        // double of `SimulatorFeaturesModule`'s three extra-feature methods
+        // (254-300), asserted above; the decision is the pin's.
+        FeatureCase(text, "feature-shipped", shippedSection, "http://host.example:9000/", null, preSet: false);
+        FeatureCase(text, "feature-no-trailing-slash", shippedSection, "http://host.example:9000", null, preSet: false);
+        FeatureCase(text, "feature-trailing-slash", shippedSection, "http://host.example:9000/", null, preSet: false);
+        FeatureCase(text, "feature-unset-local-uri", shippedSection, null, null, preSet: false);
+        FeatureCase(text, "feature-blank-local-uri", shippedSection, "   ", null, preSet: false);
+        FeatureCase(text, "feature-grid-economy-url", shippedSection, "http://host.example:9000/",
+            "http://economy.example/", preSet: false);
+        FeatureCase(text, "feature-grid-economy-url-empty", shippedSection, "http://host.example:9000/",
+            "", preSet: false);
+        FeatureCase(text, "feature-already-set", shippedSection, "http://host.example:9000", null, preSet: true);
+        FeatureCase(text, "feature-disabled-module", "[Economy]\nEconomyModule = None\n",
+            "http://host.example:9000/", null, preSet: false);
+        return text.ToString();
+    }
+
+    /// <summary>A `methodCall` body with one parameter, or no parameter at all.</summary>
+    static string MethodCall(string method, string paramValue)
+    {
+        return "<?xml version=\"1.0\"?><methodCall><methodName>" + method + "</methodName>"
+            + (paramValue == null
+                ? ""
+                : "<params><param><value>" + paramValue + "</value></param></params>")
+            + "</methodCall>";
+    }
+
+    /// <summary>A one-member struct holding an `<i4>`.</summary>
+    static string IntMember(string name, long value)
+    {
+        return "<struct><member><name>" + name + "</name><value><i4>"
+            + value.ToString(CultureInfo.InvariantCulture) + "</i4></value></member></struct>";
+    }
+
+    /// <summary>The request the dispatch deserializes, the way 1313-1320 does.</summary>
+    static XmlRpcRequest Deserialize(string body)
+    {
+        using var reader = new StringReader(body);
+        var deserializer = new XmlRpcRequestDeserializer();
+        return (XmlRpcRequest)deserializer.Deserialize(reader);
+    }
+
+    /// <summary>The reply's bytes, written the way 1406-1417 writes them.</summary>
+    static byte[] Serialize(XmlRpcResponse response)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new XmlTextWriter(stream, new UTF8Encoding(false)))
+        {
+            writer.Formatting = Formatting.None;
+            var serializer = new XmlRpcResponseSerializer();
+            serializer.Serialize(writer, response);
+            writer.Flush();
+        }
+        return stream.ToArray();
+    }
+
+    /// <summary>The server's fault for a method name it has no handler for.</summary>
+    static XmlRpcResponse Fault(string message)
+    {
+        var response = new XmlRpcResponse();
+        response.SetFault(XmlRpcErrorCodes.SERVER_ERROR_METHOD, message);
+        return response;
+    }
+
+    /// <summary>
+    /// One case: drive the pinned handler over a deserialized request, serialize
+    /// its reply, and record the members the pin's own `Hashtable` holds in
+    /// ordinal key order, the reply's byte count and its SHA-256.
+    /// </summary>
+    static void Case(StringBuilder into, string name, SampleMoneyModule module, string request,
+        Func<XmlRpcResponse> reply = null)
+    {
+        into.Append('[').Append(name).Append(']').Append('\n');
+        into.Append("request ").Append(Escape(request)).Append('\n');
+        XmlRpcResponse response;
+        try
+        {
+            XmlRpcRequest call = Deserialize(request);
+            into.Append("method ").Append(call.MethodName).Append('\n');
+            into.Append("params ").Append(call.Params?.Count.ToString() ?? "null").Append('\n');
+            response = reply != null
+                ? reply()
+                : call.MethodName switch
+                {
+                    "getCurrencyQuote" => module.quote_func(call, null),
+                    "buyCurrency" => module.buy_func(call, null),
+                    "preflightBuyLandPrep" => module.preflightBuyLandPrep_func(call, null),
+                    "buyLandPrep" => module.landBuy_func(call, null),
+                    _ => throw new InvalidOperationException("no handler for " + call.MethodName),
+                };
+        }
+        catch (Exception error)
+        {
+            // The dispatch answers 404 when the body does not deserialize
+            // (1336-1341), and a handler that throws becomes the -32603 fault
+            // (1381-1394). Neither happens to the four registered handlers.
+            into.Append("threw ").Append(error.GetType().Name).Append('\n');
+            return;
+        }
+        Record(into, response);
+    }
+
+    /// <summary>
+    /// One `RegionLoaded` run: the module over one section with one local
+    /// economy URL, a scene shell with or without a grid info and a recording
+    /// features module, and whatever the module published.
+    /// </summary>
+    static void FeatureCase(StringBuilder into, string name, string section, string localUri,
+        string gridEconomyUrl, bool preSet)
+    {
+        var module = new SampleMoneyModule();
+        module.Initialise(LoadIni(section));
+        if (localUri != null)
+            SetMember(module, "m_localEconomyURL", localUri);
+        var features = new RecordingFeatures();
+        if (preSet)
+            features.AddOpenSimExtraFeature("currency-base-uri", OSD.FromString("http://preset.example/"));
+        module.RegionLoaded(SceneShell(gridEconomyUrl, features));
+        into.Append('[').Append(name).Append(']').Append('\n');
+        into.Append("local_economy_uri ").Append(localUri == null ? "unset" : Escape(localUri)).Append('\n');
+        into.Append("grid_economy_url ").Append(gridEconomyUrl == null ? "null" : Escape(gridEconomyUrl)).Append('\n');
+        into.Append("preset ").Append(Bool(preSet)).Append('\n');
+        into.Append("enabled ").Append(Bool(Enabled(module))).Append('\n');
+        into.Append("published ")
+            .Append(features.Extras.TryGetValue("currency-base-uri", out OSD value)
+                ? Escape(value.AsString())
+                : "none")
+            .Append('\n');
+        into.Append("extras_count ").Append(features.Extras.Count).Append('\n');
+    }
+
+    /// <summary>
+    /// A scene shell with the module interfaces `RegionLoaded` reads: the
+    /// features module registered the way `AddRegion`'s
+    /// `RegisterModuleInterface` does, and a grid info carrying one economy URL
+    /// or none at all.
+    /// </summary>
+    static Scene SceneShell(string gridEconomyUrl, ISimulatorFeaturesModule features)
+    {
+        Scene scene = (Scene)RuntimeHelpers.GetUninitializedObject(typeof(Scene));
+        SetMember(scene, "ModuleInterfaces", new Dictionary<Type, List<object>>());
+        scene.RegisterModuleInterface(features);
+        if (gridEconomyUrl != null)
+        {
+            GridInfo info = (GridInfo)RuntimeHelpers.GetUninitializedObject(typeof(GridInfo));
+            SetMember(info, "m_economyURL", gridEconomyUrl);
+            scene.SceneGridInfo = info;
+        }
+        return scene;
+    }
+
+    /// <summary>
+    /// `m_enabled` (66), the flag `ReadConfigAndPopulate` sets false when
+    /// `[Economy]` names another module (258-263) and `AddRegion`'s guard and
+    /// `RegionLoaded`'s first line both read (132, 179-180).
+    /// </summary>
+    static bool Enabled(SampleMoneyModule module)
+    {
+        for (Type cursor = module.GetType(); cursor != null; cursor = cursor.BaseType)
+        {
+            FieldInfo field = cursor.GetField("m_enabled",
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (field != null)
+                return (bool)field.GetValue(module);
+        }
+        throw new InvalidOperationException("m_enabled was not found");
+    }
+
+    /// <summary>
+    /// One reply: the members the pin's own `Hashtable` holds, read back out of
+    /// the value it was given, in ordinal key order with their types; the bytes
+    /// its serializer wrote, with the member blocks sorted into that same order;
+    /// their length; and a SHA-256 over those bytes.
+    ///
+    /// The sort is what makes the fixture reproducible. .NET enumerates a
+    /// `Hashtable` in an order that moves between processes, so two runs of this
+    /// oracle over one pin write the same members in a different order and a
+    /// digest of the raw bytes is not stable; Q568 met the same thing and
+    /// compares canonicalized captures. <see cref="CanonicalMembers"/> changes
+    /// nothing but the order, and the length assertion in here fails if it ever
+    /// does.
+    /// </summary>
+    static void Record(StringBuilder into, XmlRpcResponse response)
+    {
+        var members = new List<string>();
+        Collect(response.Value, "", members);
+        into.Append("members\n");
+        foreach (string line in members)
+            into.Append("  ").Append(line).Append('\n');
+        byte[] bytes = Serialize(response);
+        string canonical = CanonicalMembers(bytes);
+        int canonicalBytes = Encoding.UTF8.GetByteCount(canonical);
+        if (canonicalBytes != bytes.Length)
+        {
+            throw new InvalidOperationException(
+                $"canonicalizing moved {bytes.Length} bytes to {canonicalBytes}");
+        }
+        into.Append("bytes ").Append(bytes.Length).Append('\n');
+        into.Append("xml ").Append(Escape(canonical)).Append('\n');
+        string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)))
+            .ToLowerInvariant();
+        into.Append("sha256 ").Append(digest).Append('\n');
+    }
+
+    /// <summary>
+    /// The same document with every `<struct>`'s `<member>` blocks sorted by
+    /// their `<name>`, written the way the pin's serializer writes it: no
+    /// indentation, UTF-8 without a byte order mark. Sorting is the only change,
+    /// and <see cref="Record"/> asserts the byte count is unchanged, so the text
+    /// is the pin's own bytes and not a re-telling of them.
+    /// </summary>
+    static string CanonicalMembers(byte[] bytes)
+    {
+        var document = XDocument.Parse(Encoding.UTF8.GetString(bytes));
+        foreach (XElement element in document
+                     .Descendants()
+                     .Where(node => node.Name.LocalName == "struct")
+                     .ToList())
+        {
+            List<XElement> members = element
+                .Elements()
+                .Where(node => node.Name.LocalName == "member")
+                .OrderBy(node => (string)node.Element("name") ?? "", StringComparer.Ordinal)
+                .ToList();
+            element.Elements().Remove();
+            foreach (XElement member in members)
+                element.Add(member);
+        }
+        using var stream = new MemoryStream();
+        var settings = new XmlWriterSettings
+        {
+            Indent = false,
+            Encoding = new UTF8Encoding(false),
+        };
+        using (var writer = XmlWriter.Create(stream, settings))
+            document.Save(writer);
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>
+    /// One member of the pin's `Hashtable`, or of a nested one, as a
+    /// `path = type value` line. A struct carries its own line and then its
+    /// children's; an empty struct carries only its own.
+    /// </summary>
+    static void Collect(object value, string prefix, List<string> into)
+    {
+        if (value is not Hashtable table)
+            return;
+        var names = new List<string>();
+        foreach (DictionaryEntry entry in table)
+            names.Add((string)entry.Key);
+        names.Sort(StringComparer.Ordinal);
+        foreach (string name in names)
+        {
+            object item = table[name];
+            string path = prefix.Length == 0 ? name : prefix + "." + name;
+            switch (item)
+            {
+                case Hashtable nested:
+                    into.Add(path + " = struct");
+                    Collect(nested, path, into);
+                    break;
+                case bool flag:
+                    into.Add(path + " = bool " + (flag ? "true" : "false"));
+                    break;
+                case int number:
+                    into.Add(path + " = int " + number.ToString(CultureInfo.InvariantCulture));
+                    break;
+                case string text:
+                    into.Add(path + " = string " + Escape(text));
+                    break;
+                default:
+                    into.Add(path + " = " + (item?.GetType().Name ?? "null"));
+                    break;
+            }
         }
     }
 
@@ -1484,5 +1980,52 @@ PriceGroupCreate = -2
         public uint LocalId;
         public UUID Id;
         public int[] PayPrice = { -2, -2, -2, -2, -2 };
+    }
+
+    /// <summary>
+    /// The features module `RegionLoaded` asks the scene for. Its three
+    /// extra-feature methods are transcriptions of
+    /// `SimulatorFeaturesModule.cs` 254-300, which
+    /// <see cref="CurrencyEvidence"/> asserts are still those lines; the real
+    /// module lives in `OpenSim.Region.ClientStack.LindenCaps`, which this
+    /// oracle does not reference. The decision recorded below is the pin's:
+    /// this double only stores what the pin's module tells it to store.
+    /// </summary>
+    sealed class RecordingFeatures : ISimulatorFeaturesModule
+    {
+        public readonly Dictionary<string, OSD> Features = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, OSD> Extras = new(StringComparer.Ordinal);
+
+#pragma warning disable 0067
+        public event SimulatorFeaturesRequestDelegate OnSimulatorFeaturesRequest;
+#pragma warning restore 0067
+
+        public void AddFeature(string name, OSD value) => Features[name] = value;
+
+        public void AddOpenSimExtraFeature(string name, OSD value) => Extras[name] = value;
+
+        public bool RemoveFeature(string name) => Features.Remove(name);
+
+        public bool TryGetFeature(string name, out OSD value) => Features.TryGetValue(name, out value);
+
+        public bool TryGetOpenSimExtraFeature(string name, out OSD value)
+        {
+            value = null;
+            return Extras.TryGetValue(name, out value);
+        }
+
+        public bool OpenSimExtraFeatureContains(string name) => Extras.ContainsKey(name);
+
+        public OSDMap GetFeatures()
+        {
+            var map = new OSDMap();
+            foreach (KeyValuePair<string, OSD> pair in Features)
+                map[pair.Key] = pair.Value;
+            var extras = new OSDMap();
+            foreach (KeyValuePair<string, OSD> pair in Extras)
+                extras[pair.Key] = pair.Value;
+            map["OpenSimExtras"] = extras;
+            return map;
+        }
     }
 }
