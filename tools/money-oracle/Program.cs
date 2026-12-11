@@ -1325,6 +1325,48 @@ PriceGroupCreate = -2
                 .Append(" -> ").Append(Escape(Util.AppendEndSlash(uri))).Append('\n');
         }
 
+        // Q709's blank-URI guard verdicts. The guard at 184 is
+        // `!string.IsNullOrWhiteSpace(m_localEconomyURL)`; the found note
+        // records the two runtimes' whitespace sets agreeing "character by
+        // character" over the candidates, from a hand-run probe that nothing
+        // committed kept, and `money.rs`'s test pinned the verdicts it needed
+        // as literals. Record both the guard's verdict and the published
+        // value over the characters that decide the guard, so the test reads
+        // them from this file and a pin move re-checks them: every character
+        // of the Unicode White_Space property that .NET's documented set
+        // spans, plus the ones that could divide the runtimes (NUL, the
+        // separators U+001C-U+001F, U+180E and U+200B). `all_chars_whitespace`
+        // is `char.IsWhiteSpace` over every unit of the candidate — the
+        // character-level view the guard's set agreement rests on. Candidates
+        // and results are recorded as UTF-16 code units in hex: NUL and the
+        // separators have no printable form a text fixture can carry.
+        foreach (string candidate in new[]
+        {
+            " ", "\t", "\n", "\u000b", "\f", "\r", "\u0085", "\u00a0",
+            "\u1680", "\u2000", "\u2001", "\u2002", "\u2003", "\u2004",
+            "\u2005", "\u2006", "\u2007", "\u2008", "\u2009", "\u200a",
+            "\u2028", "\u2029", "\u202f", "\u205f", "\u3000", " \u00a0\t",
+            "\u0000", "\u001c", "\u001d", "\u001e", "\u001f", "\u180e",
+            "\u200b",
+        })
+        {
+            bool allWhitespace = true;
+            foreach (char unit in candidate)
+            {
+                if (!char.IsWhiteSpace(unit))
+                {
+                    allWhitespace = false;
+                    break;
+                }
+            }
+            string slashed = Util.AppendEndSlash(candidate);
+            text.Append("blank_uri_guard ").Append(HexUnits(candidate))
+                .Append(" is_null_or_whitespace ").Append(Bool(string.IsNullOrWhiteSpace(candidate)))
+                .Append(" all_chars_whitespace ").Append(Bool(allWhitespace))
+                .Append(" append_end_slash ").Append(HexUnits(slashed))
+                .Append('\n');
+        }
+
         // `RegionLoaded` over a scene shell. The features module is a recording
         // double of `SimulatorFeaturesModule`'s three extra-feature methods
         // (254-300), asserted above; the decision is the pin's.
@@ -1804,6 +1846,19 @@ PriceGroupCreate = -2
     static string Bool(bool value)
     {
         return value ? "true" : "false";
+    }
+
+    /// <summary>A string's UTF-16 code units as space-separated hex, the
+    /// fixture's spelling for the blank-URI candidates, which include
+    /// characters a text file cannot carry (NUL, the separators).</summary>
+    static string HexUnits(string value)
+    {
+        var units = new List<string>(value.Length);
+        foreach (char unit in value)
+        {
+            units.Add(((int)unit).ToString("x4", CultureInfo.InvariantCulture));
+        }
+        return string.Join(" ", units);
     }
 
     /// <summary>The text of one member, from its signature to its closing brace.</summary>

@@ -1296,42 +1296,75 @@ mod tests {
         );
     }
 
-    /// The blank-URI guard's whitespace set (184) at the characters that
-    /// decide it. .NET 10.0.14's `string.IsNullOrWhiteSpace` and Rust's
-    /// `char::is_whitespace` were measured character by character over the
-    /// candidates and return the same verdict for every one of them — exactly
-    /// the Unicode White_Space characters, with NUL, U+001C–U+001F, U+180E
-    /// and U+200B whitespace to neither;
-    /// [docs/found/Q709.md](../../../docs/found/Q709.md) carries the
-    /// measurement. A production server URI can never reach the interesting
-    /// end at all — `config.rs` rejects a whitespace `ExternalHostName` and
-    /// builds `http://{host}:{port}/`, so the URI is never wholly blank — but
-    /// the function is public and its guard mirrors the pin's for whatever it
-    /// is given.
+    /// The blank-URI guard against the pin's recorded verdicts: the oracle's
+    /// `blank_uri_guard` lines carry `string.IsNullOrWhiteSpace` (the guard at
+    /// 184) and `Util.AppendEndSlash` (188) over the characters that decide
+    /// the guard - every character of the Unicode White_Space property .NET's
+    /// documented set spans, plus the ones that could divide the runtimes
+    /// (NUL, the separators U+001C-U+001F, U+180E and U+200B). The test reads
+    /// the verdicts from the fixture instead of hard-coding literals, so a
+    /// pin move re-checks both sides; it replaced hard-coded expectations
+    /// that rested on a hand-run probe no committed artifact kept (Q709's
+    /// self-review), and the "measured character by character" claim in
+    /// [docs/found/Q709.md](../../../docs/found/Q709.md) now has that
+    /// artifact behind it. A production server URI can never reach the
+    /// interesting end at all - `config.rs` rejects a whitespace
+    /// `ExternalHostName` and builds `http://{host}:{port}/`, so the URI is
+    /// never wholly blank - but the function is public and its guard mirrors
+    /// the pin's for whatever it is given.
     #[test]
     fn the_blank_uri_guard_matches_the_pins_whitespace_set() {
         let features = SimulatorFeatures::new();
-        // Whitespace to both runtimes: the guard leaves the key alone, as
-        // `IsNullOrWhiteSpace` at 184 does.
-        for blank in [" ", "\t", "\u{a0}", "\u{2003}", "\u{3000}", " \u{a0}\t"] {
+        let table = include_str!("../../../fixtures/money/currency.txt");
+        let mut checked = 0;
+        for line in table.lines() {
+            let Some(rest) = line.strip_prefix("blank_uri_guard ") else {
+                continue;
+            };
+            // `<hex units> is_null_or_whitespace <bool> all_chars_whitespace
+            // <bool> append_end_slash <hex units>`: the hex fields hold only
+            // digits and spaces, so a separator cannot occur inside one.
+            let (cps, rest) = rest
+                .split_once(" is_null_or_whitespace ")
+                .expect("the oracle writes every guard line whole");
+            let (verdict, rest) = rest
+                .split_once(" all_chars_whitespace ")
+                .expect("the oracle writes every guard line whole");
+            let (_, slash) = rest
+                .split_once(" append_end_slash ")
+                .expect("the oracle writes every guard line whole");
+            let candidate = from_hex_units(cps);
             assert_eq!(
-                currency_base_uri(true, None, blank, &features),
-                None,
-                "{blank:?} is whitespace to both runtimes"
+                verdict == "true",
+                candidate.chars().all(char::is_whitespace),
+                "{cps}: the pin's string-level and character-level verdicts agree"
             );
+            let published = currency_base_uri(true, None, &candidate, &features);
+            if verdict == "true" {
+                assert_eq!(
+                    published, None,
+                    "{cps} is whitespace to the pin (184), so the guard leaves the key alone"
+                );
+            } else {
+                assert_eq!(
+                    published,
+                    Some(from_hex_units(slash)),
+                    "{cps} is not whitespace to the pin, so the guard publishes its recorded AppendEndSlash"
+                );
+            }
+            checked += 1;
         }
-        // Whitespace to neither, measured on both runtimes: a lone NUL is not
-        // blank, and it is one UTF-16 unit, so it is published exactly as it
-        // stands — `AppendEndSlash`'s length rule at the pin's 2808–2815
-        // keeps the slash off a one-character string. U+001C behaves the same.
-        assert_eq!(
-            currency_base_uri(true, None, "\u{0}", &features),
-            Some("\u{0}".to_owned())
-        );
-        assert_eq!(
-            currency_base_uri(true, None, "\u{1c}", &features),
-            Some("\u{1c}".to_owned())
-        );
+        assert_eq!(checked, 33, "the fixture records every candidate");
+    }
+
+    /// The fixture's hex spelling of a string's UTF-16 code units back into
+    /// the string. Every candidate is BMP, so its units are its code points.
+    fn from_hex_units(hex: &str) -> String {
+        let units: Vec<u16> = hex
+            .split(' ')
+            .map(|unit| u16::from_str_radix(unit, 16).expect("the fixture's hex is hex"))
+            .collect();
+        String::from_utf16(&units).expect("BMP units are valid UTF-16")
     }
 
     /// The quote's reply tree, spelled out once so a test above cannot agree

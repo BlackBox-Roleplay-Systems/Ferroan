@@ -23,8 +23,15 @@ For Q709 it also writes `currency.txt`: the four handlers `AddRegion`
 registers, driven directly over a `methodCall` body the pin's own
 `XmlRpcRequestDeserializer` read and each reply serialized by the pin's
 `XmlRpcResponseSerializer` the way `BaseHttpServer.HandleXmlRpcRequests`
-(1406–1417) does; `RegionLoaded` driven over a scene shell; and
-`Util.AppendEndSlash` measured on the pin's own. See
+(1406–1417) does; `RegionLoaded` driven over a scene shell;
+`Util.AppendEndSlash` measured on the pin's own; and, for Q709's second
+self-review, the blank-URI guard's `string.IsNullOrWhiteSpace` (184),
+per-unit `char.IsWhiteSpace` and `AppendEndSlash` verdicts measured on the
+pin's own for the characters that decide the guard — the full White_Space
+set, the mixed candidate and the ones that could divide the runtimes (NUL,
+the separators U+001C-U+001F, U+180E and U+200B) — in `currency.txt`'s
+`blank_uri_guard` lines, candidates and results spelled as UTF-16 code
+units in hex. See
 [fixtures/money/README.md](../../fixtures/money/README.md) for what the file
 holds and why the member lines, not the raw bytes, are what a run reproduces.
 

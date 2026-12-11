@@ -226,6 +226,39 @@ append_end_slash abc/ -> abc/
 append_end_slash abc -> abc/
 append_end_slash http://host.example:9000/ -> http://host.example:9000/
 append_end_slash http://host.example:9000 -> http://host.example:9000/
+blank_uri_guard 0020 is_null_or_whitespace true all_chars_whitespace true append_end_slash 0020
+blank_uri_guard 0009 is_null_or_whitespace true all_chars_whitespace true append_end_slash 0009
+blank_uri_guard 000a is_null_or_whitespace true all_chars_whitespace true append_end_slash 000a
+blank_uri_guard 000b is_null_or_whitespace true all_chars_whitespace true append_end_slash 000b
+blank_uri_guard 000c is_null_or_whitespace true all_chars_whitespace true append_end_slash 000c
+blank_uri_guard 000d is_null_or_whitespace true all_chars_whitespace true append_end_slash 000d
+blank_uri_guard 0085 is_null_or_whitespace true all_chars_whitespace true append_end_slash 0085
+blank_uri_guard 00a0 is_null_or_whitespace true all_chars_whitespace true append_end_slash 00a0
+blank_uri_guard 1680 is_null_or_whitespace true all_chars_whitespace true append_end_slash 1680
+blank_uri_guard 2000 is_null_or_whitespace true all_chars_whitespace true append_end_slash 2000
+blank_uri_guard 2001 is_null_or_whitespace true all_chars_whitespace true append_end_slash 2001
+blank_uri_guard 2002 is_null_or_whitespace true all_chars_whitespace true append_end_slash 2002
+blank_uri_guard 2003 is_null_or_whitespace true all_chars_whitespace true append_end_slash 2003
+blank_uri_guard 2004 is_null_or_whitespace true all_chars_whitespace true append_end_slash 2004
+blank_uri_guard 2005 is_null_or_whitespace true all_chars_whitespace true append_end_slash 2005
+blank_uri_guard 2006 is_null_or_whitespace true all_chars_whitespace true append_end_slash 2006
+blank_uri_guard 2007 is_null_or_whitespace true all_chars_whitespace true append_end_slash 2007
+blank_uri_guard 2008 is_null_or_whitespace true all_chars_whitespace true append_end_slash 2008
+blank_uri_guard 2009 is_null_or_whitespace true all_chars_whitespace true append_end_slash 2009
+blank_uri_guard 200a is_null_or_whitespace true all_chars_whitespace true append_end_slash 200a
+blank_uri_guard 2028 is_null_or_whitespace true all_chars_whitespace true append_end_slash 2028
+blank_uri_guard 2029 is_null_or_whitespace true all_chars_whitespace true append_end_slash 2029
+blank_uri_guard 202f is_null_or_whitespace true all_chars_whitespace true append_end_slash 202f
+blank_uri_guard 205f is_null_or_whitespace true all_chars_whitespace true append_end_slash 205f
+blank_uri_guard 3000 is_null_or_whitespace true all_chars_whitespace true append_end_slash 3000
+blank_uri_guard 0020 00a0 0009 is_null_or_whitespace true all_chars_whitespace true append_end_slash 0020 00a0 0009 002f
+blank_uri_guard 0000 is_null_or_whitespace false all_chars_whitespace false append_end_slash 0000
+blank_uri_guard 001c is_null_or_whitespace false all_chars_whitespace false append_end_slash 001c
+blank_uri_guard 001d is_null_or_whitespace false all_chars_whitespace false append_end_slash 001d
+blank_uri_guard 001e is_null_or_whitespace false all_chars_whitespace false append_end_slash 001e
+blank_uri_guard 001f is_null_or_whitespace false all_chars_whitespace false append_end_slash 001f
+blank_uri_guard 180e is_null_or_whitespace false all_chars_whitespace false append_end_slash 180e
+blank_uri_guard 200b is_null_or_whitespace false all_chars_whitespace false append_end_slash 200b
 [feature-shipped]
 local_economy_uri http://host.example:9000/
 grid_economy_url null
