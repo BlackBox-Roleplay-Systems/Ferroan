@@ -733,18 +733,18 @@ async fn set_active(service: &GroupsService, request: &FieldMap) -> Handled {
             },
         );
     }
-    if op == "ROLE" {
-        if let Some(role) = present(request, "RoleID") {
-            service
-                .set_agent_active_group_role(
-                    &form_text(requesting),
-                    &form_text(agent),
-                    parse_id(&form_text(group))?,
-                    parse_id(&form_text(role))?,
-                )
-                .await?;
-            return Ok(result_str("true"));
-        }
+    if op == "ROLE"
+        && let Some(role) = present(request, "RoleID")
+    {
+        service
+            .set_agent_active_group_role(
+                &form_text(requesting),
+                &form_text(agent),
+                parse_id(&form_text(group))?,
+                parse_id(&form_text(role))?,
+            )
+            .await?;
+        return Ok(result_str("true"));
     }
     Ok(FieldMap::new())
 }

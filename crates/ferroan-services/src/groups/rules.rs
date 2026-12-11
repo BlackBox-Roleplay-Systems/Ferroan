@@ -280,8 +280,8 @@ impl Rules {
         self.owner_role_id
     }
 
-    /// `GroupRules.IsMember` (`GroupRules.cs` 82) has no caller at the pin and
-    /// is not ported; `docs/found/Q33e.md` records it.
+    // `GroupRules.IsMember` (`GroupRules.cs` 82) has no caller at the pin and
+    // is not ported; `docs/found/Q33e.md` records it.
 
     /// `GroupRules.IsOwner` (`GroupRules.cs` 84).
     pub fn is_owner(&self) -> bool {
@@ -298,8 +298,8 @@ impl Rules {
         self.powers & power == power
     }
 
-    /// `GroupRules.RoleExists` (`GroupRules.cs` 91) has no caller at the pin
-    /// and is not ported; `docs/found/Q33e.md` records it.
+    // `GroupRules.RoleExists` (`GroupRules.cs` 91) has no caller at the pin
+    // and is not ported; `docs/found/Q33e.md` records it.
 
     /// `GroupRules.CanManageBans` (`GroupRules.cs` 94), "Manage ban list".
     pub fn can_manage_bans(&self) -> bool {

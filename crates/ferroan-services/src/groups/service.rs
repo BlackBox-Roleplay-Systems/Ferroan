@@ -793,6 +793,7 @@ impl GroupsService {
     /// `_AddAgentToGroup` (973-975) returns on a membership that exists, so
     /// the founder never joins the Officers role. It is ported as written and
     /// TB331 records it.
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_group(
         &self,
         requesting_agent_id: &str,
@@ -919,6 +920,7 @@ impl GroupsService {
 
     /// `UpdateGroup` (217-248): each part of the settings by its own ability;
     /// a requester with neither may change nothing, and the row stays.
+    #[allow(clippy::too_many_arguments)]
     pub async fn update_group(
         &self,
         requesting_agent_id: &str,
@@ -983,6 +985,7 @@ impl GroupsService {
     /// `AddGroupRole` (385-398): the pin's `reason` ("Insufficient permission
     /// to create role") has no reader — `HandlePutRole` discards it — so this
     /// answers the bool alone.
+    #[allow(clippy::too_many_arguments)]
     pub async fn add_group_role(
         &self,
         requesting_agent_id: &str,
@@ -1021,6 +1024,7 @@ impl GroupsService {
     /// `UpdateGroupRole` (400-432): a role's name, description and title need
     /// `RoleProperties`; its abilities need `ChangeActions`. The viewer sends
     /// the whole role, so what the requester may not change is kept as it is.
+    #[allow(clippy::too_many_arguments)]
     pub async fn update_group_role(
         &self,
         requesting_agent_id: &str,
@@ -1427,28 +1431,27 @@ impl GroupsService {
 
         // The member keeps the title they show, unless it was this role's:
         // then another role they hold, or Everyone.
-        if let Some(mut member) = self.store.retrieve_member(group_id, &agent_id).await? {
-            if member
+        if let Some(mut member) = self.store.retrieve_member(group_id, &agent_id).await?
+            && member
                 .data
                 .get("SelectedRoleID")
                 .is_some_and(|selected| selected == &role_id.to_string())
+        {
+            let mut new_role_id = Uuid::nil(); // Everyone
+            for entry in self
+                .store
+                .retrieve_member_roles(group_id, &agent_id)
+                .await?
             {
-                let mut new_role_id = Uuid::nil(); // Everyone
-                for entry in self
-                    .store
-                    .retrieve_member_roles(group_id, &agent_id)
-                    .await?
-                {
-                    if !entry.role_id.is_nil() {
-                        new_role_id = entry.role_id;
-                        break;
-                    }
+                if !entry.role_id.is_nil() {
+                    new_role_id = entry.role_id;
+                    break;
                 }
-                member
-                    .data
-                    .insert("SelectedRoleID".to_string(), new_role_id.to_string());
-                self.store.store_member(&member).await?;
             }
+            member
+                .data
+                .insert("SelectedRoleID".to_string(), new_role_id.to_string());
+            self.store.store_member(&member).await?;
         }
 
         Ok(true)
@@ -1575,6 +1578,7 @@ impl GroupsService {
     }
 
     /// `AddGroupNotice` (884-895) through `_AddNotice` (1138-1159).
+    #[allow(clippy::too_many_arguments)]
     pub async fn add_group_notice(
         &self,
         requesting_agent_id: &str,
@@ -1821,11 +1825,11 @@ impl GroupsService {
             .await?;
 
         // 3. if it was active group, inactivate it.
-        if let Some(mut principal) = self.store.retrieve_principal(agent_id).await? {
-            if principal.active_group_id == group_id {
-                principal.active_group_id = Uuid::nil();
-                self.store.store_principal(&principal).await?;
-            }
+        if let Some(mut principal) = self.store.retrieve_principal(agent_id).await?
+            && principal.active_group_id == group_id
+        {
+            principal.active_group_id = Uuid::nil();
+            self.store.store_principal(&principal).await?;
         }
 
         Ok(())
@@ -1835,6 +1839,7 @@ impl GroupsService {
     /// keys, created or updated as `add` says. A create over an existing role
     /// and an update of a missing one both answer false, as the pin's two
     /// guards do.
+    #[allow(clippy::too_many_arguments)]
     async fn add_or_update_group_role(
         &self,
         _requesting_agent_id: &str,
@@ -1936,17 +1941,15 @@ impl GroupsService {
         if self.store.retrieve_ban(group_id, agent_id).await?.is_some() {
             return Ok(true);
         }
-        if agent_id.contains(';') {
-            if let Ok(id) = super::model::parse_universal_uuid(agent_id) {
-                if self
-                    .store
-                    .retrieve_ban(group_id, &id.to_string())
-                    .await?
-                    .is_some()
-                {
-                    return Ok(true);
-                }
-            }
+        if agent_id.contains(';')
+            && let Ok(id) = super::model::parse_universal_uuid(agent_id)
+            && self
+                .store
+                .retrieve_ban(group_id, &id.to_string())
+                .await?
+                .is_some()
+        {
+            return Ok(true);
         }
         Ok(false)
     }
