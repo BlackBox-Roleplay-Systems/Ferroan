@@ -11560,6 +11560,38 @@ mod tests {
         assert!(!frame.derez_script(6).unwrap().blocking_wait().unwrap());
     }
 
+    /// The rez path's scene context names no item (Q443's internal mismatch,
+    /// [docs/found/Q443.md](../../../docs/found/Q443.md)): `Command::Rez`
+    /// carries the script's `u64` local id, not its item UUID, and the
+    /// remote-data arms refuse a call without one — before the door is
+    /// consulted, the item check being the arm's first. The refusal rides the
+    /// run's answer as the script's death text, verbatim, and the script is
+    /// not rezzed. Every constructor of `RezRouting` and every caller of
+    /// `rez_script` is test code today — the production rez flow is a later
+    /// row's — so the field that would carry the item is that row's API
+    /// choice, and this test is the seam naming it.
+    #[test]
+    fn a_rezzed_script_making_a_remote_data_call_is_refused_on_its_missing_item() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let source =
+            b"default {\n    state_entry() {\n        llOpenRemoteDataChannel();\n    }\n}\n";
+        let answer = frame
+            .rez_script(7, source, true, test_routing())
+            .unwrap()
+            .blocking_wait();
+        // The wait itself succeeded; the run's own answer is the refusal.
+        match answer.unwrap() {
+            Err(RezError::Exec(ExecError::Engine(text))) => assert_eq!(
+                text, "llOpenRemoteDataChannel arrived without the script's item",
+                "the refusal is not the arm's own text"
+            ),
+            other => panic!("expected the arm's refusal, got {other:?}"),
+        }
+        // The refusal stopped the script before the drive finished: it is
+        // not rezzed, and a derez confirms nothing was held.
+        assert!(!frame.derez_script(7).unwrap().blocking_wait().unwrap());
+    }
+
     /// One stored part holding LSL items with the given ids and flags, all
     /// running, on a frame with no map.
     fn frame_with_items(part_id: Uuid, items: &[(u128, u32)]) -> TerrainFrame {
