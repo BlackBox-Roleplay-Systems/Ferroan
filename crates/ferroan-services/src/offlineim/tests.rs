@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The pinned `POST /offlineim` replies, the stored `Message` text, and the
 //! cross-read with the pinned offline IM plugins.
