@@ -81,10 +81,12 @@ pub const QUERY_BYTES: usize = 8192;
 
 /// `groups.ban-entries`: the entries one `BAN` request may carry. The pin
 /// splits `AgentIDs` with no count bound (connector 571), so the body's own
-/// bound caps the bytes and not the store statements each entry runs in
-/// `BanAgents` or `UnbanAgents`; this one counts the entries after the split
-/// and the trim, refuses past the cap before the first statement, and answers
-/// the failure document as `groups.query-bytes` does.
+/// bound caps the bytes and not the work each entry costs in `BanAgents` or
+/// `UnbanAgents`; this one bounds the split itself — the `take` builds at
+/// most one entry past the cap whatever the body carries — and refuses past
+/// the cap before the first statement, answering the failure document as
+/// `groups.query-bytes` does and reporting the capped count as the store's
+/// bounds report one more than their cap.
 pub const BAN_ENTRIES: usize = 4096;
 
 /// The content type of every reply this file sends.
@@ -668,6 +670,7 @@ async fn ban(service: &GroupsService, request: &FieldMap) -> Handled {
         .map(str::trim)
         .filter(|agent| !agent.is_empty())
         .map(str::to_string)
+        .take(BAN_ENTRIES + 1)
         .collect();
     if agents.len() > BAN_ENTRIES {
         ferroan_diag::refuse(

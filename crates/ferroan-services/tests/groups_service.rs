@@ -2210,10 +2210,11 @@ async fn the_ban_cap_refuses_at_five_hundred_and_reports() {
 }
 
 /// `groups.ban-entries`' count bound. The pin splits `AgentIDs` with no count
-/// bound (connector 571) and the body bound caps bytes, not the store
-/// statements each entry runs, so Ferroan counts the entries after the split
-/// and the trim, refuses past 4,096 before the first statement and answers
-/// the failure document as `groups.query-bytes` does. The two calls cover the
+/// bound (connector 571) and the body bound caps bytes, not the work each
+/// entry costs, so Ferroan bounds the split itself — a `take` builds at most
+/// 4,097 entries whatever the body carries — refuses past 4,096 before the
+/// first statement and answers the failure document as `groups.query-bytes`
+/// does. The two calls cover the
 /// two defects: with no cap at all the 4,097-entry request enters
 /// `ban_agents` and answers the pin's `"false"`; with the cap one below the
 /// bound the 4,096-entry request is refused and the readout fires a call too
