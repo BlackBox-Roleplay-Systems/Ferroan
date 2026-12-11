@@ -145,6 +145,7 @@ internal static partial class Program
         + "        llSay(0, \"match=\" + items(osMatchString(\"hello world\", \"o\", 0)));\n"
         + "        llSay(0, \"groups=\" + items(osMatchString(\"abc\", \"(b)(c)\", 0)));\n"
         + "        llSay(0, \"group-skip=\" + items(osMatchString(\"abc\", \"(b)|q(z)?\", 0)));\n"
+        + "        llSay(0, \"group-empty=\" + items(osMatchString(\"a\", \"a(b?)\", 0)));\n"
         + "        llSay(0, \"nomatch=\" + items(osMatchString(\"abc\", \"z\", 0)));\n"
         + "        llSay(0, \"start=\" + items(osMatchString(\"abcabc\", \"b\", -3)));\n"
         + "        llSay(0, \"outside=\" + items(osMatchString(\"abcabc\", \"b\", 6)));\n"

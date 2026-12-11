@@ -351,6 +351,7 @@ fn the_answers_match_the_phlox_recording() {
     assert_eq!(held.answer("match"), "o, 4, o, 7");
     assert_eq!(held.answer("groups"), "bc, 1, b, 1, c, 2");
     assert_eq!(held.answer("group-skip"), "b, 1, b, 1");
+    assert_eq!(held.answer("group-empty"), "a, 0, , 1");
     assert_eq!(held.answer("outside"), "");
     assert_eq!(held.answer("replace"), "aXcaXc");
     assert_eq!(held.answer("replace-outside"), "abcabc");

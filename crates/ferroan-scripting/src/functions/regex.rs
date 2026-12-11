@@ -916,6 +916,17 @@ mod tests {
             vec![entry("b"), index(1), entry("b"), index(1)],
             "group 0 first, the failed group skipped"
         );
+        // A group that participated with an empty match IS pushed: the same
+        // filter keeps a group that ran and answered the empty string, and
+        // the recording holds the shape — `group-empty=a, 0, , 1`, the empty
+        // value between the commas — so a walk that dropped empty groups
+        // would answer the list without it and stay green everywhere else.
+        let call = os_match_string(b"a", b"a(b?)", 0);
+        assert_eq!(
+            list(call),
+            vec![entry("a"), index(0), entry(""), index(1)],
+            "the empty participating group keeps its value and its index"
+        );
         // A pattern that does not parse is not caught, and the engine's own
         // text rides the stop (12387-12396 take only the timeout).
         let call = os_match_string(b"abc", b"*", 0);
