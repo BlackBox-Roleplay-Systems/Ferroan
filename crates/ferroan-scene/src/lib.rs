@@ -99,6 +99,7 @@ mod environment;
 mod error;
 mod estate;
 mod estate_store;
+pub mod features;
 mod frame;
 pub mod health;
 mod height;
