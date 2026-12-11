@@ -317,6 +317,18 @@ fn cases() -> Vec<(String, String)> {
         ("ipv6-bracketed-extra", "[1:2:3:4:5:6:7:8]extra"),
         ("ipv6-ipv4-tail", "::ffff:1.2.3.4"),
         ("ipv6-ipv4-tail-bracketed", "[::ffff:1.2.3.4]"),
+        // The tail's two refusal branches, reached only through an IPv6
+        // tail: an octet past 0xFF and a part with a leading zero. The two
+        // canonical rows above record no refusal, so these record the
+        // runtime's answers for the non-canonical tails.
+        ("ipv6-ipv4-tail-octet-past-ff", "::ffff:256.1.1.1"),
+        ("ipv6-ipv4-tail-leading-zero", "::ffff:01.2.3.4"),
+        ("ipv6-ipv4-tail-bracketed-leading-zero", "[::ffff:01.2.3.4]"),
+        // The last part carries no following dot, so the leading zero there
+        // is refused by the part's own test and by nothing else: a mutation
+        // that drops it would answer a host the runtime refuses, and only a
+        // recorded row reaches that branch alone.
+        ("ipv6-ipv4-tail-trailing-double-zero", "::ffff:1.2.3.00"),
     ] {
         add(label, name.to_owned());
     }
