@@ -53,6 +53,7 @@
 //! declared fields, in table order, because that is the order
 //! `SQLiteGenericTableHandler.CheckColumnNames` fills `Data` in.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use uuid::Uuid;
@@ -457,6 +458,27 @@ fn dashed_prefix(bytes: &[u8]) -> bool {
 /// (`docs/found/Q33d.md` records the runs).
 pub fn parse_u64(text: &str) -> Result<u64, ()> {
     crate::dotnet::parse_u64(text).ok_or(())
+}
+
+/// `Util.ParseUniversalUserIdentifier(string, out UUID)` (`Util.cs`
+/// 4333-4340), the two-argument form the write paths call: a text of fewer
+/// than 36 characters fails, a text of exactly 36 is [`parse_uuid_strict`]'s
+/// whole, and a longer one is that same parse of its first 36 characters —
+/// the Hypergrid `uuid;home-url;name` form's head. The length is the C#
+/// `string.Length`, the UTF-16 code unit count, and the head is decoded back
+/// with replacement: a cut through a surrogate pair answers text no hex parse
+/// accepts, as the pin's lone-surrogate head answers nil.
+pub fn parse_universal_uuid(text: &str) -> Result<Uuid, ()> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() < 36 {
+        return Err(());
+    }
+    let head = if units.len() == 36 {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(String::from_utf16_lossy(&units[..36]))
+    };
+    parse_uuid_strict(&head)
 }
 
 /// `SQLiteGroupsData.EscapeLike` (215): `\` doubles, and `%` and `_` take a

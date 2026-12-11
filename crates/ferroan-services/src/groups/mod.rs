@@ -48,8 +48,10 @@
 //! nine read methods.
 //!
 //! The writes (`PUTGROUP`, `ADDAGENTTOGROUP`, `PUTROLE`, `BAN`, …) are
-//! P1.10e (Q33e) and are not here; until they land the dispatcher answers
-//! an unknown method for them, as it does for any method it does not
+//! P1.10e (Q33e): the eleven write methods join `service.rs`, the eleven
+//! handlers their dispatcher joins, and the powers the write paths'
+//! permission tests name join `rules.rs`. The dispatcher's remaining
+//! unknown methods still answer as it answers any method it does not
 //! know.
 
 mod http;
@@ -75,9 +77,14 @@ pub use model::{
 pub use mysql::{LIKE_ESCAPE, MysqlGroupsStore, prefix_pattern};
 pub use open::{CONNECTOR, GroupsOpenError, SECTION};
 pub use postgres::PgGroupsStore;
-pub use rules::{ALL_POWERS, GROUP_BAN_ACCESS, MEMBER_VISIBLE, Rules, owner_role_of, powers_of};
+pub use rules::{
+    ALL_POWERS, ASSIGN_MEMBER, ASSIGN_MEMBER_LIMITED, CHANGE_ACTIONS, CHANGE_IDENTITY,
+    CHANGE_OPTIONS, CREATE_ROLE, DELETE_ROLE, EJECT, GROUP_BAN_ACCESS, INVITE, MEMBER_VISIBLE,
+    REMOVE_MEMBER, ROLE_PROPERTIES, Rules, SEND_NOTICES, owner_role_of, powers_of,
+};
 pub use service::{
-    BanRecord, FindHit, GroupRecord, GroupsError, GroupsService, MemberRecord, MembershipRecord,
-    NoticeInfo, NoticeRecord, REPLY_ROWS, RoleMemberRecord, RoleRecord,
+    BanRecord, DEFAULT_EVERYONE_POWERS, FindHit, GroupRecord, GroupsError, GroupsService,
+    InviteInfo, MAX_BANS, MemberRecord, MembershipRecord, NoticeInfo, NoticeRecord,
+    OFFICERS_POWERS, OWNER_POWERS, REPLY_ROWS, RoleMemberRecord, RoleRecord,
 };
 pub use store::{GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, StoreError};
