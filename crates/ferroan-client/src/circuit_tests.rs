@@ -6760,3 +6760,97 @@ async fn a_second_refused_set_appearance_replaces_the_first() {
     let got = posted.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(&*got, &expected, "only the latest post is ever retried");
 }
+
+/// Q198a: the captured sit exchange's inbound datagrams reach the scene as
+/// sit calls. `fixtures/seated-cross/rider-home.cap` keeps the real wire
+/// bytes of the seated-crossing run (Pin9 C# grid,
+/// `fixtures/seated-cross/README.md`): the rider's `AgentRequestSit` and
+/// `AgentSit`, and the `AvatarSitResponse` C# answered. The circuit reads the
+/// request's target and offset as `LLClientView.HandleAgentRequestSit`
+/// (9477-9491) does; the confirmation needs no decode, the template leaving
+/// it `Unencoded` and the authenticated context holding the agent. The
+/// extractor re-encoded every published datagram byte for byte before it was
+/// committed, so these are the bytes C# accepted.
+#[tokio::test]
+async fn the_captured_sit_requests_reach_the_scene_as_sit_calls() {
+    use ferroan_protocol::msgs::{AgentRequestSit, AgentSit, AvatarSitResponse};
+
+    let capture = ferroan_capture::read_capture(include_bytes!(
+        "../../../fixtures/seated-cross/rider-home.cap"
+    ))
+    .unwrap();
+    let request = capture
+        .iter()
+        .find(|r| {
+            r.kind == ferroan_capture::Kind::UdpIn
+                && parse_packet(&r.bytes).is_ok_and(|p| p.id == AgentRequestSit::ID)
+        })
+        .expect("the capture keeps the rider's AgentRequestSit")
+        .clone();
+    let confirm = capture
+        .iter()
+        .find(|r| {
+            r.kind == ferroan_capture::Kind::UdpIn
+                && parse_packet(&r.bytes).is_ok_and(|p| p.id == AgentSit::ID)
+        })
+        .expect("the capture keeps the rider's AgentSit")
+        .clone();
+    let response = capture
+        .iter()
+        .find(|r| {
+            r.kind == ferroan_capture::Kind::UdpOut
+                && parse_packet(&r.bytes).is_ok_and(|p| p.id == AvatarSitResponse::ID)
+        })
+        .expect("the capture keeps C#'s AvatarSitResponse");
+    let decoded = parse_packet(&request.bytes)
+        .unwrap()
+        .decode::<AgentRequestSit>()
+        .unwrap();
+    let answered = parse_packet(&response.bytes)
+        .unwrap()
+        .decode::<AvatarSitResponse>()
+        .unwrap();
+
+    // The circuit's identity is the packet's: `ValidIDs` (LLUDPServer
+    // 1327-1331) requires the captured agent and session, and the redaction
+    // kept both consistent across the capture.
+    let expect = CircuitExpect {
+        agent_id: decoded.agent_data.agent_id,
+        session_id: decoded.agent_data.session_id,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let posted: Arc<Mutex<Vec<SceneCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorder = {
+        let sink = Arc::clone(&posted);
+        Arc::new(move |_agent: Uuid, call: SceneCall| {
+            sink.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(call);
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        }) as LoginScene
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state.login_scene = Some(recorder);
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, &expect, &request.bytes).await;
+    handle_packet(&mut state, &io, &expect, &confirm.bytes).await;
+
+    let calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        calls.len(),
+        2,
+        "the request and the confirmation each post once"
+    );
+    let SceneCall::SitRequest { target, offset } = &calls[0] else {
+        panic!("expected the sit request, got {:?}", calls[0]);
+    };
+    assert_eq!(*target, decoded.target_object.target_id);
+    assert_eq!(*offset, decoded.target_object.offset.to_array());
+    // The C# cross-check: the answered response names the linkset root the
+    // request clicked (`SendSitResponse` 3557), so the call's target and the
+    // captured response's seated object are the same uuid.
+    assert_eq!(*target, answered.sit_object.id);
+    assert!(matches!(calls[1], SceneCall::AgentSit));
+}
