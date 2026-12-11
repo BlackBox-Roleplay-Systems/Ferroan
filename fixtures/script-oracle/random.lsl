@@ -10,6 +10,7 @@ integer keyShape(string s)
 {
     if (llStringLength(s) != 36) return 0;
     list hex = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"];
+    list variant = ["8", "9", "a", "b"];
     integer i = 0;
     for (; i < 36; i = i + 1)
     {
@@ -17,6 +18,16 @@ integer keyShape(string s)
         if (i == 8 || i == 13 || i == 18 || i == 23)
         {
             if (c != "-") return 0;
+        }
+        else if (i == 14)
+        {
+            // The pin's key is a version-4 GUID: character 15 is 4.
+            if (c != "4") return 0;
+        }
+        else if (i == 19)
+        {
+            // The variant digit is 8, 9, a or b.
+            if (llListFindList(variant, [c]) < 0) return 0;
         }
         else if (llListFindList(hex, [c]) < 0)
         {
@@ -59,6 +70,14 @@ default
         string v6 = "out";
         if (i2 <= 0 && i2 >= -100) v6 = "in";
         verdicts = verdicts + "intrandneg " + typeName(llGetListEntryType([i2], 0)) + " " + v6 + "\n";
+        integer iMax = iwIntRand(2147483647);
+        string vMax = "out";
+        if (iMax >= 0 && iMax <= 2147483646) vMax = "in";
+        verdicts = verdicts + "intrandmax " + typeName(llGetListEntryType([iMax], 0)) + " " + vMax + "\n";
+        integer iMin = iwIntRand(-2147483648);
+        string vMin = "out";
+        if (iMin <= 0 && iMin >= -2147483646) vMin = "in";
+        verdicts = verdicts + "intrandmin " + typeName(llGetListEntryType([iMin], 0)) + " " + vMin + "\n";
         integer e1 = iwIntRandRange(7, 7);
         string v7 = "ne";
         if (e1 == 7) v7 = "eq";
@@ -86,7 +105,7 @@ default
         float n2 = iwFrandRange(-1.5, 2.5);
         string v13 = "out";
         if (n2 >= -1.5 && n2 <= 2.5) v13 = "in";
-        // The last line carries no "\n", so the message is the fourteen
+        // The last line carries no "\n", so the message is the sixteen
         // lines joined exactly as the SLua twin's table.concat makes it.
         verdicts = verdicts + "franorm " + typeName(llGetListEntryType([n2], 0)) + " " + v13;
         llSay(0, verdicts);

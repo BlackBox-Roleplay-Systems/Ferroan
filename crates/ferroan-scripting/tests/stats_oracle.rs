@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! P4.F2.4b (Q358), the list statistics and randomize, against the Phlox
 //! recording in fixtures/script-oracle/stats.txt. The recording is a real
@@ -79,14 +79,13 @@ fn the_list_stats_match_the_phlox_recording() {
         "the recording holds thirty-six verdicts"
     );
 
-    // The digest covers default.txt, flood.txt and stats.txt joined.
-    let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-    let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-    let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+    // The digest is this set's own (`stats.sha256`, written by the oracle
+    // beside the recording), so no other set's files are joined here.
+    let digest = include_str!("../../../fixtures/script-oracle/stats.sha256");
     assert_eq!(
-        sha256(format!("{defaults}{flood}{RECORDING}").as_bytes()),
+        sha256(RECORDING.as_bytes()),
         digest.trim(),
-        "the digest does not cover the three recordings"
+        "stats.sha256 does not cover the recording"
     );
 
     let mut worker = ScriptThread::start().unwrap();

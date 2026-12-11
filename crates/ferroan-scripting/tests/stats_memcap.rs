@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! P4.F2.4b (Q358), the key branch of `ll.ListStatistics` at the script
 //! memory limit. The 9 December 2026 review found the collection loop's key
