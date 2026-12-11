@@ -539,6 +539,18 @@ static class ServiceMode
         form("an http host and a name", "http://probe.example.com/Ferroan");
         form("an https host and a name", "https://probe.example.com/Ferroan");
         form("an uppercase schema", "HTTP://probe.example.com/Ferroan");
+        // The pin lower-cases twice, and each read needs a form that changes
+        // something or the recording cannot see it dropped. `an uppercase
+        // schema` above covers the schema read at 136: without it the slice
+        // still reads `HTTP`, the switch at 144 falls to `default`, and the
+        // parse answers invalid. The host read at 252 had no form, because every
+        // other recorded host is already lower case. The runtime does not refuse
+        // an upper-case host either — these two record `valid` true and flags 34
+        // — so the recorded `host` text is the one observable difference, and
+        // that is all these two carry: each answers the same document as
+        // `a host and a name` and `an http host and a name` above.
+        form("a host in upper case", "PROBE.EXAMPLE.COM/Ferroan");
+        form("an upper-case schema and an upper-case host", "HTTP://PROBE.EXAMPLE.COM/Ferroan");
         form("an hg schema", "hg://probe.example.com/Ferroan");
         form("a hop schema", "hop://probe.example.com/Ferroan");
         form("a surl schema", "surl://probe.example.com/Ferroan");
