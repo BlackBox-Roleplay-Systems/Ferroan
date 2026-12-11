@@ -111,6 +111,26 @@
         "input": "00000000-0000-0000-0000-000000000000",
         "parsed": "00000000-0000-0000-0000-000000000000",
         "try_parse": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "input": "\u0000bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "error": "FormatException",
+        "try_parse": "false"
+      },
+      {
+        "input": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u0000",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "try_parse": "false"
+      },
+      {
+        "input": "\u0085bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "error": "FormatException",
+        "try_parse": "false"
+      },
+      {
+        "input": "\u00A0bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "error": "FormatException",
+        "try_parse": "false"
       }
     ],
     "guid": [
@@ -201,6 +221,22 @@
       {
         "input": "00000000-0000-0000-0000-000000000000",
         "parsed": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "input": "\u0000bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "error": "FormatException"
+      },
+      {
+        "input": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u0000",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u0085bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      },
+      {
+        "input": "\u00A0bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "parsed": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
       }
     ],
     "byte": [
@@ -438,6 +474,66 @@
       },
       {
         "input": "True ",
+        "parsed": "True"
+      },
+      {
+        "input": "\u0000true",
+        "parsed": "True"
+      },
+      {
+        "input": "true\u0000",
+        "parsed": "True"
+      },
+      {
+        "input": "\u0001true",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u001Ffalse",
+        "error": "FormatException"
+      },
+      {
+        "input": "\btrue",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u0085true",
+        "parsed": "True"
+      },
+      {
+        "input": "\u00A0true",
+        "parsed": "True"
+      },
+      {
+        "input": "\ttrue",
+        "parsed": "True"
+      },
+      {
+        "input": "\ntrue",
+        "parsed": "True"
+      },
+      {
+        "input": "\r\nfalse",
+        "parsed": "False"
+      },
+      {
+        "input": "\u000Btrue",
+        "parsed": "True"
+      },
+      {
+        "input": "\u2000true",
+        "parsed": "True"
+      },
+      {
+        "input": "\u3000true",
+        "parsed": "True"
+      },
+      {
+        "input": "\u0000\u0000true",
+        "parsed": "True"
+      },
+      {
+        "input": "true\u0000 ",
         "parsed": "True"
       }
     ],

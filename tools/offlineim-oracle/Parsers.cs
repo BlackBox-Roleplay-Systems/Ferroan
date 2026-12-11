@@ -48,6 +48,12 @@ static class Parsers
         "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbbb",
         "gggggggg-gggg-4ggg-8ggg-gggggggggggg",
         "00000000-0000-0000-0000-000000000000",
+        // The same two trim rules, against the parser the STORE form's three
+        // identifier fields go through. The entries above carry only U+0020.
+        "\u0000bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u0000",
+        "\u0085bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "\u00A0bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
     };
 
     // The Position form field. The first three are what a region sends; the rest
@@ -88,10 +94,22 @@ static class Parsers
         "4294967296", "-0", "1.5",
     };
 
+    // The padding the two trim rules do not agree about. .NET trims every
+    // character at or below U+0020 and Rust's `str::trim` trims Unicode white
+    // space, so U+0000 to U+0008 and U+000E to U+001F are padding for one and
+    // not the other, while U+0085 and U+00A0 are the reverse. The fourteen
+    // inputs above carry only U+0020, so nothing recorded told the two apart.
     static readonly string[] BoolInputs =
     {
         "true", "True", "TRUE", "tRue", "false", "False", "FALSE", "1", "0",
         "yes", "no", "", " true ", "True ",
+        "\u0000true", "true\u0000", "\u0001true", "\u001Ffalse", "\u0008true",
+        "\u0085true", "\u00A0true",
+        // The rest of what Rust's `str::trim` takes, and NUL twice and in
+        // both orders beside a space, so the rule is fitted to more than the
+        // one character the lesson names.
+        "\u0009true", "\u000Atrue", "\u000D\u000Afalse", "\u000Btrue",
+        "\u2000true", "\u3000true", "\u0000\u0000true", "true\u0000 ",
     };
 
     // BinaryBucket. `Utils.HexStringToBytes(text, true)` is the pin's call; the

@@ -300,11 +300,21 @@ fn parse_u32(text: &str) -> Result<u32, ParseFailure> {
     Ok(value)
 }
 
-/// `bool.Parse`: the two words in any case, with optional surrounding white
-/// space. `1` and `0` are not booleans on the pinned runtime, so they are
-/// refused here as they are there.
+/// `bool.Parse`: the two words in any case, with optional surrounding padding.
+/// `1` and `0` are not booleans on the pinned runtime, so they are refused here
+/// as they are there.
+///
+/// The padding is not what `str::trim` takes. The pinned runtime trims NUL as
+/// well as Unicode white space and nothing beyond the two: `U+0000` on either
+/// side and `U+0000` twice are padding, while `U+0001`, `U+0008` and `U+001F`
+/// are not — so the rule is neither Unicode white space nor every character at
+/// or below `U+0020`. `fixtures/offlineim/parsers.json` `bool` records the
+/// fifteen padding cases and `boolean_matches_the_pin` replays them. The two
+/// integer parsers above still take their padding from `str::trim`, and a probe
+/// of them is in `docs/found/Q32.md`: they take a single trailing NUL and
+/// refuse it anywhere else, which is not a rule this port can state.
 fn parse_bool(text: &str) -> Result<bool, ParseFailure> {
-    let trimmed = text.trim();
+    let trimmed = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
     if trimmed.eq_ignore_ascii_case("true") {
         return Ok(true);
     }
