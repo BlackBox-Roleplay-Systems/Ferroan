@@ -25,15 +25,16 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.CoreModules/World/WorldMap/WorldMapModule.cs
-//     (RequestMapBlocks 911-985, MapBlocksProcess 986-1054,
+//     (RequestMapBlocks 911-984, MapBlocksProcess 986-1054,
 //      GetAndSendBlocksInternal 1056-1108, MapBlockFromGridRegion 1110-1140,
 //      ClientLoggedOut 330-340)
-//   Source/OpenSim.Framework/MapBlockData.cs (33-60)
+//   Source/OpenSim.Framework/MapBlockData.cs (33-48)
 //   Source/OpenSim.Framework/Util.cs (osUTF8Getbytes 2958-3070)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (SendMapBlock 2119-2240: the reply's field order, the name field and the
 //      Size block)
-//   Source/OpenSim.Services.Interfaces/IGridService.cs (GridRegion 134-439)
+//   Source/OpenSim.Services.Interfaces/IGridService.cs (GridRegion 134-500,
+//     its dictionary constructor 326-409 and ToKeyValuePairs 411-439)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // OpenMetaverse SimAccess.NonExistent (255) is the pin's own
 // UtopiaSkye.OpenMetaverse 1.2.9 assembly, which Directory.Build.props 30 pins.
@@ -523,7 +524,7 @@ impl WorldMap {
         enrolled(&mut state, agent).replies = Some(replies);
     }
 
-    /// `RequestMapBlocks` (911-985). A blocked agent's request is dropped, and
+    /// `RequestMapBlocks` (911-984). A blocked agent's request is dropped, and
     /// an agent whose block has expired and whose queue has drained is
     /// released. Past the queue bound the agent is blocked for
     /// [`SPAM_BLOCK_TIME`] instead (979).

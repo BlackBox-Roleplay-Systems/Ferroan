@@ -4,7 +4,7 @@
 // World-map block observations from the pinned C#.
 //
 // Three pinned methods run here, and nothing else decides a value:
-//   WorldMapModule.RequestMapBlocks (WorldMapModule.cs 911-985), which keeps
+//   WorldMapModule.RequestMapBlocks (WorldMapModule.cs 911-984), which keeps
 //     the per-agent queue and the 30 second spam block (see QueueCases.cs),
 //   WorldMapModule.MapBlockFromGridRegion (WorldMapModule.cs 1110-1140), which
 //     copies one grid region into one MapBlockData for a flag, and

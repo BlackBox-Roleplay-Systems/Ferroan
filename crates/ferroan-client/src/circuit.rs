@@ -1887,7 +1887,7 @@ impl State {
     }
 
     /// `HandleMapBlockRequest` (`LLClientView.cs` 10693-10698) into
-    /// `RequestMapBlocks` (`WorldMapModule.cs` 911-985). The queue belongs to
+    /// `RequestMapBlocks` (`WorldMapModule.cs` 911-984). The queue belongs to
     /// the region's world map, so a second circuit for one agent shares it, and
     /// nothing is sent here: the worker answers on its own pass.
     fn request_map_blocks(&mut self, request: &MapBlockRequest) {

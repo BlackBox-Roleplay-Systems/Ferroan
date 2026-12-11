@@ -580,7 +580,7 @@ fn parse_range_row(map: &FieldMap) -> Option<MapBlockRow> {
         Some(Field::Str(text)) => text.clone(),
         _ => return None,
     };
-    // `Convert.ToByte` (350): decimal, and a value outside 0..=255 is refused.
+    // `Convert.ToByte` (352): decimal, and a value outside 0..=255 is refused.
     let access = match map.get("access") {
         None => 0,
         Some(Field::Str(text)) => {

@@ -15,7 +15,7 @@ description of one.
 ## blocks.json
 
 Three pinned methods run, and nothing else decides a value:
-`WorldMapModule.RequestMapBlocks` (WorldMapModule.cs 911-985),
+`WorldMapModule.RequestMapBlocks` (WorldMapModule.cs 911-984),
 `WorldMapModule.MapBlockFromGridRegion` (1110-1140) and
 `LLClientView.SendMapBlock` (LLClientView.cs 2119-2240). `flags` names the ten
 flags every row is copied for: the two the reply distinguishes, the two above

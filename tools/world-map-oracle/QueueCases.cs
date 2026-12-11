@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // The per-agent request queue and the 30 second spam block, from the pinned
-// module: `WorldMapModule.RequestMapBlocks` (WorldMapModule.cs 911-985).
+// module: `WorldMapModule.RequestMapBlocks` (WorldMapModule.cs 911-984).
 //
 // That method touches no scene. It reads `remoteClient.AgentId`, keeps
 // `m_mapBlockRequests` (a `Dictionary<UUID, Queue<MapBlockRequestData>>`) and

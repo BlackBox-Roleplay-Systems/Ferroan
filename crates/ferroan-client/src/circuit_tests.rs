@@ -1199,7 +1199,7 @@ async fn a_map_block_request_is_answered_by_the_region_worker() {
     let io = FakeIo::default();
     handle_packet(&mut state, &io, &expect, &bytes).await;
 
-    // `RequestMapBlocks` only enqueues (WorldMapModule.cs 911-985), so the
+    // `RequestMapBlocks` only enqueues (WorldMapModule.cs 911-984), so the
     // request itself sends nothing and queues nothing.
     assert!(io.sent.lock().unwrap().is_empty());
     assert!(state.pending_land.is_empty());

@@ -4,7 +4,7 @@
 
 Four pinned methods run, and nothing else decides a value:
 
-- `WorldMapModule.RequestMapBlocks` (WorldMapModule.cs 911-985) — the per-agent queue, the 150 bound and the 30 second block. It touches no scene, so it runs against the pin's own `TestClient` and the module's two private dictionaries are read back by reflection. The worker thread is never started, which is what leaves a queue full.
+- `WorldMapModule.RequestMapBlocks` (WorldMapModule.cs 911-984) — the per-agent queue, the 150 bound and the 30 second block. It touches no scene, so it runs against the pin's own `TestClient` and the module's two private dictionaries are read back by reflection. The worker thread is never started, which is what leaves a queue full.
 - `WorldMapModule.MapBlockFromGridRegion` (1110-1140) — one grid region copied into one `MapBlockData` for one flag.
 - `LLClientView.SendMapBlock` (LLClientView.cs 2119-2240) — the `MapBlockReply` datagrams, including the `MAXPAYLOAD` cut a batch of long names makes.
 - `ServerUtils.BuildQueryString`, `BuildXmlResponse` and `ParseXmlResponse` — the grid range envelope, as `GridServicesConnector.GetRegionRange` (425-474) posts it and `GridServerPostHandler.GetRegionRange` (414-461) answers it.
