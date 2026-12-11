@@ -505,46 +505,196 @@ fn the_recording_carries_every_case_the_row_names() {
     );
 }
 
+/// The three recorded cases the quanta replay runs, one per key
+/// `register_list_sort` installs. The third is the Phlox twin of the second,
+/// which is how the recording says one body answers under both spellings;
+/// replaying it is what proves the `SortListStrided` key reaches that body
+/// through the quanta table and not only the first.
+const QUANTA_CASES: [&str; 3] = [
+    "sort_ints_ascending_1",
+    "strided_ints_by_value",
+    "strided_ints_by_value_via_phlox",
+];
+
+/// The table key `register_list_sort` installs for the LSL name the recorded
+/// expression calls.
+///
+/// The three keys are the ones this row installs and the only three the rewrite
+/// accepts, so an expression calling any other name panics here rather than
+/// producing a script the entry would refuse.
+fn quanta_key(expr: &str) -> &'static str {
+    let inner = expr
+        .strip_prefix("R(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("the case is not an R() of one call: {expr}"));
+    let open = inner
+        .find('(')
+        .unwrap_or_else(|| panic!("the case calls no name: {expr}"));
+    match &inner[..open] {
+        "llListSort" => "ListSort",
+        "llListSortStrided" => "ListSortStrided",
+        "llSortListStrided" => "SortListStrided",
+        other => panic!("the case calls a name this row does not install: {other}"),
+    }
+}
+
+/// The recorded expression rewritten into the form the quanta entry parses.
+///
+/// The entry runs a Luau chunk rather than the LSL the default-script entry
+/// takes, so `R(llListSort([3,1,2], 1, 1))` becomes `ll.ListSort({3,1,2}, 1, 1)`:
+/// the `R` renderer comes off because the script prints the elements itself, the
+/// `ll` prefix becomes the table access `register_list_sort` installs the name
+/// under — the prefix chopped, under the rule the LSL compiler's imports follow —
+/// and the bracketed LSL list literal becomes a braced table constructor. The
+/// scalars after it are carried across untouched.
+///
+/// Rewriting the recording's own expression, rather than writing the result down,
+/// is what ties the script to the pin: if the recorded expression moves, the
+/// script the test runs moves with it and the expected lines fail.
+fn quanta_call(expr: &str) -> String {
+    let key = quanta_key(expr);
+    let inner = expr
+        .strip_prefix("R(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .expect("quanta_key already required an R() of one call");
+    let open = inner.find('(').expect("quanta_key already found the name");
+    let args = &inner[open + 1..inner.len() - 1];
+    // The first argument is the bracketed list and the rest are scalars. No
+    // recorded case nests a list, so the first closing bracket closes it, and the
+    // assertion below is what stops a future case that does.
+    let close = args
+        .find(']')
+        .unwrap_or_else(|| panic!("the case's first argument is not a list: {expr}"));
+    let list = &args[1..close];
+    assert!(
+        !list.contains('[') && !list.contains(']'),
+        "the recorded list nests, which this rewrite does not handle: {expr}"
+    );
+    let mut out = String::from("ll.");
+    out.push_str(key);
+    out.push_str("({");
+    out.push_str(list);
+    out.push('}');
+    out.push_str(&args[close + 1..]);
+    out.push(')');
+    out
+}
+
+/// The pin's answer for one case, as the lines the quanta script prints: the
+/// length the recording's `R` renderer stated, then every element it stated, in
+/// order.
+///
+/// `R` prints a float through `F`, a vector through `V` and a rotation through
+/// `Q`, each with a convention of its own — `F` renders `+10485760p-22` and a
+/// vector `<+8388608p-23,+0,+0>` — which Luau's `tostring` does not reproduce. A
+/// case carrying one of those three types is therefore refused here rather than
+/// compared against text this row does not pin.
+fn recorded_lines(case: &Case) -> Vec<String> {
+    let text = std::str::from_utf8(&case.said).expect("the recording is not UTF-8");
+    let body = text
+        .strip_prefix(case.name.as_str())
+        .and_then(|rest| rest.strip_prefix(' '))
+        .unwrap_or_else(|| panic!("the said line does not start with the case name: {text}"));
+    let mut parts = body.split('|');
+    let length = parts.next().expect("the rendering states no length");
+    let mut lines = vec![length.to_owned()];
+    for part in parts {
+        let (kind, value) = part
+            .split_once(':')
+            .unwrap_or_else(|| panic!("the rendering has no type separator: {part}"));
+        assert!(
+            !matches!(kind, "2" | "5" | "6"),
+            "the case {} carries a float, vector or rotation, whose text this row \
+             does not pin: {part}",
+            case.name
+        );
+        lines.push(value.to_owned());
+    }
+    assert_eq!(
+        length
+            .parse::<usize>()
+            .expect("the stated length is not a number"),
+        lines.len() - 1,
+        "the case {} states a length it has no elements for",
+        case.name
+    );
+    lines
+}
+
 /// The quanta install. `populate_print` carries `populate_list_sort(L);` beside
 /// the JSON getters `json_host.rs` replays through the same two entries, and the
 /// replay above runs the default-script entry only, so a `populate_list_sort`
-/// call lost at the quanta site would leave every test in this file green while
-/// a quanta or scheduled script's `ll.ListSort` resolved to nothing.
+/// call lost at the quanta site would leave every test in this file green while a
+/// quanta or scheduled script's `ll.ListSort` resolved to nothing.
 ///
-/// The entry takes Luau, not the LSL the default-script entry takes, so the
-/// three names arrive as the table keys `register_list_sort` installs —
-/// `ListSort`, `ListSortStrided` and `SortListStrided`, the `ll` prefix chopped
-/// under the rule the LSL compiler's imports follow — and the source is the
-/// recorded expression rewritten into that form. A dropped install leaves
-/// `ll.ListSort` nil, so the call fails rather than printing `nil`, and
-/// `first_status` is what catches it.
+/// The entry takes Luau, not the LSL the default-script entry takes, so the three
+/// names arrive as the table keys `register_list_sort` installs — `ListSort`,
+/// `ListSortStrided` and `SortListStrided` — and the script is the recording's own
+/// expression rewritten into that form. A dropped install leaves `ll.ListSort`
+/// nil, so the call fails when the script runs and `first_status` is what catches
+/// it. The LSL entry cannot catch it that way: there the builtin table refuses an
+/// undeclared name before the script runs, so an install that dropped a name the
+/// compiler does declare is invisible on that entry and visible only here.
 ///
-/// Every expected line is the pin's: the length the recording's own `R`
-/// renderer printed for the case, then each element it printed, in order. The
-/// cases are `sort_ints_ascending_1`, `strided_ints_by_value` and its Phlox
-/// twin, the third being how the recording says one body answers under the
-/// second spelling; the twin is replayed here because it is the case that proves
-/// the `SortListStrided` key reaches that body through the quanta table. The
-/// strided case is the one whose recorded answer is not its input's own order,
-/// so a body that returned its argument unchanged fails, and every element in
-/// all three is an integer or a string, so no float, vector or rotation
-/// rendering convention enters the expectation.
+/// Neither the script nor the expectation is a literal. Both come out of
+/// `sort_recording()`, which reads `fixtures/script-oracle/sort.txt` and
+/// `sort-cases.txt` and checks the recording's digest and its pin line, so this
+/// test is tied to the pin at run time the way every other test in this file is,
+/// and a recording that moves fails here rather than drifting out of step with
+/// it. The three cases are `QUANTA_CASES` and the keys they reach are asserted to
+/// be the three this row installs, one each, so the replay cannot quietly stop
+/// covering one of them while still passing every other assertion.
 #[test]
 fn a_quanta_script_sees_the_three_list_sorts() {
-    let source = br#"local function show(src)
-    print(tostring(#src))
-    for i = 1, #src do
-        print(tostring(src[i]))
-    end
-end
-show(ll.ListSort({3,1,2}, 1, 1))
-show(ll.ListSortStrided({"x",10,"y",9,"z",100}, 2, 1, 1))
-show(ll.SortListStrided({"x",10,"y",9,"z",100}, 2, 1, 1))
-"#;
+    let recording = sort_recording();
+    let by_name = recording.by_name();
+    let cases: Vec<&Case> = QUANTA_CASES
+        .iter()
+        .map(|name| {
+            // `get` answers `Option<&&Case>` — a reference to the map's own value
+            // — so the deref is what makes the vector the recording's cases rather
+            // than references to those references.
+            *by_name
+                .get(name)
+                .unwrap_or_else(|| panic!("the recording has no case {name}"))
+        })
+        .collect();
+    // One case per installed key, and all three keys: a replay covering two names
+    // twice would satisfy every assertion below and prove less than its name says.
+    let keys: Vec<&str> = cases.iter().map(|case| quanta_key(&case.expr)).collect();
+    assert_eq!(
+        keys,
+        ["ListSort", "ListSortStrided", "SortListStrided"],
+        "the three cases do not reach the three keys this row installs"
+    );
+
+    let mut lines: Vec<String> = [
+        "local function show(src)",
+        "    print(tostring(#src))",
+        "    for i = 1, #src do",
+        "        print(tostring(src[i]))",
+        "    end",
+        "end",
+    ]
+    .iter()
+    .map(|&line| line.to_owned())
+    .collect();
+    // Built line by line rather than as one escaped literal: a Rust string
+    // continuation strips the indentation of the line after it, so the alternative
+    // is an escape for every leading space, and the indentation is what makes the
+    // generated script readable in the output of a run that fails.
+    lines.extend(
+        cases
+            .iter()
+            .map(|case| format!("show({})", quanta_call(&case.expr))),
+    );
+    let source = lines.join("\n") + "\n";
+    let expected: Vec<String> = cases.iter().flat_map(|case| recorded_lines(case)).collect();
+
     let mut worker = ScriptThread::start().unwrap();
     // The script neither sleeps nor shouts, so the first resume finishes it.
     let run = worker
-        .run_quanta(source, 0.001, 1.0)
+        .run_quanta(source.as_bytes(), 0.001, 1.0)
         .expect("the run was refused");
     worker.stop().unwrap();
     assert_eq!(
@@ -553,12 +703,6 @@ show(ll.SortListStrided({"x",10,"y",9,"z",100}, 2, 1, 1))
          dropped shows: {}",
         run.printed
     );
-    let lines: Vec<&str> = run.printed.lines().collect();
-    assert_eq!(lines, QUANTA_LIST_SORT_LINES, "printed: {:?}", run.printed);
+    let printed: Vec<String> = run.printed.lines().map(str::to_owned).collect();
+    assert_eq!(printed, expected, "printed: {:?}", run.printed);
 }
-
-/// The pin's answers for the three cases above: each call's recorded length
-/// followed by its recorded elements, in order.
-const QUANTA_LIST_SORT_LINES: [&str; 18] = [
-    "3", "1", "2", "3", "6", "y", "9", "x", "10", "z", "100", "6", "y", "9", "x", "10", "z", "100",
-];
