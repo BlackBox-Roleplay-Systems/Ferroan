@@ -90,6 +90,8 @@ pub const IAR_CONTROL_BYTES: &str = "iar.control-bytes";
 pub const IAR_ITEM_BYTES: &str = "iar.item-bytes";
 /// The deferred-link buffer one IAR load retains.
 pub const IAR_LINK_BYTES: &str = "iar.link-bytes";
+/// The bytes one `http` or `https` fetch of an IAR load path retains.
+pub const IAR_FETCH_BYTES: &str = "iar.fetch-bytes";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";
