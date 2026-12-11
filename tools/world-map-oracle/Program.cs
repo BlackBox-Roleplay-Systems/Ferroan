@@ -22,10 +22,11 @@
 // LLUDPServer, as tools/object-say-oracle does for SendChatMessage.
 //
 // The grid range envelope runs too: ServerUtils.BuildQueryString,
-// BuildXmlResponse and ParseXmlResponse over the rows the handler answers, so
-// what Ferroan posts and reads is the pin's own output rather than a
-// description of it (GridServicesConnector.cs 425-474,
-// GridServerPostHandler.cs 414-461).
+// BuildXmlResponse and ParseXmlResponse over rows built in the shapes the
+// handler answers and the connector reads (GridServerPostHandler.cs 414-461,
+// GridServicesConnector.cs 425-474). Neither project is referenced — the
+// oracle reproduces both methods' shapes by hand — so what is recorded is the
+// pin's own output rather than a description of it.
 //
 // Two recordings come out: blocks.json, the rows, the datagrams and the grid
 // range envelope, and queue.json, the module's queue and block state.
@@ -227,8 +228,13 @@ packets.Add(Send(Agent, "mixed-sizes", 0, Batch(10, 8, 9)));
 // into a new GridRegion; GridServerPostHandler.GetRegionRange
 // (GridServerPostHandler.cs 414-461) answers result["region" + i] per region,
 // or result["result"] = "null" for none, and writes it with
-// ServerUtils.BuildXmlResponse. All of that runs here on real GridRegions, so
-// the query string, the XML and the rows read back out of it are the pin's own.
+// ServerUtils.BuildXmlResponse. Neither method runs here — the oracle
+// references neither project — and Exchange rebuilds both shapes by hand: the
+// same request dictionary, the same result, and the same per-value read into a
+// new GridRegion under the 468-473 catch as a try around it. What runs is the
+// pinned ServerUtils functions and GridRegion's dictionary constructor on real
+// GridRegions, so the query string, the XML and the rows read back out of it
+// are the pin's own.
 
 UUID Scope = new("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee");
 
@@ -304,9 +310,10 @@ static GridRegion Region(
     return region;
 }
 
-/// The request the connector posts and the reply the handler answers, then the
-/// rows read back out of that reply. `regions` are the keys `ToKeyValuePairs`
-/// wrote, which is what the handler puts under `region<i>`.
+/// The request in the form the connector posts and the reply in the form the
+/// handler answers, both built here — neither method runs — then the rows read
+/// back out of that reply. `regions` are the keys `ToKeyValuePairs` wrote,
+/// which is what the handler puts under `region<i>`.
 static object Exchange(
     UUID scope,
     Dictionary<string, object>[] regions,

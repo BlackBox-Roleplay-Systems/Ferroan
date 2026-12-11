@@ -100,8 +100,12 @@ less four more when the Size block is written (LLClientView.cs 2155 and
 `ServerUtils.ParseXmlResponse` and reads every `Dictionary<string, object>`
 value into a new `GridRegion`; `GridServerPostHandler.GetRegionRange`
 (414-461) answers `result["region" + i]` per region, or `result["result"] =
-"null"` for none, and writes it with `ServerUtils.BuildXmlResponse`. All four
-run here on real regions, so `query` is the form posted, `xml` and `xml_hex`
+"null"` for none, and writes it with `ServerUtils.BuildXmlResponse`. Neither
+method runs here — the oracle references neither project — and both shapes are
+rebuilt by hand on real regions: the pinned `ServerUtils.BuildQueryString`,
+`BuildXmlResponse` and `ParseXmlResponse`, and `GridRegion`'s dictionary
+constructor under the connector's 468-473 catch as a try around it. So `query`
+is the form posted, `xml` and `xml_hex`
 are the bytes answered (UTF-8 without a BOM, `Util.UTF8NoBomEncoding`),
 `reply_keys` and `reply_values` are what the parser returned in enumeration
 order, and `regions` are the rows read back out of them. The cases are one
