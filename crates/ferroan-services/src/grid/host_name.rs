@@ -12,7 +12,8 @@
 //     `dotnet_uri.rs` ports the same three for `new Uri`
 //   src/libraries/System.Private.Uri/src/System/UriHelper.cs (Unreserved)
 // The C# source is not copied. The probe that fixed the enum values and the
-// accept set is docs/found/Q29d.md.
+// accept set is fixtures/grid/host-names.txt, its 453 recorded
+// `Uri.CheckHostName` answers, and docs/found/Q29d.md.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -24,8 +25,10 @@
 //! `Unknown = 0`, `Basic = 1`, `Dns = 2`, `IPv4 = 3`, `IPv6 = 4`, and
 //! `CheckHostName` never answers `Basic`, so the pin's `Basic` arm is dead at
 //! this runtime and a name it answers `Dns` is a host. Reading the enum off an
-//! older .NET inverts the whole gate, because `Basic` is the DNS answer there;
-//! the probe in docs/found/Q29d.md records it.
+//! older .NET inverts the whole gate, because `Basic` is the DNS answer there.
+//! `fixtures/grid/host-names.txt` is the recording the enum and the accept and
+//! refuse sets come from, and `the_accept_set_is_the_pins` compares the port
+//! against every one of its rows (docs/found/Q29d.md).
 //!
 //! The walk is `CheckHostName`'s, in its order: a bracketed IPv6 address, then
 //! IPv4, then the DNS name under the strict character set, then the same under
@@ -496,518 +499,139 @@ mod tests {
         check_host_name(&text.encode_utf16().collect::<Vec<u16>>())
     }
 
-    /// Every `HOST` line of the probe log this file was generated from,
-    /// sorted by answer and label. The verdict is `Uri.CheckHostName` on
-    /// .NET 10.0.15; `Unknown` is the answer `RegionURI.cs` 254–259 refuses.
-    fn accepted_hosts() -> Vec<(&'static str, String, HostNameType)> {
-        vec![
-        ("first-1a", "1a".to_owned(), HostNameType::Dns),
-        ("first-A", "A".to_owned(), HostNameType::Dns),
-        ("first-a", "a".to_owned(), HostNameType::Dns),
-        ("first-a-dash", "a-".to_owned(), HostNameType::Dns),
-        ("first-a-dash-dot", "a-.b".to_owned(), HostNameType::Dns),
-        ("first-a-dash2-b", "a--b".to_owned(), HostNameType::Dns),
-        ("first-a-dot-b-dash-c", "a.b-c_d".to_owned(), HostNameType::Dns),
-        ("first-a-us", "a_".to_owned(), HostNameType::Dns),
-        ("first-a-us-dot", "a_.b".to_owned(), HostNameType::Dns),
-        ("first-a-us2-b", "a__b".to_owned(), HostNameType::Dns),
-        ("first-a1", "a1".to_owned(), HostNameType::Dns),
-        ("ipv4-five-ones", "1.1.1.1.1".to_owned(), HostNameType::Dns),
-        ("ipv4-five-parts", "1.2.3.4.5".to_owned(), HostNameType::Dns),
-        ("ipv4-hex-only", "0x".to_owned(), HostNameType::Dns),
-        ("ipv4-hex-over", "0x100.0.0.1".to_owned(), HostNameType::Dns),
-        ("ipv4-last-over", "1.2.3.256".to_owned(), HostNameType::Dns),
-        ("ipv4-over-255", "256.0.0.1".to_owned(), HostNameType::Dns),
-        ("ipv4-trailing-dot", "1.2.3.".to_owned(), HostNameType::Dns),
-        ("iri-a-combining", "a\u{301}b".to_owned(), HostNameType::Dns),
-        ("iri-a-e9", "a.\u{e9}".to_owned(), HostNameType::Dns),
-        ("iri-c9-domain", "\u{c9}.example".to_owned(), HostNameType::Dns),
-        ("iri-combining-first", "\u{301}b".to_owned(), HostNameType::Dns),
-        ("iri-e1", "\u{e1}".to_owned(), HostNameType::Dns),
-        ("iri-e9-domain", "\u{e9}.example".to_owned(), HostNameType::Dns),
-        ("iri-e9-dot-c9", "\u{e9}.\u{c9}".to_owned(), HostNameType::Dns),
-        ("iri-fc-nicode", "\u{fc}nicode".to_owned(), HostNameType::Dns),
-        ("iri-fullwidth-dots", "\u{ff11}.\u{ff12}.\u{ff13}".to_owned(), HostNameType::Dns),
-        ("iri-fullwidth-letters", "\u{ff41}\u{ff42}".to_owned(), HostNameType::Dns),
-        ("iri-fullwidth-stop", "a\u{ff0e}b".to_owned(), HostNameType::Dns),
-        ("iri-halfwidth-dot", "a\u{ff61}b".to_owned(), HostNameType::Dns),
-        ("iri-ideographic-dot", "a\u{3002}b".to_owned(), HostNameType::Dns),
-        ("label-63", "\u{61}".repeat(63), HostNameType::Dns),
-        ("label-63-dot-63", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(), HostNameType::Dns),
-        ("label-a-b-c-d-e", "a.b.c.d.e".to_owned(), HostNameType::Dns),
-        ("label-a-dot", "a.".to_owned(), HostNameType::Dns),
-        ("label-a-dot-b", "a.b".to_owned(), HostNameType::Dns),
-        ("label-ab-dot", "ab.".to_owned(), HostNameType::Dns),
-        ("label-cjk-29", "\u{4e2d}".repeat(29), HostNameType::Dns),
-        ("label-cyr-29", "\u{430}".repeat(29), HostNameType::Dns),
-        ("label-e9-59", "\u{e9}".repeat(59), HostNameType::Dns),
-        ("label-musical-14", "\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}".to_owned(), HostNameType::Dns),
-        ("label-two-61", "ab.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(), HostNameType::Dns),
-        ("label-two-62", "ab.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(), HostNameType::Dns),
-        ("name-abc", "A.B.C".to_owned(), HostNameType::Dns),
-        ("name-ace", "xn--80ak6aa92e".to_owned(), HostNameType::Dns),
-        ("name-ace-domain", "xn--bcher-kva.example".to_owned(), HostNameType::Dns),
-        ("name-ex-dash", "ex--ample.com".to_owned(), HostNameType::Dns),
-        ("name-host-name", "host-name.example.com".to_owned(), HostNameType::Dns),
-        ("name-localhost", "localhost".to_owned(), HostNameType::Dns),
-        ("name-localhost-upper", "LOCALHOST".to_owned(), HostNameType::Dns),
-        ("name-osgrid", "osgrid.org".to_owned(), HostNameType::Dns),
-        ("name-osgrid-dot", "osgrid.org.".to_owned(), HostNameType::Dns),
-        ("name-osgrid-mixed", "OsGrid.ORG".to_owned(), HostNameType::Dns),
-        ("sweep-ascii-1", "a".to_owned(), HostNameType::Dns),
-        ("sweep-ascii-10", "aaaaaaaaaa".to_owned(), HostNameType::Dns),
-        ("sweep-ascii-11", "aaaaaaaaaaa".to_owned(), HostNameType::Dns),
-        ("sweep-ascii-12", "aaaaaaaaaaaa".to_owned(), HostNameType::Dns),
-        ("sweep-ascii-13", "aaaaaaaaaaaaa".to_owned(), HostNameType::Dns),
-        ("sweep-ascii-14", "aaaaaaaaaaaaaa".to_owned(), HostNameType::Dns),
-        ("sweep-ascii-15", "aaaaaaaaaaaaaaa".to_owned(), HostNameType::Dns),
-        ("sweep-ascii-16", "\u{61}".repeat(16), HostNameType::Dns),
-        ("sweep-ascii-17", "\u{61}".repeat(17), HostNameType::Dns),
-        ("sweep-ascii-18", "\u{61}".repeat(18), HostNameType::Dns),
-        ("sweep-ascii-19", "\u{61}".repeat(19), HostNameType::Dns),
-        ("sweep-ascii-2", "aa".to_owned(), HostNameType::Dns),
-        ("sweep-ascii-20", "\u{61}".repeat(20), HostNameType::Dns),
-        ("sweep-ascii-21", "\u{61}".repeat(21), HostNameType::Dns),
-        ("sweep-ascii-22", "\u{61}".repeat(22), HostNameType::Dns),
-        ("sweep-ascii-23", "\u{61}".repeat(23), HostNameType::Dns),
-        ("sweep-ascii-24", "\u{61}".repeat(24), HostNameType::Dns),
-        ("sweep-ascii-25", "\u{61}".repeat(25), HostNameType::Dns),
-        ("sweep-ascii-26", "\u{61}".repeat(26), HostNameType::Dns),
-        ("sweep-ascii-27", "\u{61}".repeat(27), HostNameType::Dns),
-        ("sweep-ascii-28", "\u{61}".repeat(28), HostNameType::Dns),
-        ("sweep-ascii-29", "\u{61}".repeat(29), HostNameType::Dns),
-        ("sweep-ascii-3", "aaa".to_owned(), HostNameType::Dns),
-        ("sweep-ascii-30", "\u{61}".repeat(30), HostNameType::Dns),
-        ("sweep-ascii-31", "\u{61}".repeat(31), HostNameType::Dns),
-        ("sweep-ascii-32", "\u{61}".repeat(32), HostNameType::Dns),
-        ("sweep-ascii-33", "\u{61}".repeat(33), HostNameType::Dns),
-        ("sweep-ascii-34", "\u{61}".repeat(34), HostNameType::Dns),
-        ("sweep-ascii-35", "\u{61}".repeat(35), HostNameType::Dns),
-        ("sweep-ascii-36", "\u{61}".repeat(36), HostNameType::Dns),
-        ("sweep-ascii-37", "\u{61}".repeat(37), HostNameType::Dns),
-        ("sweep-ascii-38", "\u{61}".repeat(38), HostNameType::Dns),
-        ("sweep-ascii-39", "\u{61}".repeat(39), HostNameType::Dns),
-        ("sweep-ascii-4", "aaaa".to_owned(), HostNameType::Dns),
-        ("sweep-ascii-40", "\u{61}".repeat(40), HostNameType::Dns),
-        ("sweep-ascii-41", "\u{61}".repeat(41), HostNameType::Dns),
-        ("sweep-ascii-42", "\u{61}".repeat(42), HostNameType::Dns),
-        ("sweep-ascii-43", "\u{61}".repeat(43), HostNameType::Dns),
-        ("sweep-ascii-44", "\u{61}".repeat(44), HostNameType::Dns),
-        ("sweep-ascii-45", "\u{61}".repeat(45), HostNameType::Dns),
-        ("sweep-ascii-46", "\u{61}".repeat(46), HostNameType::Dns),
-        ("sweep-ascii-47", "\u{61}".repeat(47), HostNameType::Dns),
-        ("sweep-ascii-48", "\u{61}".repeat(48), HostNameType::Dns),
-        ("sweep-ascii-49", "\u{61}".repeat(49), HostNameType::Dns),
-        ("sweep-ascii-5", "aaaaa".to_owned(), HostNameType::Dns),
-        ("sweep-ascii-50", "\u{61}".repeat(50), HostNameType::Dns),
-        ("sweep-ascii-51", "\u{61}".repeat(51), HostNameType::Dns),
-        ("sweep-ascii-52", "\u{61}".repeat(52), HostNameType::Dns),
-        ("sweep-ascii-53", "\u{61}".repeat(53), HostNameType::Dns),
-        ("sweep-ascii-54", "\u{61}".repeat(54), HostNameType::Dns),
-        ("sweep-ascii-55", "\u{61}".repeat(55), HostNameType::Dns),
-        ("sweep-ascii-56", "\u{61}".repeat(56), HostNameType::Dns),
-        ("sweep-ascii-57", "\u{61}".repeat(57), HostNameType::Dns),
-        ("sweep-ascii-58", "\u{61}".repeat(58), HostNameType::Dns),
-        ("sweep-ascii-59", "\u{61}".repeat(59), HostNameType::Dns),
-        ("sweep-ascii-6", "aaaaaa".to_owned(), HostNameType::Dns),
-        ("sweep-ascii-60", "\u{61}".repeat(60), HostNameType::Dns),
-        ("sweep-ascii-61", "\u{61}".repeat(61), HostNameType::Dns),
-        ("sweep-ascii-62", "\u{61}".repeat(62), HostNameType::Dns),
-        ("sweep-ascii-63", "\u{61}".repeat(63), HostNameType::Dns),
-        ("sweep-ascii-7", "aaaaaaa".to_owned(), HostNameType::Dns),
-        ("sweep-ascii-8", "aaaaaaaa".to_owned(), HostNameType::Dns),
-        ("sweep-ascii-9", "aaaaaaaaa".to_owned(), HostNameType::Dns),
-        ("sweep-cjk-4e2d-1", "\u{4e2d}".to_owned(), HostNameType::Dns),
-        ("sweep-cjk-4e2d-10", "\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}".to_owned(), HostNameType::Dns),
-        ("sweep-cjk-4e2d-11", "\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}".to_owned(), HostNameType::Dns),
-        ("sweep-cjk-4e2d-12", "\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}".to_owned(), HostNameType::Dns),
-        ("sweep-cjk-4e2d-13", "\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}".to_owned(), HostNameType::Dns),
-        ("sweep-cjk-4e2d-14", "\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}".to_owned(), HostNameType::Dns),
-        ("sweep-cjk-4e2d-15", "\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}".to_owned(), HostNameType::Dns),
-        ("sweep-cjk-4e2d-16", "\u{4e2d}".repeat(16), HostNameType::Dns),
-        ("sweep-cjk-4e2d-17", "\u{4e2d}".repeat(17), HostNameType::Dns),
-        ("sweep-cjk-4e2d-18", "\u{4e2d}".repeat(18), HostNameType::Dns),
-        ("sweep-cjk-4e2d-19", "\u{4e2d}".repeat(19), HostNameType::Dns),
-        ("sweep-cjk-4e2d-2", "\u{4e2d}\u{4e2d}".to_owned(), HostNameType::Dns),
-        ("sweep-cjk-4e2d-20", "\u{4e2d}".repeat(20), HostNameType::Dns),
-        ("sweep-cjk-4e2d-21", "\u{4e2d}".repeat(21), HostNameType::Dns),
-        ("sweep-cjk-4e2d-22", "\u{4e2d}".repeat(22), HostNameType::Dns),
-        ("sweep-cjk-4e2d-23", "\u{4e2d}".repeat(23), HostNameType::Dns),
-        ("sweep-cjk-4e2d-24", "\u{4e2d}".repeat(24), HostNameType::Dns),
-        ("sweep-cjk-4e2d-25", "\u{4e2d}".repeat(25), HostNameType::Dns),
-        ("sweep-cjk-4e2d-26", "\u{4e2d}".repeat(26), HostNameType::Dns),
-        ("sweep-cjk-4e2d-27", "\u{4e2d}".repeat(27), HostNameType::Dns),
-        ("sweep-cjk-4e2d-28", "\u{4e2d}".repeat(28), HostNameType::Dns),
-        ("sweep-cjk-4e2d-29", "\u{4e2d}".repeat(29), HostNameType::Dns),
-        ("sweep-cjk-4e2d-3", "\u{4e2d}\u{4e2d}\u{4e2d}".to_owned(), HostNameType::Dns),
-        ("sweep-cjk-4e2d-4", "\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}".to_owned(), HostNameType::Dns),
-        ("sweep-cjk-4e2d-5", "\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}".to_owned(), HostNameType::Dns),
-        ("sweep-cjk-4e2d-6", "\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}".to_owned(), HostNameType::Dns),
-        ("sweep-cjk-4e2d-7", "\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}".to_owned(), HostNameType::Dns),
-        ("sweep-cjk-4e2d-8", "\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}".to_owned(), HostNameType::Dns),
-        ("sweep-cjk-4e2d-9", "\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}".to_owned(), HostNameType::Dns),
-        ("sweep-cyr-430-1", "\u{430}".to_owned(), HostNameType::Dns),
-        ("sweep-cyr-430-10", "\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}".to_owned(), HostNameType::Dns),
-        ("sweep-cyr-430-11", "\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}".to_owned(), HostNameType::Dns),
-        ("sweep-cyr-430-12", "\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}".to_owned(), HostNameType::Dns),
-        ("sweep-cyr-430-13", "\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}".to_owned(), HostNameType::Dns),
-        ("sweep-cyr-430-14", "\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}".to_owned(), HostNameType::Dns),
-        ("sweep-cyr-430-15", "\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}".to_owned(), HostNameType::Dns),
-        ("sweep-cyr-430-16", "\u{430}".repeat(16), HostNameType::Dns),
-        ("sweep-cyr-430-17", "\u{430}".repeat(17), HostNameType::Dns),
-        ("sweep-cyr-430-18", "\u{430}".repeat(18), HostNameType::Dns),
-        ("sweep-cyr-430-19", "\u{430}".repeat(19), HostNameType::Dns),
-        ("sweep-cyr-430-2", "\u{430}\u{430}".to_owned(), HostNameType::Dns),
-        ("sweep-cyr-430-20", "\u{430}".repeat(20), HostNameType::Dns),
-        ("sweep-cyr-430-21", "\u{430}".repeat(21), HostNameType::Dns),
-        ("sweep-cyr-430-22", "\u{430}".repeat(22), HostNameType::Dns),
-        ("sweep-cyr-430-23", "\u{430}".repeat(23), HostNameType::Dns),
-        ("sweep-cyr-430-24", "\u{430}".repeat(24), HostNameType::Dns),
-        ("sweep-cyr-430-25", "\u{430}".repeat(25), HostNameType::Dns),
-        ("sweep-cyr-430-26", "\u{430}".repeat(26), HostNameType::Dns),
-        ("sweep-cyr-430-27", "\u{430}".repeat(27), HostNameType::Dns),
-        ("sweep-cyr-430-28", "\u{430}".repeat(28), HostNameType::Dns),
-        ("sweep-cyr-430-29", "\u{430}".repeat(29), HostNameType::Dns),
-        ("sweep-cyr-430-3", "\u{430}\u{430}\u{430}".to_owned(), HostNameType::Dns),
-        ("sweep-cyr-430-4", "\u{430}\u{430}\u{430}\u{430}".to_owned(), HostNameType::Dns),
-        ("sweep-cyr-430-5", "\u{430}\u{430}\u{430}\u{430}\u{430}".to_owned(), HostNameType::Dns),
-        ("sweep-cyr-430-6", "\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}".to_owned(), HostNameType::Dns),
-        ("sweep-cyr-430-7", "\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}".to_owned(), HostNameType::Dns),
-        ("sweep-cyr-430-8", "\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}".to_owned(), HostNameType::Dns),
-        ("sweep-cyr-430-9", "\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}\u{430}".to_owned(), HostNameType::Dns),
-        ("sweep-latin-e9-1", "\u{e9}".to_owned(), HostNameType::Dns),
-        ("sweep-latin-e9-10", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".to_owned(), HostNameType::Dns),
-        ("sweep-latin-e9-11", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".to_owned(), HostNameType::Dns),
-        ("sweep-latin-e9-12", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".to_owned(), HostNameType::Dns),
-        ("sweep-latin-e9-13", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".to_owned(), HostNameType::Dns),
-        ("sweep-latin-e9-14", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".to_owned(), HostNameType::Dns),
-        ("sweep-latin-e9-15", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".to_owned(), HostNameType::Dns),
-        ("sweep-latin-e9-16", "\u{e9}".repeat(16), HostNameType::Dns),
-        ("sweep-latin-e9-17", "\u{e9}".repeat(17), HostNameType::Dns),
-        ("sweep-latin-e9-18", "\u{e9}".repeat(18), HostNameType::Dns),
-        ("sweep-latin-e9-19", "\u{e9}".repeat(19), HostNameType::Dns),
-        ("sweep-latin-e9-2", "\u{e9}\u{e9}".to_owned(), HostNameType::Dns),
-        ("sweep-latin-e9-20", "\u{e9}".repeat(20), HostNameType::Dns),
-        ("sweep-latin-e9-21", "\u{e9}".repeat(21), HostNameType::Dns),
-        ("sweep-latin-e9-22", "\u{e9}".repeat(22), HostNameType::Dns),
-        ("sweep-latin-e9-23", "\u{e9}".repeat(23), HostNameType::Dns),
-        ("sweep-latin-e9-24", "\u{e9}".repeat(24), HostNameType::Dns),
-        ("sweep-latin-e9-25", "\u{e9}".repeat(25), HostNameType::Dns),
-        ("sweep-latin-e9-26", "\u{e9}".repeat(26), HostNameType::Dns),
-        ("sweep-latin-e9-27", "\u{e9}".repeat(27), HostNameType::Dns),
-        ("sweep-latin-e9-28", "\u{e9}".repeat(28), HostNameType::Dns),
-        ("sweep-latin-e9-29", "\u{e9}".repeat(29), HostNameType::Dns),
-        ("sweep-latin-e9-3", "\u{e9}\u{e9}\u{e9}".to_owned(), HostNameType::Dns),
-        ("sweep-latin-e9-30", "\u{e9}".repeat(30), HostNameType::Dns),
-        ("sweep-latin-e9-31", "\u{e9}".repeat(31), HostNameType::Dns),
-        ("sweep-latin-e9-32", "\u{e9}".repeat(32), HostNameType::Dns),
-        ("sweep-latin-e9-33", "\u{e9}".repeat(33), HostNameType::Dns),
-        ("sweep-latin-e9-34", "\u{e9}".repeat(34), HostNameType::Dns),
-        ("sweep-latin-e9-35", "\u{e9}".repeat(35), HostNameType::Dns),
-        ("sweep-latin-e9-36", "\u{e9}".repeat(36), HostNameType::Dns),
-        ("sweep-latin-e9-37", "\u{e9}".repeat(37), HostNameType::Dns),
-        ("sweep-latin-e9-38", "\u{e9}".repeat(38), HostNameType::Dns),
-        ("sweep-latin-e9-39", "\u{e9}".repeat(39), HostNameType::Dns),
-        ("sweep-latin-e9-4", "\u{e9}\u{e9}\u{e9}\u{e9}".to_owned(), HostNameType::Dns),
-        ("sweep-latin-e9-40", "\u{e9}".repeat(40), HostNameType::Dns),
-        ("sweep-latin-e9-41", "\u{e9}".repeat(41), HostNameType::Dns),
-        ("sweep-latin-e9-42", "\u{e9}".repeat(42), HostNameType::Dns),
-        ("sweep-latin-e9-43", "\u{e9}".repeat(43), HostNameType::Dns),
-        ("sweep-latin-e9-44", "\u{e9}".repeat(44), HostNameType::Dns),
-        ("sweep-latin-e9-45", "\u{e9}".repeat(45), HostNameType::Dns),
-        ("sweep-latin-e9-46", "\u{e9}".repeat(46), HostNameType::Dns),
-        ("sweep-latin-e9-47", "\u{e9}".repeat(47), HostNameType::Dns),
-        ("sweep-latin-e9-48", "\u{e9}".repeat(48), HostNameType::Dns),
-        ("sweep-latin-e9-49", "\u{e9}".repeat(49), HostNameType::Dns),
-        ("sweep-latin-e9-5", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".to_owned(), HostNameType::Dns),
-        ("sweep-latin-e9-50", "\u{e9}".repeat(50), HostNameType::Dns),
-        ("sweep-latin-e9-51", "\u{e9}".repeat(51), HostNameType::Dns),
-        ("sweep-latin-e9-52", "\u{e9}".repeat(52), HostNameType::Dns),
-        ("sweep-latin-e9-53", "\u{e9}".repeat(53), HostNameType::Dns),
-        ("sweep-latin-e9-54", "\u{e9}".repeat(54), HostNameType::Dns),
-        ("sweep-latin-e9-55", "\u{e9}".repeat(55), HostNameType::Dns),
-        ("sweep-latin-e9-56", "\u{e9}".repeat(56), HostNameType::Dns),
-        ("sweep-latin-e9-57", "\u{e9}".repeat(57), HostNameType::Dns),
-        ("sweep-latin-e9-58", "\u{e9}".repeat(58), HostNameType::Dns),
-        ("sweep-latin-e9-59", "\u{e9}".repeat(59), HostNameType::Dns),
-        ("sweep-latin-e9-6", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".to_owned(), HostNameType::Dns),
-        ("sweep-latin-e9-7", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".to_owned(), HostNameType::Dns),
-        ("sweep-latin-e9-8", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".to_owned(), HostNameType::Dns),
-        ("sweep-latin-e9-9", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".to_owned(), HostNameType::Dns),
-        ("sweep-musical-1d11e-1", "\u{1d11e}".to_owned(), HostNameType::Dns),
-        ("sweep-musical-1d11e-10", "\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}".to_owned(), HostNameType::Dns),
-        ("sweep-musical-1d11e-11", "\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}".to_owned(), HostNameType::Dns),
-        ("sweep-musical-1d11e-12", "\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}".to_owned(), HostNameType::Dns),
-        ("sweep-musical-1d11e-13", "\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}".to_owned(), HostNameType::Dns),
-        ("sweep-musical-1d11e-14", "\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}".to_owned(), HostNameType::Dns),
-        ("sweep-musical-1d11e-2", "\u{1d11e}\u{1d11e}".to_owned(), HostNameType::Dns),
-        ("sweep-musical-1d11e-3", "\u{1d11e}\u{1d11e}\u{1d11e}".to_owned(), HostNameType::Dns),
-        ("sweep-musical-1d11e-4", "\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}".to_owned(), HostNameType::Dns),
-        ("sweep-musical-1d11e-5", "\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}".to_owned(), HostNameType::Dns),
-        ("sweep-musical-1d11e-6", "\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}".to_owned(), HostNameType::Dns),
-        ("sweep-musical-1d11e-7", "\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}".to_owned(), HostNameType::Dns),
-        ("sweep-musical-1d11e-8", "\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}".to_owned(), HostNameType::Dns),
-        ("sweep-musical-1d11e-9", "\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}".to_owned(), HostNameType::Dns),
-        ("ipv4-double-zero", "00.0.0.0".to_owned(), HostNameType::Ipv4),
-        ("ipv4-hex-each", "0x1.0x2.0x3.0x4".to_owned(), HostNameType::Ipv4),
-        ("ipv4-hex-full", "0x7f000001".to_owned(), HostNameType::Ipv4),
-        ("ipv4-hex-full-upper", "0X7F000001".to_owned(), HostNameType::Ipv4),
-        ("ipv4-hex-max", "0xFFFFFFFF".to_owned(), HostNameType::Ipv4),
-        ("ipv4-hex-one", "0x1".to_owned(), HostNameType::Ipv4),
-        ("ipv4-hex-three", "0x1.2.3".to_owned(), HostNameType::Ipv4),
-        ("ipv4-hex-two", "0x1.2".to_owned(), HostNameType::Ipv4),
-        ("ipv4-last-wide", "1.2.300".to_owned(), HostNameType::Ipv4),
-        ("ipv4-lead-zero", "01.2.3.4".to_owned(), HostNameType::Ipv4),
-        ("ipv4-lead-zero-2", "0.01.0.0".to_owned(), HostNameType::Ipv4),
-        ("ipv4-loopback", "127.0.0.1".to_owned(), HostNameType::Ipv4),
-        ("ipv4-max", "255.255.255.255".to_owned(), HostNameType::Ipv4),
-        ("ipv4-mid-lead-zero", "1.02.3".to_owned(), HostNameType::Ipv4),
-        ("ipv4-octal", "0177.0.0.1".to_owned(), HostNameType::Ipv4),
-        ("ipv4-octal-10", "010.0.0.1".to_owned(), HostNameType::Ipv4),
-        ("ipv4-one", "1".to_owned(), HostNameType::Ipv4),
-        ("ipv4-three", "1.2.3".to_owned(), HostNameType::Ipv4),
-        ("ipv4-two", "1.2".to_owned(), HostNameType::Ipv4),
-        ("ipv4-zero", "0.0.0.0".to_owned(), HostNameType::Ipv4),
-        ("ipv4-zero-one", "0".to_owned(), HostNameType::Ipv4),
-        ("ipv6-bracketed", "[::1]".to_owned(), HostNameType::Ipv6),
-        ("ipv6-bracketed-zero", "[::]".to_owned(), HostNameType::Ipv6),
-        ("ipv6-compressed", "::1".to_owned(), HostNameType::Ipv6),
-        ("ipv6-eight", "1:2:3:4:5:6:7:8".to_owned(), HostNameType::Ipv6),
-        ("ipv6-eight-bracketed", "[1:2:3:4:5:6:7:8]".to_owned(), HostNameType::Ipv6),
-        ("ipv6-ipv4-tail", "::ffff:1.2.3.4".to_owned(), HostNameType::Ipv6),
-        ("ipv6-ipv4-tail-bracketed", "[::ffff:1.2.3.4]".to_owned(), HostNameType::Ipv6),
-        ("ipv6-scope", "fe80::1%eth0".to_owned(), HostNameType::Ipv6),
-        ("ipv6-scope-bracketed", "[fe80::1%eth0]".to_owned(), HostNameType::Ipv6),
-        ("ipv6-scope-empty", "::1%".to_owned(), HostNameType::Ipv6),
-        ("ipv6-zero", "::".to_owned(), HostNameType::Ipv6),
-    ]
+    /// One `HOST` row of the probe log: the probe's label, the name as the
+    /// UTF-16 code units .NET counts, and the answer the runtime gave.
+    struct ProbeRow {
+        label: String,
+        name: Vec<u16>,
+        answer: String,
     }
 
-    fn refused_hosts() -> Vec<(&'static str, String)> {
-        vec![
-        ("char-a-sp", "a b".to_owned()),
-        ("char-amp", "a&b".to_owned()),
-        ("char-at", "a@b".to_owned()),
-        ("char-backtick", "a`b".to_owned()),
-        ("char-bang", "a!b".to_owned()),
-        ("char-bslash", "a\\b".to_owned()),
-        ("char-caret", "a^b".to_owned()),
-        ("char-colon", "a:b".to_owned()),
-        ("char-comma", "a,b".to_owned()),
-        ("char-dollar", "a$b".to_owned()),
-        ("char-dquote", "a\"b".to_owned()),
-        ("char-eq", "a=b".to_owned()),
-        ("char-gt", "a>b".to_owned()),
-        ("char-hash", "a#b".to_owned()),
-        ("char-lbracket", "a[b".to_owned()),
-        ("char-lparen", "a(b".to_owned()),
-        ("char-lt", "a<b".to_owned()),
-        ("char-pct", "a%b".to_owned()),
-        ("char-pipe", "a|b".to_owned()),
-        ("char-plus", "a+b".to_owned()),
-        ("char-quest", "a?b".to_owned()),
-        ("char-quote", "a'b".to_owned()),
-        ("char-rbrace", "a}b".to_owned()),
-        ("char-semi", "a;b".to_owned()),
-        ("char-sp-a", "a b".to_owned()),
-        ("char-star", "a*b".to_owned()),
-        ("char-tilde", "a~b".to_owned()),
-        ("empty", "".to_owned()),
-        ("first-a-dot-dash", "a.-b".to_owned()),
-        ("first-a-dot-us", "a._b".to_owned()),
-        ("first-dash", "-".to_owned()),
-        ("first-dash-a", "-a".to_owned()),
-        ("first-dash-a-dot", "-a.b".to_owned()),
-        ("first-dash2", "--".to_owned()),
-        ("first-dash2-a", "--a".to_owned()),
-        ("first-us-a", "_a".to_owned()),
-        ("first-us2-a", "__a".to_owned()),
-        ("ipv6-bracketed-extra", "[1:2:3:4:5:6:7:8]extra".to_owned()),
-        ("ipv6-close", "::1]".to_owned()),
-        ("ipv6-eight-trailing", "1:2:3:4:5:6:7:8 ".to_owned()),
-        ("ipv6-empty-brackets", "[]".to_owned()),
-        ("ipv6-letter", "[a]".to_owned()),
-        ("ipv6-nine", "1:2:3:4:5:6:7:8:9".to_owned()),
-        ("ipv6-open", "[::1".to_owned()),
-        ("ipv6-seven", "1:2:3:4:5:6:7".to_owned()),
-        ("label-1-dot2-2-3", "1..2.3".to_owned()),
-        ("label-63-dot-64", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned()),
-        ("label-64", "\u{61}".repeat(64)),
-        ("label-a-dot2-b", "a..b".to_owned()),
-        ("label-cjk-30", "\u{4e2d}".repeat(30)),
-        ("label-cyr-30", "\u{430}".repeat(30)),
-        ("label-dot", ".".to_owned()),
-        ("label-dot-1-2-3", ".1.2.3".to_owned()),
-        ("label-dot-ab", ".ab".to_owned()),
-        ("label-dot2", "..".to_owned()),
-        ("label-e9-60", "\u{e9}".repeat(60)),
-        ("label-mixed-a-31-e9-32", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".to_owned()),
-        ("label-mixed-e9-32-a-31", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned()),
-        ("label-musical-15", "\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}".to_owned()),
-        ("lead-space", " a".to_owned()),
-        ("pad-del", "a\u{7f}b".to_owned()),
-        ("pad-nl", "a\nb".to_owned()),
-        ("pad-nul", "a\0b".to_owned()),
-        ("pad-soh", "a\u{1}b".to_owned()),
-        ("pad-space", "a b".to_owned()),
-        ("pad-tab", "a\tb".to_owned()),
-        ("space-word", "a b".to_owned()),
-        ("sweep-ascii-64", "\u{61}".repeat(64)),
-        ("sweep-ascii-65", "\u{61}".repeat(65)),
-        ("sweep-ascii-66", "\u{61}".repeat(66)),
-        ("sweep-ascii-67", "\u{61}".repeat(67)),
-        ("sweep-ascii-68", "\u{61}".repeat(68)),
-        ("sweep-ascii-69", "\u{61}".repeat(69)),
-        ("sweep-ascii-70", "\u{61}".repeat(70)),
-        ("sweep-cjk-4e2d-30", "\u{4e2d}".repeat(30)),
-        ("sweep-cjk-4e2d-31", "\u{4e2d}".repeat(31)),
-        ("sweep-cjk-4e2d-32", "\u{4e2d}".repeat(32)),
-        ("sweep-cjk-4e2d-33", "\u{4e2d}".repeat(33)),
-        ("sweep-cjk-4e2d-34", "\u{4e2d}".repeat(34)),
-        ("sweep-cjk-4e2d-35", "\u{4e2d}".repeat(35)),
-        ("sweep-cjk-4e2d-36", "\u{4e2d}".repeat(36)),
-        ("sweep-cjk-4e2d-37", "\u{4e2d}".repeat(37)),
-        ("sweep-cjk-4e2d-38", "\u{4e2d}".repeat(38)),
-        ("sweep-cjk-4e2d-39", "\u{4e2d}".repeat(39)),
-        ("sweep-cjk-4e2d-40", "\u{4e2d}".repeat(40)),
-        ("sweep-cjk-4e2d-41", "\u{4e2d}".repeat(41)),
-        ("sweep-cjk-4e2d-42", "\u{4e2d}".repeat(42)),
-        ("sweep-cjk-4e2d-43", "\u{4e2d}".repeat(43)),
-        ("sweep-cjk-4e2d-44", "\u{4e2d}".repeat(44)),
-        ("sweep-cjk-4e2d-45", "\u{4e2d}".repeat(45)),
-        ("sweep-cjk-4e2d-46", "\u{4e2d}".repeat(46)),
-        ("sweep-cjk-4e2d-47", "\u{4e2d}".repeat(47)),
-        ("sweep-cjk-4e2d-48", "\u{4e2d}".repeat(48)),
-        ("sweep-cjk-4e2d-49", "\u{4e2d}".repeat(49)),
-        ("sweep-cjk-4e2d-50", "\u{4e2d}".repeat(50)),
-        ("sweep-cjk-4e2d-51", "\u{4e2d}".repeat(51)),
-        ("sweep-cjk-4e2d-52", "\u{4e2d}".repeat(52)),
-        ("sweep-cjk-4e2d-53", "\u{4e2d}".repeat(53)),
-        ("sweep-cjk-4e2d-54", "\u{4e2d}".repeat(54)),
-        ("sweep-cjk-4e2d-55", "\u{4e2d}".repeat(55)),
-        ("sweep-cjk-4e2d-56", "\u{4e2d}".repeat(56)),
-        ("sweep-cjk-4e2d-57", "\u{4e2d}".repeat(57)),
-        ("sweep-cjk-4e2d-58", "\u{4e2d}".repeat(58)),
-        ("sweep-cjk-4e2d-59", "\u{4e2d}".repeat(59)),
-        ("sweep-cjk-4e2d-60", "\u{4e2d}".repeat(60)),
-        ("sweep-cjk-4e2d-61", "\u{4e2d}".repeat(61)),
-        ("sweep-cjk-4e2d-62", "\u{4e2d}".repeat(62)),
-        ("sweep-cjk-4e2d-63", "\u{4e2d}".repeat(63)),
-        ("sweep-cjk-4e2d-64", "\u{4e2d}".repeat(64)),
-        ("sweep-cjk-4e2d-65", "\u{4e2d}".repeat(65)),
-        ("sweep-cjk-4e2d-66", "\u{4e2d}".repeat(66)),
-        ("sweep-cjk-4e2d-67", "\u{4e2d}".repeat(67)),
-        ("sweep-cjk-4e2d-68", "\u{4e2d}".repeat(68)),
-        ("sweep-cjk-4e2d-69", "\u{4e2d}".repeat(69)),
-        ("sweep-cjk-4e2d-70", "\u{4e2d}".repeat(70)),
-        ("sweep-cyr-430-30", "\u{430}".repeat(30)),
-        ("sweep-cyr-430-31", "\u{430}".repeat(31)),
-        ("sweep-cyr-430-32", "\u{430}".repeat(32)),
-        ("sweep-cyr-430-33", "\u{430}".repeat(33)),
-        ("sweep-cyr-430-34", "\u{430}".repeat(34)),
-        ("sweep-cyr-430-35", "\u{430}".repeat(35)),
-        ("sweep-cyr-430-36", "\u{430}".repeat(36)),
-        ("sweep-cyr-430-37", "\u{430}".repeat(37)),
-        ("sweep-cyr-430-38", "\u{430}".repeat(38)),
-        ("sweep-cyr-430-39", "\u{430}".repeat(39)),
-        ("sweep-cyr-430-40", "\u{430}".repeat(40)),
-        ("sweep-cyr-430-41", "\u{430}".repeat(41)),
-        ("sweep-cyr-430-42", "\u{430}".repeat(42)),
-        ("sweep-cyr-430-43", "\u{430}".repeat(43)),
-        ("sweep-cyr-430-44", "\u{430}".repeat(44)),
-        ("sweep-cyr-430-45", "\u{430}".repeat(45)),
-        ("sweep-cyr-430-46", "\u{430}".repeat(46)),
-        ("sweep-cyr-430-47", "\u{430}".repeat(47)),
-        ("sweep-cyr-430-48", "\u{430}".repeat(48)),
-        ("sweep-cyr-430-49", "\u{430}".repeat(49)),
-        ("sweep-cyr-430-50", "\u{430}".repeat(50)),
-        ("sweep-cyr-430-51", "\u{430}".repeat(51)),
-        ("sweep-cyr-430-52", "\u{430}".repeat(52)),
-        ("sweep-cyr-430-53", "\u{430}".repeat(53)),
-        ("sweep-cyr-430-54", "\u{430}".repeat(54)),
-        ("sweep-cyr-430-55", "\u{430}".repeat(55)),
-        ("sweep-cyr-430-56", "\u{430}".repeat(56)),
-        ("sweep-cyr-430-57", "\u{430}".repeat(57)),
-        ("sweep-cyr-430-58", "\u{430}".repeat(58)),
-        ("sweep-cyr-430-59", "\u{430}".repeat(59)),
-        ("sweep-cyr-430-60", "\u{430}".repeat(60)),
-        ("sweep-cyr-430-61", "\u{430}".repeat(61)),
-        ("sweep-cyr-430-62", "\u{430}".repeat(62)),
-        ("sweep-cyr-430-63", "\u{430}".repeat(63)),
-        ("sweep-cyr-430-64", "\u{430}".repeat(64)),
-        ("sweep-cyr-430-65", "\u{430}".repeat(65)),
-        ("sweep-cyr-430-66", "\u{430}".repeat(66)),
-        ("sweep-cyr-430-67", "\u{430}".repeat(67)),
-        ("sweep-cyr-430-68", "\u{430}".repeat(68)),
-        ("sweep-cyr-430-69", "\u{430}".repeat(69)),
-        ("sweep-cyr-430-70", "\u{430}".repeat(70)),
-        ("sweep-latin-e9-60", "\u{e9}".repeat(60)),
-        ("sweep-latin-e9-61", "\u{e9}".repeat(61)),
-        ("sweep-latin-e9-62", "\u{e9}".repeat(62)),
-        ("sweep-latin-e9-63", "\u{e9}".repeat(63)),
-        ("sweep-latin-e9-64", "\u{e9}".repeat(64)),
-        ("sweep-latin-e9-65", "\u{e9}".repeat(65)),
-        ("sweep-latin-e9-66", "\u{e9}".repeat(66)),
-        ("sweep-latin-e9-67", "\u{e9}".repeat(67)),
-        ("sweep-latin-e9-68", "\u{e9}".repeat(68)),
-        ("sweep-latin-e9-69", "\u{e9}".repeat(69)),
-        ("sweep-latin-e9-70", "\u{e9}".repeat(70)),
-        ("sweep-musical-1d11e-15", "\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}\u{1d11e}".to_owned()),
-        ("sweep-musical-1d11e-16", "\u{1d11e}".repeat(16)),
-        ("sweep-musical-1d11e-17", "\u{1d11e}".repeat(17)),
-        ("sweep-musical-1d11e-18", "\u{1d11e}".repeat(18)),
-        ("sweep-musical-1d11e-19", "\u{1d11e}".repeat(19)),
-        ("sweep-musical-1d11e-20", "\u{1d11e}".repeat(20)),
-        ("trail-space", "a ".to_owned()),
-    ]
-    }
-
-    /// Every entry of both tables is one `HOST` row of the probe log
-    /// `.scratch/tmp/probe/hostname2.txt`, generated by
-    /// `.scratch/tmp/gen_host_table.py` from `Uri.CheckHostName` on .NET 10.0.15.
-    /// The label is the probe's, so a failure names the row.
+    /// Every `HOST` row of `fixtures/grid/host-names.txt`, the recording
+    /// `Uri.CheckHostName` made on .NET 10.0.15. The port's accept and refuse
+    /// sets are read from that file rather than transcribed from it, so a
+    /// reviewer reads the expected values and the test compares every one.
     ///
-    /// `Unknown` is the answer `RegionURI.cs` 254–259 refuses; `Dns`, `IPv4` and
-    /// `IPv6` are the three it accepts, and the type says which branch answered.
-    /// The enum on this runtime is `Unknown=0, Basic=1, Dns=2, IPv4=3, IPv6=4`
-    /// and `CheckHostName` never answers `Basic`, so the pin's `Basic` arm is
-    /// dead here (probe log, `ENUM` line).
+    /// A row is `HOST <label> [<hex>] <answer> <utf-16 length>` and the empty
+    /// name carries no hex field, so the answer and the length are read from the
+    /// right and never depend on the label's shape. Each name's UTF-16 length is
+    /// checked against the row's own count, which is what catches a name this
+    /// port decoding differently from the probe; the `RUNTIME` and `ENUM` lines
+    /// are checked because the expected values belong to that runtime and to
+    /// that enum, and the port has no `Basic` variant.
+    fn probe_rows() -> Vec<ProbeRow> {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/grid/host-names.txt");
+        let text = std::fs::read_to_string(&path).expect("the probe log");
+        let mut declared = None;
+        let mut rows = Vec::new();
+        for (number, line) in text.lines().enumerate() {
+            let line = line.trim_end();
+            if line.is_empty() {
+                continue;
+            }
+            let fields: Vec<&str> = line.split(' ').filter(|field| !field.is_empty()).collect();
+            let at = number + 1;
+            match fields[0] {
+                "RUNTIME" => assert_eq!(fields[1], "10.0.15", "line {at}: the probe's runtime"),
+                "ENUM" => assert_eq!(
+                    fields[1], "Unknown=0,Basic=1,Dns=2,IPv4=3,IPv6=4",
+                    "line {at}: the runtime's enum"
+                ),
+                "ROWS" => declared = fields[1].parse::<usize>().ok(),
+                "HOST" => rows.push(probe_row(line, &fields)),
+                other => panic!("line {at}: the probe log carries {other}"),
+            }
+        }
+        let declared = declared.expect("the log's ROWS line");
+        assert_eq!(rows.len(), declared, "the log's HOST rows");
+        rows
+    }
+
+    /// One row, with its hex name decoded and its length checked.
+    fn probe_row(line: &str, fields: &[&str]) -> ProbeRow {
+        assert!(
+            matches!(fields.len(), 4 | 5),
+            "{line}: a row is a label, a hex name, an answer and a length"
+        );
+        let answer = fields[fields.len() - 2];
+        let length: usize = fields[fields.len() - 1].parse().expect("the row's length");
+        let hex = if fields.len() == 5 { fields[2] } else { "" };
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("a hex pair"))
+            .collect();
+        let name = String::from_utf8(bytes).expect("the row's UTF-8");
+        let units: Vec<u16> = name.encode_utf16().collect();
+        assert_eq!(
+            units.len(),
+            length,
+            "{line}: the recorded length is not the name's in UTF-16 units"
+        );
+        ProbeRow {
+            label: fields[1].to_owned(),
+            name: units,
+            answer: answer.to_owned(),
+        }
+    }
+
+    /// Every row of the probe log against the port, which is the whole of the
+    /// host gate's evidence. `Unknown` is the answer `RegionURI.cs` 254–259
+    /// refuses; `Dns`, `IPv4` and `IPv6` are the three it accepts, and the
+    /// answer says which branch answered.
     #[test]
     fn the_accept_set_is_the_pins() {
-        let accepted = accepted_hosts();
-        let refused = refused_hosts();
-        assert!(
-            accepted.len() >= 100 && refused.len() >= 100,
-            "the tables are empty: {} accepted, {} refused",
-            accepted.len(),
-            refused.len()
-        );
-
+        let rows = probe_rows();
+        let mut refused = 0usize;
         let mut dns = 0usize;
         let mut ipv4 = 0usize;
         let mut ipv6 = 0usize;
-        for (label, text, want) in &accepted {
-            assert_eq!(host(text), Some(*want), "{label}: {text:?}");
-            match want {
-                HostNameType::Dns => dns += 1,
-                HostNameType::Ipv4 => ipv4 += 1,
-                HostNameType::Ipv6 => ipv6 += 1,
+        for row in &rows {
+            let got = check_host_name(&row.name);
+            match row.answer.as_str() {
+                "Unknown" => {
+                    refused += 1;
+                    assert_eq!(got, None, "{}: the pin refuses this host", row.label);
+                }
+                "Dns" => {
+                    dns += 1;
+                    assert_eq!(
+                        got,
+                        Some(HostNameType::Dns),
+                        "{}: the port answers",
+                        row.label
+                    );
+                }
+                "IPv4" => {
+                    ipv4 += 1;
+                    assert_eq!(
+                        got,
+                        Some(HostNameType::Ipv4),
+                        "{}: the port answers",
+                        row.label
+                    );
+                }
+                "IPv6" => {
+                    ipv6 += 1;
+                    assert_eq!(
+                        got,
+                        Some(HostNameType::Ipv6),
+                        "{}: the port answers",
+                        row.label
+                    );
+                }
+                other => panic!("{}: the probe answered {other}", row.label),
             }
         }
-        // A table that answered one type everywhere would pass the loop above
-        // and prove nothing about the other two branches.
+        // A recording that answered one type everywhere would pass the loop above
+        // and prove nothing about the other two branches, so each of the four
+        // counts has to be non-zero and together they have to be all of them.
         assert!(
-            dns > 0 && ipv4 > 0 && ipv6 > 0,
-            "{dns} dns, {ipv4} ipv4, {ipv6} ipv6"
+            dns > 0 && ipv4 > 0 && ipv6 > 0 && refused > 0,
+            "{dns} dns, {ipv4} ipv4, {ipv6} ipv6 and {refused} refused of {}",
+            rows.len()
         );
-
-        for (label, text) in &refused {
-            assert_eq!(
-                host(text),
-                None,
-                "{label}: {text:?} is not a host at the pin"
-            );
-        }
+        assert_eq!(dns + ipv4 + ipv6 + refused, rows.len());
     }
 
     /// The single-character sweeps, which is where the 63-unit label cutoff comes

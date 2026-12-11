@@ -607,7 +607,8 @@ static class ServiceMode
         // give. `the_name_and_max_bounds_refuse_and_report` in
         // `crates/ferroan-services/tests/grid_service.rs` covers the two
         // refusals and their readouts instead, the way the body bound's test
-        // does.        post("regions by an unparsable max", "METHOD=get_regions_by_name&NAME=Ferroan&MAX=x");
+        // does.
+        post("regions by an unparsable max", "METHOD=get_regions_by_name&NAME=Ferroan&MAX=x");
         post("regions by no name", "METHOD=get_regions_by_name");
         post("regions by a refused name", "METHOD=get_regions_by_name&NAME=.Ferroan&MAX=5");
         post("regions by a name that is not a string", "METHOD=get_regions_by_name&NAME[]=Ferroan&NAME[]=Probe&MAX=5");

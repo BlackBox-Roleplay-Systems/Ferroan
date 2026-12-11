@@ -53,3 +53,13 @@ seed rows are stored under, so the reservation, authenticate, `NoMove` and
 is the disagreement above.
 `null_grid_service_matches_the_pin` and `mysql_grid_service_matches_the_pin` in
 `crates/ferroan-services/tests/grid_service.rs` are the replay.
+
+`host-names.txt` is the host gate's recording and not the output of a
+`cargo xtask` command: 453 `HOST` rows of `Uri.CheckHostName` on .NET 10.0.15,
+each the probe's label, the name as hex-encoded UTF-8, the answer and the name's
+UTF-16 length, under `RUNTIME`, `ENUM` and `ROWS` header lines.
+`the_accept_set_is_the_pins` in `crates/ferroan-services/src/grid/host_name.rs`
+reads it and compares the port against every row, which is how the accept and
+refuse sets, the enum values and the absence of a `Basic` answer are checked
+rather than asserted. The reading is in
+[docs/found/Q29d.md](../../docs/found/Q29d.md).

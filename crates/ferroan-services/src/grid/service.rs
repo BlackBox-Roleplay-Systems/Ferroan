@@ -60,9 +60,10 @@
 //! grid's (`GridService.cs` 543–546, 601–604 and 642–645), and this build has
 //! neither. A host-bearing URI therefore answers as C# answers a non-local
 //! host — null from `GetRegionByURI` and `GetLocalRegionByURI`, an empty list
-//! from `GetRegionsByURI` — and `AllowHypergridMapSearch = true` is refused at
-//! open with a warning rather than read (docs/DECISIONS.md). The link-region
-//! part of that is P1.14.
+//! from `GetRegionsByURI` — and `AllowHypergridMapSearch` is read at open through
+//! the pin's own `GetBoolean`, so a malformed value refuses there while a true one
+//! earns a warning and is dropped rather than acted on (docs/DECISIONS.md). The
+//! link-region part of that is P1.14.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
