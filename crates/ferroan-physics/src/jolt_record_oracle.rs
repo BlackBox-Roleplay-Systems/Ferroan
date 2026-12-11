@@ -668,6 +668,39 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(toggle.contains("phase phantom "));
     assert!(toggle.contains("phase through "));
     assert!(toggle.contains("phase sensor "));
+    assert!(manifest.lines().any(|line| line == "toggle-cells"));
+    let toggle_cells = std::fs::read_to_string(root.join("toggle-cells.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!toggle_cells.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&toggle_cells, "format "), "1");
+    assert_eq!(value(&toggle_cells, "channel "), "harness");
+    assert_eq!(value(&toggle_cells, "scenario "), "toggle-cells");
+    assert_eq!(value(&toggle_cells, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&toggle_cells, "rate_hz "), "11");
+    assert_eq!(value(&toggle_cells, "physics_rate_hz "), "0");
+    assert_eq!(value(&toggle_cells, "reads "), "2");
+    assert_eq!(value(&toggle_cells, "beats "), "1 5");
+    // Flat 25 m terrain, and the rate-0 harness's collision steps.
+    assert_eq!(value(&toggle_cells, "terrain "), "41C80000");
+    assert!(toggle_cells.contains("source_physical JoltPrim.cs 1168-1221\n"));
+    assert!(toggle_cells.contains("source_create JoltPrim.cs 531-657\n"));
+    assert!(toggle_cells.contains("source_drain JoltPrim.cs 678-727\n"));
+    assert!(toggle_cells.contains("source_cook JoltScene.cs 1217-1290 1691-1712\n"));
+    // Three prims, three phases each: three shape lines and nine of each read.
+    let count = |prefix: &str| {
+        toggle_cells
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    assert_eq!(count("shape "), 3);
+    assert_eq!(count("phase "), 9);
+    assert_eq!(count("body "), 9);
+    assert_eq!(count("mass "), 9);
+    // The re-cook: the convex cells when physical, the triangle mesh when not.
+    assert!(toggle_cells.contains(" kind hulls(prim x"));
+    assert!(toggle_cells.contains(" kind mesh(mesher)"));
     let resize = std::fs::read_to_string(root.join("resize.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!resize.contains(banned), "{banned}");
@@ -1067,6 +1100,64 @@ fn drop_recording_keeps_the_pinned_structure() {
     for (offset, line) in beat_lines.iter().enumerate() {
         assert!(
             line.starts_with(&format!("beat {}", swap_beat + offset)),
+            "{line}"
+        );
+    }
+    // P3.14a (Q147): the terrain-lift recording — the oracle scenario
+    // (TerrainLiftOracle.cs) on the scene channel: the lift runs inside
+    // `SetTerrain`, the two swaps bracket the standing avatar's sample
+    // windows, and the window sizes fall from the beats — the fall window
+    // starts on the lowering's own beat, so the swap step's fall is on the
+    // record.
+    assert!(manifest.lines().any(|line| line == "terrain-lift"));
+    let lift = std::fs::read_to_string(root.join("terrain-lift.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!lift.contains(banned), "{banned}");
+    }
+    assert!(lift.len() < 65_536);
+    assert_eq!(value(&lift, "format "), "1");
+    assert_eq!(value(&lift, "channel "), "scene");
+    assert_eq!(value(&lift, "scenario "), "terrain-lift");
+    assert_eq!(value(&lift, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&lift, "reads "), "2");
+    assert_eq!(value(&lift, "heartbeat "), "1/11");
+    assert_eq!(value(&lift, "raise_to "), "41D80000");
+    assert_eq!(value(&lift, "lower_to "), "41C80000");
+    let lift_swap_beat: usize = value(&lift, "swap_beat ").parse().unwrap();
+    let lift_lower_beat: usize = value(&lift, "lower_beat ").parse().unwrap();
+    let lift_frames: usize = value(&lift, "frames ").parse().unwrap();
+    assert!(lift_lower_beat > lift_swap_beat && lift_frames > lift_lower_beat);
+    for key in [
+        "stand_before ",
+        "flyer_before ",
+        "stand_raised ",
+        "flyer_raised ",
+        "stand_lowered ",
+        "stand_after_lower ",
+        "flyer_lowered ",
+        "flyer_after_lower ",
+    ] {
+        assert!(lift.contains(key), "{key}");
+    }
+    let lift_samples: Vec<&str> = lift
+        .lines()
+        .filter(|line| line.starts_with("lift_sample "))
+        .collect();
+    let fall_samples: Vec<&str> = lift
+        .lines()
+        .filter(|line| line.starts_with("fall_sample "))
+        .collect();
+    assert_eq!(lift_samples.len(), lift_lower_beat - lift_swap_beat - 1);
+    assert_eq!(fall_samples.len(), lift_frames - lift_lower_beat);
+    for (offset, line) in lift_samples.iter().enumerate() {
+        assert!(
+            line.starts_with(&format!("lift_sample {}", lift_swap_beat + 1 + offset)),
+            "{line}"
+        );
+    }
+    for (offset, line) in fall_samples.iter().enumerate() {
+        assert!(
+            line.starts_with(&format!("fall_sample {}", lift_lower_beat + offset)),
             "{line}"
         );
     }

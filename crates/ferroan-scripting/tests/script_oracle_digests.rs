@@ -9,7 +9,7 @@
 //! instead of listing the sets, and holds three things: every `<set>.sha256` it
 //! finds must match its recording; every `<set>.txt` that is not a `*-cases.txt`
 //! input must have its `<set>.sha256`; and the count must not fall below the
-//! twenty-three. So neither a digest lost from those twenty-three nor a
+//! twenty-seven. So neither a digest lost from those twenty-seven nor a
 //! digest never written at all passes unseen, and no row has to keep a list
 //! here. `verify` adds the other half, failing on any file in the directory no
 //! set writes.
@@ -51,21 +51,23 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The sets the oracle records, counted by the loop above and not written
-    // here, where a merge that adds one on either side leaves the figure
-    // stale; the round that carried this branch took one from each side. The
-    // digests split at eleven (Q432; timers landed with Q258 before the
-    // split), and Q337's `vec` and Q360's three `json*` sets joined before
-    // this test was carried onto main; Q361's `json-set` joined with that
-    // merge, Q339's `rot` with the next, Q260's `sensors` and Q418's `ossl`
-    // joined before it, Q343's `hash` and Q270's `service` with the next, and
-    // Q265's `variables` and Q347's `regex-calls` with the merges that
-    // carried this branch, so the directory holds twenty-four recordings
-    // against the floor of twenty-three. The count is the directory's own and
-    // not a remembered one: the floor main carried was nineteen against the
-    // twenty its own tree holds. A set is only ever added, so fewer means a
-    // digest went missing.
-    assert!(sets >= 23, "found {sets} recording sets");
+    // The sets the oracle records. The digests split at eleven
+    // (Q432; timers landed with Q258 before the split), and Q337's `vec` and
+    // Q360's three `json*` sets joined before this test was carried onto main;
+    // Q361's `json-set` joined with that merge, Q339's `rot` with the next,
+    // Q260's `sensors` and Q418's `ossl` joined before that, Q343's `hash`
+    // and Q270's `service` before the merge that carried this wording,
+    // Q265's `variables` with it, Q342's `base64` after that merge and without
+    // raising the floor - the directory held twenty-four against the floor's
+    // twenty-three - Q268's `permrestore` raised it to twenty-five, Q572's
+    // `damage` joined without raising it and Q567's `local-time` with this
+    // merge, so the floor is twenty-seven. Q347's `regex-calls` joined with
+    // the merge of this branch, so the directory holds twenty-eight recordings
+    // against the floor's twenty-seven. The count is the directory's own
+    // and not a remembered one: the floor main carried was nineteen against
+    // the twenty its own tree holds. A set is only ever added, so fewer means
+    // a digest went missing.
+    assert!(sets >= 27, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
@@ -73,10 +75,11 @@ fn every_recording_set_matches_its_digest() {
     // The loop above keys on the `.sha256` names, so on its own a recording that
     // lands with no digest beside it is never read and `sets` does not move.
     // This requires the sibling, which is what the recipe already tells every row
-    // to write. The five files that are inputs and not recordings end in
-    // `-cases.txt` (`hash-cases.txt`, `int-cases.txt`, `ossl-cases.txt`,
-    // `rot-cases.txt` and `vec-cases.txt`), the convention the tool's own
-    // `Inputs` lists follow, so the rule needs no list a row has to keep.
+    // to write. The six files that are inputs and not recordings end in
+    // `-cases.txt` (`hash-cases.txt`, `int-cases.txt`, `local-time-cases.txt`,
+    // `ossl-cases.txt`, `rot-cases.txt` and `vec-cases.txt`), the convention
+    // the tool's own `Inputs` lists follow, so the rule needs no list a row
+    // has to keep.
     for name in &names {
         let Some(stem) = name.strip_suffix(".txt") else {
             continue;
