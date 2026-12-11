@@ -16,7 +16,7 @@ default
         llSay(0, "text_split");
         llSetText("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", <0.5, 0.5, 0.5>, 0.5);
         llSay(0, "text_split_echo");
-        llSetText("", <0.0, 0.0, 0.0>, 0.0);
+        llSetText("", <2.0, -1.0, 0.5>, 1.7);
         llSay(0, "text_empty");
     }
 }

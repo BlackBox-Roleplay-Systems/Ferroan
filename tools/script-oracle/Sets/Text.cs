@@ -189,7 +189,14 @@ internal static partial class Program
     // e-acute write cuts to at the character boundary — so each echo's
     // no-schedule answer is the cut's proof: a cut that landed at any other
     // width leaves different stored bytes, the echo is no longer identical,
-    // and the section's delta answers one schedule more per echo.
+    // and the section's delta answers one schedule more per echo. The empty
+    // write is last on purpose and carries the clamp write's out-of-range
+    // colour and alpha: the section's final dump is then the empty text's
+    // clearing and the packed colour together, and the recorded colour is
+    // the API-side clamp (PrimSetText clamps the components and the alpha to
+    // 0..1 in float) and the pack's (int) truncation at once — 0.5 * 255 is
+    // 127.5 and lands as 127 = 0x7f per channel and in the alpha, so a
+    // rounding or an unclamped pack records a different final colour.
     private static string TextScript => LslScript(
         "llSetText(\"Hello, avatar!\", <1.0, 1.0, 1.0>, 1.0);",
         "llSay(0, \"text_plain\");",
@@ -205,7 +212,7 @@ internal static partial class Program
         "llSay(0, \"text_split\");",
         "llSetText(\"" + Text253A + "\", <0.5, 0.5, 0.5>, 0.5);",
         "llSay(0, \"text_split_echo\");",
-        "llSetText(\"\", <0.0, 0.0, 0.0>, 0.0);",
+        "llSetText(\"\", <2.0, -1.0, 0.5>, 1.7);",
         "llSay(0, \"text_empty\");");
 
     // The touch label's cut has no echo to carry it — llSetTouchText
@@ -270,7 +277,11 @@ internal static partial class Program
     // set it and replace the angles), and the final blob proves both. The
     // scale vectors carry the grammar's three components — a two-component
     // `<x, y>` is not a vector literal to this engine's parser — and the
-    // serializer reads only x and y of them (10000-10007).
+    // serializer reads only x and y of them (10000-10007). The burst count
+    // rides a text value on purpose: the integer rules read their value
+    // through GetLSLIntegerItem (414-435), so the blob's count byte is the
+    // text element's parse made end to end, while the flags, pattern and
+    // blend rules keep int literals for the int element's own path.
     private static string ParticlesFullScript => LslScript(
         "llParticleSystem(" + RuleList(
             ("PSYS_PART_FLAGS", "0x103"),
@@ -287,7 +298,7 @@ internal static partial class Program
             ("PSYS_SRC_OUTERANGLE", "0.625"),
             ("PSYS_SRC_TEXTURE", "\"00000000-0000-0000-0000-000000005065\""),
             ("PSYS_SRC_BURST_RATE", "0.25"),
-            ("PSYS_SRC_BURST_PART_COUNT", "3"),
+            ("PSYS_SRC_BURST_PART_COUNT", "\"3\""),
             ("PSYS_SRC_BURST_RADIUS", "2.5"),
             ("PSYS_SRC_BURST_SPEED_MIN", "1.25"),
             ("PSYS_SRC_BURST_SPEED_MAX", "3.75"),

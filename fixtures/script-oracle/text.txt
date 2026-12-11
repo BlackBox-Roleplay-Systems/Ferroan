@@ -1,7 +1,7 @@
 pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 section text
 engine InWorldz.Phlox
-script e53e0db05169aacdc13c27be715f47e270043c01f145ebd6d1317b7a0fd8d8e8
+script eb709bc4413518121166cdaf759308f11bbb62881a49e872d2a6e7cd96bf664b
 said 0 746578745f706c61696e
 said 0 746578745f73616d65
 said 0 746578745f636c616d70
@@ -11,7 +11,7 @@ said 0 746578745f73706c6974
 said 0 746578745f73706c69745f6563686f
 said 0 746578745f656d707479
 part before 0 uuid 00000000-0000-0000-0000-000000001111 text - color ff000000 touch - sit - click 0 particles - sitflags 2 stored 0 unsit 1 scripted 0 target 0 crc 1348468737
-part after 0 uuid 00000000-0000-0000-0000-000000001111 text - color 00000000 touch - sit - click 0 particles - sitflags 2 stored 0 unsit 1 scripted 0 target 0 crc 1348468742
+part after 0 uuid 00000000-0000-0000-0000-000000001111 text - color ffff007f touch - sit - click 0 particles - sitflags 2 stored 0 unsit 1 scripted 0 target 0 crc 1348468742
 queue 0
 section touch_sit
 engine InWorldz.Phlox
@@ -63,7 +63,7 @@ part after 0 uuid 00000000-0000-0000-0000-000000001111 text - color ff000000 tou
 queue 0
 section particles_full
 engine InWorldz.Phlox
-script e74969a86d1605739c551d72b8928cad171613c79c470c84c8039f01b0e298a1
+script 639a076063c5c010fed2b375993ee0dbb39373c120db0b4fdd7acdc89ff1c631
 said 0 7061727469636c65735f66756c6c
 part before 0 uuid 00000000-0000-0000-0000-000000001111 text - color ff000000 touch - sit - click 0 particles - sitflags 2 stored 0 unsit 1 scripted 0 target 0 crc 1348468737
 part after 0 uuid 00000000-0000-0000-0000-000000001111 text - color ff000000 touch - sit - click 0 particles 44000000010000000200000008001e00001030400080024001c003031080e07f4080c080e07e108000000000000000000000000000005065000000000000000000000000000050661600000003010300800c3f7fbf1fff7f00df10082018bf3f0304 sitflags 2 stored 0 unsit 1 scripted 0 target 0 crc 1348468738
