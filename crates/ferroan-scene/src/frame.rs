@@ -9975,6 +9975,12 @@ impl Scene {
                     .map(|(_, root_part)| root_part.uuid);
                 let claims = self.claims_of_group(root);
                 if self.objects.remove_group(root) {
+                    // The sitters stand up with the group, as
+                    // `DeleteGroupFromScene` forcibly stands every avatar
+                    // sitting on it (`SceneObjectGroup.cs` 3014-3032).
+                    for part in &claims {
+                        self.stand_up_seated_on(*part);
+                    }
                     // The claims leave with the parts, as the pin's sit
                     // state dies with the part it sits in (D203).
                     self.sit_claims.retain(|part, _| !claims.contains(part));
@@ -10025,17 +10031,43 @@ impl Scene {
 
     /// The sit claims of a group's parts, read before the group leaves. The
     /// pin's sit state lives in the part (`m_sittingAvatars`, added and
-    /// removed at `SceneObjectPart.cs` 5863-5897) and dies with it — the
-    /// deletion paths stand the sitters up where they must
-    /// (`StandSittersUpInsideRegion`, `SceneObjectGroup.cs` 1042-1056,
-    /// before `DeleteSceneObject`) — so a Ferroan claim must not outlive
-    /// its part (D203).
+    /// removed at `SceneObjectPart.cs` 5863-5897) and dies with it, and the
+    /// group's deletion stands its sitters up: `DeleteGroupFromScene`
+    /// (`SceneObjectGroup.cs` 3014-3032) forcibly stands every presence
+    /// whose parent is one of the group's parts, and both deRez routes
+    /// reach it — `DeleteSceneObject` (`Scene.cs` 2977) and the async
+    /// deleter (`AsyncSceneObjectGroupDeleter.cs` 88). The edge and crossing
+    /// deletion routes stand them up first as well, and keep them inside the
+    /// region (`StandSittersUpInsideRegion`, `SceneObjectGroup.cs`
+    /// 1042-1056, callers 1199, 1215, 1299). So a Ferroan claim must not
+    /// outlive its part, and its sitter stands up with the group (D203).
     fn claims_of_group(&self, root: u32) -> Vec<Uuid> {
         self.sit_claims
             .keys()
             .copied()
             .filter(|part| self.objects.root_of_uuid(*part) == Some(root))
             .collect()
+    }
+
+    /// Stands up the presence seated on a part that is leaving the world, as
+    /// the pin's `DeleteGroupFromScene` forcibly stands every avatar sitting
+    /// on the group (`SceneObjectGroup.cs` 3014-3032). The stand pose
+    /// (`StandUp` 3334-3430) is Q199, as [`Self::clear_seat`]'s doc says:
+    /// this drops the seat reference and the body's sit flags and leaves the
+    /// avatar at its current world position, and the frame's next update
+    /// pass broadcasts it as the re-sit stand does.
+    fn stand_up_seated_on(&mut self, part: Uuid) {
+        let Some(owner) = self.sit_claims.get(&part).copied() else {
+            return;
+        };
+        let Some(avatar) = self.presences.get_mut(&owner) else {
+            return;
+        };
+        if avatar.seat.as_ref().is_some_and(|seat| seat.part == part) {
+            avatar.seat = None;
+            avatar.body.stand_up();
+            avatar.pose.velocity = [0.0, 0.0, 0.0];
+        }
     }
 
     /// `DeleteSceneObject(g, false)` for a Delete without trash (3027–3030):
@@ -10055,6 +10087,12 @@ impl Scene {
         let claims = self.claims_of_group(root);
         if !self.objects.remove_group(root) {
             return;
+        }
+        // The sitters stand up with the group, as `DeleteGroupFromScene`
+        // forcibly stands every avatar sitting on it
+        // (`SceneObjectGroup.cs` 3014-3032).
+        for part in &claims {
+            self.stand_up_seated_on(*part);
         }
         // The claims leave with the parts, as the pin's sit state dies with
         // the part it sits in (D203).
@@ -14045,6 +14083,12 @@ mod tests {
             !scene.sit_claims.contains_key(&seat_uuid),
             "the claim left with the part"
         );
+        let presence = &scene.presences[&agent];
+        assert!(presence.seat.is_none(), "the seat reference left too");
+        assert!(
+            !presence.body.is_sitting(),
+            "the sitter stands up with the group"
+        );
     }
 
     /// The same eviction on the job path: a Take without a copy removes the
@@ -14124,13 +14168,20 @@ mod tests {
             !scene.sit_claims.contains_key(&seat_uuid),
             "the claim left with the part"
         );
+        let presence = &scene.presences[&agent];
+        assert!(presence.seat.is_none(), "the seat reference left too");
+        assert!(
+            !presence.body.is_sitting(),
+            "the sitter stands up with the group"
+        );
     }
 
     /// The bound the eviction buys, over the shape the self-review found: two
     /// sit/deRez cycles by one agent leave the map empty, where the
     /// pre-eviction shape kept one entry per dead part (D203). The second
-    /// sit is the re-sit: `clear_seat` stands the avatar up from the first
-    /// part before the second claim binds.
+    /// sit asks from a stand: the first group's deRez stood the avatar up,
+    /// as the pin's `DeleteGroupFromScene` stands the group's sitters, and
+    /// `clear_seat` still runs on the way in.
     #[test]
     fn two_sit_and_de_rez_cycles_leave_the_claim_map_empty() {
         let first_uuid = Uuid::from_u128(0x7198_0023);
@@ -14162,10 +14213,7 @@ mod tests {
                 parts: vec![seated_part(second_uuid)],
             },
         ];
-        let mut scene = object_scene(
-            groups,
-            crate::culling::settings(false, false, 5000.0, 32.0),
-        );
+        let mut scene = object_scene(groups, crate::culling::settings(false, false, 5000.0, 32.0));
         let feed = open_stored_viewer(&mut scene, agent);
         let (reply, _stored) = pending();
         assert!(answer(
@@ -14186,8 +14234,7 @@ mod tests {
         let _ = feed.take_avatar_packets(usize::MAX);
         scene.use_trash_on_delete = false;
 
-        for (target, root) in [(first_uuid, first_root), (second_uuid, second_root)]
-        {
+        for (target, root) in [(first_uuid, first_root), (second_uuid, second_root)] {
             apply(
                 Inbound::SitRequest {
                     agent,
@@ -14212,6 +14259,10 @@ mod tests {
             assert!(
                 !scene.sit_claims.contains_key(&target),
                 "the claim left with {target:?}"
+            );
+            assert!(
+                !scene.presences[&agent].body.is_sitting(),
+                "the sitter stands up with {target:?}"
             );
         }
         assert!(
