@@ -13557,6 +13557,518 @@ mod tests {
         );
     }
 
+    /// Q198a: `PRIM_SCRIPTED_SIT_ONLY` refuses the manual sit
+    /// (`ScenePresence.cs` 3579-3583) with the "no suitable surface" alert
+    /// (`LLClientView.cs`'s `SendAlertMessage`), and seats nothing. The
+    /// experience half of the refusal, `ScriptedSitOnlyRefusesManualSit`, has
+    /// no Ferroan module and stays false.
+    #[test]
+    fn a_scripted_sit_only_part_refuses_the_manual_sit() {
+        let seat_uuid = Uuid::from_u128(0x7198_0003);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        part.scripted_sit_only = true;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7203);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the refusal alert only");
+        let AvatarPacket::AgentAlert(text) = &packets[0] else {
+            panic!("expected the refusal alert, got {:?}", packets[0]);
+        };
+        assert_eq!(text, NO_SUITABLE_SURFACE);
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert!(avatar.seat.is_none(), "a refused sit seats nothing");
+        assert!(!scene.sit_claims.contains_key(&seat_uuid));
+    }
+
+    /// Q198a: a negative sit active range refuses silently
+    /// (`SendSitResponse`'s `range < 0` return, `ScenePresence.cs` 3489-3491):
+    /// no response, no seat, no claim.
+    #[test]
+    fn a_negative_sit_active_range_refuses_silently() {
+        let seat_uuid = Uuid::from_u128(0x7198_0004);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = -1.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7204);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "the negative range refuses without a reply"
+        );
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert!(avatar.seat.is_none());
+        assert!(!scene.sit_claims.contains_key(&seat_uuid));
+    }
+
+    /// Q198a: a positive sit active range keeps the sitter inside it
+    /// (`ScenePresence.cs` 3493-3497): a request from outside the range is
+    /// refused silently, and the same part answers once the sitter stands
+    /// inside it.
+    #[test]
+    fn a_positive_sit_active_range_keeps_the_sitter_inside() {
+        let seat_uuid = Uuid::from_u128(0x7198_0005);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 2.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7205);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([140.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        // Twelve metres out, the two-metre range refuses.
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "outside the range the sit is refused without a reply"
+        );
+        assert!(scene.presences.get(&agent).unwrap().seat.is_none());
+
+        // One metre out, the same part answers.
+        scene.presences.get_mut(&agent).unwrap().pose.position = [129.0, 128.0, 25.0];
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+        assert!(matches!(packets[0], AvatarPacket::SitResponse(_)));
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert_eq!(avatar.seat.as_ref().map(|seat| seat.part), Some(seat_uuid));
+        assert!(scene.sit_claims.contains_key(&seat_uuid));
+    }
+
+    /// Q198a: the engine branch's ten-metre check (`ScenePresence.cs` 3513,
+    /// the distance-squared against 100) refuses a sitter too far from the
+    /// seat, silently, before the height fallback (3516) runs.
+    #[test]
+    fn the_ten_metre_engine_check_refuses_a_distant_sitter() {
+        let seat_uuid = Uuid::from_u128(0x7198_0006);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        // No sit target: the engine branch, whose ten-metre check this pins.
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7206);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([140.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "beyond ten metres the engine sit is refused without a reply"
+        );
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert!(avatar.seat.is_none());
+        assert!(!scene.sit_claims.contains_key(&seat_uuid));
+    }
+
+    /// Q198a: a sitter already on one part who asks for another stands first
+    /// (`ScenePresence.cs` 3586-3598, the `StandUp()` at 3598): `clear_seat`
+    /// releases the first claim —
+    /// the map's only release on this path, the one D203 names — and the
+    /// response seats the avatar on the new part.
+    #[test]
+    fn a_sit_on_another_part_releases_the_first_claim() {
+        let first_uuid = Uuid::from_u128(0x7198_0007);
+        let second_uuid = Uuid::from_u128(0x7198_0008);
+        let seat_part = |uuid: Uuid, x: f32| {
+            let mut part = crate::xml::blank_part();
+            part.uuid = uuid;
+            part.group_position = [x, 128.0, 25.0];
+            part.shape.pcode = 9;
+            part.shape.scale = [1.0, 1.0, 1.0];
+            part.sit_target_position = [0.0, 0.0, 1.0];
+            part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+            part.sit_target_active = true;
+            part.sit_active_range = 0.0;
+            part
+        };
+        let groups = vec![
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seat_part(first_uuid, 128.0)],
+            },
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seat_part(second_uuid, 132.0)],
+            },
+        ];
+        let mut scene = object_scene(groups, crate::culling::settings(false, false, 5000.0, 32.0));
+        let agent = Uuid::from_u128(7207);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: first_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the first sit answers and seats");
+        assert!(scene.sit_claims.contains_key(&first_uuid));
+        assert!(!scene.sit_claims.contains_key(&second_uuid));
+
+        // The request on the other part stands first: the first claim is gone
+        // before the new seat is chosen, and the new response names the new
+        // root.
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: second_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the re-sit answers and seats");
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the re-sit response, got {:?}", packets[0]);
+        };
+        assert_eq!(response.sit_object.id, second_uuid);
+        assert!(
+            !scene.sit_claims.contains_key(&first_uuid),
+            "the re-sit released the first claim"
+        );
+        assert!(scene.sit_claims.contains_key(&second_uuid));
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert_eq!(
+            avatar.seat.as_ref().map(|seat| seat.part),
+            Some(second_uuid)
+        );
+        assert!(avatar.body.sits_on_object());
+    }
+
+    /// Q198a: a request on the part the avatar already sits on is the pin's
+    /// no-op (`ScenePresence.cs` 3588-3589): nothing goes out and the seat is
+    /// untouched.
+    #[test]
+    fn a_request_on_the_seated_part_changes_nothing() {
+        let seat_uuid = Uuid::from_u128(0x7198_0009);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7208);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the first sit answers and seats");
+        let seated = scene
+            .presences
+            .get(&agent)
+            .unwrap()
+            .seat
+            .as_ref()
+            .map(|seat| seat.part);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "the same part again sends nothing"
+        );
+        assert_eq!(
+            scene
+                .presences
+                .get(&agent)
+                .unwrap()
+                .seat
+                .as_ref()
+                .map(|seat| seat.part),
+            seated
+        );
+        assert!(scene.sit_claims.contains_key(&seat_uuid));
+    }
+
+    /// Q198a: a ground sitter who requests an object seat stands first
+    /// (`ScenePresence.cs` 3601-3602, `else if (SitGround) StandUp()`): the
+    /// `CONTROL_SIT_ON_GROUND`
+    /// state (`motion.rs` 675-682) is released by `clear_seat` and the object
+    /// seat takes over. The stand pose itself is Q199; this pins that the
+    /// ground state does not survive the request.
+    #[test]
+    fn a_ground_sitter_requesting_an_object_seat_stands_first() {
+        let seat_uuid = Uuid::from_u128(0x7198_000a);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7209);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        apply(
+            Inbound::Agent {
+                agent,
+                update: walking_update(1_000, 1, crate::motion::CONTROL_SIT_ON_GROUND),
+            },
+            &mut scene,
+        );
+        let _ = feed.take_avatar_packets(usize::MAX);
+        assert!(
+            scene.presences.get(&agent).unwrap().body.view().sit_ground,
+            "the ground sit holds before the request"
+        );
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert!(avatar.body.sits_on_object());
+        assert!(
+            !avatar.body.view().sit_ground,
+            "clear_seat released the ground sit (StandUp, 3601-3602)"
+        );
+        assert_eq!(avatar.seat.as_ref().map(|seat| seat.part), Some(seat_uuid));
+        assert!(scene.sit_claims.contains_key(&seat_uuid));
+    }
+
     /// Q198a: the engine seat against the captured sit exchange.
     /// `fixtures/seated-cross/rider-home.cap` keeps the real wire bytes of the
     /// seated-crossing run (Pin9 BasicPhysics,
