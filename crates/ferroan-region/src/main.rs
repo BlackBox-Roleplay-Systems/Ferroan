@@ -3150,6 +3150,22 @@ mod tests {
              ConnectionString=\"Data Source=127.0.0.1;Port=1;Database=ferroan;User ID=ferroan;Password=unused\"\n",
         )
         .unwrap();
+        // The same continuations as `experience.rs`'s `startup_config`, and the
+        // same hazard: a `\` eats the newline and the next line's indentation,
+        // so a `\n` missing before one glues `[GridService]` onto
+        // `bind_ip_address` and the gate below would fail for the wrong reason —
+        // a missing URI rather than a missing section. Both are asserted before
+        // `serve` runs, so the test cannot pass on a glued ini.
+        assert_eq!(
+            server.get("Network", "bind_ip_address"),
+            Some("127.0.0.2"),
+            "the ini's continuation glued the next section onto bind_ip_address"
+        );
+        assert_eq!(
+            server.get("GridService", "GridServerURI"),
+            Some("http://127.0.0.1:8003"),
+            "the ini's continuation did not open the GridService section"
+        );
         let regions = ferroan_config::Config::parse(
             "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\n\
              Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\

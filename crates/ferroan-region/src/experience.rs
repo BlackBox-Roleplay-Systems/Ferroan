@@ -1503,6 +1503,23 @@ mod tests {
              [Map]\nGenerateMaptiles=false\n",
         )
         .unwrap();
+        // The literal's continuations are what make this ini well formed: a `\`
+        // at the end of a line eats the newline and the next line's indentation
+        // with it, so a `\n` missing before one glues the section below onto the
+        // value above instead of opening it, and `bind_ip_address` would read
+        // `127.0.0.2[GridService]`. Both halves are asserted here rather than
+        // left to whatever error a caller happens to expect, so the glue cannot
+        // return unnoticed in any of the four startup tests.
+        assert_eq!(
+            server.get("Network", "bind_ip_address"),
+            Some("127.0.0.2"),
+            "the ini's continuation glued the next section onto bind_ip_address"
+        );
+        assert_eq!(
+            server.get("GridService", "GridServerURI"),
+            Some("http://127.0.0.1:8003"),
+            "the ini's continuation did not open the GridService section"
+        );
         let regions = Config::parse(
             "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\n\
              Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
