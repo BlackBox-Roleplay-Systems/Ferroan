@@ -161,14 +161,21 @@ the Null provider and over MySQL, and write or check
 `fixtures/grid/service.json` and `service-mysql.json`.
 `crates/ferroan-services/tests/grid_service.rs` replays both.
 
-The recording has three step kinds. A `seed` step stores a row the register
+The recording carries four step kinds. A `seed` step stores a row the register
 flow cannot write and records what the pin's `Store` answered, including the
-exception name where it threw. A `post` step sends one `POST /grid` body and
-records the status, the content type and the reply as lower-case hex. A `uri`
-step parses one `NAME` form with the pinned `RegionURI` and records
-`IsValid`, the `URIFlags` word, `Schema`, `Host`, `Port`, `RegionName`,
-`Username`, `X`, `Y`, `Z`, `HostUrl`, `RegionHostPortSpaceName` and
-`IsLocalGrid`, or the exception the constructor threw.
+exception name where it threw. A `sql` step exists only on the MySQL provider
+and records one setup statement with no reply beside it: the realm table is
+created `LIKE regions` and then emptied, because the service constructor has
+already run the pin's `GridStore` migration and the pin's `Store` swallows a
+failed statement and answers `false`, so a seed against a table that does not
+exist would record `false` for every row. The replay runs the same two
+statements and so starts from the same empty table. A `post` step sends one
+`POST /grid` body and records the status, the content type and the reply as
+lower-case hex. A `uri` step parses one `NAME` form with the pinned
+`RegionURI` and records `IsValid`, the `URIFlags` word, `Schema`, `Host`,
+`Port`, `RegionName`, `Username`, `X`, `Y`, `Z`, `HostUrl`,
+`RegionHostPortSpaceName` and `IsLocalGrid`, or the exception the constructor
+threw.
 
 The `uri` steps exist because the wire cannot tell two answers apart: a `NAME`
 the parser refuses and one it accepts with no matching row both answer

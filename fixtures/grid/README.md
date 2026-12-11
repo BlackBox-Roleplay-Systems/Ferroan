@@ -61,6 +61,7 @@ UTF-16 length, under `RUNTIME`, `ENUM` and `ROWS` header lines.
 `the_accept_set_is_the_pins` in `crates/ferroan-services/src/grid/host_name.rs`
 reads it and compares the port against every row, which is how the accept and
 refuse sets, the enum values and the absence of a `Basic` answer are checked
-rather than asserted. No committed command regenerates the file: it is a one-off
+rather than asserted. No committed command regenerates the file
+([D190](../../docs/DECISIONS.md)): it is a one-off
 recording of .NET 10.0.15, and [docs/found/Q29d.md](../../docs/found/Q29d.md)
 records the runtime, the encoding and the row format that reproduce it.
