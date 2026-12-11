@@ -56,6 +56,8 @@ const BODY_CAP: usize = 4 * 1024 * 1024;
 
 const SENDER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const RECIPIENT: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+/// The principal the cross-read's expiry leg seeds; no other leg writes it.
+const AGED: &str = "5b5b5b5b-5b5b-45b5-85b5-5b5b5b5b5b5b";
 
 static MYSQL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static POSTGRES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -871,28 +873,105 @@ async fn offlineim_plugins_cross_read() {
         "sqlite",
         &ado,
         OfflineImStore::new(pool, REALM).expect("store"),
+        path.to_str().expect("a utf-8 path"),
     )
     .await;
 
     if let Ok(ado) = std::env::var("FERROAN_OFFLINEIM_ADO_MYSQL") {
         if let Some(store) = open_url("FERROAN_MYSQL_URL", "MySQL").await {
+            let url = std::env::var("FERROAN_MYSQL_URL").expect("open_url read it");
             let _guard = MYSQL.lock().await;
-            cross_one(&oracle, "mysql", &ado, store).await;
+            cross_one(&oracle, "mysql", &ado, store, &url).await;
         }
     } else {
         eprintln!("FERROAN_OFFLINEIM_ADO_MYSQL is unset; the MySQL cross-read was not run");
     }
     if let Ok(ado) = std::env::var("FERROAN_OFFLINEIM_ADO_POSTGRES") {
         if let Some(store) = open_url("FERROAN_POSTGRES_URL", "PostgreSQL").await {
+            let url = std::env::var("FERROAN_POSTGRES_URL").expect("open_url read it");
             let _guard = POSTGRES.lock().await;
-            cross_one(&oracle, "postgres", &ado, store).await;
+            cross_one(&oracle, "postgres", &ado, store, &url).await;
         }
     } else {
         eprintln!("FERROAN_OFFLINEIM_ADO_POSTGRES is unset; the PostgreSQL cross-read was not run");
     }
 }
 
-async fn cross_one(oracle: &str, backend: &str, ado: &str, store: OfflineImStore) {
+/// The one write the service does not make: a row whose `TMStamp` the
+/// two-week expiry has to reach. The store never writes that column, so the
+/// aged row goes in through a pool of its own on the same database — the
+/// SQLite file path or the connection URL the store was opened from — with
+/// the same `yyyy-MM-dd HH:mm:ss` text the oracle's `Aged` produces, in the
+/// UTC the stamp helper uses.
+async fn seed_aged_row(
+    backend: &str,
+    source: &str,
+    principal: &str,
+    from: &str,
+    message: &str,
+    days: i64,
+) {
+    let pool = if backend == "sqlite" {
+        open_pool(std::path::Path::new(source)).await
+    } else {
+        Pool::connect_sqlx_url(source).await.expect("seed pool")
+    };
+    let when = stamp(days);
+    let sql: String = if backend == "postgres" {
+        format!(
+            r#"INSERT INTO {REALM} ("PrincipalID","FromID","Message","TMStamp") VALUES ($1,$2,$3,$4)"#
+        )
+    } else {
+        format!(
+            "INSERT INTO `{REALM}` (`PrincipalID`,`FromID`,`Message`,`TMStamp`) VALUES (?,?,?,?)"
+        )
+    };
+    // Each backend executes its own query, because sqlx ties the statement
+    // type to the concrete pool the way `get` ties its decode.
+    if backend == "sqlite" {
+        sqlx::query(&sql)
+            .bind(principal)
+            .bind(from)
+            .bind(message)
+            .bind(when)
+            .execute(pool.sqlite().expect("sqlite pool"))
+            .await
+            .expect("seed aged row");
+    } else if backend == "mysql" {
+        sqlx::query(&sql)
+            .bind(principal)
+            .bind(from)
+            .bind(message)
+            .bind(when)
+            .execute(pool.mysql().expect("mysql pool"))
+            .await
+            .expect("seed aged row");
+    } else {
+        sqlx::query(&sql)
+            .bind(principal)
+            .bind(from)
+            .bind(message)
+            .bind(when)
+            .execute(pool.postgres().expect("postgres pool"))
+            .await
+            .expect("seed aged row");
+    }
+}
+
+/// One principal's stored texts, sorted, so the two sides compare a set.
+async fn stored_messages(store: &OfflineImStore, principal: Uuid) -> Vec<String> {
+    let mut messages: Vec<String> = store
+        .get(principal)
+        .await
+        .expect("get")
+        .iter()
+        .map(|entry| entry.message.clone())
+        .collect();
+    messages.sort();
+    messages
+}
+
+async fn cross_one(oracle: &str, backend: &str, ado: &str, store: OfflineImStore, source: &str) {
     wipe(&store).await;
 
     // Rust writes, the pinned plugin reads.
@@ -962,6 +1041,41 @@ async fn cross_one(oracle: &str, backend: &str, ado: &str, store: OfflineImStore
         csharp_rows(oracle, backend, ado, SENDER).is_empty(),
         "{backend} delete"
     );
+
+    // The two-week expiry, on both statements against the same live server:
+    // the pinned plugin's `DeleteOld` first, then the port's own, each on an
+    // aged row and a fresh one seeded through a pool of its own, and each
+    // must take the aged row and leave the fresh one. The two statements no
+    // recording had ever run are MySQL's `TMStamp < NOW() - INTERVAL 2 WEEK`
+    // and PostgreSQL's `TMStamp < CURRENT_DATE - INTERVAL '2 week'`; the
+    // SQLite dialect the fixture's `delete old` step reaches runs here too,
+    // through the same leg, so all three are exercised on one backend set.
+    let aged = Uuid::parse_str(AGED).expect("uuid");
+    seed_aged_row(backend, source, AGED, SENDER, "aged row", 20).await;
+    seed_aged_row(backend, source, AGED, SENDER, "recent row", 0).await;
+    csharp(oracle, backend, ado, "deleteold", serde_json::json!({}));
+    assert_eq!(
+        stored_messages(&store, aged).await,
+        vec!["recent row".to_string()],
+        "{backend} pin delete old"
+    );
+    seed_aged_row(backend, source, AGED, SENDER, "aged row", 20).await;
+    seed_aged_row(backend, source, AGED, SENDER, "recent row", 0).await;
+    assert_eq!(
+        store.delete_old().await.expect("delete old"),
+        1,
+        "{backend} delete old count"
+    );
+    assert_eq!(
+        stored_messages(&store, aged).await,
+        vec!["recent row".to_string()],
+        "{backend} rust delete old"
+    );
+    store
+        .delete(Column::Principal, aged)
+        .await
+        .expect("delete aged principal");
+    eprintln!("{backend} cross-read: expiry ran both statements");
 
     // A second message from the same sender to the same recipient. SQLite and
     // MySQL key `im_offline` on `ID` alone and index the two identifier columns
