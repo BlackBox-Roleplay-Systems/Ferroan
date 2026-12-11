@@ -140,7 +140,9 @@ internal static class Program
     // The rate window the manager's own test seam pins to (PhloxListenManager
     // .CurrentSecond, "a test sets its own"), so the 25-say burst meets one
     // second however long the run takes and the recording cannot straddle a
-    // wall-clock boundary.
+    // wall-clock boundary. The file carries the pinned value (the rate-window
+    // line), so the replay reads the window from the recording instead of a
+    // test-local constant.
     private const long RateWindowSecond = 1764806400;
     private const int BurstMessages = 25;
 
@@ -816,6 +818,9 @@ internal static class Program
         Line(sb, "engine " + engine);
         Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
         Line(sb, "caps per-script " + perScript + " per-region " + perRegion + " rate " + rate);
+        // The window the rate phase pinned the manager's seam to, so the replay
+        // reads the value the harness used rather than choosing its own.
+        Line(sb, "rate-window " + RateWindowSecond);
         Line(sb, "ranges whisper " + whisper + " say " + say + " shout " + shout);
         Line(sb, "listener " + ListenerName + " " + ListenerId + " owner " + Owner + " at " + V(ListenerAt));
         Line(sb, "speaker Named " + NamedId + " at " + V(NamedAt));

@@ -847,6 +847,10 @@ mod tests {
         engine: String,
         script_hash: String,
         caps: (i64, i64, i64),
+        /// The rate window the harness pinned the manager's seam to. The
+        /// recording carries the value, so the replay reads it from the
+        /// capture instead of choosing its own.
+        rate_window: i64,
         ranges: (i64, i64, i64),
         listener: Placed,
         speakers: Vec<Placed>,
@@ -885,6 +889,7 @@ mod tests {
         let mut engine = None;
         let mut script_hash = None;
         let mut caps = None;
+        let mut rate_window = None;
         let mut ranges = None;
         let mut listener = None;
         let mut speakers: Vec<Placed> = Vec::new();
@@ -923,6 +928,7 @@ mod tests {
                         rate_cap.parse().unwrap(),
                     ));
                 }
+                ["rate-window", window] => rate_window = Some(window.parse().unwrap()),
                 ["ranges", "whisper", whisper, "say", say, "shout", shout] => {
                     ranges = Some((
                         whisper.parse().unwrap(),
@@ -1014,6 +1020,7 @@ mod tests {
             engine: engine.expect("the recording has no engine"),
             script_hash: script_hash.expect("the recording has no script hash"),
             caps: caps.expect("the recording has no caps"),
+            rate_window: rate_window.expect("the recording has no rate window"),
             ranges: ranges.expect("the recording has no ranges"),
             listener: listener.expect("the recording has no listener"),
             speakers,
@@ -1348,11 +1355,6 @@ mod tests {
         ran
     }
 
-    /// One fixed second for the whole replay, so the burst meets one window
-    /// however long the run takes. The harness pins the manager's seam to its
-    /// own; the recording does not carry the value.
-    const RATE_WINDOW: i64 = 1_764_806_400;
-
     /// P4.7's pass: the P4.19c recording replayed through Ferroan's listen
     /// manager. Every number compared is the recording's. The manager carries
     /// the recorded caps and ranges; the recorded chats go through
@@ -1361,12 +1363,14 @@ mod tests {
     /// refusal: the self case, the wrong channel, the name, key and message
     /// filters and the speaker exactly at the say range each leave no event.
     /// The listener runs its five listens and its queue holds what the
-    /// recording's last line carries. The rate burst meets the pinned window:
-    /// the recorded delivered and refused counts come back from the manager.
-    /// The region cap runs on a manager of its own, as the recording's second
-    /// harness does: sixteen scripts of 65 listens, each script's accepted
-    /// and refused counts the recording carries, and the region standing at
-    /// the recorded total.
+    /// recording's last line carries. The rate burst meets the window the
+    /// recording carries — the value the harness pinned the manager's seam
+    /// to — so the replay reads the window from the capture instead of a
+    /// test-local constant, and the recorded delivered and refused counts
+    /// come back from the manager. The region cap runs on a manager of its
+    /// own, as the recording's second harness does: sixteen scripts of 65
+    /// listens, each script's accepted and refused counts the recording
+    /// carries, and the region standing at the recorded total.
     #[test]
     fn the_listens_recording_replays_through_ferroan_listens() {
         let text = include_str!("../../../fixtures/script-oracle/listens.txt");
@@ -1382,9 +1386,11 @@ mod tests {
             shout_distance: rec.ranges.2,
         };
         let mut manager = ListenManager::new(limits);
-        // The rate window, pinned as the harness pins the manager's seam, so
-        // the burst meets one second. One window serves the whole replay.
-        manager.set_current_second(|| RATE_WINDOW);
+        // The rate window the recording carries — the value the harness
+        // pinned the manager's seam to — so the burst meets one second
+        // however long the run takes. One window serves the whole replay.
+        let rate_window = rec.rate_window;
+        manager.set_current_second(move || rate_window);
 
         // The positions the run places, from the recording. The resolver
         // answers the prim's own position; the worn-attachment fold is the
