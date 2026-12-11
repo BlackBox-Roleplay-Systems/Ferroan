@@ -17032,6 +17032,44 @@ mod tests {
         assert!(take.try_recv().is_err(), "no take job queued");
     }
 
+    /// Q631, first-pass review: the bound the create door charges is reached
+    /// from the door, and not only from the helper. A name one byte past
+    /// `region.bot-outfit-name-bytes` refuses before the seat is built — the
+    /// answer is `None`, no record is stored and no presence appears — and the
+    /// refusal reports exactly once. A name at the bound is admitted, so the
+    /// gate is the byte count and not the refusal's side effects.
+    #[test]
+    fn an_outfit_name_past_the_bound_is_refused_at_the_create_door() {
+        let _lock = crate::parcels::limits_lock();
+        let mut scene = bare_scene();
+        let owner = Uuid::from_u128(63130);
+        let script = Uuid::from_u128(63131);
+        seat_owner(&mut scene, owner, 1);
+        let bound = crate::bot::OUTFIT_NAME_BYTES;
+        let before = crate::parcels::limit_hits(ferroan_diag::BOT_OUTFIT_NAME_BYTES, "refuse");
+        let presences = scene.presences.len();
+        let mut over = bot_input(owner, script, "", true);
+        over.outfit_name = "x".repeat(bound + 1);
+        assert_eq!(create_bot(&mut scene, over), None, "the door refuses");
+        assert_eq!(scene.bots.record_count(), 0, "no record was stored");
+        assert_eq!(scene.presences.len(), presences, "no seat was built");
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::BOT_OUTFIT_NAME_BYTES, "refuse"),
+            before + 1,
+            "the refusal reports once"
+        );
+        let mut at = bot_input(owner, script, "", true);
+        at.outfit_name = "x".repeat(bound);
+        let bot = create_bot(&mut scene, at).expect("the bound admits");
+        assert_eq!(scene.bots.record_count(), 1, "the create stored a record");
+        assert!(scene.presences.contains_key(&bot), "the seat was built");
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::BOT_OUTFIT_NAME_BYTES, "refuse"),
+            before + 1,
+            "a name at the bound is silent"
+        );
+    }
+
     /// Q628: the oracle's `SetNPCAppearance` scenarios (121–149) through the
     /// door. The pin's `SendAppearance` (145–146) reaches the avatar factory
     /// module, whose `SendAppearance(ScenePresence)` (274–282) runs the

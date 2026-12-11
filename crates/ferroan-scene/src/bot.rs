@@ -562,6 +562,32 @@ mod tests {
         assert!(!permits(bot, owner, stranger));
     }
 
+    /// `BotManager.cs` 1782-1791's registration adds the creating script at
+    /// most once. `Scene::create_bot` registers into a record it has just built,
+    /// with an empty list, so the guard is this test's alone to exercise: the
+    /// same script twice is one entry, a second script is a second entry, and an
+    /// id the session does not hold registers nothing.
+    #[test]
+    fn the_path_registration_adds_a_script_at_most_once() {
+        let mut session = BotSession::new();
+        let bot = Uuid::new_v4();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        session.store(BotRecord {
+            bot_id: bot,
+            owner: Uuid::new_v4(),
+            script_item: first,
+            path_scripts: Vec::new(),
+        });
+        session.register_path_script(bot, first);
+        session.register_path_script(bot, first);
+        session.register_path_script(bot, second);
+        let record = session.record(bot).expect("the record");
+        assert_eq!(record.path_scripts, vec![first, second]);
+        session.register_path_script(Uuid::new_v4(), first);
+        assert_eq!(session.record_count(), 1, "an unknown id stores nothing");
+    }
+
     /// The bound is charged before the name is folded or kept, and reports once
     /// per refusal (`region.bot-outfit-name-bytes`).
     #[test]
