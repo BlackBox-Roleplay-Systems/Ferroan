@@ -17245,6 +17245,40 @@ mod tests {
         );
     }
 
+    /// Q631: the `bot*` door's registration gate, `BotManager.cs` 428, which
+    /// reads `if (botID != UUID.Zero && scriptItemID != UUID.Zero)` before it
+    /// calls `BotRegisterForPathUpdateEvents` (1782–1791). A create that names no
+    /// script is still admitted and still stores the zero id at 545; what 428
+    /// refuses is the registration, so the path-event list stays empty.
+    ///
+    /// This is the one assertion the creates in this module that pass
+    /// `Uuid::nil()` as the script item with the `bot*` door flag do not make.
+    /// Without it a mutant that drops the nil clause from `create_bot` pushes a
+    /// zero id into the list and still passes the crate's whole lib binary, at
+    /// 1235 passed and 0 failed: the fixture compares `path_scripts` for
+    /// `create-bot-door`, whose script is a real id, and for
+    /// `create-osnpc-door-flags`, which is not the `bot*` door and registers
+    /// nothing either way. The clause is the pin's own, so this is coverage of a
+    /// port and not a record of a divergence.
+    #[test]
+    fn a_bot_door_create_naming_no_script_registers_no_path_event() {
+        let mut scene = bare_scene();
+        let owner = Uuid::from_u128(63181);
+        seat_owner(&mut scene, owner, 1);
+        let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+            .expect("a create naming no script is still admitted");
+        let record = bot_state(&mut scene, bot).expect("the record");
+        assert_eq!(
+            record.script_item,
+            Uuid::nil(),
+            "545 stores the script item the door named, zero or not"
+        );
+        assert!(
+            record.path_scripts.is_empty(),
+            "428 refuses the zero script item, so the path-event list stays empty"
+        );
+    }
+
     /// Q631: the four session doors answer back through the frame thread, as the
     /// region's callers will drive them. Q628's `the_frame_thread_runs_a_whole_npc_life`
     /// holds this shape for the NPC doors, and this is the bot session's. Each
