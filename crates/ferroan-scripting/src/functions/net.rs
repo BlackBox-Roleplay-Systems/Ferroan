@@ -1364,4 +1364,60 @@ mod tests {
             }
         }
     }
+
+    /// The two mantissa branches of the scientific form, against the probed grid.
+    ///
+    /// [`float_text`] builds the mantissa by taking Rust's `{:e}` digits, dropping
+    /// the point and splitting at the first character, so it has a one-digit branch
+    /// and a many-digit one, and the recording reaches only the first. Its twenty
+    /// float elements are fifteen inside `-4..9` and take the fixed form, and the
+    /// five outside it are all `0.00001`, whose probed text is the one-digit
+    /// "1E-05"; the only other value this row's own tests push into the scientific
+    /// form is the `1e20` of `the_openmetaverse_elements_render_their_override`. A
+    /// port that wrote the first digit and dropped the rest therefore passed every
+    /// test in the tree, which is what mutating that branch showed: the whole
+    /// workspace was green under it, the one failure being the Jolt config oracle,
+    /// which reads a different pin, fails the same way with the branch in place and
+    /// cannot reach this file.
+    ///
+    /// The expected texts are not this port's. They are the en-US column of the
+    /// float formatting grid `the_single_tostring_grid_answers_the_same` holds in
+    /// `functions/mod.rs`: 729 values probed from .NET 10.0.15 under
+    /// `CultureInfo("en-US", false)`, the culture the pin's region sets. Each case
+    /// below cites the grid's own input spelling and the f32 bits it was probed
+    /// under, so the text can be found in the tree rather than taken on trust. The
+    /// grid carries no negative many-digit row — its five negative en-US texts are
+    /// "-0", "-2.25", "-12345678", "-∞" and "-1E+10", the last being the grid's
+    /// only negative scientific row — so the sign is held by that row and the
+    /// many-digit form by the two positive ones, and the second assertion in the
+    /// loop is what joins the two: `single_text` is the same .NET call under the
+    /// same culture, and the grid pins it across all 729 rows.
+    #[test]
+    fn float_text_answers_the_probed_scientific_forms() {
+        // The grid's input spelling, its f32 bits and its en-US text, in that
+        // order on each line.
+        const CASES: [(f32, &str); 9] = [
+            (9.999999e-5, "9.999999E-05"), // 9.999999E-5, 38D1B716: many digits below -4
+            (-1e10, "-1E+10"), // -1e10, D01502F9: the grid's only negative scientific row
+            (9.999999e-4, "0.0009999999"), // 9.999999E-4, 3A83126E: the same digits, fixed side
+            (1e8, "100000000"), // 1E8, 4CBEBC20: the boundary's fixed side
+            (1e9, "1E+09"),    // 1E9, 4E6E6B28: the boundary's scientific side
+            (f32::MAX, "3.4028235E+38"), // 3.4028235E38, 7F7FFFFF: the widest, many digits
+            (1e-5, "1E-05"),   // 1E-5, 3727C5AC: the shape the recording reaches
+            (1e20, "1E+20"),   // 1E20, 60AD78EC: the shape this row's own test reaches
+            (-0.0, "-0"),      // -0, 80000000: the sign of a zero
+        ];
+        for (value, text) in CASES {
+            assert_eq!(
+                float_text(value),
+                text,
+                "the grid's en-US text for {value:?} is {text}"
+            );
+            assert_eq!(
+                float_text(value),
+                super::super::single_text(value, true),
+                "the two ports of one .NET call part company at {value:?}"
+            );
+        }
+    }
 }
