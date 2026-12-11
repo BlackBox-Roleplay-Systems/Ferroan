@@ -1749,6 +1749,12 @@ async fn dispatch_circuits(
     );
     let names = ferroan_client::RegionNames::start(Arc::clone(&grid_names));
     circuit.install_names(names.clone());
+    // WorldMapModule: a map click's rectangle goes to the grid service, and the
+    // blocks come back on the Land category. One worker serves every agent.
+    circuit.install_world_map(ferroan_client::WorldMap::start(
+        ferroan_region::world_map::GridMapBlocks::new(&config),
+        config.scope_id,
+    ));
     let owners = ferroan_region::owners::RegionOwners::new(&config, names);
     // GroupsModule: a 386 `AgentDataUpdateRequest` is answered from the group
     // connector and the account service, not the frame. With the module off —

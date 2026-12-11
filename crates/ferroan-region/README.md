@@ -6,7 +6,7 @@ This first region process logs a bot in through C# Robust. It reads Tranquillity
 
 ### Grid registration and agents
 
-One region registered with C# Robust. Reads all region INI files through `ferroan-config`, registers/deregisters over the grid HTTP service, and accepts `QueryAccess`/`CreateAgent` with C#'s configured control-plane trust policy and Presence verification. Robust handles viewer login. The dispatcher serializes circuit generations and grid lifecycle writes per agent and reaps completed tasks even between admissions. Secure startup validates the required permissions modules (D75). Full-region bypass follows the configured permissions module, and the CreateAgent deadline includes account and Presence checks.
+One region registered with C# Robust. Reads all region INI files through `ferroan-config`, registers/deregisters over the grid HTTP service, and accepts `QueryAccess`/`CreateAgent` with C#'s configured control-plane trust policy and Presence verification. Robust handles viewer login. The dispatcher serializes circuit generations and grid lifecycle writes per agent and reaps completed tasks even between admissions. The same client answers the grid service's `METHOD=get_region_range` for the world map's block replies, and one row it cannot read empties the whole range, as `GridServicesConnector.GetRegionRange` does. Secure startup validates the required permissions modules (D75). Full-region bypass follows the configured permissions module, and the CreateAgent deadline includes account and Presence checks.
 
 ### Roots and circuits
 
