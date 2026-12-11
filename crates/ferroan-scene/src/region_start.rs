@@ -229,12 +229,21 @@ impl RegionScriptOutcome {
     }
 }
 
-/// Run one item's fresh region start on the region's script thread. The
-/// change is `CHANGED_REGION_START`, and `parcel_allows` is the parcel's
-/// answer: false runs nothing, then or later, and keeps the events queued,
-/// as `PauseForParcel` does at the pin. `sink` takes every drive's says on
-/// the script thread; it must not wait on the frame, which waits here for
-/// the reply.
+/// Run one item's fresh region start on the region's script thread without
+/// waiting for it: `done` receives the outcome on the script thread when the
+/// start ran or was refused (Q432c). The change is `CHANGED_REGION_START`,
+/// and `parcel_allows` is the parcel's answer: false runs nothing, then or
+/// later, and keeps the events queued, as `PauseForParcel` does at the pin.
+/// `sink` takes every drive's says on the script thread; it must not wait on
+/// the frame.
+///
+/// The frame answers its own request loop while a start runs, so a
+/// `state_entry` that makes a scene call is answered instead of the frame
+/// waiting here for the reply it would need to answer with (D39: the frame
+/// owns scene state, and the scene call waits on the frame). The caller
+/// answers its own hold when this call is `Err`: the admission was refused
+/// before the command was queued (an oversize source, a full queue, a
+/// stopped thread), `done` does not run, and the refusal is the outcome.
 ///
 /// `flags` are the stored item's flags and `layout` the region's engine
 /// layout: the pin resolves the engine for each item it starts
@@ -245,7 +254,8 @@ impl RegionScriptOutcome {
 /// The URL module is `None` until the region opens one with the
 /// session (P4.F3.9, Q373): the frame's starts answer the pin's no-module
 /// returns until the listener integration hands a bridge down.
-pub(crate) fn decide(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decide_async(
     thread: &ScriptThread,
     item: RegionScriptItem,
     source: &[u8],
@@ -253,13 +263,14 @@ pub(crate) fn decide(
     sink: RegionSink,
     flags: u32,
     layout: EngineLayout,
-) -> RegionScriptOutcome {
+    done: Box<dyn FnOnce(RegionScriptOutcome) + Send>,
+) -> Result<(), ScheduleError> {
     let routing = StartRouting {
         object: item.part_id,
         flags,
         layout,
     };
-    match thread.region_start(
+    thread.region_start_async(
         item.item_id,
         item.asset_id,
         source,
@@ -268,11 +279,15 @@ pub(crate) fn decide(
         sink,
         routing,
         None,
-    ) {
-        Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),
-        Err(ScheduleError::Refused(refusal)) => RegionScriptOutcome::YEngineOnly(refusal),
-        Err(error) => RegionScriptOutcome::Refused(error.to_string()),
-    }
+        Box::new(move |start| {
+            let outcome = match start {
+                Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),
+                Err(ScheduleError::Refused(refusal)) => RegionScriptOutcome::YEngineOnly(refusal),
+                Err(error) => RegionScriptOutcome::Refused(error.to_string()),
+            };
+            done(outcome);
+        }),
+    )
 }
 
 /// The stored item, as the frame sees it now: `Some` when the part and the

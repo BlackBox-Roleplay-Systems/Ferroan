@@ -61,7 +61,9 @@ fn every_recording_set_matches_its_digest() {
     // raising the floor - the directory held twenty-four against the floor's
     // twenty-three - Q268's `permrestore` raised it to twenty-five, Q572's
     // `damage` joined without raising it, Q567's `local-time` raised it to
-    // twenty-seven and this carry-up adds Q373's `url`, so the floor is
+    // twenty-seven, Q261's `link` raised it to twenty-eight, and Q432c's
+    // `scale` and this carry-up's Q373 `url` joined without raising it
+    // again, so the floor is
     // twenty-eight. The count is the directory's own and not a remembered
     // one: the floor main carried was nineteen against the twenty its own
     // tree holds. A set is only ever added, so fewer means a digest went
