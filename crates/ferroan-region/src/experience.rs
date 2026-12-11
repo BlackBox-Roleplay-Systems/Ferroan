@@ -671,11 +671,22 @@ fn omv_try_parse_id(text: &str) -> Option<Uuid> {
 /// rule is written here as well because that crate does not export it, and
 /// the two must not drift.
 ///
+/// U+0020 is skipped at the left and nowhere else. A probe over
+/// twenty-four spellings of `UUID.Parse`, `UUID.TryParse` and the
+/// `UUID(string)` constructor throws on every interior space — at a dash
+/// slot, inside a group, standing in for a hex digit, and as a tab — while
+/// `UUID.TryParse` refuses all of them too, so a rule that collected the
+/// first 36 non-space characters wherever they sat would read through ids the
+/// pin refuses.
+///
 /// `fixtures/experience/replies.json` records the difference through the
 /// pinned connector: `agent tail` carries a Hypergrid UUI tail and answers
 /// the id, `agent tail x` carries an `x` and a newline and answers both ids,
-/// `agent leading space` skips two spaces and a padded compact spelling, and
-/// `agent leading tab` throws.
+/// `agent leading space` skips two spaces and a padded compact spelling,
+/// `agent tail space hex` puts a space and four hex digits after a full
+/// compact body and still answers the id, and `agent interior space`,
+/// `agent interior space compact`, `agent interior tab`, `agent space for a
+/// digit` and `group interior space` each throw.
 fn omv_parse_id(text: &str) -> Option<Uuid> {
     // Only U+0020 is skipped: a leading tab, newline or any other space
     // throws in the pin, so this is not `trim_start` and not
@@ -925,12 +936,14 @@ mod tests {
     /// only trim against [`omv_parse_id`]'s leading-space-and-ignored-tail
     /// rule, and [`dotnet_bool`]'s trim. A wrong rule answers a different id
     /// list, skips a pair the pin keeps or errors where the pin answers, and
-    /// the case below goes red on it.
+    /// the case below goes red on it. The five interior-space cases are what
+    /// tells [`omv_parse_id`] apart from a rule that collected the first 36
+    /// non-space characters wherever they sat: the pin throws on all five.
     #[tokio::test]
     async fn the_hand_made_replies_pin_the_three_parse_rules() {
         let fixture = replies_fixture();
         let cases = fixture["cases"].as_array().expect("the cases");
-        assert_eq!(cases.len(), 19, "the recorded case count");
+        assert_eq!(cases.len(), 25, "the recorded case count");
         let (stub, port, task) = Stub::spawn().await;
         let client = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
             .await

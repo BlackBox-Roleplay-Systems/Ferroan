@@ -205,10 +205,42 @@ static class ReplyCases
                 "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Failure</result>\n</ServerResponse>",
                 () => connector.GetAgentExperiences(Uuid(AgentA)));
 
+            // An interior U+0020 is not skipped and not trimmed: the pin reads
+            // the first 36 or 32 characters of the text as it stands, so a
+            // space inside the body fails the shape test and throws. Probed
+            // over twenty-four spellings of the three entry points
+            // (`UUID.Parse`, `UUID.TryParse` and the `UUID(string)`
+            // constructor), every interior space throwing in the first and
+            // the constructor and refusing in the second; these are the five a
+            // reply can carry, and they are what tells the rule apart from one
+            // that collected the first 36 non-space characters wherever they
+            // sat.
+            Case("agent interior space", "getagentexperiences", AgentInput(AgentA),
+                Document(("id_0", Insert(First, 8))),
+                () => connector.GetAgentExperiences(Uuid(AgentA)));
+            Case("agent interior space compact", "getagentexperiences", AgentInput(AgentA),
+                Document(("id_0", Insert(Compact(First), 16))),
+                () => connector.GetAgentExperiences(Uuid(AgentA)));
+            Case("agent interior tab", "getagentexperiences", AgentInput(AgentA),
+                Document(("id_0", Insert(First, 8, '\t'))),
+                () => connector.GetAgentExperiences(Uuid(AgentA)));
+            Case("agent space for a digit", "getagentexperiences", AgentInput(AgentA),
+                Document(("id_0", Replace(First, 4, ' '))),
+                () => connector.GetAgentExperiences(Uuid(AgentA)));
+            // The space after a full compact body is a tail and not an
+            // interior: the pin reads the first 32 characters and ignores the
+            // rest, space and hex alike.
+            Case("agent tail space hex", "getagentexperiences", AgentInput(AgentA),
+                Document(("id_0", Compact(First) + " 0000")),
+                () => connector.GetAgentExperiences(Uuid(AgentA)));
+
             // The same rule on the other two reads, so a change to one of the
             // three cannot pass on the other two.
             Case("group tail", "getgroupexperiences", GroupInput(GroupA),
                 Document(("id_0", First), ("id_1", Second + " ")),
+                () => connector.GetGroupExperiences(Uuid(GroupA)));
+            Case("group interior space", "getgroupexperiences", GroupInput(GroupA),
+                Document(("id_0", Insert(Second, 13))),
                 () => connector.GetGroupExperiences(Uuid(GroupA)));
             Case("groups tail", "getexperiencesforgroups", GroupsInput(GroupA),
                 Document(("id_0", Third + "\t"), ("id_1", First)),
@@ -225,6 +257,13 @@ static class ReplyCases
 
     /// <summary>The compact spelling of an id: its thirty-two hex digits.</summary>
     static string Compact(string id) => id.Replace("-", "");
+
+    /// <summary>The text with one character inserted at <paramref name="at"/>.</summary>
+    static string Insert(string text, int at, char with = ' ') =>
+        text.Insert(at, with.ToString());
+
+    /// <summary>The text with the character at <paramref name="at"/> replaced.</summary>
+    static string Replace(string text, int at, char with) => text[..at] + with + text[(at + 1)..];
 
     static string Document(params (string Key, string Value)[] fields)
     {
