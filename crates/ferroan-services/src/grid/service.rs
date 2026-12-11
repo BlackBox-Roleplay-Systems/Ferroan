@@ -88,14 +88,17 @@ pub const MAXIMUM_REGION_SIZE: i32 = 4096;
 ///
 /// `GetRegionsByURI` turns the parsed URI into the `LIKE` pattern
 /// `"%" + Util.EscapeForLike(mapname) + "%"` and the store charges that pattern
-/// against `regions.row-bytes`, 16 KiB (`regions/mod.rs` 650). `Util.EscapeForLike`
-/// at most doubles the text — `\` to `\\`, `_` to `\_` and `%` to `\%`
-/// (`Util.cs` 4537–4541) — and `RegionHostPortSpaceName` adds at most the
-/// `":/ "` separator and the port's digits past what the `NAME` carried, so a
-/// `NAME` past 8 KiB can only build a pattern the store refuses. Ferroan
-/// refuses the field first, so the readout names the request field rather than
-/// a pattern nobody wrote. The store's own check stays, and the handful of
-/// characters the URI adds past the `NAME` are charged there.
+/// against `regions.row-bytes`, 16 KiB: the charge sits in each provider's
+/// `get_by_name` (`regions/mod.rs` 651, `regions/mysql.rs` 428, `regions/pgsql.rs` 668).
+/// `Util.EscapeForLike` at most doubles the text —
+/// `\` to `\\`, `_` to `\_` and `%` to `\%` (`Util.cs` 4537–4541) —
+/// and `RegionHostPortSpaceName` adds the `":/ "` separator and the port's
+/// digits when the `NAME` carried a host. The two bounds are not nested: past
+/// the field bound this refuses whatever the pattern would have been (8,193
+/// plain bytes build an 8,195-byte pattern the store accepts), and inside the
+/// bound the escaping can still carry a `NAME` past the store's: 8,192 `_`
+/// double to 16,384 and the two percent wrappers reach 16,386, which `regions.row-bytes`
+/// refuses. Each id names its own charge.
 pub const MAXIMUM_NAME_BYTES: usize = 8 * 1024;
 
 /// The `MAX` bound behind `grid.search-max` (docs/LIMITS.md).
@@ -1762,6 +1765,28 @@ mod tests {
             !matches!(under, Err(GridServiceError::Limit { .. })),
             "the byte under the bound refused: {under:?}"
         );
+
+        // The two bounds do not nest: the escape doubles inside the field bound
+        // too, so an in-bound NAME of `_` passes `grid.name-bytes` and then
+        // fails the store's own pattern bound, 8,192 underscores doubling to
+        // 16,384 plus the two percent wrappers.
+        match single
+            .get_regions_by_name(
+                Uuid::nil(),
+                &"_".repeat(MAXIMUM_NAME_BYTES),
+                MAXIMUM_SEARCH_RESULTS,
+            )
+            .await
+        {
+            Err(GridServiceError::Store(RegionStoreError::Limit(limit))) => {
+                assert_eq!(limit.id, ferroan_diag::REGIONS_ROW_BYTES);
+                assert_eq!(limit.maximum, 16 * 1024);
+                assert_eq!(limit.observed, MAXIMUM_NAME_BYTES * 2 + 2);
+            }
+            other => panic!(
+                "the in-bound escaped NAME must refuse on the store's pattern bound: {other:?}"
+            ),
+        }
     }
 
     /// `GetDefaultRegions` (`GridService.cs` 776–790) hands a `"!static"`
