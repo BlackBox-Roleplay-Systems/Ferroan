@@ -23,8 +23,18 @@
 
 use std::sync::mpsc;
 
-use ferroan_scripting::{CHANGED_REGION_START, RegionNote, RegionSink, ScriptThread};
+use ferroan_scripting::{
+    CHANGED_REGION_START, EngineLayout, RegionNote, RegionSink, ScriptThread, StartRouting,
+};
 use uuid::Uuid;
+
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -46,24 +56,20 @@ fn hex_decode(text: &str) -> Vec<u8> {
 
 #[test]
 fn the_math_cases_match_the_phlox_recording() {
-    let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-    let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
     let text = include_str!("../../../fixtures/script-oracle/expr.txt");
-    let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
-    let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-    let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-    let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
-    let int = include_str!("../../../fixtures/script-oracle/int.txt");
-    let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-    let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-    let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
-    let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
+    let digest = include_str!("../../../fixtures/script-oracle/expr.sha256");
     let script = include_str!("../../../fixtures/script-oracle/expr.lsl");
     let cases = include_str!("../../../fixtures/script-oracle/expr-cases.txt");
-    let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+    // The recording the comparison is against is checked first: `expr.sha256`,
+    // written by the oracle beside it (Q432), covers `expr.txt` alone, so a
+    // hand-edited recording cannot pass as Phlox's own answers.
+    assert_eq!(
+        sha256_hex(text.as_bytes()),
+        digest.trim(),
+        "the digest does not cover the recording"
+    );
 
-    // The recording is of this script, and the digest covers all twelve
-    // recordings.
+    // The recording is of this script.
     let mut script_hash: Option<String> = None;
     let mut queue: Option<usize> = None;
     let mut said: Vec<(i32, Vec<u8>)> = Vec::new();
@@ -99,19 +105,6 @@ fn the_math_cases_match_the_phlox_recording() {
         "expr.txt is not the recording of expr.lsl"
     );
     assert_eq!(queue, Some(0), "the recording left events in the queue");
-    assert_eq!(
-        format!(
-            "{}\n",
-            sha256_hex(
-                format!(
-                    "{defaults}{flood}{text}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}"
-                )
-                .as_bytes(),
-            )
-        ),
-        digest,
-        "the digest does not cover the twelve recordings"
-    );
 
     let case_lines: Vec<(&str, &str)> = cases
         .lines()
@@ -248,7 +241,15 @@ fn a_region_start_sees_the_phlox_math() {
     });
     let source = b"default { state_entry() { llSay(0, \"log_zero \" + (string)(llLog(0.0))); } }";
     let start = worker
-        .region_start(item, asset, source, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset,
+            source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+        )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
     assert!(start.ran_state_entry, "state_entry did not run");

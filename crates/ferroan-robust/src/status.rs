@@ -26,7 +26,7 @@ use axum::{Router, middleware};
 use ferroan_config::Config;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AssetHttp, AuthHttp, AvatarHttp, EstateHttp,
-    ExperienceHttp, GridUserHttp, PresenceHttp,
+    ExperienceHttp, FriendsHttp, GridUserHttp, InventoryHttp, MuteListHttp, PresenceHttp,
 };
 
 const BUCKETS: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0];
@@ -78,6 +78,9 @@ pub struct Pools {
     avatar: Option<AvatarHttp>,
     presence: Option<PresenceHttp>,
     agentprefs: Option<AgentPreferencesHttp>,
+    friends: Option<FriendsHttp>,
+    inventory: Option<InventoryHttp>,
+    mutelist: Option<MuteListHttp>,
     estate: Option<EstateHttp>,
     experience: Option<ExperienceHttp>,
 }
@@ -120,6 +123,21 @@ impl Pools {
 
     pub fn agentprefs(mut self, http: AgentPreferencesHttp) -> Self {
         self.agentprefs = Some(http);
+        self
+    }
+
+    pub fn friends(mut self, http: FriendsHttp) -> Self {
+        self.friends = Some(http);
+        self
+    }
+
+    pub fn inventory(mut self, http: InventoryHttp) -> Self {
+        self.inventory = Some(http);
+        self
+    }
+
+    pub fn mutelist(mut self, http: MuteListHttp) -> Self {
+        self.mutelist = Some(http);
         self
     }
 
@@ -193,6 +211,24 @@ impl RobustMeters {
                     .agentprefs
                     .as_ref()
                     .map(AgentPreferencesHttp::pool_occupancy),
+            ),
+            (
+                "friends",
+                self.pools.friends.as_ref().map(FriendsHttp::pool_occupancy),
+            ),
+            (
+                "inventory",
+                self.pools
+                    .inventory
+                    .as_ref()
+                    .map(InventoryHttp::pool_occupancy),
+            ),
+            (
+                "mutelist",
+                self.pools
+                    .mutelist
+                    .as_ref()
+                    .map(MuteListHttp::pool_occupancy),
             ),
             (
                 "estate",
@@ -563,6 +599,30 @@ fn prometheus(meters: &RobustMeters) -> String {
                 .agentprefs
                 .as_ref()
                 .map(AgentPreferencesHttp::pool_occupancy),
+        ),
+        (
+            "friends",
+            meters
+                .pools
+                .friends
+                .as_ref()
+                .map(FriendsHttp::pool_occupancy),
+        ),
+        (
+            "inventory",
+            meters
+                .pools
+                .inventory
+                .as_ref()
+                .map(InventoryHttp::pool_occupancy),
+        ),
+        (
+            "mutelist",
+            meters
+                .pools
+                .mutelist
+                .as_ref()
+                .map(MuteListHttp::pool_occupancy),
         ),
         (
             "estate",
