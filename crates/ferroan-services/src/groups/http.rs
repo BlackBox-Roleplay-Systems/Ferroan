@@ -79,6 +79,14 @@ pub const REQUEST_BYTES: usize = 1024 * 1024;
 /// bound `LIKE` parameter with no cap.
 pub const QUERY_BYTES: usize = 8192;
 
+/// `groups.ban-entries`: the entries one `BAN` request may carry. The pin
+/// splits `AgentIDs` with no count bound (connector 571), so the body's own
+/// bound caps the bytes and not the store statements each entry runs in
+/// `BanAgents` or `UnbanAgents`; this one counts the entries after the split
+/// and the trim, refuses past the cap before the first statement, and answers
+/// the failure document as `groups.query-bytes` does.
+pub const BAN_ENTRIES: usize = 4096;
+
 /// The content type of every reply this file sends.
 /// `GroupsServicePostHandler` does not override `ContentType`, so the server's
 /// default stands: `BaseRequestHandler.cs` 36-39 answers `application/xml`, and
@@ -661,6 +669,16 @@ async fn ban(service: &GroupsService, request: &FieldMap) -> Handled {
         .filter(|agent| !agent.is_empty())
         .map(str::to_string)
         .collect();
+    if agents.len() > BAN_ENTRIES {
+        ferroan_diag::refuse(
+            ferroan_diag::GROUPS_BAN_ENTRIES,
+            ferroan_diag::Kind::Hard,
+            BAN_ENTRIES as u64,
+            agents.len() as u64,
+            "groups",
+        );
+        return Err(Thrown);
+    }
     let done = if form_text(op) == "ADD" {
         service.ban_agents(&requester, group_id, &agents).await?
     } else {

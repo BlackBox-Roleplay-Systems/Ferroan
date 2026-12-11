@@ -68,7 +68,7 @@ mod store;
 mod tests;
 mod wire;
 
-pub use http::{GroupsHttp, QUERY_BYTES, REQUEST_BYTES};
+pub use http::{GroupsHttp, BAN_ENTRIES, QUERY_BYTES, REQUEST_BYTES};
 pub use model::{
     BATCH_SIZE, BanData, DEFAULT_REALM, GroupData, InvitationData, MembershipData, NoticeData,
     OLD_ROWS_SECONDS, PrincipalData, RoleData, RoleMembershipData, TABLES, Table, escape_like,

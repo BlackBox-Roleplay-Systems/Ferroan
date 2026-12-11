@@ -2209,6 +2209,67 @@ async fn the_ban_cap_refuses_at_five_hundred_and_reports() {
     sealed.dir.assert_removed();
 }
 
+/// `groups.ban-entries`' count bound. The pin splits `AgentIDs` with no count
+/// bound (connector 571) and the body bound caps bytes, not the store
+/// statements each entry runs, so Ferroan counts the entries after the split
+/// and the trim, refuses past 4,096 before the first statement and answers
+/// the failure document as `groups.query-bytes` does. The two calls cover the
+/// two defects: with no cap at all the 4,097-entry request enters
+/// `ban_agents` and answers the pin's `"false"`; with the cap one below the
+/// bound the 4,096-entry request is refused and the readout fires a call too
+/// early. Both literals are the bound and one past it, never the constant.
+#[tokio::test]
+async fn the_ban_entry_cap_refuses_past_four_thousand_ninety_six() {
+    const OWNER: &str = "00000000-0000-4000-8000-000000000002";
+    const EAST: &str = "00000000-0000-4000-8000-00000000000a";
+
+    let sealed = sealed("ferroan-groups-ban-entries");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+    let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
+        .await
+        .expect("open the groups connector");
+
+    // 4,096 entries, each the requester's own id: the request is within the
+    // bound, every entry takes the pin's self skip, no ban statement runs and
+    // the answer is the pin's "false".
+    let at = post_text(
+        &http,
+        &format!(
+            "METHOD=BAN&OP=ADD&RequestingAgentID={OWNER}&GroupID={EAST}&AgentIDs={}",
+            vec![OWNER; 4096].join(",")
+        ),
+    )
+    .await;
+    assert!(
+        at.contains("<RESULT>false</RESULT>"),
+        "the within-bound request is processed, got {at}"
+    );
+    assert!(
+        !refused(ferroan_diag::GROUPS_BAN_ENTRIES),
+        "the within-bound request reports nothing"
+    );
+
+    // 4,097 entries: refused before any statement runs, with the readout.
+    let over = post_text(
+        &http,
+        &format!(
+            "METHOD=BAN&OP=ADD&RequestingAgentID={OWNER}&GroupID={EAST}&AgentIDs={}",
+            vec![OWNER; 4097].join(",")
+        ),
+    )
+    .await;
+    assert!(
+        over.contains("<REASON>Unknown method</REASON>"),
+        "the past-bound request is refused, got {over}"
+    );
+    assert!(
+        refused(ferroan_diag::GROUPS_BAN_ENTRIES),
+        "groups.ban-entries reported the refusal"
+    );
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
 /// Whether `seconds` falls inside the window around the test's own two reads,
 /// with the replay's margin.
 fn seconds_in_window(
