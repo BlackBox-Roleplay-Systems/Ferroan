@@ -148,6 +148,24 @@ async fn the_pins_failure_is_the_answer() {
 #[tokio::test]
 async fn the_dispatch_is_the_pinned_one() {
     let recorded = fixture("http.json");
+    // The fault code cannot be read back out of a recorded reply, because the
+    // reply's member order is the pin's per-process hash order, so `http.json`
+    // records the whole `XmlRpcErrorCodes` table and this takes the one code the
+    // row answers from it. Reading it here rather than from the constant is the
+    // point: the per-case assertion below formats a code into the reply it
+    // expects, so a constant compared only against itself cannot fail, and
+    // without this line nothing in the crate held `-32601` but its definition.
+    let codes = recorded["error_codes"]
+        .as_object()
+        .expect("an object of codes");
+    let fault_code = codes["SERVER_ERROR_METHOD"]
+        .as_str()
+        .expect("a recorded code");
+    assert_eq!(
+        fault_code,
+        SERVER_ERROR_METHOD.to_string(),
+        "the fault code this row answers is not the pin's XmlRpcErrorCodes.SERVER_ERROR_METHOD"
+    );
     let admin = RemoteAdmin::new(&settings("s3cret-pass", &[])).expect("a listener");
     let base = listener(admin).await.trim_end_matches('/').to_owned();
     for case in recorded["cases"].as_array().expect("an array") {
@@ -218,8 +236,8 @@ async fn the_dispatch_is_the_pinned_one() {
         if case["reply"].get("fault").is_some() {
             let plain = std::str::from_utf8(&bytes).expect("a reply is UTF-8");
             assert!(
-                plain.contains(&format!("<i4>{SERVER_ERROR_METHOD}</i4>")),
-                "{label}: the fault code is SERVER_ERROR_METHOD: {plain}"
+                plain.contains(&format!("<i4>{fault_code}</i4>")),
+                "{label}: the fault code is not the pin's recorded SERVER_ERROR_METHOD: {plain}"
             );
             // The fault string carries the requested method name, which a caller
             // controls, so the fixture records its bytes and the pinned writer's
@@ -238,6 +256,22 @@ async fn the_dispatch_is_the_pinned_one() {
                 bytes[open..end].to_vec(),
                 "{label}: the fault string the pinned writer escaped: {plain}"
             );
+        }
+        // The oracle dumps the reply's root attributes beside its bytes, and this
+        // test compares a reply's length rather than its whole body, so the dump
+        // is the only place a root attribute would show. The pin answers a bare
+        // `<methodResponse>`, and a case that answered nothing records `empty`
+        // and has no root at all rather than a root with none.
+        match case["reply"].get("root_attributes") {
+            Some(attributes) => assert!(
+                attributes.as_object().expect("an object").is_empty(),
+                "{label}: the pin's reply root carries attributes"
+            ),
+            None => assert_eq!(
+                case["reply"]["empty"].as_bool(),
+                Some(true),
+                "{label}: a reply with neither root attributes nor a root"
+            ),
         }
     }
 }
@@ -376,6 +410,95 @@ async fn an_oversized_body_is_refused() {
     assert!(
         head.starts_with("HTTP/1.1 413"),
         "the declared length is past the bound: {head}"
+    );
+}
+
+/// A gzip body past the bound is refused while it is being inflated.
+///
+/// The declared `Content-Length` check above says nothing about what a
+/// compressed stream holds, so `handle` bounds the decoder with a `take` one
+/// byte past the cap instead of checking the length after `read_to_end`, which
+/// would admit a few hundred KiB of gzip that expands to gigabytes and allocate
+/// all of it first. This body tells the two apart. It inflates to twice the cap
+/// and is then cut short near the end of its wire, so a reader that inflates the
+/// whole stream runs into the cut and answers the 404 a body it could not decode
+/// gets, while the bounded reader stops at cap+1 bytes — about half the wire,
+/// well in front of the cut — never sees it, and answers 413. The wire stays
+/// small because the buffer is one repeated byte, and the listener still answers
+/// a normal request afterwards.
+///
+/// The refusal is not asserted against `ferroan_diag`'s counter here: that
+/// counter is process-global and `an_oversized_body_is_refused` raises the same
+/// id from another thread of the same binary, so a delta would be a race rather
+/// than a proof. The status is what tells the bounded reader from one that
+/// inflates the whole stream, and that is what this test is for.
+#[tokio::test]
+async fn a_gzip_body_past_the_bound_is_refused_while_it_inflates() {
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write;
+
+    // Twice the cap, so that cutting the last hundredth off the wire still
+    // leaves close to twice the cap in front of the cut. The buffer is one
+    // repeated byte, which is what keeps the wire small.
+    let chunk = vec![b'a'; 1 << 20];
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    let mut inflated = 0_usize;
+    while inflated < MAX_REQUEST_BODY.saturating_mul(2) {
+        encoder
+            .write_all(&chunk)
+            .expect("the encoder takes a chunk");
+        inflated += chunk.len();
+    }
+    let mut wire = encoder.finish().expect("the stream completes");
+    assert!(
+        wire.len() * 8 < MAX_REQUEST_BODY,
+        "the wire is small: {} bytes for {} inflated",
+        wire.len(),
+        inflated
+    );
+    // Cut near the end rather than dropping only the eight-byte trailer, so the
+    // stream is incomplete in its deflate data and cannot decode to its end.
+    let dropped = (wire.len() / 100).max(8);
+    assert!(
+        dropped < wire.len(),
+        "the wire is too short to cut: {dropped} of {}",
+        wire.len()
+    );
+    wire.truncate(wire.len() - dropped);
+
+    let base = listener(RemoteAdmin::new(&settings("s3cret-pass", &[])).expect("a listener")).await;
+    let response = reqwest::Client::new()
+        .post(&base)
+        .header(reqwest::header::CONTENT_ENCODING, "gzip")
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(wire)
+        .send()
+        .await
+        .expect("the listener answers");
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+        "a body past the bound while it inflates is 413, not the 404 a body that \
+         could not be decoded gets: the bounded reader stopped before the cut"
+    );
+
+    // The listener is still serving, and the refusal did not take it down.
+    let again = reqwest::Client::new()
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(
+            "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct>\
+             <member><name>password</name><value><string>nope</string></value></member>\
+             </struct></value></param></params></methodCall>",
+        )
+        .send()
+        .await
+        .expect("the listener answers again");
+    assert_eq!(
+        again.status().as_u16(),
+        200,
+        "the listener is still serving after a refused body"
     );
 }
 
