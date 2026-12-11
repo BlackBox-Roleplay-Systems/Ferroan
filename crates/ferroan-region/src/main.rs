@@ -7522,4 +7522,114 @@ mod tests {
         );
         assert_eq!(packet.position, part.group_position);
     }
+
+    /// `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes
+    /// `OnSoundTrigger` with the circuit's agent id as the owner, the object and
+    /// the parent, and the packet's own three ids are never read. Nothing else
+    /// in the crate reaches that substitution: the frame tests call
+    /// `TerrainFrame::trigger_sound` directly with the ids they choose, and
+    /// `a_recorded_sound_trigger_packet_decodes_to_the_frame_post` stops at the
+    /// post. So an arm that read `sound_id` for all three, or that dropped the
+    /// substitution altogether, would leave the suite green. This drives
+    /// `SceneCall::SoundTrigger` through `scene_call` and reads the three ids
+    /// back out of the delivered packet.
+    #[tokio::test]
+    async fn a_viewer_sound_trigger_through_scene_call_carries_the_agents_three_ids() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(0x61d);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Sound".to_owned(),
+                        last_name: "Trigger".to_owned(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![4],
+                        height: 1.9,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                    rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let pose = ferroan_scene::Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .post_login(agent, pose, Uuid::nil())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // `arrive` is what gives a posted pose the actor that makes it a root,
+        // and only a root is served.
+        frame
+            .arrive(agent, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let sound = Uuid::from_u128(0x610);
+        let position = [130.0, 128.0, 25.0];
+        let handle = 0x202_0000_0007u64;
+        let gain = 0.75f32;
+        scene_call(
+            &frame,
+            agent,
+            SceneCall::SoundTrigger {
+                sound_id: sound,
+                gain,
+                position,
+                handle,
+            },
+        )
+        .reply()
+        .await
+        .unwrap();
+        // A round trip through the frame thread, so the post above has been
+        // served by the time it answers.
+        frame
+            .chat_positions(&[agent])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let heard: Vec<_> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                ferroan_scene::AvatarPacket::TriggeredSound(sound) => Some(sound),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heard.len(), 1, "the triggering agent hears its own sound");
+        let packet = &heard[0];
+        assert_eq!(packet.sound_id, sound);
+        assert_eq!(
+            packet.owner_id, agent,
+            "HandleSoundTrigger passes the agent for the owner"
+        );
+        assert_eq!(packet.object_id, agent, "and for the object");
+        assert_eq!(packet.parent_id, agent, "and for the parent");
+        assert_eq!(packet.handle, handle);
+        assert_eq!(packet.position, position);
+        assert_eq!(packet.gain, gain);
+    }
 }
