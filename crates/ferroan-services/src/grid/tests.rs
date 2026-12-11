@@ -306,8 +306,7 @@ async fn the_name_lookups_answer_over_the_wire() {
     // A bare name is the region name, and the store compares case-insensitively
     // (D163), so both spellings find the row.
     for name in ["Region%201", "region%201"] {
-        let reply =
-            dispatch(&service, &format!("METHOD=get_region_by_name&NAME={name}")).await;
+        let reply = dispatch(&service, &format!("METHOD=get_region_by_name&NAME={name}")).await;
         let text = String::from_utf8(reply).unwrap();
         assert!(
             text.contains(&format!("<uuid>{}</uuid>", id(1))),
@@ -344,7 +343,11 @@ async fn the_name_lookups_answer_over_the_wire() {
         null_doc
     );
     assert_eq!(
-        dispatch(&service, &format!("METHOD=get_localregion_by_name&{repeated}")).await,
+        dispatch(
+            &service,
+            &format!("METHOD=get_localregion_by_name&{repeated}")
+        )
+        .await,
         null_doc
     );
     // `get_regions_by_name` reads with `ToString()` (379–382), so the same body
@@ -352,7 +355,11 @@ async fn the_name_lookups_answer_over_the_wire() {
     // the parser reads it as a host and the search answers empty — the same
     // document, by a different route.
     assert_eq!(
-        dispatch(&service, &format!("METHOD=get_regions_by_name&{repeated}&MAX=5")).await,
+        dispatch(
+            &service,
+            &format!("METHOD=get_regions_by_name&{repeated}&MAX=5")
+        )
+        .await,
         null_doc
     );
 
@@ -373,7 +380,11 @@ async fn the_name_lookups_answer_over_the_wire() {
     // `grid.search-max` and `grid.name-bytes` refuse, and a refusal answers the
     // bare failure document rather than the null one.
     assert_eq!(
-        dispatch(&service, "METHOD=get_regions_by_name&NAME=Region%201&MAX=1025").await,
+        dispatch(
+            &service,
+            "METHOD=get_regions_by_name&NAME=Region%201&MAX=1025"
+        )
+        .await,
         FAILURE_XML.to_vec()
     );
     assert_eq!(
@@ -388,7 +399,11 @@ async fn the_name_lookups_answer_over_the_wire() {
     // answers; a `MAX` of 0 asks the pin for `RemoveAt(-1)` on its first match
     // (`GridService.cs` 679), which is the bare failure document. Both are the
     // pin's own answers and neither is a bound.
-    let reply = dispatch(&service, "METHOD=get_regions_by_name&NAME=Region%201&MAX=-1").await;
+    let reply = dispatch(
+        &service,
+        "METHOD=get_regions_by_name&NAME=Region%201&MAX=-1",
+    )
+    .await;
     assert!(
         String::from_utf8(reply)
             .unwrap()

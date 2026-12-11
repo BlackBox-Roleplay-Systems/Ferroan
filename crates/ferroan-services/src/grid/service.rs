@@ -632,17 +632,19 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         }
 
         if uri.has_region_name() {
-            return Ok(match self.store.get_specific(&uri.region_name, scope).await? {
-                Some(row) => Some(GridRegion::from_row(&row)?),
-                None => None,
-            });
+            return Ok(
+                match self.store.get_specific(&uri.region_name, scope).await? {
+                    Some(row) => Some(GridRegion::from_row(&row)?),
+                    None => None,
+                },
+            );
         }
 
         // `defregs[0]` (559): `GetDefaultRegions` builds its list and never
         // answers null, so the `defregs != null` guard beside it is always
         // true and an empty list reaches the index as the pin's
         // `ArgumentOutOfRangeException` rather than answering null.
-        Ok(self.first_default(scope).await?)
+        self.first_default(scope).await
     }
 
     /// `GetLocalRegionByName` (`GridService.cs` 585–590). Unlike
@@ -673,14 +675,16 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         }
 
         if uri.has_region_name() {
-            return Ok(match self.store.get_specific(&uri.region_name, scope).await? {
-                Some(row) => Some(GridRegion::from_row(&row)?),
-                None => None,
-            });
+            return Ok(
+                match self.store.get_specific(&uri.region_name, scope).await? {
+                    Some(row) => Some(GridRegion::from_row(&row)?),
+                    None => None,
+                },
+            );
         }
 
         // 613: the same `defregs[0]`.
-        Ok(self.first_default(scope).await?)
+        self.first_default(scope).await
     }
 
     /// `GetRegionsByName` (`GridService.cs` 620–629).
@@ -708,7 +712,11 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         uri: &RegionUri,
         max_number: i32,
     ) -> Result<Vec<GridRegion>, GridServiceError> {
-        check_bound(GRID_SEARCH_MAX, i64::from(MAXIMUM_SEARCH_RESULTS), i64::from(max_number))?;
+        check_bound(
+            GRID_SEARCH_MAX,
+            i64::from(MAXIMUM_SEARCH_RESULTS),
+            i64::from(max_number),
+        )?;
 
         if !uri.is_valid() {
             return Ok(Vec::new());
@@ -1573,7 +1581,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            found.as_ref().and_then(|region| region.region_name.as_deref()),
+            found
+                .as_ref()
+                .and_then(|region| region.region_name.as_deref()),
             Some("Ferroan")
         );
         // The store compares case-insensitively (D163), as `GetSpecific` does.
@@ -1593,7 +1603,11 @@ mod tests {
             "http://127.0.0.1/Ferroan",
         ] {
             assert!(
-                service.get_region_by_name(Uuid::nil(), name).await.unwrap().is_none(),
+                service
+                    .get_region_by_name(Uuid::nil(), name)
+                    .await
+                    .unwrap()
+                    .is_none(),
                 "{name} answered a row: hypergrid map search stays off"
             );
             assert!(
@@ -1609,8 +1623,20 @@ mod tests {
         // A form the parser refuses, an empty name and a name no row carries all
         // answer null, which is why the fixture records the parse beside the
         // reply: over the wire the three are one document.
-        assert!(service.get_region_by_name(Uuid::nil(), ".Ferroan").await.unwrap().is_none());
-        assert!(service.get_region_by_name(Uuid::nil(), "").await.unwrap().is_none());
+        assert!(
+            service
+                .get_region_by_name(Uuid::nil(), ".Ferroan")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            service
+                .get_region_by_name(Uuid::nil(), "")
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(
             service
                 .get_region_by_name(Uuid::nil(), "Nobody Here")
@@ -1650,7 +1676,12 @@ mod tests {
         // match at the front and adds each miss, whichever order the store
         // answered them in; the two misses are then sorted, because their
         // relative order is the store's and not the pin's.
-        let mut all = names(&service.get_regions_by_name(Uuid::nil(), "Probe", 5).await.unwrap());
+        let mut all = names(
+            &service
+                .get_regions_by_name(Uuid::nil(), "Probe", 5)
+                .await
+                .unwrap(),
+        );
         assert_eq!(
             all.remove(0),
             Some("Probe".to_owned()),
@@ -1670,19 +1701,27 @@ mod tests {
         registered(&single, 1, "Probe", 1024, 4352).await;
         match single.get_regions_by_name(Uuid::nil(), "Probe", 0).await {
             Err(GridServiceError::RemoveAt { index: -1, .. }) => {}
-            other => panic!("a match with MAX=0 must be the pin's RemoveAt(-1), answered {other:?}"),
+            other => {
+                panic!("a match with MAX=0 must be the pin's RemoveAt(-1), answered {other:?}")
+            }
         }
 
         // A negative `MAX` is under the bound rather than over it: `count` starts
         // at 0 and only grows, so neither comparison holds and the exact matches
         // alone answer.
-        let negative = single.get_regions_by_name(Uuid::nil(), "Probe", -1).await.unwrap();
+        let negative = single
+            .get_regions_by_name(Uuid::nil(), "Probe", -1)
+            .await
+            .unwrap();
         assert_eq!(names(&negative), vec![Some("Probe".to_owned())]);
 
         // `grid.search-max`: one regions lookup answers at most
         // `regions.results` rows and this adds at most one per row the store
         // returned, so a larger `MAX` cannot answer more.
-        match single.get_regions_by_name(Uuid::nil(), "Probe", MAXIMUM_SEARCH_RESULTS + 1).await {
+        match single
+            .get_regions_by_name(Uuid::nil(), "Probe", MAXIMUM_SEARCH_RESULTS + 1)
+            .await
+        {
             Err(GridServiceError::Limit { id, .. }) => assert_eq!(id, GRID_SEARCH_MAX),
             other => panic!("a MAX past the bound must refuse, answered {other:?}"),
         }
@@ -1730,9 +1769,9 @@ mod tests {
         });
         match service.default_regions(Uuid::nil()).await {
             Err(GridServiceError::Store(RegionStoreError::NoNullInstance)) => {}
-            other => panic!(
-                "a static instance with no process instance must refuse, answered {other:?}"
-            ),
+            other => {
+                panic!("a static instance with no process instance must refuse, answered {other:?}")
+            }
         }
     }
 }

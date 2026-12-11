@@ -334,10 +334,7 @@ async fn replay(
         "the fixture recorded {forms} name forms, {accepted} the pin answered a URI for \
          ({invalid} of them invalid) and {refused} threw"
     );
-    assert!(
-        lookups > 0,
-        "the fixture recorded no name-lookup POST step"
-    );
+    assert!(lookups > 0, "the fixture recorded no name-lookup POST step");
 }
 
 /// `http.query-bytes`: a request body past the cap is refused before the
@@ -392,8 +389,14 @@ async fn the_name_and_max_bounds_refuse_and_report() {
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), 200, "the refusal is a document, not a status");
-    let bytes = to_bytes(response.into_body(), MAX_QUERY_BYTES).await.unwrap();
+    assert_eq!(
+        response.status(),
+        200,
+        "the refusal is a document, not a status"
+    );
+    let bytes = to_bytes(response.into_body(), MAX_QUERY_BYTES)
+        .await
+        .unwrap();
     assert_eq!(bytes, FAILURE_XML, "a NAME past the bound");
 
     // One past `MAXIMUM_SEARCH_RESULTS`, 1,024.
@@ -401,13 +404,21 @@ async fn the_name_and_max_bounds_refuse_and_report() {
         .clone()
         .oneshot(
             Request::post("/grid")
-                .body(Body::from("METHOD=get_regions_by_name&NAME=Ferroan&MAX=1025"))
+                .body(Body::from(
+                    "METHOD=get_regions_by_name&NAME=Ferroan&MAX=1025",
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), 200, "the refusal is a document, not a status");
-    let bytes = to_bytes(response.into_body(), MAX_QUERY_BYTES).await.unwrap();
+    assert_eq!(
+        response.status(),
+        200,
+        "the refusal is a document, not a status"
+    );
+    let bytes = to_bytes(response.into_body(), MAX_QUERY_BYTES)
+        .await
+        .unwrap();
     assert_eq!(bytes, FAILURE_XML, "a MAX past the bound");
 
     assert_eq!(

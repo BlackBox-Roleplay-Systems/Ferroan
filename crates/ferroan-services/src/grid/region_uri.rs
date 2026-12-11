@@ -237,7 +237,9 @@ impl Slice {
         // A window whose offset and length satisfy `offset + len <= capacity`
         // never reaches past the array here, so this is the empty-buffer case
         // and nothing else.
-        usize::try_from(i).ok().and_then(|index| self.data.get(index).copied())
+        usize::try_from(i)
+            .ok()
+            .and_then(|index| self.data.get(index).copied())
     }
 
     /// `SelfTrimStart(byte)` (746–753).
@@ -308,7 +310,11 @@ impl Slice {
         for index in 0..(self.len - other_len) {
             let mut matched = true;
             for (offset, &want) in other.iter().enumerate() {
-                match self.at(self.offset.wrapping_add(index).wrapping_add(offset as isize)) {
+                match self.at(self
+                    .offset
+                    .wrapping_add(index)
+                    .wrapping_add(offset as isize))
+                {
                     Some(byte) if byte == want => {}
                     _ => {
                         matched = false;
@@ -677,7 +683,10 @@ impl RegionUri {
                 .ok_or(RegionUriFault(FAULT_CUT))?
                 .clone_buffer();
             schema.ascii_lower_self();
-            if schema.end_with_byte(b's').ok_or(RegionUriFault(FAULT_INDEXER))? {
+            if schema
+                .end_with_byte(b's')
+                .ok_or(RegionUriFault(FAULT_INDEXER))?
+            {
                 is_secure = true;
                 schema.self_trim_end_byte(b's');
             }
@@ -695,7 +704,9 @@ impl RegionUri {
             }
 
             index += 3;
-            input.sub_utf8_self(index).ok_or(RegionUriFault(FAULT_CUT))?;
+            input
+                .sub_utf8_self(index)
+                .ok_or(RegionUriFault(FAULT_CUT))?;
             first_dot -= index;
         }
 
@@ -729,7 +740,9 @@ impl RegionUri {
                     }
                     self.port = port;
                 }
-                input.sub_utf8_self(index).ok_or(RegionUriFault(FAULT_CUT))?;
+                input
+                    .sub_utf8_self(index)
+                    .ok_or(RegionUriFault(FAULT_CUT))?;
                 input.self_trim_start_set(ALT_NAME_SEP);
             } else {
                 index = input.index_of_any(ALT_NAME_SEP);
@@ -746,11 +759,14 @@ impl RegionUri {
                 return Ok(());
             }
 
-            host.sub_utf8_self_to(0, host_end).ok_or(RegionUriFault(FAULT_CUT))?;
+            host.sub_utf8_self_to(0, host_end)
+                .ok_or(RegionUriFault(FAULT_CUT))?;
             index = host.index_of_byte(b'@');
             if index >= 0 {
                 if index > 0 {
-                    let user = host.sub_utf8_from(0, index).ok_or(RegionUriFault(FAULT_CUT))?;
+                    let user = host
+                        .sub_utf8_from(0, index)
+                        .ok_or(RegionUriFault(FAULT_CUT))?;
                     let text = user.to_text().ok_or(RegionUriFault(FAULT_GET_STRING))?;
                     // 224–232: unescape first, then the `+` for a space.
                     self.username = if user.index_of_any(ESCAPE_PREF) >= 0 {
@@ -795,7 +811,9 @@ impl RegionUri {
             return Ok(());
         }
 
-        input.sub_utf8_self(name_start).ok_or(RegionUriFault(FAULT_CUT))?;
+        input
+            .sub_utf8_self(name_start)
+            .ok_or(RegionUriFault(FAULT_CUT))?;
         input.self_trim_start_byte(b' ');
         input.self_trim_start_byte(b'+');
 
@@ -838,7 +856,9 @@ impl RegionUri {
         self.flags |= FLAG_HAS_REGION_NAME;
 
         if first_coord > 0 {
-            let separator = input.byte(first_coord).ok_or(RegionUriFault(FAULT_INDEXER))?;
+            let separator = input
+                .byte(first_coord)
+                .ok_or(RegionUriFault(FAULT_INDEXER))?;
             if separator == b'/' {
                 self.slash_coordinates(&mut input, first_coord)?;
             } else {
@@ -907,7 +927,8 @@ impl RegionUri {
             return Ok(());
         }
         if close > 0 {
-            part.sub_utf8_self_to(0, close).ok_or(RegionUriFault(FAULT_CUT))?;
+            part.sub_utf8_self_to(0, close)
+                .ok_or(RegionUriFault(FAULT_CUT))?;
         }
 
         part.self_trim_start_byte(b' ');
