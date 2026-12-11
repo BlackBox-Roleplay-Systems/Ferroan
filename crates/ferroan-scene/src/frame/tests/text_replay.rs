@@ -66,17 +66,25 @@ const TEXT_ITEM_CHILD: u128 = 0x5060_0000_0000_0000_0000_0000_0000_0012;
 /// replay's deltas are the frame's own arithmetic on it.
 const TEXT_CRC_BASE: u32 = 0x5060_0001;
 
-/// The pin's script-start machinery, which the recording's linkset sections
-/// carry on the script part's CRC on top of the functions' own: the engine
-/// reports the script's event mask when the script starts (`SetScriptEventFlags`,
-/// LSLSystemAPI.cs 559-570), `SetScriptEvents` aggregates it
-/// (SceneObjectPart.cs 5451-5500), and a script part that is NOT the
-/// linkset root schedules one full update there — the root's aggregation
-/// only writes the group's flags onto the members (the `Flags` setter is a
-/// field write). The solo sections' script part is the root and carries
-/// none. The compare subtracts this one increment from the script part's
+/// The pin's script-load machinery, which the recording's linkset sections
+/// carry on the script part's CRC on top of the functions' own: the rez
+/// posts the load, the pump processes it, and the interpreter's creation
+/// reports the script's event mask (`SetScriptEventFlags`,
+/// PhloxExecutionScheduler.cs 374, LSLSystemAPI.cs 559-570),
+/// `SetScriptEvents` takes it (SceneObjectPart.cs 4256-4272 — a fresh
+/// script id never early-returns), and a script part that is NOT the
+/// linkset root schedules one full update there (`aggregateScriptEvents`,
+/// 5451-5500: the non-root branch's `ScheduleFullUpdate` at 5499, while
+/// the root's branch only re-aggregates the group and schedules nothing).
+/// A later call with an unchanged mask early-returns in `SetScriptEvents`,
+/// so the child carries exactly one. The solo sections' script part is the
+/// root and carries none. The linkset root carries one schedule of its own
+/// in the BEFORE dump — the link itself: `AdjustChildPrimPermissions` ends
+/// with `RootPart.ScheduleFullUpdate()`, SceneObjectGroup.cs 5501 — and it
+/// cancels, the compare taking the deltas from the recording's own before
+/// values. The compare subtracts this one increment from the script part's
 /// delta in the linkset sections; docs/found/Q506.md carries the mechanism.
-const ENGINE_SCRIPT_START_SCHEDULE: u32 = 1;
+const ENGINE_SCRIPT_LOAD_SCHEDULE: u32 = 1;
 
 /// Every section's script, in the recording's section order: the name the
 /// section line carries and the file the tool wrote beside it. A section the
@@ -560,14 +568,17 @@ fn assert_dump(what: &str, dump: &PartDump, state: &crate::stored_scene::PartSta
 /// 1 and the child at 2 (`SceneObjectGroup.cs` 2898, 2912-2915), and the
 /// dumps record the same numbers — a dump whose link number the fixture does
 /// not carry for that part fails here. `script_part`/`script_item` name the
-/// part the script rezzes into and the item it rezzes as.
+/// part the script rezzes into and the item it rezzes as, and
+/// `engine_script_load` the engine's script-load schedule the script part
+/// carries on top of the functions' own (zero for the solo sections, whose
+/// script part is the root).
 fn replay_section(
     section: &TextSection,
     frame: &TerrainFrame,
     fixture: &[(Uuid, i32)],
     script_part: Uuid,
     script_item: u128,
-    engine_script_start: u32,
+    engine_script_load: u32,
 ) {
     for dump in &section.before {
         let uuid = Uuid::parse_str(&dump.uuid)
@@ -617,14 +628,15 @@ fn replay_section(
             .find(|line| line.uuid == dump.uuid)
             .unwrap_or_else(|| panic!("the {} after dump has no before line", section.name));
         // The pin's delta as the frame's own arithmetic answers it: the
-        // recording's CRCs are the part's `PseudoCRC` (a signed int, the
-        // clock's low bits), the delta the bit pattern the two readings
-        // differ by, and the fixture's baseline cancels the frame's side.
-        // The script part of a linkset section additionally carries the
-        // engine's script-start schedule, which the functions do not run.
+        // recording's CRCs are the part's `PseudoCRC`, pinned to one base
+        // by the set so the lines do not move between runs, the delta the
+        // bit pattern the two readings differ by, and the fixture's
+        // baseline cancels the frame's side. The script part of a linkset
+        // section additionally carries the engine's script-load schedule,
+        // which the functions do not run.
         let mut want = dump.crc.wrapping_sub(before.crc) as u32;
         if uuid == script_part {
-            want = want.wrapping_sub(engine_script_start);
+            want = want.wrapping_sub(engine_script_load);
         }
         let got = state
             .crc
@@ -688,7 +700,7 @@ fn replay_linkset(name: &str) {
         ],
         Uuid::from_u128(TEXT_CHILD_UUID),
         TEXT_ITEM_CHILD,
-        ENGINE_SCRIPT_START_SCHEDULE,
+        ENGINE_SCRIPT_LOAD_SCHEDULE,
     );
 }
 

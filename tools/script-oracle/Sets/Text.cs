@@ -78,13 +78,13 @@
 //   LINK_THIS with the script in the child — the root's and the child's final
 //   blobs differ in exactly one byte (max age 11 against 22), and the two
 //   calls advance the root's CRC twice; the child's dump carries one more
-//   than its two calls from the engine's script-start schedule on the
+//   than its two calls from the engine's script-load schedule on the
 //   non-root part (docs/found/Q506.md).
 // - host_linkset: llSetText, llSetTouchText, llSetSitText and
 //   llSetClickAction with the script in the child: every write lands on the
 //   child (m_host), the root stays at its fresh state, and the child's dump
 //   carries four — the three the functions schedule (text, touch, click; sit
-//   schedules nothing) and the engine's script-start one.
+//   schedules nothing) and the engine's script-load one.
 //
 // The said lines are the script's own markers — and, in the sitflags
 // sections, the readbacks' values as truncated integers, exact for these
@@ -510,7 +510,8 @@ internal static partial class Program
         UUID item = h.RezScriptInto(scriptPart, script);
         // Before the pump: the fresh state the replay's fixture has to
         // reproduce, and the CRC the script's own deltas are taken from (the
-        // rez path's own increments, synchronous or not, are in this
+        // setup's and the rez path's own increments — a linkset root carries
+        // the link's AdjustChildPrimPermissions schedule — are in this
         // baseline and out of every delta).
         string before = DumpTextParts("before", dumpParts);
         var tap = new EventTap(h, item);
