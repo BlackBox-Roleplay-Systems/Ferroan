@@ -597,6 +597,21 @@ pub fn experience_connector(writing: bool) -> ExitCode {
     )
 }
 
+/// Record or check the pinned connector's parse acceptance over hand-made
+/// replies (Q641, P5.51a): the same `ExperienceServicesConnector` answering a
+/// loopback server that replies with a fixed document per case, so the padded
+/// ids, the padded permission texts and the ids that carry a tail reach the
+/// pin's `UUID.TryParse`, `UUID.Parse` and `bool.Parse` and their answers are
+/// recorded. No store and no `FERROAN_EXPERIENCE_ADO_MYSQL`: the documents are
+/// hand-made, so this leg always runs.
+pub fn experience_reply(writing: bool) -> ExitCode {
+    service_http(
+        &EXPERIENCE_SERVICE,
+        writing,
+        &[("experience-reply", "replies.json", None)],
+    )
+}
+
 /// Rust writes `os_groups_*` rows and the pinned groups plugin reads them,
 /// then the reverse, over the eight tables of `os_groups_Store` on SQLite.
 /// No MySQL, no PostgreSQL, no HTTP and no live harness.

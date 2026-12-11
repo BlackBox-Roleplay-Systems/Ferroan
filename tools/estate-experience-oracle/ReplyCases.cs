@@ -1,0 +1,253 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+// The connector's own parse acceptance over hand-made replies (Q641, P5.51a).
+// The pinned ExperienceServicesConnector answers a loopback server that
+// replies with one fixed document per case instead of forwarding to the
+// service, so the replies the pinned service cannot produce reach the pin's
+// three parse entry points and their answers are recorded:
+// ExperienceServicesConnector.cs 81 `UUID.TryParse` and 83 `bool.Parse` in
+// the permission scan, and 203, 281 and 310 `UUID.Parse` in the three id
+// reads. The id reads take a different rule from the scan — `UUID.Parse`
+// skips leading U+0020 and reads the first 36 or 32 characters, ignoring any
+// tail, while `UUID.TryParse` requires the whole text — and `bool.Parse`
+// trims every whitespace character before its case-insensitive compare.
+// Neither difference is observable through the pinned service, which writes
+// bare ids and `True` and `False`, so both are pinned here against the
+// connector's own answers. No store is involved: the documents are hand-made
+// and the service is never started, so this mode runs without
+// `FERROAN_EXPERIENCE_ADO_MYSQL`.
+
+using System.Net;
+using System.Text;
+using System.Text.Json.Nodes;
+using OpenMetaverse;
+using OpenSim.Framework.Servers.HttpServer;
+using OpenSim.Services.Connectors;
+
+static class ReplyCases
+{
+    // The same ids as ConnectorCases and ExperienceCases, so the two captures
+    // describe one grid.
+    const string AgentA = "11111111-1111-4111-8111-111111111111";
+    const string GroupA = "33333333-3333-4333-8333-333333333333";
+    const string First = "66666666-6666-4666-8666-666666666666";
+    const string Second = "77777777-7777-4777-8777-777777777777";
+    const string Third = "88888888-8888-4888-8888-888888888888";
+
+    /// <summary>
+    /// A loopback `/experience` handler that answers every call with the one
+    /// document the run set, and keeps the form it was posted.
+    /// </summary>
+    sealed class Canned : BaseStreamHandler
+    {
+        readonly List<string> m_posts = new();
+        byte[] m_reply = [];
+
+        public Canned()
+            : base("POST", "/experience")
+        {
+        }
+
+        public void Set(string document)
+        {
+            byte[] reply = Encoding.UTF8.GetBytes(document);
+            lock (m_posts)
+            {
+                m_posts.Clear();
+                m_reply = reply;
+            }
+        }
+
+        protected override byte[] ProcessRequest(string path, Stream requestData,
+                IOSHttpRequest httpRequest, IOSHttpResponse httpResponse)
+        {
+            string body = new StreamReader(requestData).ReadToEnd();
+            byte[] reply;
+            lock (m_posts)
+            {
+                m_posts.Add(body);
+                reply = m_reply;
+            }
+            return reply;
+        }
+
+        public string Take()
+        {
+            lock (m_posts)
+            {
+                if (m_posts.Count != 1)
+                    throw new InvalidOperationException("the connector posted "
+                            + m_posts.Count + " forms");
+                return m_posts[0];
+            }
+        }
+    }
+
+    public static int Run(string action, string pin, uint port, string path)
+    {
+        var server = new BaseHttpServer(port) { ListenIPAddress = IPAddress.Loopback };
+        var canned = new Canned();
+        server.AddStreamHandler(canned);
+        server.Start(false, false);
+        try
+        {
+            var connector = new ExperienceServicesConnector($"http://127.0.0.1:{port}");
+            var cases = new JsonArray();
+
+            void Case(string label, string call, JsonObject input, string document, Func<object> invoke)
+            {
+                canned.Set(document);
+                JsonNode result;
+                bool threw = false;
+                string threwType = "";
+                try
+                {
+                    result = Serialize(invoke());
+                }
+                catch (Exception e)
+                {
+                    threw = true;
+                    threwType = e.GetType().Name;
+                    result = null;
+                }
+                cases.Add(new JsonObject
+                {
+                    ["label"] = label,
+                    ["call"] = call,
+                    ["input"] = input,
+                    ["form"] = canned.Take(),
+                    ["reply"] = Convert.ToHexStringLower(ReplyBytes(document)),
+                    ["result"] = result,
+                    ["threw"] = threw,
+                    ["threw_type"] = threwType,
+                });
+            }
+
+            // The permission scan (55-97): `UUID.TryParse` at 81 skips a pair
+            // whose id does not parse and the scan continues, and `bool.Parse`
+            // at 83 throws on a permission text it does not accept.
+            Case("permissions plain", "getpermissions", AgentInput(AgentA),
+                Document(("uuid_0", First), ("perm_0", "True")),
+                () => connector.FetchExperiencePermissions(Uuid(AgentA)));
+
+            // A tab, a newline and a no-break space are not U+0020: the pin's
+            // `UUID.TryParse` refuses all three, so the pair is skipped and
+            // the scan answers no permission. A reply id padded with anything
+            // else is the case the service cannot produce, and the scan's
+            // acceptance turns on it.
+            Case("permissions tab id", "getpermissions", AgentInput(AgentA),
+                Document(("uuid_0", "\t" + First), ("perm_0", "True")),
+                () => connector.FetchExperiencePermissions(Uuid(AgentA)));
+            Case("permissions newline id", "getpermissions", AgentInput(AgentA),
+                Document(("uuid_0", First + "\n"), ("perm_0", "True")),
+                () => connector.FetchExperiencePermissions(Uuid(AgentA)));
+            Case("permissions nbsp id", "getpermissions", AgentInput(AgentA),
+                Document(("uuid_0", "\u00a0" + First), ("perm_0", "True")),
+                () => connector.FetchExperiencePermissions(Uuid(AgentA)));
+            Case("permissions space id", "getpermissions", AgentInput(AgentA),
+                Document(("uuid_0", " " + First + " "), ("perm_0", "True")),
+                () => connector.FetchExperiencePermissions(Uuid(AgentA)));
+
+            // The second pair of the same reply proves the scan continues past
+            // a skipped id rather than stopping at it.
+            Case("permissions skip then take", "getpermissions", AgentInput(AgentA),
+                Document(("uuid_0", "\t" + First), ("perm_0", "True"),
+                    ("uuid_1", Second), ("perm_1", "False")),
+                () => connector.FetchExperiencePermissions(Uuid(AgentA)));
+
+            // `bool.Parse` trims every whitespace character before its
+            // case-insensitive compare, so a padded permission parses; it does
+            // not accept the digits, which is the other half of the rule.
+            Case("permissions padded bool", "getpermissions", AgentInput(AgentA),
+                Document(("uuid_0", First), ("perm_0", " True ")),
+                () => connector.FetchExperiencePermissions(Uuid(AgentA)));
+            Case("permissions tab bool", "getpermissions", AgentInput(AgentA),
+                Document(("uuid_0", First), ("perm_0", "\tFalse\n")),
+                () => connector.FetchExperiencePermissions(Uuid(AgentA)));
+            Case("permissions nbsp bool", "getpermissions", AgentInput(AgentA),
+                Document(("uuid_0", First), ("perm_0", "\u00a0False\u00a0")),
+                () => connector.FetchExperiencePermissions(Uuid(AgentA)));
+            Case("permissions upper bool", "getpermissions", AgentInput(AgentA),
+                Document(("uuid_0", First), ("perm_0", "TRUE")),
+                () => connector.FetchExperiencePermissions(Uuid(AgentA)));
+            Case("permissions digit bool", "getpermissions", AgentInput(AgentA),
+                Document(("uuid_0", First), ("perm_0", "1")),
+                () => connector.FetchExperiencePermissions(Uuid(AgentA)));
+
+            // The three id reads (203, 281, 310) take `UUID.Parse`, which
+            // skips leading U+0020 and ignores whatever follows the first 36
+            // or 32 characters: the Hypergrid UUI tail and a bare tail both
+            // parse, and a leading tab does not. The `Failure` document is the
+            // positive control — the harness can record a throw.
+            Case("agent tail", "getagentexperiences", AgentInput(AgentA),
+                Document(("id_0", First), ("id_1", Second + ";http://grid/;Name")),
+                () => connector.GetAgentExperiences(Uuid(AgentA)));
+            Case("agent tail x", "getagentexperiences", AgentInput(AgentA),
+                Document(("id_0", First + "x"), ("id_1", Third + "\n")),
+                () => connector.GetAgentExperiences(Uuid(AgentA)));
+            Case("agent leading space", "getagentexperiences", AgentInput(AgentA),
+                Document(("id_0", "  " + First), ("id_1", " " + Compact(Second))),
+                () => connector.GetAgentExperiences(Uuid(AgentA)));
+            Case("agent leading tab", "getagentexperiences", AgentInput(AgentA),
+                Document(("id_0", "\t" + First)),
+                () => connector.GetAgentExperiences(Uuid(AgentA)));
+            Case("agent compact", "getagentexperiences", AgentInput(AgentA),
+                Document(("id_0", Compact(First))),
+                () => connector.GetAgentExperiences(Uuid(AgentA)));
+            Case("agent failure document", "getagentexperiences", AgentInput(AgentA),
+                "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Failure</result>\n</ServerResponse>",
+                () => connector.GetAgentExperiences(Uuid(AgentA)));
+
+            // The same rule on the other two reads, so a change to one of the
+            // three cannot pass on the other two.
+            Case("group tail", "getgroupexperiences", GroupInput(GroupA),
+                Document(("id_0", First), ("id_1", Second + " ")),
+                () => connector.GetGroupExperiences(Uuid(GroupA)));
+            Case("groups tail", "getexperiencesforgroups", GroupsInput(GroupA),
+                Document(("id_0", Third + "\t"), ("id_1", First)),
+                () => connector.GetExperiencesForGroups([Uuid(GroupA)]));
+
+            var document = new JsonObject { ["pin"] = pin, ["backend"] = "loopback", ["cases"] = cases };
+            return Steps.Finish(action, path, "experience-reply", document, cases.Count, "loopback");
+        }
+        finally
+        {
+            server.Stop(true);
+        }
+    }
+
+    /// <summary>The compact spelling of an id: its thirty-two hex digits.</summary>
+    static string Compact(string id) => id.Replace("-", "");
+
+    /// <summary>The bytes the handler answers a document with.</summary>
+    static byte[] ReplyBytes(string document) => Encoding.UTF8.GetBytes(document);
+
+    static string Document(params (string Key, string Value)[] fields)
+    {
+        var builder = new StringBuilder("<?xml version=\"1.0\"?><ServerResponse>");
+        foreach ((string key, string value) in fields)
+            builder.Append('<').Append(key).Append('>').Append(value).Append("</").Append(key).Append('>');
+        return builder.Append("</ServerResponse>").ToString();
+    }
+
+    static JsonObject AgentInput(string agent) => new() { ["agent_id"] = agent };
+
+    static JsonObject GroupInput(string group) => new() { ["group_id"] = group };
+
+    static JsonObject GroupsInput(string group) => new() { ["groups"] = new JsonArray { group } };
+
+    static UUID Uuid(string id) => UUID.Parse(id);
+
+    static JsonNode Serialize(object value) => value switch
+    {
+        null => null,
+        Dictionary<UUID, bool> perms => new JsonArray(perms
+            .Select(pair => (JsonNode)new JsonArray { pair.Key.ToString(), pair.Value })
+            .ToArray()),
+        UUID[] ids => new JsonArray(ids.Select(id => (JsonNode)id.ToString()).ToArray()),
+        bool answer => answer,
+        _ => throw new InvalidOperationException(
+            "unrecorded connector answer " + value.GetType().FullName),
+    };
+}

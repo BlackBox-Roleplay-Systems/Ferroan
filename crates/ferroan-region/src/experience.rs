@@ -61,6 +61,16 @@
 //! (`cargo xtask experience connector-generate|connector-verify`,
 //! `tools/estate-experience-oracle`).
 //!
+//! The service writes bare ids and `True` and `False`, so the three parse
+//! rules it exercises are pinned a second way: `fixtures/experience/replies.json`
+//! answers the same connector with hand-made documents whose ids are padded,
+//! carry a tail or are spelled compact, and whose permissions are padded or
+//! wrong, and records what the pinned connector answers
+//! (`cargo xtask experience reply-generate|reply-verify`). The permission
+//! scan takes `UUID.TryParse`'s strict rule (81) and `bool.Parse`'s trimmed
+//! one (83); the three id reads take the static `UUID.Parse`'s looser rule
+//! (203, 281, 310), which reads a leading id out of a longer text.
+//!
 //! No authentication header is sent: the pin's `BaseServiceConnector` adds
 //! one only for `BasicHttpAuthentication`, which this build does not model
 //! (the served service refuses it the same way), and neither shipped include
@@ -566,7 +576,10 @@ impl Remote {
 /// 73–93: the `uuid_i`/`perm_i` scan. The loop ends at the first index
 /// missing either key; an id that does not parse skips its pair and the
 /// scan continues; a `perm_i` that is not a boolean, or an id an earlier
-/// pair already took, is the throw C# lets reach the caller.
+/// pair already took, is the throw C# lets reach the caller. The id is
+/// 81's `UUID.TryParse`, the strict rule of [`omv_try_parse_id`], and the
+/// permission is 83's `bool.Parse` of [`dotnet_bool`]; the three id reads
+/// take the looser [`omv_parse_id`] instead.
 fn scan_permissions(reply: &FieldMap) -> Result<Vec<(Uuid, bool)>, ExperienceClientError> {
     let mut out: Vec<(Uuid, bool)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -577,7 +590,7 @@ fn scan_permissions(reply: &FieldMap) -> Result<Vec<(Uuid, bool)>, ExperienceCli
         let (Some(id), Some(allow)) = (reply.get(&key), reply.get(&perm)) else {
             break;
         };
-        if let Some(id) = omv_id(&reply_text(id)) {
+        if let Some(id) = omv_try_parse_id(&reply_text(id)) {
             let allow = dotnet_bool(&reply_text(allow))
                 .ok_or_else(|| ExperienceClientError::Reply("a perm_i is not a boolean".into()))?;
             if !seen.insert(id) {
@@ -613,23 +626,33 @@ fn info_of(map: &FieldMap) -> Result<ExperienceInfo, ExperienceClientError> {
 /// 203, 281 and 310: `experienceList.Select(x => UUID.Parse(x.ToString()))`
 /// — every value of the reply, in order, each an id or the throw. The
 /// service's `Failure` document among them is the throw, so an empty list
-/// answers here and a failure does not.
+/// answers here and a failure does not. The acceptance is [`omv_parse_id`]'s,
+/// not [`omv_try_parse_id`]'s: these three reads call the static `UUID.Parse`,
+/// which reads a leading id out of a longer text and ignores the rest.
 fn id_list(reply: &FieldMap) -> Result<Vec<Uuid>, ExperienceClientError> {
     reply
         .values()
         .map(|value| {
-            omv_id(&reply_text(value))
+            omv_parse_id(&reply_text(value))
                 .ok_or_else(|| ExperienceClientError::Reply("a reply value is not a uuid".into()))
         })
         .collect()
 }
 
-/// OpenMetaverse `UUID.TryParse`'s acceptance, as an option: spaces trimmed
-/// at both ends, 32 or 36 characters, the hex body parsing.
-/// `ferroan_scene::omv_uuid` answers nil for a failure, and nil is a reply
-/// value here, so the connector needs the difference (the same choice
-/// `groups.rs` makes for its strict parse).
-fn omv_id(text: &str) -> Option<Uuid> {
+/// OpenMetaverse `UUID.TryParse`'s acceptance, as an option: **U+0020 only**
+/// trimmed at both ends, 32 or 36 characters, the hex body parsing. This is
+/// not `String.Trim()` and not `char::is_whitespace`: the pin refuses a tab,
+/// a newline, a CR, a VT, a FF, a no-break space and every other whitespace
+/// character, so trimming the Unicode set here would accept ids the pin
+/// refuses. Probed on the pin's `UtopiaSkye.OpenMetaverse.Types` 1.2.9
+/// (`lib/net10.0`) under .NET 10 over thirty-four padding characters, and
+/// recorded through the pinned connector in
+/// `fixtures/experience/replies.json`'s `permissions tab id`,
+/// `permissions newline id` and `permissions nbsp id`, which each answer no
+/// permission. `ferroan_scene::omv_uuid` answers nil for a failure, and nil
+/// is a reply value here, so the connector needs the difference (the same
+/// choice `groups.rs` makes for its strict parse).
+fn omv_try_parse_id(text: &str) -> Option<Uuid> {
     let trimmed = text.trim_matches(' ');
     if matches!(trimmed.len(), 32 | 36) {
         Uuid::parse_str(trimmed).ok()
@@ -638,14 +661,75 @@ fn omv_id(text: &str) -> Option<Uuid> {
     }
 }
 
-/// `bool.Parse`: the two spellings in either case, and nothing else. The
-/// service writes `True` and `False`.
-fn dotnet_bool(text: &str) -> Option<bool> {
-    match text.to_ascii_lowercase().as_str() {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
+/// OpenMetaverse's `UUID.Parse`, the acceptance the three id reads get
+/// (203, 281 and 310): skip any number of leading U+0020, then read the first
+/// 36 characters as a dashed id or the first 32 as compact hex and **ignore
+/// whatever follows**. A leading tab, newline or any other whitespace throws,
+/// and so does a text too short to start one of the two. This is the same
+/// rule as `ferroan_services`'s `omv_uuid_ctor`, which the groups connector
+/// probes apart from its `TryParse` twin over seventy-eight spellings; the
+/// rule is written here as well because that crate does not export it, and
+/// the two must not drift.
+///
+/// `fixtures/experience/replies.json` records the difference through the
+/// pinned connector: `agent tail` carries a Hypergrid UUI tail and answers
+/// the id, `agent tail x` carries an `x` and a newline and answers both ids,
+/// `agent leading space` skips two spaces and a padded compact spelling, and
+/// `agent leading tab` throws.
+fn omv_parse_id(text: &str) -> Option<Uuid> {
+    // Only U+0020 is skipped: a leading tab, newline or any other space
+    // throws in the pin, so this is not `trim_start` and not
+    // `char::is_whitespace`.
+    let text = text.trim_start_matches(' ');
+    let bytes = text.as_bytes();
+    if dashed_prefix(bytes) {
+        // `dashed_prefix` proved bytes 0..36 are ASCII, so the slice is one.
+        let head = std::str::from_utf8(&bytes[..36]).ok()?;
+        return Uuid::parse_str(head).ok();
     }
+    if bytes.len() >= 32 && bytes[..32].iter().all(u8::is_ascii_hexdigit) {
+        let head = std::str::from_utf8(&bytes[..32]).ok()?;
+        return Uuid::parse_str(head).ok();
+    }
+    None
+}
+
+/// Whether the first 36 bytes are the dashed spelling: a dash at 8, 13, 18
+/// and 23 and a hex digit everywhere else among them. A dash anywhere else,
+/// or a non-hex digit anywhere among the 36, fails, which makes the dashed
+/// branch and the compact branch disjoint: the dashed id has dashes in its
+/// first 32 bytes, so no text takes both.
+fn dashed_prefix(bytes: &[u8]) -> bool {
+    bytes.len() >= 36
+        && bytes
+            .iter()
+            .take(36)
+            .enumerate()
+            .all(|(index, byte)| match index {
+                8 | 13 | 18 | 23 => *byte == b'-',
+                _ => byte.is_ascii_hexdigit(),
+            })
+}
+
+/// `bool.Parse`: trims every whitespace character at both ends, then the two
+/// spellings in either case, and nothing else. The digits are not accepted —
+/// `bool.Parse("1")` throws, which the scan turns into its error — and the
+/// case fold is ordinal, so a fullwidth `Ｔｒｕｅ` does not parse. The
+/// trimming is the pin's, not an addition: `fixtures/experience/replies.json`
+/// records `permissions padded bool`, `permissions tab bool` and
+/// `permissions nbsp bool` answering a permission, and `permissions digit
+/// bool` throwing. Rust's `trim` is the Unicode `White_Space` set, which is
+/// the set the probe of .NET 10's `bool.Parse` accepts padding from, over
+/// thirty-four characters. The service writes `True` and `False`.
+fn dotnet_bool(text: &str) -> Option<bool> {
+    let trimmed = text.trim();
+    if trimmed.eq_ignore_ascii_case("true") {
+        return Some(true);
+    }
+    if trimmed.eq_ignore_ascii_case("false") {
+        return Some(false);
+    }
+    None
 }
 
 /// `object.ToString()` on a parsed reply value, as the connector's parses
@@ -700,6 +784,27 @@ mod tests {
             ferroan_http::REFERENCE_TRANQUILLITY_REVISION
         );
         assert_eq!(fixture["backend"], json!("mysql"));
+        fixture
+    }
+
+    /// `fixtures/experience/replies.json` with its pin: the forms, the
+    /// hand-made reply bytes and the connector's own answers, recorded by
+    /// `cargo xtask experience reply-generate` from the pinned
+    /// `ExperienceServicesConnector` answering a loopback server. No store
+    /// runs: the documents are hand-made, which is the only way a padded id,
+    /// a padded permission or an id that carries a tail reaches the pin's
+    /// parses at all.
+    fn replies_fixture() -> Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/experience/replies.json"
+        );
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        assert_eq!(fixture["backend"], json!("loopback"));
         fixture
     }
 
@@ -795,6 +900,66 @@ mod tests {
                 let threw_type = case["threw_type"].as_str().expect("a threw type");
                 assert!(
                     matches!(threw_type, "FormatException" | "ArgumentException"),
+                    "{label}: the recorded throw {threw_type} is not one the pinned parse throws"
+                );
+                assert!(
+                    matches!(outcome, Err(ExperienceClientError::Reply(_))),
+                    "{label}: the pinned connector threw {threw_type} and Ferroan answered {outcome:?}"
+                );
+            } else {
+                let answer = outcome.unwrap_or_else(|error| panic!("{label}: {error}"));
+                assert_eq!(
+                    answer, case["result"],
+                    "{label}: the answer differs from the pinned connector's"
+                );
+            }
+        }
+        task.abort();
+    }
+
+    /// Every recorded hand-made reply: the client posts the pinned
+    /// connector's form to the stub, which answers the recorded document,
+    /// and both the form and the parsed answer equal the capture's. These
+    /// are the replies the pinned service cannot produce, so this is where
+    /// the three parse rules are told apart: [`omv_try_parse_id`]'s U+0020
+    /// only trim against [`omv_parse_id`]'s leading-space-and-ignored-tail
+    /// rule, and [`dotnet_bool`]'s trim. A wrong rule answers a different id
+    /// list, skips a pair the pin keeps or errors where the pin answers, and
+    /// the case below goes red on it.
+    #[tokio::test]
+    async fn the_hand_made_replies_pin_the_three_parse_rules() {
+        let fixture = replies_fixture();
+        let cases = fixture["cases"].as_array().expect("the cases");
+        assert_eq!(cases.len(), 19, "the recorded case count");
+        let (stub, port, task) = Stub::spawn().await;
+        let client = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
+            .await
+            .unwrap();
+        assert!(client.enabled());
+        for case in cases {
+            let label = case["label"].as_str().expect("a label");
+            stub.set_reply(&hex_decode(case["reply"].as_str().expect("a reply")));
+            let outcome = call(&client, case, label).await;
+            let bodies = stub.take_bodies();
+            assert_eq!(
+                bodies.len(),
+                1,
+                "{label}: the client posted {} forms",
+                bodies.len()
+            );
+            assert_eq!(
+                bodies[0],
+                case["form"].as_str().expect("a form"),
+                "{label}: the form differs from the pinned connector's"
+            );
+            if case["threw"].as_bool().expect("a threw flag") {
+                // Every throw in this capture is a parse's: `UUID.TryParse`
+                // skips a bad id and never throws, so the three `FormatException`
+                // cases are `bool.Parse` on the digits, `UUID.Parse` on a
+                // leading tab and `UUID.Parse` on the `Failure` document.
+                let threw_type = case["threw_type"].as_str().expect("a threw type");
+                assert_eq!(
+                    threw_type, "FormatException",
                     "{label}: the recorded throw {threw_type} is not one the pinned parse throws"
                 );
                 assert!(

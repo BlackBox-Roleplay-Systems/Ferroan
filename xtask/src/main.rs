@@ -324,6 +324,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
        cargo xtask experience connector-generate|connector-verify
+       cargo xtask experience reply-generate|reply-verify
        cargo xtask friends service-generate|service-verify
        cargo xtask friends parse-generate|parse-verify
        cargo xtask mutelist service-generate|service-verify
@@ -719,6 +720,8 @@ fn main() -> ExitCode {
         ["experience", "service-verify"] => asset_oracle::experience_service(false),
         ["experience", "connector-generate"] => asset_oracle::experience_connector(true),
         ["experience", "connector-verify"] => asset_oracle::experience_connector(false),
+        ["experience", "reply-generate"] => asset_oracle::experience_reply(true),
+        ["experience", "reply-verify"] => asset_oracle::experience_reply(false),
         ["friends", "service-generate"] => friends_oracle::friends_service(true),
         ["friends", "service-verify"] => friends_oracle::friends_service(false),
         ["friends", "parse-generate"] => friends_oracle::parse(true),

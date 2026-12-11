@@ -15,6 +15,7 @@ if (args.Length == 5 && ushort.TryParse(args[3], out var port) && port != 0
             "estate" or "estate-mysql" or "estate-postgres" => EstateCases.Run(args[1], args[2], port, args[4], args[0]),
             "experience-mysql" => ExperienceCases.Run(args[1], args[2], port, args[4]),
             "experience-connector" => ConnectorCases.Run(args[1], args[2], port, args[4]),
+            "experience-reply" => ReplyCases.Run(args[1], args[2], port, args[4]),
             _ => Usage(),
         };
     }
@@ -28,6 +29,6 @@ return Usage();
 
 static int Usage()
 {
-    Console.Error.WriteLine("usage: EstateExperienceOracle estate|estate-mysql|estate-postgres|experience-mysql|experience-connector generate|verify <pin> <port> <fixture>");
+    Console.Error.WriteLine("usage: EstateExperienceOracle estate|estate-mysql|estate-postgres|experience-mysql|experience-connector|experience-reply generate|verify <pin> <port> <fixture>");
     return 2;
 }
