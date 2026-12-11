@@ -357,11 +357,14 @@ async fn the_four_names_dispatch_and_another_is_the_fault() {
     );
 }
 
-/// The three refusals the dispatch answers with a 404 and no body (1336–1349):
-/// a document the pin's deserializer refuses, a blank method name, and a body
-/// that is not a `methodCall` at all. The first is the oracle's
-/// `deserialize-overflow` case, where the pin's `Int32` read threw
-/// `OverflowException`; the other two are Ferroan's own, read off 1343–1349.
+/// The refusals the dispatch answers with a 404 and no body (1336–1349): two
+/// documents the pin's deserializer refuses — `deserialize-overflow`, where the
+/// pin's `Int32` read threw `OverflowException`, and `deserialize-duplicate-member`,
+/// where the member posted twice threw `ArgumentException`, the refusal Q568's
+/// `queue-duplicate-int-value` measured before it — a blank method name, and a
+/// body that is not a `methodCall` at all. The first two are posted from the
+/// fixture, each with its measured verdict asserted; the rest are Ferroan's own,
+/// read off 1343–1349.
 #[tokio::test]
 async fn a_document_the_dispatch_refuses_is_a_404() {
     let (base, _server) = serve(true).await;
@@ -380,11 +383,29 @@ async fn a_document_the_dispatch_refuses_is_a_404() {
             .is_some_and(|value| value.starts_with("false")),
         "the oracle measured the refusal"
     );
+    let duplicate = cases()
+        .into_iter()
+        .find(|case| case.name == "deserialize-duplicate-member")
+        .expect("the fixture records the duplicate member");
+    assert!(
+        !duplicate.answered(),
+        "the pin threw, so it recorded no reply"
+    );
+    assert!(
+        duplicate
+            .value("deserialized")
+            .is_some_and(|value| value.starts_with("false")),
+        "the oracle measured the deserializer throwing on the repeated member"
+    );
     let blank = "<?xml version=\"1.0\"?><methodCall><methodName>   </methodName></methodCall>";
     for (what, body) in [
         (
             "an integer past Int32",
             unescape(&overflow.value("request").expect("the request")),
+        ),
+        (
+            "a member posted twice",
+            unescape(&duplicate.value("request").expect("the request")),
         ),
         ("a blank method name", blank.to_owned()),
         (
@@ -392,15 +413,6 @@ async fn a_document_the_dispatch_refuses_is_a_404() {
             "<html><body>no</body></html>".to_owned(),
         ),
         ("an empty body", String::new()),
-        (
-            "a member posted twice",
-            "<?xml version=\"1.0\"?><methodCall><methodName>getCurrencyQuote</methodName>\
-             <params><param><value><struct>\
-             <member><name>currencyBuy</name><value><i4>5</i4></value></member>\
-             <member><name>currencyBuy</name><value><i4>7</i4></value></member>\
-             </struct></value></param></params></methodCall>"
-                .to_owned(),
-        ),
     ] {
         let response = http
             .post(format!("{base}{CURRENCY_PATH}"))
@@ -499,6 +511,133 @@ async fn an_unparsable_i4_answers_a_quote_where_the_pin_refuses_the_document() {
     }
 }
 
+/// A departure pin, not a parity claim, and the same family as the test above.
+/// `deserialize-second-param-overflow` measures the pin's deserializer reading
+/// every parameter and throwing `OverflowException` on the `<i4>` past `Int32`
+/// in the second one, which fails the whole document and answers 404 at
+/// 1336–1341 without dispatching. Ferroan's `parse_call` reads the first
+/// parameter's `<struct>` alone and discards the rest, so the refusal the
+/// transport re-applies never sees that integer: the document is dispatched and
+/// answers the quote of 5 its first parameter earns — the same bytes the
+/// recorded `quote-int` case carries. The fix is a change to the parser the row
+/// Q568 owns, [D194](../../../docs/DECISIONS.md) records it, and this test
+/// turns red when either the typing or the positions the parser reads change.
+#[tokio::test]
+async fn an_overflow_i4_in_a_second_param_answers_a_quote_where_the_pin_refuses_the_document() {
+    let (base, _server) = serve(true).await;
+    let http = client();
+    let refused = cases()
+        .into_iter()
+        .find(|case| case.name == "deserialize-second-param-overflow")
+        .expect("the fixture measures the refusal");
+    assert!(
+        !refused.answered(),
+        "the pin threw, so it recorded no reply"
+    );
+    assert!(
+        refused
+            .value("deserialized")
+            .is_some_and(|value| value.starts_with("false")),
+        "the oracle measured the deserializer throwing"
+    );
+    let earned = cases()
+        .into_iter()
+        .find(|case| case.name == "quote-int")
+        .expect("the fixture records the quote of 5");
+    for path in [CURRENCY_PATH, LAND_TOOL_PATH] {
+        let response = http
+            .post(format!("{base}{path}"))
+            .body(unescape(&refused.value("request").expect("the request")))
+            .send()
+            .await
+            .expect("the post");
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "{path}: Ferroan answers the quote where the pin answers 404"
+        );
+        let bytes = response.bytes().await.expect("the body");
+        assert_eq!(
+            std::str::from_utf8(&bytes).expect("utf-8"),
+            unescape(&earned.value("xml").expect("a recorded reply")),
+            "{path}: the second parameter is discarded, not refused"
+        );
+        assert_eq!(
+            bytes.len(),
+            earned.number("bytes").expect("a recorded length"),
+            "{path}"
+        );
+        assert_eq!(
+            digest(&bytes),
+            earned.value("sha256").expect("a recorded digest"),
+            "{path}"
+        );
+    }
+}
+
+/// The same family at the other position:
+/// `deserialize-non-struct-param-overflow` measures the pin's deserializer
+/// throwing `OverflowException` on an `<i4>` past `Int32` in a first parameter
+/// that is not a struct — the deserializer reads the integer wherever it sits —
+/// which fails the whole document and answers 404 at 1336–1341. Ferroan's
+/// `parse_call` reads no members from a parameter whose value is not a struct,
+/// the re-applied refusal sees nothing, and the document answers the quote of 0
+/// a missing parameter gets — the same bytes the recorded `quote-no-params`
+/// case carries. [D194](../../../docs/DECISIONS.md) records it and this test
+/// turns red when the parser's typing changes.
+#[tokio::test]
+async fn an_overflow_i4_in_a_non_struct_param_answers_a_quote_where_the_pin_refuses_the_document() {
+    let (base, _server) = serve(true).await;
+    let http = client();
+    let refused = cases()
+        .into_iter()
+        .find(|case| case.name == "deserialize-non-struct-param-overflow")
+        .expect("the fixture measures the refusal");
+    assert!(
+        !refused.answered(),
+        "the pin threw, so it recorded no reply"
+    );
+    assert!(
+        refused
+            .value("deserialized")
+            .is_some_and(|value| value.starts_with("false")),
+        "the oracle measured the deserializer throwing"
+    );
+    let zero = cases()
+        .into_iter()
+        .find(|case| case.name == "quote-no-params")
+        .expect("the fixture records a quote with no parameter");
+    for path in [CURRENCY_PATH, LAND_TOOL_PATH] {
+        let response = http
+            .post(format!("{base}{path}"))
+            .body(unescape(&refused.value("request").expect("the request")))
+            .send()
+            .await
+            .expect("the post");
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "{path}: Ferroan answers the quote where the pin answers 404"
+        );
+        let bytes = response.bytes().await.expect("the body");
+        assert_eq!(
+            std::str::from_utf8(&bytes).expect("utf-8"),
+            unescape(&zero.value("xml").expect("a recorded reply")),
+            "{path}: a parameter the parser reads no members from is not refused"
+        );
+        assert_eq!(
+            bytes.len(),
+            zero.number("bytes").expect("a recorded length"),
+            "{path}"
+        );
+        assert_eq!(
+            digest(&bytes),
+            zero.value("sha256").expect("a recorded digest"),
+            "{path}"
+        );
+    }
+}
+
 /// A body past the bound is refused and reported exactly once. The pin caps no
 /// body, so the 413 is Ferroan's; the report is what makes the refusal legible,
 /// and the count is exact because a gzip body that inflates past the cap is
@@ -577,7 +716,11 @@ async fn an_oversized_body_is_refused_and_reported() {
 }
 
 /// A gzip body is inflated under the same bound and answers the same bytes the
-/// plain one does (1295–1299).
+/// plain one does (1295–1299), and a header value the exact comparison at 1295
+/// refuses leaves the body plain, as it does for the pin. The money oracle
+/// `Require`s the pin's two lines for the branch; it cannot drive
+/// `HandleXmlRpcRequests` itself, so the pin's side of the branch is the
+/// source and the variants are measured here.
 #[tokio::test]
 async fn a_gzip_body_answers_the_same_bytes() {
     let (base, _server) = serve(true).await;
@@ -617,6 +760,26 @@ async fn a_gzip_body_answers_the_same_bytes() {
         .await
         .expect("the post");
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    // The comparison is exact, as the pin's `==` at 1295 is: a header value
+    // that is not `gzip` — another case, a token list, `identity` — is not
+    // asked for, the compressed body stays plain, and a body that is not a
+    // document answers the 404 above. The pin answers the same 404 through the
+    // same route: its deserializer throws on the compressed bytes it reads
+    // without a `GZipStream` in front of them.
+    for value in ["GZIP", "gzip, deflate", "identity"] {
+        let response = http
+            .post(format!("{base}{CURRENCY_PATH}"))
+            .header("content-encoding", value)
+            .body(compressed.clone())
+            .send()
+            .await
+            .expect("the post");
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "{value}: the exact comparison refuses it, as 1295 does"
+        );
+    }
 }
 
 /// `AddRegion`'s `if (m_enabled)` guard (132): a region whose `[Economy]`

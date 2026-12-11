@@ -57,7 +57,11 @@
 //! stream whole and deserializes it (1313–1320). Ferroan refuses a longer body
 //! under `xmlrpc.body-bytes`, the same bound and the same id the sibling
 //! XML-RPC surface uses, and answers 413 where the pin would have answered
-//! whatever the document parsed to. Every other outcome is the pin's:
+//! whatever the document parsed to. The other outcomes are the pin's, with the
+//! divergences [D194](../../../docs/DECISIONS.md) records: an `<i4>` the pin's
+//! deserializer refuses at a position the shared parser reads no number from,
+//! or reads no members from at all, answers a quote here rather than the pin's
+//! 404, and the refusal's comment below carries the measurements:
 //!
 //! - a body that does not deserialize, a stream that cannot be read at all, and
 //!   a null or whitespace method name, are 404 with no body (1313–1349);
@@ -98,7 +102,10 @@ use crate::xmlrpc::{self, Written, XmlValue};
 
 /// Whether the caller asked for a gzip body, on either header the pin reads
 /// (1295): `Content-Encoding` or `X-Content-Encoding`, each compared to
-/// `gzip` exactly, with no token list and no quality value.
+/// `gzip` exactly, with no token list and no quality value. The money oracle
+/// `Require`s the pin's comparison line and the `GZipStream` line beside it
+/// (1298); it cannot drive `HandleXmlRpcRequests` itself, so
+/// `currency_endpoints.rs` measures the header variants on this side.
 fn is_gzip(headers: &axum::http::HeaderMap) -> bool {
     headers
         .get(header::CONTENT_ENCODING)
@@ -173,8 +180,11 @@ async fn handle(uri: axum::http::Uri, request: Request) -> Response {
         Err(xmlrpc::XmlRpcError::Bound(_)) => return too_large(),
         // 1313–1327: a document the deserializer refuses leaves the request
         // null, and 1336–1341 answers 404 with no body. A repeated member name
-        // is in that set, because both of the pin's deserializers build their
-        // `Hashtable` with `Add`.
+        // is in that set, measured twice: `deserialize-duplicate-member` in
+        // `fixtures/money/currency.txt` records the deserializer throwing
+        // `ArgumentException` on one, as Q568's `queue-duplicate-int-value`
+        // measured before it, and `read_members` refuses the same document
+        // here rather than choosing an end.
         Err(_) => return not_found(),
     };
     if money::method_blank(&call.method) {
@@ -189,11 +199,17 @@ async fn handle(uri: axum::http::Uri, request: Request) -> Response {
     // the first as an `i64`, so the same refusal is made here over the members it
     // read; the second it downgrades to `XmlValue::Other`, along with an integer
     // nested in a struct it does not descend into, and those answer a quote of 0
-    // where the pin answers 404. The fix is a distinct value shape in Q568's
-    // `parse_value`, which that row left unchanged, so the divergence is pinned by
-    // `an_unparsable_i4_answers_a_quote_where_the_pin_refuses_the_document` and
-    // recorded in [D194](../../../docs/DECISIONS.md) and
-    // [docs/found/Q709.md](../../../docs/found/Q709.md).
+    // where the pin answers 404. `parse_call` reads the first parameter's
+    // `<struct>` alone and discards the rest, so an integer past `Int32` at a
+    // position past it — in a second `<param>`, or in a first parameter that is
+    // not a struct — is read by neither the parser nor this refusal, and the
+    // document answers the quote its first parameter earns;
+    // `deserialize-second-param-overflow` and `deserialize-non-struct-param-overflow`
+    // measure the pin's whole-document failure at those two positions. The fix
+    // is a distinct value shape in Q568's `parse_value`, which that row left
+    // unchanged, so the divergences are pinned by named departures in
+    // `currency_endpoints.rs` and recorded in [D194](../../../docs/DECISIONS.md)
+    // and [docs/found/Q709.md](../../../docs/found/Q709.md).
     if call.param.as_ref().is_some_and(|members| {
         members.iter().any(|(_, value)| {
             matches!(value, XmlValue::Number(number) if i32::try_from(*number).is_err())
