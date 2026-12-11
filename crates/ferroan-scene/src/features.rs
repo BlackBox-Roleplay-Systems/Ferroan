@@ -61,6 +61,17 @@ use std::collections::BTreeMap;
 /// because nothing here writes a document: the ordering only has to be stable
 /// for a test to read. The pin's `OSDMap` is a dictionary whose enumeration
 /// order .NET does not promise, and P6.47 decides the spelling a viewer sees.
+///
+/// The map carries **no bound and no limit id**, which is the pin's own shape
+/// and not an omission: `AddOpenSimExtraFeature` (254–268) writes
+/// `extrasMap[name] = value` under the lock with no count check, and nothing
+/// in the file caps a map. No size here comes from outside either — the one
+/// production writer is `publish_currency_base_uri` in
+/// `crates/ferroan-region/src/currency.rs`, which inserts the single fixed key
+/// `currency-base-uri` holding the region's own configured server URI, a value
+/// `config.rs` has already validated and bounded as a URI. A cap would refuse
+/// an insertion the pin accepts, so the row that lets a grid's reply reach this
+/// map is the row that has to bound it and list the cap in `docs/LIMITS.md`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SimulatorFeatures {
     extras: BTreeMap<String, String>,
