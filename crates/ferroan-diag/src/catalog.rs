@@ -193,6 +193,9 @@ pub const OBJECT_XML_BYTES: &str = "object.xml-bytes";
 pub const OBJECT_TASK_ITEMS: &str = "object.task-items";
 pub const OBJECT_MATERIAL_NOTATION_BYTES: &str = "object.material-notation-bytes";
 pub const OBJECT_CREATE_UPDATE_TEXT: &str = "object.create-update-text";
+/// The bulk-update packet's text fields, cut the way
+/// `object.create-update-text` cuts them (Q683).
+pub const OBJECT_BULK_UPDATE_TEXT: &str = "object.bulk-update-text";
 pub const REGION_SCENE_INBOUND: &str = "region.scene-inbound";
 pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";

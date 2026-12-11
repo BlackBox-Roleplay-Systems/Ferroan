@@ -50,10 +50,21 @@
 //! [`load_iar_command`] runs the whole command: the user lookup and password
 //! check, the archive walk ([`load`]), and the loaded event's log lines.
 //! [`load_iar`] runs the walk alone, as `InventoryArchiveReadRequest` does
-//! without a module. The inventory service and the account and authentication
-//! services arrive as [`IarInventory`] and [`IarAccounts`]; the pin's
-//! `UpdateClientWithLoadedNodes` viewer push is a later row, and the report
-//! carries [`IarReport::loaded_nodes`] for it.
+//! without a module, and [`open_load_path`] resolves the command's load path
+//! as `ArchiveHelpers.GetStream` does: a local file, an `http`/`https` fetch
+//! under the `iar.fetch-bytes` cap, and the bare-path shapes through the
+//! .NET `Uri` rules the recorded sources pin. The inventory service and the
+//! account and authentication services arrive as [`IarInventory`] and
+//! [`IarAccounts`]; the report carries [`IarReport::loaded_nodes`] for the
+//! viewer push.
+//!
+//! Q683's client update rides those nodes: [`folder_packets`] and
+//! [`item_event`] are the payloads `UpdateClientWithLoadedNodes` sends a
+//! logged-in owner — the folder walk's bulk-update packets and the item
+//! event the caps queue — byte-replayed against the Pin10 recordings, and
+//! the region's `iar_drive` gates the push on the owner's seat and reads
+//! the nodes back through the inventory service. The console command's
+//! wiring is the later row.
 //!
 //! Q682 places folders and items and stores no asset body: the `assets/`
 //! members run through the order checks and the path analysis, and the
@@ -73,6 +84,7 @@ mod items;
 mod load;
 mod ospa;
 mod path;
+mod push;
 mod source;
 
 #[cfg(test)]
@@ -81,6 +93,9 @@ mod replay;
 mod testrig;
 
 pub use console::{DEFAULT_LOAD_PATH, LoadIarCommand, LoadIarParse, USAGE, parse_load_iar};
+pub use push::{
+    FolderContents, IarFolderContents, PushFolder, PushItem, folder_packets, item_event,
+};
 pub use source::{FetchError, FetchReply, IarFetch, MAX_FETCH_BYTES, SourceError, open_load_path};
 
 use md5::{Digest, Md5};

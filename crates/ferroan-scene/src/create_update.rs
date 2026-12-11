@@ -102,14 +102,14 @@ use uuid::Uuid;
 
 /// `FULL_MASK_PERMISSIONS` (`LLClientView.cs` 2869): the four permission
 /// arguments the CRC call site passes.
-const FULL_MASK_PERMISSIONS: u32 = 0x7fff_ffff;
+pub(crate) const FULL_MASK_PERMISSIONS: u32 = 0x7fff_ffff;
 /// The CRC call site's fixed creation date and sale price
 /// (`LLClientView.cs` 2909–2915). Its sale type is 0, so the
 /// `(uint)saleType * 0x07073096` term stays zero and is not carried.
 const CRC_CREATION_DATE: u32 = 1000;
 const CRC_SALE_PRICE: u32 = 100;
 /// `LLClientView.cs` 2905: `Flags = Item.Flags & 0x2000ff`.
-const WIRE_FLAGS_MASK: u32 = 0x0020_00ff;
+pub(crate) const WIRE_FLAGS_MASK: u32 = 0x0020_00ff;
 /// `Util.StringToBytes256` (`Util.cs` 2880–2883): `Utils.StringToBytes` with
 /// a maximum that includes the terminator, so the text holds 254 bytes.
 const TEXT_MAX_WITH_NUL: usize = 255;
@@ -238,6 +238,36 @@ pub(crate) fn inventory_crc(
     item_id: Uuid,
     folder_id: Uuid,
 ) -> u32 {
+    inventory_crc_with_mask(
+        FULL_MASK_PERMISSIONS,
+        inv_type,
+        type_,
+        asset_id,
+        group_id,
+        owner_id,
+        creator_id,
+        item_id,
+        folder_id,
+    )
+}
+
+/// [`inventory_crc`] with the permission mask left to the caller: the
+/// bulk-update packet's `GenerateBulkUpdateItemDataBlock` (Q683) passes
+/// `(uint)PermissionMask.All` like this call site, but the bulk-update
+/// event's own `FULL_MASK_PERMISSIONS` constant (`EventQueueGetHandlers.cs`
+/// 468) is `0x7ffffff` — seven digits, one short of the packet path's eight.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn inventory_crc_with_mask(
+    mask: u32,
+    inv_type: i8,
+    type_: i8,
+    asset_id: Uuid,
+    group_id: Uuid,
+    owner_id: Uuid,
+    creator_id: Uuid,
+    item_id: Uuid,
+    folder_id: Uuid,
+) -> u32 {
     let mut crc = 0u32;
     // The ids: asset, folder, item, creator, owner, group.
     crc = crc.wrapping_add(uuid_crc(asset_id));
@@ -246,12 +276,12 @@ pub(crate) fn inventory_crc(
     crc = crc.wrapping_add(uuid_crc(creator_id));
     crc = crc.wrapping_add(uuid_crc(owner_id));
     crc = crc.wrapping_add(uuid_crc(group_id));
-    // The four permission arguments, all the full mask at this call site:
-    // owner, next owner, everyone, group.
-    crc = crc.wrapping_add(FULL_MASK_PERMISSIONS);
-    crc = crc.wrapping_add(FULL_MASK_PERMISSIONS);
-    crc = crc.wrapping_add(FULL_MASK_PERMISSIONS);
-    crc = crc.wrapping_add(FULL_MASK_PERMISSIONS);
+    // The four permission arguments, all the caller's mask: owner, next
+    // owner, everyone, group.
+    crc = crc.wrapping_add(mask);
+    crc = crc.wrapping_add(mask);
+    crc = crc.wrapping_add(mask);
+    crc = crc.wrapping_add(mask);
     // Flags 1, the two type bytes sign-extended as C# casts them, then the
     // date and the price.
     crc = crc.wrapping_add(1);
@@ -289,6 +319,13 @@ pub(crate) fn uuid_crc(id: Uuid) -> u32 {
 /// `frame.rs`'s `message_field` ports for the chat fields; the limit id here
 /// is this packet's own (`object.create-update-text`).
 fn text_field(text: &str) -> Vec<u8> {
+    text_field_with(text, OBJECT_CREATE_UPDATE_TEXT, "create-update")
+}
+
+/// [`text_field`] with the reporting id and route left to the caller: the
+/// bulk-update packet (Q683) cuts its names and descriptions with the same
+/// conversion and reports under its own limit id.
+pub(crate) fn text_field_with(text: &str, id: &'static str, route: &'static str) -> Vec<u8> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -309,12 +346,12 @@ fn text_field(text: &str) -> Vec<u8> {
     }
     if cut {
         hit(&Hit {
-            id: OBJECT_CREATE_UPDATE_TEXT,
+            id,
             kind: Kind::Hard,
             configured: TEXT_MAX_WITH_NUL as u64,
             observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
             action: Action::Truncate,
-            route: "create-update",
+            route,
             agent_id: None,
         });
     }
