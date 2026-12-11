@@ -921,11 +921,11 @@ fn blocked_order(state: &State) -> Vec<String> {
         .collect()
 }
 
-/// The three ways an agent leaves the enumeration: a queue that has drained,
-/// a circuit that has gone away with its queue still full, and one that is
-/// simply still working (MapBlocksProcess 1010-1033, `ClientLoggedOut`
-/// 330-340). The last two are both removals the worker cannot answer for, so
-/// both take the queue with them on the pass that notices.
+/// What one pass does to each kind of agent: a queue that has drained is
+/// removed even with its circuit still open (MapBlocksProcess 1017-1018,
+/// removed at 1030-1031), a circuit that has gone away takes its queue with
+/// it as `ClientLoggedOut` (330-340) takes `m_mapBlockRequests`, and one that
+/// is still working keeps its place and its next request (1010-1033).
 #[test]
 fn a_pass_takes_one_request_per_agent_and_prunes_the_drained() {
     let mut state = empty();
@@ -933,8 +933,9 @@ fn a_pass_takes_one_request_per_agent_and_prunes_the_drained() {
     let second = Uuid::from_u128(2);
     let now = Instant::now();
     // Two live circuits, so the pass has something it can answer for. Both
-    // receivers are held to the end of the test: a closed one removes the
-    // agent, which is the third case below rather than the first.
+    // receivers are held to the end of the test: the drained removal below
+    // must happen with the circuit still open, and the closed one below is
+    // the third case.
     let (first_tx, _first_rx) = mpsc::channel(1);
     let (second_tx, _second_rx) = mpsc::channel(1);
     assert_eq!(
@@ -961,16 +962,16 @@ fn a_pass_takes_one_request_per_agent_and_prunes_the_drained() {
     assert_eq!(queued(&state, first), 1);
     assert_eq!(queued(&state, second), 0, "one request each");
 
-    // The second agent's queue has drained, so this pass removes it:
-    // `MapBlocksProcess` adds an agent to `toRemove` when its queue is empty
-    // (1017-1018) and removes it at 1030-1031. The first still holds a request
-    // and a live channel, and stays.
-    state.agents.get_mut(&second).expect("an agent").replies = None;
+    // The second agent's queue has drained, so this pass removes it even with
+    // its circuit still open: `MapBlocksProcess` adds an agent to `toRemove`
+    // when its queue is empty (1017-1018) and removes it at 1030-1031, and
+    // both receivers are held above. The first still holds a request and
+    // stays.
     let pass = state.drain_pass();
     assert_eq!(pass, vec![(first, request(2, 2, 0))]);
     assert!(
         !state.agents.contains_key(&second),
-        "a drained agent with no channel is removed"
+        "a drained agent is removed with its circuit still open"
     );
     assert!(!state.order.contains(&second));
     assert!(

@@ -674,12 +674,12 @@ fn release(state: &mut State, agent: Uuid) {
 
 impl State {
     /// One pass of `MapBlocksProcess` (992-1050): one request per agent, in
-    /// order, and every agent the worker cannot answer is removed with its
-    /// queue. The pin removes an agent twice over: when its queue has drained
-    /// (1017-1018, removed at 1030-1031) and when its client logs out
-    /// (`ClientLoggedOut` 330-340, which takes `m_mapBlockRequests` with it).
-    /// A circuit whose receiver is gone is the second, so its queue goes with
-    /// it on that pass rather than after it.
+    /// order, and the pass retires every agent it does not dequeue for. The
+    /// pin removes an agent twice over: when its queue has drained (1017-1018,
+    /// removed at 1030-1031), whether or not its circuit is open, and when its
+    /// client logs out (`ClientLoggedOut` 330-340, which takes
+    /// `m_mapBlockRequests` with it). A circuit whose receiver is gone is the
+    /// second, so its queue goes with it on that pass rather than after it.
     fn drain_pass(&mut self) -> Vec<(Uuid, MapBlockRequestData)> {
         let mut run = Vec::new();
         let mut remove = Vec::new();
@@ -702,6 +702,12 @@ impl State {
             }
             if let Some(request) = agent_state.queue.pop_front() {
                 run.push((agent, request));
+            } else {
+                // The pin's `toRemove` takes every agent whose queue is empty,
+                // circuit open or not (1017-1018, removed at 1030-1031), so the
+                // entry cycles with the requests: an agent that asks again is
+                // enrolled at the end afresh, as a re-added dictionary key is.
+                remove.push(agent);
             }
         }
         for agent in remove {
