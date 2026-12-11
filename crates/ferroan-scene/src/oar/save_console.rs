@@ -49,11 +49,14 @@
 //!
 //! `-profile` takes a value, writes its warning and does nothing else. The three
 //! options P5.63a and P5.64 read — `home`, `publish` and `perm` — are parsed into
-//! the dictionary as the handler builds it; this row's writer reads only
-//! `--noassets` and `--all`. The overwrite check the handler comments out is not
-//! here, so an existing file is truncated.
+//! the dictionary as the handler builds it. P5.63 (Q676) reads `--noassets` and
+//! `--all`; P5.63a (Q677) reads `home` and `publish` through
+//! [`SaveOarOptions::object_xml_options`], which is the form the object writer
+//! takes them in, and P5.64 reads `perm`. The overwrite check the handler
+//! comments out is not here, so an existing file is truncated.
 
 use super::console::{DEFAULT_PATH, option_parts};
+use crate::xml::ObjectXmlOptions;
 
 /// `Console.WriteLine`'s text for `-profile`, leading and trailing line feeds
 /// included.
@@ -103,6 +106,23 @@ pub struct SaveOarOptions {
     pub all: bool,
     /// The console lines the command wrote, in order.
     pub notices: Vec<String>,
+}
+
+impl SaveOarOptions {
+    /// The two options this line's `--publish` and `-home` set, in the form the
+    /// object writer reads them: `SceneObjectSerializer.SOPToXml2` takes the same
+    /// dictionary `ArchiveWriteRequest` was handed, and reads `wipe-owners` at
+    /// 1718–1727 and `home` at 1652–1658.
+    ///
+    /// The other fields are not here. `--perm` filters which objects a save
+    /// writes and never reaches a document, `--all` and `--noassets` are the
+    /// archive's own, and `-profile` does nothing.
+    pub fn object_xml_options(&self) -> ObjectXmlOptions {
+        ObjectXmlOptions {
+            wipe_owners: self.wipe_owners,
+            home: self.home.clone(),
+        }
+    }
 }
 
 /// What the console command does with one already-split line.
@@ -270,6 +290,33 @@ fn apply(options: &mut SaveOarOptions, value: SaveValue, raw: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::objects::ObjectGroup;
+    use crate::xml::{CreatorNames, blank_part, to_xml2_with};
+    use uuid::Uuid;
+
+    const CREATOR: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const PART: &str = "66666666-6666-4666-8666-666666666666";
+    const GROUP: &str = "11111111-1111-4111-8111-111111111111";
+    const OWNER: &str = "22222222-2222-4222-8222-222222222222";
+    const LAST: &str = "33333333-3333-4333-8333-333333333333";
+    const REZZER: &str = "44444444-4444-4444-8444-444444444444";
+    const ZERO: &str = "00000000-0000-0000-0000-000000000000";
+    const HOME: &str = "https://grid.example/agent/";
+
+    fn id(text: &str) -> Uuid {
+        Uuid::parse_str(text).unwrap()
+    }
+
+    struct Names(Vec<(Uuid, String)>);
+
+    impl CreatorNames for Names {
+        fn user_name(&self, lookup: Uuid) -> Option<String> {
+            self.0
+                .iter()
+                .find(|(known, _)| *known == lookup)
+                .map(|(_, name)| name.clone())
+        }
+    }
 
     fn ready(args: &[&str]) -> SaveOarOptions {
         match parse_save_oar(args) {
@@ -414,5 +461,97 @@ mod tests {
     fn a_colon_separates_a_value_as_the_equals_sign_does() {
         let options = ready(&["save", "oar", "--home:Isle"]);
         assert_eq!(options.home.as_deref(), Some("Isle"));
+    }
+
+    /// The seam Q677 lands, driven from the console line: a parsed `--publish`
+    /// and `-home` reach the object writer's document, and [`SaveOarOptions::object_xml_options`]
+    /// carries both fields rather than one.
+    ///
+    /// [`crate::oar::save_oar`] takes an `objects/` member body from its caller
+    /// and that caller is P5.64's, so the real path as far as this row goes ends
+    /// at the writer. The document's own content is compared against the pin in
+    /// `crates/ferroan-scene/src/xml.rs`; what this test adds is that the parse
+    /// feeds it.
+    #[test]
+    fn the_parsed_line_reaches_the_object_writer() {
+        let mut part = blank_part();
+        part.uuid = id(PART);
+        part.creator_id = CREATOR.to_owned();
+        part.group_id = id(GROUP);
+        part.owner_id = id(OWNER);
+        part.last_owner_id = id(LAST);
+        part.rezzer_id = id(REZZER);
+        let group = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let names = Names(vec![(id(CREATOR), "Resident One".to_owned())]);
+
+        // A bare line is the empty dictionary: the owners stay and no creator
+        // data is built, whatever names the writer is handed.
+        let written = to_xml2_with(
+            &group,
+            &ready(&["save", "oar"]).object_xml_options(),
+            &names,
+        );
+        assert!(
+            written.contains(&format!("<GroupID><UUID>{GROUP}</UUID></GroupID>")),
+            "a bare line changed an owner: {written}"
+        );
+        assert!(
+            !written.contains("<CreatorData>"),
+            "a bare line built creator data: {written}"
+        );
+
+        // `--publish` zeroes the four owners and builds nothing.
+        let published = ready(&["save", "oar", "--publish"]).object_xml_options();
+        assert!(published.wipe_owners, "--publish did not reach the writer");
+        assert_eq!(published.home, None, "--publish set a home");
+        let written = to_xml2_with(&group, &published, &names);
+        for name in ["GroupID", "OwnerID", "LastOwnerID", "RezzerID"] {
+            assert!(
+                written.contains(&format!("<{name}><UUID>{ZERO}</UUID></{name}>")),
+                "--publish did not zero {name}: {written}"
+            );
+        }
+        assert!(
+            written.contains(&format!("<CreatorID><UUID>{CREATOR}</UUID></CreatorID>")),
+            "--publish zeroed the creator: {written}"
+        );
+        assert!(
+            !written.contains("<CreatorData>"),
+            "--publish built creator data: {written}"
+        );
+
+        // `-h` builds the creator data and changes no owner.
+        let home = ready(&["save", "oar", "-h", HOME]).object_xml_options();
+        assert!(!home.wipe_owners, "-h set wipe-owners");
+        assert_eq!(
+            home.home.as_deref(),
+            Some(HOME),
+            "-h did not reach the writer"
+        );
+        let written = to_xml2_with(&group, &home, &names);
+        assert!(
+            written.contains(&format!("<CreatorData>{HOME};Resident One</CreatorData>")),
+            "-h did not write the creator data the pin writes: {written}"
+        );
+        assert!(
+            written.contains(&format!("<GroupID><UUID>{GROUP}</UUID></GroupID>")),
+            "-h changed an owner: {written}"
+        );
+
+        // Both on one line do both.
+        let both = ready(&["save", "oar", "--publish", "--home", HOME]).object_xml_options();
+        let written = to_xml2_with(&group, &both, &names);
+        assert!(
+            written.contains(&format!("<CreatorData>{HOME};Resident One</CreatorData>")),
+            "the two options did not both reach the writer: {written}"
+        );
+        assert!(
+            written.contains(&format!("<OwnerID><UUID>{ZERO}</UUID></OwnerID>")),
+            "the two options did not both reach the writer: {written}"
+        );
     }
 }
