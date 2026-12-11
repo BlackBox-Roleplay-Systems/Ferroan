@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Robust status forms and the Prometheus listener.
 //!
@@ -25,7 +25,8 @@ use axum::routing::get;
 use axum::{Router, middleware};
 use ferroan_config::Config;
 use ferroan_services::{
-    AccountHttp, AgentPreferencesHttp, AliasHttp, AssetHttp, AuthHttp, AvatarHttp, GridUserHttp,
+    AccountHttp, AgentPreferencesHttp, AliasHttp, AssetHttp, AuthHttp, AvatarHttp, EstateHttp,
+    ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, InventoryHttp, MuteListHttp,
     OfflineImHttp, PresenceHttp,
 };
 
@@ -79,6 +80,13 @@ pub struct Pools {
     presence: Option<PresenceHttp>,
     agentprefs: Option<AgentPreferencesHttp>,
     offlineim: Option<OfflineImHttp>,
+    friends: Option<FriendsHttp>,
+    inventory: Option<InventoryHttp>,
+    mutelist: Option<MuteListHttp>,
+    estate: Option<EstateHttp>,
+    experience: Option<ExperienceHttp>,
+    grid: Option<GridHttp>,
+    groups: Option<GroupsHttp>,
 }
 
 impl Pools {
@@ -124,6 +132,41 @@ impl Pools {
 
     pub fn offlineim(mut self, http: OfflineImHttp) -> Self {
         self.offlineim = Some(http);
+        self
+    }
+
+    pub fn friends(mut self, http: FriendsHttp) -> Self {
+        self.friends = Some(http);
+        self
+    }
+
+    pub fn inventory(mut self, http: InventoryHttp) -> Self {
+        self.inventory = Some(http);
+        self
+    }
+
+    pub fn mutelist(mut self, http: MuteListHttp) -> Self {
+        self.mutelist = Some(http);
+        self
+    }
+
+    pub fn estate(mut self, http: EstateHttp) -> Self {
+        self.estate = Some(http);
+        self
+    }
+
+    pub fn experience(mut self, http: ExperienceHttp) -> Self {
+        self.experience = Some(http);
+        self
+    }
+
+    pub fn grid(mut self, http: GridHttp) -> Self {
+        self.grid = Some(http);
+        self
+    }
+
+    pub fn groups(mut self, http: GroupsHttp) -> Self {
+        self.groups = Some(http);
         self
     }
 }
@@ -194,6 +237,43 @@ impl RobustMeters {
                     .offlineim
                     .as_ref()
                     .map(OfflineImHttp::pool_occupancy),
+            ),
+            (
+                "friends",
+                self.pools.friends.as_ref().map(FriendsHttp::pool_occupancy),
+            ),
+            (
+                "inventory",
+                self.pools
+                    .inventory
+                    .as_ref()
+                    .map(InventoryHttp::pool_occupancy),
+            ),
+            (
+                "mutelist",
+                self.pools
+                    .mutelist
+                    .as_ref()
+                    .map(MuteListHttp::pool_occupancy),
+            ),
+            (
+                "estate",
+                self.pools.estate.as_ref().map(EstateHttp::pool_occupancy),
+            ),
+            (
+                "experience",
+                self.pools
+                    .experience
+                    .as_ref()
+                    .map(ExperienceHttp::pool_occupancy),
+            ),
+            (
+                "grid",
+                self.pools.grid.as_ref().map(GridHttp::pool_occupancy),
+            ),
+            (
+                "groups",
+                self.pools.groups.as_ref().map(GroupsHttp::pool_occupancy),
             ),
         ] {
             match http {
@@ -561,6 +641,50 @@ fn prometheus(meters: &RobustMeters) -> String {
                 .offlineim
                 .as_ref()
                 .map(OfflineImHttp::pool_occupancy),
+        ),
+        (
+            "friends",
+            meters
+                .pools
+                .friends
+                .as_ref()
+                .map(FriendsHttp::pool_occupancy),
+        ),
+        (
+            "inventory",
+            meters
+                .pools
+                .inventory
+                .as_ref()
+                .map(InventoryHttp::pool_occupancy),
+        ),
+        (
+            "mutelist",
+            meters
+                .pools
+                .mutelist
+                .as_ref()
+                .map(MuteListHttp::pool_occupancy),
+        ),
+        (
+            "estate",
+            meters.pools.estate.as_ref().map(EstateHttp::pool_occupancy),
+        ),
+        (
+            "experience",
+            meters
+                .pools
+                .experience
+                .as_ref()
+                .map(ExperienceHttp::pool_occupancy),
+        ),
+        (
+            "grid",
+            meters.pools.grid.as_ref().map(GridHttp::pool_occupancy),
+        ),
+        (
+            "groups",
+            meters.pools.groups.as_ref().map(GroupsHttp::pool_occupancy),
         ),
     ] {
         if let Some((open, idle)) = http {

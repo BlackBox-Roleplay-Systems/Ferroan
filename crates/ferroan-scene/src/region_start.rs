@@ -96,7 +96,7 @@
 // rule follow the scheduler; `ScriptMayRunHere` follows the engine. The C#
 // sources are not copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! One loaded prim's LSL item at a fresh region start.
 //!
@@ -118,10 +118,13 @@
 //! Phase 5 supplies parcel script rules, the caller passes the parcel
 //! answer; the region's default is that the parcel allows the script.
 
-use ferroan_scripting::{CHANGED_REGION_START, HostSay, RegionSink, RegionStart, ScriptThread};
+use ferroan_scripting::{
+    CHANGED_REGION_START, EngineLayout, HostSay, Refusal, RegionSink, RegionStart, ScheduleError,
+    ScriptThread, StartRouting,
+};
 use uuid::Uuid;
 
-use crate::objects::ObjectGroup;
+use crate::objects::{InventoryItem, ObjectGroup};
 
 /// `InventoryType.LSL` (`OpenMetaverse.Types/Enums.cs`): the only item type
 /// a region start offers. The fixture `fixtures/region-start/start.txt`
@@ -194,6 +197,14 @@ pub enum RegionScriptOutcome {
     /// The frame or the script thread refused the start: no script thread,
     /// an oversize source, or an engine refusal. The text is the reason.
     Refused(String),
+    /// A script only YEngine can compile: the region routes the item to
+    /// YEngine (`ResolveScriptEngine` over the item's flags, its source and
+    /// the region's engine layout) and the compile refused it. The script is
+    /// not started and nothing is held; the script thread already reported
+    /// the part, the item and the reason once under `script.yengine-only`
+    /// (D125). The operator keeps that object on a C# region until it is
+    /// ported.
+    YEngineOnly(Refusal),
 }
 
 impl RegionScriptOutcome {
@@ -218,47 +229,77 @@ impl RegionScriptOutcome {
     }
 }
 
-/// Run one item's fresh region start on the region's script thread. The
-/// change is `CHANGED_REGION_START`, and `parcel_allows` is the parcel's
-/// answer: false runs nothing, then or later, and keeps the events queued,
-/// as `PauseForParcel` does at the pin. `sink` takes every drive's says on
-/// the script thread; it must not wait on the frame, which waits here for
-/// the reply.
-pub(crate) fn decide(
+/// Run one item's fresh region start on the region's script thread without
+/// waiting for it: `done` receives the outcome on the script thread when the
+/// start ran or was refused (Q432c). The change is `CHANGED_REGION_START`,
+/// and `parcel_allows` is the parcel's answer: false runs nothing, then or
+/// later, and keeps the events queued, as `PauseForParcel` does at the pin.
+/// `sink` takes every drive's says on the script thread; it must not wait on
+/// the frame.
+///
+/// The frame answers its own request loop while a start runs, so a
+/// `state_entry` that makes a scene call is answered instead of the frame
+/// waiting here for the reply it would need to answer with (D39: the frame
+/// owns scene state, and the scene call waits on the frame). The caller
+/// answers its own hold when this call is `Err`: the admission was refused
+/// before the command was queued (an oversize source, a full queue, a
+/// stopped thread), `done` does not run, and the refusal is the outcome.
+///
+/// `flags` are the stored item's flags and `layout` the region's engine
+/// layout: the pin resolves the engine for each item it starts
+/// (`SceneObjectPartInventory.cs` 551-553). A compile refusal on a script
+/// the region routes to YEngine is [`RegionScriptOutcome::YEngineOnly`];
+/// every other failure is [`RegionScriptOutcome::Refused`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decide_async(
     thread: &ScriptThread,
     item: RegionScriptItem,
     source: &[u8],
     parcel_allows: bool,
     sink: RegionSink,
-) -> RegionScriptOutcome {
-    match thread.region_start(
+    flags: u32,
+    layout: EngineLayout,
+    done: Box<dyn FnOnce(RegionScriptOutcome) + Send>,
+) -> Result<(), ScheduleError> {
+    let routing = StartRouting {
+        object: item.part_id,
+        flags,
+        layout,
+    };
+    thread.region_start_async(
         item.item_id,
         item.asset_id,
         source,
         CHANGED_REGION_START,
         parcel_allows,
         sink,
-    ) {
-        Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),
-        Err(error) => RegionScriptOutcome::Refused(error.to_string()),
-    }
+        routing,
+        Box::new(move |start| {
+            let outcome = match start {
+                Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),
+                Err(ScheduleError::Refused(refusal)) => RegionScriptOutcome::YEngineOnly(refusal),
+                Err(error) => RegionScriptOutcome::Refused(error.to_string()),
+            };
+            done(outcome);
+        }),
+    )
 }
 
-/// The stored item's current `ScriptRunning` flag, as the frame sees it:
-/// `Some(running)` when the part and the item are still stored, `None`
-/// when either is gone. A fresh start does not start an item whose flag
-/// is off.
-pub(crate) fn item_state(groups: &[ObjectGroup], part_id: Uuid, item_id: Uuid) -> Option<bool> {
+/// The stored item, as the frame sees it now: `Some` when the part and the
+/// item are still stored, `None` when either is gone. A fresh start does
+/// not start an item whose `ScriptRunning` flag is off, and it reads the
+/// item's flags for the engine routing.
+pub(crate) fn stored_item(
+    groups: &[ObjectGroup],
+    part_id: Uuid,
+    item_id: Uuid,
+) -> Option<&InventoryItem> {
     for group in groups {
         for part in &group.parts {
             if part.uuid != part_id {
                 continue;
             }
-            return part
-                .items
-                .iter()
-                .find(|item| item.item_id == item_id)
-                .map(|item| item.running);
+            return part.items.iter().find(|item| item.item_id == item_id);
         }
     }
     None
@@ -296,6 +337,9 @@ mod tests {
             sleep: 0.0,
             finished: false,
             paused: true,
+            ran: Vec::new(),
+            head_outcome: ferroan_scripting::HeadOutcome::Stays,
+            timer_request: None,
         };
         assert_eq!(
             RegionScriptOutcome::from_start(start, false),
@@ -321,8 +365,10 @@ mod tests {
         }];
         let part_id = groups[0].parts[0].uuid;
         let item_id = groups[0].parts[0].items[0].item_id;
-        assert_eq!(item_state(&groups, part_id, item_id), Some(true));
-        assert_eq!(item_state(&groups, Uuid::nil(), item_id), None);
-        assert_eq!(item_state(&groups, part_id, Uuid::nil()), None);
+        let found = stored_item(&groups, part_id, item_id).map(|item| item.item_id);
+        assert_eq!(found, Some(item_id));
+        assert!(stored_item(&groups, part_id, item_id).unwrap().running);
+        assert!(stored_item(&groups, Uuid::nil(), item_id).is_none());
+        assert!(stored_item(&groups, part_id, Uuid::nil()).is_none());
     }
 }
