@@ -409,6 +409,14 @@ pub fn attach(app: Router, config: &RegionConfig, simulation: &SimulationState) 
 /// binary calls and reads the map back, rather than reading the decision as a
 /// pure function and leaving the wiring to the eye.
 ///
+/// The decision and the write take the features lock in two acquisitions, as
+/// the pin's check (`TryGetOpenSimExtraFeature`, 186–187) and its write
+/// (`AddOpenSimExtraFeature`, 188) each take the features module's lock.
+/// `serve` is the only caller and runs it once at startup, so no two
+/// publications race; a second call leaves what the first published, as the
+/// test below asserts, and one lock across both would make Ferroan atomic
+/// where the pin is not.
+///
 /// Ferroan's region reads no grid info, so `SceneGridInfo.EconomyURL` — the
 /// guard at 181 — has no source here and the call passes none. That branch is
 /// measured by the oracle's `feature-grid-economy-url` case and covered by the
@@ -490,7 +498,7 @@ mod tests {
         let simulation = state(&config);
         assert_eq!(published(&simulation), None, "a fresh region holds no key");
         publish_currency_base_uri(&config, &simulation);
-        // `config.rs` 441 builds the URI the pin's `RegionInfo.ServerURI`
+        // `config.rs` 450 builds the URI the pin's `RegionInfo.ServerURI`
         // getter builds, trailing slash included, so the published value is
         // that URI and not a second slash appended to it.
         assert_eq!(
