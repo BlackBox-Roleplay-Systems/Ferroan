@@ -965,6 +965,13 @@ enum Request {
         fly_slow: bool,
         reply: oneshot::Sender<()>,
     },
+    /// `Scene.LegacySitOffsets` (`Scene.cs` 236, `[Startup] LegacySitOffsets`,
+    /// checked by the region's config): the seated pose lifts the seat by the
+    /// fixed 0.05 with it, or by the avatar's height times 0.02638 without.
+    LegacySitOffsets {
+        legacy_sit_offsets: bool,
+        reply: oneshot::Sender<()>,
+    },
     /// `Scene.m_useTrashOnDelete` (`Scene.cs` 272, `[Startup] UseTrashOnDelete`).
     UseTrashOnDelete {
         use_trash: bool,
@@ -1546,9 +1553,9 @@ struct Scene {
     /// `ScenePresence.LegacySitOffsets` (182), read from the scene at 1205: the
     /// legacy sit pose lifts the seat by a fixed 0.05, the other by the avatar's
     /// height. The pin reads `[Startup] LegacySitOffsets` into its scene field
-    /// (`Scene.cs` 985) over a true default (236); no region installs a stored
-    /// value here yet, so this holds the shipped default, and a region setting
-    /// the key false gets the pin's non-legacy lift and not this (D204).
+    /// (`Scene.cs` 985) over a true default (236), and the region installs the
+    /// configured value here before logins (`set_legacy_sit_offsets`), the
+    /// shape the `fly_slow` flag rides; `seat_avatar` reads it at the seat.
     legacy_sit_offsets: bool,
     /// Each part UUID whose sit target an avatar claimed
     /// (`SceneObjectPart.SitTargetAvatar`, set by `AddSittingAvatar`
@@ -2291,6 +2298,26 @@ impl TerrainFrame {
     pub fn set_fly_slow(&self, fly_slow: bool) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::FlySlow { fly_slow, reply })?;
+        Ok(answer)
+    }
+
+    /// `Scene.LegacySitOffsets`: `startupConfig.GetBoolean("LegacySitOffsets",
+    /// LegacySitOffsets)` (`Scene.cs` 985) over the true field default (236),
+    /// as `RegionConfig` checked it. The seated pose then lifts the seat by the
+    /// fixed 0.05 with it, or by the avatar's height times 0.02638 without
+    /// (`ScenePresence.cs` 3835-3897). The region calls this once at startup,
+    /// before logins — the pin copies the scene's value into each presence at
+    /// its login (`ScenePresence.cs` 1205) — and it is true until then, the
+    /// field default.
+    pub fn set_legacy_sit_offsets(
+        &self,
+        legacy_sit_offsets: bool,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::LegacySitOffsets {
+            legacy_sit_offsets,
+            reply,
+        })?;
         Ok(answer)
     }
 
@@ -4461,6 +4488,16 @@ fn answer(
             for avatar in scene.presences.values_mut() {
                 avatar.body.set_fly_slow(fly_slow);
             }
+            let _ = reply.send(());
+        }
+        Request::LegacySitOffsets {
+            legacy_sit_offsets,
+            reply,
+        } => {
+            // No per-presence copy to update: the region installs this before
+            // logins and `seat_avatar` reads the scene's value at the seat,
+            // which is the pin's per-presence copy taken at login (1205).
+            scene.legacy_sit_offsets = legacy_sit_offsets;
             let _ = reply.send(());
         }
         Request::UseTrashOnDelete { use_trash, reply } => {
@@ -13532,6 +13569,131 @@ mod tests {
             feed.take_avatar_packets(usize::MAX).is_empty(),
             "the confirmation after the seat sends nothing"
         );
+    }
+
+    /// Q198a first-pass fix: a region that installs `LegacySitOffsets = false`
+    /// gets the pin's non-legacy seat lift — the avatar's height times 0.02638
+    /// added along the target's up axis (`ScenePresence.cs` 3868-3897) — where
+    /// the legacy pose subtracts the fixed 0.05 (3835-3867). The flag rides the
+    /// `fly_slow` install shape: the region's config reads
+    /// `[Startup] LegacySitOffsets` (`Scene.cs` 985 over the true default 236)
+    /// and the region installs it through this request before logins. The look
+    /// height is 1.9 (`look_of`), so the seat sits at
+    /// 1.0 + 1.9 × 0.02638 + 0.4 = 1.450122; a lost install leaves the flag at
+    /// its true default and this reads the legacy 1.35 the test above pins.
+    #[test]
+    fn a_region_setting_legacy_sit_offsets_false_gets_the_height_lift() {
+        let seat_uuid = Uuid::from_u128(0x7198_0005);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        // An explicit sit target one metre above the prim's centre, identity
+        // orientation, no range limit.
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7200);
+        let feed = open_stored_viewer(&mut scene, agent);
+        // The region's install, before the login: the request the configured
+        // value rides into the frame (`main.rs`'s `set_legacy_sit_offsets`).
+        let (reply, _installed) = pending();
+        assert!(answer(
+            Request::LegacySitOffsets {
+                legacy_sit_offsets: false,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let root_local = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        // The arrival's packets are not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+
+        // The response carries the prim's sit target as the legacy pose does:
+        // the flag moves the seat, not the response (the explicit branch,
+        // 3503-3507).
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the sit response, got {:?}", packets[0]);
+        };
+        assert_eq!(response.sit_object.id, seat_uuid);
+        assert_eq!(
+            response.sit_transform.sit_position.to_array(),
+            [0.0, 0.0, 1.0]
+        );
+
+        // The seated block: the non-legacy lift adds the avatar's height times
+        // 0.02638 along the target's up axis plus the 0.4 adjustment:
+        // 1.0 + 1.9 * 0.02638 + 0.4 = 1.450122 (3868-3897).
+        let AvatarPacket::Full(full) = &packets[1] else {
+            panic!("expected the seated block, got {:?}", packets[1]);
+        };
+        for (value, expected) in full.position.iter().zip([0.0, 0.0, 1.450122]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "seat offset {value}, expected {expected}"
+            );
+        }
+
+        // The seat state: the parent, the world position (the root plus the
+        // rotated offset, 814-818) and the claim on the part.
+        let avatar = scene.presences.get(&agent).unwrap();
+        let seat = avatar.seat.as_ref().expect("the avatar is seated");
+        assert_eq!(seat.part, seat_uuid);
+        assert_eq!(seat.root_local, root_local);
+        for (value, expected) in seat.offset.iter().zip([0.0, 0.0, 1.450122]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "seat offset {value}, expected {expected}"
+            );
+        }
+        for (value, expected) in avatar.pose.position.iter().zip([128.0, 128.0, 26.450122]) {
+            assert!(
+                (value - expected).abs() < 1.0e-3,
+                "world position {value}, expected {expected}"
+            );
+        }
+        assert!(avatar.body.sits_on_object());
+        assert!(scene.sit_claims.contains_key(&seat_uuid));
     }
 
     /// Q198a: a child agent that asks to sit gets the modal alert

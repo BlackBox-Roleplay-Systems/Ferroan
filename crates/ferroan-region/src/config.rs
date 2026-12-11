@@ -187,6 +187,12 @@ pub struct RegionConfig {
     /// A value other than true or false stops startup. The region passes
     /// this to the frame (`TerrainFrame::set_fly_slow`) before logins.
     pub fly_slow: bool,
+    /// `[Startup] LegacySitOffsets`: the seated pose lifts the seat by the
+    /// fixed 0.05 with it, or by the avatar's height times 0.02638 without.
+    /// True unless the ini says false — the pin's scene field default
+    /// (`Scene.cs` 236, read at 985). The region passes this to the frame
+    /// (`TerrainFrame::set_legacy_sit_offsets`) before logins.
+    pub legacy_sit_offsets: bool,
     /// `[Startup] UseSceneBackup`, `UpdateStorageEveryNFrames` and the two
     /// persistence windows. `PeriodicBackup` starts true. It is not an ini key.
     pub backup: ferroan_scene::BackupPolicy,
@@ -571,6 +577,7 @@ impl RegionConfig {
             circuit_throttle: circuit_throttle(server)?,
             login_connect_wait: login_connect_wait(server)?,
             fly_slow: boolean(server, "Startup", "enableflyslow")?,
+            legacy_sit_offsets: boolean_or(server, "Startup", "LegacySitOffsets", true)?,
             backup: backup_policy(server)?,
             channel_version: concat!("Ferroan ", env!("CARGO_PKG_VERSION")).to_owned(),
             region_secret: Uuid::new_v4(),
@@ -1755,6 +1762,22 @@ mod tests {
         server.set("Startup", "enableflyslow", "True");
         assert!(read(&server).unwrap().fly_slow);
         server.set("Startup", "enableflyslow", "maybe");
+        assert!(read(&server).is_err());
+    }
+
+    /// `[Startup] LegacySitOffsets` reads true unless the ini says false, the
+    /// pin's scene field default (`Scene.cs` 236, read at 985), and a value
+    /// other than true or false stops startup as the other boolean readers do.
+    #[test]
+    fn legacy_sit_offsets_is_read_from_startup_and_true_by_default() {
+        let mut server = server();
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        assert!(read(&server).unwrap().legacy_sit_offsets);
+        server.set("Startup", "LegacySitOffsets", "False");
+        assert!(!read(&server).unwrap().legacy_sit_offsets);
+        server.set("Startup", "LegacySitOffsets", "True");
+        assert!(read(&server).unwrap().legacy_sit_offsets);
+        server.set("Startup", "LegacySitOffsets", "maybe");
         assert!(read(&server).is_err());
     }
 

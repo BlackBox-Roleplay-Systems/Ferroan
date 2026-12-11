@@ -1190,6 +1190,16 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // `Scene.LegacySitOffsets` (`Scene.cs` 236, 985): the seated pose lift the
+    // region's config picks, installed before logins as the pin's `Initialise`
+    // runs before the first client and each presence copies the scene's value
+    // at its login (`ScenePresence.cs` 1205).
+    frame
+        .set_legacy_sit_offsets(config.legacy_sit_offsets)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame
         .set_use_trash_on_delete(config.use_trash_on_delete)
         .map_err(|error| RunError::Terrain(error.to_string()))?
