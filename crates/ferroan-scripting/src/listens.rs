@@ -2227,6 +2227,167 @@ could be what refuses it and the name check would show nothing"
         assert_eq!(sink.delivered.len(), 1, "region chat reached no listen");
     }
 
+    /// The reuse rule: Phlox's AddListener is "called with same filter
+    /// settings, return same handle" — an active listen of this script with
+    /// the same channel, host, key and ordinal-equal name and message comes
+    /// back with its handle, and the filters must be the same, not merely
+    /// overlapping (`PhloxListenManager.cs` 241–252). The handle returns
+    /// without a second registration, so the manager still holds one listen
+    /// and one channel-index entry, and a chat on the channel reaches it
+    /// once.
+    #[test]
+    fn the_same_filters_come_back_with_the_same_handle() {
+        let mut manager = ListenManager::new(ListenLimits::default());
+        let item = Uuid::from_u128(0xC00);
+        let host = Uuid::from_u128(0xD00);
+        let key = Uuid::from_u128(0xE00);
+        let first = manager.add(item, host, 5, "Named", key, "hello");
+        assert!(first > 0, "the first registration was refused");
+        let second = manager.add(item, host, 5, "Named", key, "hello");
+        assert_eq!(
+            second, first,
+            "the same filters did not come back with the same handle"
+        );
+        assert_eq!(
+            manager.listen_count(),
+            1,
+            "the reuse registered a second listen"
+        );
+        // The reused listen delivers once: the reuse added no second
+        // channel-index entry. The speaker is the listen's own key filter.
+        let mut sink = ReplaySink::new();
+        manager.deliver_chat(
+            &Chat {
+                kind: CHAT_SAY,
+                channel: 5,
+                speaker_name: "Named",
+                speaker_key: key,
+                message: "hello",
+                speaker_position: [0.0, 0.0, 0.0],
+            },
+            &|who| {
+                if who == host {
+                    Some([0.0_f32; 3])
+                } else {
+                    Some([1.0_f32; 3])
+                }
+            },
+            &mut sink,
+        );
+        assert_eq!(
+            sink.delivered.len(),
+            1,
+            "the reused listen delivered twice or not at all"
+        );
+        // The filters must be the same, not merely overlapping: a different
+        // channel, name, key or message is a new listen, not a reuse.
+        let other_channel = manager.add(item, host, 6, "Named", key, "hello");
+        assert!(
+            other_channel > 0 && other_channel != first,
+            "a different channel reused the handle"
+        );
+        let other_name = manager.add(item, host, 5, "Other", key, "hello");
+        assert!(
+            other_name > 0 && other_name != first,
+            "a different name reused the handle"
+        );
+        let other_key = manager.add(item, host, 5, "Named", Uuid::from_u128(0x1000), "hello");
+        assert!(
+            other_key > 0 && other_key != first,
+            "a different key reused the handle"
+        );
+        let other_msg = manager.add(item, host, 5, "Named", key, "world");
+        assert!(
+            other_msg > 0 && other_msg != first,
+            "a different message reused the handle"
+        );
+        assert_eq!(
+            manager.listen_count(),
+            5,
+            "the non-reused registrations changed the count"
+        );
+    }
+
+    /// The whisper and shout range arms: Phlox gives a Whisper the
+    /// `[Chat]` whisper_distance, a Say the say_distance and a Shout the
+    /// shout_distance (`PhloxListenManager.cs` 503–505), the code defaults
+    /// 10, 20 and 100 (180–182), and a speaker exactly at the range is not
+    /// heard — the `>=` on the squared distance (557), the row's rule. A
+    /// whisper inside the say range but outside the whisper range is not
+    /// heard; a shout beyond the shout range is not heard; and each arm
+    /// carries its own distance, so no arm can borrow another's.
+    #[test]
+    fn a_whisper_and_a_shout_carry_their_own_ranges() {
+        let mut manager = ListenManager::new(ListenLimits::default());
+        let item = Uuid::from_u128(0x1100);
+        let host = Uuid::from_u128(0x1200);
+        let speaker = Uuid::from_u128(0x1300);
+        assert!(manager.add(item, host, 7, "", Uuid::nil(), "") > 0);
+        // One delivery of one kind from one distance: heard or not.
+        let heard = |manager: &mut ListenManager, kind: u8, at: f32| -> bool {
+            let mut sink = ReplaySink::new();
+            let chat = Chat {
+                kind,
+                channel: 7,
+                speaker_name: "Named",
+                speaker_key: speaker,
+                message: "hello",
+                speaker_position: [at, 0.0, 0.0],
+            };
+            // The resolver knows both keys, as DeliverChat re-reads them:
+            // the listener's prim at the origin, the speaker at its distance.
+            let places = |who: Uuid| match who {
+                w if w == host => Some([0.0_f32; 3]),
+                w if w == speaker => Some([at, 0.0, 0.0]),
+                _ => None,
+            };
+            manager.deliver_chat(&chat, &places, &mut sink);
+            !sink.delivered.is_empty()
+        };
+        // The whisper arm: heard inside 10, not heard at 10, and not heard
+        // at 15 — inside the say range but outside the whisper range.
+        assert!(
+            heard(&mut manager, CHAT_WHISPER, 5.0),
+            "a whisper inside the whisper range was not heard"
+        );
+        assert!(
+            !heard(&mut manager, CHAT_WHISPER, 10.0),
+            "a speaker exactly at the whisper range was heard"
+        );
+        assert!(
+            !heard(&mut manager, CHAT_WHISPER, 15.0),
+            "a whisper inside the say range was heard"
+        );
+        // The say arm: heard inside 20, not heard at 20, and not heard at
+        // 50 — inside the shout range but outside the say range.
+        assert!(
+            heard(&mut manager, CHAT_SAY, 15.0),
+            "a say inside the say range was not heard"
+        );
+        assert!(
+            !heard(&mut manager, CHAT_SAY, 20.0),
+            "a speaker exactly at the say range was heard"
+        );
+        assert!(
+            !heard(&mut manager, CHAT_SAY, 50.0),
+            "a say inside the shout range was heard"
+        );
+        // The shout arm: heard inside 100, not heard at 100, and not heard
+        // at 150 — beyond the shout range.
+        assert!(
+            heard(&mut manager, CHAT_SHOUT, 50.0),
+            "a shout inside the shout range was not heard"
+        );
+        assert!(
+            !heard(&mut manager, CHAT_SHOUT, 100.0),
+            "a speaker exactly at the shout range was heard"
+        );
+        assert!(
+            !heard(&mut manager, CHAT_SHOUT, 150.0),
+            "a shout beyond the shout range was heard"
+        );
+    }
+
     /// The registration text bound: the pin caps no filter argument, and
     /// Ferroan refuses a longer one with -1 like a full cap, before the
     /// comparison and the copy, and reports it. A filter at the bound still
