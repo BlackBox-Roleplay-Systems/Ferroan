@@ -529,7 +529,7 @@ impl Remote {
     /// non-empty body that parses to nothing reaches `new ExperienceInfo(replyData)`
     /// at 226 and its `ContainsKey`-guarded constructor
     /// (`IExperienceService.cs` 68–90) answers a default info rather than a
-    /// throw; that departure is [D211](../../../docs/DECISIONS.md). The
+    /// throw; that departure is [D212](../../../docs/DECISIONS.md). The
     /// served handler cannot send such a body: 277–290 fill `result` with
     /// the info's ten keys or with a `failed` result, and 292 builds the
     /// reply from it.
