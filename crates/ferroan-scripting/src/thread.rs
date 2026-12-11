@@ -4424,6 +4424,76 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// The caps at their recorded sizes (Q443): docs/LIMITS.md's
+    /// `script.remote-data-post-bytes` row holds 64-byte keys and 8,192-byte
+    /// data, and this test pins those numbers by literal — a bound test
+    /// built from the constant itself follows the constant up and down and
+    /// kills no mutation of it. A post at a cap is accepted (the item is not
+    /// held, so the command loop drops it as the pin's pump drops an
+    /// unregistered item's post, `XmlRequest.cs` 121-126), and one byte past
+    /// each cap is refused on that cap's own text.
+    #[test]
+    fn the_remote_data_post_caps_hold_at_their_recorded_sizes() {
+        let mut thread = ScriptThread::start().unwrap();
+        for (channel, message_id, sdata) in [
+            (vec![b'a'; 64], b"msg".to_vec(), b"s".to_vec()),
+            (b"ch".to_vec(), vec![b'b'; 64], b"s".to_vec()),
+            (b"ch".to_vec(), b"msg".to_vec(), vec![b'c'; 8192]),
+        ] {
+            thread
+                .post_remote_data(
+                    item(245),
+                    RemoteDataPost {
+                        kind: 2,
+                        channel,
+                        message_id,
+                        idata: 0,
+                        sdata,
+                    },
+                )
+                .unwrap_or_else(|error| panic!("a post at the recorded cap was refused: {error}"));
+        }
+        for (channel, message_id, sdata, needle) in [
+            (
+                vec![b'a'; 65],
+                b"msg".to_vec(),
+                b"s".to_vec(),
+                "channel exceeds the cap",
+            ),
+            (
+                b"ch".to_vec(),
+                vec![b'b'; 65],
+                b"s".to_vec(),
+                "message id exceeds the cap",
+            ),
+            (
+                b"ch".to_vec(),
+                b"msg".to_vec(),
+                vec![b'c'; 8193],
+                "data exceeds the cap",
+            ),
+        ] {
+            let error = match thread.post_remote_data(
+                item(245),
+                RemoteDataPost {
+                    kind: 2,
+                    channel,
+                    message_id,
+                    idata: 0,
+                    sdata,
+                },
+            ) {
+                Ok(()) => panic!("the byte-past-cap post was accepted: the cap moved"),
+                Err(error) => error,
+            };
+            assert!(
+                matches!(&error, ScheduleError::Engine(text) if text.contains(needle)),
+                "the byte-past-cap post was not refused on its own cap: {error}"
+            );
+        }
+        thread.stop().unwrap();
+    }
+
     /// A posted `remote_data` event reaches the held session's handler with
     /// its arguments (Q443): the pin's pump posts the module's completed
     /// requests to the one script they are for (`XmlRequest.cs` 55-112 at
