@@ -580,6 +580,27 @@ fn quanta_call(expr: &str) -> String {
     out
 }
 
+/// The input elements the recorded expression's list literal carries, in order,
+/// with the quotes the recording's text carries stripped.
+///
+/// Stripping is what makes the comparison with `recorded_lines` possible: the
+/// expression writes `"x"` and the `R` rendering writes `x`, because `R` prints a
+/// string with `llList2String` and not with its own quoting.
+fn recorded_input(expr: &str) -> Vec<String> {
+    let open = expr
+        .find('[')
+        .expect("the case's expression carries no list");
+    let close = expr.find(']').expect("the case's list is not closed");
+    let body = &expr[open + 1..close];
+    assert!(
+        !body.contains('[') && !body.contains(']'),
+        "the recorded list nests, which this comparison does not handle: {expr}"
+    );
+    body.split(',')
+        .map(|part| part.trim().trim_matches('"').to_owned())
+        .collect()
+}
+
 /// The pin's answer for one case, as the lines the quanta script prints: the
 /// length the recording's `R` renderer stated, then every element it stated, in
 /// order.
@@ -641,9 +662,12 @@ fn recorded_lines(case: &Case) -> Vec<String> {
 /// `sort-cases.txt` and checks the recording's digest and its pin line, so this
 /// test is tied to the pin at run time the way every other test in this file is,
 /// and a recording that moves fails here rather than drifting out of step with
-/// it. The three cases are `QUANTA_CASES` and the keys they reach are asserted to
-/// be the three this row installs, one each, so the replay cannot quietly stop
-/// covering one of them while still passing every other assertion.
+/// it. The three cases are `QUANTA_CASES`, and two properties of them are asserted
+/// rather than assumed: the keys they reach are the three this row installs, one
+/// each, so the replay cannot quietly stop covering one of them; and each one's
+/// recorded answer differs from its own input order, so a body that returned its
+/// argument unchanged fails here instead of passing on a case that could not tell
+/// the two apart.
 #[test]
 fn a_quanta_script_sees_the_three_list_sorts() {
     let recording = sort_recording();
@@ -668,6 +692,23 @@ fn a_quanta_script_sees_the_three_list_sorts() {
         "the three cases do not reach the three keys this row installs"
     );
 
+    // Every case has to be one whose recorded answer is not its input's own order.
+    // A case that answered its own order would pass on a body that returned its
+    // argument unchanged, and the replay would then prove less than its name says.
+    // The generator that chose the three cases asserted this once and off tree;
+    // here it is asserted every run, against the recording this test reads rather
+    // than against a copy of it.
+    let answers: Vec<Vec<String>> = cases.iter().map(|case| recorded_lines(case)).collect();
+    for (case, answer) in cases.iter().zip(&answers) {
+        assert_ne!(
+            recorded_input(&case.expr),
+            answer[1..],
+            "the case {} is recorded answering its own input order, so it does not \
+             tell a sort from a pass-through",
+            case.name
+        );
+    }
+
     let mut lines: Vec<String> = [
         "local function show(src)",
         "    print(tostring(#src))",
@@ -689,7 +730,7 @@ fn a_quanta_script_sees_the_three_list_sorts() {
             .map(|case| format!("show({})", quanta_call(&case.expr))),
     );
     let source = lines.join("\n") + "\n";
-    let expected: Vec<String> = cases.iter().flat_map(|case| recorded_lines(case)).collect();
+    let expected: Vec<String> = answers.concat();
 
     let mut worker = ScriptThread::start().unwrap();
     // The script neither sleeps nor shouts, so the first resume finishes it.
