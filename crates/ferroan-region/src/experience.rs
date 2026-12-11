@@ -524,7 +524,15 @@ impl Remote {
     /// null. A body that parses to nothing answers the same null: the HTTP
     /// client hands back the parsed map, not the raw bytes, so a body that
     /// is empty and one that parses to empty collapse together. The pinned
-    /// service sends neither for this method.
+    /// service sends neither for this method. The pin tests the raw string
+    /// at 222 (`reply != string.Empty`) and not the parsed map, so a
+    /// non-empty body that parses to nothing reaches `new ExperienceInfo(replyData)`
+    /// at 226 and its `ContainsKey`-guarded constructor
+    /// (`IExperienceService.cs` 68–90) answers a default info rather than a
+    /// throw; that departure is [D211](../../../docs/DECISIONS.md). The
+    /// served handler cannot send such a body: 277–290 fill `result` with
+    /// the info's ten keys or with a `failed` result, and 292 builds the
+    /// reply from it.
     async fn update_info(
         &self,
         info: &ExperienceInfo,
