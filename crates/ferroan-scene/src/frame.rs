@@ -6860,9 +6860,11 @@ impl Scene {
         }
         if self.presences[&agent].body.child_agent() {
             self.send(&agent, AvatarPacket::Alert(CANT_SIT_CHILD_AGENT.to_owned()));
-            return;
         }
-        // `IsSitting` (3800): seated, so the confirmation changes nothing.
+        // Otherwise `IsSitting` (3800) holds — the seat already ran on
+        // `AgentRequestSit` — or the agent never asked and has no requested
+        // target, so `GetSceneObjectPart` (3803) finds nothing. Either way the
+        // confirmation changes nothing.
     }
 
     /// `ScenePresence.SendAvatarDataToAllAgents` (4455-4472): the seated
@@ -13432,12 +13434,10 @@ mod tests {
         };
         assert_eq!(full.parent, root_local);
         assert_eq!(full.velocity, [0.0, 0.0, 0.0]);
-        for axis in 0..3 {
-            let expected = if axis == 2 { 1.35 } else { 0.0 };
+        for (value, expected) in full.position.iter().zip([0.0, 0.0, 1.35]) {
             assert!(
-                (full.position[axis] - expected).abs() < 1.0e-4,
-                "seat offset axis {axis}: {}",
-                full.position[axis]
+                (value - expected).abs() < 1.0e-4,
+                "seat offset {value}, expected {expected}"
             );
         }
 
@@ -13452,12 +13452,10 @@ mod tests {
                 offset: [0.0, 0.0, 1.35],
             })
         );
-        for axis in 0..3 {
-            let expected = [128.0, 128.0, 26.35][axis];
+        for (value, expected) in avatar.pose.position.iter().zip([128.0, 128.0, 26.35]) {
             assert!(
-                (avatar.pose.position[axis] - expected).abs() < 1.0e-3,
-                "world position axis {axis}: {}",
-                avatar.pose.position[axis]
+                (value - expected).abs() < 1.0e-3,
+                "world position {value}, expected {expected}"
             );
         }
         assert!(avatar.body.sits_on_object());

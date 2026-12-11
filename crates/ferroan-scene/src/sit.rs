@@ -567,7 +567,12 @@ mod tests {
         let mut root = part(1);
         root.group_position = [10.0, 20.0, 30.0];
         // A 90 degree yaw turns X into Y.
-        root.rotation = [0.0, 0.0, 0.7071068f32, 0.7071068f32];
+        root.rotation = [
+            0.0,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ];
         let world = seated_world_position(&root, [1.0, 0.0, 0.0]);
         assert!((world[0] - 10.0).abs() < 1.0e-4);
         assert!((world[1] - 21.0).abs() < 1.0e-4);
