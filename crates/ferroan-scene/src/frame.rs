@@ -17800,6 +17800,61 @@ mod tests {
         assert!(scene.sit_occupancy.is_empty(), "and nothing was held");
     }
 
+    /// 3579 through `ScriptedSitOnlyRefusesManualSit`'s own `true` exit
+    /// (3646): the clicked part is neither scripted-only nor carries a target,
+    /// so `part.ScriptedSitOnly` is false and the `||` reaches the scan, which
+    /// finds a scripted-only sibling and answers true. The scan's `false` exit
+    /// is `a_linkset_sit_lands_on_the_child_and_names_its_root`, which reaches
+    /// the same call and sits, so the two together tell a body that always
+    /// answers `false` from one that always answers `true`.
+    ///
+    /// The sibling's target is what makes the refusal the scan's. Without it
+    /// the sit would land on the clicked part: 3457–3477 skips the
+    /// scripted-only sibling on a manual sit, 3480 falls back to the clicked
+    /// part, and `SendSitResponse`'s direct path (3508–3516) seats it, so
+    /// `sitting_on` and the pose both move. A body that stubbed the scan to
+    /// `false` therefore fails here on both, not on the occupancy, which
+    /// stays empty either way because the clicked part has no target.
+    #[test]
+    fn a_scripted_only_sibling_refuses_a_manual_sit() {
+        let root = group_part(
+            0x6290_00C9,
+            0,
+            [100.0, 100.0, 20.0],
+            [0.0; 3],
+            &Seat::new([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0.0),
+        );
+        let mut child = group_part(
+            0x6290_00CA,
+            2,
+            [100.0, 100.0, 20.0],
+            [1.0, 0.0, 0.0],
+            &Seat::new([0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0], 2.0),
+        );
+        child.scripted_sit_only = true;
+        let mut scene = scene_with_group(vec![root, child]);
+        let npc = create_npc(
+            &mut scene,
+            npc_input(
+                Some(Uuid::from_u128(62942)),
+                "Sitter",
+                "Npc",
+                [100.5, 100.0, 21.0],
+            ),
+        )
+        .expect("the npc");
+        // The clicked part is the root: not scripted-only and no target of its
+        // own, so the refusal can only come from the group scan.
+        assert!(npc_sit(&mut scene, npc, Uuid::from_u128(0x6290_00C9)));
+        let avatar = scene.presences.get(&npc).expect("the presence");
+        assert!(
+            avatar.body.sitting_on().is_none(),
+            "3646: the scan refused the manual sit"
+        );
+        close3("the pose", avatar.pose.position, [100.5, 100.0, 21.0]);
+        assert!(scene.sit_occupancy.is_empty(), "and nothing was held");
+    }
+
     /// 3445–3453 and 3465–3468: a clicked part with no target of its own sends
     /// the sit to the group's available target, and a link number below 2
     /// answers at once. The sit lands on the CHILD, which is also

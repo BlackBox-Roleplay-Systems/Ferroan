@@ -1033,6 +1033,37 @@ mod tests {
         assert_eq!(animator.state(), MOTION_ON_SURFACE);
     }
 
+    /// `DetermineMovementAnimation`'s seat branch (`ScenePresenceAnimator.cs`
+    /// 277–283): seated on an object the movement stays `SIT` whatever the
+    /// control flags say, and the branch answers before the actor is read, so
+    /// a seated presence holding a movement key does not walk. Every non-zero
+    /// flag set below would move a standing animator off `Stand`, which is
+    /// what tells the branch from the ground-sit one above it and from no
+    /// branch at all.
+    #[test]
+    fn a_seat_holds_sit_against_every_control_flag() {
+        for flags in [
+            0,
+            CONTROL_AT_POS,
+            CONTROL_UP_POS,
+            CONTROL_AT_POS | CONTROL_TURN_LEFT,
+            CONTROL_FINISH_ANIM,
+        ] {
+            let mut animator = Animator::new(AGENT);
+            let seated = Inputs {
+                sitting_on_object: true,
+                ..ground(flags, 1_000)
+            };
+            let update = animator.update(&seated);
+            assert!(
+                update.changed,
+                "flags {flags:#x}: the sit is a change from the standing default"
+            );
+            assert_eq!(animator.current(), Movement::Sit, "flags {flags:#x}");
+            assert_eq!(animator.state(), MOTION_SITTED, "flags {flags:#x}");
+        }
+    }
+
     #[test]
     fn always_run_runs_and_stop_keeps_the_last_state() {
         let mut animator = Animator::new(AGENT);

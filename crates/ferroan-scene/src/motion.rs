@@ -2489,6 +2489,19 @@ mod tests {
         );
         assert_eq!(body.physics_velocity, [2.0, 0.0, 0.0]);
 
+        // The seat reaches the animator too: `animator_inputs` sets
+        // `sitting_on_object` from it, and `determine`'s branch answers before
+        // the actor, so the movement stays `Sit`. A body whose seat did not
+        // reach the inputs would stand here, which is the fresh animator's own
+        // default. `animation.rs`'s `a_seat_holds_sit_against_every_control_flag`
+        // drives the branch itself; this proves the body feeds it.
+        body.animate(1_100);
+        assert_eq!(
+            body.animator().current(),
+            crate::animation::Movement::Sit,
+            "the seat holds the movement"
+        );
+
         body.stand_up();
         assert!(!body.is_sitting() && !body.seated);
         body.step_physics(
