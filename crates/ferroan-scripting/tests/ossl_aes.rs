@@ -91,6 +91,7 @@ fn start(
             true,
             sink,
             test_routing(),
+            None,
         )
         .map(|_| ());
     (result, notes(&rx))
