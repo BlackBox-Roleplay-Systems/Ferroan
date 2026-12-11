@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::circuit::CircuitServer;
 use ferroan_protocol::{Msg, msgs::map_block_reply, packet::build_packet};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -1231,6 +1232,146 @@ async fn a_refused_reply_batch_reports_the_bound() {
         REPLY_DEPTH + 1
     );
     drop(handle);
+}
+
+/// A map that is never installed must not keep its worker alive: the worker
+/// holds its own reference to the shared state, so dropping the map does not
+/// end it, and only [`WorldMap::stop`] does. This is the half
+/// `CircuitServer::install_world_map` relies on when it discards a second
+/// map, and the leak the first-pass review found in `enable_world_map`,
+/// which starts a worker on every call.
+#[tokio::test]
+async fn stop_ends_the_idle_worker() {
+    let source = Fake::with(vec![row("Home", 0, 0, 256, 256)]);
+    let world = WorldMap::start(Arc::clone(&source) as Arc<dyn MapBlockSource>, Uuid::nil());
+    let probe = Arc::clone(&world.inner);
+    assert_eq!(
+        Arc::strong_count(&probe),
+        3,
+        "the map, the worker and the probe each hold the state"
+    );
+    // Let the worker reach its idle wait before the stop, the way
+    // `StopThreads` (WorldMapModule.cs 362-367) finds a parked `WaitOne` and
+    // wakes it. A stop that arrives before the first poll is answered by the
+    // loop-top check alone and would not prove the wait ends on the stop.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    world.stop();
+    assert!(
+        wait_for_refs(&probe, 2).await,
+        "the worker outlived the stop and holds the shared state"
+    );
+}
+
+/// `install_world_map` keeps the first map and ends the second's worker: the
+/// discarded map's task holds a reference to its own state, and without the
+/// stop it would run for the life of the process. The installed map's worker
+/// is untouched.
+#[tokio::test]
+async fn a_discarded_install_stops_its_worker_and_keeps_the_installed_one() {
+    let server = CircuitServer::bind().await.unwrap();
+    let first = WorldMap::start(
+        Fake::with(vec![row("Home", 0, 0, 256, 256)]) as Arc<dyn MapBlockSource>,
+        Uuid::nil(),
+    );
+    let probe_first = Arc::clone(&first.inner);
+    server.install_world_map(first.clone());
+    let second = WorldMap::start(
+        Fake::with(vec![row("Far", 1024, 0, 256, 256)]) as Arc<dyn MapBlockSource>,
+        Uuid::nil(),
+    );
+    let probe_second = Arc::clone(&second.inner);
+    assert_eq!(
+        Arc::strong_count(&probe_second),
+        3,
+        "the map, its worker and the probe, before the install"
+    );
+    server.install_world_map(second);
+    assert!(
+        wait_for_refs(&probe_second, 1).await,
+        "the discarded map's worker was orphaned"
+    );
+    assert_eq!(
+        Arc::strong_count(&probe_first),
+        4,
+        "the installed map lost its worker: map, slot, worker and probe"
+    );
+}
+
+/// A clone of the installed map shares its one worker. Installing a clone
+/// over the slot discards the clone and must not end the worker the slot is
+/// serving: the discard ends a discarded map's worker, not the shared one.
+#[tokio::test]
+async fn installing_a_clone_does_not_stop_the_installed_worker() {
+    let server = CircuitServer::bind().await.unwrap();
+    let source = Fake::with(vec![row("Home", 4096, 8192, 256, 256)]);
+    let first = WorldMap::start(Arc::clone(&source) as Arc<dyn MapBlockSource>, Uuid::nil());
+    let probe = Arc::clone(&first.inner);
+    server.install_world_map(first.clone());
+    server.install_world_map(first.clone());
+    // A wrongly stopped worker ends within milliseconds of its stop; the
+    // bound is long enough for a loaded host and far under the 4900 ms idle
+    // wait a worker that never ends would fall back to.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        Arc::strong_count(&probe),
+        4,
+        "installing a clone stopped the worker the slot serves"
+    );
+    let agent = Uuid::from_u128(11);
+    let mut handle = CircuitWorldMap::new(first, agent);
+    assert_eq!(
+        handle.request(request(16, 32, 0)),
+        MapBlockRequested::Queued
+    );
+    let received = until_answered(&mut handle).await;
+    assert_eq!(received.len(), 1, "the installed worker still answers");
+}
+
+/// After a second install is discarded, the installed map still answers on
+/// the path the region wires: `install_world_map` over the server, the queue
+/// on the installed map, and the worker's reply.
+#[tokio::test]
+async fn the_installed_map_still_answers_after_a_discarded_install() {
+    let server = CircuitServer::bind().await.unwrap();
+    let installed_source = Fake::with(vec![row("Home", 4096, 8192, 256, 256)]);
+    let installed = WorldMap::start(
+        Arc::clone(&installed_source) as Arc<dyn MapBlockSource>,
+        Uuid::nil(),
+    );
+    server.install_world_map(installed.clone());
+    let discarded = WorldMap::start(
+        Fake::with(vec![row("Far", 0, 0, 256, 256)]) as Arc<dyn MapBlockSource>,
+        Uuid::nil(),
+    );
+    server.install_world_map(discarded);
+    let agent = Uuid::from_u128(12);
+    let mut handle = CircuitWorldMap::new(installed, agent);
+    assert_eq!(
+        handle.request(request(16, 32, 0)),
+        MapBlockRequested::Queued
+    );
+    let received = until_answered(&mut handle).await;
+    assert_eq!(received.len(), 1, "the installed worker still answers");
+    assert_eq!(
+        installed_source.calls.load(Ordering::SeqCst),
+        1,
+        "the installed source answered the one request"
+    );
+}
+
+/// Wait for the shared state's reference count to reach `wanted`, which the
+/// worker's own task ending does. An idle worker is parked on the stop
+/// channel, so this is milliseconds; the bound of 3 s is well under the
+/// 4900 ms [`PASS_WAIT`] a worker that never saw the stop would fall back
+/// to, so a test passing inside it proves the worker ended on the stop.
+async fn wait_for_refs(probe: &Arc<Inner>, wanted: usize) -> bool {
+    for _ in 0..300 {
+        if Arc::strong_count(probe) == wanted {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Arc::strong_count(probe) == wanted
 }
 
 /// The `region.map-block-replies` drop counter. Only this test raises it, so a

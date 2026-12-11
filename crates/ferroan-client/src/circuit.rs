@@ -4052,8 +4052,13 @@ impl CircuitServer {
         self.install_names(RegionNames::start(source));
     }
 
-    /// Keep `world` when this listener has none yet. A second install is left
-    /// unused, as [`Self::install_names`] leaves it.
+    /// Keep `world` when this listener has none yet. A second install leaves
+    /// the installed map as it was — [`Self::install_names`] leaves its cache
+    /// the same way — and ends the discarded map's worker: `WorldMap::start`
+    /// spawns on every call, and a worker whose map was never stored would
+    /// otherwise run for the life of the process holding state nothing reads.
+    /// A clone of the installed map shares its worker, which the discard
+    /// leaves running.
     pub fn install_world_map(&self, world: WorldMap) {
         let mut slot = self
             .inner
@@ -4062,13 +4067,17 @@ impl CircuitServer {
             .unwrap_or_else(|poison| poison.into_inner());
         if slot.is_none() {
             *slot = Some(world);
+        } else if let Some(stored) = slot.as_ref() {
+            world.displaced(stored);
         }
     }
 
     /// Answer `MapBlockRequest` on every later serve, from `source`. Call it on
     /// the tokio runtime: it starts the region's map-block worker, which is the
     /// one thread `MapBlocksProcess` runs on. A world map already installed is
-    /// left as it was.
+    /// left as it was; the map this call starts is then discarded, and its
+    /// worker ends with the discard, so a repeated call leaves no worker
+    /// running.
     pub fn enable_world_map(&self, source: Arc<dyn crate::world_map::MapBlockSource>, scope: Uuid) {
         self.install_world_map(WorldMap::start(source, scope));
     }

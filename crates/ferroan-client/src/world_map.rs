@@ -72,7 +72,7 @@ use ferroan_diag::{
     Action, Hit, Kind, REGION_MAP_BLOCK_REPLIES, UDP_MAP_BLOCK_QUEUE, UDP_MAP_BLOCK_SPAM, hit,
 };
 use ferroan_protocol::msgs::{MapBlockReply, map_block_reply};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 /// `Constants.RegionSize` (Constants.cs 46): the divisor of the cell and the
@@ -498,12 +498,19 @@ struct State {
 struct Inner {
     state: Mutex<State>,
     wake: mpsc::Sender<()>,
+    /// `true` once the worker is to end. The worker holds its own reference to
+    /// this state, so a map that is dropped without ever being installed would
+    /// otherwise leave its worker running for the life of the process.
+    stop: watch::Sender<bool>,
     source: Arc<dyn MapBlockSource>,
     scope: Uuid,
 }
 
 /// The region's world map: one queue per agent, the 30 second spam block, and
-/// the worker that answers them. Clones share all three.
+/// the worker that answers them. Clones share all three. A map that is never
+/// installed has its worker ended where it is discarded, because the worker
+/// holds its own reference to the shared state and dropping the map does not
+/// stop it.
 #[derive(Clone)]
 pub struct WorldMap {
     inner: Arc<Inner>,
@@ -511,9 +518,12 @@ pub struct WorldMap {
 
 impl WorldMap {
     /// Start the worker on the current tokio runtime, as `RegionNames::start`
-    /// does for the name lookups.
+    /// does for the name lookups. The worker runs until [`Self::stop`] ends
+    /// it: dropping the map does not, because the worker holds its own
+    /// reference to the shared state.
     pub fn start(source: Arc<dyn MapBlockSource>, scope: Uuid) -> Self {
         let (wake, rx) = mpsc::channel(WAKE_PERMITS);
+        let (stop, stop_rx) = watch::channel(false);
         let inner = Arc::new(Inner {
             state: Mutex::new(State {
                 order: VecDeque::new(),
@@ -522,11 +532,29 @@ impl WorldMap {
                 blocked: HashMap::new(),
             }),
             wake,
+            stop,
             source,
             scope,
         });
-        tokio::spawn(serve(Arc::clone(&inner), rx));
+        tokio::spawn(serve(Arc::clone(&inner), rx, stop_rx));
         Self { inner }
+    }
+
+    /// End this map's worker. A watch send cannot block and cannot fail while
+    /// the worker holds the state the sender lives in, so the result is
+    /// discarded.
+    pub(crate) fn stop(&self) {
+        let _ = self.inner.stop.send(true);
+    }
+
+    /// Called on the map an install is discarding because `kept` holds the
+    /// slot: end this map's worker, unless `kept` is a clone of this same map
+    /// sharing the one worker the slot serves, which the discard leaves
+    /// running.
+    pub(crate) fn displaced(&self, kept: &WorldMap) {
+        if !Arc::ptr_eq(&self.inner, &kept.inner) {
+            self.stop();
+        }
     }
 
     /// The agent's queue and reply channel. A queue an earlier circuit left
@@ -689,14 +717,34 @@ impl State {
     }
 }
 
-async fn serve(inner: Arc<Inner>, mut wake: mpsc::Receiver<()>) {
+async fn serve(
+    inner: Arc<Inner>,
+    mut wake: mpsc::Receiver<()>,
+    mut stop: watch::Receiver<bool>,
+) {
     loop {
+        if *stop.borrow_and_update() {
+            // A discarded map's worker ends here instead of running for the
+            // life of the process holding state nothing reads.
+            return;
+        }
         let run = lock(&inner.state).drain_pass();
         if run.is_empty() {
             // `WaitOne(4900)` on a reset event: an idle pass waits for a
             // request, and the wait ends on its own so a lost wake cannot
-            // strand a queue.
-            let _ = tokio::time::timeout(PASS_WAIT, wake.recv()).await;
+            // strand a queue. A stop ends the wait at once instead.
+            tokio::select! {
+                _ = tokio::time::sleep(PASS_WAIT) => {}
+                _ = wake.recv() => {}
+                changed = stop.changed() => {
+                    if changed.is_err() {
+                        // The sender lives in the state this worker holds a
+                        // reference to, so this cannot happen; end rather
+                        // than spin on a channel that cannot change again.
+                        return;
+                    }
+                }
+            }
             continue;
         }
         for (agent, request) in run {
