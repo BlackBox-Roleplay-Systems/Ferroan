@@ -189,8 +189,9 @@ service and handler over the Null provider and MySQL into
 replays them byte for byte; the fixture also records the parse of every `NAME`
 form as a `uri` step, because over the wire a name the parser refuses and one
 it accepts with no matching row answer the same document, and eight of those
-forms carry an escape the runtime does not decode so the invalid-escape answer
-is recorded and not hand-written. `fixtures/grid/host-names.txt` is the host
+forms carry an escape — six the runtime does not decode and two it does — so
+the invalid-escape and reserved-character answers are recorded and not
+hand-written. `fixtures/grid/host-names.txt` is the host
 gate's recording beside them, and `cargo xtask grid host-names-verify`
 regenerates it through the case list in `xtask/src/host_names.rs` and the
 reader in `tools/host-name-oracle` and compares it byte for byte, so the

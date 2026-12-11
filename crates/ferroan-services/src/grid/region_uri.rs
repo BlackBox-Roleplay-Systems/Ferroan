@@ -529,9 +529,10 @@ fn cut(slice: &Slice, start: isize, len: isize) -> Option<isize> {
 ///
 /// The pin calls the string overload and then re-encodes through
 /// `new osUTF8Slice(string)`, so decoding the UTF-8 bytes and keeping UTF-8 out
-/// is the same observation. The eight `uri` forms that carry an invalid escape
-/// — `Ferr%FFoan`, `%C3%A9%zz`, `Ferroan%E0%A4%A`, `caf%C3%A9%FF`,
-/// `Ferroan%25East`, `Ferroan%2BEast`, and the host and user name forms —
+/// is the same observation. The eight `uri` forms that carry an escape — six
+/// invalid ones, `Ferr%FFoan`, `%C3%A9%zz`, `Ferroan%E0%A4%A`, `caf%C3%A9%FF`,
+/// and the host and user name forms, and two the runtime decodes,
+/// `Ferroan%25East` and `Ferroan%2BEast` —
 /// record these answers from the pin's own runtime in
 /// `fixtures/grid/service.json`, so the U+FFFD replacement an
 /// `Encoding.UTF8.GetString` port would give is excluded by a recording and
