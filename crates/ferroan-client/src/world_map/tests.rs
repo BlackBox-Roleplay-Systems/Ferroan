@@ -577,7 +577,6 @@ fn the_release_rules_are_the_pins() {
     // block reads as expired without waiting 30 seconds.
     let base = Instant::now();
     let later = base + SPAM_BLOCK_TIME + Duration::from_secs(1);
-
     for case in &cases {
         let id = case["id"].as_str().expect("an id");
         match id {
@@ -735,20 +734,117 @@ fn the_release_rules_are_the_pins() {
                     "the request released it"
                 );
             }
-            _ => {}
+            "client-logged-out-live" => {
+                let agent = id_value(case, "agent");
+                let mut state = empty();
+                assert_eq!(
+                    admit(&mut state, agent, spanned(1, 2, 3, 4, 0), base),
+                    Admitted::Queued
+                );
+                // 979's deadline, still in the future. `later` would read it as
+                // expired, which is the other case's job.
+                let until = base + SPAM_BLOCK_TIME;
+                state.blocked.insert(agent, until);
+                state.blocked_order.push_back(agent);
+                // `ClientLoggedOut` (330-340) removes the queue only.
+                state.agents.remove(&agent);
+                state.order.retain(|kept| *kept != agent);
+                let removed = case["removed"].as_object().expect("removed");
+                assert_eq!(
+                    queued(&state, agent),
+                    removed["queued"].as_u64().expect("queued") as usize
+                );
+                assert_eq!(
+                    state.blocked.contains_key(&agent),
+                    removed["blocked"].as_bool().expect("blocked"),
+                    "the block survives the removal, as it does in C#"
+                );
+                assert!(
+                    !removed["expired"].as_bool().expect("expired"),
+                    "the recorded deadline has not run out"
+                );
+                assert_eq!(state.blocked.get(&agent).copied(), Some(until));
+                // 921-931 reads `spamBlocked` before it reaches the queue at
+                // 969-974 and returns at 931, so the request is refused.
+                assert_eq!(
+                    admit(&mut state, agent, spanned(5, 6, 7, 8, 2), base),
+                    Admitted::SpamBlocked(until),
+                    "{id}"
+                );
+                let refused = case["refused"].as_object().expect("refused");
+                assert_eq!(
+                    queued(&state, agent),
+                    refused["queued"].as_u64().expect("queued") as usize
+                );
+                assert_eq!(
+                    state.blocked.contains_key(&agent),
+                    refused["blocked"].as_bool().expect("blocked")
+                );
+                assert!(!refused["expired"].as_bool().expect("expired"));
+                assert_eq!(
+                    state.blocked.get(&agent).copied(),
+                    Some(until),
+                    "{id}: a refusal does not move the deadline; 979 is the only assignment"
+                );
+                assert!(
+                    !case["deadline_moved"].as_bool().expect("deadline_moved"),
+                    "{id}: and the pin recorded no move either"
+                );
+            }
+            // The bound itself is driven by `the_queue_bound_and_the_block_are_
+            // the_pins`; every other case the recording holds is driven here, and
+            // a case added to neither fails this test rather than passing silently.
+            id => assert!(
+                matches!(id, "queue-150" | "queue-151"),
+                "a case the recording holds but no test drives: {id}"
+            ),
         }
     }
 }
 
-/// The recorded `client-logged-out` case removes the agent by hand. This one
+/// The recorded `client-logged-out` case removes the agent by hand, and its
+/// deadline has already run out, so it settles the release path alone. This one
 /// goes through `drain_pass`, which is the only place a closed circuit takes an
-/// agent with it, and the block has to outlive that: `ClientLoggedOut`
-/// (WorldMapModule.cs 330-340) removes `m_rootAgents` and `m_mapBlockRequests`
-/// and leaves `spamBlocked` alone, so an agent that logs out inside its block is
-/// still blocked when it logs back in and can fill 150 requests again only
-/// after the 30 seconds run out.
+/// agent with it, and is anchored in `client-logged-out-live`: the pin leaves an
+/// empty queue under a live block and refuses the next request without moving the
+/// deadline, because `RequestMapBlocks` reads `spamBlocked` at 921-931 before it
+/// reaches the queue at 969-974. `ClientLoggedOut` (330-340) removes
+/// `m_rootAgents` and `m_mapBlockRequests` and leaves `spamBlocked` alone, so an
+/// agent that logs out inside its block is still blocked when it logs back in and
+/// can fill 150 requests again only after the 30 seconds run out.
 #[test]
 fn a_pruned_agent_keeps_its_spam_block() {
+    let recorded = fixture("queue.json");
+    let live = recorded["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .find(|case| case["id"].as_str() == Some("client-logged-out-live"))
+        .expect("a client-logged-out-live case");
+    for field in ["removed", "refused"] {
+        let state = &live[field];
+        assert_eq!(
+            state["queued"].as_u64(),
+            Some(0),
+            "{field}: the pin's queue is gone"
+        );
+        assert_eq!(
+            state["blocked"].as_bool(),
+            Some(true),
+            "{field}: and its block stands"
+        );
+        assert_eq!(
+            state["expired"].as_bool(),
+            Some(false),
+            "{field}: one that has not run out"
+        );
+    }
+    assert_eq!(
+        live["deadline_moved"].as_bool(),
+        Some(false),
+        "the refused request did not move the deadline"
+    );
+
     let mut state = empty();
     let agent = Uuid::from_u128(11);
     let base = Instant::now();

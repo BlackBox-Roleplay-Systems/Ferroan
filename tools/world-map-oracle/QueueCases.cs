@@ -73,6 +73,11 @@ static class QueueCases
 
             // `ClientLoggedOut` (330-340) removes the agent's queue.
             Logout(),
+
+            // The same logout with a deadline that has not run out, which is the
+            // half `Logout` cannot reach: 921-931 reads `spamBlocked` before it
+            // touches the queue, so the block outlives the logout.
+            LogoutLive(),
         };
         return new
         {
@@ -203,7 +208,50 @@ static class QueueCases
         };
     }
 
+    /// The same logout as `Logout`, with a deadline that has not run out.
+    /// 921-931 reads `spamBlocked` before it touches the queue and returns at
+    /// 931, so the request is refused, the block stands and the deadline does not
+    /// move. `ClientLoggedOut` (330-340) has already removed the queue, so what
+    /// comes back is an empty queue under a live block: the block outlives the
+    /// logout, and only a request after the deadline releases it.
+    static object LogoutLive()
+    {
+        UUID agent = Agent(12);
+        var module = new WorldMapModule();
+        var client = Client(agent);
+        module.RequestMapBlocks(client, 1, 2, 3, 4, 0);
+        Block(module, agent, Live());
+        LoggedOut(module, agent);
+        var removed = Read(module, agent);
+        double deadline = Deadline(module, agent);
+        module.RequestMapBlocks(client, 5, 6, 7, 8, 2);
+        return new
+        {
+            id = "client-logged-out-live",
+            note = "A logged-out agent whose 30 seconds have not run out is still "
+                + "blocked: 921-931 refuses the request before it touches the queue, "
+                + "so the block and the empty queue are both left alone and the "
+                + "deadline does not move.",
+            agent = agent.ToString(),
+            removed,
+            refused = Read(module, agent),
+            deadline_moved = Deadline(module, agent) != deadline,
+            queued = Queued(module, agent, -1),
+        };
+    }
+
     static UUID Agent(int last) => new("00000000-0000-0000-0000-0000000000" + last.ToString("x2"));
+
+    /// A second in the future, so the block reads as live.
+    static double Live() => Util.GetTimeStampMS() + SpamBlockTimeMs();
+
+    /// The raw deadline, compared inside the oracle and never recorded: it is the
+    /// wall clock, and a recorded value would move the digest on every run.
+    static double Deadline(WorldMapModule module, UUID agent)
+    {
+        IDictionary blocked = (IDictionary)Field(module, "spamBlocked");
+        return blocked.Contains(agent) ? (double)blocked[agent] : 0;
+    }
 
     /// The pin's own client double. `RequestMapBlocks` reads only `AgentId`
     /// from it, and the constructor takes a null scene for everything else.
@@ -258,9 +306,14 @@ static class QueueCases
         return new State(queued, is_blocked, is_blocked && until < Util.GetTimeStampMS());
     }
 
-    /// The request at `index`, counted from the end when negative, as stored.
+    /// The request at `index`, counted from the end when negative, as stored. An
+    /// agent the module holds no queue for — `ClientLoggedOut` (330-340) removed
+    /// it, and a request inside its block does not put it back — has no request,
+    /// which is the same `default` an empty queue gives.
     static Stored Queued(WorldMapModule module, UUID agent, int index)
     {
+        if (!Requests(module).Contains(agent))
+            return default;
         MapBlockRequestData[] items = Queue(module, agent).ToArray();
         if (items.Length == 0)
             return default;

@@ -183,6 +183,29 @@
         "max_y": 8,
         "flags": 2
       }
+    },
+    {
+      "id": "client-logged-out-live",
+      "note": "A logged-out agent whose 30 seconds have not run out is still blocked: 921-931 refuses the request before it touches the queue, so the block and the empty queue are both left alone and the deadline does not move.",
+      "agent": "00000000-0000-0000-0000-00000000000c",
+      "removed": {
+        "queued": 0,
+        "blocked": true,
+        "expired": false
+      },
+      "refused": {
+        "queued": 0,
+        "blocked": true,
+        "expired": false
+      },
+      "deadline_moved": false,
+      "queued": {
+        "min_x": 0,
+        "min_y": 0,
+        "max_x": 0,
+        "max_y": 0,
+        "flags": 0
+      }
     }
   ]
 }

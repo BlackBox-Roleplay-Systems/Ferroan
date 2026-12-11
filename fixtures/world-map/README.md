@@ -120,19 +120,31 @@ private, so it is invoked by reflection rather than reimplemented. The worker
 thread is never started — `StartThreads` runs from `AddRegion` — which is what
 leaves a queue full.
 
-The eight cases are the queue bound and the block: 150 requests fill the queue
-with nothing blocked, the 151st is dropped and sets the block, a blocked agent
-does not block another, an expired block releases the agent only when its queue
-has drained, and the "ugly slow expire spammers" pass (936-953) has its `break`
-inside the `foreach` and so examines the first blocked key only. `bound` names
-the 150 the C# literal holds and `bound_proved_by` names the two cases that
-bracket it; `spam_block_ms` is `SPAMBLOCKTIMEms` read off the module by
-reflection, not typed.
+The nine cases are the queue bound, the block and what a logout does to both:
+150 requests fill the queue with nothing blocked, the 151st is dropped and sets
+the block, a blocked agent does not block another, an expired block releases the
+agent only when its queue has drained, the "ugly slow expire spammers" pass
+(936-953) has its `break` inside the `foreach` and so examines the first blocked
+key only, and the two `client-logged-out` cases split the logout by whether the
+30 seconds have run out. `bound` names the 150 the C# literal holds and
+`bound_proved_by` names the two cases that bracket it; `spam_block_ms` is
+`SPAMBLOCKTIMEms` read off the module by reflection, not typed.
+
+The two logout cases are the pair that matters, because `ClientLoggedOut`
+(330-340) removes `m_rootAgents` and `m_mapBlockRequests` and leaves
+`spamBlocked` alone, and what a later request does then depends entirely on the
+deadline:
+
+| case | deadline at the request | recorded | what it proves |
+| --- | --- | --- | --- |
+| `client-logged-out` | run out | `removed` `{queued 0, blocked true, expired true}`, `after` `{queued 1, blocked false, expired false}`, the request stored | 923-929 releases an expired block whose queue is empty, and the request is then answered |
+| `client-logged-out-live` | not run out | `removed` and `refused` both `{queued 0, blocked true, expired false}`, `deadline_moved false`, no request stored | 921-931 reads `spamBlocked` before it reaches the queue at 969-974 and returns at 931, so the block outlives the logout and the deadline does not move |
 
 Nothing here records a wall-clock-derived number. A deadline is recorded as the
-boolean `expired`, and the block length as the pin's own constant, because a
-remaining count of milliseconds moves between two reads and would put a
-different digest in the file on every run.
+boolean `expired`, whether a refusal moved it as the boolean `deadline_moved`
+(compared inside the oracle and discarded), and the block length as the pin's
+own constant, because a remaining count of milliseconds moves between two reads
+and would put a different digest in the file on every run.
 
 ## Replaying it
 
