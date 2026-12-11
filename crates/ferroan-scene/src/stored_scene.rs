@@ -1034,6 +1034,52 @@ fn group_spans(groups: &[ObjectGroup], parts: &[PreparedPart]) -> Vec<Option<Gro
     spans
 }
 
+/// One script field write, as the pin's `Prim*` helpers and sit-flag setter
+/// leave it (Q506). The float text's cut to the 254-byte cap (the
+/// `osUTF8(254)` the setter builds) happens in [`StoredScene::apply_script_field`];
+/// the color arrives packed as the ARGB `SetText` computes, because its clamp
+/// and packing are `PrimSetText`'s and `SetText`'s argument work, not the
+/// stored field's.
+pub(crate) enum ScriptFieldEdit {
+    /// `PrimSetText` + `SceneObjectPart.SetText`: the floating text and its
+    /// ARGB color.
+    Text { text: String, color: u32 },
+    /// `llSetTouchText`: the context-menu touch label.
+    TouchText { text: String },
+    /// `llSetSitText`: the context-menu sit label.
+    SitText { text: String },
+    /// `PrimSetClickAction`, the PAY fallback already applied by the frame
+    /// (Ferroan has no declared-event mask to check).
+    ClickAction { action: u8 },
+    /// `AddNewParticleSystem`'s bytes — or the empty vector
+    /// `RemoveParticleSystem` stores for the empty rules list.
+    Particles { blob: Vec<u8> },
+    /// `PartSetSitFlags`: the two property bits and the stored mask.
+    SitFlags { flags: i32 },
+}
+
+/// What one script field write did: the `ScheduleFullUpdate` counts as CRC
+/// steps and the `SendPropertiesToAllClients` parts. Empty when the part was
+/// gone or hidden — the pin's null host runs nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScriptWriteEffect {
+    /// `(local id, ScheduleFullUpdate increments)` — the frame offers a full
+    /// update where the count is non-zero, as `offer_flag_effect` does for
+    /// the flag path.
+    pub crc_delta: Vec<(u32, u32)>,
+    /// Parts whose `SendPropertiesToAllClients` runs (the two labels).
+    pub properties: Vec<u32>,
+}
+
+impl ScriptWriteEffect {
+    fn none() -> Self {
+        Self {
+            crc_delta: Vec::new(),
+            properties: Vec::new(),
+        }
+    }
+}
+
 impl StoredScene {
     pub(crate) fn admit(
         mut groups: Arc<Vec<ObjectGroup>>,
@@ -3071,6 +3117,273 @@ impl StoredScene {
         let window = self.persist_sample();
         self.stamp_changed(&mut self.runtime(), root, window);
         effect
+    }
+
+    // ── The script field writes (Q506) ────────────────────────────────────
+    //
+    // The eight P4.G12.9 functions write part fields the pin's
+    // `LSLSystemAPI` reaches through `SceneObjectPart`'s setters and the
+    // `Prim*` helpers: the floating text and its color, the two context-menu
+    // labels, the click action, the particle blob and the sit flags. The
+    // writes follow [`Self::apply_appearance`]'s shape — hidden check, view,
+    // `with_edits` clone, mutate, revise, runtime write, stamp — with the
+    // pin's own `ScheduleFullUpdate` counts as the CRC steps and the pin's
+    // `SendPropertiesToAllClients` as the properties the frame pushes. The
+    // link-number selection is [`Self::link_parts`], `GetLinkParts`'s port.
+
+    /// The link-number constants (`SlConst.cs` 134-138).
+    const LINK_SET: i32 = -1;
+    const LINK_ALL_OTHERS: i32 = -2;
+    const LINK_ALL_CHILDREN: i32 = -3;
+    const LINK_THIS: i32 = -4;
+    const LINK_ROOT: i32 = 1;
+
+    /// The sit-flag bits (`SlConst.cs` 378-382). `SIT_FLAG_SIT_TARGET` is
+    /// derived, never stored; the two stored bits are the mask
+    /// `SitFlagsStored` keeps.
+    const SIT_FLAG_SIT_TARGET: i32 = 1;
+    const SIT_FLAG_ALLOW_UNSIT: i32 = 2;
+    const SIT_FLAG_SCRIPTED_ONLY: i32 = 4;
+    const SIT_FLAG_NO_COLLIDE: i32 = 16;
+    const SIT_FLAG_NO_DAMAGE: i32 = 32;
+
+    /// One script field write on one part. Every edit marks the group changed
+    /// — the pin's `HasGroupChanged = true` runs unconditionally on every
+    /// path that reaches a part — and the schedule counts are the pin's: the
+    /// floating text only when its color or bytes changed
+    /// (`SceneObjectPart.cs` 4321/4330), the touch label and the click action
+    /// and the particle blob always (`LSLSystemAPI.cs` 4151, 4181, 10093 —
+    /// the particle schedule runs on both the empty and the rules branch),
+    /// and the sit label and the sit flags never (`4128-4138` schedules
+    /// nothing; `PartSetSitFlags`'s property setters mark the group without
+    /// scheduling). The sit and touch labels also push the part's object
+    /// properties, which carry both names (`object_properties.rs`).
+    pub(crate) fn apply_script_field(
+        &self,
+        local_id: u32,
+        edit: &ScriptFieldEdit,
+    ) -> ScriptWriteEffect {
+        let _recount = PhysicalRecount(&self.physical_parts);
+        if self.hidden(local_id) {
+            return ScriptWriteEffect::none();
+        }
+        let Some(view) = self.view(local_id) else {
+            return ScriptWriteEffect::none();
+        };
+        let mut part = (*self.with_edits(Arc::clone(&view.part))).clone();
+        let (steps, properties) = match edit {
+            ScriptFieldEdit::Text { text, color } => {
+                let stored = crate::object_properties::cut_stored_text(
+                    "Text",
+                    text.clone(),
+                    crate::object_properties::TEXT_LIMIT,
+                );
+                let changed = part.text != stored || part.color != *color;
+                part.text = stored;
+                part.color = *color;
+                (u32::from(changed), false)
+            }
+            ScriptFieldEdit::TouchText { text } => {
+                part.touch_name = crate::object_properties::cut_stored_text(
+                    "TouchName",
+                    text.clone(),
+                    crate::object_properties::TOUCH_LIMIT,
+                );
+                (1, true)
+            }
+            ScriptFieldEdit::SitText { text } => {
+                part.sit_name = crate::object_properties::cut_stored_text(
+                    "SitName",
+                    text.clone(),
+                    crate::object_properties::SIT_LIMIT,
+                );
+                (0, true)
+            }
+            ScriptFieldEdit::ClickAction { action } => {
+                part.click_action = *action;
+                (1, false)
+            }
+            ScriptFieldEdit::Particles { blob } => {
+                part.particles = blob.clone();
+                (1, false)
+            }
+            ScriptFieldEdit::SitFlags { flags } => {
+                part.allow_unsit = flags & Self::SIT_FLAG_ALLOW_UNSIT != 0;
+                part.scripted_sit_only = flags & Self::SIT_FLAG_SCRIPTED_ONLY != 0;
+                part.sit_flags_stored =
+                    flags & (Self::SIT_FLAG_NO_COLLIDE | Self::SIT_FLAG_NO_DAMAGE);
+                (0, false)
+            }
+        };
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        let linkset = self.linkset_for_edit(local_id, &part);
+        let revised = match view.update.as_ref() {
+            Ok(block) => block.revise_steps(
+                &part,
+                &linkset,
+                root,
+                steps,
+                self.is_attachment(root),
+            ),
+            Err(err) => Err(copy_update_error(err)),
+        };
+        let revised = Arc::new(revised);
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part = part;
+            prim.update = revised;
+        } else if self.by_local_id.contains_key(&local_id) {
+            runtime.posed.insert(
+                local_id,
+                PosedPart {
+                    part: Arc::new(part.clone()),
+                    update: revised,
+                },
+            );
+        } else {
+            return ScriptWriteEffect::none();
+        }
+        self.stamp_changed(&mut runtime, root, window);
+        ScriptWriteEffect {
+            crc_delta: vec![(local_id, steps)],
+            properties: if properties {
+                vec![local_id]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    /// `GetLinkParts` (LSLSystemAPI.cs 7050-7079): the parts a link number
+    /// selects, in the group's link order, or empty when the host resolves no
+    /// group. The set-shaped cases order by `LinkNum`; the group's order is
+    /// link order root-first (Q71), and the stable sort by the resolved link
+    /// number keeps that answer even where a stored order and the link numbers
+    /// disagree. `LINK_SET` is every prim including the script's own;
+    /// `LINK_ALL_OTHERS` every prim but it; `LINK_ALL_CHILDREN` every prim but
+    /// the root; `LINK_THIS` the script's own prim; `0` and `LINK_ROOT` the
+    /// root; a positive number the default branch's `1 < n <= PrimCount`
+    /// guard and then `GetLinkNumPart`'s position-then-scan lookup
+    /// (SceneObjectGroup.cs 4192-4215). An unknown negative number selects
+    /// nothing, as the pin's default branch does.
+    pub(crate) fn link_parts(&self, host: u32, link_number: i32) -> Vec<u32> {
+        let Some(ids) = self.group_local_ids(host) else {
+            return Vec::new();
+        };
+        let mut ordered: Vec<(i32, u32)> = ids
+            .iter()
+            .map(|&id| (self.part_link_num(id).unwrap_or(0), id))
+            .collect();
+        ordered.sort_by_key(|(link_num, _)| *link_num);
+        let ids: Vec<u32> = ordered.into_iter().map(|(_, id)| id).collect();
+        let Some(&first) = ids.first() else {
+            return Vec::new();
+        };
+        let root = self.root_local(host).unwrap_or(first);
+        match link_number {
+            Self::LINK_SET => ids,
+            Self::LINK_ALL_OTHERS => ids.into_iter().filter(|&id| id != host).collect(),
+            Self::LINK_ALL_CHILDREN => ids.into_iter().filter(|&id| id != root).collect(),
+            Self::LINK_THIS => vec![host],
+            0 | Self::LINK_ROOT => vec![root],
+            n if n > Self::LINK_ROOT => {
+                let count = ids.len();
+                let Some(n) = usize::try_from(n).ok() else {
+                    return Vec::new();
+                };
+                if n <= count {
+                    let at = ids[n - 1];
+                    if self.part_link_num(at) == Some(n as i32) {
+                        return vec![at];
+                    }
+                }
+                ids.into_iter()
+                    .find(|&id| self.part_link_num(id) == Some(n as i32))
+                    .into_iter()
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// A part's `LinkNum` (SceneObjectPart.cs 1204): the runtime part's own,
+    /// else the stored group's row for it. The link number never changes at
+    /// runtime, so the stored row answers for a part the runtime does not
+    /// hold; a part nowhere answers `None`, which [`Self::link_parts`] sorts
+    /// as the lowest — the position a group Ferroan builds never reaches.
+    fn part_link_num(&self, local_id: u32) -> Option<i32> {
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.link_num);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        let group = self.groups.get(entry.group)?;
+        group
+            .parts
+            .iter()
+            .find(|part| part.local_id == local_id)
+            .map(|part| part.link_num)
+    }
+
+    /// `PartSitFlags` (LSLSystemAPI.cs 17034-17041): the stored NO_COLLIDE
+    /// and NO_DAMAGE bits, then the derived sit-target, allow-unsit and
+    /// scripted-only bits. `None` for a gone or hidden part — the read
+    /// answers the missing part as the pin's null host answers 0.
+    pub(crate) fn part_sit_flags(&self, local_id: u32) -> Option<i32> {
+        self.script_part(local_id)
+            .map(|part| Self::sit_flags_of(&part))
+    }
+
+    fn sit_flags_of(part: &ObjectPart) -> i32 {
+        let mut flags = part.sit_flags_stored & (Self::SIT_FLAG_NO_COLLIDE | Self::SIT_FLAG_NO_DAMAGE);
+        if part.sit_target_active {
+            flags |= Self::SIT_FLAG_SIT_TARGET;
+        }
+        if part.allow_unsit {
+            flags |= Self::SIT_FLAG_ALLOW_UNSIT;
+        }
+        if part.scripted_sit_only {
+            flags |= Self::SIT_FLAG_SCRIPTED_ONLY;
+        }
+        flags
+    }
+
+    /// A part's `UUID`. The `SRC_TARGET_KEY` fallback names the part the
+    /// rules apply to (`LSLSystemAPI.cs` 10055-10060), so the link particle
+    /// write resolves it per part; a gone or hidden part answers `None`.
+    pub(crate) fn part_uuid(&self, local_id: u32) -> Option<Uuid> {
+        Some(self.script_part(local_id)?.uuid)
+    }
+
+    /// The live part as this row's reads see it (Q71): the runtime part,
+    /// else the posed overlay over the admitted snapshot, in the order
+    /// [`Self::part_scale`] reads. A hidden part is absent, as every
+    /// live-state read is. The module's [`Self::live_part`] reads the stored
+    /// group row without the overlay, and these reads must see the overlay a
+    /// script write lands in.
+    fn script_part(&self, local_id: u32) -> Option<ObjectPart> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.clone());
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        let part = self
+            .runtime()
+            .posed
+            .get(&local_id)
+            .map(|posed| Arc::clone(&posed.part))
+            .unwrap_or_else(|| Arc::clone(&entry.snapshot));
+        Some((*part).clone())
     }
 
     /// The `CopyBundleToInventory` preparation for one admitted group
