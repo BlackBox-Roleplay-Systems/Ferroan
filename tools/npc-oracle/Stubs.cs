@@ -370,7 +370,7 @@ namespace OpenSim.Region.Framework.Scenes
 
         /// <summary>
         /// The two sit flags the module's move refusal reads (`NPCModule.cs`
-        /// 253-254: `IsSatOnObject || SitGround` answers false before the move
+        /// 256-257: `IsSatOnObject || SitGround` answers false before the move
         /// call). `IsSatOnObject` is the pin's `ParentID != 0`
         /// (`ScenePresence.cs` 1019); the scenarios set the flags as inputs —
         /// the double does not simulate a sit, because `ScenePresence.cs` is
@@ -452,7 +452,7 @@ namespace OpenSim.Region.Framework.Scenes
         /// How many times `MoveToTarget` ran. The pinned module calls it only
         /// past both of its checks and the seated/ground-sitting refusal
         /// (`NPCModule.cs` 246-266: the record test, `TryGetScenePresence`,
-        /// then `IsSatOnObject || SitGround` at 253-254); the refusal answers
+        /// then `IsSatOnObject || SitGround` at 256-257); the refusal answers
         /// false before the call, so a scenario that sets the flags reads the
         /// count back as zero.
         /// </summary>
@@ -491,7 +491,7 @@ namespace OpenSim.Region.Framework.Scenes
         public int SitCalls { get; private set; }
 
         /// <summary>The `avatar` argument the last `HandleAgentRequestSit` was
-        /// given: the module's own `m_avatars` entry (337), not any other client.</summary>
+        /// given: the module's own `m_avatars` entry (338), not any other client.</summary>
         public NPCAvatar LastSitAvatar { get; private set; }
 
         /// <summary>The `agentID` argument the last `HandleAgentRequestSit` was given.</summary>
@@ -514,7 +514,7 @@ namespace OpenSim.Region.Framework.Scenes
 
         /// <summary>
         /// How many times `StandUp` ran. The pinned module calls it past both of
-        /// its checks (`NPCModule.cs` 364-377); the double records the call, and
+        /// its checks (`NPCModule.cs` 364-375); the double records the call, and
         /// the sit state the pinned `ScenePresence.StandUp` (3334-3436) would
         /// clear is the scene test's, not this double's — `ScenePresence.cs` is
         /// not compiled here (D193, D13).

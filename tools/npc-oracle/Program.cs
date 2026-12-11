@@ -26,7 +26,7 @@
 // records that they are nonzero, distinct or matching, never their values.
 //
 // Q629 (P5.42) adds the third fixture, move-sit-stand.txt: the pinned
-// `MoveToTarget` (246-266), `Sit` (329-340) and `Stand` (364-377) run over
+// `MoveToTarget` (246-266), `Sit` (329-340) and `Stand` (364-375) run over
 // the same doubles, and each scenario records the module's answer, the move's
 // refusal on a seated or ground-sitting presence, and the arguments handed
 // the presence — the position and the three flags each on its own line, the
@@ -809,8 +809,8 @@ static class NpcOracle
     /// The Q629 scenarios. Each runs the pinned module's real move, sit or
     /// stand over the doubled world and records what it decided and the
     /// arguments it handed the presence: the module's two checks and its
-    /// seated/ground-sitting refusal (`NPCModule.cs` 249, 251-254), the zero
-    /// offset the sit passes (337), and the answers (265, 339, 374). The
+    /// seated/ground-sitting refusal (`NPCModule.cs` 251, 254, 256-257), the zero
+    /// offset the sit passes (338), and the answers (266, 340, 375). The
     /// flags are recorded each on its own line and the two mixed cases give
     /// every flag a value different from its neighbours, so a swapped pair,
     /// a dropped call or a wrong record cannot match.
@@ -819,7 +819,7 @@ static class NpcOracle
     {
         // MoveToTarget (246-266) on a standing NPC: both checks pass and the
         // refusal does not fire, so the presence move runs with all four
-        // arguments passed through (262).
+        // arguments passed through (264).
         ("move-flags-true", run =>
         {
             var (module, scene, agentId, sp) = MoveSitScene();
@@ -851,7 +851,7 @@ static class NpcOracle
             AppendMoveVerdicts(run, returned, sp);
         }),
 
-        // The refusal (253-254): a seated NPC and a ground-sitting NPC each
+        // The refusal (256-257): a seated NPC and a ground-sitting NPC each
         // answer false before the move call, and so does one holding both
         // flags. The test is `IsSatOnObject || SitGround`; each single-flag
         // case tells the two flags apart, and the both-flag case tells the
@@ -884,7 +884,7 @@ static class NpcOracle
             run.Num("move_calls", sp.MoveToTargetCalls);
         }),
 
-        // The record test (249) comes first: a viewer presence the module does
+        // The record test (251) comes first: a viewer presence the module does
         // not know answers false, and the viewer's presence is never moved.
         ("move-viewer", run =>
         {
@@ -899,7 +899,7 @@ static class NpcOracle
             run.Flag("viewer_not_npc", !sp.IsNPC);
         }),
 
-        // The presence test (251-252): a record whose presence is gone answers
+        // The presence test (254): a record whose presence is gone answers
         // false and nothing is moved — the module reads the presence through
         // `TryGetScenePresence`, not through its own dictionary.
         ("move-record-without-presence", run =>
@@ -911,7 +911,7 @@ static class NpcOracle
             run.Num("move_calls", sp.MoveToTargetCalls);
         }),
 
-        // Neither test (249, 251): an unknown id answers false. A port that
+        // Neither test (251, 254): an unknown id answers false. A port that
         // skipped the presence test would dereference nothing and answer the
         // same here — the case above is the one that tells the tests apart.
         ("move-unknown", run =>
@@ -923,10 +923,10 @@ static class NpcOracle
         }),
 
         // Sit (329-340): both checks pass, and the module hands the presence
-        // its own record's avatar (337 — the second NPC's, not the first's),
+        // its own record's avatar (338 — the second NPC's, not the first's),
         // the agent id, the part id and `Vector3.Zero`, the zero offset the
         // row names. The module answers true whatever the presence does with
-        // the request (339).
+        // the request (340).
         ("sit-npc", run =>
         {
             var scene = new Scene();
@@ -955,7 +955,7 @@ static class NpcOracle
             run.Set("offset_z", sp.LastSitOffset.Z.ToString(CultureInfo.InvariantCulture));
         }),
 
-        // The record test (332): a viewer presence the module does not know
+        // The record test (333): a viewer presence the module does not know
         // answers false and the sit never runs.
         ("sit-viewer", run =>
         {
@@ -978,7 +978,7 @@ static class NpcOracle
             run.Flag("returned", returned);
         }),
 
-        // Stand (364-377): both checks pass and the presence stands (374);
+        // Stand (364-375): both checks pass and the presence stands (373);
         // the module answers true. The sit state the pinned
         // `ScenePresence.StandUp` (3334-3436) clears is the scene test's —
         // `ScenePresence.cs` is not compiled here.
