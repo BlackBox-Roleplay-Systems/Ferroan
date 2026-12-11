@@ -173,7 +173,7 @@ fn the_iar_sources_match_the_pin10_record() {
                         "{name}: the source error text differs"
                     );
                 }
-                check_fetch_calls(&name, &path, is_http, &server, &error_type, &fetch.calls);
+                check_fetch_calls(&name, &path, is_http, &server, error_type, &fetch.calls);
             }
             ("error", Ok(bytes)) => {
                 panic!(
@@ -437,7 +437,7 @@ fn run_part_a(case: &Value, part_a: &Value, seed: &Seed, archive: &[u8], name: &
         .notices
         .iter()
         .map(|notice| Notice {
-            level: notice.level.clone(),
+            level: notice.level,
             message: fold_text(&notice.message),
         })
         .collect();

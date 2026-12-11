@@ -224,7 +224,7 @@ pub fn open_load_path(path: &str, fetch: &mut impl IarFetch) -> Result<Vec<u8>, 
             if !std::path::Path::new(&target).is_file() {
                 let parent = std::path::Path::new(&target)
                     .parent()
-                    .map_or_else(|| std::path::PathBuf::new(), std::path::Path::to_path_buf);
+                    .map_or_else(std::path::PathBuf::new, std::path::Path::to_path_buf);
                 if parent.is_dir() {
                     return Err(SourceError::FileNotFound { path: target });
                 }

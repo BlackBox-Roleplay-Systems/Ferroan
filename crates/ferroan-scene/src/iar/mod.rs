@@ -459,7 +459,7 @@ pub fn load_iar_command(
         Ok(pair) => pair,
         // The prefix already owns the lines it logged: its Err is the report
         // the handler returns, and the notices vector it took is empty.
-        Err(report) => return report,
+        Err(report) => return *report,
     };
     run_command_load(notices, &command, user, bytes, inventory, accounts)
 }
@@ -483,7 +483,7 @@ pub fn load_iar_command_source(
     let mut notices = Vec::new();
     let (command, user) = match handler_prefix(args, accounts, &mut notices) {
         Ok(pair) => pair,
-        Err(report) => return report,
+        Err(report) => return *report,
     };
     let bytes = match open_load_path(&command.load_path, fetch) {
         Ok(bytes) => bytes,
@@ -515,23 +515,25 @@ fn early_report(notices: Vec<Notice>) -> IarReport {
 
 /// The handler's prefix: the line's parse, the "Loading archive" line and the
 /// user lookup. `Err` carries the report the handler returns as-is — the
-/// usage line, the escaped `OptionException`, or the failed lookup's lines.
+/// usage line, the escaped `OptionException`, or the failed lookup's lines —
+/// boxed: the report is the handler's full-size return value, and every Err
+/// path is an early exit the callers unbox at once.
 fn handler_prefix(
     args: &[&str],
     accounts: &mut impl IarAccounts,
     notices: &mut Vec<Notice>,
-) -> Result<(LoadIarCommand, IarUser), IarReport> {
+) -> Result<(LoadIarCommand, IarUser), Box<IarReport>> {
     let command = match console::parse_load_iar(args) {
         LoadIarParse::Ready(command) => command,
         LoadIarParse::Usage => {
             notices.push(Notice::error(USAGE));
-            return Err(early_report(std::mem::take(notices)));
+            return Err(Box::new(early_report(std::mem::take(notices))));
         }
         LoadIarParse::Option { message } => {
             // The pin lets the `OptionException` leave the handler.
             let mut report = early_report(std::mem::take(notices));
             report.option_exception = Some(message);
-            return Err(report);
+            return Err(Box::new(report));
         }
     };
     notices.push(Notice::information(format!(
@@ -543,7 +545,7 @@ fn handler_prefix(
         // (341–388), which has no else branch: a failed `GetUserInfo` leaves no
         // line of its own. The "User … not found" line belongs to the Stream
         // overload (293–340) the console never calls.
-        return Err(early_report(std::mem::take(notices)));
+        return Err(Box::new(early_report(std::mem::take(notices))));
     };
     Ok((command, user))
 }

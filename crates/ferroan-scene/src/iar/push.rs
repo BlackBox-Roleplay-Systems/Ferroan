@@ -310,11 +310,11 @@ pub fn item_event(agent: Uuid, item: &PushItem, transaction: Uuid) -> Vec<u8> {
     uuid_elem(&mut out, "CreatorID", item.creator_id);
     binary_elem(&mut out, "BaseMask", item.base_mask);
     integer_elem(&mut out, "CreationDate", i64::from(item.creation_date));
-    string_elem(&mut out, "Description", &osutf8_cut(&item.description));
+    string_elem(&mut out, "Description", osutf8_cut(&item.description));
     binary_elem(&mut out, "EveryoneMask", item.everyone_mask);
     uuid_elem(&mut out, "FolderID", item.folder);
     integer_elem(&mut out, "InvType", i64::from(item.inv_type));
-    string_elem(&mut out, "Name", &osutf8_cut(&item.name));
+    string_elem(&mut out, "Name", osutf8_cut(&item.name));
     binary_elem(&mut out, "NextOwnerMask", item.next_owner_mask);
     uuid_elem(&mut out, "GroupID", item.group_id);
     binary_elem(&mut out, "GroupMask", item.group_mask);

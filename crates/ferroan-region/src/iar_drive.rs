@@ -57,14 +57,18 @@ pub async fn update_client_with_loaded_nodes(
     }
     // The pin loops its scenes and takes the first seat whose presence
     // exists and is not a child agent, then breaks. The frame holds one
-    // seat per agent, so the query answers that seat directly.
-    let present = frame
-        .iar_present(agent)
-        .expect("the frame takes the presence query")
-        .wait()
-        .await
-        // A stopped frame answers no seat: the gate reads it as absent.
-        .unwrap_or(false);
+    // seat per agent, so the query answers that seat directly. A stopped
+    // frame answers no seat: the drive reads that as an empty scene list
+    // and leaves, logging the refusal.
+    let present = match frame.iar_present(agent) {
+        Ok(query) => query.wait().await.unwrap_or(false),
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the frame refused the presence query for {agent}: {error}"
+            );
+            return;
+        }
+    };
     if !present {
         return;
     }
@@ -448,10 +452,10 @@ mod tests {
                     )
                 }
                 "GETITEM" => {
-                    if let Some(item) = &self.loose {
-                        if item.id == id {
-                            return item_reply(item);
-                        }
+                    if let Some(item) = &self.loose
+                        && item.id == id
+                    {
+                        return item_reply(item);
                     }
                     for served in self.served.values() {
                         if let Some(item) = served.items.iter().find(|item| item.id == id) {
