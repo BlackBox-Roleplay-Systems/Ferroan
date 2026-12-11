@@ -43,8 +43,8 @@
 //! `[Modules] ExperienceService = LocalExperienceServicesConnector`, and 134–135
 //! point `LocalServiceModule` at the in-process `ExperienceService`).
 //!
-//! The remote connector posts to `[ExperienceService] ExperienceServerURI`
-//! + `/experience` — appended without the trailing-slash trim the string
+//! The remote connector posts to `[ExperienceService] ExperienceServerURI`,
+//! with `/experience` appended — without the trailing-slash trim the string
 //! constructor does, because the region loads through `Initialise` (49). The
 //! local connector hosts the in-process service of `ferroan-services`, whose
 //! Experience store is MySQL only: the pin has no SQLite or PostgreSQL
@@ -456,7 +456,7 @@ impl Remote {
         fields.insert("permission".into(), Field::Str(text.into()));
         match self.post(fields).await {
             Ok(reply) => Ok(match reply.get("result") {
-                Some(result) => reply_text(result).to_ascii_lowercase() == "success",
+                Some(result) => reply_text(result).eq_ignore_ascii_case("success"),
                 None => false,
             }),
             Err(error) => {
@@ -476,7 +476,7 @@ impl Remote {
         let mut fields = FieldMap::new();
         fields.insert("METHOD".into(), Field::Str("getexperienceinfos".into()));
         for (index, id) in experiences.iter().enumerate() {
-            fields.insert(format!("id_{index}").into(), Field::Str(id.to_string()));
+            fields.insert(format!("id_{index}"), Field::Str(id.to_string()));
         }
         let reply = self.post(fields).await?;
         dict_infos(&reply)
@@ -538,7 +538,7 @@ impl Remote {
             Field::Str("getexperiencesforgroups".into()),
         );
         for (index, id) in groups.iter().enumerate() {
-            fields.insert(format!("id_{index}").into(), Field::Str(id.to_string()));
+            fields.insert(format!("id_{index}"), Field::Str(id.to_string()));
         }
         let reply = self.post(fields).await?;
         id_list(&reply)
@@ -767,10 +767,20 @@ mod tests {
                 "{label}: the form differs from the pinned connector's"
             );
             if case["threw"].as_bool().expect("a threw flag") {
+                // The recorder's own guard throws `InvalidOperationException`
+                // (ConnectorCases.cs's `Serialize` catch-all), and such a
+                // guard throw stood in for the connector's in an earlier
+                // recording; the recorded type must be one the pin's parse
+                // arms throw — `FormatException` from `UUID.Parse` and
+                // `bool.Parse`, `ArgumentException` from `Dictionary.Add`.
+                let threw_type = case["threw_type"].as_str().expect("a threw type");
+                assert!(
+                    matches!(threw_type, "FormatException" | "ArgumentException"),
+                    "{label}: the recorded throw {threw_type} is not one the pinned parse throws"
+                );
                 assert!(
                     matches!(outcome, Err(ExperienceClientError::Reply(_))),
-                    "{label}: the pinned connector threw {} and Ferroan answered {outcome:?}",
-                    case["threw_type"].as_str().expect("a threw type")
+                    "{label}: the pinned connector threw {threw_type} and Ferroan answered {outcome:?}"
                 );
             } else {
                 let answer = outcome.unwrap_or_else(|error| panic!("{label}: {error}"));
@@ -870,18 +880,18 @@ mod tests {
         let object = case["input"]
             .as_object()
             .unwrap_or_else(|| panic!("{label}: the info is not an object"));
-        let mut result = ExperienceInfo::default();
-        result.public_id = field_id(object, "public_id", label);
-        result.owner_id = field_id(object, "owner_id", label);
-        result.group_id = field_id(object, "group_id", label);
-        result.logo = field_id(object, "logo", label);
-        result.name = field_text(object, "name", label);
-        result.description = field_text(object, "description", label);
-        result.marketplace = field_text(object, "marketplace", label);
-        result.slurl = field_text(object, "slurl", label);
-        result.properties = field_number(object, "properties", label);
-        result.maturity = field_number(object, "maturity", label);
-        result
+        ExperienceInfo {
+            public_id: field_id(object, "public_id", label),
+            owner_id: field_id(object, "owner_id", label),
+            group_id: field_id(object, "group_id", label),
+            logo: field_id(object, "logo", label),
+            name: field_text(object, "name", label),
+            description: field_text(object, "description", label),
+            marketplace: field_text(object, "marketplace", label),
+            slurl: field_text(object, "slurl", label),
+            properties: field_number(object, "properties", label),
+            maturity: field_number(object, "maturity", label),
+        }
     }
 
     fn field_id(object: &serde_json::Map<String, Value>, key: &str, label: &str) -> Uuid {
@@ -941,7 +951,7 @@ mod tests {
     }
 
     fn hex_decode(text: &str) -> Vec<u8> {
-        assert!(text.len() % 2 == 0, "an odd hex reply");
+        assert!(text.len().is_multiple_of(2), "an odd hex reply");
         (0..text.len() / 2)
             .map(|index| {
                 u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)
@@ -1332,6 +1342,48 @@ mod tests {
                 Ok(false)
             ),
             "a failed call is false, not an error"
+        );
+        task.abort();
+    }
+
+    /// 222–231: the info write's null arm — an empty reply is the null, and
+    /// because the HTTP client hands back the parsed map rather than the raw
+    /// bytes, a document that parses to nothing collapses into the same arm,
+    /// as the method's doc records. The pinned service sends neither form for
+    /// this method, so the arm takes hand-made replies the way the fold
+    /// test's do; without it an empty reply would read the default info the
+    /// `ExperienceInfo` constructor gives a map with no fields, not the null.
+    #[tokio::test]
+    async fn the_info_write_answers_the_null_on_an_empty_reply() {
+        let (stub, port, task) = Stub::spawn().await;
+        let client = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
+            .await
+            .unwrap();
+        let info = ExperienceInfo {
+            public_id: Uuid::parse_str("66666666-6666-4666-8666-666666666666").unwrap(),
+            owner_id: Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap(),
+            group_id: Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap(),
+            name: "A fixture".to_owned(),
+            description: "A fixture".to_owned(),
+            logo: Uuid::nil(),
+            marketplace: String::new(),
+            slurl: "secondlife://grid/region".to_owned(),
+            properties: 4,
+            maturity: 13,
+        };
+        // An empty body: the pin's empty-reply null (230).
+        stub.set_reply(b"");
+        assert_eq!(
+            client.update_experience_info(&info).await.unwrap(),
+            None,
+            "an empty reply is the null"
+        );
+        // A document that parses to nothing: the collapse the doc names.
+        stub.set_reply(b"<?xml version=\"1.0\"?><ServerResponse />");
+        assert_eq!(
+            client.update_experience_info(&info).await.unwrap(),
+            None,
+            "a document that parses to nothing is the same null"
         );
         task.abort();
     }
