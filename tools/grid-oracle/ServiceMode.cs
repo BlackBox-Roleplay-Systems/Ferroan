@@ -614,7 +614,7 @@ static class ServiceMode
         post("regions by a name with a negative max", "METHOD=get_regions_by_name&NAME=Ferroan&MAX=-1");
         // No step carries a `MAX` past `grid.search-max` or a `NAME` past
         // `grid.name-bytes`. The pin answers both — `MAX=1025` recorded a row
-        // here — and Ferroan refuses them on purpose (D189, docs/LIMITS.md), so
+        // here — and Ferroan refuses them on purpose (D201, docs/LIMITS.md), so
         // a step would compare a recording against an answer this build does not
         // give. `the_name_and_max_bounds_refuse_and_report` in
         // `crates/ferroan-services/tests/grid_service.rs` covers the two

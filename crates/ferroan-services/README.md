@@ -165,7 +165,7 @@ at Pin10, and then answer as the pin answers. `RegionURI` reads its text
 through a port of the libopenmetaverse `osUTF8Slice` window and classifies a
 host with a port of `Uri.CheckHostName` and the three address helpers behind
 it (`grid/host_name.rs`), so the accept and refuse sets are the pin's rather
-than a guess at them. Hypergrid map search stays off before P1.14 (D189): a
+than a guess at them. Hypergrid map search stays off before P1.14 (D201): a
 host-bearing URI answers as C# answers a non-local host, null from the two
 single lookups and an empty list from the search, and `AllowHypergridMapSearch`
 is read at open and warned about when it is true rather than acted on. The two

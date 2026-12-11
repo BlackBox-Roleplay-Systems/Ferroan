@@ -791,7 +791,7 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
     /// `!HasRegionName` branches (559, 615 and 662) needs a URI that is valid
     /// without a region name, which means a host, and a host is not local
     /// without a linker to ask whether it is this grid's, so all three answer
-    /// before they get here (D189). What reaches it is
+    /// before they get here (D201). What reaches it is
     /// `the_default_regions_are_the_online_default_rows_in_the_stores_order`,
     /// which drives a store double: P1.14 is what makes a host local, and the
     /// Null provider answers a flag list from the process-wide `Instance`,

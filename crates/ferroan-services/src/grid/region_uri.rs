@@ -70,7 +70,7 @@
 //! `ResolveDNS` is not ported. The pin calls it only on the host-bearing path
 //! (543–546, 601–604, 642–645), and Ferroan answers a host-bearing URI as C#
 //! answers a non-local host until P1.14 brings the linker, so the call has no
-//! answer to feed (docs/DECISIONS.md, D189). The
+//! answer to feed (docs/DECISIONS.md, D201). The
 //! `RegionURI(string, GridInfo)` constructor at 77–104, `HostUrlEndSlash` (511)
 //! and `RegionUrlAndName` (516) belong to the linker and login, not to this
 //! row.

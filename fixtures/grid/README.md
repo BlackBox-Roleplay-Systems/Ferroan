@@ -62,6 +62,6 @@ UTF-16 length, under `RUNTIME`, `ENUM` and `ROWS` header lines.
 reads it and compares the port against every row, which is how the accept and
 refuse sets, the enum values and the absence of a `Basic` answer are checked
 rather than asserted. No committed command regenerates the file
-([D190](../../docs/DECISIONS.md)): it is a one-off
+([D202](../../docs/DECISIONS.md)): it is a one-off
 recording of .NET 10.0.15, and [docs/found/Q29d.md](../../docs/found/Q29d.md)
 records the runtime, the encoding and the row format that reproduce it.

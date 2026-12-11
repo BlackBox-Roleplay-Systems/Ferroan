@@ -191,7 +191,7 @@ The eight methods this build serves are the only ones recorded. The name
 lookups cover the two read styles the handlers differ in — `GetRegionByName`
 and `GetLocalRegionByName` type-test `NAME`, `GetRegionsByName` calls
 `ToString()` on it — and the three answers a host-bearing URI gets while
-hypergrid map search stays off (D189).
+hypergrid map search stays off (D201).
 
 The three wire steps that carry a host use `http://0.0.0.0/Ferroan`. The pin
 resolves the host before it asks the hypergrid linker (`GridService.cs` 543,

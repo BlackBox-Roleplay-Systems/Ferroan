@@ -620,7 +620,7 @@ async fn open_refuses_the_spellings_the_pins_get_boolean_throws_on() {
     // of reading them as true (yes/on) or swallowing them to a default
     // (the section keys, which previously never failed at all).
     // `AllowHypergridMapSearch` is in the list because `open.rs` reads it the
-    // same way and then drops it (D189): the refusal is the pin's, the dropping
+    // same way and then drops it (D201): the refusal is the pin's, the dropping
     // is the ruling, and a true value does not refuse the open.
     for value in ["yes", "on", "1", ""] {
         let mut config = null_open_config();
