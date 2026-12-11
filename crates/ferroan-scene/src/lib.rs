@@ -127,6 +127,7 @@ pub mod prioritizer;
 mod raw32;
 pub mod region_info;
 mod region_start;
+pub mod remote_data;
 mod rez;
 mod row_cell;
 mod script_clock;

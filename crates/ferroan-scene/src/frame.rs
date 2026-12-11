@@ -85,10 +85,13 @@ use ferroan_physics::{
     console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
-use ferroan_scripting::scene_ids::{SCENE_GET_SCALE, SCENE_SET_SCALE};
+use ferroan_scripting::scene_ids::{
+    SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_GET_SCALE, SCENE_OPEN_REMOTE_DATA_CHANNEL,
+    SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_SEND_REMOTE_DATA, SCENE_SET_SCALE,
+};
 use ferroan_scripting::{
-    EngineLayout, ExecError, HostSay, OsslGate, RegionClock, RegionSink, RezError, RezRouting,
-    SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
+    EngineLayout, ExecError, HostSay, OsslGate, RegionClock, RegionSink, RemoteDataPost, RezError,
+    RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -113,6 +116,7 @@ use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, P
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide_async, stored_item};
+use crate::remote_data::{DoorError, RemoteDataDoor, ReplyOutcome};
 use crate::rez::{self, RezRequest, clean_string};
 use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
@@ -995,6 +999,11 @@ enum Request {
         listener: Option<Arc<dyn DamageListener>>,
         reply: oneshot::Sender<()>,
     },
+    /// Install the remote-data door (Q443), or remove it with `None`.
+    RemoteDataDoor {
+        door: Option<Arc<dyn RemoteDataDoor>>,
+        reply: oneshot::Sender<()>,
+    },
     /// `ScenePresence.Invulnerable` (598–609) for one presence. The pin's writer
     /// is `LandObject.cs` 492–495 and 1018–1045, which reads the region flag and
     /// the parcel's `AllowDamage`; Ferroan has no land module, so the region
@@ -1661,6 +1670,14 @@ struct Scene {
     allow_damage: bool,
     /// The installed damage delivery, or `None` for the pin's null-handler case.
     damage_listener: Option<Arc<dyn DamageListener>>,
+    /// The remote-data door the five remote-data scene-call handlers and the
+    /// frame's pump reach the region's XML-RPC module through (Q443). `None`
+    /// is the pin's null-module case — `RequestModuleInterface<IXMLRPC>`
+    /// answers null and every body runs its absent-module path
+    /// (`LSLSystemAPI.cs` 15489-15490, 15515-15517, 15540-15542,
+    /// 15555-15557 at Pin10). Nothing installs one until the transport row
+    /// mounts the module and its listener (`docs/found/Q568.md`).
+    remote_data: Option<Arc<dyn RemoteDataDoor>>,
     /// Rezzed prims whose one follow-up is not yet offered. The instant is
     /// the earliest frame that may send it, so the rez's own tick does not
     /// merge it into the block still waiting.
@@ -2144,6 +2161,7 @@ impl TerrainFrame {
             inertia_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
+            remote_data: None,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
@@ -2478,6 +2496,20 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::DamageListener { listener, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the remote-data door the five remote-data scene-call handlers
+    /// and the frame's pump reach the region's XML-RPC module through (Q443).
+    /// `None` removes it. Nothing installs one until the transport row mounts
+    /// the module and its listener (`docs/found/Q568.md`), and the scene then
+    /// runs the pin's null-module case on every remote-data path.
+    pub fn set_remote_data_door(
+        &self,
+        door: Option<Arc<dyn RemoteDataDoor>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RemoteDataDoor { door, reply })?;
         Ok(answer)
     }
 
@@ -4554,6 +4586,10 @@ fn answer(
             scene.damage_listener = listener;
             let _ = reply.send(());
         }
+        Request::RemoteDataDoor { door, reply } => {
+            scene.remote_data = door;
+            let _ = reply.send(());
+        }
         Request::Invulnerable {
             agent,
             invulnerable,
@@ -5907,6 +5943,7 @@ fn run(
             deliver_camera_replies(&mut scene);
             frames = tick(&mut scene, map.as_ref(), frames);
             note_script_frame(&mut scene);
+            pump_remote_data(&mut scene);
             next = next_tick(next, now);
             continue;
         }
@@ -6020,6 +6057,35 @@ fn note_script_frame(scene: &mut Scene) {
     };
     if let Err(error) = thread.end_scene_frame(dilation) {
         log::error!("ferroan-scene: script frame: {error}");
+    }
+}
+
+/// The pin's pump (`XmlRequest.CheckXMLRPCRequests`,
+/// `Source/Phlox.ScriptEngine/AsyncCommand/Plugins/XmlRequest.cs` 55-112 at
+/// Pin10): the module's completed inbound requests first, then its completed
+/// outbound answers, each posted to the one script it is for. The pin runs it
+/// on the process-wide `PhloxAsyncCmdHandlerThread` every 100 ms
+/// (`AsyncCommandManager.cs` 61-62, 171-201); the frame's tick stands in for
+/// that clock, as it stands in for every other driver (D6), so an event
+/// waits at most the frame. The post does not wait: a queued event makes the
+/// session runnable for its next drive, and an item the thread does not hold
+/// is dropped, as the pin's `PostScriptEvent` answers false and the pump
+/// ignores it (126). A refused post is logged and dropped, as the module's
+/// entry is already out of it.
+fn pump_remote_data(scene: &mut Scene) {
+    let Some(door) = scene.remote_data.as_ref() else {
+        // The pin's pump returns on the null module (XmlRequest.cs 60-64).
+        return;
+    };
+    let Some(thread) = scene.script_clock.thread.as_ref() else {
+        return;
+    };
+    for (item, post) in door.drain() {
+        if let Err(error) = thread.post_remote_data(item, post) {
+            log::warn!(
+                "ferroan-scene: a remote_data event did not reach the script thread: {error}"
+            );
+        }
     }
 }
 
@@ -8185,6 +8251,11 @@ impl Scene {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
+            SCENE_OPEN_REMOTE_DATA_CHANNEL => self.scene_open_remote_data_channel(call),
+            SCENE_SEND_REMOTE_DATA => self.scene_send_remote_data(call),
+            SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
+            SCENE_CLOSE_REMOTE_DATA_CHANNEL => self.scene_close_remote_data_channel(call),
+            SCENE_REMOTE_DATA_SET_REGION => self.scene_remote_data_set_region(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -8266,6 +8337,221 @@ impl Scene {
         );
         self.offer_edit(&applied.offers);
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llOpenRemoteDataChannel` (Q443): the pin's body at
+    /// `LSLSystemAPI.cs` 15484-15510. The module absent or not enabled
+    /// answers the pin's early return — zero, and the trampoline sleeps
+    /// nothing (15489-15490). Otherwise the channel opens through the door
+    /// (the pin's `OpenXMLRPCChannel(m_localID, m_itemID, UUID.Zero)`,
+    /// 15495, the module's dedup and all), the open event posts to the
+    /// script's own item without waiting (15501-15503), and the answer is 1:
+    /// the trampoline's one-second sleep (15509). A module bound refusal
+    /// answers 1 without the event, as the pin's catch answers the sleep
+    /// with no post (15506-15509), and the module's own limit id reports the
+    /// refusal.
+    ///
+    /// The pin's `WhileOurs` holder lock (15493, 586-597) has no counterpart:
+    /// this runs inside the script's own drive, where the script is alive by
+    /// definition. The router registration (15497-15500) has none either:
+    /// the transport row owns the inbound receiver's naming. The local id
+    /// reads 0 for a gone part — the module stores it and the pin's pump
+    /// never reads it back (`docs/found/Q443.md` records both).
+    fn scene_open_remote_data_channel(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(item) = call.item else {
+            return SceneAnswer::Failed(
+                "llOpenRemoteDataChannel arrived without the script's item".into(),
+            );
+        };
+        let Some(door) = self.remote_data.as_ref() else {
+            // The pin's null module: return, and the trampoline sleeps
+            // nothing (15489-15490).
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        if !door.enabled() {
+            // The pin's second gate (15490). A disabled module is never
+            // registered (`XMLRPCModule.cs` 142-153), so on any installed
+            // path the world's answer is null; the door treats the
+            // disabled module as the absent one.
+            return SceneAnswer::Value(SceneValue::Int(0));
+        }
+        let local = self.scene_owner_local(&call.owner).unwrap_or(0);
+        match door.open(local, item, Uuid::nil()) {
+            Ok(channel) => {
+                self.post_remote_data_open(item, &channel);
+                SceneAnswer::Value(SceneValue::Int(1))
+            }
+            Err(error) => {
+                // The pin's catch: the warning, the sleep, no post
+                // (15506-15509). The module reported the refusal itself.
+                log::warn!("ferroan-scene: llOpenRemoteDataChannel: {error}");
+                SceneAnswer::Value(SceneValue::Int(1))
+            }
+        }
+    }
+
+    /// `llSendRemoteData` (Q443): the pin's body at `LSLSystemAPI.cs`
+    /// 15511-15534. The module absent answers the all-zeros key text and the
+    /// trampoline's three-second sleep (15515-15517). Otherwise the send runs
+    /// through the door — inline, as the module's contract states — and the
+    /// answer is the request id's text, the all-zeros text included when the
+    /// module's own filter refused the destination (15523-15526,
+    /// `XMLRPCModule.cs` 385-389). The pin's outbound pre-check
+    /// (15521-15522) has no Ferroan path: it answers yes with no HTTP module
+    /// registered (15193-15202), and the module's own filter applies
+    /// (`docs/found/Q443.md` records the divergence). A module bound refusal
+    /// answers the refusal, which stops the script: the pin bounds nothing
+    /// here, and the bound is Ferroan's own.
+    fn scene_send_remote_data(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(item) = call.item else {
+            return SceneAnswer::Failed(
+                "llSendRemoteData arrived without the script's item".into(),
+            );
+        };
+        let Some(door) = self.remote_data.as_ref() else {
+            // The pin's null module: the all-zeros key text (15517), and the
+            // trampoline sleeps the three seconds.
+            return SceneAnswer::Value(SceneValue::Key(Uuid::nil().to_string().into_bytes()));
+        };
+        let (Some(channel), Some(dest), Some(sdata)) = (
+            call.args.texts.first(),
+            call.args.texts.get(1),
+            call.args.texts.get(2),
+        ) else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its texts is the shape that check
+            // cannot produce.
+            return SceneAnswer::Failed("llSendRemoteData arrived without its texts".into());
+        };
+        let Some(idata) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSendRemoteData arrived without its integer".into());
+        };
+        let local = self.scene_owner_local(&call.owner).unwrap_or(0);
+        match door.send(
+            local,
+            item,
+            &String::from_utf8_lossy(channel),
+            &String::from_utf8_lossy(dest),
+            *idata,
+            &String::from_utf8_lossy(sdata),
+        ) {
+            Ok(req_id) => SceneAnswer::Value(SceneValue::Key(req_id.to_string().into_bytes())),
+            Err(error) => {
+                SceneAnswer::Failed(format!("llSendRemoteData was refused: {error}").into())
+            }
+        }
+    }
+
+    /// `llRemoteDataReply` (Q443): the pin's body at `LSLSystemAPI.cs`
+    /// 15535-15549. The module absent answers nothing and the trampoline
+    /// sleeps (15540-15541, 15548). Otherwise the reply runs through the
+    /// door: a key the module's constructor does not accept answers the pin's
+    /// catch — the warning here, the sleep in the trampoline (15544-15547) —
+    /// and the not-found warning is the module's own, already logged where it
+    /// is raised (`XMLRPCModule.cs` 306). A module bound refusal answers the
+    /// refusal, which stops the script.
+    fn scene_remote_data_reply(&self, call: &SceneCall) -> SceneAnswer {
+        let void = SceneAnswer::Value(SceneValue::Void);
+        let Some(door) = self.remote_data.as_ref() else {
+            return void;
+        };
+        let (Some(channel), Some(message_id), Some(sdata)) = (
+            call.args.texts.first(),
+            call.args.texts.get(1),
+            call.args.texts.get(2),
+        ) else {
+            return SceneAnswer::Failed("llRemoteDataReply arrived without its texts".into());
+        };
+        let Some(idata) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llRemoteDataReply arrived without its integer".into());
+        };
+        match door.reply(
+            &String::from_utf8_lossy(channel),
+            &String::from_utf8_lossy(message_id),
+            &String::from_utf8_lossy(sdata),
+            *idata,
+        ) {
+            Ok(ReplyOutcome::Matched | ReplyOutcome::NotFound) => void,
+            Err(DoorError::BadKey) => {
+                // The pin's catch on the module's FormatException
+                // (15544-15546): the warning, and the sleep runs. The pin's
+                // text is the .NET exception's message, which Ferroan does
+                // not carry; the warning is the operator's and not the
+                // script's, and the script's paths match.
+                log::warn!("ferroan-scene: llRemoteDataReply: a key the module did not accept");
+                void
+            }
+            Err(DoorError::Bound) => {
+                SceneAnswer::Failed("llRemoteDataReply was refused by a module bound".into())
+            }
+        }
+    }
+
+    /// `llCloseRemoteDataChannel` (Q443): the pin's body at
+    /// `LSLSystemAPI.cs` 15550-15564. The module absent answers nothing and
+    /// the trampoline sleeps (15555-15556, 15563). Otherwise the door parses
+    /// the key the way the module's constructor does: text it does not accept
+    /// answers the pin's catch — the warning here, the sleep in the
+    /// trampoline (15559-15562) — and an unknown channel removes nothing, as
+    /// the module answers (`XMLRPCModule.cs` 317-321).
+    fn scene_close_remote_data_channel(&self, call: &SceneCall) -> SceneAnswer {
+        let void = SceneAnswer::Value(SceneValue::Void);
+        let Some(door) = self.remote_data.as_ref() else {
+            return void;
+        };
+        let Some(channel) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llCloseRemoteDataChannel arrived without its key".into());
+        };
+        match door.close(&String::from_utf8_lossy(channel)) {
+            Ok(()) => void,
+            Err(DoorError::BadKey) => {
+                log::warn!(
+                    "ferroan-scene: llCloseRemoteDataChannel: a key the module did not accept"
+                );
+                void
+            }
+            // The close parses no bound: the shape cannot arrive, and the
+            // refusal is the established one if it ever does.
+            Err(DoorError::Bound) => {
+                SceneAnswer::Failed("llCloseRemoteDataChannel was refused by a module bound".into())
+            }
+        }
+    }
+
+    /// `llRemoteDataSetRegion` (Q443): the pin's whole body is the
+    /// deprecation shout (`LSLSystemAPI.cs` 10527-10530), and the shout is
+    /// the host's, not the scene's — the trampoline runs it through
+    /// `host_shout` after this answer, as the pin's ShoutError runs after
+    /// the body's only statement. The handler reads no state and writes
+    /// none: the call exists to hold the row's entries on the one bridge and
+    /// to hold a context-less run to the convention Q432c set.
+    fn scene_remote_data_set_region(&self, _call: &SceneCall) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// The open event the pin's body posts (15501-15503): type 1, the
+    /// channel's text, the zero key, 0 and the empty text — the empty sender
+    /// the delivery pushes, which the payload does not carry. The post does
+    /// not wait: the script thread sits inside this call, and its command
+    /// loop runs only between executes (`ScriptThread::post_remote_data`).
+    /// A refusal is logged and dropped, as the pin's `PostScriptEvent`
+    /// answers false and the pump ignores the answer (`XmlRequest.cs` 126).
+    fn post_remote_data_open(&self, item: Uuid, channel: &Uuid) {
+        let Some(thread) = self.script_clock.thread.as_ref() else {
+            return;
+        };
+        let post = RemoteDataPost {
+            kind: 1,
+            channel: channel.to_string().into_bytes(),
+            message_id: Uuid::nil().to_string().into_bytes(),
+            idata: 0,
+            sdata: Vec::new(),
+        };
+        if let Err(error) = thread.post_remote_data(item, post) {
+            log::warn!(
+                "ferroan-scene: the remote_data open event did not reach the script thread: {error}"
+            );
+        }
     }
 
     /// The local id a scene call's owner names: a region-start session's
@@ -9926,6 +10212,7 @@ mod tests {
             inertia_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
+            remote_data: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -16112,6 +16399,7 @@ mod tests {
             inertia_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
+            remote_data: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
