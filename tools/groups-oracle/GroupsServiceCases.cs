@@ -549,6 +549,14 @@ static class GroupsServiceCases
     /// `IsBanned` (1345-1353) tries the bare UUID when the text carries one.</summary>
     const string UuiBannedText = UuiBanned + ";http://grid.example/;C7";
     const string UuiInviteText = UuiInvitee + ";http://grid.example/;CA";
+    const string PowerActor = "00000000-0000-4000-8000-0000000000cc";
+    const string PowersInvitee = "00000000-0000-4000-8000-0000000000cd";
+    const string PowersAddTarget = "00000000-0000-4000-8000-0000000000ce";
+    const string SpareRole = "00000000-0000-4000-8000-0000000000d3";
+    // Invite, CreateRole, DeleteRole, AssignMember, RemoveMember,
+    // ChangeActions, ChangeIdentity and SendNotices, and nothing else.
+    const string PowersRolePowers = "4398046514994";
+    const string PowersRole = "00000000-0000-4000-8000-0000000000d5";
     const string RetryInvitee = "00000000-0000-4000-8000-0000000000cb";
     const string RetryInviteeText = RetryInvitee + ";http://grid.example/;CB";
     const string Ejectors = "00000000-0000-4000-8000-0000000000d1";
@@ -566,11 +574,13 @@ static class GroupsServiceCases
     const string InviteWest = "00000000-0000-4000-8000-0000000000e7";
     const string InviteWithdrawn = "00000000-0000-4000-8000-0000000000e8";
     const string InviteMissing = "00000000-0000-4000-8000-0000000000e9";
+    const string InvitePowers = "00000000-0000-4000-8000-0000000000ec";
     const string InviteUui = "00000000-0000-4000-8000-0000000000ea";
     const string InviteRetry = "00000000-0000-4000-8000-0000000000eb";
     const string NoticePlain = "00000000-0000-4000-8000-0000000000f1";
     const string NoticeAttach = "00000000-0000-4000-8000-0000000000f2";
     const string NoticeDenied = "00000000-0000-4000-8000-0000000000f3";
+    const string NoticePowers = "00000000-0000-4000-8000-0000000000f6";
     const string NoticeBadType = "00000000-0000-4000-8000-0000000000f4";
     const string NoticeDefaults = "00000000-0000-4000-8000-0000000000f5";
     const string InsigniaTwo = "00000000-0000-4000-8000-0000000000b3";
@@ -878,6 +888,44 @@ static class GroupsServiceCases
         ("putgroup update new group", "METHOD=PUTGROUP&OP=UPDATE&RequestingAgentID=" + Owner
             + "&GroupID=" + NewGroup + "&Charter=Updated%20charter&ShownInList=True&InsigniaID=" + Insignia
             + "&MembershipFee=100&OpenEnrollment=True&AllowPublish=False&MaturePublish=False", true),
+        // The eight bits the write paths' permission tests name that no earlier
+        // case turns on for a non-owner: Invite, CreateRole, DeleteRole,
+        // AssignMember, RemoveMember, ChangeActions, ChangeIdentity and
+        // SendNotices. One actor holds one role whose Powers carry exactly
+        // those bits, and one success answers each of them, so a one-bit
+        // mutation of any takes the power away and turns its step's answer or
+        // a stored row red. The one mutation this cannot see is a swap of two
+        // of the eight bits, as the mentor's 192 cannot see its own swap.
+        ("powers actor self join", "METHOD=ADDAGENTTOGROUP&RequestingAgentID=" + PowerActor
+            + "&AgentID=" + PowerActor + "&GroupID=" + East + "&RoleID=" + Everyone, true),
+        ("powers actor role", "METHOD=PUTROLE&OP=ADD&RequestingAgentID=" + Owner
+            + "&GroupID=" + East + "&RoleID=" + PowersRole + "&Name=Powers&Description=every%20bit%20the%20writes%20name&Title=Powers&Powers="
+            + PowersRolePowers, true),
+        ("powers actor joins role", "METHOD=AGENTROLE&OP=ADD&RequestingAgentID=" + Owner
+            + "&AgentID=" + PowerActor + "&GroupID=" + East + "&RoleID=" + PowersRole, true),
+        ("invite by powers actor", "METHOD=INVITE&OP=ADD&RequestingAgentID=" + PowerActor
+            + "&InviteID=" + InvitePowers + "&GroupID=" + East + "&RoleID=" + Everyone
+            + "&AgentID=" + PowersInvitee, true),
+        ("putrole add by powers actor", "METHOD=PUTROLE&OP=ADD&RequestingAgentID=" + PowerActor
+            + "&GroupID=" + East + "&RoleID=" + SpareRole + "&Name=Spare&Description=x&Title=x&Powers=0", true),
+        // The actor holds ChangeActions and not RoleProperties, so the name,
+        // description and title come back the stored ones and only the powers
+        // move — the stored row says which half each was.
+        ("putrole update powers by powers actor", "METHOD=PUTROLE&OP=UPDATE&RequestingAgentID=" + PowerActor
+            + "&GroupID=" + East + "&RoleID=" + SpareRole + "&Name=NotSpare&Description=x&Title=x&Powers=4096", true),
+        ("removerole by powers actor", "METHOD=REMOVEROLE&RequestingAgentID=" + PowerActor
+            + "&GroupID=" + East + "&RoleID=" + SpareRole, true),
+        ("addagent by powers actor", "METHOD=ADDAGENTTOGROUP&RequestingAgentID=" + PowerActor
+            + "&AgentID=" + PowersAddTarget + "&GroupID=" + East + "&RoleID=" + Land, true),
+        ("addnotice by powers actor", "METHOD=ADDNOTICE&RequestingAgentID=" + PowerActor + "&GroupID=" + East
+            + "&NoticeID=" + NoticePowers + "&FromName=Pa&Subject=s&Message=m&HasAttachment=False", true),
+        // The actor holds ChangeIdentity and not ChangeOptions, so the identity
+        // half moves and the enrollment half the two earlier updates left stays.
+        ("putgroup update identity by powers actor", "METHOD=PUTGROUP&OP=UPDATE&RequestingAgentID=" + PowerActor
+            + "&GroupID=" + East + "&Charter=identity%20only&ShownInList=True&InsigniaID=" + Insignia
+            + "&MembershipFee=1&OpenEnrollment=False&AllowPublish=True&MaturePublish=False", true),
+        ("agentrole remove by powers actor", "METHOD=AGENTROLE&OP=DELETE&RequestingAgentID=" + PowerActor
+            + "&AgentID=" + PowersAddTarget + "&GroupID=" + East + "&RoleID=" + Land, true),
         // The last two: the owner's delete of the officer's selected role
         // re-selects the first role they still hold — the orphan of the deleted
         // mentor included, because `DeleteRole` does not cascade — and the

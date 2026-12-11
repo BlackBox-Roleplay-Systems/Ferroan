@@ -28,7 +28,7 @@ Everyone is refused, so a mirror whose bit is any other answers one of the
 two steps differently.
 
 The write shape (Q33e) records the eleven write handlers' steps: each step's
-reply, and for 117 of them a dump of the eight tables the step left, every
+reply, and for 128 of them a dump of the eight tables the step left, every
 column cast to text. `CreateGroup` draws random ids and every stamp is the
 wall clock, so the dump and the recorded replies carry placeholders both sides
 substitute from their own run — the created group's three ids, discovered from
