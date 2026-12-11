@@ -597,7 +597,16 @@ impl Body {
 
     /// `HandleAgentSit`'s seat write (3922–3924): the part, its group's root
     /// local id and the group-local `m_pos`.
+    ///
+    /// `seated` goes with it. The pin takes the presence out of the physical
+    /// scene at 3817 before it writes the seat, so a seated presence has no
+    /// actor and the tick does not integrate it; [`Body::flying`] and the
+    /// animator's actor read the same no-actor state, and [`Body::stand_up`]
+    /// gives the sitter back a new actor. The animation is unaffected either
+    /// way: `animation.rs` answers on `Inputs::sitting_on_object` before it
+    /// looks at the actor.
     pub(crate) fn set_sit(&mut self, seat: SitSeat) {
+        self.seated = true;
         self.sit = Some(seat);
     }
 
@@ -1113,10 +1122,12 @@ impl Body {
     /// path above: an NPC keeps the rotation's X and Y, the flattening gate at
     /// 4005–4011 reading `!Flying && !IsNPC`, and the speed is `m_moveToSpeed`
     /// rather than the control speed, `notmvtrgt` being false while the target
-    /// stands (4019–4024). That also leaves the flying branch's landing
-    /// zeroing and four-fold scale (4036–4046) and the jump reinforcement
-    /// (4048–4053) out; of the three branches only a downward result on the
-    /// surface still writes (4054–4055).
+    /// stands (4019–4024) — so a [`Motion::speed_modifier`] the viewer path
+    /// scales by (Q574) does not reach this one, as the pin's `else` does not.
+    /// That also leaves the flying branch's landing zeroing and four-fold
+    /// scale (4036–4046) and the jump reinforcement (4048–4053) out; of the
+    /// three branches only a downward result on the surface still writes
+    /// (4054–4055).
     pub(crate) fn add_move_to_target_movement(&mut self, control: [f32; 3], now_ms: u64) {
         self.motion.delayed_stop_ms = -1;
         let mut direc = rotate_by_quat(control, self.motion.body_rotation);
@@ -2442,5 +2453,55 @@ mod tests {
         );
         assert_eq!(pose.position, stayed);
         assert_eq!(body.physics_velocity, [2.0, 0.0, 0.0]);
+    }
+
+    /// The seat takes the presence out of the tick, as `HandleAgentSit`'s
+    /// `RemoveFromPhysicalScene` (3817) does in the pin: the same skip
+    /// `a_child_is_not_integrated` reads for a child, and the one
+    /// [`Body::set_sit`] writes `seated` for. Without that flag an object
+    /// sitter would be integrated and moved off the seat it was placed on.
+    /// `Body::stand_up` gives it back an actor, so the tick runs again.
+    #[test]
+    fn a_seat_is_not_integrated() {
+        let mut pose = login_pose();
+        let mut body = Body::new(&pose);
+        body.physics_velocity = [2.0, 0.0, 0.0];
+        body.set_sit(SitSeat {
+            part: Uuid::from_u128(629),
+            local_id: 117,
+            group_local_id: 117,
+            offset: [0.0, 0.0, 0.0],
+        });
+        assert!(body.is_sitting());
+        assert!(body.sitting_on().is_some());
+        let stayed = pose.position;
+        body.step_physics(
+            &mut pose,
+            21.0,
+            256.0,
+            256.0,
+            crate::frame::FRAME_TIME,
+            1_000,
+        );
+        assert_eq!(
+            pose.position, stayed,
+            "3817: the tick skips a seated presence"
+        );
+        assert_eq!(body.physics_velocity, [2.0, 0.0, 0.0]);
+
+        body.stand_up();
+        assert!(!body.is_sitting() && !body.seated);
+        body.step_physics(
+            &mut pose,
+            21.0,
+            256.0,
+            256.0,
+            crate::frame::FRAME_TIME,
+            1_050,
+        );
+        assert_ne!(
+            pose.position, stayed,
+            "3417–3418: a sitter gets a new actor"
+        );
     }
 }
