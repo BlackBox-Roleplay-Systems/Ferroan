@@ -428,11 +428,6 @@ const CANT_SIT_CHILD_AGENT: &str =
 /// `ScenePresence.HandleAgentRequestSit` 3581: PRIM_SCRIPTED_SIT_ONLY refuses a
 /// manual sit with this non-modal alert (`SendAgentAlertMessage`).
 const NO_SUITABLE_SURFACE: &str = "There is no suitable surface to sit on, try another spot.";
-/// `ScenePresence.m_sitAvatarHeight`'s field default. The pin overwrites it with
-/// `PhysicsActor.Size.Z * 0.5` (3500-3501); the stand-in avatar carries no
-/// physics actor size, so the engine-seat fallback keeps the field default. The
-/// pin's BasicPhysics box gives about 1.05 (docs/found/Q198a.md).
-const SIT_AVATAR_HEIGHT_FALLBACK: f32 = 2.0;
 /// `Quaternion.Identity` (X, Y, Z, W), the orientation `HandleAgentRequestSit`
 /// passes to `SendSitResponse` (3604). The explicit branch replaces it with the
 /// part's sit target; the engine branch keeps it.
@@ -6769,7 +6764,9 @@ impl Scene {
         // The explicit branch (3503-3507) takes the part's sit target when it is
         // set and free. Otherwise the engine branch (3508-3517), whose
         // `PhysicsSit` has no Ferroan host (reserved P3.78/P3.79) and answers
-        // false, leaving the 10 m check and the height fallback.
+        // false — as the pin's BasicPhysics run does, the base
+        // `PhysicsScene.SitAvatar` returning 0 (380-383) — leaving the 10 m
+        // check (3513) and the height fallback (3516).
         let explicit = part.sit_target_active && !self.sit_claims.contains_key(&part.uuid);
         let engine_world = if explicit {
             None
@@ -6777,10 +6774,21 @@ impl Scene {
             if Self::dist_sq(sitter, seat_world) > 100.0 {
                 return;
             }
+            // 3500-3501: `m_sitAvatarHeight = PhysicsActor.Size.Z * 0.5`, the
+            // avatar box the factory gave the actor. The stand-in carries no
+            // physics actor, so `sit_seat_height` computes that box from the
+            // stored appearance height the pin reads (the look's height is
+            // `AvatarAppearance.AvatarHeight`); a viewer without a look takes
+            // the pin's 1.9 default, and the default avatar sits 1.05 up.
+            let look_height = self
+                .viewers
+                .get(&agent)
+                .map(|viewer| viewer.link.look.height)
+                .unwrap_or(0.0);
             Some([
                 seat_world[0],
                 seat_world[1],
-                seat_world[2] + SIT_AVATAR_HEIGHT_FALLBACK,
+                seat_world[2] + crate::sit::sit_seat_height(look_height),
             ])
         };
         // The response (3530-3558): the camera offsets and the child/root

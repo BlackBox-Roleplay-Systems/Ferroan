@@ -53,12 +53,16 @@
 //! - [`seated_world_position`] is the seated `AbsolutePosition` getter
 //!   (786-822): the root's position plus the seat offset rotated by the
 //!   root's rotation.
+//! - [`sit_seat_height`] is the engine branch's `m_sitAvatarHeight`
+//!   (3500-3501): half the Z of the avatar box the factory gives the physics
+//!   actor, computed here from the stored appearance height because the
+//!   stand-in avatar carries no physics actor.
 //!
-//! The engine-seat position fallback (`PhysicsActor.Size.Z * 0.5`) has no
-//! Ferroan host: the stand-in avatar carries no physics actor size, and the
-//! Jolt `SitAvatar` dispatch is reserved for P3.78 and P3.79 (Q173 reserved
-//! it in `sit_ray.rs` 76-81). The frame therefore answers `PhysicsSit` with
-//! the base `PhysicsScene.SitAvatar`'s 0 and records the gap.
+//! The engine branch's Jolt `SitAvatar` dispatch has no Ferroan host: it is
+//! reserved for P3.78 and P3.79 (Q173 reserved it in `sit_ray.rs` 76-81), so
+//! the frame answers `PhysicsSit` with the base `PhysicsScene.SitAvatar`'s 0
+//! (`PhysicsScene.cs` 380-383) and the position fallback runs — as it does in
+//! the pin's BasicPhysics run, which BasicPhysics also leaves unspecialised.
 
 use uuid::Uuid;
 
@@ -312,6 +316,49 @@ pub fn seated_world_position(root: &ObjectPart, offset: [f32; 3]) -> [f32; 3] {
         root.group_position[1] + turned[1],
         root.group_position[2] + turned[2],
     ]
+}
+
+/// `AvatarAppearance`'s default height: `ScenePresence.AddToPhysicalScene`
+/// (5540-5542) sets a zero stored height to 1.9 before the actor is made, and
+/// `AvatarWire::standing` keeps the same default.
+const DEFAULT_AVATAR_HEIGHT: f32 = 1.9;
+/// `AvatarAppearance.AVBOXAJUST` (44): the box is the height plus 0.2 (506).
+const AVATAR_BOX_ADJUST: f32 = 0.2;
+/// `AvatarAppearance.AVBOXMINZ` (48): the box Z floors at 1.2 (511-512).
+const AVATAR_BOX_MIN_Z: f32 = 1.2;
+
+/// The engine branch's seat height, `ScenePresence.SendSitResponse`'s
+/// `m_sitAvatarHeight = PhysicsActor.Size.Z * 0.5` (3500-3501), the Z the
+/// fallback adds to the sit point (3516).
+///
+/// The actor's `Size` is the avatar box `AddToPhysicalScene` passes to
+/// `scene.AddAvatar` (5550-5552): `Appearance.AvatarBoxSize`. BasicPhysics
+/// keeps that box as the actor's `Size` verbatim (`BasicPhysicsActor.cs`
+/// 34-39, 111). `AvatarAppearance.SetSize` (488-514) builds the box from the
+/// stored height: it clamps the height to 0.1..32 (499-503), adds `AVBOXAJUST`
+/// 0.2 (506) and floors the box at `AVBOXMINZ` 1.2 (511-512), so the default
+/// 1.9 avatar's box is 2.1 and its engine seat sits 1.05 above the fallback
+/// point — not the 2.0 field default (370), which the pin only keeps while no
+/// actor exists.
+///
+/// The stand-in avatar carries no physics actor, so Ferroan computes the box
+/// the actor would carry from the stored appearance height
+/// (`AvatarLook.height` is `AvatarAppearance.AvatarHeight`). A height of zero
+/// takes the 1.9 default the pin takes (5540-5542); a height that is not
+/// finite also takes it, where the pin would carry a NaN into the position
+/// because both clamp comparisons at 499-503 are false for NaN.
+pub fn sit_seat_height(avatar_height: f32) -> f32 {
+    let height = if avatar_height == 0.0 || !avatar_height.is_finite() {
+        DEFAULT_AVATAR_HEIGHT
+    } else {
+        avatar_height
+    };
+    // 499-503: SetSize clamps the height to 0.1..32.
+    let height = height.clamp(0.1, 32.0);
+    // 506, 511-512: the box adds AVBOXAJUST and floors at AVBOXMINZ.
+    let box_z = (height + AVATAR_BOX_ADJUST).max(AVATAR_BOX_MIN_Z);
+    // 3500-3501: m_sitAvatarHeight = PhysicsActor.Size.Z * 0.5.
+    box_z * 0.5
 }
 
 #[cfg(test)]
@@ -577,5 +624,45 @@ mod tests {
         assert!((world[0] - 10.0).abs() < 1.0e-4);
         assert!((world[1] - 21.0).abs() < 1.0e-4);
         assert!((world[2] - 30.0).abs() < 1.0e-5);
+    }
+
+    /// The engine branch's fallback height (3500-3501, 3516): half the avatar
+    /// box Z. The default 1.9 avatar's box is 1.9 + 0.2 = 2.1, so the seat
+    /// sits 1.05 up — the value the pin's BasicPhysics run wrote, which the
+    /// 2.0 field default (370) never reached because the actor exists.
+    #[test]
+    fn the_engine_seat_height_is_half_the_default_avatar_box() {
+        assert!((sit_seat_height(1.9) - 1.05).abs() < 1.0e-6);
+    }
+
+    /// The formula, not a constant: a 2.0 avatar's box is 2.2 and its seat
+    /// height 1.1.
+    #[test]
+    fn the_engine_seat_height_follows_a_custom_avatar_height() {
+        assert!((sit_seat_height(2.0) - 1.1).abs() < 1.0e-6);
+    }
+
+    /// `SetSize` floors the box at `AVBOXMINZ` 1.2 (511-512): a 0.05 height
+    /// clamps to 0.1 (499-503), the box would be 0.3 but floors at 1.2, and
+    /// the seat height is 0.6.
+    #[test]
+    fn the_engine_seat_height_floors_at_the_minimum_box() {
+        assert!((sit_seat_height(0.05) - 0.6).abs() < 1.0e-6);
+    }
+
+    /// `SetSize` clamps the height to 32 (499-500): a 40 m avatar's box is
+    /// 32.2 and its seat height 16.1.
+    #[test]
+    fn the_engine_seat_height_clamps_a_huge_avatar_height() {
+        assert!((sit_seat_height(40.0) - 16.1).abs() < 1.0e-5);
+    }
+
+    /// `AddToPhysicalScene` (5540-5542) takes a zero stored height as the
+    /// 1.9 default, and Ferroan takes a non-finite height the same way rather
+    /// than carrying a NaN into the position.
+    #[test]
+    fn the_engine_seat_height_takes_the_default_for_zero_and_nan() {
+        assert!((sit_seat_height(0.0) - 1.05).abs() < 1.0e-6);
+        assert!((sit_seat_height(f32::NAN) - 1.05).abs() < 1.0e-6);
     }
 }
