@@ -162,10 +162,28 @@ pub(crate) enum Selection {
 }
 
 impl ExperienceClient {
+    /// The connector before [`open`]: no source is registered, so every read
+    /// answers [`ExperienceClientError::Disabled`], as the pin answers while
+    /// its module system has registered no `IExperienceService`. The region's
+    /// config starts here; `RegionConfig::resolve_experience` replaces it
+    /// with the opened client during startup.
+    pub fn off() -> Self {
+        Self { source: None }
+    }
+
     /// Region setup: [`select`](Self::select), then the local connector's
     /// in-process service load — `LocalExperienceServicesConnector
     /// .Initialise`'s `LoadPlugin`, which answers a failure by logging and
-    /// staying off, leaving the region to start without the connector.
+    /// staying off, leaving the region to start without the connector. The
+    /// region's startup path calls this through
+    /// `RegionConfig::resolve_experience` before the terrain loads, and the
+    /// opened client is held on the config the agent dispatch carries, for
+    /// the caps module Q643 ports: a selected remote connector that cannot
+    /// name its service stops startup there, the pin's module loader calling
+    /// `Initialise` outside its catch (RegionModulesControllerPlugin.cs
+    /// 173–184 wraps only the instance creation), and a standalone region
+    /// whose MySQL store cannot load starts with the connector off, as the
+    /// pin's `Initialise` returns.
     pub async fn open(config: &Config) -> Result<Self, RegionConfigError> {
         let source = match Self::select(config)? {
             Selection::Off => None,
@@ -650,6 +668,7 @@ fn reply_text(value: &Field) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::RegionConfig;
 
     fn remote_config(uri: &str) -> Config {
         Config::parse(&format!(
@@ -1235,6 +1254,171 @@ mod tests {
             client.get_experiences_for_groups(&[]).await,
             Err(ExperienceClientError::Disabled)
         ));
+    }
+
+    // ---- the startup open ----
+
+    /// A full region config from a minimal server ini. The experience keys
+    /// are set on `config.server` directly: a connection string carries `;`,
+    /// which Nini reads as a comment.
+    fn startup_config() -> RegionConfig {
+        let server = Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        RegionConfig::from_configs(&server, &regions).unwrap()
+    }
+
+    /// The gate keys of the local connector, as `Standalone.ini` 26 and
+    /// 134–135 set them, with `connection` the store's string.
+    fn set_local_gate(config: &mut RegionConfig, connection: &str) {
+        config.server.set(
+            "Modules",
+            "ExperienceService",
+            "LocalExperienceServicesConnector",
+        );
+        config.server.set(
+            "ExperienceService",
+            "LocalServiceModule",
+            "OpenSim.Services.ExperienceService.dll:ExperienceService",
+        );
+        config.server.set(
+            "ExperienceService",
+            "StorageProvider",
+            "OpenSim.Data.MySQL.dll:MySqlExperienceData",
+        );
+        config
+            .server
+            .set("ExperienceService", "ConnectionString", connection);
+    }
+
+    #[tokio::test]
+    async fn the_startup_open_holds_the_grid_regions_remote_connector() {
+        // Grid.ini 29's gate with a usable section: startup opens the remote
+        // connector and the config holds it, enabled, for the caps module
+        // Q643 ports. With no gate the held client is the off one, answering
+        // every read Disabled, as the pin answers while no module has
+        // registered the interface.
+        let mut config = startup_config();
+        config.server.set(
+            "Modules",
+            "ExperienceServices",
+            "RemoteExperienceServicesConnector",
+        );
+        config.server.set(
+            "ExperienceService",
+            "ExperienceServerURI",
+            "http://127.0.0.1:9",
+        );
+        config.resolve_experience().await.unwrap();
+        assert!(config.experience.enabled());
+        let mut plain = startup_config();
+        plain.resolve_experience().await.unwrap();
+        assert!(!plain.experience.enabled());
+        let agent = Uuid::from_u128(1);
+        assert!(matches!(
+            plain.experience.fetch_experience_permissions(agent).await,
+            Err(ExperienceClientError::Disabled)
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_startup_open_stops_a_grid_region_whose_remote_connector_cannot_name_its_service() {
+        // ExperienceServicesConnector.Initialise 32–51 throws on both, and
+        // the loader calls Initialise outside its catch, so startup stops
+        // naming the section and key.
+        let mut missing = startup_config();
+        missing.server.set(
+            "Modules",
+            "ExperienceServices",
+            "RemoteExperienceServicesConnector",
+        );
+        let error = missing.resolve_experience().await.unwrap_err().to_string();
+        assert!(
+            error.contains("[ExperienceService] ExperienceServerURI"),
+            "{error}"
+        );
+        let mut empty = startup_config();
+        empty.server.set(
+            "Modules",
+            "ExperienceServices",
+            "RemoteExperienceServicesConnector",
+        );
+        empty
+            .server
+            .set("ExperienceService", "ExperienceServerURI", "");
+        let error = empty.resolve_experience().await.unwrap_err().to_string();
+        assert!(
+            error.contains("[ExperienceService] ExperienceServerURI"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_startup_open_starts_a_standalone_region_whose_mysql_store_is_absent() {
+        // Standalone.ini 26 and 134–135: the local gate with the in-process
+        // service's MySQL store. Startup attempts MySQL and answers its
+        // absence by logging and staying off, as the pin's Initialise returns
+        // without enabling — the region starts. The pin has no SQLite
+        // Experience store either: that refusal happens before any
+        // connection, and the region starts the same way.
+        let mut absent = startup_config();
+        set_local_gate(
+            &mut absent,
+            "Data Source=127.0.0.1;Port=1;Database=ferroan;User ID=ferroan;Password=unused",
+        );
+        absent.resolve_experience().await.unwrap();
+        assert!(!absent.experience.enabled());
+        let mut sqlite = startup_config();
+        set_local_gate(&mut sqlite, "Data Source=x.db");
+        sqlite.server.set(
+            "ExperienceService",
+            "StorageProvider",
+            "OpenSim.Data.SQLite.dll:SQLiteExperienceData",
+        );
+        sqlite.resolve_experience().await.unwrap();
+        assert!(!sqlite.experience.enabled());
+    }
+
+    #[tokio::test]
+    async fn the_startup_open_enables_a_standalone_regions_local_connector_over_mysql() {
+        // The requirement's positive arm, with the round trip's env gate: a
+        // standalone config whose MySQL store answers loads the in-process
+        // service at startup, and the held client reads through it. Skips,
+        // saying so, when `FERROAN_EXPERIENCE_ADO_MYSQL` is unset.
+        let Ok(ado) = std::env::var("FERROAN_EXPERIENCE_ADO_MYSQL") else {
+            eprintln!("FERROAN_EXPERIENCE_ADO_MYSQL unset; startup open skipped");
+            return;
+        };
+        let mut config = startup_config();
+        set_local_gate(&mut config, &without_pooling(&ado));
+        config.resolve_experience().await.unwrap();
+        assert!(
+            config.experience.enabled(),
+            "the local service did not load"
+        );
+        // A read through the held client reaches the store: an unknown agent
+        // owns no experience, so the answer is the empty list, not an error.
+        let agent = Uuid::new_v4();
+        assert!(
+            config
+                .experience
+                .get_agent_experiences(agent)
+                .await
+                .unwrap()
+                .is_empty(),
+            "the held client did not answer the empty list from the store"
+        );
     }
 
     #[test]
