@@ -509,13 +509,34 @@ mod tests {
         "</struct></value></param></params></methodCall>",
     );
 
-    /// A listener serving `attach` over one region, and its base URL.
-    async fn serving(config: &RegionConfig, simulation: &SimulationState) -> String {
+    /// A serving task that stops with the test that started it.
+    ///
+    /// Dropping a `JoinHandle` detaches its task rather than cancelling it, so a
+    /// helper that spawns a listener and throws the handle away leaves it
+    /// serving for the rest of the test process. Holding the handle in a guard
+    /// whose `Drop` aborts the task makes the test's own scope the bound on the
+    /// work it started.
+    ///
+    /// `tests/currency_endpoints.rs` carries the same guard under the same name
+    /// and the two are not shared: a `#[cfg(test)]` module of the library is not
+    /// visible to the crate's integration tests, so they are separate
+    /// compilation units and neither can import the other's helper.
+    struct Server(tokio::task::JoinHandle<()>);
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    /// A listener serving `attach` over one region, its base URL, and the guard
+    /// that aborts the serving task when the test that called this ends.
+    async fn serving(config: &RegionConfig, simulation: &SimulationState) -> (String, Server) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = attach(Router::new(), config, simulation);
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        base
+        let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (base, Server(handle))
     }
 
     /// The wiring `serve` calls, driven end to end: both paths answer a
@@ -526,7 +547,7 @@ mod tests {
     async fn the_startup_wiring_serves_the_paths_and_publishes_the_key() {
         let config = region_config("");
         let simulation = state(&config);
-        let base = serving(&config, &simulation).await;
+        let (base, _server) = serving(&config, &simulation).await;
         for path in [money::CURRENCY_PATH, money::LAND_TOOL_PATH] {
             let response = reqwest::Client::new()
                 .post(format!("{base}{path}"))
@@ -552,7 +573,7 @@ mod tests {
     async fn the_startup_wiring_of_a_module_named_elsewhere_serves_neither_path() {
         let config = region_config("[Economy]\nEconomyModule = None\n");
         let simulation = state(&config);
-        let base = serving(&config, &simulation).await;
+        let (base, _server) = serving(&config, &simulation).await;
         let response = reqwest::Client::new()
             .post(format!("{base}{}", money::CURRENCY_PATH))
             .body(QUOTE)
