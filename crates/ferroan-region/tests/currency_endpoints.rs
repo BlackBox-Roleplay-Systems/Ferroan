@@ -16,16 +16,16 @@
 
 use std::io::Write;
 
-use axum::http::StatusCode;
 use axum::Router;
+use axum::http::StatusCode;
 use ferroan_region::currency;
 use ferroan_region::xmlrpc::BODY_BYTE_CAP;
 use ferroan_scene::features::SimulatorFeatures;
 use ferroan_scene::money::{
     CURRENCY_BASE_URI, CURRENCY_PATH, LAND_TOOL_PATH, append_end_slash, currency_base_uri,
 };
-use flate2::write::GzEncoder;
 use flate2::Compression;
+use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 
@@ -54,6 +54,14 @@ impl Case {
     /// A block that answered a reply, so it carries the bytes.
     fn answered(&self) -> bool {
         self.value("xml").is_some()
+    }
+
+    /// A block whose reply the dispatch itself built: the `-32601` fault. It
+    /// carries bytes like an answered one, and 1395's `AddHeader` is inside the
+    /// `if (methodWasFound)` block, so it is the one recorded reply that goes
+    /// out with no `Access-Control-Allow-Origin`.
+    fn faulted(&self) -> bool {
+        self.value("xml").is_some_and(|xml| xml.contains("<fault>"))
     }
 }
 
@@ -148,8 +156,9 @@ fn limit_hits(limit: &str) -> u64 {
 }
 
 /// Every reply the oracle recorded, posted to both paths and compared byte for
-/// byte: the status, the three headers the dispatch sets (1395, 1419–1421), the
-/// length and the body.
+/// byte: the status, the headers the dispatch sets — 1395's CORS header inside
+/// the `if (methodWasFound)` block and 1419–1421's status, content type and
+/// closed connection for both branches — the length and the body.
 #[tokio::test]
 async fn every_recorded_reply_is_written_byte_for_byte() {
     let (base, _server) = serve(true).await;
@@ -188,12 +197,17 @@ async fn every_recorded_reply_is_written_byte_for_byte() {
                 case.name,
                 path
             );
+            // 1395's `AddHeader` is the last statement of the
+            // `if (methodWasFound)` block, so the recorded fault — the one
+            // reply in the file the dispatch built itself — goes out with no
+            // CORS header, and the content type and the closed connection
+            // 1419–1421 set for both.
             assert_eq!(
                 response
                     .headers()
                     .get("access-control-allow-origin")
                     .and_then(|value| value.to_str().ok()),
-                Some("*"),
+                if case.faulted() { None } else { Some("*") },
                 "{} {}",
                 case.name,
                 path
@@ -247,7 +261,12 @@ async fn the_four_names_dispatch_and_another_is_the_fault() {
     let names: Vec<&str> = registered.split(' ').collect();
     assert_eq!(
         names,
-        ["getCurrencyQuote", "buyCurrency", "preflightBuyLandPrep", "buyLandPrep"]
+        [
+            "getCurrencyQuote",
+            "buyCurrency",
+            "preflightBuyLandPrep",
+            "buyLandPrep"
+        ]
     );
     let body = |method: &str| {
         format!(
@@ -263,12 +282,22 @@ async fn the_four_names_dispatch_and_another_is_the_fault() {
             .send()
             .await
             .expect("the post");
+        let cors = response
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         let text = response.text().await.expect("the body");
-        assert!(
-            !text.contains("<fault>"),
-            "{name} answered a fault: {text}"
+        assert_eq!(
+            cors.as_deref(),
+            Some("*"),
+            "{name} is answered, so 1395 sends the CORS header"
         );
-        assert!(text.contains("<name>success</name>"), "{name} answered {text}");
+        assert!(!text.contains("<fault>"), "{name} answered a fault: {text}");
+        assert!(
+            text.contains("<name>success</name>"),
+            "{name} answered {text}"
+        );
     }
     // A name one character short of the first is the fault the fixture recorded.
     let recorded = cases()
@@ -282,6 +311,31 @@ async fn the_four_names_dispatch_and_another_is_the_fault() {
         .await
         .expect("the post");
     assert_eq!(response.status(), StatusCode::OK);
+    // 1395's `AddHeader` is the last statement of the `if (methodWasFound)`
+    // block, so the not-found fault the `else` at 1397–1404 builds goes out
+    // without the CORS header an answered handler carries, and with the content
+    // type and the closed connection 1419–1421 set for both.
+    assert!(
+        response
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none(),
+        "the pin sends no CORS header with the not-found fault"
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("text/xml")
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get("connection")
+            .and_then(|value| value.to_str().ok()),
+        Some("close")
+    );
     assert_eq!(
         std::str::from_utf8(&response.bytes().await.expect("the body")).expect("utf-8"),
         unescape(&recorded.value("xml").expect("the xml"))
@@ -311,12 +365,17 @@ async fn a_document_the_dispatch_refuses_is_a_404() {
             .is_some_and(|value| value.starts_with("false")),
         "the oracle measured the refusal"
     );
-    let blank =
-        "<?xml version=\"1.0\"?><methodCall><methodName>   </methodName></methodCall>";
+    let blank = "<?xml version=\"1.0\"?><methodCall><methodName>   </methodName></methodCall>";
     for (what, body) in [
-        ("an integer past Int32", unescape(&overflow.value("request").expect("the request"))),
+        (
+            "an integer past Int32",
+            unescape(&overflow.value("request").expect("the request")),
+        ),
         ("a blank method name", blank.to_owned()),
-        ("not a methodCall", "<html><body>no</body></html>".to_owned()),
+        (
+            "not a methodCall",
+            "<html><body>no</body></html>".to_owned(),
+        ),
         ("an empty body", String::new()),
         (
             "a member posted twice",
@@ -335,8 +394,81 @@ async fn a_document_the_dispatch_refuses_is_a_404() {
             .await
             .unwrap_or_else(|error| panic!("{what}: {error}"));
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{what}");
+        // 1337–1340 and 1345–1348 return before 1395's `AddHeader`, so a
+        // refusal carries no CORS header and no content type either.
+        assert!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .is_none(),
+            "{what}: the pin returns before the CORS header"
+        );
+        assert!(
+            response.headers().get("content-type").is_none(),
+            "{what}: the pin returns before the content type"
+        );
         let bytes = response.bytes().await.expect("the body");
         assert!(bytes.is_empty(), "{what} answered {} bytes", bytes.len());
+    }
+}
+
+/// A departure pin, not a parity claim. `deserialize-unparsable-i4` measures the
+/// pin's own `XmlRpcRequestDeserializer` throwing `FormatException` on an `<i4>`
+/// whose text is not a number, which fails the whole document and answers 404 at
+/// 1336–1341 without dispatching. Ferroan's shared parser downgrades that
+/// element to `XmlValue::Other`, the transport reads it as a non-integer member
+/// and answers the quote of 0 a missing parameter gets — the same 496 bytes and
+/// the same digest the two recorded zero-quote cases carry. The fix is a distinct
+/// value shape in Q568's `parse_value`, and that row measured the same
+/// `Library/xmlrpc.dll` and left its typing unchanged; this test turns red when
+/// someone changes that, which is the point of pinning a departure.
+/// [docs/found/Q709.md](../../docs/found/Q709.md) records it.
+#[tokio::test]
+async fn an_unparsable_i4_answers_a_quote_where_the_pin_refuses_the_document() {
+    let (base, _server) = serve(true).await;
+    let http = client();
+    let refused = cases()
+        .into_iter()
+        .find(|case| case.name == "deserialize-unparsable-i4")
+        .expect("the fixture measures the refusal");
+    assert!(
+        refused
+            .value("deserialized")
+            .is_some_and(|value| value.starts_with("false")),
+        "the oracle measured the deserializer throwing"
+    );
+    let zero = cases()
+        .into_iter()
+        .find(|case| case.name == "quote-no-params")
+        .expect("the fixture records a quote with no parameter");
+    for path in [CURRENCY_PATH, LAND_TOOL_PATH] {
+        let response = http
+            .post(format!("{base}{path}"))
+            .body(unescape(&refused.value("request").expect("the request")))
+            .send()
+            .await
+            .expect("the post");
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "{path}: Ferroan answers the quote where the pin answers 404"
+        );
+        let bytes = response.bytes().await.expect("the body");
+        assert_eq!(
+            std::str::from_utf8(&bytes).expect("utf-8"),
+            unescape(&zero.value("xml").expect("a recorded reply")),
+            "{path}: an unreadable integer reads as a missing one"
+        );
+        assert_eq!(
+            bytes.len(),
+            zero.number("bytes").expect("a recorded length"),
+            "{path}"
+        );
+        assert_eq!(
+            digest(&bytes),
+            zero.value("sha256").expect("a recorded digest"),
+            "{path}"
+        );
     }
 }
 
@@ -462,6 +594,13 @@ async fn a_get_answers_the_404_of_an_empty_body() {
             .await
             .expect("the get");
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .is_none(),
+            "{path}: an empty body refuses before the CORS header"
+        );
     }
 }
 

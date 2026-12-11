@@ -203,6 +203,9 @@ sha256 aaa4e9e9f2fe17c409290c8fc000c6a7de180bde1ea134549ee7db691712bed8
 [deserialize-overflow]
 request <?xml version="1.0"?><methodCall><methodName>getCurrencyQuote</methodName><params><param><value><struct><member><name>currencyBuy</name><value><i4>2147483648</i4></value></member></struct></value></param></params></methodCall>
 deserialized false OverflowException
+[deserialize-unparsable-i4]
+request <?xml version="1.0"?><methodCall><methodName>getCurrencyQuote</methodName><params><param><value><struct><member><name>currencyBuy</name><value><i4>abc</i4></value></member></struct></value></param></params></methodCall>
+deserialized false FormatException
 append_end_slash  -> 
 append_end_slash a -> a
 append_end_slash ab -> ab/

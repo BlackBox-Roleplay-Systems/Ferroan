@@ -62,7 +62,10 @@
 //! - a body that does not deserialize, and a null or whitespace method name,
 //!   are 404 with no body (1336–1349);
 //! - a method name the dictionary does not hold is a `-32601` fault under 200
-//!   (1399–1404);
+//!   (1399–1404), and carries no `Access-Control-Allow-Origin`: 1395's
+//!   `AddHeader` is the last statement of the `if (methodWasFound)` block, so
+//!   the header goes out with an answered handler and not with the `else`'s
+//!   fault or with either 404;
 //! - a handler's reply is 200, `text/xml`, `Access-Control-Allow-Origin: *`
 //!   and `KeepAlive = false` (1395, 1419–1421).
 //!
@@ -77,11 +80,11 @@
 
 use std::io::Read;
 
+use axum::Router;
 use axum::extract::Request;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
-use axum::Router;
 use flate2::read::GzDecoder;
 
 use ferroan_diag::{self, Kind, XMLRPC_BODY_BYTES};
@@ -164,14 +167,18 @@ async fn handle(uri: axum::http::Uri, request: Request) -> Response {
         return not_found();
     }
     // The pin's deserializer reads an `<i4>` or an `<int>` into an `Int32` and
-    // throws `OverflowException` on one that does not fit, so the whole document
-    // fails to deserialize and 1336–1341 answers 404 before any handler runs.
-    // Measured at Pin10 in `fixtures/money/currency.txt`, case
-    // `deserialize-overflow`: `<i4>2147483648</i4>` throws and nothing is
-    // dispatched. Ferroan's shared parser keeps such a number as an `i64`, so
-    // the same refusal is made here over the members it read. A nested document
-    // the shared parser has already given up on is outside that set;
-    // [docs/found/Q709.md](../../../docs/found/Q709.md) records the rest.
+    // throws on one it cannot, so the whole document fails to deserialize and
+    // 1336–1341 answers 404 before any handler runs. Both throws are measured at
+    // Pin10 in `fixtures/money/currency.txt`: `deserialize-overflow` records
+    // `OverflowException` on `<i4>2147483648</i4>` and `deserialize-unparsable-i4`
+    // records `FormatException` on `<i4>abc</i4>`. Ferroan's shared parser keeps
+    // the first as an `i64`, so the same refusal is made here over the members it
+    // read; the second it downgrades to `XmlValue::Other`, along with an integer
+    // nested in a struct it does not descend into, and those answer a quote of 0
+    // where the pin answers 404. The fix is a distinct value shape in Q568's
+    // `parse_value`, which that row left unchanged, so the divergence is pinned by
+    // `an_unparsable_i4_answers_a_quote_where_the_pin_refuses_the_document` and
+    // recorded in [docs/found/Q709.md](../../../docs/found/Q709.md).
     if call.param.as_ref().is_some_and(|members| {
         members.iter().any(|(_, value)| {
             matches!(value, XmlValue::Number(number) if i32::try_from(*number).is_err())
@@ -189,23 +196,33 @@ async fn handle(uri: axum::http::Uri, request: Request) -> Response {
         method: &call.method,
         members: members.as_deref(),
     });
-    let (status, body) = match reply {
-        CurrencyReply::Answered(value) => {
-            (StatusCode::OK, xmlrpc::reply_struct(&written_members(&value)))
+    let (status, body, cors) = match reply {
+        CurrencyReply::Answered(value) => (
+            StatusCode::OK,
+            xmlrpc::reply_struct(&written_members(&value)),
+            true,
+        ),
+        CurrencyReply::Fault { code, message } => {
+            (StatusCode::OK, xmlrpc::reply_fault(code, &message), false)
         }
-        CurrencyReply::Fault { code, message } => (StatusCode::OK, xmlrpc::reply_fault(code, &message)),
     };
-    (
-        status,
-        [
-            (header::CONTENT_TYPE, "text/xml"),
-            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
-            // `response.KeepAlive = false` (1420).
-            (header::CONNECTION, "close"),
-        ],
-        body,
-    )
-        .into_response()
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/xml"));
+    // 1395's `AddHeader` is the last statement of the `if (methodWasFound)`
+    // block, so the pin sends this header with an answered handler and with a
+    // handler's own `-32603` fault, and with neither the `-32601` not-found
+    // fault the `else` at 1397–1404 builds nor either 404. A browser reading a
+    // cross-origin fault sees no CORS header; that is the pin's behaviour and
+    // [docs/found/Q709.md](../../../docs/found/Q709.md) records it.
+    if cors {
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("*"),
+        );
+    }
+    // `response.KeepAlive = false` (1420).
+    headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+    (status, headers, body).into_response()
 }
 
 /// Why an inflated body could not be read.
@@ -280,9 +297,12 @@ fn written(value: &CurrencyValue) -> Written {
         CurrencyValue::Bool(flag) => Written::Bool(*flag),
         CurrencyValue::Int(number) => Written::Number(i64::from(*number)),
         CurrencyValue::Text(text) => Written::Text((*text).to_owned()),
-        CurrencyValue::Struct(members) => {
-            Written::Struct(members.iter().map(|(name, value)| (*name, written(value))).collect())
-        }
+        CurrencyValue::Struct(members) => Written::Struct(
+            members
+                .iter()
+                .map(|(name, value)| (*name, written(value)))
+                .collect(),
+        ),
     }
 }
 
@@ -301,17 +321,24 @@ fn refused(route: &str) -> Response {
 }
 
 /// The 413 itself, for a refusal whose report is already on record.
+///
+/// Both refusals carry no body part. An empty `&str` would answer them with
+/// `text/plain; charset=utf-8`, and the pin sets no content type on either
+/// path: 1337–1340 and 1345–1348 return before 1420's `text/xml`, and the 413
+/// is Ferroan's own. A status with headers and no body is also what the region
+/// answers elsewhere (`region_scripts.rs` 693, `rez_drive.rs` 483).
 fn too_large() -> Response {
-    (
-        StatusCode::PAYLOAD_TOO_LARGE,
-        [(header::CONNECTION, "close")],
-        "",
-    )
-        .into_response()
+    refusal(StatusCode::PAYLOAD_TOO_LARGE)
 }
 
 /// 404 with no body, as 1337–1340 and 1345–1348 answer.
 fn not_found() -> Response {
-    (StatusCode::NOT_FOUND, [(header::CONNECTION, "close")], "").into_response()
+    refusal(StatusCode::NOT_FOUND)
 }
 
+/// One refusal: the status, the closed connection 1420 asks for, and no body.
+fn refusal(status: StatusCode) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+    (status, headers).into_response()
+}

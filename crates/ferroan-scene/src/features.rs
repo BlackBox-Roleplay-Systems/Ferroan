@@ -111,9 +111,11 @@ mod tests {
     fn an_extra_feature_reads_back() {
         let mut features = SimulatorFeatures::new();
         assert!(!features.open_sim_extra_feature_contains("currency-base-uri"));
-        assert!(features
-            .try_get_open_sim_extra_feature("currency-base-uri")
-            .is_none());
+        assert!(
+            features
+                .try_get_open_sim_extra_feature("currency-base-uri")
+                .is_none()
+        );
 
         features.add_open_sim_extra_feature("currency-base-uri", "http://host/");
         assert!(features.open_sim_extra_feature_contains("currency-base-uri"));

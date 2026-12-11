@@ -1168,6 +1168,28 @@ PriceGroupCreate = -2
             text.Append("deserialized false ").Append(error.GetType().Name).Append('\n');
         }
 
+        // The same refusal from the other direction: an `<i4>` whose text is not
+        // a number at all. The deserializer's `<i4>` arm parses it and throws,
+        // so the whole body fails and the dispatch answers 404 the same way.
+        // `crates/ferroan-region/src/xmlrpc.rs`'s `parse_value` downgrades that
+        // element to `XmlValue::Other`, the currency transport reads it as a
+        // non-integer member and answers a quote of 0 instead, and the
+        // divergence is recorded in docs/found/Q709.md beside this measurement.
+        string notANumber = "<?xml version=\"1.0\"?><methodCall><methodName>getCurrencyQuote</methodName>"
+            + "<params><param><value><struct><member><name>currencyBuy</name>"
+            + "<value><i4>abc</i4></value></member></struct></value></param></params></methodCall>";
+        text.Append("[deserialize-unparsable-i4]\n");
+        text.Append("request ").Append(Escape(notANumber)).Append('\n');
+        try
+        {
+            Deserialize(notANumber);
+            text.Append("deserialized true\n");
+        }
+        catch (Exception error)
+        {
+            text.Append("deserialized false ").Append(error.GetType().Name).Append('\n');
+        }
+
         // `Util.AppendEndSlash` (2808-2815), the pin's own: a slash is appended
         // only when the string is longer than one character and does not already
         // end in one, so a single character and an empty string stay as they are.

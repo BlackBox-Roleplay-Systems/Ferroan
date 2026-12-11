@@ -36,7 +36,7 @@
 //      method names 130–171, `RegionLoaded` 176–190, `processPHP` 192–195,
 //      `quote_func` 468–496, `buy_func` 498–509, `preflightBuyLandPrep_func`
 //      511–544 and `landBuy_func` 546–559)
-//   Source/OpenSim.Region.Framework/Util.cs (`AppendEndSlash` 2808–2815)
+//   Source/OpenSim.Framework/Util.cs (`AppendEndSlash` 2808–2815)
 //   Source/OpenSim.Region.ClientStack.LindenCaps/SimulatorFeaturesModule.cs
 //     (`AddOpenSimExtraFeature` 254–268, `TryGetOpenSimExtraFeature` 282–291,
 //      `OpenSimExtraFeatureContains` 292–300)
@@ -1096,7 +1096,10 @@ mod tests {
     /// request does not change the answer.
     #[test]
     fn the_two_buys_answer_success_and_nothing_else() {
-        let success = CurrencyReply::Answered(CurrencyValue::Struct(vec![("success", CurrencyValue::Bool(true))]));
+        let success = CurrencyReply::Answered(CurrencyValue::Struct(vec![(
+            "success",
+            CurrencyValue::Bool(true),
+        )]));
         let members = vec![("currencyBuy".to_owned(), RequestMember::Int(7))];
         for method in [METHOD_BUY, METHOD_LAND_BUY] {
             assert_eq!(
@@ -1225,7 +1228,12 @@ mod tests {
             Some(uri.to_owned())
         );
         assert_eq!(
-            currency_base_uri(true, None, "http://host.example:9000/", &SimulatorFeatures::new()),
+            currency_base_uri(
+                true,
+                None,
+                "http://host.example:9000/",
+                &SimulatorFeatures::new()
+            ),
             Some(uri.to_owned())
         );
         // feature-grid-economy-url-empty: an empty economy URL is not a grid URL.
@@ -1235,12 +1243,22 @@ mod tests {
         );
         // feature-no-trailing-slash: the slash is appended, not assumed.
         assert_eq!(
-            currency_base_uri(true, None, "http://host.example:9000", &SimulatorFeatures::new()),
+            currency_base_uri(
+                true,
+                None,
+                "http://host.example:9000",
+                &SimulatorFeatures::new()
+            ),
             Some(uri.to_owned())
         );
         // feature-grid-economy-url: a grid economy URL owns the key.
         assert_eq!(
-            currency_base_uri(true, Some("http://economy.example/"), uri, &SimulatorFeatures::new()),
+            currency_base_uri(
+                true,
+                Some("http://economy.example/"),
+                uri,
+                &SimulatorFeatures::new()
+            ),
             None
         );
         // feature-already-set: the value another module published survives.
@@ -1257,10 +1275,19 @@ mod tests {
             "http://preset.example/"
         );
         // feature-unset-local-uri and feature-blank-local-uri.
-        assert_eq!(currency_base_uri(true, None, "", &SimulatorFeatures::new()), None);
-        assert_eq!(currency_base_uri(true, None, "   ", &SimulatorFeatures::new()), None);
+        assert_eq!(
+            currency_base_uri(true, None, "", &SimulatorFeatures::new()),
+            None
+        );
+        assert_eq!(
+            currency_base_uri(true, None, "   ", &SimulatorFeatures::new()),
+            None
+        );
         // feature-disabled-module.
-        assert_eq!(currency_base_uri(false, None, uri, &SimulatorFeatures::new()), None);
+        assert_eq!(
+            currency_base_uri(false, None, uri, &SimulatorFeatures::new()),
+            None
+        );
     }
 
     /// The quote's reply tree, spelled out once so a test above cannot agree
