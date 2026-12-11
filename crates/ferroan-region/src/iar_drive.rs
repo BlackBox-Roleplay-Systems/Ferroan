@@ -1,0 +1,931 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! `UpdateClientWithLoadedNodes` (Q683, row P5.67a): the owner's client
+//! receives the nodes an IAR load placed, while the owner is logged in.
+//!
+//! The pin's method (`InventoryArchiverModule.cs` 593–616) returns on an
+//! empty dictionary, walks its scenes for the owner's presence, and at the
+//! first seat where the presence exists and is not a child agent sends every
+//! loaded node to that client in dictionary order and stops.
+//! `SendBulkUpdateInventory` (`LLClientView.cs` 2843–2853) splits the node
+//! by type: an item rides to the event queue as one LLSD event
+//! (`EventQueueGetHandlers.cs` 466–516), queued here under the caller name
+//! `iar-bulk-update`; a folder rides the packet walk
+//! (`LLClientView.cs` 2692–2780), which [`ferroan_scene::iar::folder_packets`]
+//! reproduces. Every node draws its own `UUID.Random()` transaction, as the
+//! pin does when the console command passes none — one transaction per
+//! folder walk, one per item event.
+//!
+//! The drive is not wired to a console yet — the production inventory and
+//! account adapters are a follow-up row — so it takes the pieces the wiring
+//! will hold: the frame, the caps registry, the inventory client and the
+//! load's own [`LoadedNode`] list, in the load's order. The pin's dictionary
+//! holds the placed nodes themselves; the drive reads each one back through
+//! the service the load wrote to, and a read that fails stops the push the
+//! way the pin's escaping exception stops its loop: the nodes after it go
+//! out with the next load, not half-way.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use ferroan_client::CapsRegistry;
+use ferroan_scene::TerrainFrame;
+use ferroan_scene::iar::{
+    FolderContents, IarFolderContents, LoadedNode, NodeKind, PushFolder, PushItem, folder_packets,
+    item_event,
+};
+use uuid::Uuid;
+
+use crate::inventory::{Collection, InvFolder, InvItem, InventoryClient, InventoryError};
+
+/// The caller name the limit readout shows for one queued event.
+const CALLER: &str = "iar-bulk-update";
+
+/// `UpdateClientWithLoadedNodes` for one owner: the presence gate, then one
+/// push per loaded node in the load's order.
+pub async fn update_client_with_loaded_nodes(
+    frame: &Arc<TerrainFrame>,
+    caps: &CapsRegistry,
+    inventory: &InventoryClient,
+    agent: Uuid,
+    nodes: &[LoadedNode],
+) {
+    // `loadedNodes.Count == 0` returns before the pin looks for a seat.
+    if nodes.is_empty() {
+        return;
+    }
+    // The pin loops its scenes and takes the first seat whose presence
+    // exists and is not a child agent, then breaks. The frame holds one
+    // seat per agent, so the query answers that seat directly.
+    let present = frame
+        .iar_present(agent)
+        .expect("the frame takes the presence query")
+        .wait()
+        .await
+        // A stopped frame answers no seat: the gate reads it as absent.
+        .unwrap_or(false);
+    if !present {
+        return;
+    }
+    for node in nodes {
+        let pushed = match node.kind {
+            NodeKind::Item => push_item_node(caps, inventory, agent, node).await,
+            NodeKind::Folder => push_folder_node(frame, inventory, agent, node).await,
+        };
+        if !pushed {
+            // The pin's exception leaves the loop: the nodes after the
+            // failed one are not pushed by this call.
+            return;
+        }
+    }
+}
+
+/// One loaded item: read it back, build the event the caps module would
+/// build, and queue it. `false` stops the drive, as the pin's escaping
+/// exception does.
+async fn push_item_node(
+    caps: &CapsRegistry,
+    inventory: &InventoryClient,
+    agent: Uuid,
+    node: &LoadedNode,
+) -> bool {
+    let item = match inventory.get_item(agent, node.id).await {
+        Ok(Some(item)) => item,
+        Ok(None) => {
+            tracing::warn!(
+                "ferroan-region: the inventory service has no loaded item {id} of {agent}",
+                id = node.id
+            );
+            return false;
+        }
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the inventory service failed for loaded item {id} of {agent}: {error}",
+                id = node.id
+            );
+            return false;
+        }
+    };
+    let push = push_item(&item);
+    // `transationID ?? UUID.Random()` (EventQueueGetHandlers 474): the
+    // console command passes none, so every item draws its own.
+    let event = item_event(agent, &push, Uuid::new_v4());
+    if let Err(error) = caps.enqueue_raw_for(agent, &event, CALLER) {
+        // The queue closed under the drive — the viewer left between the
+        // gate and the push. The pin's queue has no such failure; the node
+        // is lost here exactly as it would be unpolled there.
+        tracing::warn!(
+            "ferroan-region: the bulk-update event for loaded item {id} was not queued for {agent}: {error}",
+            id = node.id
+        );
+    }
+    true
+}
+
+/// One loaded folder: the walk's packets over the folder's contents, all
+/// carrying one transaction. `false` stops the drive.
+async fn push_folder_node(
+    frame: &Arc<TerrainFrame>,
+    inventory: &InventoryClient,
+    agent: Uuid,
+    node: &LoadedNode,
+) -> bool {
+    let root = match inventory.folder(agent, node.id).await {
+        Ok(Some(folder)) => push_folder(&folder),
+        Ok(None) => {
+            tracing::warn!(
+                "ferroan-region: the inventory service has no loaded folder {id} of {agent}",
+                id = node.id
+            );
+            return false;
+        }
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the inventory service failed for loaded folder {id} of {agent}: {error}",
+                id = node.id
+            );
+            return false;
+        }
+    };
+    let mut tree = match fetch_tree(inventory, agent, node.id).await {
+        Ok(tree) => tree,
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the inventory service failed reading the walk of loaded folder {id} of {agent}: {error}",
+                id = node.id
+            );
+            return false;
+        }
+    };
+    // `SendBulkUpdateInventoryFolder` (2692–2719) draws the transaction
+    // once, and every packet of the walk carries it.
+    let packets = folder_packets(agent, &root, &mut tree, Uuid::new_v4());
+    if let Err(error) = frame.iar_bulk_update(agent, packets) {
+        tracing::warn!(
+            "ferroan-region: the bulk-update walk of loaded folder {id} was not posted for {agent}: {error}",
+            id = node.id
+        );
+    }
+    true
+}
+
+/// The walk's collections, fetched breadth-first: the pin's walk reads
+/// `GetFolderContent` per folder as it goes, and the drive reads the same
+/// collections up front because the walk is synchronous and the service is
+/// not. The packets do not depend on the read order, and the fetch covers
+/// exactly the folders the walk visits: every subfolder it discovers is one
+/// it fetches.
+async fn fetch_tree(
+    inventory: &InventoryClient,
+    agent: Uuid,
+    root: Uuid,
+) -> Result<WalkTree, InventoryError> {
+    let mut contents: HashMap<Uuid, FolderContents> = HashMap::new();
+    let mut pending = vec![root];
+    while let Some(folder) = pending.pop() {
+        if contents.contains_key(&folder) {
+            continue;
+        }
+        let collection = inventory
+            .folders_content(agent, &[folder])
+            .await?
+            .and_then(|collections| collections.into_iter().next().flatten());
+        let Some(collection) = collection else {
+            // The pin's walk dereferences a null collection and throws;
+            // the drive fails the folder's push instead of sending a
+            // partial walk.
+            return Err(InventoryError::Reply);
+        };
+        pending.extend(collection.folders.iter().map(|sub| sub.id));
+        contents.insert(folder, folder_contents(&collection));
+    }
+    Ok(WalkTree { contents })
+}
+
+/// The fetched collections behind the walk's synchronous read.
+struct WalkTree {
+    contents: HashMap<Uuid, FolderContents>,
+}
+
+impl IarFolderContents for WalkTree {
+    fn folder_content(&mut self, _agent: Uuid, folder: Uuid) -> FolderContents {
+        match self.contents.remove(&folder) {
+            Some(contents) => contents,
+            None => {
+                // The fetch covers every folder the walk can reach; a read
+                // outside that set is a drive bug, and the walk continues
+                // with the empty collection rather than panicking in the
+                // frame's caller.
+                tracing::warn!(
+                    "ferroan-region: the walk read folder {folder}, which the fetch did not cover"
+                );
+                FolderContents::default()
+            }
+        }
+    }
+}
+
+/// One collection as the walk reads it: the items and the subfolders in the
+/// service's order, which is the storage order the pin's walk takes them
+/// from.
+fn folder_contents(collection: &Collection) -> FolderContents {
+    FolderContents {
+        items: collection.items.iter().map(push_item).collect(),
+        folders: collection.folders.iter().map(push_folder).collect(),
+    }
+}
+
+/// `InventoryItemBase` to the fields both bulk-update paths read — the same
+/// mapping the create-update reply makes: the creator text parsed as the
+/// uuid and zero when it does not parse, and the `(sbyte)` casts.
+fn push_item(item: &InvItem) -> PushItem {
+    PushItem {
+        item_id: item.id,
+        asset_id: item.asset_id,
+        folder: item.folder,
+        creator_id: Uuid::parse_str(&item.creator_id).unwrap_or_default(),
+        owner_id: item.owner,
+        group_id: item.group_id,
+        group_owned: item.group_owned,
+        base_mask: item.base_permissions,
+        owner_mask: item.current_permissions,
+        group_mask: item.group_permissions,
+        everyone_mask: item.everyone_permissions,
+        next_owner_mask: item.next_permissions,
+        asset_type: item.asset_type as i8,
+        inv_type: item.inv_type as i8,
+        flags: item.flags,
+        sale_type: item.sale_type as u8,
+        sale_price: item.sale_price,
+        name: item.name.clone(),
+        description: item.description.clone(),
+        creation_date: item.creation_date,
+    }
+}
+
+/// `InventoryFolderBase` to the fields the folder block reads, with the
+/// `(sbyte)` cast the pin's block makes.
+fn push_folder(folder: &InvFolder) -> PushFolder {
+    PushFolder {
+        id: folder.id,
+        parent: folder.parent_id,
+        type_: folder.type_code as i8,
+        name: folder.name.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferroan_scene::terse::ViewerFeed;
+    use ferroan_scene::{AvatarLook, AvatarPacket, DeleteRights, Presence, ViewerLink};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    // The owner and the tree the mock service serves: a root with an empty
+    // subfolder, a Loot folder of seven items with a Deep folder of two, and
+    // one loaded item the walk never visits. The ids keep the fixture's
+    // shape so a wrong read names the wrong node.
+    fn agent() -> Uuid {
+        Uuid::from_u128(0x683)
+    }
+    fn root() -> Uuid {
+        Uuid::from_u128(0x683_0001)
+    }
+    fn loot() -> Uuid {
+        Uuid::from_u128(0x683_0002)
+    }
+    fn deep() -> Uuid {
+        Uuid::from_u128(0x683_0003)
+    }
+    fn empty_folder() -> Uuid {
+        Uuid::from_u128(0x683_0004)
+    }
+    fn loose_item() -> Uuid {
+        Uuid::from_u128(0x683_0005)
+    }
+    fn loot_item(slot: u128) -> Uuid {
+        Uuid::from_u128(0x683_1000 + slot)
+    }
+    fn deep_item(slot: u128) -> Uuid {
+        Uuid::from_u128(0x683_2000 + slot)
+    }
+    fn asset(slot: u128) -> Uuid {
+        Uuid::from_u128(0x683_8000 + slot)
+    }
+
+    /// One served folder: its row, its items in storage order and its
+    /// subfolders in storage order.
+    struct Served {
+        folder: InvFolder,
+        items: Vec<InvItem>,
+        subfolders: Vec<InvFolder>,
+    }
+
+    struct MockInventory {
+        served: HashMap<Uuid, Served>,
+        /// The item the load placed in no folder, served by `GETITEM`.
+        loose: Option<InvItem>,
+        calls: Mutex<Vec<String>>,
+        count: AtomicUsize,
+    }
+
+    fn served_tree() -> MockInventory {
+        let owner = agent();
+        let folder = |id: Uuid, parent: Uuid, name: &str| InvFolder {
+            id,
+            parent_id: parent,
+            name: name.to_owned(),
+            type_code: -1,
+            version: 1,
+            owner,
+        };
+        let item = |id: Uuid, folder: Uuid, name: &str, slot: u128| InvItem {
+            id,
+            asset_id: asset(slot),
+            folder,
+            name: name.to_owned(),
+            description: format!("the {name} description"),
+            asset_type: 1,
+            inv_type: 1,
+            current_permissions: 0x1000_0000 + slot as u32,
+            next_permissions: 0x2000_0000 + slot as u32,
+            everyone_permissions: 0x3000_0000 + slot as u32,
+            base_permissions: 0x4000_0000 + slot as u32,
+            group_permissions: 0x5000_0000 + slot as u32,
+            flags: 0x0020_0000 + slot as u32,
+            creator_id: Uuid::from_u128(0x683_9000 + slot).to_string(),
+            creator_data: String::new(),
+            owner,
+            group_id: Uuid::nil(),
+            group_owned: false,
+            sale_price: 0,
+            sale_type: 0,
+            creation_date: 1_700_000_000 + slot as i32,
+        };
+        let mut served: HashMap<Uuid, Served> = HashMap::new();
+        served.insert(
+            root(),
+            Served {
+                folder: folder(root(), Uuid::nil(), "My Inventory"),
+                items: Vec::new(),
+                subfolders: vec![
+                    folder(loot(), root(), "Loot"),
+                    folder(empty_folder(), root(), "Empty"),
+                ],
+            },
+        );
+        served.insert(
+            loot(),
+            Served {
+                folder: folder(loot(), root(), "Loot"),
+                items: (0..7)
+                    .map(|slot| item(loot_item(slot), loot(), &format!("LootItem{slot}"), slot))
+                    .collect(),
+                subfolders: vec![folder(deep(), loot(), "Deep")],
+            },
+        );
+        served.insert(
+            deep(),
+            Served {
+                folder: folder(deep(), loot(), "Deep"),
+                items: (0..2)
+                    .map(|slot| {
+                        item(
+                            deep_item(slot),
+                            deep(),
+                            &format!("DeepItem{slot}"),
+                            100 + slot,
+                        )
+                    })
+                    .collect(),
+                subfolders: Vec::new(),
+            },
+        );
+        served.insert(
+            empty_folder(),
+            Served {
+                folder: folder(empty_folder(), root(), "Empty"),
+                items: Vec::new(),
+                subfolders: Vec::new(),
+            },
+        );
+        MockInventory {
+            served,
+            loose: Some(item(loose_item(), loot(), "LooseItem", 0x55)),
+            calls: Mutex::new(Vec::new()),
+            count: AtomicUsize::new(0),
+        }
+    }
+
+    impl MockInventory {
+        fn record(&self, call: String) {
+            self.calls.lock().unwrap().push(call);
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        /// The method's `ID`/`FOLDERS` field, and the reply the served tree
+        /// answers.
+        fn reply(&self, body: &str) -> String {
+            let method = form_field(body, "METHOD");
+            let id = Uuid::parse_str(&form_field(body, "ID")).unwrap_or_default();
+            let folders = form_field(body, "FOLDERS");
+            self.record(format!("{method}:{id}:{folders}"));
+            let owner = agent();
+            match method.as_str() {
+                "GETFOLDER" => {
+                    let Some(served) = self.served.get(&id) else {
+                        return result_reply(false);
+                    };
+                    format!(
+                        r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><folder type="List">{}</folder></ServerResponse>"#,
+                        folder_xml(&served.folder)
+                    )
+                }
+                "GETITEM" => {
+                    if let Some(item) = &self.loose {
+                        if item.id == id {
+                            return item_reply(item);
+                        }
+                    }
+                    for served in self.served.values() {
+                        if let Some(item) = served.items.iter().find(|item| item.id == id) {
+                            return item_reply(item);
+                        }
+                    }
+                    result_reply(false)
+                }
+                "GETMULTIPLEFOLDERSCONTENT" => {
+                    let folder_id = Uuid::parse_str(folders.split(',').next().unwrap_or_default())
+                        .unwrap_or_default();
+                    let Some(served) = self.served.get(&folder_id) else {
+                        return result_reply(false);
+                    };
+                    let folders_tag = if served.subfolders.is_empty() {
+                        r#"<FOLDERS type="List" />"#.to_owned()
+                    } else {
+                        let rows = served
+                            .subfolders
+                            .iter()
+                            .enumerate()
+                            .map(|(index, sub)| {
+                                format!(
+                                    r#"<folder_{index} type="List">{}</folder_{index}>"#,
+                                    folder_xml(sub)
+                                )
+                            })
+                            .collect::<String>();
+                        format!(r#"<FOLDERS type="List">{rows}</FOLDERS>"#)
+                    };
+                    let items_tag = if served.items.is_empty() {
+                        r#"<ITEMS type="List" />"#.to_owned()
+                    } else {
+                        let rows = served
+                            .items
+                            .iter()
+                            .enumerate()
+                            .map(|(index, item)| {
+                                format!(
+                                    r#"<item_{index} type="List">{}</item_{index}>"#,
+                                    item_xml(item)
+                                )
+                            })
+                            .collect::<String>();
+                        format!(r#"<ITEMS type="List">{rows}</ITEMS>"#)
+                    };
+                    format!(
+                        r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><F_{folder_id} type="List"><FID>{folder_id}</FID><OWNER>{owner}</OWNER><VERSION>1</VERSION>{folders_tag}{items_tag}</F_{folder_id}></ServerResponse>"#
+                    )
+                }
+                _ => result_reply(false),
+            }
+        }
+    }
+
+    fn form_field(body: &str, key: &str) -> String {
+        body.split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| value.to_owned())
+            .unwrap_or_default()
+    }
+
+    fn result_reply(success: bool) -> String {
+        format!(
+            r#"<?xml version="1.0"?><ServerResponse><RESULT>{}</RESULT></ServerResponse>"#,
+            if success { "True" } else { "False" }
+        )
+    }
+
+    fn item_reply(item: &InvItem) -> String {
+        format!(
+            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List">{}</item></ServerResponse>"#,
+            item_xml(item)
+        )
+    }
+
+    fn folder_xml(folder: &InvFolder) -> String {
+        format!(
+            "<ParentID>{parent}</ParentID><Type>{type_code}</Type><Version>{version}</Version><Name>{name}</Name><Owner>{owner}</Owner><ID>{id}</ID>",
+            parent = folder.parent_id,
+            type_code = folder.type_code,
+            version = folder.version,
+            name = folder.name,
+            owner = folder.owner,
+            id = folder.id,
+        )
+    }
+
+    fn item_xml(item: &InvItem) -> String {
+        format!(
+            "<ID>{id}</ID><AssetID>{asset_id}</AssetID><Name>{name}</Name><Description>{description}</Description><Owner>{owner}</Owner><Folder>{folder}</Folder><CreatorId>{creator_id}</CreatorId><CreatorData></CreatorData><NextPermissions>{next_permissions}</NextPermissions><CurrentPermissions>{current_permissions}</CurrentPermissions><BasePermissions>{base_permissions}</BasePermissions><EveryOnePermissions>{everyone_permissions}</EveryOnePermissions><GroupPermissions>{group_permissions}</GroupPermissions><GroupID>{group_id}</GroupID><GroupOwned>{group_owned}</GroupOwned><SalePrice>{sale_price}</SalePrice><SaleType>{sale_type}</SaleType><Flags>{flags}</Flags><CreationDate>{creation_date}</CreationDate><InvType>{inv_type}</InvType><AssetType>{asset_type}</AssetType>",
+            id = item.id,
+            asset_id = item.asset_id,
+            name = item.name,
+            description = item.description,
+            owner = item.owner,
+            folder = item.folder,
+            creator_id = item.creator_id,
+            next_permissions = item.next_permissions,
+            current_permissions = item.current_permissions,
+            base_permissions = item.base_permissions,
+            everyone_permissions = item.everyone_permissions,
+            group_permissions = item.group_permissions,
+            group_id = item.group_id,
+            group_owned = if item.group_owned { "true" } else { "false" },
+            sale_price = item.sale_price,
+            sale_type = item.sale_type,
+            flags = item.flags,
+            creation_date = item.creation_date,
+            inv_type = item.inv_type,
+            asset_type = item.asset_type,
+        )
+    }
+
+    /// The frame, the feed and the caps registry a drive run needs, with the
+    /// owner attached and logged in unless the case says otherwise.
+    struct Harness {
+        frame: Arc<TerrainFrame>,
+        feed: Arc<ViewerFeed>,
+        caps: CapsRegistry,
+        mock: Arc<MockInventory>,
+    }
+
+    async fn harness(attach_owner: bool) -> (Harness, String) {
+        let mock = Arc::new(served_tree());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let route_mock = Arc::clone(&mock);
+        let app = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post(move |request: axum::extract::Request| {
+                let mock = Arc::clone(&route_mock);
+                async move {
+                    let bytes = axum::body::to_bytes(request.into_body(), 1024 * 1024)
+                        .await
+                        .unwrap();
+                    mock.count.fetch_add(1, Ordering::SeqCst);
+                    let body = String::from_utf8_lossy(&bytes).into_owned();
+                    let reply = mock.reply(&body);
+                    (axum::http::StatusCode::OK, reply)
+                }
+            }),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let feed = frame.new_feed();
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        caps.register_agent(&format!("/CAPS/{}0000/", agent()), agent())
+            .unwrap();
+        if attach_owner {
+            frame
+                .attach(
+                    agent(),
+                    ViewerLink {
+                        feed: Arc::clone(&feed),
+                        seeds_sent: Arc::new(AtomicBool::new(false)),
+                        circuit_open: Arc::new(AtomicBool::new(true)),
+                        look: Arc::new(AvatarLook {
+                            first_name: "Percy".into(),
+                            last_name: "Shelley".into(),
+                            title: String::new(),
+                            visual_params: vec![1],
+                            texture: vec![2],
+                            height: 1.9,
+                            hover: 0.0,
+                        }),
+                        teleport_flags: 1 << 7,
+                        rights: DeleteRights::default(),
+                        viewer_god: false,
+                    },
+                )
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            let pose = Presence {
+                position: [96.0, 96.0, 20.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0, 0.0, 0.0],
+                control_flags: 0,
+                draw_distance: 255.0,
+            };
+            frame
+                .post_login(agent(), pose, Uuid::nil())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            // The arrival is what makes the seat a root agent: a login pose
+            // holds the actor until the arrival packet samples it, and the
+            // pin's `!IsChildAgent` reads a not-yet-rooted presence as a
+            // child (`ScenePresence.cs` 1001, 1185, 1484).
+            frame
+                .arrive(agent(), pose, [1.0, 0.0, 0.0])
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+        }
+        (
+            Harness {
+                frame,
+                feed,
+                caps,
+                mock: Arc::clone(&mock),
+            },
+            base,
+        )
+    }
+
+    fn client(base: &str) -> InventoryClient {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        InventoryClient::new(base, http).expect("the client builds from the base url")
+    }
+
+    fn loaded_nodes() -> Vec<LoadedNode> {
+        vec![
+            LoadedNode {
+                id: loot(),
+                kind: NodeKind::Folder,
+                name: "Loot".to_owned(),
+            },
+            LoadedNode {
+                id: loose_item(),
+                kind: NodeKind::Item,
+                name: "LooseItem".to_owned(),
+            },
+        ]
+    }
+
+    /// The feed's bulk-update packets, in order; the other kinds an arrival
+    /// queues stay out of the comparison.
+    fn bulk_packets(feed: &ViewerFeed) -> Vec<ferroan_protocol::msgs::BulkUpdateInventory> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::BulkUpdate(packet) => Some(*packet),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The owner is logged in as a plain agent: the folder node's walk goes
+    /// out as the three packets the pin's walk sends over this tree, all
+    /// carrying one transaction, and the item node queues its event. The
+    /// event's bytes are the encoder's, rebuilt here from the transaction
+    /// the drive drew and the item the service served, so a wrong node,
+    /// mapping or gate fails the comparison.
+    #[tokio::test]
+    async fn the_logged_in_owner_receives_the_loaded_nodes() {
+        let (harness, base) = harness(true).await;
+        let inventory = client(&base);
+        update_client_with_loaded_nodes(
+            &harness.frame,
+            &harness.caps,
+            &inventory,
+            agent(),
+            &loaded_nodes(),
+        )
+        .await;
+        harness.frame.frames().unwrap().wait().await.unwrap();
+
+        // The delivery rides the frame thread, so the feed is polled the way
+        // the take drive polls it; the failure message names where the drive
+        // stopped by the service's own call log.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let mut packets = bulk_packets(&harness.feed);
+        while packets.len() < 3 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            packets = bulk_packets(&harness.feed);
+        }
+        assert_eq!(
+            packets.len(),
+            3,
+            "the walk's packets: five items, two, two — no block is left for a \
+             flush because Deep's items packet consumed its block (the recorded \
+             four-packet walk in the fixture carries the Empty folder's block); \
+             service calls {:?}, queued events {}",
+            harness.mock.calls(),
+            harness.caps.queued_events(agent()).unwrap().len()
+        );
+        // The storage order the mock serves is LootItem0..6; the pin's walk
+        // takes five from the end, then the rest from the end, then Deep's
+        // two from the end after Deep's block.
+        let item_ids = |index: usize| -> Vec<Uuid> {
+            packets[index]
+                .item_data
+                .iter()
+                .map(|block| block.item_id)
+                .collect()
+        };
+        assert_eq!(
+            item_ids(0),
+            (2..=6u128).rev().map(loot_item).collect::<Vec<_>>(),
+            "the first packet takes five from the end"
+        );
+        assert_eq!(
+            item_ids(1),
+            vec![loot_item(1), loot_item(0)],
+            "the second carries the rest, from the end"
+        );
+        assert_eq!(
+            item_ids(2),
+            vec![deep_item(1), deep_item(0)],
+            "Deep's items follow their folder's block"
+        );
+        let folder_ids = |index: usize| -> Vec<Uuid> {
+            packets[index]
+                .folder_data
+                .iter()
+                .map(|block| block.folder_id)
+                .collect()
+        };
+        assert_eq!(
+            folder_ids(0),
+            vec![loot()],
+            "the walk starts at the loaded folder"
+        );
+        assert_eq!(
+            folder_ids(1),
+            vec![loot()],
+            "the rest of the items re-add it"
+        );
+        assert_eq!(
+            folder_ids(2),
+            vec![deep()],
+            "Deep's block waits for its items"
+        );
+        let transaction = packets[0].agent_data.transaction_id;
+        assert_ne!(
+            transaction,
+            Uuid::nil(),
+            "the walk drew a random transaction"
+        );
+        for (index, packet) in packets.iter().enumerate() {
+            assert_eq!(
+                packet.agent_data.agent_id,
+                agent(),
+                "packet {index}: the agent"
+            );
+            assert_eq!(
+                packet.agent_data.transaction_id, transaction,
+                "packet {index}: one transaction for the whole walk"
+            );
+        }
+
+        // The item node's event: the drive drew a transaction the test
+        // cannot predict, so it reads it back out of the queued bytes and
+        // rebuilds the event from the served item.
+        let queued = harness.caps.queued_events(agent()).unwrap();
+        assert_eq!(queued.len(), 1, "one event for the one loaded item");
+        let event = &queued[0];
+        let text = String::from_utf8_lossy(event).into_owned();
+        let marker = "<key>TransactionID</key><uuid>";
+        let start = text
+            .find(marker)
+            .unwrap_or_else(|| panic!("the queued event carries no TransactionID: {text}"))
+            + marker.len();
+        let drawn = Uuid::parse_str(&text[start..start + 36])
+            .unwrap_or_else(|error| panic!("the drawn transaction is not a uuid: {error}"));
+        assert_ne!(drawn, transaction, "the item drew its own transaction");
+        let expected = item_event(
+            agent(),
+            &PushItem {
+                item_id: loose_item(),
+                asset_id: asset(0x55),
+                folder: loot(),
+                creator_id: Uuid::from_u128(0x683_9055),
+                owner_id: agent(),
+                group_id: Uuid::nil(),
+                group_owned: false,
+                base_mask: 0x4000_0055,
+                owner_mask: 0x1000_0055,
+                group_mask: 0x5000_0055,
+                everyone_mask: 0x3000_0055,
+                next_owner_mask: 0x2000_0055,
+                asset_type: 1,
+                inv_type: 1,
+                flags: 0x0020_0055,
+                sale_type: 0,
+                sale_price: 0,
+                name: "LooseItem".to_owned(),
+                description: "the LooseItem description".to_owned(),
+                // The mock stamps `1_700_000_000 + slot`, and the slot is the
+                // hex `0x55` — eighty-five, not fifty-five.
+                creation_date: 1_700_000_085,
+            },
+            drawn,
+        );
+        assert_eq!(event, expected.as_slice(), "the queued event differs");
+    }
+
+    /// No presence at all: the gate stops the drive before any node, and the
+    /// service is never read.
+    #[tokio::test]
+    async fn an_absent_owner_receives_nothing_and_the_service_is_not_read() {
+        let (harness, base) = harness(false).await;
+        let inventory = client(&base);
+        update_client_with_loaded_nodes(
+            &harness.frame,
+            &harness.caps,
+            &inventory,
+            agent(),
+            &loaded_nodes(),
+        )
+        .await;
+        harness.frame.frames().unwrap().wait().await.unwrap();
+        // A short window, so "nothing arrived" is a wait that ended empty
+        // rather than a read taken before delivery could happen.
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        let mut received = bulk_packets(&harness.feed);
+        while received.is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            received = bulk_packets(&harness.feed);
+        }
+        assert!(
+            received.is_empty(),
+            "the absent owner's client received {} packets",
+            received.len()
+        );
+        assert!(
+            harness.caps.queued_events(agent()).unwrap().is_empty(),
+            "the absent owner's queue received an event"
+        );
+        assert_eq!(
+            harness.mock.count.load(Ordering::SeqCst),
+            0,
+            "the drive read the service for an absent owner"
+        );
+    }
+
+    /// A presence that is a child agent: the pin's `!IsChildAgent` gate
+    /// refuses it exactly as it refuses the absent owner.
+    #[tokio::test]
+    async fn a_child_agent_receives_nothing() {
+        let (harness, base) = harness(true).await;
+        harness.frame.set_child(agent(), true).unwrap();
+        harness.frame.frames().unwrap().wait().await.unwrap();
+        let inventory = client(&base);
+        update_client_with_loaded_nodes(
+            &harness.frame,
+            &harness.caps,
+            &inventory,
+            agent(),
+            &loaded_nodes(),
+        )
+        .await;
+        harness.frame.frames().unwrap().wait().await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        let mut received = bulk_packets(&harness.feed);
+        while received.is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            received = bulk_packets(&harness.feed);
+        }
+        assert!(
+            received.is_empty(),
+            "the child agent's client received {} packets",
+            received.len()
+        );
+        assert!(
+            harness.caps.queued_events(agent()).unwrap().is_empty(),
+            "the child agent's queue received an event"
+        );
+        assert_eq!(
+            harness.mock.count.load(Ordering::SeqCst),
+            0,
+            "the drive read the service for a child agent"
+        );
+    }
+}

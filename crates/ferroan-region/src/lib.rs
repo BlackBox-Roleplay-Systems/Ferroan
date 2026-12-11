@@ -16,6 +16,7 @@ pub mod email;
 pub mod fetch_caps;
 pub mod grid;
 pub mod groups;
+pub mod iar_drive;
 pub mod instant_message;
 pub mod inventory;
 pub mod land_properties;
