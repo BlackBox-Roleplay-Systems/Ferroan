@@ -17232,6 +17232,100 @@ mod tests {
         );
     }
 
+    /// Q631: the four session doors answer back through the frame thread, as the
+    /// region's callers will drive them. Q628's `the_frame_thread_runs_a_whole_npc_life`
+    /// holds this shape for the NPC doors, and this is the bot session's. Each
+    /// door posts a `Request` and hands back the `Pending` its oneshot answers;
+    /// the frame thread runs `answer` over it and the caller blocks on the reply.
+    /// The scenario tests above call `answer` directly with these same `Request`
+    /// values, so what only this one covers is the door itself: a door that
+    /// posted another variant, dropped its reply, or was refused by a full
+    /// inbound queue fails here and nowhere else.
+    #[test]
+    fn the_frame_thread_runs_a_whole_bot_life() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let owner = Uuid::from_u128(63170);
+        let script = Uuid::from_u128(63171);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+
+        // `BotManager.CreateBot` (423–431, 434–446): the admitted create answers
+        // the bot's id (555), drawn by the NPC module the create delegates to.
+        let mut input = bot_input(owner, script, "Winter", true);
+        input.position = [130.0, 166.0, 25.0];
+        let bot = frame
+            .create_bot(input)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the create through the door");
+
+        // `IsBot` (576–580) and `GetBotOwner` (590–594), through `bot_state`.
+        let record = frame
+            .bot_state(bot)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the record through the door");
+        assert_eq!(
+            record.bot_id, bot,
+            "the record is keyed by the id the create answered (543)"
+        );
+        assert_eq!(
+            record.owner, owner,
+            "the record's owner is the door's ownerID (544)"
+        );
+        assert_eq!(
+            record.script_item, script,
+            "the record holds the script (545)"
+        );
+        assert_eq!(
+            record.path_scripts,
+            vec![script],
+            "the `bot*` door registered the creating script (427–429, 1782–1791)"
+        );
+
+        // `GetBotOutfitsByOwner` (1693–1702), empty and honestly so: the create
+        // reads the reverse map, and P5.47c's writes are the only thing that
+        // fills it, with no door of their own yet.
+        assert!(
+            frame
+                .bot_outfit_names(owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .is_empty()
+        );
+
+        // `RemoveBot` (558–574) answers whether the remove ran, where the pin's
+        // method answers void. Admitted once, then refused: the seat closes
+        // (565–567) and the record goes after it (569–570).
+        assert!(
+            frame
+                .remove_bot(bot, owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the owner's remove is admitted"
+        );
+        assert!(
+            !frame
+                .remove_bot(bot, owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "a second remove finds no record"
+        );
+        assert!(
+            frame
+                .bot_state(bot)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .is_none(),
+            "the session no longer holds the bot"
+        );
+    }
+
     /// Q628: the oracle's `SetNPCAppearance` scenarios (121–149) through the
     /// door. The pin's `SendAppearance` (145–146) reaches the avatar factory
     /// module, whose `SendAppearance(ScenePresence)` (274–282) runs the
