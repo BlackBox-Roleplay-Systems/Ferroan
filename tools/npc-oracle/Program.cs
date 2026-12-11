@@ -1837,6 +1837,49 @@ static class NpcOracle
                 world.Close();
             }
         }),
+
+        // A bot whose NPC the module already closed. `DeleteNPC` removes from
+        // `m_avatars` (NPCModule.cs 436-439) and leaves `m_bots`, so
+        // `CheckPermissions`'s lookup at 456 misses and answers false at
+        // 462-465; the `npcID == callerID` clause at 458 sits inside the found
+        // branch, so even a zero caller is refused. `GetBotWithPermission`
+        // (276-282) therefore answers null and `RemoveBot` returns at 561: the
+        // record survives the remove aimed at it, and its owner still answers.
+        ("remove-after-npc-door", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                run.Flag("npc_seated_before", world.Scene.GetScenePresence(bot) != null);
+                bool deleted = false;
+                Probe(() => deleted = world.Npc.DeleteNPC(bot, world.Scene));
+                run.Flag("npc_door_deleted", deleted);
+                run.Flag("npc_gone", world.Scene.GetScenePresence(bot) is null);
+                run.Flag("record_survives_the_npc_door", world.Bots.IsBot(bot));
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                run.Flag("is_bot_after_owner_remove", world.Bots.IsBot(bot));
+                run.Flag("owner_still_answers", world.Bots.GetBotOwner(bot) == owner);
+                run.Num("records", BotDataCount(world.Bots));
+                run.Num("persistence_notified", world.Persistence.Removed.Count);
+                // The same remove with a zero caller, which the found branch's
+                // own clause would admit (458) and the private overload's
+                // `callerID.IsZero()` would admit (484): both sit behind the
+                // lookup that missed, so the answer is the same refusal.
+                Probe(() => world.Bots.RemoveBot(bot, UUID.Zero));
+                run.Flag("is_bot_after_zero_caller_remove", world.Bots.IsBot(bot));
+                run.Flag("owner_still_answers_after_zero", world.Bots.GetBotOwner(bot) == owner);
+                run.Num("records_after_zero_caller_remove", BotDataCount(world.Bots));
+                run.Num("persistence_notified_after_zero_caller_remove",
+                    world.Persistence.Removed.Count);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
     };
 
     /// <summary>The session fixture: the stack, the sources, the doubles and

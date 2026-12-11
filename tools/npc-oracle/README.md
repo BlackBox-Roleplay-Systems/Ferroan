@@ -12,7 +12,7 @@ twice, once through the `[NPC]` block extracted from that file and once through
 the whole file, so the stock region is recorded from the pin's own bytes and not
 from a transcription.
 
-Q631 adds the third fixture, `session.txt`: twenty scenarios that run the
+Q631 adds the third fixture, `session.txt`: twenty-one scenarios that run the
 pinned `BotManager` — `CreateBot`'s two doors (423–431, 434–446) over the shared
 body `CreateBotIn` (486–556), `RemoveBot` (558–574), `IsBot` (576–580),
 `GetBotOwner` (590–594), `GetBotName` (582–588), `OutfitKey` (323–327),

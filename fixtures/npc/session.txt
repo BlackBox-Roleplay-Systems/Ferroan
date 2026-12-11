@@ -156,3 +156,16 @@ npc_seated true
 npc_survives true
 is_bot false
 persistence_notified 0
+scenario remove-after-npc-door
+npc_seated_before true
+npc_door_deleted true
+npc_gone true
+record_survives_the_npc_door true
+is_bot_after_owner_remove true
+owner_still_answers true
+records 1
+persistence_notified 0
+is_bot_after_zero_caller_remove true
+owner_still_answers_after_zero true
+records_after_zero_caller_remove 1
+persistence_notified_after_zero_caller_remove 0

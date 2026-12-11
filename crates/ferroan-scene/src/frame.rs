@@ -7107,10 +7107,24 @@ impl Scene {
     /// door (Q631).
     fn remove_bot(&mut self, bot: Uuid, caller: Uuid) -> bool {
         // `GetBotWithPermission` (276–282): an id the session does not hold
-        // answers nothing, and so does one the caller has no permission for.
+        // answers nothing, one the NPC module does not hold answers nothing,
+        // and one the caller has no permission for answers nothing.
         let Some(record) = self.bots.record(bot).cloned() else {
             return false;
         };
+        // The membership step, `NPCModule.cs` 453–465: `CheckPermissions` reads
+        // `m_avatars`, and an id it does not hold answers false at 462–465
+        // before any permission clause runs — the `npcID == callerID` test at
+        // 458 sits inside the found branch, so a zero caller is refused too.
+        // `DeleteNPC` (436–439) removes from `m_avatars` and leaves `m_bots`,
+        // so a bot deleted through Q628's door is refused here as at the pin:
+        // the gate answers null and `RemoveBot` returns at 561 with the record
+        // in place. `create_bot` stores the record only after `create_npc`
+        // succeeds, so every record this frame holds has an NPC entry until
+        // that door removes one.
+        if !self.npcs.contains_key(&bot) {
+            return false;
+        }
         if !crate::bot::permits(bot, record.owner, caller) {
             return false;
         }
@@ -16111,6 +16125,7 @@ mod tests {
             "remove-zero-caller",
             "remove-unknown",
             "remove-npc-not-a-bot",
+            "remove-after-npc-door",
         ] {
             assert!(rows.contains_key(required), "the fixture lost {required}");
         }
@@ -16265,14 +16280,14 @@ mod tests {
 
     /// Q631: the oracle's bot-session scenarios through the frame's doors.
     ///
-    /// Two of the fixture's twenty scenarios are not reproduced here and are
+    /// Two of the fixture's twenty-one scenarios are not reproduced here and are
     /// named in [docs/found/Q631.md](../../../docs/found/Q631.md):
     /// `create-child-owner-service` needs an avatar-service door Ferroan does
     /// not hold, and `create-no-scene` needs a manager holding no region, which
     /// one frame per region cannot be. Both stay in `session_fixture`'s required
     /// list, so the fixture cannot lose a scenario the row's claims name.
     ///
-    /// Nine keys of the eighteen that run are the pin's alone, and each is
+    /// Ten keys of the nineteen that run are the pin's alone, and each is
     /// skipped where it sits with the reason:
     ///
     /// * `reason` (the three refusals) — the pin's `out string reason` (442,
@@ -16287,9 +16302,13 @@ mod tests {
     /// * `record_scene_is_the_region` (the two creates) — `BotData.BotScene`
     ///   (66) is the frame itself and Ferroan's record carries no scene field;
     ///   the finding is in docs/found/Q631.md.
-    /// * `persistence_notified` and `persistence_notified_this_bot` — the
-    ///   doubled `BotPersistenceManager`'s counter (157, 218, 573); P5.45a
-    ///   builds the manager this row's session will notify.
+    /// * `persistence_notified`,
+    ///   `persistence_notified_this_bot` and
+    ///   `persistence_notified_after_zero_caller_remove` — the doubled
+    ///   `BotPersistenceManager`'s counter (157, 218, 573); P5.45a builds the
+    ///   manager this row's session will notify. The last two of those keys are
+    ///   recorded as 0 by `remove-after-npc-door`, which is what a refused
+    ///   remove leaves, but Ferroan has no persistence call to compare yet.
     /// * `velocity_zeroed`, `velocity_untouched` and `reset_move_calls` —
     ///   `StopAllMovement`'s `StopMoveToTarget` (`NPCModule.cs` 274–292), which
     ///   is P5.42's move door and has no Ferroan counterpart yet.
@@ -16977,6 +16996,77 @@ mod tests {
             );
         }
 
+        // A bot whose NPC the module already closed. `CheckPermissions`'s lookup
+        // (NPCModule.cs 453–465) misses and answers false at 462–465, the
+        // `npcID == callerID` clause at 458 sitting inside the found branch, so
+        // `GetBotWithPermission` (276–282) answers null and `RemoveBot` returns
+        // at 561 with the record in place. Both removes are recorded, the
+        // owner's and the zero caller's. `persistence_notified` and its
+        // zero-caller twin are the doubled `BotPersistenceManager`'s counter,
+        // which P5.45a builds, and are skipped with the other eight.
+        {
+            let s = "remove-after-npc-door";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63134);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            assert_eq!(
+                flag(s, "npc_seated_before"),
+                scene.presences.contains_key(&bot),
+                "{s}: npc_seated_before"
+            );
+            assert!(delete_npc(&mut scene, bot), "{s}: npc_door_deleted");
+            assert_eq!(
+                flag(s, "npc_gone"),
+                !scene.presences.contains_key(&bot),
+                "{s}: npc_gone"
+            );
+            assert_eq!(
+                flag(s, "record_survives_the_npc_door"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: record_survives_the_npc_door"
+            );
+            assert!(
+                !remove_bot(&mut scene, bot, owner),
+                "{s}: the owner's remove is refused"
+            );
+            assert_eq!(
+                flag(s, "is_bot_after_owner_remove"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: is_bot_after_owner_remove"
+            );
+            assert_eq!(
+                flag(s, "owner_still_answers"),
+                bot_state(&mut scene, bot).is_some_and(|r| r.owner == owner),
+                "{s}: owner_still_answers"
+            );
+            assert_eq!(
+                number(s, "records"),
+                scene.bots.record_count() as i64,
+                "{s}: records"
+            );
+            assert!(
+                !remove_bot(&mut scene, bot, Uuid::nil()),
+                "{s}: the zero caller is refused too"
+            );
+            assert_eq!(
+                flag(s, "is_bot_after_zero_caller_remove"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: is_bot_after_zero_caller_remove"
+            );
+            assert_eq!(
+                flag(s, "owner_still_answers_after_zero"),
+                bot_state(&mut scene, bot).is_some_and(|r| r.owner == owner),
+                "{s}: owner_still_answers_after_zero"
+            );
+            assert_eq!(
+                number(s, "records_after_zero_caller_remove"),
+                scene.bots.record_count() as i64,
+                "{s}: records_after_zero_caller_remove"
+            );
+        }
+
         // The reverse map's listing, which is empty until P5.47c's saves land.
         {
             let owner = Uuid::from_u128(63125);
@@ -17066,6 +17156,40 @@ mod tests {
         assert_eq!(
             scene.bots.owner(bot),
             owner,
+            "GetBotOwner still answers the owner the create stored"
+        );
+    }
+
+    /// Q631: the remove gate's membership step. `CheckPermissions` reads
+    /// `m_avatars` and answers false for an id it does not hold
+    /// (`NPCModule.cs` 453–465), so a bot deleted through Q628's `delete_npc`
+    /// door — which removes from `m_avatars` alone (436–439) and leaves
+    /// `m_bots` — is refused here as at the pin, and its record stays. The
+    /// fixture's `remove-after-npc-door` scenario records both removes.
+    #[test]
+    fn the_remove_door_refuses_a_bot_whose_npc_is_already_gone() {
+        let mut scene = bare_scene();
+        let owner = Uuid::from_u128(63133);
+        seat_owner(&mut scene, owner, 1);
+        let bot =
+            create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the create");
+        assert!(delete_npc(&mut scene, bot), "the NPC door deleted it");
+        assert_eq!(scene.bots.record_count(), 1, "the record survived the door");
+        assert!(
+            !remove_bot(&mut scene, bot, owner),
+            "the owner's remove is refused, as at the pin"
+        );
+        assert!(
+            !remove_bot(&mut scene, bot, Uuid::nil()),
+            "a zero caller is refused too: the `npcID == callerID` clause at 458 sits inside the found branch"
+        );
+        assert_eq!(
+            scene.bots.record_count(),
+            1,
+            "the record is still there after both removes"
+        );
+        assert!(
+            bot_state(&mut scene, bot).is_some_and(|r| r.owner == owner),
             "GetBotOwner still answers the owner the create stored"
         );
     }

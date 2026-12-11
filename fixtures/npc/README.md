@@ -83,7 +83,7 @@ pinned look chain is cited and its constants recorded in
 [DECISIONS.md](../../docs/DECISIONS.md) (D193), and the scene tests pin the
 constant and the formula's f32 result themselves.
 
-`session.txt` is Q631's: twenty scenarios that run the pinned `BotManager`
+`session.txt` is Q631's: twenty-one scenarios that run the pinned `BotManager`
 (`CreateBot`'s two doors 423–431 and 434–446 over the shared body `CreateBotIn`
 486–556, `RemoveBot` 558–574, `IsBot` 576–580, `GetBotOwner` 590–594,
 `GetBotName` 582–588, `OutfitKey` 323–327, `SaveOutfitToDatabase` 1594–1625 and
