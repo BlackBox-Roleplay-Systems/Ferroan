@@ -604,11 +604,23 @@ pub fn experience_connector(writing: bool) -> ExitCode {
 /// pin's `UUID.TryParse`, `UUID.Parse` and `bool.Parse` and their answers are
 /// recorded. No store and no `FERROAN_EXPERIENCE_ADO_MYSQL`: the documents are
 /// hand-made, so this leg always runs.
+///
+/// The second mode records, beside those replies, the character sets
+/// `bool.Parse`'s trim rests on (`whitespace.json`): the runtime's own
+/// `char.IsWhiteSpace` enumeration over both planes and its `bool.Parse`
+/// answer for every character of that set and for the disputed outsiders. It
+/// starts no server, so it shares this command's port argument and runs on the
+/// same generate and verify; the region test reads the record instead of
+/// carrying a hand transcription of a probe that lives under the ignored
+/// `.scratch`.
 pub fn experience_reply(writing: bool) -> ExitCode {
     service_http(
         &EXPERIENCE_SERVICE,
         writing,
-        &[("experience-reply", "replies.json", None)],
+        &[
+            ("experience-reply", "replies.json", None),
+            ("experience-whitespace", "whitespace.json", None),
+        ],
     )
 }
 

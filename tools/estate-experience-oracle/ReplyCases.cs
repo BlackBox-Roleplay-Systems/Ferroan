@@ -200,6 +200,22 @@ static class ReplyCases
                 Document(("uuid_0", First), ("perm_0", Control(0x1c) + "True" + Control(0x1c))),
                 () => connector.FetchExperiencePermissions(Uuid(AgentA)));
 
+            // The two padding characters the XML 1.0 `Char` production allows and
+            // a trim might be tempted to fold: U+200B ZERO WIDTH SPACE and U+FEFF
+            // ZERO WIDTH NO-BREAK SPACE, both legal in [#x20-#xD7FF] and
+            // [#xE000-#xFFFD] and so both reaching 83, where `bool.Parse` throws
+            // `FormatException` because `char.IsWhiteSpace` calls either False
+            // (`fixtures/experience/whitespace.json` records the answer). The
+            // case is the end-to-end half of that record: the reader accepts the
+            // document, the connector throws, and the throw is the pin's and not
+            // the harness's, which `threw_type` keeps separate.
+            Case("permissions zero width bool", "getpermissions", AgentInput(AgentA),
+                Document(("uuid_0", First), ("perm_0", Control(0x200b) + "True" + Control(0x200b))),
+                () => connector.FetchExperiencePermissions(Uuid(AgentA)));
+            Case("permissions bom bool", "getpermissions", AgentInput(AgentA),
+                Document(("uuid_0", First), ("perm_0", Control(0xfeff) + "False" + Control(0xfeff))),
+                () => connector.FetchExperiencePermissions(Uuid(AgentA)));
+
             // The three id reads (203, 281, 310) take `UUID.Parse`, which
             // skips leading U+0020 and ignores whatever follows the first 36
             // or 32 characters: the Hypergrid UUI tail and a bare tail both
