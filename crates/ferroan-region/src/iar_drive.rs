@@ -658,7 +658,11 @@ mod tests {
     }
 
     async fn harness(attach_owner: bool) -> (Harness, String) {
-        let mock = Arc::new(served_tree());
+        harness_with(served_tree(), attach_owner).await
+    }
+
+    async fn harness_with(mock: MockInventory, attach_owner: bool) -> (Harness, String) {
+        let mock = Arc::new(mock);
         let base = serve_mock(Arc::clone(&mock)).await;
 
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
@@ -1088,5 +1092,122 @@ mod tests {
             assert_eq!(block.folder_id, x.id);
         }
         assert!(tree.contents.is_empty(), "the collection was read once");
+    }
+
+    /// The drive's stop-on-failure: a node whose read answers no row stops
+    /// the loop, as the pin's escaping exception leaves it — the nodes after
+    /// the failed one are neither read, posted nor queued. Every other drive
+    /// test serves a mock that answers everything, so this is the only run
+    /// that walks the failing path.
+    #[tokio::test]
+    async fn a_failed_node_read_stops_the_nodes_after_it() {
+        let mut mock = served_tree();
+        mock.loose = None; // the item's GETITEM answers no row
+        let (harness, base) = harness_with(mock, true).await;
+        let inventory = client(&base);
+        update_client_with_loaded_nodes(
+            &harness.frame,
+            &harness.caps,
+            &inventory,
+            agent(),
+            &[
+                LoadedNode {
+                    id: loose_item(),
+                    kind: NodeKind::Item,
+                    name: "LooseItem".to_owned(),
+                },
+                LoadedNode {
+                    id: loot(),
+                    kind: NodeKind::Folder,
+                    name: "Loot".to_owned(),
+                },
+            ],
+        )
+        .await;
+        harness.frame.frames().unwrap().wait().await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        let mut received = bulk_packets(&harness.feed);
+        while received.is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            received = bulk_packets(&harness.feed);
+        }
+        assert!(
+            received.is_empty(),
+            "the folder after the failed item was posted: {} packets",
+            received.len()
+        );
+        assert!(
+            harness.caps.queued_events(agent()).unwrap().is_empty(),
+            "the queue holds an event the drive should not have sent"
+        );
+        let calls = harness.mock.calls();
+        assert!(
+            calls.iter().any(|call| call.starts_with("GETITEM")),
+            "the failed item was never read: {calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|call| call.starts_with("GETFOLDER")
+                || call.starts_with("GETMULTIPLEFOLDERSCONTENT")),
+            "the folder after the failed item was read: {calls:?}"
+        );
+    }
+
+    /// The queue closed under the drive — the viewer left between the gate
+    /// and the push: the item's event is lost where the pin would lose it
+    /// unpolled, and the drive carries on to the nodes after it. The enqueue
+    /// failure must not stop the loop, or the folder's packets never post.
+    #[tokio::test]
+    async fn a_closed_queue_loses_the_node_and_the_drive_carries_on() {
+        let (harness, base) = harness(true).await;
+        let inventory = client(&base);
+        // The seat stays — the frame's gate passes — and only the caps
+        // queue closes.
+        harness.caps.clear_agent(agent());
+        update_client_with_loaded_nodes(
+            &harness.frame,
+            &harness.caps,
+            &inventory,
+            agent(),
+            &[
+                LoadedNode {
+                    id: loose_item(),
+                    kind: NodeKind::Item,
+                    name: "LooseItem".to_owned(),
+                },
+                LoadedNode {
+                    id: loot(),
+                    kind: NodeKind::Folder,
+                    name: "Loot".to_owned(),
+                },
+            ],
+        )
+        .await;
+        harness.frame.frames().unwrap().wait().await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let mut received = bulk_packets(&harness.feed);
+        while received.is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            received = bulk_packets(&harness.feed);
+        }
+        assert!(
+            harness.caps.queued_events(agent()).is_err(),
+            "the queue was not closed under the drive"
+        );
+        assert_eq!(
+            received.len(),
+            3,
+            "the drive stopped at the closed queue instead of carrying on: {} packets",
+            received.len()
+        );
+        assert_eq!(
+            received[0].item_data.len(),
+            5,
+            "the Loot walk's first packet"
+        );
+        assert_eq!(
+            received[1].item_data.len(),
+            2,
+            "the Loot walk's second packet"
+        );
     }
 }
