@@ -1478,6 +1478,48 @@ async fn the_first_request_is_answered_after_an_idle_pass_retires_the_entry() {
     );
 }
 
+/// The sender rides the request inside the one critical section: the pin
+/// re-enrols the agent and queues its request under its single lock
+/// (919-983), and a request that arrives after a pass retired the entry
+/// (1017-1018) re-enrols with its client in the same step (970-981). The
+/// passes below run directly, and nothing awaits, so the worker is never
+/// polled and each retirement lands exactly where this test places it — the
+/// interleaving the split acquisitions allowed cannot be reproduced any other
+/// way on one thread, and the test that proves the shape is the one above,
+/// whose request stops being answered when the registration is dropped.
+#[tokio::test]
+async fn the_sender_rides_the_request_into_a_retired_entry() {
+    let source = Fake::with(vec![row("Home", 4096, 8192, 256, 256)]);
+    let world = WorldMap::start(Arc::clone(&source) as Arc<dyn MapBlockSource>, Uuid::nil());
+    let agent = Uuid::from_u128(9);
+    let (tx, _rx) = mpsc::channel(REPLY_DEPTH);
+    assert_eq!(
+        world.request_with_sender(agent, tx.clone(), request(16, 32, 0)),
+        MapBlockRequested::Queued
+    );
+    {
+        let mut state = lock(&world.inner.state);
+        let first = state.drain_pass();
+        assert_eq!(first.len(), 1, "the queued request runs on the first pass");
+        let second = state.drain_pass();
+        assert!(
+            second.is_empty(),
+            "the drained entry is retired, as the pin's toRemove retires it"
+        );
+    }
+    assert_eq!(
+        world.request_with_sender(agent, tx, request(16, 32, 0)),
+        MapBlockRequested::Queued
+    );
+    let run = lock(&world.inner.state).drain_pass();
+    assert_eq!(
+        run.len(),
+        1,
+        "the re-enrolled entry carries its sender, so the next pass answers \
+         the request instead of dropping it"
+    );
+}
+
 /// Wait for the pass to retire an agent's entry. A retirement lands within
 /// one pass of the queue draining — or, for an entry attached and never asked,
 /// within the worker's first pass — and the bound covers the 4900 ms idle

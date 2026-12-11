@@ -575,6 +575,36 @@ impl WorldMap {
             let mut state = lock(&self.inner.state);
             admit(&mut state, agent, request, now)
         };
+        self.announced(agent, admitted, now)
+    }
+
+    /// `RequestMapBlocks` for an attached circuit: the agent is re-enrolled
+    /// with the circuit's channel and the request is queued inside the one
+    /// critical section. The pin does both under its one lock (919-983) and
+    /// carries the client on the request itself (959-966); splitting the two
+    /// acquisitions opens a window in which a pass retires the agent's entry
+    /// as an empty-queue one (1017-1018), the re-enrolled entry carries no
+    /// sender, and the next pass drops the queued request without a grid call
+    /// or a readout — the map click answered with nothing.
+    pub fn request_with_sender(
+        &self,
+        agent: Uuid,
+        replies: mpsc::Sender<Replies>,
+        request: MapBlockRequestData,
+    ) -> MapBlockRequested {
+        let now = Instant::now();
+        let admitted = {
+            let mut state = lock(&self.inner.state);
+            enrolled(&mut state, agent).replies = Some(replies);
+            admit(&mut state, agent, request, now)
+        };
+        self.announced(agent, admitted, now)
+    }
+
+    /// The wake and the two readouts one `admit` decision carries: the event
+    /// `Set()` (982), and the two refusals that report their own id (979, and
+    /// the block a past-cap request starts).
+    fn announced(&self, agent: Uuid, admitted: Admitted, now: Instant) -> MapBlockRequested {
         match admitted {
             Admitted::Queued => {
                 // `m_mapBlockRequestEvent.Set()` (982).
@@ -843,14 +873,15 @@ impl CircuitWorldMap {
         self.agent
     }
 
-    /// `RequestMapBlocks` for one decoded packet. The sender is re-attached
-    /// first, so a request that arrives after the pass retired the agent's
-    /// entry answers like the pin's re-registered one: `attach` re-enrols the
-    /// agent with this circuit's channel and leaves a queue it already holds
-    /// alone.
+    /// `RequestMapBlocks` for one decoded packet. The sender rides the request
+    /// inside the one critical section, so a request that arrives after the
+    /// pass retired the agent's entry re-enrolls the agent with this circuit's
+    /// channel and queues in the same step, as the pin's re-registered one
+    /// does (970-981); there is no window between the two in which a pass can
+    /// retire the entry and leave the re-enrolled one without a sender.
     pub fn request(&self, request: MapBlockRequestData) -> MapBlockRequested {
-        self.world.attach(self.agent, self.sender.clone());
-        self.world.request(self.agent, request)
+        self.world
+            .request_with_sender(self.agent, self.sender.clone(), request)
     }
 
     /// The replies the worker has finished, oldest first.
