@@ -30,7 +30,8 @@
 //   OpenMetaverse.Types/OSUTF8Slice.cs
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 // and `Uri.UnescapeDataString` is
-//   src/libraries/System.Private.Uri/src/System/Uri.cs
+//   src/libraries/System.Private.Uri/src/System/UriExt.cs 574, with
+//   UriHelper.cs 380 and PercentEncodingHelper.cs 12
 //   dotnet/runtime v10.0.15, as `crates/ferroan-scripting`'s `unescape_url`
 // ports it for `llUnescapeURL`. The host gate is `host_name.rs`.
 // The C# source is not copied.
@@ -517,9 +518,24 @@ fn cut(slice: &Slice, start: isize, len: isize) -> Option<isize> {
 /// as UTF-8, and an undecodable subpart leaves as the three characters that
 /// wrote it. `+` is a `+`; nothing throws.
 ///
+/// The runtime's own words for the mode the pin gets are "just unescape
+/// everything, leave bad escaped sequences as is" (`UriEnumTypes.cs` 92 at
+/// dotnet/runtime v10.0.15): the entry point is `UriExt.cs` 574, the scan is
+/// `UriHelper.cs` 380 and the run decoding is `PercentEncodingHelper.cs` 12,
+/// which reads a run of escapes above `0x7F` with `Rune.DecodeFromUtf8` and
+/// appends the original `%XX` text for the bytes it cannot decode. An escape
+/// that decodes to a reserved character is decoded like any other; a `%` whose
+/// hex digits are not stays.
+///
 /// The pin calls the string overload and then re-encodes through
 /// `new osUTF8Slice(string)`, so decoding the UTF-8 bytes and keeping UTF-8 out
-/// is the same observation.
+/// is the same observation. The eight `uri` forms that carry an invalid escape
+/// — `Ferr%FFoan`, `%C3%A9%zz`, `Ferroan%E0%A4%A`, `caf%C3%A9%FF`,
+/// `Ferroan%25East`, `Ferroan%2BEast`, and the host and user name forms —
+/// record these answers from the pin's own runtime in
+/// `fixtures/grid/service.json`, so the U+FFFD replacement an
+/// `Encoding.UTF8.GetString` port would give is excluded by a recording and
+/// not by this comment.
 fn unescape_data_string(text: &str) -> String {
     let src = text.as_bytes();
     let mut out = Vec::with_capacity(src.len());
@@ -1086,7 +1102,16 @@ fn decimal_part(part: &Slice, signed: bool) -> Option<(i32, isize, i32)> {
 mod tests {
     use super::*;
 
-    /// The unescape, on the cases the pin's runtime answers.
+    /// The unescape, on the cases the pin's runtime answers. Several entries
+    /// are the escapes a recorded `uri` form of `fixtures/grid/service.json`
+    /// carries: `Ferr%FFoan`, `caf%C3%A9%FF` and `%C3%A9%zz` answer exactly
+    /// what those forms' recorded region names answer, and `("%25", "%")`,
+    /// `("%2B", "+")` and `("Ferroan%2BEast", "Ferroan+East")` are the escapes
+    /// of the reserved-character and escaped-plus forms — the last one stops
+    /// before the caller's `+`-for-a-space `Replace` at 245–251 and 284–290,
+    /// which is why that form's recorded region name is `Ferroan East`. The
+    /// test and the replay answer the same question at two levels: the
+    /// function here, the parse that calls it there.
     #[test]
     fn unescape_matches_the_runtime() {
         let cases = [
@@ -1100,12 +1125,17 @@ mod tests {
             ("+", "+"),
             ("a+b", "a+b"),
             ("%25", "%"),
+            ("%2B", "+"),
+            ("Ferroan%2BEast", "Ferroan+East"),
             ("%%41", "%A"),
             ("%4", "%4"),
             ("%G1", "%G1"),
             ("caf%C3%A9", "café"),
             ("%E0%A4%A", "%E0%A4%A"),
             ("%aF%65", "%aFe"),
+            ("Ferr%FFoan", "Ferr%FFoan"),
+            ("caf%C3%A9%FF", "café%FF"),
+            ("%C3%A9%zz", "é%zz"),
         ];
         for (input, want) in cases {
             assert_eq!(unescape_data_string(input), want, "{input:?}");

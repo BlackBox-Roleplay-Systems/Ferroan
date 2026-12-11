@@ -573,6 +573,30 @@ static class ServiceMode
         form("the alternate port separator", "probe.example.com:|Ferroan");
         form("an escaped region name", "http://probe.example.com/Ferr%6fan");
         form("a region name with a plus escape", "http://probe.example.com/Ferroan+East");
+        // The escapes that do not decode. `Uri.UnescapeDataString` runs in
+        // `UnescapeAll` mode — "just unescape everything, leave bad escaped
+        // sequences as is" (`UriEnumTypes.cs` 92 at dotnet/runtime `v10.0.15`)
+        // — so a run whose bytes are not valid UTF-8 stays the text that wrote
+        // it (`PercentEncodingHelper.cs` 12 decodes the run through
+        // `Rune.DecodeFromUtf8` and appends the original escapes for the bytes
+        // it cannot), and a `%` whose hex digits are not stays too
+        // (`UriHelper.cs` 380, via `UriExt.cs` 574). An escape that decodes to
+        // a reserved character is decoded like any other and then meets the
+        // `Replace('+', ' ')` at 245–251 and 284–290, so `%2B` answers a space
+        // and `%25` answers the character itself. These eight forms record that
+        // answer from the pin's own runtime instead of from a hand-written
+        // table, on all three unescape sites — the region name (284), the host
+        // (245) and the user name (225) — so a port that replaced the invalid
+        // bytes with U+FFFD, that dropped them, or that kept a legacy mode's
+        // reserved set escaped fails the replay.
+        form("a region name with an undecodable escape run", "Ferr%FFoan");
+        form("a region name with a valid run and an invalid escape", "%C3%A9%zz");
+        form("a region name with a code point split at the end", "Ferroan%E0%A4%A");
+        form("a region name mixing a valid and an undecodable escape", "caf%C3%A9%FF");
+        form("a region name with a reserved-character escape", "Ferroan%25East");
+        form("a region name with an escaped plus", "Ferroan%2BEast");
+        form("a host with an undecodable escape run", "http://probe%FF.example.com/Ferroan");
+        form("a user name with an undecodable escape run", "http://us%FFer@probe.example.com/Ferroan");
 
         // The three handlers (GridServerPostHandler.cs 323–412) over the same
         // rows the registrations above left. `get_region_by_name` and
