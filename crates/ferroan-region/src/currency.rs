@@ -498,7 +498,7 @@ mod tests {
         let simulation = state(&config);
         assert_eq!(published(&simulation), None, "a fresh region holds no key");
         publish_currency_base_uri(&config, &simulation);
-        // `config.rs` 450 builds the URI the pin's `RegionInfo.ServerURI`
+        // `config.rs` 457 builds the URI the pin's `RegionInfo.ServerURI`
         // getter builds, trailing slash included, so the published value is
         // that URI and not a second slash appended to it.
         assert_eq!(
