@@ -4080,6 +4080,15 @@ fn answer(
                 }
             }
             scene.appearance.remove(&agent);
+            // The departure releases the sitter's claim with the presence, as
+            // the pin's `RemoveClient` stands a seated avatar up (`Scene.cs`
+            // 4060-4062) and `StandUp` releases the part (`ScenePresence.cs`
+            // 3420-3423, `SceneObjectPart.cs` 5896-5897): the map then holds
+            // at most one entry per live presence, bounded by the region's
+            // own avatar count, and sit-and-depart churn accumulates no
+            // entries (D203). The read side still treats a departed owner as
+            // free for any path that removes a presence without evicting.
+            scene.sit_claims.retain(|_, owner| owner != &agent);
             let presences = &mut scene.presences;
             let leaving = presences.remove(&agent).map(|avatar| Leaving {
                 position: avatar.pose.position,
@@ -13943,12 +13952,12 @@ mod tests {
     /// pin releases the sit-target owner with the departure (`Scene.cs`
     /// 4060-4062 stands a seated avatar up, `ScenePresence.cs` 3420-3423 and
     /// `SceneObjectPart.cs` 5896-5897 release the part), so the explicit-sit
-    /// read at `ScenePresence.cs` 3503 never sees a departed owner. A
-    /// Ferroan claim does stay in the map until Q199 releases it (D203), so
-    /// [`Scene::sit_claim_active`] treats a departed owner as free at the sit:
-    /// the next sitter takes the explicit branch — the response names the
-    /// part's sit target, not the requested offset — and the claim is
-    /// replaced with the new owner.
+    /// read at `ScenePresence.cs` 3503 never sees a departed owner. Ferroan
+    /// evicts the claim with the presence on this path, and
+    /// [`Scene::sit_claim_active`] still reads a departed owner as free for
+    /// any path that leaves one behind: the next sitter takes the explicit
+    /// branch — the response names the part's sit target, not the requested
+    /// offset — and the claim is the new owner's.
     #[test]
     fn a_departed_sitters_claim_does_not_bind_the_next_sitter() {
         let seat_uuid = Uuid::from_u128(0x7198_000e);
@@ -14016,8 +14025,8 @@ mod tests {
         }
         assert_eq!(scene.sit_claims.get(&seat_uuid), Some(&first));
 
-        // The departure: the pin's `RemoveClient` path. The claim entry stays
-        // until Q199 releases it (D203); the sit reads must not bind it.
+        // The departure: the pin's `RemoveClient` path. The claim goes with
+        // the presence, as the pin's release does (D203).
         let (reply, _stored) = pending();
         assert!(answer(
             Request::Remove {
@@ -14032,10 +14041,9 @@ mod tests {
             no_physics(),
         ));
         assert!(!scene.presences.contains_key(&first));
-        assert_eq!(
-            scene.sit_claims.get(&seat_uuid),
-            Some(&first),
-            "the departed owner's entry stays until Q199 (D203)"
+        assert!(
+            scene.sit_claims.get(&seat_uuid).is_none(),
+            "the departure evicts the claim with the presence (D203)"
         );
 
         // The next sitter takes the explicit branch: the response names the
@@ -14090,6 +14098,90 @@ mod tests {
         );
         let avatar = scene.presences.get(&second).unwrap();
         assert_eq!(avatar.seat.as_ref().map(|seat| seat.part), Some(seat_uuid));
+    }
+
+    /// Q198a: the read side treats a claim whose owner is not a presence as
+    /// free. The departure path evicts the claim with the presence
+    /// (`Request::Remove`), so a stale entry can only come from a path that
+    /// removes a presence without evicting — the NPC removal does not, and an
+    /// NPC cannot sit today (Q479's scripted sit would carry the same
+    /// eviction). [`Scene::sit_claim_active`] keeps such an entry from
+    /// diverting the next sitter, as the pin's live-owner read at
+    /// `ScenePresence.cs` 3503 never sees a departed owner.
+    #[test]
+    fn a_stale_claim_whose_owner_is_gone_reads_as_free() {
+        let seat_uuid = Uuid::from_u128(0x7198_0010);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7218);
+        let ghost = Uuid::from_u128(7219);
+        // A claim whose owner is not a presence, as a non-evicting removal
+        // path would leave it.
+        scene.sit_claims.insert(seat_uuid, ghost);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the sit answers and seats");
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the sit response, got {:?}", packets[0]);
+        };
+        for (value, expected) in response
+            .sit_transform
+            .sit_position
+            .to_array()
+            .iter()
+            .zip([0.0, 0.0, 1.0])
+        {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the stale claim must not divert the explicit branch, {value}, expected {expected}"
+            );
+        }
+        assert_eq!(
+            scene.sit_claims.get(&seat_uuid),
+            Some(&agent),
+            "the seat is claimed by the sitter who holds it"
+        );
+        assert!(scene.presences.get(&agent).unwrap().body.sits_on_object());
     }
 
     /// Q198a: a request on the part the avatar already sits on is the pin's
