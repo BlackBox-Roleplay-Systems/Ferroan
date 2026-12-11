@@ -121,7 +121,7 @@ const WAKE_PERMITS: usize = 1;
 /// set's size is the grid read's byte bound, [D183](../../../docs/DECISIONS.md).
 /// The worker sends to a circuit that has stopped reading; the channel then
 /// refuses the set, and the refusal reports `region.map-block-replies` rather
-/// than passing silently. The agent's entry goes on a later pass when the
+/// than passing silently. The agent's entry goes on the next pass once the
 /// circuit's receiver is gone, which is what `ClientLoggedOut` (330-340) stands
 /// in for; a circuit that is merely slow keeps its entry and keeps its bound
 /// until it reads again.
@@ -646,8 +646,12 @@ fn release(state: &mut State, agent: Uuid) {
 
 impl State {
     /// One pass of `MapBlocksProcess` (992-1050): one request per agent, in
-    /// order, and every agent whose queue has drained or whose circuit has
-    /// stopped reading is removed (1010-1033).
+    /// order, and every agent the worker cannot answer is removed with its
+    /// queue. The pin removes an agent twice over: when its queue has drained
+    /// (1017-1018, removed at 1030-1031) and when its client logs out
+    /// (`ClientLoggedOut` 330-340, which takes `m_mapBlockRequests` with it).
+    /// A circuit whose receiver is gone is the second, so its queue goes with
+    /// it on that pass rather than after it.
     fn drain_pass(&mut self) -> Vec<(Uuid, MapBlockRequestData)> {
         let mut run = Vec::new();
         let mut remove = Vec::new();
@@ -656,16 +660,20 @@ impl State {
                 remove.push(agent);
                 continue;
             };
-            if let Some(request) = agent_state.queue.pop_front() {
-                run.push((agent, request));
-                continue;
-            }
+            // Before the queue and not after it. Popping first would spend one
+            // grid range call and one refused send on every request the agent
+            // still holds, up to the 150 the queue admits, all serialised on
+            // this one worker, before the closed receiver was ever looked at.
             if agent_state
                 .replies
                 .as_ref()
                 .is_none_or(|sender| sender.is_closed())
             {
                 remove.push(agent);
+                continue;
+            }
+            if let Some(request) = agent_state.queue.pop_front() {
+                run.push((agent, request));
             }
         }
         for agent in remove {
@@ -703,7 +711,7 @@ async fn serve(inner: Arc<Inner>, mut wake: mpsc::Receiver<()>) {
             if let Some(sender) = sender {
                 // A reply set the channel refused is a bound this crate put on
                 // it, so it reports rather than passing silently. The entry goes
-                // on a later pass only when the circuit's receiver is gone; a
+                // on the next pass only once the circuit's receiver is gone; a
                 // circuit that is merely slow keeps its entry, and keeps being
                 // reported against, until it reads again.
                 if let Err(mpsc::error::TrySendError::Full(_)) =

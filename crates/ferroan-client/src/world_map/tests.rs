@@ -272,7 +272,7 @@ fn every_recorded_row_copies_as_the_pin_copies() {
                 // `ret > 0` gates the terminator (Util.cs 3063), so an empty
                 // name is an empty field with none.
                 assert!(made.name.is_empty(), "{id} flag {flag} name");
-            } else if captured.len() + 1 <= NAME_FIELD {
+            } else if captured.len() < NAME_FIELD {
                 let mut expected = captured.clone();
                 expected.push(0);
                 assert_eq!(made.name, expected, "{id} flag {flag} name");
@@ -920,14 +920,22 @@ fn blocked_order(state: &State) -> Vec<String> {
         .collect()
 }
 
-/// A drained agent's entry goes on the next pass, and a closed reply channel
-/// takes the agent with it (MapBlocksProcess 1010-1033).
+/// The three ways an agent leaves the enumeration: a queue that has drained,
+/// a circuit that has gone away with its queue still full, and one that is
+/// simply still working (MapBlocksProcess 1010-1033, `ClientLoggedOut`
+/// 330-340). The last two are both removals the worker cannot answer for, so
+/// both take the queue with them on the pass that notices.
 #[test]
 fn a_pass_takes_one_request_per_agent_and_prunes_the_drained() {
     let mut state = empty();
     let first = Uuid::from_u128(1);
     let second = Uuid::from_u128(2);
     let now = Instant::now();
+    // Two live circuits, so the pass has something it can answer for. Both
+    // receivers are held to the end of the test: a closed one removes the
+    // agent, which is the third case below rather than the first.
+    let (first_tx, _first_rx) = mpsc::channel(1);
+    let (second_tx, _second_rx) = mpsc::channel(1);
     assert_eq!(
         admit(&mut state, first, request(1, 1, 0), now),
         Admitted::Queued
@@ -940,6 +948,9 @@ fn a_pass_takes_one_request_per_agent_and_prunes_the_drained() {
         admit(&mut state, second, request(3, 3, 0), now),
         Admitted::Queued
     );
+    state.agents.get_mut(&first).expect("an agent").replies = Some(first_tx);
+    state.agents.get_mut(&second).expect("an agent").replies = Some(second_tx);
+
     let pass = state.drain_pass();
     assert_eq!(
         pass,
@@ -949,9 +960,11 @@ fn a_pass_takes_one_request_per_agent_and_prunes_the_drained() {
     assert_eq!(queued(&state, first), 1);
     assert_eq!(queued(&state, second), 0, "one request each");
 
-    // The second agent's queue is empty and it has no reply channel, so this
-    // pass removes it; the first still holds a request and stays.
-    state.agents.get_mut(&first).expect("an agent").replies = None;
+    // The second agent's queue has drained, so this pass removes it:
+    // `MapBlocksProcess` adds an agent to `toRemove` when its queue is empty
+    // (1017-1018) and removes it at 1030-1031. The first still holds a request
+    // and a live channel, and stays.
+    state.agents.get_mut(&second).expect("an agent").replies = None;
     let pass = state.drain_pass();
     assert_eq!(pass, vec![(first, request(2, 2, 0))]);
     assert!(
@@ -961,8 +974,34 @@ fn a_pass_takes_one_request_per_agent_and_prunes_the_drained() {
     assert!(!state.order.contains(&second));
     assert!(
         state.agents.contains_key(&first),
-        "one with a request stays"
+        "one with a request and a live channel stays"
     );
+
+    // A circuit that went away takes its queue with it, as `ClientLoggedOut`
+    // (330-340) takes `m_mapBlockRequests`. The agent is removed on this pass
+    // and its queued request is never answered, so it costs no grid range call
+    // and no refused send: waiting for the queue to drain first would spend one
+    // of each per request, up to the 150 the queue admits. The two passes above
+    // left the first agent's queue empty, so one more request is admitted here
+    // to make the queue what the bound allows it to be when the channel closes.
+    assert_eq!(
+        admit(&mut state, first, request(4, 4, 0), now),
+        Admitted::Queued
+    );
+    let (closed_tx, closed_rx) = mpsc::channel(1);
+    drop(closed_rx);
+    state.agents.get_mut(&first).expect("an agent").replies = Some(closed_tx);
+    assert_eq!(queued(&state, first), 1, "the queue is still full");
+    let pass = state.drain_pass();
+    assert!(
+        pass.is_empty(),
+        "a closed circuit is not answered for, got {pass:?}"
+    );
+    assert!(
+        !state.agents.contains_key(&first),
+        "a closed circuit with a full queue is removed in one pass"
+    );
+    assert!(!state.order.contains(&first));
 }
 
 // ---------------------------------------------------------------- replies ----
@@ -1132,8 +1171,9 @@ async fn the_worker_answers_and_prunes_a_closed_circuit() {
         "the row's cell, not the request's"
     );
 
-    // The circuit is gone, so its channel is closed. A request still gets one
-    // pass, and the agent goes on the pass after it (1010-1033).
+    // The circuit is gone, so its channel is closed, and `ClientLoggedOut`
+    // (330-340) takes the queue with it: the request queued below is never
+    // answered and costs no second grid range call (1010-1033).
     drop(handle);
     assert_eq!(
         world.request(agent, request(16, 32, 0)),
@@ -1148,6 +1188,11 @@ async fn the_worker_answers_and_prunes_a_closed_circuit() {
     assert!(
         !lock(&world.inner.state).agents.contains_key(&agent),
         "an agent whose circuit went away is pruned"
+    );
+    assert_eq!(
+        source.calls.load(Ordering::SeqCst),
+        1,
+        "a closed circuit costs no further grid range call"
     );
 }
 
