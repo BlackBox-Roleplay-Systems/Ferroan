@@ -700,15 +700,20 @@ fn replay_linkset(name: &str) {
 /// The text section: llSetText's plain write, its identical rewrite (the
 /// no-schedule case the pin's SetText comparison answers), the clamped
 /// colour and over-one alpha, the 254-byte cap, the character-boundary cut
-/// that drops both e-acute, and the empty write — with the section's five
-/// scheduled updates against the identical rewrite's zero.
+/// that drops both e-acute, the empty write — and the two echo rewrites
+/// that re-send what each cut stored: their no-schedule answer is the
+/// cut's proof, because a cut that landed at another width leaves the
+/// echo a change and the section one schedule more. The section still
+/// schedules five.
 #[test]
 fn the_text_section_matches_the_phlox_recording() {
     replay_solo("text", false);
 }
 
-/// The touch_sit section: the two labels' caps and empties, the touch calls
-/// scheduling and the sit calls not.
+/// The touch_sit section: the two labels' caps and empties — the section
+/// ends with the over-limit touch write, so the final dump carries both
+/// 36-byte cuts — the touch calls scheduling unconditionally and the sit
+/// calls not.
 #[test]
 fn the_touch_sit_section_matches_the_phlox_recording() {
     replay_solo("touch_sit", false);

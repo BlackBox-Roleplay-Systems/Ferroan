@@ -4,13 +4,13 @@ default
     {
         llSetTouchText("Enter");
         llSay(0, "touch_plain");
-        llSetTouchText("tttttttttttttttttttttttttttttttttttttttt");
-        llSay(0, "touch_cap");
         llSetTouchText("");
         llSay(0, "touch_empty");
         llSetSitText("Sit here");
         llSay(0, "sit_plain");
         llSetSitText("ssssssssssssssssssssssssssssssssssssssss");
         llSay(0, "sit_cap");
+        llSetTouchText("tttttttttttttttttttttttttttttttttttttttt");
+        llSay(0, "touch_cap");
     }
 }

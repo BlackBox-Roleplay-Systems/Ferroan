@@ -29,11 +29,15 @@
 //
 // - text: llSetText on a fresh root — plain, an identical rewrite (the
 //   no-schedule case), a clamped colour and an over-one alpha, a 300-byte
-//   text cut to 254, a 253-byte text plus two e-acute cut at the character
-//   boundary (both dropped whole), and an empty write.
-// - touch_sit: llSetTouchText (plain, a 40-byte label cut to 36, empty) and
+//   text cut to 254 with an identical 254-byte rewrite that schedules
+//   nothing (the cut's proof), a 253-byte text plus two e-acute cut at the
+//   character boundary (both dropped whole) with an identical 253-byte
+//   rewrite, and an empty write.
+// - touch_sit: llSetTouchText (plain, empty, and a 40-byte label cut to
+//   36 — the last write, so the dump's final state carries the cut) and
 //   llSetSitText (plain, a 40-byte label cut to 36); the touch calls each
-//   schedule, the sit calls schedule nothing.
+//   schedule, the sit calls schedule nothing, and the final dump carries
+//   both labels' cuts.
 // - click: the ten CLICK_ACTION_* values in order, the last one final.
 // - click_pay: PAY alone — the pin's fallback to NONE with no money event in
 //   the script (PrimSetClickAction 4175-4178). Ferroan applies the fallback
@@ -150,9 +154,14 @@ internal static partial class Program
 
     // The long literals, built as the hash set builds its repeats: the source
     // stays ASCII and the e-acute is the escape, so the file's own encoding
-    // cannot move the recorded bytes.
+    // cannot move the recorded bytes. The two short-of-the-cut literals are
+    // the text echoes' texts: each is exactly what the cut before it stores,
+    // so an identical rewrite that schedules nothing proves the stored width,
+    // and a cut that landed elsewhere answers a different delta.
     private static readonly string Text300 = new string('x', 300);
+    private static readonly string Text254 = new string('x', 254);
     private static readonly string Text253Ee = new string('a', 253) + "\u00e9\u00e9";
+    private static readonly string Text253A = new string('a', 253);
     private static readonly string Label40T = new string('t', 40);
     private static readonly string Label40S = new string('s', 40);
 
@@ -174,7 +183,13 @@ internal static partial class Program
 
     // The text cases, in the order the recording runs them: the identical
     // rewrite follows the write it repeats, so its no-schedule answer is the
-    // pin's SetText comparison (4321/4330) and not an accident of order.
+    // pin's SetText comparison (4321/4330) and not an accident of order. The
+    // two echo writes repeat the text each cut before them stores — the
+    // 254 x the 300-byte write cuts to, the 253 a's the 253-byte-plus-two-
+    // e-acute write cuts to at the character boundary — so each echo's
+    // no-schedule answer is the cut's proof: a cut that landed at any other
+    // width leaves different stored bytes, the echo is no longer identical,
+    // and the section's delta answers one schedule more per echo.
     private static string TextScript => LslScript(
         "llSetText(\"Hello, avatar!\", <1.0, 1.0, 1.0>, 1.0);",
         "llSay(0, \"text_plain\");",
@@ -184,22 +199,34 @@ internal static partial class Program
         "llSay(0, \"text_clamp\");",
         "llSetText(\"" + Text300 + "\", <1.0, 1.0, 1.0>, 1.0);",
         "llSay(0, \"text_cap\");",
+        "llSetText(\"" + Text254 + "\", <1.0, 1.0, 1.0>, 1.0);",
+        "llSay(0, \"text_cap_echo\");",
         "llSetText(\"" + Text253Ee + "\", <0.5, 0.5, 0.5>, 0.5);",
         "llSay(0, \"text_split\");",
+        "llSetText(\"" + Text253A + "\", <0.5, 0.5, 0.5>, 0.5);",
+        "llSay(0, \"text_split_echo\");",
         "llSetText(\"\", <0.0, 0.0, 0.0>, 0.0);",
         "llSay(0, \"text_empty\");");
 
+    // The touch label's cut has no echo to carry it — llSetTouchText
+    // schedules unconditionally (4151), so a re-send would schedule the
+    // same count whatever the cut stored — so the section ends with the
+    // over-limit touch write instead: the dump's final state carries the
+    // 36 t's the 40-byte write cuts to, which is the call site's width
+    // read back, and the sit label's cut rides the same final dump. The
+    // empty write keeps its schedule and its markers and moves to the
+    // middle; the say count and the section's delta are the original's.
     private static string TouchSitScript => LslScript(
         "llSetTouchText(\"Enter\");",
         "llSay(0, \"touch_plain\");",
-        "llSetTouchText(\"" + Label40T + "\");",
-        "llSay(0, \"touch_cap\");",
         "llSetTouchText(\"\");",
         "llSay(0, \"touch_empty\");",
         "llSetSitText(\"Sit here\");",
         "llSay(0, \"sit_plain\");",
         "llSetSitText(\"" + Label40S + "\");",
-        "llSay(0, \"sit_cap\");");
+        "llSay(0, \"sit_cap\");",
+        "llSetTouchText(\"" + Label40T + "\");",
+        "llSay(0, \"touch_cap\");");
 
     private static string ClickScript => LslScript(
         "llSetClickAction(CLICK_ACTION_NONE);",
@@ -396,7 +423,7 @@ internal static partial class Program
         var sb = new StringBuilder();
         Line(sb, "pin " + revision);
 
-        RunSoloSection(sb, yengine, "text", TextScript, _ => { }, 6);
+        RunSoloSection(sb, yengine, "text", TextScript, _ => { }, 8);
         RunSoloSection(sb, yengine, "touch_sit", TouchSitScript, _ => { }, 5);
         RunSoloSection(sb, yengine, "click", ClickScript, _ => { }, 10);
         RunSoloSection(sb, yengine, "click_pay", ClickPayScript, _ => { }, 1);
