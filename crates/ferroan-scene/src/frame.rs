@@ -16367,6 +16367,17 @@ mod tests {
         );
     }
 
+    /// A quarter turn about Z: the sine and the cosine of 45 degrees are both
+    /// 1/sqrt(2). The move test's avatar ends facing it and the child-sit test
+    /// turns its child by it, so 3905-3906's composition is observable in the
+    /// pose.
+    const QUARTER_TURN_Z: [f32; 4] = [
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
+
     /// The three doors of Q629 through `answer`, as [`create_npc`] reads the
     /// create door. The move carries the heightmap the dispatch arm passes;
     /// the sit and the stand carry none.
@@ -16481,7 +16492,7 @@ mod tests {
 
     /// The ground sit, written the way a viewer's `UpdateAgent` writes it. The
     /// one writer of `SitGround` is the `CONTROL_SIT_ON_GROUND` branch of
-    /// [`Body::apply`] (`motion.rs` 900–907), and an NPC has no circuit for the
+    /// [`Body::apply`] in `motion.rs`, and an NPC has no circuit for the
     /// frame to forward one through, so a test writes the flag the inbound path
     /// writes it with. The oracle's `move-ground` scenario injects the flag on
     /// the doubled presence the same way.
@@ -16597,7 +16608,7 @@ mod tests {
     /// `part_matches` name the arguments the doubled presence recorded; the
     /// blocks below sit on a rezzed part and assert the part and the agent the
     /// seat names. `offset_zero`, `offset_x`, `offset_y` and `offset_z` are the
-    /// `Vector3.Zero` the module passes (336), which is structural in Ferroan's
+    /// `Vector3.Zero` the module passes (338), which is structural in Ferroan's
     /// door — [`TerrainFrame::npc_sit`] takes no offset — and the pose it
     /// produces is asserted in `a_seated_npc_holds_the_legacy_sit_pose`.
     #[test]
@@ -16756,7 +16767,7 @@ mod tests {
             );
         }
 
-        // Neither test (249, 251): an unknown id answers false.
+        // Neither test (251, 254): an unknown id answers false.
         {
             let scenario = "move-unknown";
             let mut scene = bare_scene();
@@ -16830,7 +16841,10 @@ mod tests {
                 "{scenario}: returned"
             );
             assert!(
-                scene.presences.get(&agent).is_none() || !scene.presences[&agent].body.is_sitting(),
+                !scene
+                    .presences
+                    .get(&agent)
+                    .is_some_and(|avatar| avatar.body.is_sitting()),
                 "{scenario}: nothing is seated"
             );
         }
@@ -17005,7 +17019,7 @@ mod tests {
         close3(
             "the pose",
             avatar.pose.position,
-            [100.0, 100.035_355_34, 21.364_645],
+            [100.0, 100.035_355, 21.364_645],
         );
     }
 
@@ -17159,7 +17173,7 @@ mod tests {
     }
 
     /// 3579–3583: `part.ScriptedSitOnly`, and `ScriptedSitOnlyRefusesManualSit`
-    /// (3637–3647) for the group, refuse the module's manual sit with an alert
+    /// (3636–3647) for the group, refuse the module's manual sit with an alert
     /// the NPC's client drops (`NPCAvatar.cs` 924–926). What the refusal leaves
     /// is the absence of a sit, and the module still answers true (340).
     #[test]
@@ -17585,15 +17599,11 @@ mod tests {
             None
         ));
         let avatar = scene.presences.get(&npc).expect("the presence");
-        close4(
-            "the pose rotation",
-            avatar.pose.rotation,
-            [0.0, 0.0, 0.707_106_8, 0.707_106_8],
-        );
+        close4("the pose rotation", avatar.pose.rotation, QUARTER_TURN_Z);
         close4(
             "the body rotation",
             avatar.body.view().body_rotation,
-            [0.0, 0.0, 0.707_106_8, 0.707_106_8],
+            QUARTER_TURN_Z,
         );
         // The avatar now faces the target, so the vector is straight ahead:
         // forward, and no left or right flag.
@@ -17815,7 +17825,7 @@ mod tests {
         );
         // A quarter turn, so the child's own rotation is observable in the
         // pose: 3905 turns it and 3906 composes it under the seat's.
-        child.rotation = [0.0, 0.0, 0.707_106_8, 0.707_106_8];
+        child.rotation = QUARTER_TURN_Z;
         let mut scene = scene_with_group(vec![root, child]);
         let npc = create_npc(
             &mut scene,
@@ -17844,11 +17854,7 @@ mod tests {
         // 784–823: the group's absolute position plus that offset, turned by
         // the ROOT's rotation, which is the identity here.
         close3("the pose", avatar.pose.position, [100.5, 100.25, 21.35]);
-        close4(
-            "the pose rotation",
-            avatar.pose.rotation,
-            [0.0, 0.0, 0.707_106_8, 0.707_106_8],
-        );
+        close4("the pose rotation", avatar.pose.rotation, QUARTER_TURN_Z);
         assert_eq!(
             scene.sit_occupancy.get(&201),
             Some(&npc),
@@ -17948,7 +17954,7 @@ mod tests {
         close3(
             "the pose",
             avatar.pose.position,
-            [100.0, 99.045_406, 20.954_594],
+            [100.0, 99.045_4, 20.954_594],
         );
         // 3901: the seat's rotation, not the part's.
         close4(
