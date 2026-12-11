@@ -22454,4 +22454,173 @@ mod tests {
             );
         }
     }
+
+    /// The pin's `return` at 202-203 and at 440 and 444 is the delegate's, not
+    /// the method's: it sits inside the `delegate(ScenePresence sp)` handed to
+    /// `m_scene.ForEachRootScenePresence` (200 and 436), so it skips one
+    /// presence and the loop goes on to the next. Every other sound test serves
+    /// the in-range presences first and the refused ones last, so none of them
+    /// could tell that `continue` from `break`. These two attach a refused
+    /// presence first, which puts it first in `viewer_order`, and check that
+    /// both methods still reach the one standing behind it.
+    ///
+    /// Neither asserts a height. The frame's gravity takes a login pose down
+    /// while the test works, so the geometry here leaves the vertical alone:
+    /// every refusal is decided by a horizontal distance or a horizontal face,
+    /// and every served presence is tens of metres inside a 100 m limit.
+    #[test]
+    fn a_refused_presence_first_does_not_stop_trigger_sound() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let sound = Uuid::from_u128(0x512);
+        let at = [128.0, 128.0, 30.0];
+        // 122 m out and 10 m out, both roots, and `past` attached first so the
+        // loop meets the refusal before the sound. The local ids are asserted
+        // rather than assumed, because the order is what the test is about.
+        let past = Uuid::from_u128(1);
+        let near = Uuid::from_u128(2);
+        let (past_id, past_feed, _past_seeds) = attach(&frame, past);
+        let (near_id, near_feed, _near_seeds) = attach(&frame, near);
+        assert!(past_id < near_id, "the refused presence is not first");
+        for (agent, x) in [(past, 250.0), (near, 138.0)] {
+            login(&frame, agent, pose_at([x, 128.0, 30.0]));
+            // `reuse` gives each login pose the actor that makes it a root.
+            reuse(&frame, agent);
+        }
+        let handle = 0x101_0000_0003u64;
+        frame
+            .set_sound(100.0, handle)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // A round trip through the frame thread, so both poses are settled.
+        // Only the row is asserted: gravity owns the height.
+        let placed = places(&frame, &[past, near]);
+        for (agent, x) in [(past, 250.0), (near, 138.0)] {
+            let found = *placed.get(&agent).expect("a logged-in presence");
+            assert_eq!(found[0], x, "{agent}: the row moved");
+            assert_eq!(found[1], 128.0, "{agent}: the row moved");
+        }
+
+        // The no-part branch: an agent is not a part, so the owner is the
+        // radius's source and 170-171 lets an owner in the region through.
+        frame
+            .trigger_sound(crate::sound::TriggerSound {
+                sound_id: sound,
+                owner_id: near,
+                object_id: near,
+                parent_id: near,
+                gain: 0.75,
+                position: at,
+                handle,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert!(
+            sounds_in(&past_feed).is_empty(),
+            "122 m is past the 100 m radius"
+        );
+        let heard = sounds_in(&near_feed);
+        assert_eq!(
+            heard.len(),
+            1,
+            "the refusal came first and the loop stopped at it"
+        );
+        assert_eq!(heard[0].sound_id, sound);
+        assert_eq!(heard[0].gain, 0.75);
+    }
+
+    /// The same question for `TriggerSoundLimited`, where the two refusals are
+    /// different tests of the same loop. `out_box` is inside the 100 m limit and
+    /// outside the box in y, so only 443 refuses it; `past_limit` is inside the
+    /// box and 310 m out, so only 440 refuses it. Both are attached before
+    /// `near`, so a `break` at either one leaves `near` unheard, and dropping
+    /// either test lets the presence in front of it be served.
+    #[test]
+    fn a_refused_presence_first_does_not_stop_trigger_sound_limited() {
+        let prim = Uuid::from_u128(0x712);
+        let owner = Uuid::from_u128(0x812);
+        let sound = Uuid::from_u128(0x512);
+        let at = [128.0, 128.0, 30.0];
+        let mut part = crate::xml::blank_part();
+        part.uuid = prim;
+        part.owner_id = owner;
+        part.group_position = at;
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        let groups = vec![crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+
+        let out_box = Uuid::from_u128(1);
+        let past_limit = Uuid::from_u128(2);
+        let near = Uuid::from_u128(3);
+        let (first_id, out_box_feed, _first_seeds) = attach(&frame, out_box);
+        let (second_id, past_limit_feed, _second_seeds) = attach(&frame, past_limit);
+        let (third_id, near_feed, _third_seeds) = attach(&frame, near);
+        assert!(
+            first_id < second_id && second_id < third_id,
+            "a refused presence is not first"
+        );
+        for (agent, position) in [
+            (out_box, [128.0, 190.0, 30.0]),
+            (past_limit, [128.0, 128.0, 340.0]),
+            (near, [138.0, 128.0, 30.0]),
+        ] {
+            login(&frame, agent, pose_at(position));
+            reuse(&frame, agent);
+        }
+        let handle = 0x101_0000_0003u64;
+        frame
+            .set_sound(100.0, handle)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let placed = places(&frame, &[out_box, past_limit, near]);
+        for (agent, position) in [
+            (out_box, [128.0, 190.0, 30.0]),
+            (past_limit, [128.0, 128.0, 340.0]),
+            (near, [138.0, 128.0, 30.0]),
+        ] {
+            let found = *placed.get(&agent).expect("a logged-in presence");
+            assert_eq!(found[0], position[0], "{agent}: the row moved");
+            assert_eq!(found[1], position[1], "{agent}: the row moved");
+        }
+
+        // The box is open in z on both ends, so gravity cannot put a presence
+        // through a face the test did not mean to use.
+        frame
+            .trigger_sound_limited(crate::sound::TriggerSoundLimited {
+                object_id: prim,
+                sound,
+                volume: 0.8,
+                min: [118.0, 118.0, -1000.0],
+                max: [428.0, 138.0, 1000.0],
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert!(
+            sounds_in(&out_box_feed).is_empty(),
+            "62 m out in y is outside the box, so only 443 refuses it"
+        );
+        assert!(
+            sounds_in(&past_limit_feed).is_empty(),
+            "310 m out is past the 100 m limit, so only 440 refuses it"
+        );
+        let heard = sounds_in(&near_feed);
+        assert_eq!(
+            heard.len(),
+            1,
+            "two refusals came first and the loop stopped at one of them"
+        );
+        // The gain is not asserted: it scales with the distance, and the height
+        // is the frame's to move. The other three fields are the part's and the
+        // owner's, and do not depend on it.
+        assert_eq!(heard[0].sound_id, sound);
+        assert_eq!(heard[0].owner_id, owner);
+        assert_eq!(heard[0].object_id, prim);
+        assert_eq!(heard[0].parent_id, prim);
+    }
 }

@@ -151,16 +151,24 @@ pub(crate) fn limited_gain(volume: f64, dis: f64, max_distance: f32) -> f32 {
 }
 
 /// `TriggerSound` 202-203, as the pin writes it: `if (DistanceSquared(...) >
-/// radius) return;`. A presence exactly at the radius is therefore served, and
-/// so is one under a radius that is not a number, because C#'s `>` is false
-/// against NaN and this stays false too. Both sides are `float`s.
+/// radius) return;`. That `return` is the delegate's, not the method's: it sits
+/// inside the `delegate(ScenePresence sp)` handed to
+/// `m_scene.ForEachRootScenePresence` at 200, so it skips one presence and the
+/// loop goes on to the next. The port's `continue` in `Scene::trigger_sound` is
+/// that behaviour; a `break` would serve fewer presences than the pin does.
+/// A presence exactly at the radius is therefore served, and so is one under a
+/// radius that is not a number, because C#'s `>` is false against NaN and this
+/// stays false too. Both sides are `float`s.
 pub(crate) fn beyond_squared(squared: f32, radius_squared: f32) -> bool {
     squared > radius_squared
 }
 
 /// `TriggerSoundLimited` 440, as the pin writes it: `if (dis > MaxDistance)
-/// return;`. One exactly at the limit is served. The distance is a `double`
-/// and the limit a `float`, which C# promotes.
+/// return;`, and the `return` at 444 for the box. Both are the delegate's, not
+/// the method's: they sit inside the `delegate(ScenePresence sp)` handed to
+/// `m_scene.ForEachRootScenePresence` at 436, so each skips one presence and
+/// the loop goes on. One exactly at the limit is served. The distance is a
+/// `double` and the limit a `float`, which C# promotes.
 pub(crate) fn beyond_max(dis: f64, max_distance: f32) -> bool {
     dis > f64::from(max_distance)
 }
