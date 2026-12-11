@@ -480,7 +480,7 @@ pub fn region_document(region: Option<&GridRegion>) -> Result<Vec<u8>, GridRegio
 /// `get_regions_by_name` reaches the same 1,024 through a different path:
 /// `GetRegionsByURI` adds at most one row per row `get_by_name` returned, so
 /// the list cannot outgrow the store's answer either
-/// (`GridService.cs` 665–686).
+/// (`GridService.cs` 672–682).
 pub fn regions_document(regions: &[GridRegion]) -> Result<Vec<u8>, GridRegionError> {
     let mut outer = FieldMap::new();
     if regions.is_empty() {

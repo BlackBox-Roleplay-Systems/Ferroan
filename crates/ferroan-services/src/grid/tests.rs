@@ -335,7 +335,7 @@ async fn the_name_lookups_answer_over_the_wire() {
         assert_eq!(dispatch(&service, body).await, null_doc, "{body}");
     }
 
-    // The type test the two single lookups use (327 and 330): a repeated key is
+    // The type test the two single lookups use (326 and 330): a repeated key is
     // a list, `nameo is string` fails and the service is never reached.
     let repeated = "NAME[]=Region%201&NAME[]=Region%202";
     assert_eq!(
@@ -397,7 +397,7 @@ async fn the_name_lookups_answer_over_the_wire() {
     );
     // A negative `MAX` is under the bound rather than over it, so the match
     // answers; a `MAX` of 0 asks the pin for `RemoveAt(-1)` on its first match
-    // (`GridService.cs` 679), which is the bare failure document. Both are the
+    // (`GridService.cs` 678), which is the bare failure document. Both are the
     // pin's own answers and neither is a bound.
     let reply = dispatch(
         &service,

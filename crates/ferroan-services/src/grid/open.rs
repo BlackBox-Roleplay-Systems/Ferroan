@@ -155,7 +155,7 @@ fn settings(config: &Config) -> Result<GridSettings, GridError> {
     }
 
     // `AllowHypergridMapSearch` (`GridService.cs` 55 and 81). The pin's map
-    // search and `HypergridLinker.LinkRegion` (566–582, 688–724) need a
+    // search and `HypergridLinker.LinkRegion` (566–585, 688–723) need a
     // hypergrid linker this build does not have before P1.14, so the value is
     // read for the `GetBoolean` refusal it would earn and then dropped: a
     // configuration that asks for it is warned about and hypergrid map search

@@ -68,7 +68,7 @@
 //!   (138–142), so `hgss://` is a secure `hg`.
 //!
 //! `ResolveDNS` is not ported. The pin calls it only on the host-bearing path
-//! (543–546, 601–603, 642–644), and Ferroan answers a host-bearing URI as C#
+//! (543–546, 601–604, 642–645), and Ferroan answers a host-bearing URI as C#
 //! answers a non-local host until P1.14 brings the linker, so the call has no
 //! answer to feed (docs/DECISIONS.md, D189). The
 //! `RegionURI(string, GridInfo)` constructor at 77–104, `HostUrlEndSlash` (511)
@@ -78,8 +78,8 @@
 //! The pin's `Parse` throws nothing. `RegionURI.cs` carries no `throw`
 //! statement, and every window read clamps instead of running off the buffer:
 //! the indexer at `OSUTF8Slice.cs` 127–149 pulls `i` back to `m_len - 1` and
-//! then to `m_data.Length - 1`, `SubUTF8` (601–633) clamps `start` and `len`,
-//! and `SubUTF8Self` (644) empties the window rather than moving past it.
+//! then to `m_data.Length - 1`, `SubUTF8` (601–635) clamps `start` and `len`,
+//! and `SubUTF8Self` (644–698) empties the window rather than moving past it.
 //! `ToString` (242–247) is `Encoding.UTF8.GetString`, whose default replaces an
 //! invalid sequence rather than throwing.
 //!
@@ -1015,7 +1015,7 @@ impl RegionUri {
         self.flags & FLAG_IS_LOCAL_GRID != 0
     }
 
-    /// `IsLocalGrid`'s setter (539–550): setting true clears the host and the
+    /// `IsLocalGrid`'s setter (542–550): setting true clears the host and the
     /// `HasHost` flag. Setting false does nothing.
     pub fn set_is_local_grid(&mut self, value: bool) {
         if value {

@@ -57,7 +57,7 @@
 //! The name lookups parse their `NAME` with [`RegionUri`] and then answer as
 //! the pin answers. Hypergrid stays off before P1.14: the pin resolves a
 //! host-bearing URI's DNS and asks `HypergridLinker` whether the host is this
-//! grid's (`GridService.cs` 543–546, 601–603 and 642–644), and this build has
+//! grid's (`GridService.cs` 543–546, 601–604 and 642–645), and this build has
 //! neither. A host-bearing URI therefore answers as C# answers a non-local
 //! host — null from `GetRegionByURI` and `GetLocalRegionByURI`, an empty list
 //! from `GetRegionsByURI` — and `AllowHypergridMapSearch = true` is refused at
@@ -147,21 +147,21 @@ pub enum GridServiceError {
     Flags { field: &'static str },
     #[error("the stored row has no {field} cell")]
     MissingCell { field: &'static str },
-    /// A `NAME` the port refuses to parse (`GridService.cs` 528, 586 and 625
+    /// A `NAME` the port refuses to parse (`GridService.cs` 529, 590 and 626
     /// construct the URI there). The pin's `Parse` throws nothing — `RegionURI.cs`
-    /// carries no `throw`, and `osUTF8Slice`'s indexer (`OSUTF8Slice.cs` 127–147),
-    /// `SubUTF8` (601–633) and `SubUTF8Self` (644–665) clamp rather than run off
+    /// carries no `throw`, and `osUTF8Slice`'s indexer (`OSUTF8Slice.cs` 127–149),
+    /// `SubUTF8` (601–635) and `SubUTF8Self` (644–698) clamp rather than run off
     /// the buffer — so this is the port's own refusal, not the pin's exception;
     /// see [`RegionUriFault`].
     #[error(transparent)]
     Name(#[from] RegionUriFault),
-    /// `defregs[0]` on an empty list (`GridService.cs` 559 and 613), which is
+    /// `defregs[0]` on an empty list (`GridService.cs` 559 and 615), which is
     /// the pin's `ArgumentOutOfRangeException`. `GetDefaultRegions` never
     /// answers null, so the `defregs != null` guard beside it is always true
     /// and the empty case reaches the index.
     #[error("GetDefaultRegions answered no region for a default-region lookup")]
     NoDefaultRegion,
-    /// `rinfos.RemoveAt(count - 1)` (`GridService.cs` 679) with an index the
+    /// `rinfos.RemoveAt(count - 1)` (`GridService.cs` 678) with an index the
     /// list does not have. `maxNumber` at 0 and a match on the first row ask
     /// for index -1, which is the pin's `ArgumentOutOfRangeException`.
     #[error("GetRegionsByURI removed index {index} from {len} rows")]
@@ -608,11 +608,11 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         self.get_region_by_uri(scope, &uri).await
     }
 
-    /// `GetRegionByURI` (`GridService.cs` 535–583).
+    /// `GetRegionByURI` (`GridService.cs` 535–586).
     ///
     /// The pin resolves a host-bearing URI's DNS and asks the hypergrid linker
     /// whether that host is this grid's (541–547), then searches the remote
-    /// map and links the region when it is not (566–582). Ferroan has no
+    /// map and links the region when it is not (566–585). Ferroan has no
     /// `HypergridLinker` before P1.14 and the maintainer's ruling for Q29d
     /// keeps hypergrid map search off, so a host-bearing URI answers as C#
     /// answers a non-local host with `AllowHypergridMapSearch` off: null. The
@@ -647,7 +647,7 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         self.first_default(scope).await
     }
 
-    /// `GetLocalRegionByName` (`GridService.cs` 585–590). Unlike
+    /// `GetLocalRegionByName` (`GridService.cs` 588–592). Unlike
     /// `GetRegionByName` this does not test `IsValid` first; the callee does.
     pub async fn get_local_region_by_name(
         &self,
@@ -658,7 +658,7 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         self.get_local_region_by_uri(scope, &uri).await
     }
 
-    /// `GetLocalRegionByURI` (`GridService.cs` 592–618).
+    /// `GetLocalRegionByURI` (`GridService.cs` 594–620).
     pub async fn get_local_region_by_uri(
         &self,
         scope: Uuid,
@@ -683,11 +683,11 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
             );
         }
 
-        // 613: the same `defregs[0]`.
+        // 615: the same `defregs[0]`.
         self.first_default(scope).await
     }
 
-    /// `GetRegionsByName` (`GridService.cs` 620–629).
+    /// `GetRegionsByName` (`GridService.cs` 622–631).
     pub async fn get_regions_by_name(
         &self,
         scope: Uuid,
@@ -701,9 +701,9 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         self.get_regions_by_uri(scope, &uri, max_number).await
     }
 
-    /// `GetRegionsByURI` (`GridService.cs` 631–725).
+    /// `GetRegionsByURI` (`GridService.cs` 633–724).
     ///
-    /// The `LIKE` query at 656 runs before the `localGrid` branch, so it runs
+    /// The `LIKE` query at 655 runs before the `localGrid` branch, so it runs
     /// for a host-bearing URI too and its rows are discarded there; a store
     /// refusal on that path is the pin's and reaches the handler's catch.
     pub async fn get_regions_by_uri(
@@ -741,8 +741,8 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         }
 
         if !uri.has_region_name() {
-            // 658–663: the first default region, and this branch does test
-            // the count where 559 and 613 do not.
+            // 660–665: the first default region, and this branch does test
+            // the count where 559 and 615 do not.
             let defaults = self.default_regions(scope).await?;
             if let Some(first) = defaults.first() {
                 regions.push(first.clone());
@@ -750,7 +750,7 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
             return Ok(regions);
         }
 
-        // 665–686: an exact match is inserted at the front and the last row
+        // 672–682: an exact match is inserted at the front and the last row
         // dropped when the list already holds `maxNumber` of them; a miss is
         // added only while `count` is below `maxNumber`. `count++` is a
         // post-increment and sits in the `else if`, so it runs on every miss
@@ -787,7 +787,7 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
     /// cell is read through `row_flags`, as the pin's `Convert.ToInt32` does.
     ///
     /// Nothing in this item reaches the `RegionOnline` filter. The three
-    /// callers are the `!HasRegionName` branches at 559, 613 and 658, and each
+    /// callers are the `!HasRegionName` branches at 559, 615 and 662, and each
     /// of them needs a URI that is valid without a region name, which means a
     /// host — and a host is not local without a linker, so all three answer
     /// before they get here. The method stays because the pin has it and P1.14
@@ -803,7 +803,7 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         Ok(regions)
     }
 
-    /// `defregs[0]` at `GridService.cs` 559 and 613, where the list comes from
+    /// `defregs[0]` at `GridService.cs` 559 and 615, where the list comes from
     /// `GetDefaultRegions` and is therefore never null: an empty list is the
     /// pin's `ArgumentOutOfRangeException`.
     async fn first_default(&self, scope: Uuid) -> Result<Option<GridRegion>, GridServiceError> {
@@ -828,7 +828,7 @@ fn parse_name(name: &str) -> Result<RegionUri, GridServiceError> {
     Ok(RegionUri::parse(name)?)
 }
 
-/// `List<T>.RemoveAt(index)` (`GridService.cs` 679): a negative index and one
+/// `List<T>.RemoveAt(index)` (`GridService.cs` 678): a negative index and one
 /// past the end are both the pin's `ArgumentOutOfRangeException`, which
 /// `ProcessRequest`'s catch answers as the bare failure. `count == maxNumber`
 /// with `maxNumber` at 0 asks for index -1.
@@ -1564,11 +1564,11 @@ mod tests {
             .collect()
     }
 
-    /// `GetRegionByName` and `GetLocalRegionByURI` (`GridService.cs` 527–618).
+    /// `GetRegionByName` and `GetLocalRegionByURI` (`GridService.cs` 527–620).
     ///
     /// A host-bearing `NAME` answers null in both, which is what the pin answers
     /// for a host that is not this grid's with hypergrid map search off (566 and
-    /// 601–603). This build has no `HypergridLinker`, so every host is not local
+    /// 601–604). This build has no `HypergridLinker`, so every host is not local
     /// and the `IsLocalGrid` question never arises; the maintainer's ruling for
     /// Q29d is the recorded decision.
     #[tokio::test]
@@ -1644,7 +1644,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        // `GetLocalRegionByName` does not test `IsValid` first (585–590); the
+        // `GetLocalRegionByName` does not test `IsValid` first (588–592); the
         // callee does, so the refused form answers null there too.
         assert!(
             service
@@ -1663,19 +1663,25 @@ mod tests {
     }
 
     /// `GetRegionsByURI`'s count, its `RemoveAt(count - 1)` and its two bounds
-    /// (`GridService.cs` 631–725).
+    /// (`GridService.cs` 633–724).
     #[tokio::test]
     async fn the_region_search_counts_drops_and_bounds_max() {
         let service = svc(GridSettings::default());
+        // `Probe Zero` is registered before the exact match on purpose. The Null
+        // store answers a `LIKE` search in registration order, because
+        // `Regions::insert` pushes a slot (`regions/mod.rs` 466–482), so with the
+        // match first a plain `push` would answer the same list and the front
+        // insertion at 676 would be unobservable.
+        registered(&service, 4, "Probe Zero", 768, 4352).await;
         registered(&service, 1, "Probe", 1024, 4352).await;
         registered(&service, 2, "Probe Two", 1280, 4352).await;
         registered(&service, 3, "Probe Three", 1536, 4352).await;
 
-        // The pattern is `%Probe%`, so all three rows answer the search and one
-        // of them answers the exact comparison. A `MAX` past every row keeps the
-        // match at the front and adds each miss, whichever order the store
-        // answered them in; the two misses are then sorted, because their
-        // relative order is the store's and not the pin's.
+        // The pattern is `%Probe%`, so all four rows answer the search and one of
+        // them answers the exact comparison, which goes to the front ahead of the
+        // miss the store answered first. A `MAX` past every row keeps all three
+        // misses; they are then sorted, because their relative order is the
+        // store's and not the pin's.
         let mut all = names(
             &service
                 .get_regions_by_name(Uuid::nil(), "Probe", 5)
@@ -1685,12 +1691,16 @@ mod tests {
         assert_eq!(
             all.remove(0),
             Some("Probe".to_owned()),
-            "the exact match is inserted at the front"
+            "the exact match is inserted at the front, ahead of a miss the store answered first"
         );
         all.sort();
         assert_eq!(
             all,
-            vec![Some("Probe Three".to_owned()), Some("Probe Two".to_owned())]
+            vec![
+                Some("Probe Three".to_owned()),
+                Some("Probe Two".to_owned()),
+                Some("Probe Zero".to_owned())
+            ]
         );
 
         // One row and a `MAX` of 0: the match is inserted while `count` is
@@ -1757,7 +1767,7 @@ mod tests {
     /// (`NullRegionData.cs` 286–289, ported at `regions/mod.rs` 745–750). The
     /// `RegionOnline` filter itself is not reachable from the six name lookups:
     /// `IsValid` is `HasHost | HasRegionName`, so the `!HasRegionName` branch at
-    /// 559, 613 and 658 needs a URI with a host, and a host is not local
+    /// 559, 615 and 662 needs a URI with a host, and a host is not local
     /// without a linker. What a test can reach is the refusal, and it is the
     /// store's own rule rather than this method's: `shared()` would install a
     /// process-wide map that another test in this binary may already hold.

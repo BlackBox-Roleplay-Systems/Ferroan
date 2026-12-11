@@ -180,7 +180,7 @@ pub async fn response_for<D: RegionStore + ?Sized, C: GridClock>(
         "get_region_by_position" => get_region_by_position(service, fields).await,
         // The pin's case labels are `get_region_by_name`,
         // `get_localregion_by_name` and `get_regions_by_name`
-        // (GridServerPostHandler.cs 97–102). The middle one has no separator
+        // (GridServerPostHandler.cs 95–102). The middle one has no separator
         // between `local` and `region`; that spelling is the wire's. Its
         // handler (347–369) is `GetRegionByName` (323–345) with a different
         // service call and nothing else, so both arms reach one function.
@@ -309,7 +309,7 @@ async fn get_region_by_position<D: RegionStore + ?Sized, C: GridClock>(
 /// the bare failure (336–340).
 ///
 /// The pin's two reads here are type tests, not `ToString()`: `scpo is not
-/// string` and `nameo is string` (327 and 330). A repeated key therefore fails
+/// string` and `nameo is string` (326 and 330). A repeated key therefore fails
 /// both, and [`field_str`] keeps that: [`field_text`] would read a `List` as
 /// its type name and hand that to the service as a region name. The `SCOPEID`
 /// read needs no such test, because a type name does not parse as a UUID and

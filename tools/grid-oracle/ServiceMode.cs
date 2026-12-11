@@ -570,7 +570,7 @@ static class ServiceMode
         // with `ToString()`, so the same body reaches the service as that text.
         // A host-bearing `NAME` answers as C# answers a non-local host with
         // hypergrid map search off: null from the two single lookups and an
-        // empty list from the third (GridService.cs 566, 601–603 and 688).
+        // empty list from the third (GridService.cs 566, 603 and 688).
         //
         // The host is `0.0.0.0` and not a name or an address that resolves.
         // The pin calls `uri.ResolveDNS()` first (543, 601 and 642), which is
