@@ -30,7 +30,7 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The Groups V2 stores and the service reads over them.
+//! The Groups V2 stores and the service over them.
 //!
 //! The stores are the ports of `SQLiteGroupsData` (`store.rs`, Q33a, P1.10a),
 //! of `MySQLGroupsData` (`mysql.rs`, Q33b, P1.10b) and of `PGSQLGroupsData`
