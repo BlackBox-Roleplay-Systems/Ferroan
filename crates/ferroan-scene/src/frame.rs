@@ -17349,6 +17349,120 @@ mod tests {
         );
     }
 
+    /// `SendAvatarDataToAllAgents`'s two gates a sit can reach, and the pin
+    /// orders them this way: the block goes to the god viewer and stops at the
+    /// plain one in another parcel (4522–4528, read with the receiver's god
+    /// flag) and stops at a viewer whose circuit is not open. The subject is an
+    /// NPC created in the parcel that does not see avatars, which is the state
+    /// `create_npc`'s arrival stamp leaves it in.
+    ///
+    /// The two gated viewers are in different parcels from each other on
+    /// purpose, because the hide gate compares the receiver's parcel id with
+    /// the subject's and would otherwise exclude both. The plain viewer arrives
+    /// in the shown parcel, so the ids differ and the god exception is the only
+    /// thing that lets its block through; the closed one arrives in the
+    /// subject's own parcel, so the hide lets it through and the circuit is the
+    /// only thing that stops it. A test that put both in the shown parcel would
+    /// survive the deletion of either gate.
+    ///
+    /// Every assertion below would also pass with a gate deleted if its viewer
+    /// were absent rather than gated, so the test reads the closed circuit back,
+    /// checks the viewer is attached at all, and compares the two parcel ids
+    /// before sitting.
+    ///
+    /// The child gate (4459–4460) has no subject here: an NPC is a root presence
+    /// with an actor and `Body::is_child` is `child || !actor`, so making one a
+    /// child belongs to the demotion row and not to this one
+    /// (docs/found/Q629.md).
+    #[tokio::test]
+    async fn a_sit_block_stops_at_the_gate_the_pin_reads() {
+        let parcels = Arc::new(region_parcel_map().await);
+        assert!(!parcels.at_metres(10.0, 2.0).unwrap().see_avs);
+        assert!(parcels.at_metres(128.0, 128.0).unwrap().see_avs);
+        let mut scene = scene_with(&parcels);
+        let god = Uuid::from_u128(62932);
+        let plain = Uuid::from_u128(62933);
+        let closed = Uuid::from_u128(62934);
+        let (god_feed, _) = open_viewer_god(&mut scene, god, true);
+        let (plain_feed, _) = open_viewer(&mut scene, plain, true);
+        let (closed_feed, closed_open) = open_viewer(&mut scene, closed, false);
+        arrive_in(&mut scene, god, [128.0, 128.0, 25.0]);
+        arrive_in(&mut scene, plain, [128.0, 128.0, 25.0]);
+        // The same parcel as the subject, so the hide gate lets this one
+        // through and the circuit is the only thing that stops it.
+        arrive_in(&mut scene, closed, [10.0, 2.0, 25.0]);
+        // [`create_npc`] and [`npc_sit`] block their answer, and a tokio worker
+        // refuses to block, so the two doors are awaited here instead. The
+        // parcel tests above call `answer` the same way.
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::CreateNpc {
+                input: npc_input(
+                    Some(Uuid::from_u128(62935)),
+                    "Hider",
+                    "Npc",
+                    [10.0, 2.0, 25.0],
+                ),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let npc = done.wait().await.unwrap().expect("the npc");
+        assert!(
+            scene.presences[&npc].parcel_hide,
+            "the arrival stamp read the parcel's see-avs"
+        );
+        assert_ne!(
+            scene.presences[&plain].parcel, scene.presences[&npc].parcel,
+            "the hide compares two real parcel ids"
+        );
+        assert!(
+            !closed_open.load(Ordering::Acquire),
+            "the circuit gate has a closed circuit to read"
+        );
+        assert!(
+            scene.viewers.contains_key(&closed),
+            "and an attached viewer for the gate to read it on"
+        );
+        let part = sit_part(
+            &mut scene,
+            0x6290_00D5,
+            215,
+            [10.0, 2.0, 20.0],
+            &Seat::new([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0.0),
+        );
+        for feed in [&god_feed, &plain_feed, &closed_feed] {
+            let _ = feed.take_avatar_packets(usize::MAX);
+        }
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::NpcSit {
+                agent: npc,
+                part,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert!(done.wait().await.unwrap(), "the sit landed");
+        let fulls = |feed: &ViewerFeed| {
+            packet_kinds(feed)
+                .into_iter()
+                .filter(|(kind, agent)| *kind == 'F' && *agent == npc.as_u128())
+                .count()
+        };
+        assert_eq!(fulls(&god_feed), 1, "the god exception lets it through");
+        assert_eq!(fulls(&plain_feed), 0, "4522–4528: another parcel, no god");
+        assert_eq!(fulls(&closed_feed), 0, "the circuit is not open");
+    }
+
     /// `PhysicsSit` (`ScenePresence.cs` 3672–3701). Ferroan's parts hold no sit
     /// actor — `JoltScene.SitAvatar` and the callback it completes through wait
     /// on P3.78 (Q198) — so the no-actor branch is the one that runs, and its
@@ -17666,6 +17780,46 @@ mod tests {
             "the clamped target",
             avatar.body.move_to().expect("the move").target,
             [255.5, 0.5, 25.0],
+        );
+    }
+
+    /// 3244–3251 read the extent off the loaded map and per axis, not off the
+    /// default: a region whose heightmap is 64 by 32 clamps to 63.5 and 31.5.
+    /// `the_move_clamps_the_target_inside_the_region` passes `None` and so reads
+    /// `walk::DEFAULT_EXTENT`, and `the_move_lifts_a_target_below_the_terrain`
+    /// passes a map whose side is that same 256, so a body that took the extent
+    /// from the default on the `Some` branch too would keep both green while
+    /// walking an NPC out of a small region. The map is not square here, which
+    /// tells `width` from `height`. The cells are all zero, so the terrain lift
+    /// at 3253–3260 lands at 1.125 and leaves the target's 25 alone.
+    #[test]
+    fn the_move_clamps_to_the_loaded_maps_own_extent() {
+        let map = Heightmap::from_cells(64, 32, vec![0.0; 64 * 32]);
+        let mut scene = bare_scene();
+        let npc = create_npc(
+            &mut scene,
+            npc_input(
+                Some(Uuid::from_u128(62931)),
+                "Walker",
+                "Npc",
+                [32.0, 16.0, 25.0],
+            ),
+        )
+        .expect("the npc");
+        assert!(move_to_target(
+            &mut scene,
+            npc,
+            [200.0, 120.0, 25.0],
+            true,
+            false,
+            false,
+            Some(&map)
+        ));
+        let avatar = scene.presences.get(&npc).expect("the presence");
+        close3(
+            "the clamped target",
+            avatar.body.move_to().expect("the move").target,
+            [63.5, 31.5, 25.0],
         );
     }
 
