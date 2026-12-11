@@ -21,7 +21,7 @@ Three pinned methods run, and nothing else decides a value:
 flags every row is copied for: the two the reply distinguishes, the two above
 the single-cell bit, the mask itself and a value past it.
 
-`rows` — 25 grid regions. Each carries the object the oracle built, the keys
+`rows` — 28 grid regions. Each carries the object the oracle built, the keys
 `ToKeyValuePairs` (IGridService.cs 411-439) wrote for it, the region the pin
 read back out of those keys with its own dictionary constructor (326-409), and
 the block each of those two makes for every flag. The round trip is kept so a
@@ -56,6 +56,15 @@ field the copy reads cannot be mistaken for a field the port invented.
   and no more, measured over seventeen code points in
   [Q568](../../docs/found/Q568.md), so a Unicode space is a throw here and a plain
   `str::trim` would read the cell.
+- `bad-flags` and `bad-owner` (each `FormatException`) — the two keys the
+  constructor hard-reads that the block copy never carries: `flags` through
+  `Convert.ToInt32` (357-358) and `owner_uuid` through `new UUID(ToString())`
+  (396-397). A malformed cell in either throws exactly like `bad-uuid` does,
+  and the connector's catch empties the whole range.
+- `lenient-serverHttpPort` — what does not throw: `serverPort` and
+  `serverHttpPort` go through `TryParse` (370-383), so a cell they refuse
+  leaves the port at 0 and the row reads. A port may ignore those keys; it may
+  not ignore the two above.
 
 `packets` — 24 `SendMapBlock` calls, each with the blocks it was given and the
 datagrams that came back. `one-block` through `high-loc` cover the field order,
@@ -94,7 +103,7 @@ less four more when the Size block is written (LLClientView.cs 2155 and
 | `split-name-bound` | 10 × 255-character names | 1164, 881, 881 | the cut at the name field's own limit |
 | `mixed-sizes` | 10 short names, the last region 1024 × 512 | 442 | one size above 256 turns the Size block on for the whole batch, including the blocks before it, with no cut |
 
-`envelopes` — 6 grid range exchanges, both halves of them.
+`envelopes` — 9 grid range exchanges, both halves of them.
 `GridServicesConnector.GetRegionRange` (425-474) builds the request with
 `ServerUtils.BuildQueryString`, posts it, parses the reply with
 `ServerUtils.ParseXmlResponse` and reads every `Dictionary<string, object>`
@@ -110,8 +119,11 @@ are the bytes answered (UTF-8 without a BOM, `Util.UTF8NoBomEncoding`),
 `reply_keys` and `reply_values` are what the parser returned in enumeration
 order, and `regions` are the rows read back out of them. The cases are one
 region, none, three in order, an empty name and no images, a row whose access
-the constructor refuses (`OverflowException`, and no regions at all), and an
-empty reply, which the connector's own length guard never parses.
+the constructor refuses (`OverflowException`, and no regions at all), a row
+whose `flags` and whose `owner_uuid` cells the constructor refuses (each
+throwing, and no regions at all), one whose `serverHttpPort` the `TryParse`
+refuses but whose row still reads, and an empty reply, which the connector's
+own length guard never parses.
 
 ## queue.json
 

@@ -554,6 +554,15 @@ impl GridClient {
 /// A key that is present but cannot be read is `None`, which empties the range
 /// as the connector's catch does. A key that is absent takes the constructor's
 /// own default. `uuid` is read and dropped: a block carries no region id.
+/// The eight keys the constructor hard-reads and can throw on are `uuid`,
+/// `locX`, `locY`, `sizeX`, `sizeY`, `access`, `flags` (357-358) and
+/// `owner_uuid` (396-397); `flags` and `owner_uuid` are read and dropped like
+/// `uuid`, because a block carries neither. What the constructor reads
+/// leniently is not validated: `serverPort` and `serverHttpPort` go through
+/// `TryParse` (370-383), the two textures through `UUID.TryParse` (388, 391),
+/// and `serverIP`, `serverURI`, `regionSecret`, `Token` and
+/// `viewerLocalAddress` are string values the reply's parser only ever yields
+/// as strings, so none of them can throw here.
 fn parse_range_row(map: &FieldMap) -> Option<MapBlockRow> {
     match map.get("uuid") {
         // `new UUID((string)kvp["uuid"])` (328-329): a malformed id throws.
@@ -588,6 +597,26 @@ fn parse_range_row(map: &FieldMap) -> Option<MapBlockRow> {
         }
         _ => return None,
     };
+    // `Convert.ToInt32` (357-358), behind the constructor's null test: a
+    // malformed flags cell throws, and the connector's catch empties the
+    // range, so the row is refused like the other throws. The block copy
+    // never carries the flags, and the pin reads them anyway.
+    match map.get("flags") {
+        None => {}
+        Some(Field::Str(text)) => {
+            trim_pin_whitespace(text).parse::<i32>().ok()?;
+        }
+        _ => return None,
+    }
+    // `new UUID(kvp["owner_uuid"].ToString())` (396-397): the throw the
+    // `uuid` key makes on the same malformed id, refused the same way.
+    match map.get("owner_uuid") {
+        None => {}
+        Some(Field::Str(text)) => {
+            Uuid::parse_str(text).ok()?;
+        }
+        _ => return None,
+    }
     Some(MapBlockRow {
         region_name: name,
         loc_x,
@@ -1871,11 +1900,12 @@ mod tests {
     /// `sizeY`, and `IGridService.cs` 342-345 assigns `RegionSizeX` in that
     /// `else`, so a 512-wide row without a `sizeY` reads back 256 x 0 and the
     /// same row with one reads back 512 x 256; the pair is what tells the
-    /// overwrite apart from a plain default. Six key sets throw in the
+    /// overwrite apart from a plain default. Eight key sets throw in the
     /// constructor and a throw empties the whole range: four malformed cells,
-    /// and two carrying a leading U+00A0 that `Convert.ToInt32` and
+    /// two carrying a leading U+00A0 that `Convert.ToInt32` and
     /// `Convert.ToByte` refuse because they trim the five ASCII whitespace code
-    /// points and no more.
+    /// points and no more, and the two keys the block copy never carries — a
+    /// malformed `flags` cell and a malformed `owner_uuid`.
     #[test]
     fn a_recorded_key_set_reads_the_row_the_pin_read() {
         let fixture: serde_json::Value =
@@ -1926,8 +1956,8 @@ mod tests {
             );
             read += 1;
         }
-        assert!(read >= 18, "only {read} key sets read");
-        assert_eq!(refused, 6, "the key sets the constructor throws on");
+        assert!(read >= 19, "only {read} key sets read");
+        assert_eq!(refused, 8, "the key sets the constructor throws on");
     }
 
     #[tokio::test]

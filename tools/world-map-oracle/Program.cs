@@ -138,6 +138,17 @@ rows.Add(RowFromPairs(module, "nbsp-locX", With("locX", "\u00A0" + "1536"),
     "Convert.ToInt32 trims the five ASCII whitespace code points, so a leading U+00A0 is a throw."));
 rows.Add(RowFromPairs(module, "nbsp-access", With("access", "\u00A0" + "13"),
     "Convert.ToByte trims the same five, so the access cell is refused as well."));
+// The two keys the constructor hard-reads that the block copy never carries:
+// `flags` at 357-358 and `owner_uuid` at 396-397. A malformed cell in either
+// throws exactly like the cells above, and the connector's catch empties the
+// range, so the port refuses the row too. A `serverHttpPort` the TryParse
+// refuses is not a throw (377-383): the port stays 0 and the row reads.
+rows.Add(RowFromPairs(module, "bad-flags", With("flags", "wide"),
+    "Convert.ToInt32 throws on a non-numeric flags cell (357-358)."));
+rows.Add(RowFromPairs(module, "bad-owner", With("owner_uuid", "not-a-uuid"),
+    "new UUID(ToString()) throws on a malformed owner_uuid (396-397)."));
+rows.Add(RowFromPairs(module, "lenient-serverHttpPort", With("serverHttpPort", "abc"),
+    "UInt32.TryParse (377-383) leaves the port at 0 instead of throwing."));
 rows.Add(RowFromPairs(module, "no-name", Remove("regionName"),
     "RegionName stays at its String.Empty default."));
 
@@ -244,6 +255,12 @@ var tall = Region("Tall", 256, 512, 256, 512, 21, Zero, Zero).ToKeyValuePairs();
 var bare = Region("", 0, 0, 256, 256, 0, Zero, Zero).ToKeyValuePairs();
 var refused = Region("Bad", 0, 0, 256, 256, 13, Zero, Zero).ToKeyValuePairs();
 refused["access"] = "999";
+var badflags = Region("Flagged", 512, 256, 256, 256, 13, Zero, Zero).ToKeyValuePairs();
+badflags["flags"] = "wide";
+var badowner = Region("Owned", 768, 256, 256, 256, 13, Zero, Zero).ToKeyValuePairs();
+badowner["owner_uuid"] = "not-a-uuid";
+var lenientport = Region("Ported", 1024, 256, 256, 256, 13, Zero, Zero).ToKeyValuePairs();
+lenientport["serverHttpPort"] = "abc";
 
 envelopes.Add(Exchange(Scope, [home], 4096, 4352, 8192, 8448,
     "One region: region0 and nothing else."));
@@ -255,6 +272,12 @@ envelopes.Add(Exchange(Scope, [home, bare], 0, 512, 0, 512,
     "An empty name and no images: the writer emits empty elements and the parser reads them back empty."));
 envelopes.Add(Exchange(Scope, [home, refused], 0, 512, 0, 512,
     "An access the dictionary constructor refuses: the connector's catch answers no regions at all (468-473)."));
+envelopes.Add(Exchange(Scope, [home, badflags], 0, 512, 0, 512,
+    "A flags cell the constructor refuses: Convert.ToInt32 (357-358) throws, and the connector's catch answers no regions at all (468-473)."));
+envelopes.Add(Exchange(Scope, [home, badowner], 0, 512, 0, 512,
+    "An owner_uuid cell the constructor refuses: new UUID(ToString()) (396-397) throws, and the catch answers no regions at all."));
+envelopes.Add(Exchange(Scope, [lenientport], 0, 512, 0, 512,
+    "A serverHttpPort the TryParse refuses (377-383) is not a throw: the port stays 0 and the row reads."));
 envelopes.Add(Parse("", "An empty reply is not parsed at all, which is the connector's own guard (443)."));
 
 // --------------------------------------------------------------- write ----
