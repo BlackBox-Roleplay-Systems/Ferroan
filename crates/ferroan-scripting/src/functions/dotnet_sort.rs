@@ -574,12 +574,18 @@ mod tests {
     /// The answer is the runtime's and not the port's. Sorting these same 48
     /// elements as `List<(int, int)>` on .NET 10.0.15, with a comparison that
     /// reads only the key and counts its own calls, gives 534 comparisons
-    /// and the id order asserted below. The test builds the elements the probe
-    /// sorted, so re-running the probe needs nothing beyond this construction and
-    /// no fixture. The count is what tells the two paths apart when every key is
-    /// tied, and so is the order: a partition that stopped going to heap sort at
-    /// the limit answers differently on both, which is the mutation this test
-    /// exists to fail.
+    /// and the id order asserted below. The probe is written out and not only
+    /// asserted: `docs/found/Q357.md` under the twenty-third review pass carries
+    /// the partition construction, the input array in index order, the C# program
+    /// and the `dotnet run -c Release` command that runs it, and its whole answer,
+    /// beside the note that nothing in the tree re-runs it — so the two literals
+    /// can drift apart silently, and a reader who doubts either has the program
+    /// and its output rather than a claim about this file. The test builds the
+    /// elements the probe sorted, so re-running the probe needs nothing beyond
+    /// this construction and no fixture. The count is what tells the two paths
+    /// apart when every key is tied, and so is the order: a partition that
+    /// stopped going to heap sort at the limit answers differently on both, which
+    /// is the mutation this test exists to fail.
     #[test]
     fn a_partition_that_outruns_its_depth_goes_to_heap_sort() {
         const N: usize = 48;
