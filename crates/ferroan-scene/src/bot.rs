@@ -31,7 +31,8 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs
-//     (the bot record `BotData` 58–135, the session's maps 144–153,
+//     (the bot record `BotData` 58–135, the record map and the two
+//      outfit maps 144–151 (`m_bots`, `m_savedOutfits`, `m_outfitNames`),
 //      `GetBot`/`GetBotWithPermission` 267–282, `GetBotScene` 285–295,
 //      `FindSceneForRootAgent` 298–314, `GetBotSP` 317–321, `OutfitKey`
 //      323–327, `StopAllMovement`'s scene call 329–343, the `bot*` create door
