@@ -616,9 +616,14 @@ pub fn os_replace_string(
 /// `iwMatchString` (15636-15673): the match the type names, as an integer.
 /// No gate line — the function is not OSSL.
 ///
-/// The empty rule comes first (15640-15644): when either string is empty the
-/// answer is 1 only for a type at most 1 with both empty, and 0 otherwise —
-/// the culture and regex types never see an empty side. The types are the
+/// The empty rule comes first (15640-15644), ahead of the input bound too,
+/// where the two start clamps cannot: the rule reads only the lengths, and
+/// byte emptiness needs no conversion — `units` writes at least one unit for
+/// every byte — so the bound refuses only the strings whose content the rule
+/// would have worked on
+/// (`the_empty_rule_answers_before_the_input_bound`). When either string is
+/// empty the answer is 1 only for a type at most 1 with both empty, and 0
+/// otherwise — the culture and regex types never see an empty side. The types are the
 /// pin's switch (15658-15672): -2 the culture-aware `IndexOf` answer
 /// (1 or 0, never the position), -1 the ordinal equality, 0 and 1 the
 /// culture-aware `StartsWith` and `EndsWith`
@@ -628,6 +633,22 @@ pub fn os_replace_string(
 /// type the switch does not name answers 0 (15672). A timeout shouts and
 /// answers 0 (15649-15653); a pattern that does not parse stops the script.
 pub fn iw_match_string(str_: &[u8], pattern: &[u8], match_type: i32) -> RegexCall {
+    // The empty rule runs before the input bound, where the two start clamps
+    // cannot: the rule reads only the lengths, and byte emptiness is the
+    // length the pin reads at 15638-15639 with no conversion behind it —
+    // `units` writes at least one unit for every byte — so refusing here
+    // would stop a call the pin answers without reading either string, and
+    // the bound has nothing to protect. A string past the bound is never
+    // empty, so every call whose content the rule would have worked on is
+    // still refused by the bound below.
+    if str_.is_empty() || pattern.is_empty() {
+        // 15640-15644: both empty at a type at most 1 is the one 1.
+        let both = str_.is_empty() && pattern.is_empty();
+        return RegexCall {
+            shout: None,
+            outcome: RegexOutcome::Int(i32::from(both && match_type <= 1)),
+        };
+    }
     if let Some(text) = first_over_budget([str_, pattern].into_iter()) {
         return RegexCall {
             shout: None,
@@ -636,14 +657,6 @@ pub fn iw_match_string(str_: &[u8], pattern: &[u8], match_type: i32) -> RegexCal
     }
     let source_units = units(str_);
     let pattern_units = units(pattern);
-    if source_units.is_empty() || pattern_units.is_empty() {
-        // 15640-15644: both empty at a type at most 1 is the one 1.
-        let both = source_units.is_empty() && pattern_units.is_empty();
-        return RegexCall {
-            shout: None,
-            outcome: RegexOutcome::Int(i32::from(both && match_type <= 1)),
-        };
-    }
     match match_type {
         -2 | 0 | 1 => iw_culture_match(&source_units, &pattern_units, match_type),
         // 15661: the ordinal equality, the C# string comparison itself.
@@ -1832,6 +1845,60 @@ mod tests {
             small.to_vec(),
             "the early-out answered a copy"
         );
+    }
+
+    /// The pin's empty rule answers before the input bound, where the two
+    /// start clamps cannot (Q347, the self-review's finding). The pin reads
+    /// the lengths at 15638-15639 and answers at 15640-15644 without
+    /// touching either string's content, and the rule here reads only the
+    /// lengths too — byte emptiness is the length the pin reads, and
+    /// `units` writes at least one unit for every byte it is given, so no
+    /// conversion stands behind the check — and the bound has nothing to
+    /// protect in a call the rule answers: an over-cap string with an empty
+    /// other side answers the rule's 0, where the start clamps' divergence
+    /// (`the_bound_runs_before_the_pins_outside_start_early_out`) stops the
+    /// script because the clamp needs the subject's unit count, the
+    /// conversion the bound exists to prevent.
+    #[test]
+    fn the_empty_rule_answers_before_the_input_bound() {
+        // The figure is a literal and the constant is pinned to it beside it
+        // in the tests above, so neither input can move with the bound.
+        assert_eq!(REGEX_INPUT_BYTES, 524_288, "the row's figure moved");
+        let over = vec![b'a'; 524_288 + 1];
+        let empty: &[u8] = b"";
+
+        // One side over the cap and the other empty: the rule answers 0 at
+        // every type — both empty is the only 1, and an over-cap string is
+        // not empty — where the bound alone would stop the script.
+        for type_ in [i32::MIN, -2, -1, 0, 1, 2, 3, 4, 5, 99] {
+            assert_eq!(
+                answer(iw_match_string(&over, empty, type_)),
+                0,
+                "type {type_}: an over-cap string with an empty pattern"
+            );
+            assert_eq!(
+                answer(iw_match_string(empty, &over, type_)),
+                0,
+                "type {type_}: an empty subject with an over-cap pattern"
+            );
+        }
+
+        // Both empty is the rule's own shape and the bound never nears it:
+        // 1 at a type at most 1 and 0 above, as the switch test holds.
+        for type_ in [i32::MIN, -2, -1, 0, 1] {
+            assert_eq!(
+                answer(iw_match_string(empty, empty, type_)),
+                1,
+                "type {type_}"
+            );
+        }
+        for type_ in [2, 3, 4, 5, 99] {
+            assert_eq!(
+                answer(iw_match_string(empty, empty, type_)),
+                0,
+                "type {type_}"
+            );
+        }
     }
 
     // ── The text conversion ───────────────────────────────────────────────
