@@ -13,7 +13,8 @@
 //   Source/OpenSim.Framework/Util.cs (GetDistanceTo 281-284, IsInsideBox 1622-1626)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (SendTriggeredSound 3327-3339, HandleSoundTrigger 9516-9525)
-//   OpenMetaverse/_Packets_.cs (SoundTriggerPacket and its ToBytes)
+//   OpenMetaverse/_Packets_.cs (SoundTriggerPacket 82746, its two
+//     ToBytes overloads 82799 and 82863)
 //   OpenMetaverse.Types/Vector3.cs (Distance 717, DistanceSquared 723)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
