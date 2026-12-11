@@ -1604,13 +1604,43 @@ void ferroan_scene_key_refuse(uint64_t observed);
 
 // The text and integer readers are the pure path's own (`pure_string`,
 // `pure_int`): the same chunk cap and the same refusal shape. The key
-// reader takes the engine's key object as its text — `luaSL_checkuuid`
-// answers a UUID userdata's string, and the length it does not report is
-// the NUL-terminated text's own — and refuses a key past the cap on its
-// limit id before it raises.
-const uint8_t *scene_key(lua_State *L, int idx, size_t *len) {
+// reader answers the key argument's text, in the form the pin's boundary
+// carries: a string or an LSL-mode key holds the script's own text and
+// `luaSL_checkuuid` answers it as it is — the length is the
+// NUL-terminated text's own — but a key built from parsed UUID text holds
+// the engine's 16 compact bytes, which is what the engine's own key tests
+// read back (llsl.cpp's lsl_is_key_truthy memcmp's them against the null
+// UUID). The compact form's text is the hyphenated 36 characters the
+// engine's key-to-string cast writes from those bytes (`uuid_bytes_to_str`
+// under llsl.cpp 480-499: lowercase hex, hyphens at 8, 13, 18 and 23),
+// and no engine storage holds it, so the reader formats it into the
+// caller's buffer — the trampoline's own, alive while the call runs — and
+// answers that. A text past the cap is refused on its limit id before it
+// raises; the compact form is always the 36 characters, inside the cap's
+// own size.
+const uint8_t *scene_key(lua_State *L, int idx, size_t *len, char *buf, size_t cap) {
     bool compressed = false;
     const char *text = luaSL_checkuuid(L, idx, &compressed);
+    if (compressed) {
+        if (cap < 37) {
+            luaL_error(L, "scene function: the key text buffer is under the cap");
+        }
+        // The engine's own format (llsl.cpp's uuid_bytes_to_str), byte for
+        // byte, so the text the boundary carries is the text `(string)key`
+        // gives the script.
+        std::snprintf(buf, cap,
+                      "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                      static_cast<unsigned char>(text[0]), static_cast<unsigned char>(text[1]),
+                      static_cast<unsigned char>(text[2]), static_cast<unsigned char>(text[3]),
+                      static_cast<unsigned char>(text[4]), static_cast<unsigned char>(text[5]),
+                      static_cast<unsigned char>(text[6]), static_cast<unsigned char>(text[7]),
+                      static_cast<unsigned char>(text[8]), static_cast<unsigned char>(text[9]),
+                      static_cast<unsigned char>(text[10]), static_cast<unsigned char>(text[11]),
+                      static_cast<unsigned char>(text[12]), static_cast<unsigned char>(text[13]),
+                      static_cast<unsigned char>(text[14]), static_cast<unsigned char>(text[15]));
+        *len = 36;
+        return reinterpret_cast<const uint8_t *>(buf);
+    }
     size_t text_len = std::strlen(text);
     if (text_len > FERROAN_SCENE_KEY_BYTES) {
         ferroan_scene_key_refuse(text_len);
@@ -3975,23 +4005,39 @@ void push_listen_args(lua_State *handler, void *ctx) {
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->message), head->message_len);
 }
 
-// The `remote_data()` handler's six arguments (integer type, string channel,
-// string message id, string sender, integer data, string data), pushed from
-// the head the drive was handed (Q443). The order and the types are the pin's
-// resobj: `XmlRequest.cs` 65-75 and 89-97 build the three kinds' arguments in
-// this order, and the handler's declaration reads
-// `remote_data(int event_type, string channel, string message_id, string
-// sender, int idata, string sdata)` (`MMRIEventHandlers.cs` 63). The sender
-// is the empty string on every kind, as all three posts pass it
-// (`XmlRequest.cs` 72, 94; `LSLSystemAPI.cs` 15497). The bounds are the caps
+// The `remote_data()` handler's six arguments (integer type, key channel,
+// key message id, string sender, integer data, string data), pushed from the
+// head the drive was handed (Q443). The order and the types are the pin's:
+// `XmlRequest.cs` 65-75 and 89-97 build the three kinds' arguments in this
+// order, the engine's event table declares the handler
+// `remote_data(integer event_type, key channel, key message_id, string
+// sender, integer idata, string sdata)` (`builtins.txt` 1644 at SLua
+// a02d459a), and the pin's Phlox table declares the same
+// (`SupportedEventList.cs` 251-256 at Pin10,
+// `{Integer, Key, Key, String, Integer, String}`). The pin's posts carry the
+// channel and the message id as text (`channelID.ToString()`,
+// `UUID.Zero.ToString()`; the module's own texts, `XMLRPCModule.cs` 237-238
+// and 538), and the engine converts each to its declared key: the
+// string-to-key cast is `luaSL_pushuuidlstring` (llsl.cpp 410-412), which
+// interns a valid UUID's text as the engine's compact key — the same push
+// the scene key answers ride. The handler's own code then behaves as the
+// pin's: `key == key` compares the interned userdata (llsl.cpp
+// `push_uuid_common` 1142-1188), `if (key)` is `lsl.is_key_truthy`, which
+// raises a type error on anything that is not a UUID userdata (llsl.cpp
+// 909-925), and `(string)key` formats the compact bytes back to the
+// hyphenated text (llsl.cpp 480-499). A plain Lua string in these two slots
+// answers 0 to the standard `message_id == gSent` pattern — a key against
+// userdata is never equal — and stops the script on `if (message_id)`. The
+// sender is the empty string on every kind, as all three posts pass it
+// (`XmlRequest.cs` 72, 94; `LSLSystemAPI.cs` 15502). The bounds are the caps
 // ferroan_executor_region_continue refuses a longer event at.
 void push_remote_data_args(lua_State *handler, void *ctx) {
     const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
     luaSL_pushnativeinteger(handler, head->rd_type);
-    lua_pushlstring(handler, reinterpret_cast<const char *>(head->rd_channel),
-                    head->rd_channel_len);
-    lua_pushlstring(handler, reinterpret_cast<const char *>(head->rd_message),
-                    head->rd_message_len);
+    luaSL_pushuuidlstring(handler, reinterpret_cast<const char *>(head->rd_channel),
+                          head->rd_channel_len);
+    luaSL_pushuuidlstring(handler, reinterpret_cast<const char *>(head->rd_message),
+                          head->rd_message_len);
     lua_pushliteral(handler, "");
     luaSL_pushnativeinteger(handler, head->rd_idata);
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->rd_sdata), head->rd_sdata_len);
@@ -4894,23 +4940,54 @@ std::string cap_chat_bytes(const std::string &text) {
     return text.substr(0, cut);
 }
 
-// The pin's ShoutError (LSLSystemAPI.cs 658-662) through this environment's
-// chat path: "Script error: " plus the detail, capped as above, spoken on
-// DEBUG_CHANNEL as Say chat. The default-script run captures it as its
-// first say when it comes first; a region session appends it to the drive's
-// outbox under the same guards and caps llSay's own run there; a quanta
-// session and a context-less host drop it. The script keeps running either
-// way — the pin sleeps nothing and kills nothing here.
-void host_shout(lua_State *L, const std::string &detail) {
-    Script *script = Script::fromLuaState(L);
-    if (script == nullptr) {
-        return;
+// YEngineError's cut (LSLSystemAPI.cs 15215): the pin's Error text is
+// "command: message" cut to 1023 characters — .NET's `string.Length` counts
+// UTF-16 code units and `Substring(0, 1023)` cuts there, so the count walks
+// the same units `Utf16Walk` counts (supplementary characters as their
+// pair, invalid runs as the decoder's replacements — the same closest rule
+// the llHash digests take). A cut inside a surrogate pair leaves the .NET
+// string the pair's high half alone, and the wire's UTF-8 encoder writes
+// U+FFFD for an unpaired surrogate (the bytes `strict_utf8_text` uses):
+// those three bytes stand in for the half, and the text ends there. A text
+// of 1023 units or fewer passes whole, as the pin's `> 1023` condition
+// does. The bytes before the cut stay as the script wrote them — the sink
+// carries the text the way every other chat text rides.
+std::string cap_yengine_error(const std::string &text) {
+    Utf16Walk walk{reinterpret_cast<const uint8_t *>(text.data()), text.size()};
+    uint16_t unit = 0;
+    size_t units = 0;
+    size_t start = 0;
+    size_t prev_start = 0;
+    uint16_t prev_unit = 0;
+    while (walk.next(unit)) {
+        units++;
+        if (units == 1023) {
+            prev_start = start;
+            prev_unit = unit;
+        }
+        if (units == 1024) {
+            if (prev_unit >= 0xd800 && prev_unit <= 0xdbff) {
+                // Unit 1023 is a high half: the cut leaves it unpaired and
+                // the encoder writes U+FFFD for it.
+                std::string out(text, 0, prev_start);
+                out.append("\xef\xbf\xbd", 3);
+                return out;
+            }
+            // The kept units end where unit 1024's bytes begin — a low half
+            // kept whole with its high, or an ordinary unit kept to its end.
+            return std::string(text, 0, start);
+        }
+        start = walk.pos;
     }
-    auto *record = static_cast<HostRecord *>(script->getHostContext());
-    if (record == nullptr) {
-        return;
-    }
-    std::string text = cap_chat_bytes("Script error: " + detail);
+    return text;
+}
+
+// The chat path both error shouts ride: the record's sink takes the finished
+// text. The default-script run captures it as its first say when it comes
+// first; a region session appends it to the drive's outbox under the same
+// guards and caps llSay's own run there; a quanta session and a
+// context-less host drop it. The script keeps running either way.
+void speak_debug_channel(HostRecord *record, const std::string &text) {
     switch (record->chat_sink) {
     case ChatSink::FirstSay: {
         auto *say = static_cast<SayRecord *>(record);
@@ -4965,6 +5042,40 @@ void host_shout(lua_State *L, const std::string &detail) {
     case ChatSink::None:
         break;
     }
+}
+
+// The pin's ShoutError (LSLSystemAPI.cs 658-662) through this environment's
+// chat path: "Script error: " plus the detail, capped as `cap_chat_bytes`
+// above, spoken on DEBUG_CHANNEL as Say chat. The script keeps running
+// either way — the pin sleeps nothing and kills nothing here.
+void host_shout(lua_State *L, const std::string &detail) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return;
+    }
+    auto *record = static_cast<HostRecord *>(script->getHostContext());
+    if (record == nullptr) {
+        return;
+    }
+    speak_debug_channel(record, cap_chat_bytes("Script error: " + detail));
+}
+
+// The pin's YEngineError (LSLSystemAPI.cs 15212-15219) through the same
+// path: "command: message" with no "Script error: " prefix, cut to 1023
+// UTF-16 code units (`cap_yengine_error`), spoken on DEBUG_CHANNEL. The one
+// caller is llSendRemoteData's outbound pre-check, which shouts the
+// filter's refusal before the module runs (15199); the script keeps running
+// either way, as the pin's does.
+void host_yengine_error(lua_State *L, const std::string &text) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return;
+    }
+    auto *record = static_cast<HostRecord *>(script->getHostContext());
+    if (record == nullptr) {
+        return;
+    }
+    speak_debug_channel(record, cap_yengine_error(text));
 }
 
 // Whether the algorithm argument `text` (len bytes) is `name` under the

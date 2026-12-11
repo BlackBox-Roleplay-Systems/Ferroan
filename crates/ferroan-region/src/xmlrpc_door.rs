@@ -25,33 +25,45 @@ use ferroan_scene::RemoteDataPost;
 use ferroan_scene::remote_data::{DoorError, RemoteDataDoor, ReplyOutcome};
 use uuid::Uuid;
 
-use crate::script_http::Dns;
+use crate::script_http::{Dns, ScriptHttp};
 use crate::xmlrpc::{
     OutboundCall, OutboundResult, ReplyError, ReplyMatch, XmlRpcModule, construct_uuid,
 };
 
 /// The region's door over one [`XmlRpcModule`]: the module the pin's world
 /// answers from `RequestModuleInterface<IXMLRPC>`, plus the DNS the module's
-/// filter lookups ride and the transport its outbound sends run through.
+/// filter lookups ride, the transport its outbound sends run through, and
+/// the world's HTTP module the send's outbound pre-check asks
+/// (`LSLSystemAPI.cs` 15521-15522).
 pub struct XmlRpcDoor {
     module: Arc<XmlRpcModule>,
     dns: Dns,
     transport: Mutex<Box<dyn FnMut(OutboundCall) -> OutboundResult + Send>>,
+    /// The pin's `IHttpRequestModule` (`HttpRequestModule.cs` 224-226
+    /// registers it on every region): the pre-check's filter source. `None`
+    /// is the pin's no-HTTP-module world, where the pre-check answers yes
+    /// (15195) — every Ferroan region today, and the state the recording's
+    /// harness is in; the row that mounts an HTTP module fills this.
+    http: Option<Arc<Mutex<ScriptHttp>>>,
 }
 
 impl XmlRpcDoor {
     /// Wrap one module. `transport` puts an [`OutboundCall`] on the wire and
     /// answers what came back: the reply's members, or the failure the pin's
     /// `SendRequest` catch turns into `Sdata` (`XMLRPCModule.cs` 783-788).
+    /// `http` is the world's HTTP module for the send's outbound pre-check,
+    /// or `None` where no HTTP module is registered (15195).
     pub fn new(
         module: Arc<XmlRpcModule>,
         dns: Dns,
         transport: impl FnMut(OutboundCall) -> OutboundResult + Send + 'static,
+        http: Option<Arc<Mutex<ScriptHttp>>>,
     ) -> Self {
         Self {
             module,
             dns,
             transport: Mutex::new(Box::new(transport)),
+            http,
         }
     }
 }
@@ -68,6 +80,20 @@ impl RemoteDataDoor for XmlRpcDoor {
         self.module
             .open_channel(local, item, proposed)
             .map_err(|_| DoorError::Bound)
+    }
+
+    /// `OutboundAllowed` (`LSLSystemAPI.cs` 15521-15522, 15193-15202) over
+    /// the world's HTTP module: no module answers yes (15195), and the
+    /// filter's own gate — an absolute http or https URI only, the body's
+    /// gates at 15196-15197 — runs [`ScriptHttp::check_outbound_allowed`],
+    /// whose `CheckAllowed` is the HTTP module's (`HttpRequestModule.cs`
+    /// 452-455).
+    fn outbound_allowed(&self, dest: &str) -> bool {
+        let Some(http) = self.http.as_ref() else {
+            return true;
+        };
+        let mut guard = http.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.check_outbound_allowed(dest, &self.dns)
     }
 
     /// `SendRemoteData(m_localID, m_itemID, channel, dest, idata, sdata)`
@@ -206,12 +232,17 @@ mod tests {
     fn the_drain_answers_requests_before_send_answers() {
         let module =
             Arc::new(XmlRpcModule::new(XmlRpcConfig::new(9100, 0), &Dns::default()).unwrap());
-        let door = XmlRpcDoor::new(Arc::clone(&module), Dns::default(), |_| {
-            OutboundResult::Members(vec![(
-                "StringValue".to_owned(),
-                XmlValue::Text("ok".to_owned()),
-            )])
-        });
+        let door = XmlRpcDoor::new(
+            Arc::clone(&module),
+            Dns::default(),
+            |_| {
+                OutboundResult::Members(vec![(
+                    "StringValue".to_owned(),
+                    XmlValue::Text("ok".to_owned()),
+                )])
+            },
+            None,
+        );
         let item = Uuid::from_u128(0x4430_0031);
 
         // The completed send: the inline transport answers it where it stands,

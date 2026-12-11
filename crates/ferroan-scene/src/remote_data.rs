@@ -81,6 +81,23 @@ pub trait RemoteDataDoor: Send + Sync {
     /// same item returns the first channel. The answer is the channel's key.
     fn open(&self, local: u32, item: Uuid, proposed: Uuid) -> Result<Uuid, DoorError>;
 
+    /// `OutboundAllowed(World.RequestModuleInterface<IHttpRequestModule>(),
+    /// "llSendRemoteData", dest)` (`LSLSystemAPI.cs` 15521-15522, the method
+    /// at 15193-15202): the body's outbound pre-check, which runs before
+    /// the module and on every region the pin ships —
+    /// `HttpRequestModule.AddRegion` registers `IHttpRequestModule`
+    /// unconditionally (`HttpRequestModule.cs` 224-226). The answer is false
+    /// only for an absolute http or https destination the world's HTTP
+    /// filter refuses: the absolute and scheme gates are the body's
+    /// (15196-15197), and the `CheckAllowed` it calls at 15198 is the HTTP
+    /// module's (`HttpRequestModule.cs` 452-455). A world with no HTTP module
+    /// answers yes, as 15195 does — the state every Ferroan region is in
+    /// until a row mounts one. The refusal's whole shape is the handler's:
+    /// the empty text answer (the pin's `return string.Empty`, 15522), the
+    /// trampoline's one-second sleep (15200) and the host's YEngine-form
+    /// shout (15199, `YEngineError` 15212-15219) — the module never runs.
+    fn outbound_allowed(&self, dest: &str) -> bool;
+
     /// `SendRemoteData(m_localID, m_itemID, channel, dest, idata, sdata)`
     /// (383-399): the outbound send, the module's own filter refusal
     /// (385-389) answering the all-zeros key. The send runs inline, as the

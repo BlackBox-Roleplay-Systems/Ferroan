@@ -16,10 +16,11 @@
 // [`RemoteDataDoor`], which parses the key the way the pin's constructor
 // does and answers the parse refusal as the outcome the pin's catch turns
 // into a logged warning, and answers void on every path the pin survives.
-// The key crosses as its text — the engine answers a key object's or a
-// string's own text — so a non-UUID key reaches the handler, which logs and
-// answers void exactly as the pin's catch does; the sleep below runs on
-// every path, as the pin's does.
+// The key crosses as its text — a key object's compact bytes formatted as
+// the engine's key-to-string cast writes them, a string as it is — so a
+// non-UUID key reaches the handler, which logs and answers void exactly as
+// the pin's catch does; the sleep below runs on every path, as the pin's
+// does.
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and
@@ -35,7 +36,12 @@
 int ll_close_remote_data_channel(lua_State *L) {
     FerroanSceneArgs args{};
     size_t len = 0;
-    const uint8_t *channel = scene_key(L, 1, &len);
+    // The key rides the scene key reader into this trampoline's own buffer,
+    // alive through the call: a key object answers its text — the compact
+    // bytes formatted as the engine's key-to-string cast writes them, a
+    // string or LSL-mode key as they are.
+    char channel_text[FERROAN_SCENE_KEY_BYTES + 1];
+    const uint8_t *channel = scene_key(L, 1, &len, channel_text, sizeof(channel_text));
     args.text[0] = channel;
     args.text_len[0] = len;
     args.text_count = 1;

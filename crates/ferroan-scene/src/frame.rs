@@ -8392,14 +8392,18 @@ impl Scene {
 
     /// `llSendRemoteData` (Q443): the pin's body at `LSLSystemAPI.cs`
     /// 15511-15534. The module absent answers the all-zeros key text and the
-    /// trampoline's three-second sleep (15515-15517). Otherwise the send runs
-    /// through the door — inline, as the module's contract states — and the
-    /// answer is the request id's text, the all-zeros text included when the
-    /// module's own filter refused the destination (15523-15526,
-    /// `XMLRPCModule.cs` 385-389). The pin's outbound pre-check
-    /// (15521-15522) has no Ferroan path: it answers yes with no HTTP module
-    /// registered (15193-15202), and the module's own filter applies
-    /// (`docs/found/Q443.md` records the divergence). A module bound refusal
+    /// trampoline's three-second sleep (15515-15517). The pin's outbound
+    /// pre-check (15521-15522, `OutboundAllowed` 15193-15202) runs next: a
+    /// destination the world's HTTP filter refuses answers the empty text —
+    /// the pin's `return string.Empty` (15522) — with no module call and no
+    /// three-second sleep; the trampoline's one-second sleep (15200) and the
+    /// host's YEngine-form shout (15199) are the refusal's rest. With no
+    /// HTTP module installed the door answers yes, as the pin's world does
+    /// with none registered (15195) — every Ferroan region today. Otherwise
+    /// the send runs through the door — inline, as the module's contract
+    /// states — and the answer is the request id's text, the all-zeros text
+    /// included when the module's own filter refused the destination
+    /// (15523-15526, `XMLRPCModule.cs` 385-389). A module bound refusal
     /// answers the refusal, which stops the script: the pin bounds nothing
     /// here, and the bound is Ferroan's own.
     fn scene_send_remote_data(&self, call: &SceneCall) -> SceneAnswer {
@@ -8426,12 +8430,23 @@ impl Scene {
         let Some(idata) = call.args.ints.first() else {
             return SceneAnswer::Failed("llSendRemoteData arrived without its integer".into());
         };
+        let dest_text = String::from_utf8_lossy(dest);
+        // The pin's outbound pre-check (15521-15522): the door runs it over
+        // the world's HTTP module before the module's send, and its refusal
+        // answers the empty text the pin's body returns (15522) — the
+        // engine's string-to-key cast makes it the empty-text key the
+        // script holds, and the trampoline reads it as the refusal's signal
+        // (its one-second sleep and the YEngine-form shout are the host's,
+        // 15199-15201). The module never runs on this path.
+        if !door.outbound_allowed(&dest_text) {
+            return SceneAnswer::Value(SceneValue::Key(Vec::new()));
+        }
         let local = self.scene_owner_local(&call.owner).unwrap_or(0);
         match door.send(
             local,
             item,
             &String::from_utf8_lossy(channel),
-            &String::from_utf8_lossy(dest),
+            &dest_text,
             *idata,
             &String::from_utf8_lossy(sdata),
         ) {
@@ -11601,12 +11616,21 @@ mod tests {
         send_result: Result<Uuid, DoorError>,
         reply_result: Result<ReplyOutcome, DoorError>,
         close_result: Result<(), DoorError>,
+        /// The send pre-check's answer (`outbound_allowed`): false runs the
+        /// handler's refusal branch, true lets the send through to
+        /// `send_result`.
+        allowed_result: bool,
         calls: Mutex<Vec<String>>,
     }
 
     impl RemoteDataDoor for RefusingDoor {
         fn enabled(&self) -> bool {
             true
+        }
+
+        fn outbound_allowed(&self, dest: &str) -> bool {
+            self.calls.lock().unwrap().push(format!("allowed {dest}"));
+            self.allowed_result
         }
 
         fn open(&self, local: u32, item: Uuid, proposed: Uuid) -> Result<Uuid, DoorError> {
@@ -11701,6 +11725,7 @@ mod tests {
             send_result: Ok(Uuid::nil()),
             reply_result: Err(DoorError::BadKey),
             close_result: Ok(()),
+            allowed_result: true,
             calls: Mutex::new(Vec::new()),
         });
         let (frame, item) = remote_data_door_frame();
@@ -11752,6 +11777,7 @@ mod tests {
             send_result: Ok(Uuid::nil()),
             reply_result: Ok(ReplyOutcome::NotFound),
             close_result: Err(DoorError::BadKey),
+            allowed_result: true,
             calls: Mutex::new(Vec::new()),
         });
         let (frame, item) = remote_data_door_frame();
@@ -11802,6 +11828,7 @@ mod tests {
             send_result: Ok(Uuid::nil()),
             reply_result: Err(DoorError::Bound),
             close_result: Ok(()),
+            allowed_result: true,
             calls: Mutex::new(Vec::new()),
         });
         frame
@@ -11835,6 +11862,7 @@ mod tests {
             send_result: Ok(Uuid::nil()),
             reply_result: Ok(ReplyOutcome::NotFound),
             close_result: Err(DoorError::Bound),
+            allowed_result: true,
             calls: Mutex::new(Vec::new()),
         });
         frame
@@ -11870,6 +11898,7 @@ mod tests {
             send_result: Err(DoorError::Bound),
             reply_result: Ok(ReplyOutcome::NotFound),
             close_result: Ok(()),
+            allowed_result: true,
             calls: Mutex::new(Vec::new()),
         });
         let (frame, item) = remote_data_door_frame();
@@ -11926,6 +11955,79 @@ mod tests {
         );
     }
 
+    /// The pin's outbound pre-check (`LSLSystemAPI.cs` 15521-15522,
+    /// `OutboundAllowed` 15193-15202): the handler runs it before the
+    /// module's send, and its refusal answers the empty text (15522) with
+    /// no module call — the trampoline's one-second sleep (15200) parks
+    /// the drive, and the door's record proves the send never ran. The
+    /// recording cannot carry the refusal: the harness registers no HTTP
+    /// module (15195), and the module's own filter refusal
+    /// (`XMLRPCModule.cs` 385-389) answers the all-zeros text with the
+    /// three seconds instead.
+    #[test]
+    fn a_remote_data_send_refused_by_the_precheck_never_reaches_the_module() {
+        let door = Arc::new(RefusingDoor {
+            open_result: Ok(Uuid::nil()),
+            send_result: Ok(Uuid::nil()),
+            reply_result: Ok(ReplyOutcome::NotFound),
+            close_result: Ok(()),
+            allowed_result: false,
+            calls: Mutex::new(Vec::new()),
+        });
+        let (frame, item) = remote_data_door_frame();
+        frame
+            .set_remote_data_door(Some(Arc::clone(&door) as Arc<dyn RemoteDataDoor>))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let source = b"default {\n    state_entry() {\n        llSay(0, \"entered\");\n        key sent = llSendRemoteData(\"meth\", \"http://127.0.0.1:9100/x\", 5, \"hello\");\n        llSay(0, \"refused [\" + (string)sent + \"]\");\n    }\n}\n";
+        let started = frame
+            .start_region_script(item, source, true, Box::new(|_| {}), shipped_layout())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // The refusal parks the drive the pre-check's one second (15200),
+        // not the three the send sleeps (15523). The drive's lines are the
+        // entry say and the YEngine-form shout on DEBUG_CHANNEL (2147483647,
+        // `SlConst.cs` 77) — the host's, spoken inside the call — and the
+        // line after the call has not run yet: the drive stopped at the
+        // park.
+        assert!(
+            matches!(
+                started,
+                RegionScriptOutcome::Started {
+                    sleep,
+                    ref says,
+                    ..
+                } if sleep == 1.0
+                    && says
+                        == &vec![
+                            HostSay {
+                                channel: 0,
+                                message: b"entered".to_vec(),
+                            },
+                            HostSay {
+                                channel: 2147483647,
+                                message: b"llSendRemoteData: Request to http://127.0.0.1:9100/x disallowed by filter"
+                                    .to_vec(),
+                            },
+                        ]
+            ),
+            "the refused send did not park on the pre-check's one second: {started:?}"
+        );
+        let calls = door.calls.lock().unwrap();
+        assert!(
+            calls
+                .iter()
+                .any(|call| call == "allowed http://127.0.0.1:9100/x"),
+            "the door did not run the pre-check on the script's destination: {calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|call| call.starts_with("send ")),
+            "the module's send ran on the refusal path: {calls:?}"
+        );
+    }
+
     /// The pin's `llOpenRemoteDataChannel` body (15484-15510): the
     /// null-module `return` at 15490 skips the sleep, but a refusal inside
     /// the try falls to the catch (15506-15509) and then to the
@@ -11939,6 +12041,7 @@ mod tests {
             send_result: Ok(Uuid::nil()),
             reply_result: Ok(ReplyOutcome::NotFound),
             close_result: Ok(()),
+            allowed_result: true,
             calls: Mutex::new(Vec::new()),
         });
         let (frame, item) = remote_data_door_frame();

@@ -3769,6 +3769,16 @@ fn encode_scene_result(
 /// [`ferroan_scene_free_result`] after its push copied the bytes.
 fn write_scene_text(bytes: Vec<u8>, result: *mut FerroanSceneResult, status: c_int) -> c_int {
     let mut block = std::mem::ManuallyDrop::new(bytes);
+    if block.is_empty() {
+        // The empty answer still owns a real allocation: the shim hands the
+        // block's pointer and length to the engine's push untouched, and
+        // the free rebuilds a Vec from the recorded pointer, so an empty
+        // Vec's dangling pointer must not cross either boundary. One
+        // reserved byte is the whole difference; the length stays 0, and
+        // the pin's empty-text answers (the send pre-check's refusal,
+        // 15522) ride it.
+        block.reserve(1);
+    }
     // SAFETY: the caller passes a writable result slot for a text-status
     // return, and frees the block with `ferroan_scene_free_result` using
     // the pointer, length and capacity written here. The call runs on the

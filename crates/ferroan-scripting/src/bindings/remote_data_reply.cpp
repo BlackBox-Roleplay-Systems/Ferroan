@@ -21,9 +21,10 @@
 // refusals (the 8,192-byte text cap under `xmlrpc.value-bytes`) answer the
 // refusal, which stops the script: the pin bounds nothing here, and a
 // refusal is Ferroan's own bound reporting through the frame's established
-// shape. The keys cross as their text — the engine answers a key object's
-// or a string's own text — and the data text crosses lossily as UTF-8, the
-// shape every text answer of the bridge rides.
+// shape. The keys cross as their text — a key object's compact bytes
+// formatted as the engine's key-to-string cast writes them, a string as it
+// is — and the data text crosses lossily as UTF-8, the shape every text
+// answer of the bridge rides.
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and
@@ -39,11 +40,17 @@
 int ll_remote_data_reply(lua_State *L) {
     FerroanSceneArgs args{};
     size_t len = 0;
-    const uint8_t *channel = scene_key(L, 1, &len);
+    // Both keys ride the scene key reader, each into its own buffer: a key
+    // object answers its text — the compact bytes formatted as the engine's
+    // key-to-string cast writes them, a string or LSL-mode key as they are
+    // — and the buffers are this trampoline's own, alive through the call.
+    char channel_text[FERROAN_SCENE_KEY_BYTES + 1];
+    char message_text[FERROAN_SCENE_KEY_BYTES + 1];
+    const uint8_t *channel = scene_key(L, 1, &len, channel_text, sizeof(channel_text));
     args.text[0] = channel;
     args.text_len[0] = len;
     args.text_count = 1;
-    const uint8_t *message_id = scene_key(L, 2, &len);
+    const uint8_t *message_id = scene_key(L, 2, &len, message_text, sizeof(message_text));
     args.text[1] = message_id;
     args.text_len[1] = len;
     args.text_count = 2;

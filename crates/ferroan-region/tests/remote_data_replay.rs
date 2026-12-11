@@ -30,14 +30,21 @@
 //! The type-3 flow — the send answer the pump posts (`XmlRequest.cs` 91-111)
 //! — has no C# recording: the loopback destination the script sends to is
 //! refused by the module's filter (385-389) and no listener may bind a port
-//! in a test (Q568's transport row owns the mount). The last test covers it
+//! in a test (Q568's transport row owns the mount). The type-3 test covers it
 //! over an inline transport instead, citing the pin's send path per step.
+//!
+//! The tests after it carry the review's two fixes, which the recording
+//! cannot: the event slots' key semantics (the engine's `key` declarations —
+//! the `==`, `if` and `(string)` a script's handler runs on them) and the
+//! pin's outbound pre-check (`LSLSystemAPI.cs` 15521-15522, `OutboundAllowed`
+//! 15193-15202) over a mounted HTTP module: the refusal's empty text, its
+//! one-second sleep, its YEngine-form shout and that shout's 1023-unit cut.
 
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ferroan_region::script_http::Dns;
+use ferroan_region::script_http::{Dns, HttpConfig, ScriptHttp};
 use ferroan_region::xmlrpc::{
     FAULT_CODE, FAULT_INVALID_CHANNEL, OutboundCall, OutboundResult, XmlRpcConfig, XmlRpcModule,
     XmlRpcOutcome, XmlRpcReply, XmlValue, parse_call,
@@ -71,6 +78,18 @@ const NOMODULE_ITEM: u128 = 0x4430_0013;
 const SEND_PART: u128 = 0x4430_0002;
 const SEND_ITEM: u128 = 0x4430_0012;
 const SEND_ASSET: u128 = 0x4430_0022;
+const KEY_PART: u128 = 0x4430_0003;
+const KEY_ITEM: u128 = 0x4430_0014;
+const KEY_ASSET: u128 = 0x4430_0023;
+const REFUSE_PART: u128 = 0x4430_0004;
+const REFUSE_ITEM: u128 = 0x4430_0015;
+const REFUSE_ASSET: u128 = 0x4430_0024;
+const TRUNC_PART: u128 = 0x4430_0005;
+const TRUNC_ITEM: u128 = 0x4430_0016;
+const TRUNC_ASSET: u128 = 0x4430_0025;
+const SURR_PART: u128 = 0x4430_0006;
+const SURR_ITEM: u128 = 0x4430_0017;
+const SURR_ASSET: u128 = 0x4430_0026;
 
 /// The port the module is enabled at (the recording's config carries 9100;
 /// the value is inert without `PostInitialise`, XMLRPCModule.cs 127-140).
@@ -381,6 +400,11 @@ impl RemoteDataDoor for SpyDoor {
         self.inner.open(local, item, proposed)
     }
 
+    fn outbound_allowed(&self, dest: &str) -> bool {
+        self.record("allowed");
+        self.inner.outbound_allowed(dest)
+    }
+
     fn send(
         &self,
         local: u32,
@@ -568,9 +592,12 @@ fn the_module_section_matches_the_pin_recording() {
 
     let module = replay_module();
     let door = Arc::new(SpyDoor {
-        inner: XmlRpcDoor::new(Arc::clone(&module), Dns::default(), |_| {
-            panic!("the module section's loopback send must not reach the transport")
-        }),
+        inner: XmlRpcDoor::new(
+            Arc::clone(&module),
+            Dns::default(),
+            |_| panic!("the module section's loopback send must not reach the transport"),
+            None,
+        ),
         calls: Mutex::new(Vec::new()),
     });
     let frame = replay_frame(replay_part(MODULE_PART, MODULE_ITEM, MODULE_ASSET));
@@ -655,11 +682,16 @@ fn the_module_section_matches_the_pin_recording() {
         "the second inbound is not the closed channel's fault"
     );
 
-    // The pin's bodies' call sequence, in order: state_entry's open, send and
-    // the two NULL_KEY calls, then the inbound event's reply and close.
+    // The pin's bodies' call sequence, in order: state_entry's open, the
+    // send's outbound pre-check (`LSLSystemAPI.cs` 15521-15522 — the world
+    // registers no HTTP module here, so the pre-check answers yes at 15195
+    // and the module's own filter refuses the loopback), the send and the
+    // two NULL_KEY calls, then the inbound event's reply and close.
     assert_eq!(
         door.log(),
-        vec!["open", "send", "reply", "close", "reply", "close"],
+        vec![
+            "open", "allowed", "send", "reply", "close", "reply", "close"
+        ],
         "the door did not see the pin's call sequence"
     );
 
@@ -779,6 +811,7 @@ fn the_send_answer_rides_the_pump_as_a_type_three_event() {
                 ("IntValue".to_owned(), XmlValue::Number(123)),
             ])
         },
+        None,
     );
     let frame = replay_frame(replay_part(SEND_PART, SEND_ITEM, SEND_ASSET));
     frame
@@ -873,5 +906,431 @@ fn the_send_answer_rides_the_pump_as_a_type_three_event() {
         !calls[0].body.contains("<name>Channel</name>"),
         "a non-UUID channel must not also ride as a member: {}",
         calls[0].body
+    );
+}
+
+// ── The review's two fixes ───────────────────────────────────────────────────
+
+/// The engine's key semantics in the two event slots (the review's first
+/// fix): the pin's event table declares the handler
+/// `remote_data(integer event_type, key channel, key message_id, string
+/// sender, integer idata, string sdata)` (`SupportedEventList.cs` 251-256 at
+/// Pin10), and the posts carry the channel and the message id as text — the
+/// open event's zero key (`LSLSystemAPI.cs` 15502-15503's
+/// `UUID.Zero.ToString()`) and the send answer's request id
+/// (`XMLRPCModule.cs` 538). The handler's own code then runs on keys:
+/// `message_id == gSent` answers 1 on the send answer, `message_id ==
+/// NULL_KEY` answers 1 on the open event, `(string)message_id` formats back
+/// to the hyphenated text, and `if (message_id)` tests the key's truth (the
+/// engine's `lsl.is_key_truthy`, llsl.cpp 909-925) instead of stopping the
+/// script on a type error. A plain Lua string in these slots answers 0 to
+/// the two comparisons and faults on the truth test — the flow below is
+/// exactly what the review says broke.
+#[test]
+fn the_remote_data_event_keys_compare_and_test_as_keys() {
+    let seen: Arc<Mutex<Vec<OutboundCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorder = Arc::clone(&seen);
+    let module = replay_module();
+    let door = Arc::new(SpyDoor {
+        inner: XmlRpcDoor::new(
+            Arc::clone(&module),
+            Dns::default(),
+            move |call: OutboundCall| {
+                recorder.lock().unwrap().push(call);
+                OutboundResult::Members(Vec::new())
+            },
+            None,
+        ),
+        calls: Mutex::new(Vec::new()),
+    });
+    let frame = replay_frame(replay_part(KEY_PART, KEY_ITEM, KEY_ASSET));
+    frame
+        .set_remote_data_door(Some(Arc::clone(&door) as Arc<dyn RemoteDataDoor>))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    // The open runs first, so its event posts ahead of the send answer's:
+    // the send cannot complete before it runs, and the one queue carries
+    // the type-1 event ahead of the type-3 one.
+    let source = b"key gSent;\
+        default {\
+            state_entry() {\
+                llOpenRemoteDataChannel();\
+                gSent = llSendRemoteData(\"meth\", \"http://q443-keys.invalid:9100/x\", 5, \"hello\");\
+            }\
+            remote_data(integer event_type, key channel, key message_id, string sender, integer idata, string sdata) {\
+                if (event_type == 1) {\
+                    llSay(0, \"open null \" + (string)(message_id == NULL_KEY));\
+                    llSay(0, \"open id [\" + (string)message_id + \"]\");\
+                    if (message_id) {\
+                        llSay(0, \"open truthy marker\");\
+                    }\
+                }\
+                if (event_type == 3) {\
+                    llSay(0, \"sent \" + (string)(message_id == gSent));\
+                    llSay(0, \"text \" + (string)((string)message_id == (string)gSent));\
+                    llSay(0, \"sent id [\" + (string)message_id + \"]\");\
+                    if (message_id) {\
+                        llSay(0, \"truthy\");\
+                    }\
+                }\
+            }\
+        }";
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let started = frame
+        .start_region_script(
+            RegionScriptItem {
+                item_id: Uuid::from_u128(KEY_ITEM),
+                part_id: Uuid::from_u128(KEY_PART),
+                asset_id: Uuid::from_u128(KEY_ASSET),
+            },
+            source,
+            true,
+            sink,
+            EngineLayout::new("InWorldz.Phlox"),
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    // As in the sections above, the first sleep parks the start: the open's
+    // one second (LSLSystemAPI.cs 15509), ahead of the send's three.
+    assert!(
+        matches!(started, RegionScriptOutcome::Started { sleep, .. } if sleep == 1.0),
+        "the key script did not start with the open's one-second park: {started:?}"
+    );
+
+    let mut all = Notes::default();
+    collect_into(&rx, &mut all, |notes| notes.channel(0).len() >= 6);
+    assert_quiet(&rx);
+    let lines: Vec<String> = all
+        .texts(0)
+        .iter()
+        .map(|text| String::from_utf8_lossy(text).into_owned())
+        .collect();
+    assert_eq!(
+        lines.len(),
+        6,
+        "the event lines are not the six the script says — the open event's \
+         zero key must not test truthy: {lines:?}"
+    );
+    assert_eq!(
+        lines[0], "open null 1",
+        "the open event's message id does not compare equal to NULL_KEY: {lines:?}"
+    );
+    let open_id = lines[1]
+        .strip_prefix("open id [")
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or_else(|| panic!("the open-id line is malformed: {lines:?}"));
+    assert_eq!(
+        open_id, "00000000-0000-0000-0000-000000000000",
+        "the open event's key does not cast to the zero text: {lines:?}"
+    );
+    assert_eq!(
+        lines[2], "sent 1",
+        "the send answer's message id does not compare equal to gSent: {lines:?}"
+    );
+    assert_eq!(
+        lines[3], "text 1",
+        "the two keys' string casts do not compare equal: {lines:?}"
+    );
+    let sent_id = lines[4]
+        .strip_prefix("sent id [")
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or_else(|| panic!("the sent-id line is malformed: {lines:?}"));
+    assert!(
+        is_uuid_shape(sent_id),
+        "the send answer's message id is not a UUID: {lines:?}"
+    );
+    assert_eq!(
+        lines[5], "truthy",
+        "the send answer's key did not test truthy: {lines:?}"
+    );
+
+    // The door's sequence: the open, the pre-check (the world registers no
+    // HTTP module here, so it answers yes at 15195) and the send.
+    assert_eq!(
+        door.log(),
+        vec!["open", "allowed", "send"],
+        "the door did not see the open, the pre-check and the send"
+    );
+    let calls = seen.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1, "the send did not run the transport once");
+    assert_eq!(calls[0].dest, "http://q443-keys.invalid:9100/x");
+}
+
+/// The pin's outbound pre-check end to end (the review's second fix): the
+/// door's HTTP module — the pin's `IHttpRequestModule`, which
+/// `HttpRequestModule.AddRegion` registers on every region
+/// (`HttpRequestModule.cs` 224-226) — refuses the loopback destination under
+/// the pin's default blacklist (`LSLSystemAPI.cs` 15198 →
+/// `HttpRequestModule.cs` 452-455), and the send answers the empty text the
+/// pin's body returns (15522) with the trampoline's one-second sleep (15200)
+/// and the host's YEngine-form shout (15199, `YEngineError` 15212-15219:
+/// "command: message", no "Script error: " prefix). The module never runs:
+/// the transport stays untouched and the spy records the pre-check without
+/// the send.
+#[test]
+fn the_precheck_refusal_answers_the_empty_text_the_one_second_and_the_shout() {
+    let seen: Arc<Mutex<Vec<OutboundCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorder = Arc::clone(&seen);
+    let module = replay_module();
+    let http = ScriptHttp::new(HttpConfig::pin_defaults(0), &Dns::default())
+        .unwrap_or_else(|error| panic!("the pin-defaults HTTP module did not build: {error:?}"));
+    let door = Arc::new(SpyDoor {
+        inner: XmlRpcDoor::new(
+            Arc::clone(&module),
+            Dns::default(),
+            move |call: OutboundCall| {
+                recorder.lock().unwrap().push(call);
+                OutboundResult::Members(Vec::new())
+            },
+            Some(Arc::new(Mutex::new(http))),
+        ),
+        calls: Mutex::new(Vec::new()),
+    });
+    let frame = replay_frame(replay_part(REFUSE_PART, REFUSE_ITEM, REFUSE_ASSET));
+    frame
+        .set_remote_data_door(Some(Arc::clone(&door) as Arc<dyn RemoteDataDoor>))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    let source = b"default {\
+        state_entry() {\
+            key sent = llSendRemoteData(\"meth\", \"http://127.0.0.1:9100/x\", 5, \"hello\");\
+            llSay(0, \"refused [\" + (string)sent + \"]\");\
+        }\
+    }";
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let started = frame
+        .start_region_script(
+            RegionScriptItem {
+                item_id: Uuid::from_u128(REFUSE_ITEM),
+                part_id: Uuid::from_u128(REFUSE_PART),
+                asset_id: Uuid::from_u128(REFUSE_ASSET),
+            },
+            source,
+            true,
+            sink,
+            EngineLayout::new("InWorldz.Phlox"),
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    // The refusal's one second (15200), not the send's three (15523): the
+    // pre-check answered false and the body's sleep never ran.
+    assert!(
+        matches!(started, RegionScriptOutcome::Started { sleep, .. } if sleep == 1.0),
+        "the refused send did not park on the pre-check's one second: {started:?}"
+    );
+
+    let mut all = Notes::default();
+    collect_into(&rx, &mut all, |notes| {
+        !notes.channel(0).is_empty() && !notes.channel(DEBUG_CHANNEL).is_empty()
+    });
+    assert_quiet(&rx);
+    // The empty text the pin's body returns (15522): the engine's
+    // string-to-key cast makes it the empty-text key — distinct from
+    // NULL_KEY, llsl.cpp 1251 — and the script's `(string)` cast reads it
+    // back as the empty text.
+    assert_eq!(
+        all.texts(0),
+        vec![b"refused []".to_vec()],
+        "the refusal's empty text did not reach the script's cast"
+    );
+    // The YEngine form, byte for byte: the command, the filter's message and
+    // the destination the script named.
+    assert_eq!(
+        all.texts(DEBUG_CHANNEL),
+        vec![b"llSendRemoteData: Request to http://127.0.0.1:9100/x disallowed by filter".to_vec()],
+        "the shout is not the pin's YEngine form"
+    );
+    // The module never ran on the refusal path.
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "the transport ran on the refusal path: the module's send was not gated"
+    );
+    assert_eq!(
+        door.log(),
+        vec!["allowed"],
+        "the door did not see the pre-check alone"
+    );
+}
+
+/// The YEngine error's cut (`LSLSystemAPI.cs` 15215: the "command: message"
+/// text over 1023 characters is cut to `Substring(0, 1023)`, .NET's UTF-16
+/// unit count): the refusal shout over a destination 1222 characters long
+/// carries the 29-character command prefix and the first 994 destination
+/// characters — the cut lands inside the "a" run and the shout ends there,
+/// 1023 characters whole.
+#[test]
+fn the_refusal_shout_cuts_at_1023_utf16_units() {
+    let seen: Arc<Mutex<Vec<OutboundCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorder = Arc::clone(&seen);
+    let module = replay_module();
+    let http = ScriptHttp::new(HttpConfig::pin_defaults(0), &Dns::default())
+        .unwrap_or_else(|error| panic!("the pin-defaults HTTP module did not build: {error:?}"));
+    let door = Arc::new(SpyDoor {
+        inner: XmlRpcDoor::new(
+            Arc::clone(&module),
+            Dns::default(),
+            move |call: OutboundCall| {
+                recorder.lock().unwrap().push(call);
+                OutboundResult::Members(Vec::new())
+            },
+            Some(Arc::new(Mutex::new(http))),
+        ),
+        calls: Mutex::new(Vec::new()),
+    });
+    let frame = replay_frame(replay_part(TRUNC_PART, TRUNC_ITEM, TRUNC_ASSET));
+    frame
+        .set_remote_data_door(Some(Arc::clone(&door) as Arc<dyn RemoteDataDoor>))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    let dest = format!("http://127.0.0.1:9100/{}", "a".repeat(1200));
+    let source = format!(
+        "default {{\n    state_entry() {{\n        key sent = llSendRemoteData(\"meth\", \"{dest}\", 5, \"hello\");\n        llSay(0, \"refused [\" + (string)sent + \"]\");\n    }}\n}}"
+    );
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let started = frame
+        .start_region_script(
+            RegionScriptItem {
+                item_id: Uuid::from_u128(TRUNC_ITEM),
+                part_id: Uuid::from_u128(TRUNC_PART),
+                asset_id: Uuid::from_u128(TRUNC_ASSET),
+            },
+            source.as_bytes(),
+            true,
+            sink,
+            EngineLayout::new("InWorldz.Phlox"),
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert!(
+        matches!(started, RegionScriptOutcome::Started { sleep, .. } if sleep == 1.0),
+        "the refused send did not park on the pre-check's one second: {started:?}"
+    );
+
+    let mut all = Notes::default();
+    collect_into(&rx, &mut all, |notes| {
+        !notes.channel(0).is_empty() && !notes.channel(DEBUG_CHANNEL).is_empty()
+    });
+    assert_quiet(&rx);
+    assert_eq!(
+        all.texts(0),
+        vec![b"refused []".to_vec()],
+        "the refusal's empty text did not reach the script's cast"
+    );
+    // 29 command characters + 22 destination characters + 972 "a"
+    // characters: the cut ends the shout at 1023, inside the run.
+    let mut want = b"llSendRemoteData: Request to http://127.0.0.1:9100/".to_vec();
+    want.extend(std::iter::repeat(b'a').take(972));
+    assert_eq!(
+        all.texts(DEBUG_CHANNEL),
+        vec![want],
+        "the shout is not the pin's 1023-character cut"
+    );
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "the transport ran on the refusal path: the module's send was not gated"
+    );
+}
+
+/// The cut inside a surrogate pair: the emoji's high half lands on unit
+/// 1023 — the last unit the cut keeps (29 command characters + 22
+/// destination characters + 971 "a" characters are the 1022 units before
+/// it) — so the .NET string ends on the unpaired half and the wire's
+/// encoder writes U+FFFD for it: the three replacement bytes stand in for
+/// the half and the shout ends there (`cap_yengine_error`, executor.cpp).
+#[test]
+fn the_refusal_shout_replaces_a_cut_high_surrogate_with_the_replacement() {
+    let seen: Arc<Mutex<Vec<OutboundCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorder = Arc::clone(&seen);
+    let module = replay_module();
+    let http = ScriptHttp::new(HttpConfig::pin_defaults(0), &Dns::default())
+        .unwrap_or_else(|error| panic!("the pin-defaults HTTP module did not build: {error:?}"));
+    let door = Arc::new(SpyDoor {
+        inner: XmlRpcDoor::new(
+            Arc::clone(&module),
+            Dns::default(),
+            move |call: OutboundCall| {
+                recorder.lock().unwrap().push(call);
+                OutboundResult::Members(Vec::new())
+            },
+            Some(Arc::new(Mutex::new(http))),
+        ),
+        calls: Mutex::new(Vec::new()),
+    });
+    let frame = replay_frame(replay_part(SURR_PART, SURR_ITEM, SURR_ASSET));
+    frame
+        .set_remote_data_door(Some(Arc::clone(&door) as Arc<dyn RemoteDataDoor>))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    let dest = format!("http://127.0.0.1:9100/{}🚀", "a".repeat(971));
+    let source = format!(
+        "default {{\n    state_entry() {{\n        key sent = llSendRemoteData(\"meth\", \"{dest}\", 5, \"hello\");\n        llSay(0, \"refused [\" + (string)sent + \"]\");\n    }}\n}}"
+    );
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let started = frame
+        .start_region_script(
+            RegionScriptItem {
+                item_id: Uuid::from_u128(SURR_ITEM),
+                part_id: Uuid::from_u128(SURR_PART),
+                asset_id: Uuid::from_u128(SURR_ASSET),
+            },
+            source.as_bytes(),
+            true,
+            sink,
+            EngineLayout::new("InWorldz.Phlox"),
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert!(
+        matches!(started, RegionScriptOutcome::Started { sleep, .. } if sleep == 1.0),
+        "the refused send did not park on the pre-check's one second: {started:?}"
+    );
+
+    let mut all = Notes::default();
+    collect_into(&rx, &mut all, |notes| {
+        !notes.channel(0).is_empty() && !notes.channel(DEBUG_CHANNEL).is_empty()
+    });
+    assert_quiet(&rx);
+    assert_eq!(
+        all.texts(0),
+        vec![b"refused []".to_vec()],
+        "the refusal's empty text did not reach the script's cast"
+    );
+    // The 1022 units before the high half stay as the script wrote them,
+    // and the half itself rides as the encoder's replacement character.
+    let mut want = b"llSendRemoteData: Request to http://127.0.0.1:9100/".to_vec();
+    want.extend(std::iter::repeat(b'a').take(971));
+    want.extend_from_slice(&[0xef, 0xbf, 0xbd]);
+    assert_eq!(
+        all.texts(DEBUG_CHANNEL),
+        vec![want],
+        "the shout is not the pin's unpaired-half replacement"
+    );
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "the transport ran on the refusal path: the module's send was not gated"
     );
 }
