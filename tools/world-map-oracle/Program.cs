@@ -170,6 +170,32 @@ packets.Add(Send(Agent, "utf8-name", 0,
     [Square(0, 0, 256, 256, 13, Zero, "Étage région 🦊 ini")]));
 packets.Add(Send(Agent, "name-255", 0,
     [Square(0, 0, 256, 256, 13, Zero, new string('x', 255))]));
+// The name field's write limit is 254 bytes (Util.cs 2993, `dstlen =
+// maxdstlen - 1` for the 255 the call at LLClientView.cs 2167 passes), and
+// each width stops at its own bound: two bytes at 3016, a surrogate pair at
+// 3029, three at 3051. Every other recorded name is ASCII or short enough that
+// none of the three bounds has a capture, so these five put one at the limit.
+// 200 two-byte characters fill 254 bytes with 127 of them and stop (3016).
+packets.Add(Send(Agent, "wide-cut", 0,
+    [Square(0, 0, 256, 256, 13, Zero, new string('\u00C9', 200))]));
+// 253 ASCII bytes leave one byte of room and a two-byte character needs two, so
+// 3016 breaks and the field is 253 bytes and a terminator. A port that relies on
+// the loop's own bound writes the pair at 253 and runs past the 255-byte field.
+packets.Add(Send(Agent, "two-byte-at-the-edge", 0,
+    [Square(0, 0, 256, 256, 13, Zero, new string('n', 253) + "\u00C9 tail")]));
+// 100 three-byte characters fill 252 bytes with 84 and stop (3051). The bound is
+// one byte tighter than a port that reserves three bytes of room, and the
+// difference is a byte written past the field.
+packets.Add(Send(Agent, "triple-cut", 0,
+    [Square(0, 0, 256, 256, 13, Zero, new string('\u4E00', 100))]));
+// A surrogate pair needs four bytes and 3029 reserves three. At 250 bytes the
+// pair fits, the field ends at 254 with its terminator, and the tail is not
+// reached; at 252 it does not fit, 3029 breaks, and the pair is dropped whole
+// rather than written as a half.
+packets.Add(Send(Agent, "astral-fits", 0,
+    [Square(0, 0, 256, 256, 13, Zero, new string('\u00C9', 125) + "\uD83E\uDD8A tail")]));
+packets.Add(Send(Agent, "astral-cut", 0,
+    [Square(0, 0, 256, 256, 13, Zero, new string('\u00C9', 126) + "\uD83E\uDD8A tail")]));
 packets.Add(Send(Agent, "empty-name", 0, [Square(0, 0, 256, 256, 13, Zero, "")]));
 packets.Add(Send(Agent, "flags-masked", 0x10002,
     [Square(4096, 8192, 256, 256, 13, ParcelB, "Home")]));

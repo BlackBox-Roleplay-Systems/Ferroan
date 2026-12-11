@@ -57,7 +57,7 @@ field the copy reads cannot be mistaken for a field the port invented.
   [Q568](../../docs/found/Q568.md), so a Unicode space is a throw here and a plain
   `str::trim` would read the cell.
 
-`packets` — 19 `SendMapBlock` calls, each with the blocks it was given and the
+`packets` — 24 `SendMapBlock` calls, each with the blocks it was given and the
 datagrams that came back. `one-block` through `high-loc` cover the field order,
 the batch bound of ten (WorldMapModule.cs 1095-1099, so 9, 10 and 11 straddle
 it), the flag masking at 1084 and a cell at the top of the `u16` range. The
@@ -66,6 +66,21 @@ whole-batch Size decision at LLClientView.cs 2129-2141 has three cases:
 `SizeY` is 512, and `wide-sizes` with a wide region whose `SizeX` is 512 and no
 other region above 256. Neither term of `ut > 256` can be dropped without a
 recorded datagram changing. `zero-blocks` sends nothing at all.
+
+The five name-boundary cases are the name field's own write limit.
+`Util.osUTF8Getbytes` reads at most `maxdstlen - 1` code units and writes at
+most that many bytes, 254 for the 255 the call at LLClientView.cs 2167 passes
+(Util.cs 2993-2994), and each width stops at its own bound: two bytes at 3016,
+a surrogate pair at 3029, three at 3051. Every other recorded name is ASCII or
+short enough that none of the three bounds has a capture, so:
+
+| case | name | field | what it proves |
+| --- | --- | --- | --- |
+| `wide-cut` | 200 × U+00C9 | 254 bytes + terminator | 127 two-byte characters fill the room and the 128th stops at 3016 |
+| `two-byte-at-the-edge` | 253 × `n` + `É tail` | 253 bytes + terminator | one byte of room is not two, so the pair is dropped whole and the field does not run past 255 |
+| `triple-cut` | 100 × U+4E00 | 252 bytes + terminator | 84 three-byte characters fill the room and the 85th stops at 3051, one byte tighter than a port that reserves three |
+| `astral-fits` | 125 × U+00C9 + 🦊 + ` tail` | 254 bytes + terminator | a pair needs four bytes and 3029 reserves three, so at 250 it fits whole and the tail is not reached |
+| `astral-cut` | 126 × U+00C9 + 🦊 + ` tail` | 252 bytes + terminator | at 252 it does not fit, 3029 breaks, and the pair is dropped rather than written as a half |
 
 The last four are the payload cut. `LLUDPServer.MAXPAYLOAD` is 1200
 (LLUDPServer.cs 239) and the room a block has is that less the 31-byte header,

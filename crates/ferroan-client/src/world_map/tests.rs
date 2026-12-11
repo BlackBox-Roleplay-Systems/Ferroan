@@ -199,8 +199,8 @@ fn the_recording_is_from_pin10() {
 // ------------------------------------------------------------------- rows ----
 
 /// Every recorded block, for every flag, from the row the pin read back. The
-/// copy decides x, y, access and which image the flag names; the size pair is
-/// the region's own.
+/// copy decides x, y, access, the name and which image the flag names; the size
+/// pair is the region's own.
 #[test]
 fn every_recorded_row_copies_as_the_pin_copies() {
     let recorded = fixture("blocks.json");
@@ -256,6 +256,43 @@ fn every_recorded_row_copies_as_the_pin_copies() {
                     .expect("an image id"),
                 "{id} flag {flag} image"
             );
+            // `MapBlockFromGridRegion` writes the region's name into the block
+            // and cuts nothing (WorldMapModule.cs 1130); `SendMapBlock` cuts at
+            // the field (LLClientView.cs 2167). Ferroan cuts at the copy, so the
+            // recorded bytes are compared exactly where the name fits, and where
+            // it does not the cut is checked to be a prefix of the recording that
+            // ends on a character boundary.
+            let captured = unhex(block["name_hex"].as_str().expect("a name hex"));
+            assert_eq!(
+                captured.as_slice(),
+                block["name"].as_str().expect("a name").as_bytes(),
+                "{id} flag {flag}: the recording's two names disagree"
+            );
+            if captured.is_empty() {
+                // `ret > 0` gates the terminator (Util.cs 3063), so an empty
+                // name is an empty field with none.
+                assert!(made.name.is_empty(), "{id} flag {flag} name");
+            } else if captured.len() + 1 <= NAME_FIELD {
+                let mut expected = captured.clone();
+                expected.push(0);
+                assert_eq!(made.name, expected, "{id} flag {flag} name");
+            } else {
+                assert_eq!(made.name.len(), NAME_FIELD, "{id} flag {flag} name length");
+                assert_eq!(
+                    made.name[NAME_FIELD - 1],
+                    0,
+                    "{id} flag {flag} name terminator"
+                );
+                let body = &made.name[..NAME_FIELD - 1];
+                assert!(
+                    captured.starts_with(body),
+                    "{id} flag {flag}: the cut is not a prefix of the recording"
+                );
+                assert!(
+                    std::str::from_utf8(body).is_ok(),
+                    "{id} flag {flag}: the cut lands inside a character"
+                );
+            }
             // The copy never writes these, so `MapBlockData`'s zeros stay.
             assert_eq!(made.region_flags, 0, "{id} flag {flag} region flags");
             assert_eq!(made.water_height, 0, "{id} flag {flag} water");
