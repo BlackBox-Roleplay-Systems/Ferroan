@@ -84,7 +84,9 @@ impl UrlHost for ScriptUrlHost {
         let code = Uuid::new_v4();
         // The ll* path passes no options (`LSLSystemAPI.cs` 15401, 15409:
         // `RequestURL(..., null)`), so `allowXss` is absent; the os* names
-        // that copy an option string wait on Q418 (OSSL routing).
+        // take a `list options` argument and are P4.F3.9's deferred half —
+        // Q418's routing patch declares them, so they compile and answer
+        // its placeholder until that half binds them.
         let ask = UrlAsk {
             code,
             item: self.item,
