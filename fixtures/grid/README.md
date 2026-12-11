@@ -54,7 +54,7 @@ is the disagreement above.
 `null_grid_service_matches_the_pin` and `mysql_grid_service_matches_the_pin` in
 `crates/ferroan-services/tests/grid_service.rs` are the replay.
 
-`host-names.txt` is the host gate's recording: 453 `HOST` rows of
+`host-names.txt` is the host gate's recording: 457 `HOST` rows of
 `Uri.CheckHostName` on .NET 10.0.15, each the probe's label, the name as
 hex-encoded UTF-8, the answer and the name's UTF-16 length, under `RUNTIME`,
 `ENUM` and `ROWS` header lines. `the_accept_set_is_the_pins` in

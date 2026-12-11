@@ -12,7 +12,7 @@
 //     `dotnet_uri.rs` ports the same three for `new Uri`
 //   src/libraries/System.Private.Uri/src/System/UriHelper.cs (Unreserved)
 // The C# source is not copied. The probe that fixed the enum values and the
-// accept set is fixtures/grid/host-names.txt, its 453 recorded
+// accept set is fixtures/grid/host-names.txt, its 457 recorded
 // `Uri.CheckHostName` answers, and docs/found/Q29d.md.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -673,7 +673,7 @@ mod tests {
     /// `s_validChars` holds the full stop, so the two runs agree on the name
     /// and the strict answer arrives first. A name with a character outside
     /// the strict set still answers `None` here and leaves the IRI run its
-    /// work. The 453-row recording cannot see which branch a name answers
+    /// work. The 457-row recording cannot see which branch a name answers
     /// from, because both runs answer `Dns` for the same names, so the
     /// branches are asserted directly.
     #[test]
