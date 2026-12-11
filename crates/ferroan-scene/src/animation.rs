@@ -159,6 +159,11 @@ pub enum Movement {
     FallDown,
     /// Sitting on the ground. The animation is the presence's sit animation.
     SitGround,
+    /// Sitting on an object (`ScenePresence.IsSatOnObject`, `ParentID != 0`).
+    /// The animation is the presence's sit animation, which `HandleAgentSit`
+    /// resets to the part's `SitAnimation` or `"SIT"`
+    /// (`ScenePresence.cs` 3932–3936).
+    Sit,
 }
 
 impl Movement {
@@ -184,6 +189,7 @@ impl Movement {
             Self::Jump => "JUMP",
             Self::FallDown => "FALLDOWN",
             Self::SitGround => "SITGROUND",
+            Self::Sit => "SIT",
         }
     }
 }
@@ -514,6 +520,12 @@ fn clock_bits() -> i32 {
 pub struct Inputs {
     /// `SitGround`.
     pub sit_ground: bool,
+    /// `IsSatOnObject` (`ParentID != 0`, 1019), the first half of
+    /// `DetermineMovementAnimation`'s sit gate (277–283). The gate's second
+    /// half, `ParentUUID`, names the same sit; Ferroan's sit state stores the
+    /// part's uuid, so one flag answers both. A presence seated on an object
+    /// keeps the `SIT` movement animation whatever its control flags say.
+    pub sitting_on_object: bool,
     /// `AgentControlFlags`.
     pub control_flags: u32,
     /// `PhysicsActor`; none while sitting on the ground.
@@ -642,6 +654,16 @@ impl Animator {
         self.set_movement(Movement::Stand);
     }
 
+    /// `HandleAgentSit`'s pair (3932–3936): the sit animation resets to the
+    /// part's `SitAnimation` or `"SIT"`, then `SetMovementAnimations("SIT")`.
+    /// The part's own name is not stored in Ferroan's part model, so the reset
+    /// is always to `"SIT"`; a custom name arrives with the sit-flag scripting
+    /// row (docs/found/Q629.md).
+    pub fn sit_on_object(&mut self) {
+        self.sit_animation = "SIT";
+        self.set_movement(Movement::Sit);
+    }
+
     /// `SetMovementAnimations`.
     pub fn set_movement(&mut self, movement: Movement) -> bool {
         self.current = movement;
@@ -678,7 +700,9 @@ impl Animator {
     /// animation. A sequence number is taken whether or not the name is known.
     fn try_set_movement(&mut self, movement: Movement) -> bool {
         let name = match movement {
-            Movement::SitGround => self.sit_animation,
+            // `ScenePresenceAnimator.cs` 227–229: `"SIT"` and `"SITGROUND"`
+            // both translate to the presence's sit animation.
+            Movement::Sit | Movement::SitGround => self.sit_animation,
             other => other.name(),
         };
         let sequence = self.sequence.next();
@@ -731,6 +755,14 @@ impl Animator {
             self.jumping = false;
             self.falling = false;
             return (Movement::SitGround, false);
+        }
+        // `ScenePresenceAnimator.cs` 277–283: seated on an object, the
+        // movement animation stays `SIT` whatever the control flags say.
+        if inputs.sitting_on_object {
+            self.state = MOTION_SITTED;
+            self.jumping = false;
+            self.falling = false;
+            return (Movement::Sit, false);
         }
 
         let flags = inputs.control_flags;
@@ -931,6 +963,7 @@ mod tests {
     fn ground(control_flags: u32, now_ms: i64) -> Inputs {
         Inputs {
             sit_ground: false,
+            sitting_on_object: false,
             control_flags,
             actor: Some(Actor {
                 flying: false,

@@ -2,8 +2,9 @@
 
 The output of [tools/npc-oracle](../../tools/npc-oracle/README.md) on Pin10
 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: the configuration verdicts Q627
-compares against, and the create, appearance and delete verdicts Q628 compares
-against. The stack is .NET 10 (no patch recorded, see below), Nini
+compares against, the create, appearance and delete verdicts Q628 compares
+against, and the move, sit and stand verdicts Q629 compares against. The stack
+is .NET 10 (no patch recorded, see below), Nini
 0.9.2.16 and OpenMetaverse 1.2.9; the first lines of every file here record the
 pin, the two packages and the sender.
 
@@ -51,8 +52,9 @@ off five lines, and the boundary pair at each of the two caps is what tells a `>
 from a `>=`.
 
 `digest.txt` is the lowercase hex SHA-256 of `config.txt`'s text plus a
-newline, and `create-digest.txt` the same of `create.txt`. The fixtures record
-no runtime line on purpose: neither a Nini read nor the module's field
+newline, `create-digest.txt` the same of `create.txt` and
+`move-sit-stand-digest.txt` the same of `move-sit-stand.txt`. The fixtures
+record no runtime line on purpose: neither a Nini read nor the module's field
 assignment nor a create verdict consults a runtime table, so a .NET 10 patch
 change alters no byte and `verify` stays green across one. The run is
 reproducible — two runs over the same pin write identical bytes, and regenerating
@@ -82,6 +84,18 @@ pinned look chain is cited and its constants recorded in
 [DECISIONS.md](../../docs/DECISIONS.md) (D193), and the scene tests pin the
 constant and the formula's f32 result themselves.
 
+`move-sit-stand.txt` is Q629's: sixteen scenarios that run the pinned
+`MoveToTarget` (246–266), `Sit` (329–340) and `Stand` (364–375) over the Q628
+doubles and record the module's own verdicts — the record check, the presence
+check and the `IsSatOnObject || SitGround` refusal, each single-flag case apart
+so the disjunction is told from a conjunction; the four arguments the presence
+move is handed, each on its own line and with two mixed cases so a swapped pair
+cannot match; the zero offset the sit passes; and the three answers. The
+presence-level half of the row is not here: `ScenePresence.cs` is not compiled,
+so the clamp, the terrain lift, the fly rule, the sit pose and the stand pose
+are ported constants cited in the scene tests, as
+[DECISIONS.md](../../docs/DECISIONS.md) (D193) records.
+
 The Rust side compares against these files, never a Ferroan round trip:
 `npc_verdicts_match_the_npc_oracle` in `crates/ferroan-region/src/config.rs`
 runs every resolvable section through the `[NPC]` resolver and compares
@@ -93,11 +107,15 @@ is the one variant it skips, so nothing the pin recorded goes unchecked.
 `create_verdicts_match_the_create_oracle`,
 `set_appearance_verdicts_match_the_create_oracle` and
 `delete_verdicts_match_the_create_oracle` in `crates/ferroan-scene/src/frame.rs`
-run all sixteen scenarios through the Ferroan doors and compare every recorded
+run their sixteen scenarios through the Ferroan doors and compare every recorded
 verdict that has a counterpart; the keys without one — the four log-wording
 lines, the object-identity appearance verdicts, and the pin's movement and
-module-call counts — are skipped with the reasons recorded at the tests. The frame-side behaviour the fixtures cannot show (the
+module-call counts — are skipped with the reasons recorded at the tests.
+`move_sit_stand_verdicts_match_the_move_sit_stand_oracle` does the same for
+`move-sit-stand.txt`. The frame-side behaviour the fixtures cannot show (the
 seat with no viewer circuit, the module-off refusal, the bounds and the
-attachments door order) is in `crates/ferroan-scene/src/frame.rs`. The findings
-these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md) and
-[docs/found/Q628.md](../../docs/found/Q628.md).
+attachments door order, and the sit and stand poses) is in
+`crates/ferroan-scene/src/frame.rs`. The findings these rows recorded are
+[docs/found/Q627.md](../../docs/found/Q627.md),
+[docs/found/Q628.md](../../docs/found/Q628.md) and
+[docs/found/Q629.md](../../docs/found/Q629.md).

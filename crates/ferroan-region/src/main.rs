@@ -2504,6 +2504,7 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         position: full.position,
                         velocity: full.velocity,
                         rotation: full.rotation,
+                        parent_id: full.parent_id,
                     };
                     out.push(ferroan_client::AvatarPacket::Full(wire.live_update(
                         self.region_handle,

@@ -141,7 +141,7 @@ const MOVE_GAP_MS: f64 = 20.0;
 const FORCE_GAP_MS: f64 = 500.0;
 const STOP_HOLD_MS: i64 = 250;
 /// `AgentControlNormalVel`.
-const NORMAL_SPEED: f32 = 4.096;
+pub(crate) const NORMAL_SPEED: f32 = 4.096;
 /// `AgentControlMidVel`.
 const MID_SPEED: f32 = 0.6 * 4.096;
 /// `AgentControlStopSlowVel`.
@@ -273,6 +273,52 @@ struct Filter {
     camera_up: [f32; 3],
 }
 
+/// The state a presence carries while it sits on an object (Q629):
+/// `ScenePresence.ParentPart`, `ParentID` and the group-local `m_pos` the
+/// `AbsolutePosition` getter recomposes the world position from
+/// (`ScenePresence.cs` 784–823, 1019). `None` is `ParentID == 0`, which
+/// `IsSatOnObject` reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SitSeat {
+    /// The part's uuid, `ParentPart.UUID` — what the already-sitting-here
+    /// check at 3586–3588 compares against the part the request names.
+    pub part: Uuid,
+    /// `ParentID` (`part.LocalId`, 3924): the occupancy key `AddSittingAvatar`
+    /// wrote and `RemoveSittingAvatar` clears (5863–5875, 5892–5901), and what
+    /// `IsSatOnObject` tests non-zero.
+    pub local_id: u32,
+    /// `ParentPart.ParentGroup.LocalId`: the seat group's root local id, the
+    /// avatar block's `ParentID` field (`LLClientView.cs` 7537–7539,
+    /// `SceneObjectGroup.cs` 2026–2029 — a group's local id is its root's).
+    pub group_local_id: u32,
+    /// `m_pos` while seated: the offset from the group root with the root's
+    /// rotation left out. The world position is the root's position plus this
+    /// turned by the root's rotation (812–819), which is what the pose keeps.
+    pub offset: [f32; 3],
+}
+
+/// `ScenePresence`'s move-to-target state (Q629): `m_moveToPositionTarget` and
+/// `m_moveToSpeed` (450–462), present standing for `m_movingToTarget`. The
+/// per-tick continuation that reads them (`ScenePresence.Update`,
+/// 4088–4094) waits on the Phase 3 character plan; what this row delivers is
+/// the synchronous half of `MoveToTarget` (3229–3306).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MoveToTarget {
+    /// `m_moveToPositionTarget` after the extent clamp and the terrain lift
+    /// (3244–3260).
+    pub target: [f32; 3],
+    /// `m_moveToSpeed`: `AgentControlNormalVel * m_speedModifier` (1143–1152),
+    /// the `tau < 0` branch the module's call takes (3296).
+    pub speed: f32,
+    /// `LandAtTarget` (469): `landAtTarget && shouldfly` (3271), which the
+    /// stop branch reads to land the flyer on the target (3105–3115).
+    pub land_at_target: bool,
+}
+
+/// `m_sitAvatarHeight`'s field initial (`ScenePresence.cs` 370), which stands
+/// until a sit reads the physics actor's size (3500–3501).
+const SIT_AVATAR_HEIGHT: f32 = 2.0;
+
 #[derive(Clone, Debug)]
 pub(crate) struct Body {
     motion: Motion,
@@ -284,8 +330,20 @@ pub(crate) struct Body {
     physics_velocity: [f32; 3],
     /// Ground contact from the last kinematic step. A fresh actor is not colliding.
     colliding: bool,
-    /// No physics actor: sitting on the ground. Later updates skip the command.
+    /// No physics actor: sitting on the ground or on an object. Later updates
+    /// skip the command, and [`Body::flying`] reads false while it stands.
     seated: bool,
+    /// `ScenePresence.ParentPart`/`ParentID`/`m_pos` while the presence sits on
+    /// an object (Q629). `IsSatOnObject` reads it (1019); the avatar
+    /// block's `ParentID` field and its unflattened rotation ride with it.
+    sit: Option<SitSeat>,
+    /// `m_moveToPositionTarget`/`m_moveToSpeed` while `m_movingToTarget`
+    /// stands (Q629).
+    move_to: Option<MoveToTarget>,
+    /// `m_sitAvatarHeight` (370): the initial until a sit reads the physics
+    /// actor's size (3500–3501), and half of it plus 0.1 is the zero
+    /// `StandOffset` stand adjustment (3386).
+    sit_avatar_height: f32,
     /// Away in another region. The record stays. The tick does not move it.
     child: bool,
     /// False until the arrival packet has sampled the pose. The tick does not
@@ -353,6 +411,9 @@ impl Body {
             physics_velocity: [0.0, 0.0, 0.0],
             colliding: false,
             seated: false,
+            sit: None,
+            move_to: None,
+            sit_avatar_height: SIT_AVATAR_HEIGHT,
             child: false,
             // Direct steps in tests have an actor. A login pose holds it.
             actor: true,
@@ -404,6 +465,7 @@ impl Body {
         });
         Inputs {
             sit_ground: self.motion.sit_ground,
+            sitting_on_object: self.sit.is_some(),
             control_flags: self.motion.control_flags,
             actor,
             stop_active: self.motion.stop_active,
@@ -474,8 +536,11 @@ impl Body {
         self.colliding = false;
     }
 
-    /// `StandUp`: a ground sitter gets a new actor, not flying and not yet
-    /// colliding. `STAND` is set either way.
+    /// `StandUp`: a sitter gets a new actor, not flying and not yet colliding.
+    /// `STAND` is set either way. The on-object seat goes with it — `ParentID`
+    /// and `ParentPart` clear (3358–3359) — while the standing pose, the
+    /// occupancy and the packets are the caller's, which holds the part the
+    /// seat named.
     pub(crate) fn stand_up(&mut self) {
         if self.seated {
             self.motion.flying = false;
@@ -483,12 +548,192 @@ impl Body {
         }
         self.motion.sit_ground = false;
         self.seated = false;
+        self.sit = None;
         self.animator.stand_up();
     }
 
-    /// `IsSitting`: on the ground here; nothing sits on an object yet.
+    /// `IsSitting` (1020): on the ground or on an object.
     pub(crate) fn is_sitting(&self) -> bool {
-        self.motion.sit_ground
+        self.motion.sit_ground || self.sit.is_some()
+    }
+
+    /// `IsSatOnObject` (1019): the seat the presence sits on, or `None`.
+    pub(crate) fn sitting_on(&self) -> Option<&SitSeat> {
+        self.sit.as_ref()
+    }
+
+    /// `m_sitAvatarHeight` (370), which `StandUp` reads for the zero
+    /// `StandOffset` stand adjustment (3386).
+    pub(crate) fn sit_avatar_height(&self) -> f32 {
+        self.sit_avatar_height
+    }
+
+    /// `SendSitResponse`'s actor read (3500–3501): the avatar box's half height
+    /// when the presence has a physics actor, the field initial when it does
+    /// not. Ferroan's stand-in box is `walk::AVATAR_SIZE_Z` tall and the pin's
+    /// Jolt avatar default is the same 2.1 (`JoltCharacter.cs` 129).
+    pub(crate) fn sample_sit_avatar_height(&mut self) {
+        if self.actor {
+            self.sit_avatar_height = crate::walk::AVATAR_SIZE_Z * 0.5;
+        }
+    }
+
+    /// `HandleAgentSit`'s seat write (3922–3924): the part, its group's root
+    /// local id and the group-local `m_pos`.
+    pub(crate) fn set_sit(&mut self, seat: SitSeat) {
+        self.sit = Some(seat);
+    }
+
+    /// `Velocity = Vector3.Zero` and `m_AngularVelocity = Vector3.Zero`
+    /// (3525–3526, 3926–3927): the target the physics reads, the velocity the
+    /// tick integrates and the angular velocity the packet filter keeps. The
+    /// pose's own velocity is the caller's, as `m_velocity` is the pin's and
+    /// the packet reads it (`LLClientView.cs` 7530).
+    pub(crate) fn zero_velocities(&mut self) {
+        self.motion.target_velocity = [0.0, 0.0, 0.0];
+        self.physics_velocity = [0.0, 0.0, 0.0];
+        self.motion.angular_velocity = [0.0, 0.0, 0.0];
+    }
+
+    /// `HandleAgentSit`'s animation pair (3931–3936 →
+    /// `ScenePresenceAnimator.cs` 605–612, 227–240): the sit animation resets
+    /// and `SetMovementAnimations("SIT")` plays it, which owes a pack.
+    pub(crate) fn sit_on_object(&mut self) {
+        self.animator.sit_on_object();
+    }
+
+    /// `HandleMoveToTargetUpdate` (`ScenePresence.cs` 3077–3210), the call
+    /// `MoveToTarget` makes synchronously at 3304 with a tolerance of 0.5 and
+    /// the one `ScenePresence.Update` makes per tick at 4088–4094 (that
+    /// continuation waits on the Phase 3 character plan). The answer is the
+    /// pin's `updated` together with the `agent_control_v3` it writes when that
+    /// stands; `None` is the close-enough branch, which snaps the pose onto the
+    /// target, ends the move and answers false.
+    ///
+    /// `AbsolutePosition` is the pose: the pin's getter reads the physics
+    /// actor's position into `m_pos` first (788–790), and Ferroan's tick
+    /// integrates the pose as the actor, so both reads are the same one.
+    pub(crate) fn handle_move_to_target_update(
+        &mut self,
+        pose: &mut Presence,
+        tolerance: f32,
+        frame_time: f32,
+        now_ms: u64,
+    ) -> Option<[f32; 3]> {
+        let move_to = self.move_to?;
+        let mut target = move_to.target;
+        let mut speed = move_to.speed;
+        let local = [
+            target[0] - pose.position[0],
+            target[1] - pose.position[1],
+            target[2] - pose.position[2],
+        ];
+        // The square of the XY distance (3090–3093); the commented-out flying
+        // variant is not the one this pin takes.
+        let mut distance = local[0] * local[0] + local[1] * local[1];
+        if distance <= tolerance * tolerance {
+            // Close enough (3100–3126): stop, land a flyer told to, put the
+            // pose on the target, and end the move.
+            pose.velocity = [0.0, 0.0, 0.0];
+            self.motion.target_velocity = [0.0, 0.0, 0.0];
+            self.physics_velocity = [0.0, 0.0, 0.0];
+            if self.flying() && move_to.land_at_target {
+                self.set_flying(false);
+                // "A horrible hack" (3108–3116): the pin writes the contact
+                // five times so the actor reads as landed rather than
+                // overshooting. One write says the same here.
+                self.colliding = true;
+            } else if !self.flying() {
+                target[2] = pose.position[2];
+            }
+            pose.position = target;
+            self.reset_move_to_target(now_ms);
+            return None;
+        }
+        if self.flying() && !move_to.land_at_target {
+            // A flyer under way measures the 3D distance (3128–3129).
+            distance = local[0] * local[0] + local[1] * local[1] + local[2] * local[2];
+        }
+        if speed > 0.0 && distance <= speed * speed * frame_time * frame_time {
+            // Slow to cover the last stretch inside one frame (3131–3133).
+            speed = distance.sqrt() / frame_time;
+        }
+        // Face the target by half the yaw, turn the vector into the avatar
+        // frame, flatten it on the ground and normalise (3143–3149).
+        let angle = 0.5 * local[1].atan2(local[0]);
+        let rotation = [0.0, 0.0, angle.sin(), angle.cos()];
+        // `Rotation`'s setter keeps the previous value for one that is not
+        // usable (`ScenePresence.cs` 958–968); a yaw from `atan2` always is.
+        if usable_rotation(rotation) {
+            self.motion.body_rotation = rotation;
+            pose.rotation = rotation;
+        }
+        // `Quaternion.Inverse` of that unit yaw is its conjugate: the pin
+        // divides by the squared norm, and the normalise below cancels the
+        // scale that division leaves.
+        let mut local = rotate_by_quat(local, [0.0, 0.0, -angle.sin(), angle.cos()]);
+        if !self.flying() {
+            local[2] = 0.0;
+        }
+        normalize_in(&mut local);
+        // The direction flags (3173–3185) in the pin's avatar frame: +X
+        // forward, +Y left.
+        let mut flags = 0_u32;
+        if local[0] < 0.0 {
+            flags = CONTROL_AT_NEG;
+        } else if local[0] > 0.0 {
+            flags = CONTROL_AT_POS;
+        }
+        if local[1] > 0.0 {
+            flags |= CONTROL_LEFT_POS;
+        } else if local[1] < 0.0 {
+            flags |= CONTROL_LEFT_NEG;
+        }
+        let mut updated = local[2] != 0.0;
+        updated |= flags != 0;
+        let without_direction = !NORM_MASK;
+        self.motion.movement_flags = (self.motion.movement_flags & without_direction) | flags;
+        self.motion.control_flags = (self.motion.control_flags & without_direction) | flags;
+        pose.control_flags = self.motion.control_flags;
+        self.move_to = Some(MoveToTarget {
+            target,
+            speed,
+            land_at_target: move_to.land_at_target,
+        });
+        updated.then_some(local)
+    }
+
+    /// The move-to-target state (Q629), or `None` for `m_movingToTarget` false.
+    pub(crate) fn move_to(&self) -> Option<&MoveToTarget> {
+        self.move_to.as_ref()
+    }
+
+    /// `MoveToTarget`'s state writes (3296–3300): the target and the speed,
+    /// with `m_delayedStop` back at −1 (3231) as the method's first statement.
+    pub(crate) fn set_move_to_target(&mut self, target: [f32; 3], speed: f32, land: bool) {
+        self.move_to = Some(MoveToTarget {
+            target,
+            speed,
+            land_at_target: land,
+        });
+        self.motion.delayed_stop_ms = -1;
+    }
+
+    /// `ResetMoveToTarget` (3311–3328): the target goes and the speed drops to
+    /// the pin's −1 with it, the control flags clear, and the animator settles
+    /// on the resting state. The comment at 3321–3324 is the pin's own: the
+    /// flag matters because an NPC has no client that would reset it.
+    pub(crate) fn reset_move_to_target(&mut self, now_ms: u64) {
+        self.move_to = None;
+        self.motion.control_flags = 0;
+        self.animate(now_ms);
+    }
+
+    /// `Flying`'s setter (328–336), which writes the actor. Ferroan holds the
+    /// flag on the body and [`Self::flying`] gates it on the actor as the
+    /// pin's getter does.
+    pub(crate) fn set_flying(&mut self, flying: bool) {
+        self.motion.flying = flying;
     }
 
     /// The physics actor. A view child has none. A login hold also has none
@@ -822,6 +1067,38 @@ impl Body {
             }
         } else if self.colliding
             && (self.motion.control_flags & CONTROL_UP_POS != 0 || direc[2] < 0.0)
+        {
+            direc[2] = 0.0;
+        }
+        self.motion.target_velocity = direc;
+        self.physics_velocity = direc;
+        self.animate(now_ms);
+    }
+
+    /// `AddNewMovement` on the move-to-target path (`ScenePresence.cs`
+    /// 3997–4060), which `MoveToTarget` runs once synchronously (3304–3305)
+    /// and `ScenePresence.Update` runs per tick (4088–4094 — that continuation
+    /// waits on the Phase 3 character plan). Two differences from the viewer
+    /// path above: an NPC keeps the rotation's X and Y, the flattening gate at
+    /// 4005–4011 reading `!Flying && !IsNPC`, and the speed is `m_moveToSpeed`
+    /// rather than the control speed, `notmvtrgt` being false while the target
+    /// stands (4019–4024). That also leaves the flying branch's landing
+    /// zeroing and four-fold scale (4036–4046) and the jump reinforcement
+    /// (4048–4053) out; of the three branches only a downward result on the
+    /// surface still writes (4054–4055).
+    pub(crate) fn add_move_to_target_movement(&mut self, control: [f32; 3], now_ms: u64) {
+        self.motion.delayed_stop_ms = -1;
+        let mut direc = rotate_by_quat(control, self.motion.body_rotation);
+        normalize_in(&mut direc);
+        if control[2] == 0.0 && !self.flying() {
+            direc[2] = 0.0;
+        }
+        let speed = self.move_to.as_ref().map_or(0.0, |move_to| move_to.speed);
+        direc = scale3(direc, speed);
+        if self.animator.state() != MOTION_FALLING
+            && !self.flying()
+            && self.colliding
+            && direc[2] < 0.0
         {
             direc[2] = 0.0;
         }

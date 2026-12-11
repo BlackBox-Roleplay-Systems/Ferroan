@@ -27,6 +27,15 @@ oracle does not record the arrival's look and turn: the pinned
 `ScenePresence.cs` is not compiled here, and [DECISIONS.md](../../docs/DECISIONS.md)
 D193 records the cited constants instead.
 
+Q629 adds the third fixture, `move-sit-stand.txt`: sixteen scenarios that run
+the pinned `MoveToTarget` (246–266), `Sit` (329–340) and `Stand` (364–375) over
+the same doubles, and record the module's own verdicts — the two lookups and
+the seated/ground-sitting refusal, the arguments the presence move is handed,
+the zero offset the sit passes, and the three answers. The presence-level half
+of the row is not recorded here: `ScenePresence.cs` is not compiled, so the
+clamp, the terrain lift, the fly rule, the sit pose and the stand pose are
+ported constants cited in the tests, as D193 records.
+
 It is not part of `cargo xtask check`. Set `FERROAN_REF` to the absolute
 reference root:
 
@@ -35,9 +44,10 @@ FERROAN_REF=/abs/path/to/reference-root cargo xtask npc-oracle verify
 FERROAN_REF=/abs/path/to/reference-root cargo xtask npc-oracle generate
 ```
 
-`generate` rewrites `fixtures/npc/config.txt` and its `digest.txt`, and
-`fixtures/npc/create.txt` and its `create-digest.txt`; `verify`
-regenerates both into memory, compares each byte for byte, names the first
+`generate` rewrites `fixtures/npc/config.txt` and its `digest.txt`,
+`fixtures/npc/create.txt` and its `create-digest.txt`, and
+`fixtures/npc/move-sit-stand.txt` and its `move-sit-stand-digest.txt`; `verify`
+regenerates all three into memory, compares each byte for byte, names the first
 differing line, and then checks each digest. The run is reproducible: two runs
 over the same pin write identical bytes. The fixtures record the pin, Nini
 0.9.2.16 and OpenMetaverse 1.2.9 but deliberately **no runtime line** — neither
@@ -180,3 +190,15 @@ appearance changes and five deletes:
 `delete_verdicts_match_the_create_oracle` in `crates/ferroan-scene/src/frame.rs`
 run every scenario through the Ferroan doors and compare every recorded verdict
 that has a counterpart; the skips and their reasons are at the tests.
+
+`move_sit_stand_verdicts_match_the_move_sit_stand_oracle` in
+`crates/ferroan-scene/src/frame.rs` runs all sixteen Q629 scenarios through the
+Ferroan doors and compares every recorded verdict that has a counterpart. The
+keys without one are skipped with the reasons recorded at the test: `no_fly`
+and `land_at_target`, which the doubled presence echoes as arguments while
+Ferroan's presence applies the pin's fly rule to them; `avatar_is_record` and
+`avatar_not_first`, reference equality between the pin's `NPCAvatar`
+instances; `agent_matches` and `part_matches`, whose scenario names a part no
+scene holds; the four zero-offset lines, structural in Ferroan's door because
+`npc_sit` takes no offset; and `sit_calls` and `stand_calls`, call counts the
+doubled presence keeps and a door with no tally of has.

@@ -69,8 +69,7 @@ use ferroan_diag::{Kind, OBJECT_MEDIA_LLSD, REGION_OBJECTS, refuse};
 use crate::PhysicsInertia;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::motion::rotate_by_quat;
-#[cfg(test)]
-use crate::obb::rotate_vec;
+use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleLimits};
 use crate::objects::MAX_REGION_OBJECTS;
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
@@ -804,6 +803,105 @@ pub(crate) struct PartFacts {
     /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`). The setter is the
     /// only writer, and a group restored from the store never calls it.
     pub attachment: bool,
+}
+
+/// What the NPC sit paths read from the part a sit names (Q629): the columns
+/// of `SceneObjectPart` and of its group that `FindNextAvailableSitTarget`
+/// (`ScenePresence.cs` 3438–3481), `PhysicsSit` (3672–3701),
+/// `SendSitResponse` (3483–3567), `HandleAgentSit` (3795–3941) and `StandUp`
+/// (3334–3436) read at Pin10.
+///
+/// The read is a copy, not the admitted `Arc`: an admitted group is shared with
+/// the simulation service, so a write would copy every group in the region per
+/// sit, as [docs/found/Q608.md](../../../docs/found/Q608.md) records for the
+/// media read. The sit paths write nothing here either — the occupancy a sit
+/// leaves rides the scene, not the part, as `AddSittingAvatar`'s
+/// `SitTargetAvatar` write (5863–5875) does in the pin.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SitFacts {
+    /// `part.LocalId` (1619's neighbour), the occupancy key and what
+    /// `m_requestedSitTargetID` carries (3560).
+    pub local_id: u32,
+    /// `part.UUID`, which the already-sitting-here check compares (3586–3588).
+    pub uuid: Uuid,
+    /// `part.IsRoot` (144–147): the reference equality with the group root.
+    pub is_root: bool,
+    /// `part.LinkNum`, the `LinkNum < 2` fast path of the linkset walk
+    /// (3465–3467).
+    pub link_num: i32,
+    /// `part.IsSitTargetSet` (159–172).
+    pub sit_target_set: bool,
+    /// `part.SitTargetPosition` (1403–1414), raw and unrotated.
+    pub sit_target_position: [f32; 3],
+    /// `part.SitTargetOrientation` (1390–1401).
+    pub sit_target_rotation: [f32; 4],
+    /// `part.SitActiveRange` (1469): negative refuses, above `1e-5` bounds the
+    /// sit distance (3489–3498).
+    pub sit_active_range: f32,
+    /// `part.StandOffset`, which picks `StandUp`'s two pose paths (3368–3412).
+    pub stand_offset: [f32; 3],
+    /// `part.ScriptedSitOnly`, which a manual sit refuses (3579–3583) and the
+    /// linkset walk skips (3459–3460).
+    pub scripted_sit_only: bool,
+    /// `part.PhysicsShapeType` (1929–1947), which `PhysicsSit`'s no-actor
+    /// branch compares against `PhysShapeType.none` = 1 (3683–3685).
+    pub physics_shape_type: u8,
+    /// `part.AbsolutePosition` (1367–1374), the world position: the root's
+    /// group position, and a child's group position plus its offset turned by
+    /// the root rotation. `part.GetWorldPosition()` (2747–2753) is the same
+    /// read, which `StandUp`'s stand-offset path takes at 3390.
+    pub position: [f32; 3],
+    /// `part.GroupPosition` (873–897): the group's position, the root's own for
+    /// a root and the root's for a child. The no-sit-target pose subtracts it
+    /// from `m_pos` (3919).
+    pub group_position: [f32; 3],
+    /// `part.OffsetPosition` (933–936), added to the pose at 3909.
+    pub offset: [f32; 3],
+    /// `part.RotationOffset` (997–1010), which turns a child's pose (3905–3906).
+    pub rotation: [f32; 4],
+    /// `part.GetWorldRotation()` (2760–2765), the stand-offset path's rotation
+    /// base (3392).
+    pub world_rotation: [f32; 4],
+    /// `part.ParentGroup.IsAttachment`, which `HandleAgentSit` refuses
+    /// (3808–3815) and `PhysicsSit` refuses (3672–3673). [`Self::describe`]
+    /// answers false for every part Ferroan holds — `ObjectAdd` never sets the
+    /// flag and a group restored from the store never calls its setter — so the
+    /// refusal stands unread until the attachments rows (P2.13a–g, Q571) rez
+    /// one.
+    pub attachment: bool,
+    /// `part.ParentGroup.LocalId` (2026–2029): the root's local id, which the
+    /// avatar block's `ParentID` field carries (`LLClientView.cs` 7537–7539).
+    pub group_local_id: u32,
+    /// `part.ParentGroup.RootPart.RotationOffset` (3361), the stand rotation
+    /// base (3362), and the seated world position the `AbsolutePosition`
+    /// getter recomposes from it (812–819).
+    pub root_rotation: [f32; 4],
+    /// `part.ParentGroup.AbsolutePosition` (3362) — `SceneObjectGroup.cs`
+    /// 931–934: the root's group position.
+    pub group_absolute: [f32; 3],
+    /// `part.ParentGroup.Parts` (695–699), root first: the linkset walk at
+    /// 3451–3480 and `ScriptedSitOnlyRefusesManualSit` (3636–3647).
+    pub group: Vec<GroupSitFacts>,
+}
+
+/// One member of the group walk `FindNextAvailableSitTarget` and
+/// `ScriptedSitOnlyRefusesManualSit` scan (`ScenePresence.cs` 3451–3480,
+/// 3636–3647).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GroupSitFacts {
+    /// `LocalId`, the key `SitTargetAvatar` is stored under (5863–5875), so
+    /// the walk can read the occupancy of every member it scans.
+    pub local_id: u32,
+    /// `UUID`, what a walk answers when this member wins (3468, 3480).
+    pub uuid: Uuid,
+    /// `LinkNum` (3465).
+    pub link_num: i32,
+    /// `IsSitTargetSet` (3461).
+    pub sit_target_set: bool,
+    /// `ScriptedSitOnly` (3459–3460), which a manual sit skips.
+    pub scripted_sit_only: bool,
+    /// `SitActiveRange` (3461), which an available target must not refuse.
+    pub sit_active_range: f32,
 }
 
 /// One part's stored media, as the `ObjectMedia` capability get reads it
@@ -1603,7 +1701,11 @@ impl StoredScene {
     /// for each store position, the runtime linkset's live parts in link
     /// order for a member (Q71), or the rezzed prim alone. A hidden or
     /// unknown address is absent.
-    #[cfg(test)]
+    ///
+    /// The sit walk reads it (Q629): `FindNextAvailableSitTarget` scans
+    /// `ParentGroup.Parts` (`ScenePresence.cs` 3451–3480) and
+    /// `ScriptedSitOnlyRefusesManualSit` the same array (3636–3647), so a
+    /// group is enumerated per sit rather than per viewer update.
     fn group_parts(&self, local_id: u32) -> Option<(Arc<ObjectPart>, Vec<Arc<ObjectPart>>)> {
         if self.hidden(local_id) {
             return None;
@@ -1892,6 +1994,94 @@ impl StoredScene {
             .values()
             .find(|prim| prim.part.uuid == uuid)
             .map(|prim| prim.part.local_id)
+    }
+
+    /// What the NPC sit paths read from the part a sit names (Q629), as
+    /// [`SitFacts`]. `None` is the pin's missing part: `Scene.GetSceneObjectPart`
+    /// (3575) answers null and `HandleAgentRequestSit` returns at 3576,
+    /// so an unknown uuid, a removed part and a group the store no longer holds
+    /// all refuse the sit without a word.
+    pub(crate) fn sit_facts(&self, uuid: Uuid) -> Option<SitFacts> {
+        // The uuid resolution, as `media_facts` (1990ff) reads it: the stored
+        // map first, the runtime layer second. `describe` refuses a removed
+        // part (1848–1850) and answers the group root for either layer.
+        let local_id = match self.by_uuid.get(&uuid) {
+            Some(local_id) => *local_id,
+            None => {
+                let runtime = self.runtime();
+                runtime
+                    .parts
+                    .values()
+                    .find(|prim| prim.part.uuid == uuid)?
+                    .part
+                    .local_id
+            }
+        };
+        let facts = self.describe(local_id)?;
+        let part = self.live_part(local_id)?;
+        let root = self.live_part(facts.root_local_id)?;
+        let (_, group) = self.group_parts(local_id)?;
+        let is_root = root.local_id == part.local_id;
+        // `SceneObjectPart.AbsolutePosition` (1367–1374), the read
+        // `GetWorldPosition` (2747–2755) gives and `StandUp` takes at 3397.
+        let position = if is_root {
+            part.group_position
+        } else {
+            let turned = rotate_vec(part.offset, root.rotation);
+            [
+                root.group_position[0] + turned[0],
+                root.group_position[1] + turned[1],
+                root.group_position[2] + turned[2],
+            ]
+        };
+        // `GetWorldRotation` (2760–2765): a root's own offset rotation, a
+        // child's turned by the root's.
+        let world_rotation = if is_root {
+            part.rotation
+        } else {
+            quat_mul(root.rotation, part.rotation)
+        };
+        // `GroupPosition` (873–897): the root's own for a root, the root's for
+        // a child, and the physics actor's position overrides both when one is
+        // held — Ferroan's parts hold none.
+        let group_position = if is_root {
+            part.group_position
+        } else {
+            root.group_position
+        };
+        Some(SitFacts {
+            local_id: part.local_id,
+            uuid: part.uuid,
+            is_root,
+            link_num: part.link_num,
+            sit_target_set: part.sit_target_active,
+            sit_target_position: part.sit_target_position,
+            sit_target_rotation: part.sit_target_rotation,
+            sit_active_range: part.sit_active_range,
+            stand_offset: part.stand_offset,
+            scripted_sit_only: part.scripted_sit_only,
+            physics_shape_type: part.physics_shape_type,
+            position,
+            group_position,
+            offset: part.offset,
+            rotation: part.rotation,
+            world_rotation,
+            attachment: facts.attachment,
+            group_local_id: root.local_id,
+            root_rotation: root.rotation,
+            group_absolute: root.group_position,
+            group: group
+                .iter()
+                .map(|member| GroupSitFacts {
+                    local_id: member.local_id,
+                    uuid: member.uuid,
+                    link_num: member.link_num,
+                    sit_target_set: member.sit_target_active,
+                    scripted_sit_only: member.scripted_sit_only,
+                    sit_active_range: member.sit_active_range,
+                })
+                .collect(),
+        })
     }
 
     /// What `MoapModule.HandleObjectMediaRequest` reads from one part

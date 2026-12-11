@@ -5273,6 +5273,7 @@ async fn avatar_packets_leave_in_order_before_the_terse_blocks() {
         position: [128.0, 128.0, 25.0],
         velocity: [0.0; 3],
         rotation: [0.0, 0.0, 0.0, 1.0],
+        parent_id: 0,
     };
     {
         let mut packets = source.packets.lock().unwrap();
