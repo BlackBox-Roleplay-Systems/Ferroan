@@ -182,9 +182,11 @@ impl OfflineImStore {
     /// the row cap allows, which is how the refusal knows to fire; it then
     /// counts the table once more, so the readout is what the table held and not
     /// the cap plus one the `LIMIT` returned. The query returns the column's
-    /// stored length beside the text, so a row past the per-row cap is refused
-    /// before those bytes are decoded into a string at all. The rows stream
-    /// rather than arrive whole, and the total is checked as each one lands.
+    /// stored length beside the text and asks for the text through a `CASE`
+    /// that answers NULL past the cap, so a row past the per-row cap is
+    /// refused before the driver transfers those bytes at all, let alone
+    /// decodes them into a string. The rows stream rather than arrive whole,
+    /// and the total is checked as each one lands.
     pub(crate) async fn get(&self, principal: Uuid) -> Result<Vec<OfflineRow>, StoreError> {
         use futures_util::TryStreamExt;
 
@@ -552,7 +554,7 @@ fn columns(backend: Backend) -> String {
     [
         qcol(backend, "PrincipalID"),
         qcol(backend, "FromID"),
-        qcol(backend, "Message"),
+        message_column(backend),
     ]
     .join(", ")
 }
@@ -603,8 +605,9 @@ fn bad_column(name: &str, error: sqlx::Error) -> StoreError {
 }
 
 /// The stored length of one row's `Message`, beside the text, so a row another
-/// writer left past [`MESSAGE_BYTE_CAP`] is refused before those bytes are
-/// decoded into a string. Each dialect counts the column's own bytes: SQLite's
+/// writer left past [`MESSAGE_BYTE_CAP`] is refused; [`message_column`] is what
+/// keeps the driver from transferring those bytes before the refusal fires.
+/// Each dialect counts the column's own bytes: SQLite's
 /// `length` counts characters, so the cast to a blob is what makes it count
 /// bytes, and PostgreSQL's `octet_length` returns an `integer` where the other
 /// two return a `bigint`, hence the cast there.
@@ -625,6 +628,22 @@ fn length_column(backend: Backend) -> String {
         Backend::Postgres => format!(r#"{}::bigint AS message_bytes"#, length_expression(backend)),
         _ => format!("{} AS message_bytes", length_expression(backend)),
     }
+}
+
+/// One row's `Message` as a select-list column, bounded on the wire: the
+/// `CASE` answers NULL for a cell past [`MESSAGE_BYTE_CAP`], so the driver
+/// never transfers the bytes of a row the read refuses, and the refusal
+/// carries the cell's own length from `message_bytes` beside it. A cell at
+/// the cap passes, which is exactly where the `stored > MESSAGE_BYTE_CAP`
+/// refusal stops, and the length column is still computed unconditionally, so
+/// a NULL cell stays NULL for the text decode to refuse as it does today.
+fn message_column(backend: Backend) -> String {
+    format!(
+        "CASE WHEN {len} <= {cap} THEN {col} END AS {col}",
+        len = length_expression(backend),
+        cap = MESSAGE_BYTE_CAP,
+        col = qcol(backend, "Message")
+    )
 }
 
 /// The sum of one principal's stored lengths, and zero for none. MySQL returns a
