@@ -126,15 +126,18 @@ lines, the object-identity appearance verdicts, and the pin's movement and
 module-call counts — are skipped with the reasons recorded at the tests. The frame-side behaviour the fixtures cannot show (the
 seat with no viewer circuit, the module-off refusal, the bounds and the
 attachments door order) is in `crates/ferroan-scene/src/frame.rs`. `session_verdicts_match_the_session_oracle` in `crates/ferroan-scene/src/frame.rs`
-runs the other eighteen scenarios through the Ferroan doors and compares every
+runs the other nineteen scenarios through the Ferroan doors and compares every
 recorded verdict that has a counterpart. Two scenarios are not reproduced —
 `create-child-owner-service`, which needs an avatar-service door Ferroan does not
-hold, and `create-no-scene`, which needs a manager holding no region — and nine
-keys of the eighteen have no counterpart: the three `reason` strings,
-`circuits`, `record_scene_is_the_region`, the two `persistence_notified` keys,
+hold, and `create-no-scene`, which needs a manager holding no region — and ten
+keys of the nineteen have no counterpart: `reason`, `circuits`,
+`record_scene_is_the_region`, the three `persistence_notified` keys,
 `velocity_zeroed`, `velocity_untouched`, `reset_move_calls` and `kill_calls`.
 Each is skipped where it sits with the reason, and the doc comment on the test
-lists all eleven.
+lists all ten. Three further keys are not looked up and are not among the ten:
+`npc_door_deleted`, which the test asserts directly from Ferroan's own delete,
+and `service_asks` and `service_asked_for_the_owner`, which sit in
+`create-child-owner-service`, the scenario that is not reproduced.
 The findings
 these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md),
 [docs/found/Q628.md](../../docs/found/Q628.md) and

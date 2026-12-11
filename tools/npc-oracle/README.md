@@ -211,7 +211,7 @@ appearance changes and five deletes:
   false, and a deleted id creates again. `delete-non-npc-presence` records that
   a presence the module does not know survives with its circuit.
 
-Twenty more run the pinned `BotManager` over the Q631 doubles:
+Twenty-one more run the pinned `BotManager` over the Q631 doubles:
 
 - `outfit-key` runs the pinned `OutfitKey` four ways and records the four
   literals plus the four relations — the fold, the owner in the key, the name in
@@ -248,12 +248,21 @@ Twenty more run the pinned `BotManager` over the Q631 doubles:
 - `remove-unknown` and `remove-npc-not-a-bot` record the two ids the session does
   not hold — an id nothing knows, and a plain NPC the module holds but the
   session does not — and that neither runs anything.
+- `remove-after-npc-door` records what the pin does when the NPC door already
+closed the bot: `DeleteNPC` (417–449) takes the id out of `m_avatars` and leaves
+`m_bots`, so `CheckPermissions`'s lookup misses and answers false (462–465)
+before any permission clause runs, and both the owner's `RemoveBot` and a zero
+caller's are refused — the record survives, the owner still answers, and no
+persistence notification is sent.
 
 `session_verdicts_match_the_session_oracle` and
 `create_and_remove_a_bot_writes_nothing_to_the_region_store` in
 `crates/ferroan-scene/src/frame.rs` run them through the Ferroan doors and
 compare every recorded verdict that has a counterpart; the skips and their
 reasons are at the tests.
+`the_remove_door_refuses_a_bot_whose_npc_is_already_gone` in the same file holds
+that last refusal as behaviour rather than as a fixture comparison, because
+Ferroan has no persistence call to compare yet.
 
 `create_verdicts_match_the_create_oracle`,
 `set_appearance_verdicts_match_the_create_oracle` and
