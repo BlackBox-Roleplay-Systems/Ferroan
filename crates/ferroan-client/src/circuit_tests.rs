@@ -6848,6 +6848,28 @@ async fn the_captured_sit_requests_reach_the_scene_as_sit_calls() {
     };
     assert_eq!(*target, decoded.target_object.target_id);
     assert_eq!(*offset, decoded.target_object.offset.to_array());
+    // The two asserts above compare the circuit against the decoder under
+    // test, so a decoder that misreads the offset block would pass them
+    // both. Read the offset out of the raw bytes by hand from the template's
+    // layout instead (`message_template.msg` 1728-1741): AgentID, SessionID
+    // and TargetID as three UUIDs, then Offset as three little-endian f32 at
+    // body bytes 48..60 — 60 bytes in total. A decoder that reads the wrong
+    // bytes reddens this assert whatever the circuit posts. Measured at this
+    // fixture: the hand read and the C#-written response's SitPosition are
+    // both (0, 0, 0), the capture's offsets zero on both sides.
+    let body = parse_packet(&request.bytes).unwrap().body;
+    assert_eq!(
+        body.len(),
+        60,
+        "the request body is the template's 60 bytes"
+    );
+    let mut manual = [0f32; 3];
+    for (i, slot) in manual.iter_mut().enumerate() {
+        let mut bytes = [0u8; 4];
+        bytes.copy_from_slice(&body[48 + i * 4..52 + i * 4]);
+        *slot = f32::from_le_bytes(bytes);
+    }
+    assert_eq!(*offset, manual, "the posted offset is the template's field");
     // The C# cross-check: the answered response names the linkset root the
     // request clicked (`SendSitResponse` 3557), so the call's target and the
     // captured response's seated object are the same uuid.
