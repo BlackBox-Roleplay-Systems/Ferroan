@@ -127,9 +127,16 @@ pub enum SourceError {
     CannotFindFile { path: String },
     /// `Unsupported URI scheme ({0})` on the raw argument (ArchiveHelpers 80).
     UnsupportedScheme { path: String },
-    /// The `file` target does not exist: the pin's `FileStream` throws
-    /// `FileNotFoundException`, whose text names the target.
+    /// The `file` target does not exist and its parent directory does: the
+    /// pin's `FileStream` throws `FileNotFoundException`, whose text names
+    /// the target.
     FileNotFound { path: String },
+    /// A `file` target whose parent directory is missing: the pin's
+    /// `FileStream` throws `DirectoryNotFoundException`. The pin's text
+    /// joins the target onto its working directory for the readout; the
+    /// port names the target as it resolved it, and the divergence is the
+    /// one the fixture's `windows-path` case records.
+    DirectoryNotFound { path: String },
     /// The local file could not be read: Ferroan's text, where the pin's
     /// rides on its filesystem layer.
     Read(String),
@@ -163,6 +170,9 @@ impl SourceError {
             SourceError::FileNotFound { path } => {
                 format!("Could not find file '{path}'.")
             }
+            SourceError::DirectoryNotFound { path } => {
+                format!("Could not find a part of the path '{path}'.")
+            }
             SourceError::Read(text) => text.clone(),
             SourceError::Transport(text) => text.clone(),
             SourceError::HttpStatus { status, reason, .. } => {
@@ -192,8 +202,13 @@ pub fn open_load_path(path: &str, fetch: &mut impl IarFetch) -> Result<Vec<u8>, 
         return std::fs::read(path).map_err(|error| SourceError::Read(error.to_string()));
     }
     // `new Uri(path)`, whose `UriFormatException` becomes the pin's
-    // "Cannot find file" on the raw argument (84-89).
-    let Some(uri) = parse_uri(path) else {
+    // "Cannot find file" on the raw argument (84-89). The constructor
+    // trims leading and trailing whitespace before it parses, so a padded
+    // path to an existing file resolves through the `file` scheme as the
+    // trimmed text — the recorded `padded-path` case opens the trimmed
+    // file — while both error messages above and below carry the raw
+    // argument.
+    let Some(uri) = parse_uri(path.trim()) else {
         return Err(SourceError::CannotFindFile {
             path: path.to_owned(),
         });
@@ -201,10 +216,19 @@ pub fn open_load_path(path: &str, fetch: &mut impl IarFetch) -> Result<Vec<u8>, 
     match uri.scheme.as_str() {
         "file" => {
             // `new FileStream(uri.AbsolutePath, ...)`: the escaped path, any
-            // host dropped (87).
+            // host dropped (87). The pin's stream tells the absent file from
+            // the absent directory: with the target's parent in place it
+            // throws `FileNotFoundException` naming the target, and with a
+            // parent missing it throws `DirectoryNotFoundException`.
             let target = uri.file_path.clone().unwrap_or_default();
             if !std::path::Path::new(&target).is_file() {
-                return Err(SourceError::FileNotFound { path: target });
+                let parent = std::path::Path::new(&target)
+                    .parent()
+                    .map_or_else(|| std::path::PathBuf::new(), std::path::Path::to_path_buf);
+                if parent.is_dir() {
+                    return Err(SourceError::FileNotFound { path: target });
+                }
+                return Err(SourceError::DirectoryNotFound { path: target });
             }
             std::fs::read(&target).map_err(|error| SourceError::Read(error.to_string()))
         }
@@ -305,6 +329,30 @@ fn parse_uri(input: &str) -> Option<ParsedUri> {
     if text.is_empty() {
         return None;
     }
+    // A rooted reference with no scheme parses as a `file` URI on this
+    // runtime: `new Uri("/x")` answers scheme `file` and the text itself
+    // as the `AbsolutePath` (the probe of the pin's runtime measured it,
+    // and the fixture's `rooted-missing` case opens it and reports the
+    // file's absence). The query and fragment split off as they do for
+    // `file://…`.
+    if text.starts_with('/') {
+        let (path, _query, _fragment) = split_tail(text);
+        return Some(file_parsed(&path));
+    }
+    // A single letter and a colon under a separator is a Windows drive
+    // reference: this runtime answers it as a `file` URI whose
+    // `AbsolutePath` is the text with its backslashes turned into slashes
+    // and no leading slash added, so the file branch opens it relative to
+    // the working directory (the fixture's `windows-path` case).
+    let mut characters = text.chars();
+    if let (Some(first), Some(second), Some(third)) =
+        (characters.next(), characters.next(), characters.next())
+        && first.is_ascii_alphabetic()
+        && second == ':'
+        && matches!(third, '\\' | '/')
+    {
+        return Some(file_parsed(&text.replace('\\', "/")));
+    }
     // The scheme runs to the first `:`; a `/`, `?` or `#` before it means
     // the text carries no scheme at all.
     let colon = text.find(':')?;
@@ -337,24 +385,14 @@ fn is_scheme(text: &str) -> bool {
 }
 
 /// `file:` — `uri.AbsolutePath` is the escaped path with the host, query and
-/// fragment dropped. `file:relative` keeps the reference as the path .NET
-/// answers, which the fixture's `file-relative` case pins.
+/// fragment dropped. A `file:` without the authority slashes is an opaque
+/// reference this runtime refuses: `new Uri` throws on it and the catch
+/// turns the throw into the format message, which the fixture's
+/// `file-uri-opaque` case records, so only `file://…` parses.
 fn parse_file(scheme: &str, rest: &str) -> Option<ParsedUri> {
-    let (authority, tail) = split_authority(rest);
-    if authority.is_empty() && !tail.starts_with('/') {
-        // `file:relative`: .NET resolves the reference against the file
-        // scheme's root, and `AbsolutePath` answers `/relative`.
-        let resolved = format!("/{}", tail);
-        return Some(ParsedUri {
-            scheme: scheme.to_owned(),
-            file_path: Some(resolved.clone()),
-            host: String::new(),
-            port: None,
-            path: resolved,
-            query: None,
-            fragment: None,
-        });
-    }
+    let after = rest.strip_prefix("//")?;
+    let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+    let (authority, tail) = (&after[..end], &after[end..]);
     let (path, query, fragment) = split_tail(tail);
     // The host is dropped from `AbsolutePath`; a Windows-style drive in the
     // path stays as the text carries it.
@@ -372,6 +410,20 @@ fn parse_file(scheme: &str, rest: &str) -> Option<ParsedUri> {
         query,
         fragment,
     })
+}
+
+/// The host-less `file` parse both scheme-less readings produce: the text
+/// is the path, and the normalized form carries no authority.
+fn file_parsed(path: &str) -> ParsedUri {
+    ParsedUri {
+        scheme: "file".to_owned(),
+        file_path: Some(path.to_owned()),
+        host: String::new(),
+        port: None,
+        path: path.to_owned(),
+        query: None,
+        fragment: None,
+    }
 }
 
 /// `http:` and `https:` — the authority is `userinfo@host:port`, the host
@@ -583,12 +635,67 @@ mod tests {
         assert_eq!(error.message(), "Cannot find file no-such-archive-9f3a.iar");
     }
 
+    /// A rooted reference with no scheme is a `file` URI on this runtime:
+    /// the probe of the pin's runtime measured `new Uri("/x")` answering
+    /// scheme `file` with the text as its `AbsolutePath`, and the
+    /// fixture's `rooted-missing` case records the `FileNotFoundException`
+    /// the opened target raises.
     #[test]
-    fn a_rooted_path_without_a_scheme_is_cannot_find_file() {
+    fn a_rooted_path_without_a_scheme_is_a_file_uri() {
         let error = open_load_path("/tmp/no-such-archive-9f3a.iar", &mut ok_fetch()).unwrap_err();
         assert_eq!(
+            error,
+            SourceError::FileNotFound {
+                path: "/tmp/no-such-archive-9f3a.iar".to_owned()
+            }
+        );
+        assert_eq!(
             error.message(),
-            "Cannot find file /tmp/no-such-archive-9f3a.iar"
+            "Could not find file '/tmp/no-such-archive-9f3a.iar'."
+        );
+    }
+
+    /// The constructor trims before it parses, so padding around a rooted
+    /// path changes nothing the target carries (the fixture's `padded-path`
+    /// case opens the trimmed file).
+    #[test]
+    fn a_padded_rooted_path_resolves_to_the_trimmed_target() {
+        let error =
+            open_load_path("  /tmp/no-such-archive-9f3a.iar\t ", &mut ok_fetch()).unwrap_err();
+        assert_eq!(
+            error,
+            SourceError::FileNotFound {
+                path: "/tmp/no-such-archive-9f3a.iar".to_owned()
+            }
+        );
+    }
+
+    /// A Windows drive reference resolves to a `file` URI whose path is the
+    /// text with its backslashes turned into slashes and no leading slash
+    /// added, so the target stays relative (the fixture's `windows-path`
+    /// case records the `DirectoryNotFoundException` it raises).
+    #[test]
+    fn a_windows_drive_path_is_a_relative_file_target() {
+        let error = open_load_path("C:\\Users\\x.iar", &mut ok_fetch()).unwrap_err();
+        assert_eq!(
+            error,
+            SourceError::DirectoryNotFound {
+                path: "C:/Users/x.iar".to_owned()
+            }
+        );
+    }
+
+    /// A `file:` reference without the authority slashes is opaque, and
+    /// this runtime refuses it: the throw becomes the format message on the
+    /// raw argument (the fixture's `file-uri-opaque` case).
+    #[test]
+    fn an_opaque_file_reference_is_cannot_find_file() {
+        let error = open_load_path("file:source-existing.iar", &mut ok_fetch()).unwrap_err();
+        assert_eq!(
+            error,
+            SourceError::CannotFindFile {
+                path: "file:source-existing.iar".to_owned()
+            }
         );
     }
 
