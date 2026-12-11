@@ -116,12 +116,15 @@ const SIZE_OVERHEAD: usize = 4;
 /// Wake permits held. One stands in for `m_mapBlockRequestEvent`'s set state,
 /// so a request that arrives while a pass runs is not lost.
 const WAKE_PERMITS: usize = 1;
-/// Replies one circuit may hold. The worker sends to a circuit that has stopped
-/// reading; the channel then refuses the batch, and the refusal reports
-/// `region.map-block-replies` rather than passing silently. The agent's entry
-/// goes on a later pass when the circuit's receiver is gone, which is what
-/// `ClientLoggedOut` (330-340) stands in for; a circuit that is merely slow
-/// keeps its entry and keeps its bound until it reads again.
+/// Replies one circuit may hold. One slot is one request's whole reply set, so
+/// this counts requests in flight and not the packets inside one; what bounds a
+/// set's size is the grid read's byte bound, [D183](../../../docs/DECISIONS.md).
+/// The worker sends to a circuit that has stopped reading; the channel then
+/// refuses the set, and the refusal reports `region.map-block-replies` rather
+/// than passing silently. The agent's entry goes on a later pass when the
+/// circuit's receiver is gone, which is what `ClientLoggedOut` (330-340) stands
+/// in for; a circuit that is merely slow keeps its entry and keeps its bound
+/// until it reads again.
 const REPLY_DEPTH: usize = 16;
 
 /// One grid region row, as `GetAndSendBlocksInternal` reads it (1059-1063 and
@@ -320,6 +323,13 @@ fn name_field(text: &str, max_with_nul: usize) -> Vec<u8> {
 /// that asked for it (1068-1081); otherwise every region in the rectangle gets
 /// a block, ten to a `SendMapBlock` call with the batch pause between them, and
 /// a call whose blocks would pass `MAXPAYLOAD` becomes several datagrams.
+///
+/// The pin sends each batch as it finishes it and holds one; this returns the
+/// whole set, because the channel it travels on refuses a batch a circuit has
+/// not read and blocking the one worker on a viewer that stopped reading would
+/// stall every other agent's map requests. The row count comes from outside and
+/// is bounded before use by the grid read's byte bound, not by a cap of its
+/// own; [D183](../../../docs/DECISIONS.md) records the measurement and why.
 pub async fn replies_for(
     source: &(dyn MapBlockSource + Send + Sync),
     scope: Uuid,
@@ -471,7 +481,7 @@ struct Agent {
     queue: VecDeque<MapBlockRequestData>,
     /// The circuit's reply channel. Absent, or closed because the circuit's
     /// receiver is gone, removes the agent on the next pass. A channel that is
-    /// full but open removes nothing: the batch is refused and reported.
+    /// full but open removes nothing: the reply set is refused and reported.
     replies: Option<mpsc::Sender<Replies>>,
 }
 
@@ -691,9 +701,9 @@ async fn serve(inner: Arc<Inner>, mut wake: mpsc::Receiver<()>) {
                 .get(&agent)
                 .and_then(|agent_state| agent_state.replies.clone());
             if let Some(sender) = sender {
-                // A reply the channel refused is a bound this crate put on it,
-                // so it reports rather than passing silently. The entry goes on
-                // a later pass only when the circuit's receiver is gone; a
+                // A reply set the channel refused is a bound this crate put on
+                // it, so it reports rather than passing silently. The entry goes
+                // on a later pass only when the circuit's receiver is gone; a
                 // circuit that is merely slow keeps its entry, and keeps being
                 // reported against, until it reads again.
                 if let Err(mpsc::error::TrySendError::Full(_)) =
