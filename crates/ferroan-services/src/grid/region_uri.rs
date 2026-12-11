@@ -604,6 +604,8 @@ fn flush_run(out: &mut Vec<u8>, run: &[u8], original: &[u8]) {
 /// NUL and true for U+0020, U+0085, U+00A0 and U+3000: the runtime's
 /// whitespace set is the Unicode `White_Space` property itself, and Rust's
 /// `char::is_whitespace` tests that property.
+/// The probe, its answers and its source are recorded in
+/// `docs/found/Q29d.md`.
 fn is_null_or_whitespace(text: &str) -> bool {
     text.is_empty() || text.chars().all(|c| c.is_whitespace())
 }
@@ -1155,7 +1157,8 @@ mod tests {
         assert!(!is_null_or_whitespace("a"));
         // Probed on .NET 10.0.15: the controls below answer false to the
         // runtime's whitespace set, so they are not whitespace here either,
-        // alone or beside a letter, and U+0085 is.
+        // alone or beside a letter, and U+0085 is. The probe, its answers
+        // and its source are recorded in `docs/found/Q29d.md`.
         assert!(is_null_or_whitespace("\u{85}"));
         assert!(!is_null_or_whitespace("\u{1B}"));
         assert!(!is_null_or_whitespace("\u{1C}"));
