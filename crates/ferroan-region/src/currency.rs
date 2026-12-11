@@ -59,8 +59,8 @@
 //! XML-RPC surface uses, and answers 413 where the pin would have answered
 //! whatever the document parsed to. Every other outcome is the pin's:
 //!
-//! - a body that does not deserialize, and a null or whitespace method name,
-//!   are 404 with no body (1336–1349);
+//! - a body that does not deserialize, a stream that cannot be read at all, and
+//!   a null or whitespace method name, are 404 with no body (1313–1349);
 //! - a method name the dictionary does not hold is a `-32601` fault under 200
 //!   (1399–1404), and carries no `Access-Control-Allow-Origin`: 1395's
 //!   `AddHeader` is the last statement of the `if (methodWasFound)` block, so
@@ -75,7 +75,7 @@
 //! the 404 above. Ferroan has no 400 path here for the same reason, and records
 //! the reading in [docs/found/Q709.md](../../../docs/found/Q709.md).
 //!
-//! A gzip body is inflated under the same bound as an plain one, because
+//! A gzip body is inflated under the same bound as a plain one, because
 //! inflation is where a small post becomes a large document.
 
 use std::io::Read;
@@ -92,6 +92,8 @@ use ferroan_scene::money::{
     self, CURRENCY_PATH, CurrencyCall, CurrencyReply, CurrencyValue, LAND_TOOL_PATH, RequestMember,
 };
 
+use crate::config::RegionConfig;
+use crate::simulation::SimulationState;
 use crate::xmlrpc::{self, Written, XmlValue};
 
 /// Whether the caller asked for a gzip body, on either header the pin reads
@@ -137,12 +139,23 @@ async fn handle(uri: axum::http::Uri, request: Request) -> Response {
     let gzip = is_gzip(request.headers());
     let bytes = match ferroan_http::read_body(request.into_body(), xmlrpc::BODY_BYTE_CAP).await {
         Ok(bytes) => bytes,
-        Err(_) => return refused(route),
+        // A body past the bound is the one refusal Ferroan adds, reported under
+        // `xmlrpc.body-bytes` with the bound plus one as the observed value.
+        Err(ferroan_http::HttpError::Limit { .. }) => return refused(route),
+        // Anything else is a stream that could not be read at all. The pin's own
+        // `StreamReader` throws inside the deserialization's `try` (1313–1327),
+        // leaves the request null and answers 404 at 1336–1341, so this is the
+        // 404 and not a bound: reporting a limit id for a broken connection
+        // would put a size readout on a read that never reached one.
+        Err(_) => return not_found(),
     };
     let decoded = if gzip {
         match inflate(&bytes, route) {
             Ok(decoded) => decoded,
-            Err(Inflate::Over) => return refused(route),
+            // `inflate` charged the bound and reported it itself, with the
+            // decoded length as the observed value, so this answers without a
+            // second report.
+            Err(Inflate::Over) => return too_large(),
             // A body that will not inflate did not deserialize, which is the
             // 404 at 1336–1341.
             Err(Inflate::Corrupt) => return not_found(),
@@ -152,10 +165,11 @@ async fn handle(uri: axum::http::Uri, request: Request) -> Response {
     };
     let call = match xmlrpc::parse_call(&decoded) {
         Ok(call) => call,
-        // `parse_call` charged the same bound and reported it itself, under the
-        // route its own reader names, so this arm answers without a second
-        // report. It cannot fire after `read_body` above, which stops at the
-        // same cap.
+        // `parse_call` charges two bounds and reports either itself, under the
+        // route its own reader names (`xmlrpc`), so this arm answers without a
+        // second report. The body one cannot fire after `read_body` above,
+        // which stops at the same cap; the value one can, on a member name or
+        // text past `xmlrpc.value-bytes` inside a body under the body cap.
         Err(xmlrpc::XmlRpcError::Bound(_)) => return too_large(),
         // 1313–1327: a document the deserializer refuses leaves the request
         // null, and 1336–1341 answers 404 with no body. A repeated member name
@@ -324,7 +338,7 @@ fn refused(route: &str) -> Response {
 ///
 /// Both refusals carry no body part. An empty `&str` would answer them with
 /// `text/plain; charset=utf-8`, and the pin sets no content type on either
-/// path: 1337–1340 and 1345–1348 return before 1420's `text/xml`, and the 413
+/// path: 1337–1340 and 1345–1348 return before 1421's `text/xml`, and the 413
 /// is Ferroan's own. A status with headers and no body is also what the region
 /// answers elsewhere (`region_scripts.rs` 693, `rez_drive.rs` 483).
 fn too_large() -> Response {
@@ -336,9 +350,216 @@ fn not_found() -> Response {
     refusal(StatusCode::NOT_FOUND)
 }
 
-/// One refusal: the status, the closed connection 1420 asks for, and no body.
+/// One refusal: the status, the closed connection, and no body.
+///
+/// The closed connection is the pin's on every one of these outcomes, not only
+/// on the answered path. `KeepAlive = false` appears four times in
+/// `HandleXmlRpcRequests`: 1309 in the 400 branch, **1339 and 1347 inside the
+/// two 404 arms before their `return`**, and 1420 after the if/else. The two
+/// 404s therefore skip 1419–1421's content type and 1395's CORS header and set
+/// the connection themselves, which is the whole of the header set
+/// `refusal` writes.
 fn refusal(status: StatusCode) -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
     (status, headers).into_response()
+}
+
+/// The two things a registered money module does to a Ferroan region at
+/// startup, in one function so that one test drives both (Q709).
+///
+/// `SampleMoneyModule.AddRegion` (149–150) puts the two paths on the region's
+/// default HTTP server, and `RegionLoaded` (177–190) publishes the
+/// `currency-base-uri` feature. Ferroan has no per-region module lifecycle to
+/// hang those on — one process is one region, and the router is built once — so
+/// `serve` calls this once and this is the whole of the wiring. A test that
+/// drives it covers both lines: deleting either inside this function reddens
+/// `the_startup_wiring_serves_the_paths_and_publishes_the_key`, and the only
+/// line left outside a test is `serve`'s single call to it.
+pub fn attach(app: Router, config: &RegionConfig, simulation: &SimulationState) -> Router {
+    publish_currency_base_uri(config, simulation);
+    app.merge(routes(config.money.enabled))
+}
+
+/// `SampleMoneyModule.RegionLoaded` (177–190): the money module publishes the
+/// region's own server URI as the `currency-base-uri` extra feature, unless the
+/// grid supplies an economy URL or another module published the key first
+/// (Q709). The decision is [`ferroan_scene::money::currency_base_uri`]; this is
+/// the call `serve` makes once at startup, the write it answers with, and the
+/// log line the pin's module leaves silent.
+///
+/// It lives here rather than in `main.rs` so a test drives the function the
+/// binary calls and reads the map back, rather than reading the decision as a
+/// pure function and leaving the wiring to the eye.
+///
+/// Ferroan's region reads no grid info, so `SceneGridInfo.EconomyURL` — the
+/// guard at 181 — has no source here and the call passes none. That branch is
+/// measured by the oracle's `feature-grid-economy-url` case and covered by the
+/// unit tests; the row that reads the grid's `get_grid_info` reply carries the
+/// wiring. `Scene.AllModulesLoaded` (1374–1378), which publishes the grid's own
+/// economy URL when the key is free, runs after every module's `RegionLoaded`
+/// and is not this row.
+pub fn publish_currency_base_uri(config: &RegionConfig, simulation: &SimulationState) {
+    let features = simulation.features();
+    let published = {
+        let guard = features.lock().unwrap_or_else(|poison| poison.into_inner());
+        money::currency_base_uri(config.money.enabled, None, &config.server_uri, &guard)
+    };
+    let Some(uri) = published else {
+        return;
+    };
+    features
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .add_open_sim_extra_feature(money::CURRENCY_BASE_URI, &uri);
+    tracing::info!(
+        "ferroan-region: published simulator feature {} {uri}",
+        money::CURRENCY_BASE_URI
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferroan_client::CapsRegistry;
+    use tokio::sync::mpsc;
+
+    /// One region over the shipped defaults, with an `[Economy]` section the
+    /// caller chooses. The shape is the one `config.rs`'s own tests build.
+    fn region_config(economy: &str) -> RegionConfig {
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:9000\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:9000\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:9000\n\
+             [Map]\nGenerateMaptiles=false\n{economy}"
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000002\n\
+             Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        RegionConfig::from_configs(&server, &regions).unwrap()
+    }
+
+    fn state(config: &RegionConfig) -> SimulationState {
+        let caps = CapsRegistry::new("http://127.0.0.1:9000").unwrap();
+        let (sender, _receiver) = mpsc::channel(1);
+        SimulationState::new(config, caps, sender)
+    }
+
+    /// The published value, or `None` when the map holds no key.
+    fn published(simulation: &SimulationState) -> Option<String> {
+        simulation
+            .features()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .try_get_open_sim_extra_feature(money::CURRENCY_BASE_URI)
+            .map(str::to_owned)
+    }
+
+    /// The startup call writes the key the shipped module publishes, and reads
+    /// the two config fields the pin's `RegionLoaded` reads: `m_enabled` and
+    /// `scene.RegionInfo.ServerURI` (141, 179–180, 188).
+    #[tokio::test]
+    async fn the_startup_publication_writes_the_key_into_the_regions_features() {
+        let config = region_config("");
+        assert!(
+            config.money.enabled,
+            "the shipped section registers the module"
+        );
+        let simulation = state(&config);
+        assert_eq!(published(&simulation), None, "a fresh region holds no key");
+        publish_currency_base_uri(&config, &simulation);
+        // `config.rs` 441 builds the URI the pin's `RegionInfo.ServerURI`
+        // getter builds, trailing slash included, so the published value is
+        // that URI and not a second slash appended to it.
+        assert_eq!(
+            published(&simulation).as_deref(),
+            Some("http://127.0.0.1:9000/")
+        );
+        assert_eq!(config.server_uri, "http://127.0.0.1:9000/");
+        // A second call leaves what the first published, as 186–187 does.
+        publish_currency_base_uri(&config, &simulation);
+        assert_eq!(
+            published(&simulation).as_deref(),
+            Some("http://127.0.0.1:9000/")
+        );
+    }
+
+    /// A region whose `[Economy]` names another module publishes nothing, as
+    /// 179–180 returns before the write.
+    #[tokio::test]
+    async fn a_module_named_elsewhere_publishes_no_key() {
+        let config = region_config("[Economy]\nEconomyModule = None\n");
+        assert!(!config.money.enabled);
+        let simulation = state(&config);
+        publish_currency_base_uri(&config, &simulation);
+        assert_eq!(published(&simulation), None);
+    }
+
+    /// A quote carrying `currencyBuy` 5, the shape `fixtures/money/currency.txt`
+    /// records for `quote-int`.
+    const QUOTE: &str = concat!(
+        "<?xml version=\"1.0\"?><methodCall><methodName>getCurrencyQuote</methodName>",
+        "<params><param><value><struct>",
+        "<member><name>currencyBuy</name><value><i4>5</i4></value></member>",
+        "</struct></value></param></params></methodCall>",
+    );
+
+    /// A listener serving `attach` over one region, and its base URL.
+    async fn serving(config: &RegionConfig, simulation: &SimulationState) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = attach(Router::new(), config, simulation);
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        base
+    }
+
+    /// The wiring `serve` calls, driven end to end: both paths answer a
+    /// registered region and the feature map holds the published key. Deleting
+    /// either line inside `attach` reddens this, which is what the two separate
+    /// tests above cannot show.
+    #[tokio::test]
+    async fn the_startup_wiring_serves_the_paths_and_publishes_the_key() {
+        let config = region_config("");
+        let simulation = state(&config);
+        let base = serving(&config, &simulation).await;
+        for path in [money::CURRENCY_PATH, money::LAND_TOOL_PATH] {
+            let response = reqwest::Client::new()
+                .post(format!("{base}{path}"))
+                .body(QUOTE)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::OK, "{path}");
+            let text = response.text().await.unwrap();
+            assert!(!text.contains("<fault>"), "{path} answered a fault: {text}");
+            assert!(text.contains("<i4>5</i4>"), "{path} answered {text}");
+        }
+        assert_eq!(
+            published(&simulation).as_deref(),
+            Some("http://127.0.0.1:9000/"),
+            "the one call that served the paths published the key too"
+        );
+    }
+
+    /// An unregistered module serves neither path and publishes nothing: the
+    /// router holds no route for either, and 179–180 returns before the write.
+    #[tokio::test]
+    async fn the_startup_wiring_of_a_module_named_elsewhere_serves_neither_path() {
+        let config = region_config("[Economy]\nEconomyModule = None\n");
+        let simulation = state(&config);
+        let base = serving(&config, &simulation).await;
+        let response = reqwest::Client::new()
+            .post(format!("{base}{}", money::CURRENCY_PATH))
+            .body(QUOTE)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+        assert_eq!(published(&simulation), None);
+    }
 }

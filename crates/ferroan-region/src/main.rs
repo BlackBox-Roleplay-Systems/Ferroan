@@ -748,9 +748,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // `SampleMoneyModule.AddRegion` (130–171) puts `/currency.php` and
     // `/landtool.php` on the default server inside its `if (m_enabled)` guard,
     // so a region whose `[Economy]` section names another module serves neither
-    // path and a request to one is not a currency reply (Q709).
-    app = app.merge(ferroan_region::currency::routes(config.money.enabled));
-    publish_currency_base_uri(&config, &simulation);
+    // path and a request to one is not a currency reply, and `RegionLoaded`
+    // (177–190) publishes `currency-base-uri`. Both are the one call, which a
+    // test drives (Q709).
+    app = ferroan_region::currency::attach(app, &config, &simulation);
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }
@@ -1314,43 +1315,6 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
     Ok(Some(Arc::new(frame)))
-}
-
-/// `SampleMoneyModule.RegionLoaded` (176–190): the money module publishes the
-/// region's own server URI as the `currency-base-uri` extra feature, unless the
-/// grid supplies an economy URL or another module published the key first
-/// (Q709). The decision is `ferroan_scene::money::currency_base_uri`; this is
-/// the call that makes it and the write it answers with.
-///
-/// Ferroan's region reads no grid info, so `SceneGridInfo.EconomyURL` — the
-/// guard at 181 — has no source here and the call passes none. That branch is
-/// measured by the oracle's `feature-grid-economy-url` case and covered by the
-/// unit tests; the row that reads the grid's `get_grid_info` reply carries the
-/// wiring. `Scene.AllModulesLoaded` (1374–1378), which publishes the grid's own
-/// economy URL when the key is free, runs after every module's `RegionLoaded`
-/// and is not this row.
-fn publish_currency_base_uri(config: &RegionConfig, simulation: &SimulationState) {
-    let features = simulation.features();
-    let published = {
-        let guard = features.lock().unwrap_or_else(|poison| poison.into_inner());
-        ferroan_scene::money::currency_base_uri(
-            config.money.enabled,
-            None,
-            &config.server_uri,
-            &guard,
-        )
-    };
-    let Some(uri) = published else {
-        return;
-    };
-    features
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .add_open_sim_extra_feature(ferroan_scene::money::CURRENCY_BASE_URI, &uri);
-    tracing::info!(
-        "ferroan-region: published simulator feature {} {uri}",
-        ferroan_scene::money::CURRENCY_BASE_URI
-    );
 }
 
 /// Ferroan's lines for the cases `Scene.LoadWorldMap` logs.

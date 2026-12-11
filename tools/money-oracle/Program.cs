@@ -983,7 +983,7 @@ PriceGroupCreate = -2
     /// `AddRegion` registers (139-150), the four handlers driven directly and
     /// each reply serialized exactly as `HandleXmlRpcRequests` (1406-1417)
     /// serializes it, the fault the same method answers for a name it has no
-    /// handler for (1399-1404), and `RegionLoaded` (176-190) driven over a
+    /// handler for (1399-1404), and `RegionLoaded` (177-190) driven over a
     /// scene shell whose module interfaces hold a recording features module.
     /// </summary>
     static string CurrencyEvidence(string shippedSection, string pin, string runtime,

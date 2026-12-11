@@ -33,7 +33,7 @@
 //      the `OnRequestPayPrice` subscription 302, `LocateSceneClientIn`
 //      615–627, `requestPayPrice` 667–680, `ObjectBuy`'s two gates 799–813,
 //      the `AddRegion` registration of the two currency paths and the four
-//      method names 130–171, `RegionLoaded` 176–190, `processPHP` 192–195,
+//      method names 130–171, `RegionLoaded` 177–190, `processPHP` 192–195,
 //      `quote_func` 468–496, `buy_func` 498–509, `preflightBuyLandPrep_func`
 //      511–544 and `landBuy_func` 546–559)
 //   Source/OpenSim.Framework/Util.cs (`AppendEndSlash` 2808–2815)
@@ -704,7 +704,7 @@ pub fn append_end_slash(path: &str) -> String {
     }
 }
 
-/// What `RegionLoaded` (176–190) publishes for the region's own server URI, or
+/// What `RegionLoaded` (177–190) publishes for the region's own server URI, or
 /// `None` when it leaves the key alone.
 ///
 /// The four guards, in the pin's order:
@@ -1215,7 +1215,7 @@ mod tests {
         assert_eq!(append_end_slash("🦊"), "🦊/");
     }
 
-    /// `RegionLoaded`'s four guards (176–190), over the nine cases the oracle
+    /// `RegionLoaded`'s four guards (177–190), over the nine cases the oracle
     /// recorded. A grid economy URL, a key already published, a blank server
     /// URI and a module that is not registered each leave the key alone; the
     /// rest publish the server URI with its trailing slash.

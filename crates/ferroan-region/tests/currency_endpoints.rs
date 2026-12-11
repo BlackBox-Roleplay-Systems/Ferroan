@@ -394,8 +394,10 @@ async fn a_document_the_dispatch_refuses_is_a_404() {
             .await
             .unwrap_or_else(|error| panic!("{what}: {error}"));
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{what}");
-        // 1337–1340 and 1345–1348 return before 1395's `AddHeader`, so a
-        // refusal carries no CORS header and no content type either.
+        // Both 404 arms return at 1340 and 1348, before 1395's `AddHeader` and
+        // before 1421's content type, so a refusal carries neither. Each sets
+        // `KeepAlive = false` itself, at 1339 and 1347, so the closed
+        // connection is the pin's and not Ferroan's.
         assert!(
             response
                 .headers()
@@ -406,6 +408,14 @@ async fn a_document_the_dispatch_refuses_is_a_404() {
         assert!(
             response.headers().get("content-type").is_none(),
             "{what}: the pin returns before the content type"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("connection")
+                .and_then(|value| value.to_str().ok()),
+            Some("close"),
+            "{what}: 1339 and 1347 close the connection themselves"
         );
         let bytes = response.bytes().await.expect("the body");
         assert!(bytes.is_empty(), "{what} answered {} bytes", bytes.len());
@@ -472,36 +482,81 @@ async fn an_unparsable_i4_answers_a_quote_where_the_pin_refuses_the_document() {
     }
 }
 
-/// A body past the bound is refused and reported. The pin caps no body, so the
-/// 413 is Ferroan's; the report is what makes the refusal legible.
+/// A body past the bound is refused and reported exactly once. The pin caps no
+/// body, so the 413 is Ferroan's; the report is what makes the refusal legible,
+/// and the count is exact because a gzip body that inflates past the cap is
+/// charged by `inflate` and must not be charged a second time by the arm that
+/// answers the 413 for it.
+///
+/// The counter is a process global and this is the only test in the binary that
+/// posts a body past the bound, so the delta over one post is exactly one.
 #[tokio::test]
 async fn an_oversized_body_is_refused_and_reported() {
     let (base, _server) = serve(true).await;
     let http = client();
+
+    // A plain body one byte past the bound.
     let before = limit_hits("xmlrpc.body-bytes");
-    let oversized = "x".repeat(BODY_BYTE_CAP + 1);
     let response = http
         .post(format!("{base}{CURRENCY_PATH}"))
-        .body(oversized)
+        .body("x".repeat(BODY_BYTE_CAP + 1))
         .send()
         .await
         .expect("the post");
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    assert!(
-        limit_hits("xmlrpc.body-bytes") > before,
-        "the refusal reported xmlrpc.body-bytes"
+    assert_eq!(
+        limit_hits("xmlrpc.body-bytes") - before,
+        1,
+        "the plain refusal reported xmlrpc.body-bytes exactly once"
     );
+
+    // Small compressed, large uncompressed: the bound is on the decoded length,
+    // because inflation is where a small post becomes a large document, and it
+    // is reported once for the same reason.
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(&vec![b'x'; BODY_BYTE_CAP * 4])
+        .expect("write");
+    let compressed = encoder.finish().expect("finish");
+    assert!(
+        compressed.len() < BODY_BYTE_CAP,
+        "the gzip body itself must be under the bound: {} bytes",
+        compressed.len()
+    );
+    let before = limit_hits("xmlrpc.body-bytes");
+    for header in ["content-encoding", "x-content-encoding"] {
+        let response = http
+            .post(format!("{base}{LAND_TOOL_PATH}"))
+            .header(header, "gzip")
+            .body(compressed.clone())
+            .send()
+            .await
+            .expect("the post");
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE, "{header}");
+    }
+    assert_eq!(
+        limit_hits("xmlrpc.body-bytes") - before,
+        2,
+        "each gzip refusal reported xmlrpc.body-bytes exactly once"
+    );
+
     // A body of exactly the bound is read, not refused: the cap is inclusive,
     // as `xmlrpc.rs`'s `bound` is, and what answers is the 404 of a document
-    // that is not a `methodCall` rather than the 413 of one too long.
-    let at_the_bound = "x".repeat(BODY_BYTE_CAP);
+    // that is not a `methodCall` rather than the 413 of one too long. The
+    // counter does not move for it.
+    let before = limit_hits("xmlrpc.body-bytes");
     let response = http
         .post(format!("{base}{LAND_TOOL_PATH}"))
-        .body(at_the_bound)
+        .body("x".repeat(BODY_BYTE_CAP))
         .send()
         .await
         .expect("the post");
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        limit_hits("xmlrpc.body-bytes"),
+        before,
+        "a body at the cap is read, not refused"
+    );
 }
 
 /// A gzip body is inflated under the same bound and answers the same bytes the
@@ -601,6 +656,14 @@ async fn a_get_answers_the_404_of_an_empty_body() {
                 .is_none(),
             "{path}: an empty body refuses before the CORS header"
         );
+        assert_eq!(
+            response
+                .headers()
+                .get("connection")
+                .and_then(|value| value.to_str().ok()),
+            Some("close"),
+            "{path}: 1339 closes the connection itself"
+        );
     }
 }
 
@@ -626,7 +689,7 @@ fn append_end_slash_matches_every_measured_input() {
     assert_eq!(checked, 11, "the fixture measured eleven inputs");
 }
 
-/// `RegionLoaded`'s nine recorded cases (176–190): what the module published,
+/// `RegionLoaded`'s nine recorded cases (177–190): what the module published,
 /// or nothing, for each combination of the enabled flag, the local economy URL,
 /// the grid's economy URL and a key already set.
 #[test]
