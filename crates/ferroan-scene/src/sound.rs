@@ -123,12 +123,13 @@ pub(crate) fn is_inside_box(v: [f32; 3], min: [f32; 3], max: [f32; 3]) -> bool {
         && v[2] <= max[2]
 }
 
-/// `TriggerSound` 192-197: the part's `SoundRadius` narrowed to a `float`,
-/// replaced by `MaxDistance` when that is zero, then squared in `float`.
+/// `TriggerSound` 191-199: the part's `SoundRadius` narrowed to a `float`
+/// (191), replaced by `MaxDistance` when that is zero (192-196), then squared
+/// in `float` (199, `radius *= radius;` on the `float radius` declared at 166).
 ///
 /// The second element is the radius the part is left holding. It differs from
 /// `None` only on the zero path, where the pin writes `MaxDistance` back onto
-/// the part (`part.SoundRadius = MaxDistance`, 196).
+/// the part (`part.SoundRadius = MaxDistance`, 195).
 pub(crate) fn trigger_radius(part_radius: f64, max_distance: f32) -> (f32, Option<f32>) {
     let mut radius = part_radius as f32;
     let mut written = None;
@@ -366,9 +367,16 @@ mod tests {
         let (squared, written) = trigger_radius(12.5, 100.0);
         assert_eq!(squared, 156.25);
         assert_eq!(written, None);
-        // A radius the double cannot hold exactly as a float narrows first, so
-        // the square is the float's and not the double's. A port that squared
-        // in `double` lands on the other number here.
+        // The pin narrows before it squares (`float radius;` at 166,
+        // `radius = (float)part.SoundRadius;` at 191, `radius *= radius;` at
+        // 199), so the square is the float's and not the double's. The two
+        // ways of moving that precision do not land in the same place: squaring
+        // the `f64` this function was given, which is the mis-port the
+        // signature invites, lands one ulp above at 0x448a9c7b and turns the
+        // `assert_eq!` below red, while narrowing first and squaring in
+        // `double` lands back at 0x448a9c7a — the pin's own answer, and the
+        // bits `fixtures/sound/geometry.json` records for this number in its
+        // `float-square-differs` case — so there is nothing to catch there.
         let (squared, written) = trigger_radius(33.3, 100.0);
         assert_eq!(written, None);
         assert_eq!(squared, 33.3f32 * 33.3f32);
