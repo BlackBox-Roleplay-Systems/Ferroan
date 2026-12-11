@@ -969,6 +969,22 @@ enum Request {
         deleter: Uuid,
         item: crate::create_update::CreateUpdateItem,
     },
+    /// The IAR drive's presence gate for one agent (Q683): the pin's
+    /// `UpdateClientWithLoadedNodes` asks `GetScenePresence` and checks
+    /// `!IsChildAgent` before it pushes, so the drive asks the same before
+    /// it reads folder contents.
+    IarPresent {
+        agent: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
+    /// The walk's bulk-update packets for one loaded owner (Q683), posted
+    /// by the region's IAR drive. No answer: the drive does not wait on
+    /// the delivery, as the copy worker does not on its create-update. The
+    /// frame re-checks the pin's presence gate at delivery.
+    IarBulkUpdate {
+        agent: Uuid,
+        packets: Vec<ferroan_protocol::msgs::BulkUpdateInventory>,
+    },
     /// Parsed interest settings. Culling is on only when the ini asks for it
     /// and the viewer object cache is off.
     Interest {
@@ -2390,6 +2406,28 @@ impl TerrainFrame {
         item: crate::create_update::CreateUpdateItem,
     ) -> Result<(), TerrainError> {
         self.request(Request::InventoryCreateUpdate { deleter, item })
+    }
+
+    /// `UpdateClientWithLoadedNodes`' gate for one agent (Q683): the
+    /// owner's presence exists and is not a child agent. The region's IAR
+    /// drive asks before it reads folder contents, so an absent owner
+    /// costs no inventory reads. A stopped frame refuses the question.
+    pub fn iar_present(&self, agent: Uuid) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::IarPresent { agent, reply })?;
+        Ok(answer)
+    }
+
+    /// The walk's packets for one loaded folder's owner (Q683), posted
+    /// fire-and-forget like the copy worker's create-update: the frame
+    /// re-checks the pin's presence gate at delivery and seats the packets
+    /// on the owner's feed. A stopped frame refuses the post.
+    pub fn iar_bulk_update(
+        &self,
+        agent: Uuid,
+        packets: Vec<ferroan_protocol::msgs::BulkUpdateInventory>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::IarBulkUpdate { agent, packets })
     }
 
     /// `Scene.PhysicalPrims`: `[Startup] physical_prim`, default true
@@ -4526,6 +4564,12 @@ fn answer(
         }
         Request::InventoryCreateUpdate { deleter, item } => {
             scene.deliver_create_update(deleter, &item);
+        }
+        Request::IarPresent { agent, reply } => {
+            let _ = reply.send(scene.iar_present_gate(agent));
+        }
+        Request::IarBulkUpdate { agent, packets } => {
+            scene.deliver_iar_bulk(&agent, packets);
         }
         Request::Interest { settings, reply } => {
             scene.interest = settings;
@@ -7048,6 +7092,33 @@ impl Scene {
                 to, item,
             ))),
         );
+    }
+
+    /// `UpdateClientWithLoadedNodes`' gate (`InventoryArchiverModule.cs`
+    /// 601–604): the owner's presence exists and is not a child agent. The
+    /// pin asks per scene and breaks at the first seat that answers; the
+    /// frame holds one seat per agent.
+    fn iar_present_gate(&self, agent: Uuid) -> bool {
+        self.presences
+            .get(&agent)
+            .is_some_and(|avatar| !avatar.body.is_child())
+    }
+
+    /// The walk's packets for one owner, behind the pin's gate: a child
+    /// agent or no presence gets nothing, even though the drive already
+    /// read the folder contents. The packets go out in walk order, each on
+    /// the owner's own feed through [`Self::send`].
+    fn deliver_iar_bulk(
+        &self,
+        agent: &Uuid,
+        packets: Vec<ferroan_protocol::msgs::BulkUpdateInventory>,
+    ) {
+        if !self.iar_present_gate(*agent) {
+            return;
+        }
+        for packet in packets {
+            self.send(agent, AvatarPacket::BulkUpdate(Box::new(packet)));
+        }
     }
 
     /// `SendLandUpdateToClient`: one sequence-0 element for the parcel under
@@ -15666,8 +15737,10 @@ mod tests {
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
                 // The money answers (Q614, Q615) fall on a viewer's own
-                // request, never on an arrival.
-                AvatarPacket::CameraConstraint(_)
+                // request, never on an arrival. The Q683 inventory push
+                // falls on a drive's request, not on an arrival either.
+                AvatarPacket::BulkUpdate(_)
+                | AvatarPacket::CameraConstraint(_)
                 | AvatarPacket::Coarse(_)
                 | AvatarPacket::Alert(_)
                 | AvatarPacket::AgentAlert(_)
