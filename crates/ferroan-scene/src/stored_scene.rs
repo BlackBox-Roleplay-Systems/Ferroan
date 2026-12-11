@@ -1080,6 +1080,31 @@ impl ScriptWriteEffect {
     }
 }
 
+/// The part state Q506's replay test reads back through the frame: the fields
+/// the recording compares, with the sit flags computed as `llGetLinkSitFlags`
+/// would answer them.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PartState {
+    pub text: Vec<u8>,
+    pub color: u32,
+    pub touch_name: Vec<u8>,
+    pub sit_name: Vec<u8>,
+    pub click_action: u8,
+    pub particles: Vec<u8>,
+    pub allow_unsit: bool,
+    pub scripted_sit_only: bool,
+    pub sit_flags_stored: i32,
+    pub sit_target_active: bool,
+    pub sit_flags: i32,
+    /// The live wire CRC — the pin's `PseudoCRC` counterpart, advanced by
+    /// every scheduled full update (`ScheduleFullUpdate` 3402-3408 counts
+    /// them; `revise_steps` carries the same steps here). `None` when the
+    /// part's update block could not be built, which no recording section
+    /// produces.
+    pub crc: Option<u32>,
+}
+
 impl StoredScene {
     pub(crate) fn admit(
         mut groups: Arc<Vec<ObjectGroup>>,
@@ -3384,6 +3409,32 @@ impl StoredScene {
             .map(|posed| Arc::clone(&posed.part))
             .unwrap_or_else(|| Arc::clone(&entry.snapshot));
         Some((*part).clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn part_state(&self, local_id: u32) -> Option<PartState> {
+        let part = self.script_part(local_id)?;
+        // The live wire CRC off the view's update block: the admitted entry
+        // carries the restored baseline before any write, the runtime entry
+        // the revised one after.
+        let crc = self.view(local_id).and_then(|view| match view.update.as_ref() {
+            Ok(update) => Some(update.crc()),
+            Err(_) => None,
+        });
+        Some(PartState {
+            text: part.text.clone().into_bytes(),
+            color: part.color,
+            touch_name: part.touch_name.clone().into_bytes(),
+            sit_name: part.sit_name.clone().into_bytes(),
+            click_action: part.click_action,
+            particles: part.particles.clone(),
+            allow_unsit: part.allow_unsit,
+            scripted_sit_only: part.scripted_sit_only,
+            sit_flags_stored: part.sit_flags_stored,
+            sit_target_active: part.sit_target_active,
+            sit_flags: Self::sit_flags_of(&part),
+            crc,
+        })
     }
 
     /// The `CopyBundleToInventory` preparation for one admitted group

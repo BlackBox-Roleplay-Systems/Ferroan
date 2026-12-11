@@ -1187,6 +1187,13 @@ enum Request {
         local_id: u32,
         reply: oneshot::Sender<Option<[f32; 3]>>,
     },
+    /// The stored fields of one part Q506's recording compares, for the
+    /// scene-call replay test. Test-only.
+    #[cfg(test)]
+    PartState {
+        local_id: u32,
+        reply: oneshot::Sender<Option<crate::stored_scene::PartState>>,
+    },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
     Stall {
@@ -3702,6 +3709,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The fields one part reports to Q506's recording, read the way a
+    /// scene call reads them. Tests only: the scene-call replay drives the
+    /// script through the real path and reads the part's fields back
+    /// through the frame, on the frame thread, after the writes the script
+    /// made landed in frame order.
+    #[cfg(test)]
+    pub(crate) fn part_state(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<crate::stored_scene::PartState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartState { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590)
     /// for one part: the frame stores the override on the group's root and
     /// the next hand-off forwards it to the worker, where the Jolt module's
@@ -4674,6 +4696,11 @@ fn answer(
         Request::PartScale { local_id, reply } => {
             let scale = scene.objects.part_scale(local_id);
             let _ = reply.send(scale);
+        }
+        #[cfg(test)]
+        Request::PartState { local_id, reply } => {
+            let state = scene.objects.part_state(local_id);
+            let _ = reply.send(state);
         }
         Request::RezScript {
             id,
@@ -10155,6 +10182,7 @@ mod tests {
     mod probes;
     mod scale_replay;
     mod stored_arrival;
+    mod text_replay;
     mod viewer_cache_fixture;
     use std::time::Duration;
 
