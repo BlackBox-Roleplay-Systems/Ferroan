@@ -815,20 +815,26 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 }
 
 /// A circuit's hold on the region's world map: the agent it answers for and
-/// the channel its replies arrive on.
+/// the channel its replies arrive on. The sender half is kept beside the
+/// receiver, because a pass retires an agent whose queue has drained (as the
+/// pin's `toRemove` retires a drained key, 1017-1018) and the pin's next
+/// `RequestMapBlocks` re-registers the agent with its client (970-974): the
+/// sender has to survive that retirement or the reply is fetched and dropped.
 pub struct CircuitWorldMap {
     world: WorldMap,
     agent: Uuid,
+    sender: mpsc::Sender<Replies>,
     replies: mpsc::Receiver<Replies>,
 }
 
 impl CircuitWorldMap {
     pub fn new(world: WorldMap, agent: Uuid) -> Self {
         let (tx, rx) = mpsc::channel(REPLY_DEPTH);
-        world.attach(agent, tx);
+        world.attach(agent, tx.clone());
         Self {
             world,
             agent,
+            sender: tx,
             replies: rx,
         }
     }
@@ -837,8 +843,13 @@ impl CircuitWorldMap {
         self.agent
     }
 
-    /// `RequestMapBlocks` for one decoded packet.
+    /// `RequestMapBlocks` for one decoded packet. The sender is re-attached
+    /// first, so a request that arrives after the pass retired the agent's
+    /// entry answers like the pin's re-registered one: `attach` re-enrols the
+    /// agent with this circuit's channel and leaves a queue it already holds
+    /// alone.
     pub fn request(&self, request: MapBlockRequestData) -> MapBlockRequested {
+        self.world.attach(self.agent, self.sender.clone());
         self.world.request(self.agent, request)
     }
 

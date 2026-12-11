@@ -1360,6 +1360,90 @@ async fn the_installed_map_still_answers_after_a_discarded_install() {
     );
 }
 
+/// The pass retires an agent whose queue has drained, and the next request
+/// from the same agent must still be answered: the sender is re-attached on
+/// every request, as the pin's `RequestMapBlocks` re-registers the agent with
+/// its client (970-974). Three rounds, each waiting for the entry the last
+/// answer drained to be retired, so every round after the first asks again on
+/// a re-enrolled entry.
+#[tokio::test]
+async fn the_worker_answers_repeated_requests_from_one_agent() {
+    let source = Fake::with(vec![row("Home", 4096, 8192, 256, 256)]);
+    let world = WorldMap::start(Arc::clone(&source) as Arc<dyn MapBlockSource>, Uuid::nil());
+    let probe = Arc::clone(&world.inner);
+    let agent = Uuid::from_u128(21);
+    let mut handle = CircuitWorldMap::new(world, agent);
+    for round in 0..3 {
+        if round > 0 {
+            assert!(
+                retired(&probe, &agent).await,
+                "round {round}: the retired entry never went"
+            );
+        }
+        assert_eq!(
+            handle.request(request((16 + round) as u16, 32, 0)),
+            MapBlockRequested::Queued,
+            "round {round}"
+        );
+        let received = until_answered(&mut handle).await;
+        assert_eq!(received.len(), 1, "round {round}: the worker answered");
+        assert_eq!(
+            received[0].messages.len(),
+            1,
+            "round {round}: one reply batch"
+        );
+    }
+    assert_eq!(
+        source.calls.load(Ordering::SeqCst),
+        3,
+        "one grid range call per request"
+    );
+}
+
+/// An idle pass between `CircuitWorldMap::new` and the first request retires
+/// the attached entry — the pin retires a drained key the same way,
+/// 1017-1018 — and the first request must still be answered. Without the
+/// re-attach the worker fetches the rows and drops them, because the
+/// re-enrolled entry has no channel.
+#[tokio::test]
+async fn the_first_request_is_answered_after_an_idle_pass_retires_the_entry() {
+    let source = Fake::with(vec![row("Home", 4096, 8192, 256, 256)]);
+    let world = WorldMap::start(Arc::clone(&source) as Arc<dyn MapBlockSource>, Uuid::nil());
+    let probe = Arc::clone(&world.inner);
+    let agent = Uuid::from_u128(22);
+    let mut handle = CircuitWorldMap::new(world, agent);
+    assert!(
+        retired(&probe, &agent).await,
+        "the idle pass never retired the attached entry"
+    );
+    assert_eq!(handle.request(request(16, 32, 0)), MapBlockRequested::Queued);
+    let received = until_answered(&mut handle).await;
+    assert_eq!(
+        received.len(),
+        1,
+        "the first request is answered after the retirement"
+    );
+    assert_eq!(
+        source.calls.load(Ordering::SeqCst),
+        1,
+        "one grid range call for the one request"
+    );
+}
+
+/// Wait for the pass to retire an agent's entry. A retirement lands within
+/// one pass of the queue draining — or, for an entry attached and never asked,
+/// within the worker's first pass — and the bound covers the 4900 ms idle
+/// wait a worker could be parked in.
+async fn retired(probe: &Arc<Inner>, agent: &Uuid) -> bool {
+    for _ in 0..400 {
+        if !lock(&probe.state).agents.contains_key(agent) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    !lock(&probe.state).agents.contains_key(agent)
+}
+
 /// Wait for the shared state's reference count to reach `wanted`, which the
 /// worker's own task ending does. An idle worker is parked on the stop
 /// channel, so this is milliseconds; the bound of 3 s is well under the
