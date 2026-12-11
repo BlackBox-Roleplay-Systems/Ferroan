@@ -251,7 +251,10 @@ impl RobustMeters {
             ),
             (
                 "offlineim",
-                self.pools.offlineim.as_ref().map(OfflineImHttp::pool_occupancy),
+                self.pools
+                    .offlineim
+                    .as_ref()
+                    .map(OfflineImHttp::pool_occupancy),
             ),
             (
                 "estate",
