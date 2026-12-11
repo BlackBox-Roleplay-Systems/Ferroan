@@ -9,8 +9,8 @@
 //! instead of listing the sets, and holds three things: every `<set>.sha256` it
 //! finds must match its recording; every `<set>.txt` that is not a `*-cases.txt`
 //! input must have its `<set>.sha256`; and the count must not fall below the
-//! twenty-eight the tool records. So neither a digest lost from those
-//! twenty-eight nor a digest never written at all passes unseen, and no row has
+//! thirty-one the tool records. So neither a digest lost from those
+//! thirty-one nor a digest never written at all passes unseen, and no row has
 //! to keep a list here. `verify` adds the other half, failing on any file in
 //! the directory no set writes.
 
@@ -51,7 +51,7 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The thirty sets the oracle records. The digests split at eleven
+    // The thirty-one sets the oracle records. The digests split at eleven
     // (Q432; timers landed with Q258 before the split), and Q337's `vec` and
     // Q360's three `json*` sets joined before this test was carried onto main;
     // Q361's `json-set` joined with that merge, Q339's `rot` with the next,
@@ -64,11 +64,14 @@ fn every_recording_set_matches_its_digest() {
     // twenty-seven, Q347's `regex-calls` joined with the merge of this branch
     // and this merge carries Q432c's `scale`, which joined without raising
     // the floor, and Q261's `link`, which raised it to twenty-eight, so the
-    // directory holds thirty recordings against the floor's twenty-eight. The
-    // count is the directory's own and not a remembered one: the floor main
-    // carried was nineteen against the twenty its own tree holds. A set is
-    // only ever added, so fewer means a digest went missing.
-    assert!(sets >= 28, "found {sets} recording sets");
+    // directory holds thirty recordings against the floor's twenty-eight.
+    // The thirteenth merge carries Q353's `ossl-aes` from main, whose floor
+    // is thirty, beside this branch's `regex-calls`, so the directory holds
+    // thirty-one and the floor is thirty-one.
+    // The count is the directory's own and not a remembered one: the floor
+    // main carried was nineteen against the twenty its own tree holds. A set
+    // is only ever added, so fewer means a digest went missing.
+    assert!(sets >= 31, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
