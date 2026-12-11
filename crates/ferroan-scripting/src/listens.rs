@@ -102,7 +102,10 @@ use uuid::Uuid;
 /// set at the outbound object-chat limit: the object-chat text a filter can
 /// match is cut to `script.chat-bytes` (Phlox `CapChatBytes`,
 /// `LSLSystemAPI.cs` 1532–1581), and a longer filter can never match it.
-/// Region chat is a later row (Q365).
+/// Region chat is a later row (Q365). The tie is compile-time:
+/// `ferroan-scene`'s `OBJECT_SAY_BYTES` — the cut that reports
+/// `script.chat-bytes` — asserts equality with this constant in its
+/// `frame.rs`, so the two cannot drift.
 pub const LISTEN_FILTER_BYTES: usize = 1024;
 
 /// UTF-8 bytes one delivered speaker name or message may hold. The pin's
@@ -110,7 +113,8 @@ pub const LISTEN_FILTER_BYTES: usize = 1024;
 /// (`PhloxListenManager.cs` 751–778); the wired source cuts object chat to
 /// `script.chat-bytes` before a listener hears it, so this is the same
 /// resource bound as [`LISTEN_FILTER_BYTES`], checked once before the
-/// per-registration copies.
+/// per-registration copies. The tie is compile-time: `ferroan-scene`'s
+/// `OBJECT_SAY_BYTES` asserts equality with this constant in its `frame.rs`.
 pub const LISTEN_TEXT_BYTES: usize = 1024;
 
 /// `ChatTypeEnum.Whisper`: the whisper range applies.
