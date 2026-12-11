@@ -73,7 +73,12 @@ The oracle asserts their exact lines with `Require`, so a pin move that changes
 one stops the run instead of silently re-recording, and the dispatch
 `processPHP` delegates to is reproduced in
 `crates/ferroan-region/src/currency.rs` and compared against the replies
-below.
+below. The gzip branch inside `HandleXmlRpcRequests` (1295–1299) gets the same
+treatment, for the same reason: the oracle can never drive it, because it sits
+in the dispatch that needs a running server, so its two lines — the exact
+`gzip` comparison on both header names and the `GZipStream` the comparison
+wraps — are `Require`d here as well, and `currency_endpoints.rs` measures the
+header variants on Ferroan's side of the branch.
 
 The features module `RegionLoaded` asks the scene for is a recording double of
 `SimulatorFeaturesModule`'s three extra-feature methods (254–300), which the

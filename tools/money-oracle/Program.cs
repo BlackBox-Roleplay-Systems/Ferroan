@@ -1093,6 +1093,15 @@ PriceGroupCreate = -2
         Require(dispatch, "response.ContentType = \"text/xml\";", 0, null);
         Require(dispatch, "writer.Formatting = Formatting.None;", 120, "new XmlRpcResponseSerializer();");
         Require(dispatch, "response.StatusCode = (int)HttpStatusCode.BadRequest;", 0, null);
+        // The gzip branch (1295-1299): the two header names and the exact
+        // `gzip` comparison `crates/ferroan-region/src/currency.rs`'s
+        // `is_gzip` reproduces. The oracle drives the handlers and the
+        // deserializer directly and never `HandleXmlRpcRequests` itself (it
+        // needs `MainServer.Instance` and a running server), so the pin's
+        // side of this branch is these two lines, and the header variants
+        // are measured on Ferroan's side in `currency_endpoints.rs`.
+        Require(dispatch, "if ((request.Headers[\"Content-Encoding\"] == \"gzip\") || (request.Headers[\"X-Content-Encoding\"] == \"gzip\"))", 0, null);
+        Require(dispatch, "requestStream = new GZipStream(innerStream, CompressionMode.Decompress);", 0, null);
 
         // The three extra-feature methods the recording double transcribes, and
         // `AppendEndSlash` it publishes through.
@@ -1183,6 +1192,74 @@ PriceGroupCreate = -2
         try
         {
             Deserialize(notANumber);
+            text.Append("deserialized true\n");
+        }
+        catch (Exception error)
+        {
+            text.Append("deserialized false ").Append(error.GetType().Name).Append('\n');
+        }
+
+        // A member posted twice, 5 then 7. Q568's xmlrpc oracle first measured
+        // this refusal outcome-only (`queue-duplicate-int-value` records
+        // `deserializer=threw` and forbids the exception text); this case
+        // records the exception type at the currency surface, and
+        // `currency_endpoints.rs` reads the request and the verdict from it
+        // for the transport's 404.
+        string duplicateMember = "<?xml version=\"1.0\"?><methodCall><methodName>getCurrencyQuote</methodName>"
+            + "<params><param><value><struct>"
+            + "<member><name>currencyBuy</name><value><i4>5</i4></value></member>"
+            + "<member><name>currencyBuy</name><value><i4>7</i4></value></member>"
+            + "</struct></value></param></params></methodCall>";
+        text.Append("[deserialize-duplicate-member]\n");
+        text.Append("request ").Append(Escape(duplicateMember)).Append('\n');
+        try
+        {
+            Deserialize(duplicateMember);
+            text.Append("deserialized true\n");
+        }
+        catch (Exception error)
+        {
+            text.Append("deserialized false ").Append(error.GetType().Name).Append('\n');
+        }
+
+        // An `<i4>` past `Int32` at a position `parse_call` reads no members
+        // from: a second `<param>`. The deserializer reads every parameter, so
+        // the throw fails the whole document and the dispatch answers 404,
+        // while Ferroan's parser keeps the first parameter's struct, re-applies
+        // the refusal over the members it read and dispatches: the quote of 5
+        // the first parameter earns. D194 records the divergence and the named
+        // departure `an_overflow_i4_in_a_second_param_answers_a_quote_where_the_pin_refuses_the_document`
+        // pins what Ferroan answers.
+        string secondParamOverflow = "<?xml version=\"1.0\"?><methodCall><methodName>getCurrencyQuote</methodName>"
+            + "<params>"
+            + "<param><value><struct><member><name>currencyBuy</name><value><i4>5</i4></value></member></struct></value></param>"
+            + "<param><value><i4>2147483648</i4></value></param>"
+            + "</params></methodCall>";
+        text.Append("[deserialize-second-param-overflow]\n");
+        text.Append("request ").Append(Escape(secondParamOverflow)).Append('\n');
+        try
+        {
+            Deserialize(secondParamOverflow);
+            text.Append("deserialized true\n");
+        }
+        catch (Exception error)
+        {
+            text.Append("deserialized false ").Append(error.GetType().Name).Append('\n');
+        }
+
+        // The same refusal in a first parameter that is not a struct: the
+        // deserializer reads the `<i4>` wherever it sits and throws, while
+        // Ferroan's parser reads no members from a parameter whose value is not
+        // a struct and answers the quote of 0 a missing parameter gets. D194
+        // records it and `an_overflow_i4_in_a_non_struct_param_answers_a_quote_where_the_pin_refuses_the_document`
+        // pins it.
+        string nonStructParamOverflow = "<?xml version=\"1.0\"?><methodCall><methodName>getCurrencyQuote</methodName>"
+            + "<params><param><value><i4>2147483648</i4></value></param></params></methodCall>";
+        text.Append("[deserialize-non-struct-param-overflow]\n");
+        text.Append("request ").Append(Escape(nonStructParamOverflow)).Append('\n');
+        try
+        {
+            Deserialize(nonStructParamOverflow);
             text.Append("deserialized true\n");
         }
         catch (Exception error)

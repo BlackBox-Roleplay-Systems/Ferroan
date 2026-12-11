@@ -206,6 +206,15 @@ deserialized false OverflowException
 [deserialize-unparsable-i4]
 request <?xml version="1.0"?><methodCall><methodName>getCurrencyQuote</methodName><params><param><value><struct><member><name>currencyBuy</name><value><i4>abc</i4></value></member></struct></value></param></params></methodCall>
 deserialized false FormatException
+[deserialize-duplicate-member]
+request <?xml version="1.0"?><methodCall><methodName>getCurrencyQuote</methodName><params><param><value><struct><member><name>currencyBuy</name><value><i4>5</i4></value></member><member><name>currencyBuy</name><value><i4>7</i4></value></member></struct></value></param></params></methodCall>
+deserialized false ArgumentException
+[deserialize-second-param-overflow]
+request <?xml version="1.0"?><methodCall><methodName>getCurrencyQuote</methodName><params><param><value><struct><member><name>currencyBuy</name><value><i4>5</i4></value></member></struct></value></param><param><value><i4>2147483648</i4></value></param></params></methodCall>
+deserialized false OverflowException
+[deserialize-non-struct-param-overflow]
+request <?xml version="1.0"?><methodCall><methodName>getCurrencyQuote</methodName><params><param><value><i4>2147483648</i4></value></param></params></methodCall>
+deserialized false OverflowException
 append_end_slash  -> 
 append_end_slash a -> a
 append_end_slash ab -> ab/
