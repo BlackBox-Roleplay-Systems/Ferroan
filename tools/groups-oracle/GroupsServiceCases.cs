@@ -549,6 +549,8 @@ static class GroupsServiceCases
     /// `IsBanned` (1345-1353) tries the bare UUID when the text carries one.</summary>
     const string UuiBannedText = UuiBanned + ";http://grid.example/;C7";
     const string UuiInviteText = UuiInvitee + ";http://grid.example/;CA";
+    const string RetryInvitee = "00000000-0000-4000-8000-0000000000cb";
+    const string RetryInviteeText = RetryInvitee + ";http://grid.example/;CB";
     const string Ejectors = "00000000-0000-4000-8000-0000000000d1";
     /// <summary>`GroupPowers.RoleProperties` (bit 6) and
     /// `AssignMemberLimited` (bit 7): the role the Officer holds, so a PUTROLE
@@ -565,6 +567,7 @@ static class GroupsServiceCases
     const string InviteWithdrawn = "00000000-0000-4000-8000-0000000000e8";
     const string InviteMissing = "00000000-0000-4000-8000-0000000000e9";
     const string InviteUui = "00000000-0000-4000-8000-0000000000ea";
+    const string InviteRetry = "00000000-0000-4000-8000-0000000000eb";
     const string NoticePlain = "00000000-0000-4000-8000-0000000000f1";
     const string NoticeAttach = "00000000-0000-4000-8000-0000000000f2";
     const string NoticeDenied = "00000000-0000-4000-8000-0000000000f3";
@@ -804,6 +807,15 @@ static class GroupsServiceCases
             + "&AgentID=" + UuiInviteText + "&GroupID=" + East + "&RoleID=" + Land, true),
         ("removeagent uui by bare id", "METHOD=REMOVEAGENTFROMGROUP&RequestingAgentID=" + Owner
             + "&AgentID=" + UuiInvitee + "&GroupID=" + East, true),
+        // The closed group's hypergrid invitee: the invite is stored by the
+        // bare UUID and the join arrives by the universal identifier, so only
+        // `FindInvitation`'s retry (GroupsService.cs 1234-1236) finds it.
+        // Without the retry the join answers "This group is not open to
+        // enrollment" and leaves no rows; with it the invitee joins West.
+        ("invite uui retry west add", "METHOD=INVITE&OP=ADD&RequestingAgentID=" + Owner
+            + "&InviteID=" + InviteRetry + "&GroupID=" + West + "&RoleID=" + Everyone + "&AgentID=" + RetryInvitee, true),
+        ("invite uui retry west join", "METHOD=ADDAGENTTOGROUP&RequestingAgentID=" + RetryInviteeText
+            + "&AgentID=" + RetryInviteeText + "&GroupID=" + West + "&RoleID=" + Everyone, true),
         // BAN (561-578 over GroupsService.cs 1284-1339): the self and owner
         // skips, the already-banned skip, the case fold, the trim, the two
         // refusals, the invite withdrawal, the UUI ban and the UUI join the
