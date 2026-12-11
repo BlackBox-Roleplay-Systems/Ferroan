@@ -86,6 +86,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
+use axum::body::HttpBody;
 use axum::extract::State;
 use axum::extract::connect_info::ConnectInfo;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -93,7 +94,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use base64::Engine;
 use flate2::read::GzDecoder;
+use std::future::poll_fn;
 use std::io::Read;
+use std::pin::Pin;
 
 use ferroan_diag::{self, Kind, REMOTE_ADMIN_REQUEST_BODY};
 use ferroan_llsd::xml::{self, Element};
@@ -695,8 +698,8 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
         return Reply::NotFound.into_response();
     };
     // HttpRequest.cs 327-328 refuses on the declared Content-Length before any
-    // handler runs, so that is the check first; to_bytes then covers a body with
-    // no header at all, which a chunked request has.
+    // handler runs, so that is the check first; the frame loop below then covers
+    // a body with no header at all, which a chunked request has.
     if let Some(declared) = request
         .headers()
         .get(header::CONTENT_LENGTH)
@@ -707,14 +710,46 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
         refuse_body(declared as usize);
         return Reply::TooLarge.into_response();
     }
-    let body = match axum::body::to_bytes(request.into_body(), MAX_REQUEST_BODY).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            refuse_body(MAX_REQUEST_BODY.saturating_add(1));
-            return Reply::TooLarge.into_response();
+    // The body is read frame by frame rather than with `axum::body::to_bytes`,
+    // which is `Limited::new(body, limit).collect()` (axum 0.8.9
+    // `src/body/mod.rs` 48-54) and so reports the limit and every other failure
+    // a body can have — a connection reset mid-body, a framing error — through
+    // one error type. The two must not read alike: the limit is a refusal this
+    // row charges to `remote-admin.request-body` with a size it actually read,
+    // while anything else is a transport fault, which the pin answers as a
+    // request whose body it could not read (404 with no body, the catch at
+    // 1176-1189) and which this row logs instead of charging to a bound it did
+    // not observe. The observed size below is the bytes read up to and including
+    // the frame that crossed the bound, not the bound itself.
+    let mut body = request.into_body();
+    let mut collected: Vec<u8> = Vec::new();
+    loop {
+        let next = poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await;
+        match next {
+            None => break,
+            Some(Err(error)) => {
+                tracing::warn!(
+                    target: "ferroan::remote-admin",
+                    "the request body from {caller} could not be read: {error}"
+                );
+                return Reply::NotFound.into_response();
+            }
+            Some(Ok(frame)) => {
+                // A frame carrying trailers holds no data. `BodyDataStream`
+                // skips those and so does this loop.
+                let Ok(chunk) = frame.into_data() else {
+                    continue;
+                };
+                let observed = collected.len().saturating_add(chunk.len());
+                if observed > MAX_REQUEST_BODY {
+                    refuse_body(observed);
+                    return Reply::TooLarge.into_response();
+                }
+                collected.extend_from_slice(&chunk);
+            }
         }
-    };
-    admin.handle(&body, caller, gzip).into_response()
+    }
+    admin.handle(&collected, caller, gzip).into_response()
 }
 
 /// `HandleXmlRpcRequests` 1158: either header saying `gzip` selects the
