@@ -3336,6 +3336,27 @@ pub(crate) fn scene_blocks_in_flight() -> u64 {
     SCENE_BLOCKS_IN_FLIGHT.with(|count| count.get())
 }
 
+// SAFETY: this is the shim's own counter entry (`executor.cpp`, the scene
+// list-arena registry D181's closing guard names): it reads the calling
+// thread's registry size and touches nothing else. The registry lives and is
+// drained on the script thread, and the tests read it on the thread the run
+// made the calls on. Gated with its only caller, as a declaration nothing
+// reads outside tests would warn.
+#[cfg(test)]
+unsafe extern "C" {
+    fn ferroan_scene_arenas_in_flight() -> usize;
+}
+
+/// Test-only: the scene list arenas this thread's registry holds — the calls'
+/// in-flight arenas plus any the engine's own raises left for a later entry's
+/// clear. A refused or raised call that built an arena must read the count back
+/// to its baseline, as [`scene_blocks_in_flight`] does for the result blocks.
+#[cfg(test)]
+pub(crate) fn scene_arenas_in_flight() -> usize {
+    // SAFETY: the entry reads this thread's registry and keeps no pointer.
+    unsafe { ferroan_scene_arenas_in_flight() }
+}
+
 /// One scene-call function call. `func` is a `crate::scene_ids::SCENE_*`
 /// id; the argument block, the result slot and the error text follow the
 /// contract in `executor.cpp`.
@@ -7200,6 +7221,88 @@ seen = 1
             "the refusal held a block"
         );
         assert!(result.text_ptr.is_null() && result.list.is_null());
+    }
+
+    /// The scene list arena registry returns to its baseline on the no-host
+    /// refusal after a successful walk (D181's closing guard, whose first
+    /// list binding is this row's): the trampoline registers the arena, the
+    /// walk fills it, the Rust entry refuses the call with no scene context
+    /// installed, and `scene_invoke`'s raise drains the registry before its
+    /// `luaL_error` longjmps — a longjmp across the arenas skips their
+    /// destructors. The say before the call is the window detector: without
+    /// it, a run refused earlier — at compile, at the walk's own budget —
+    /// would fault with a different text and prove nothing about this
+    /// drain. The mutation that proves this test is the default branch's
+    /// `scene_arenas_drain()` in `scene_invoke`: without it the arena stays
+    /// registered and the count moves by one per run.
+    #[test]
+    fn a_refused_scene_call_drains_the_list_arenas() {
+        let source = b"default {\n\
+                         state_entry() {\n\
+                             llSay(0, \"before\");\n\
+                             llParticleSystem([1, 2]);\n\
+                             llSay(0, \"after\");\n\
+                         }\n\
+                     }";
+        let baseline = scene_arenas_in_flight();
+        let run = run_script_says(source, true, crate::RegionClock::default()).unwrap();
+        assert_eq!(
+            run.says.len(),
+            1,
+            "the say before the scene call is kept; a missing \"before\" means the run \
+             never reached the call, and this proves nothing about the drain"
+        );
+        assert_eq!(run.says[0].message, b"before");
+        let fault = run.fault.expect("the no-host refusal stopped the run");
+        assert!(
+            fault.contains("scene call without a host"),
+            "the fault is not the no-host refusal: {fault}"
+        );
+        assert_eq!(
+            scene_arenas_in_flight(),
+            baseline,
+            "the refused call left its walk's arena registered"
+        );
+    }
+
+    /// The walk's own budget refusals drain the registry at the refusal site
+    /// (`scene_list_refuse`): the argument list is depth 0, every nested
+    /// list is charged at its own depth, and the depth past the cap of 16
+    /// (`script.scene-list-depth`) is refused at the element that crosses —
+    /// after the arena holds every element the walk read before it. The
+    /// nesting is charged at the entry, so the innermost empty list still
+    /// crosses at its own depth: seventeen nested lists are eighteen
+    /// brackets. The LSL compiler refuses list nesting outright ("Lists may
+    /// not contain other lists" — the language's lists are flat), so the
+    /// depth surface is the Luau environment, where a table is a list in the
+    /// walk (`LUA_TTABLE` is `LST_LIST`) and tables nest. The mutation that
+    /// proves this test is the drain in `scene_list_refuse`: without it the
+    /// refused run leaves the arena the walk built registered.
+    #[test]
+    fn a_depth_refused_scene_list_drains_the_arenas() {
+        let mut source = String::from("ll.ParticleSystem(");
+        source.push_str(&"{".repeat(18));
+        source.push_str(&"}".repeat(18));
+        source.push(')');
+        let baseline = scene_arenas_in_flight();
+        let run = run_script_says(source.as_bytes(), false, crate::RegionClock::default());
+        let run = match run {
+            Ok(run) => run,
+            // A compile refusal here would fail the test: the refusal this
+            // test proves is the walk's budget, and a compile refusal never
+            // reaches it.
+            Err(error) => panic!("the depth-nested list did not compile: {error:?}"),
+        };
+        let fault = run.fault.expect("the depth refusal stopped the run");
+        assert!(
+            fault.contains("past its budget"),
+            "the fault is not the walk's budget refusal: {fault}"
+        );
+        assert_eq!(
+            scene_arenas_in_flight(),
+            baseline,
+            "the refused walk left its arena registered"
+        );
     }
 
     /// The hash family's refused push holds no string (P4.F1.9's review

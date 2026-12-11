@@ -1474,6 +1474,61 @@ enum : int32_t {
 /// same shape the host keys ride under (`script.perms-key`).
 constexpr size_t FERROAN_SCENE_KEY_BYTES = 64;
 
+// ── The per-call list-arena registry (D181's closing guard, Q506) ─────────
+//
+// A list argument's walk builds its arena on the heap and registers it here.
+// The registry is drained — every registered arena freed — before every raise
+// this shim controls (the walk's refusals, the readers' refusals and
+// `scene_invoke`'s), and cleared at every scene trampoline's entry, so the
+// one raise class the shim cannot intercept — an engine reader's raise inside
+// the walk, which longjmps past the C++ frames — cannot leave a live arena
+// for a later call to trip over: the next entry's clear frees it. A trampoline
+// drops its own arena on the success path, so the count reads back to its
+// baseline after every call that returns.
+//
+// The registry is per thread: one script thread makes one scene call at a time
+// (the bridge's one-in-flight rule), and a trampoline, its walk and
+// `scene_invoke` all run on that thread. The arenas name heap vectors, never
+// stack frames, so a drain after a longjmp frees memory no live frame refers
+// to. The element text the arenas hold is the VM's, valid for the call, as the
+// walk's own contract states.
+thread_local std::vector<std::vector<FerroanSceneElement> *> SCENE_LIST_ARENAS;
+
+// Frees every registered arena. The raise sites call it before they raise;
+// every scene trampoline calls it at its entry, which is the registry's
+// per-call clear.
+void scene_arenas_drain() {
+    for (std::vector<FerroanSceneElement> *arena : SCENE_LIST_ARENAS) {
+        delete arena;
+    }
+    SCENE_LIST_ARENAS.clear();
+}
+
+// One registered arena for one list argument. The caller holds the pointer for
+// the call and drops it with `scene_arena_drop` on the success path; a raise
+// leaves it registered for a drain.
+std::vector<FerroanSceneElement> *scene_arena_new() {
+    std::vector<FerroanSceneElement> *arena = new std::vector<FerroanSceneElement>();
+    SCENE_LIST_ARENAS.push_back(arena);
+    return arena;
+}
+
+// Deregisters and frees one arena the call owned. Only the success path calls
+// it: a raise's arena goes with the drain.
+void scene_arena_drop(std::vector<FerroanSceneElement> *arena) {
+    for (auto it = SCENE_LIST_ARENAS.begin(); it != SCENE_LIST_ARENAS.end(); ++it) {
+        if (*it == arena) {
+            SCENE_LIST_ARENAS.erase(it);
+            break;
+        }
+    }
+    delete arena;
+}
+
+extern "C" size_t ferroan_scene_arenas_in_flight() {
+    return SCENE_LIST_ARENAS.size();
+}
+
 extern "C" {
 /// One scene-call function call. The Rust side reads the argument block for
 /// the duration of the call and writes the answer to the result slot; every
@@ -1481,6 +1536,11 @@ extern "C" {
 /// after the push copied its bytes.
 int32_t ferroan_scene_call(int32_t func, const FerroanSceneArgs *args,
                            FerroanSceneResult *result, char *err, size_t err_cap);
+/// The list arenas this thread's registry holds: the calls' in-flight arenas
+/// plus any the engine's own raises left for a later entry's clear. A test
+/// reads it back to its baseline to prove a refused or raised call freed what
+/// its walk built (docs/LIMITS.md, `script.scene-list-bytes`).
+size_t ferroan_scene_arenas_in_flight();
 /// Frees the blocks a call wrote: a text block, the boxed list, or neither.
 /// A null slot does nothing.
 void ferroan_scene_free_result(FerroanSceneResult *result);
@@ -1509,6 +1569,9 @@ const uint8_t *scene_key(lua_State *L, int idx, size_t *len) {
     size_t text_len = std::strlen(text);
     if (text_len > FERROAN_SCENE_KEY_BYTES) {
         ferroan_scene_key_refuse(text_len);
+        // A refusal the shim controls: the registry's arenas go with it, as
+        // every raise site below does (D181's closing guard).
+        scene_arenas_drain();
         luaL_error(L, "scene function: argument %d is not a usable key", idx);
     }
     *len = text_len;
@@ -1519,6 +1582,7 @@ float scene_float(lua_State *L, int idx) {
     int is_number = 0;
     double value = lua_tonumberx(L, idx, &is_number);
     if (is_number == 0) {
+        scene_arenas_drain();
         luaL_error(L, "scene function: argument %d is not a number", idx);
     }
     return static_cast<float>(value);
@@ -1531,6 +1595,7 @@ float scene_float(lua_State *L, int idx) {
 // and the guard below is the shape's defense.
 void scene_vector(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
     if (slot < 0 || slot >= 2) {
+        scene_arenas_drain();
         luaL_error(L, "scene function: vector slot %d is past the block", slot);
     }
     const float *vector = luaL_checkvector(L, idx);
@@ -1542,6 +1607,7 @@ void scene_vector(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
 
 void scene_rotation(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
     if (slot < 0 || slot >= 2) {
+        scene_arenas_drain();
         luaL_error(L, "scene function: rotation slot %d is past the block", slot);
     }
     const float *quaternion = luaSL_checkquaternion(L, idx);
@@ -1562,30 +1628,24 @@ void scene_rotation(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
 // recursion causes cannot move an element under it. The element text stays
 // the VM's for the call, as the JSON marshalling's does.
 //
-// The vector `out` belongs to the trampoline and to its argument only: a
-// second argument's walk would move the first's array if they shared one,
+// The arena `out` names belongs to the trampoline and to its argument only:
+// a second argument's walk would move the first's array if they shared one,
 // and the block points into it.
 // Refuses a scene list and stops the script with the refusal's text. The
-// arena is released before the raise: `luaL_error` longjmps, and a longjmp
-// across a live `std::vector` skips its destructor, so a refusal that
-// raised over the walked arena would leak it once per refused call. The
-// JSON marshalling's budget refusals answer instead of raising and so never
-// cross a live arena; this walk's refusals stop the script, the way a pin's
-// kill does, so the release stands here instead. The engine's own readers'
-// raises — a wrong-typed element, a key that will not render — are the
-// exception neither the walk nor the JSON marshalling covers. This release
-// covers the refusing argument's arena alone: a later argument's refusal
-// would cross an earlier argument's built arena, and the raises inside
-// `scene_invoke` after a successful walk — the closure's refused push, a
-// throw, an internal error, the push refusal's re-raise — cross the
-// trampoline's own live arenas. Both stay open until a binding carries a
-// list, and D181's Notes name them and the guard that closes them: a
-// per-call arena registry drained before every raise and cleared at the
-// call's entry, so an engine reader's raise cannot leave a dead vector for
-// a later drain to free.
-void scene_list_refuse(lua_State *L, std::vector<FerroanSceneElement> &out,
-                       const char *msg) {
-    std::vector<FerroanSceneElement>().swap(out);
+// registry is drained before the raise: `luaL_error` longjmps, and a longjmp
+// across the arenas skips their destructors, so a refusal that raised over
+// them would leak what every argument's walk built. The drain frees this
+// argument's arena and any earlier argument's (D181's first open surface,
+// which no shipped binding orders two lists through but the guard covers),
+// and the raises inside `scene_invoke` after a successful walk — the
+// closure's refused push, a throw, an internal error, the push refusal's
+// re-raise — drain the same registry for the same reason (D181's second).
+// The one raise class the shim cannot intercept — an engine reader's raise
+// inside the walk, a wrong-typed element, a key that will not render —
+// leaves its arena registered for the next scene trampoline's entry clear to
+// free, the residual D181 names and bounds to one arena per thread.
+void scene_list_refuse(lua_State *L, const char *msg) {
+    scene_arenas_drain();
     luaL_error(L, "%s", msg);
 }
 
@@ -1593,10 +1653,10 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
                        uint64_t *entries, uint64_t *text, int depth) {
     int len = lua_objlen(L, idx);
     if (len < 0) {
-        scene_list_refuse(L, out, "scene function: the list argument is past the index cap");
+        scene_list_refuse(L, "scene function: the list argument is past the index cap");
     }
     if (lua_checkstack(L, 4) == 0) {
-        scene_list_refuse(L, out, "scene function: the list argument is past the stack");
+        scene_list_refuse(L, "scene function: the list argument is past the stack");
     }
     size_t span = 0;
     for (int i = 0; i < len; i++) {
@@ -1605,7 +1665,7 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
         *entries += 1;
         if (!ferroan_scene_charge(*entries, *text, depth)) {
             lua_pop(L, 1);
-            scene_list_refuse(L, out, "scene function: the list argument is past its budget");
+            scene_list_refuse(L, "scene function: the list argument is past its budget");
         }
         size_t at = out.size();
         out.push_back(FerroanSceneElement{});
@@ -1629,7 +1689,7 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
             *text += str_len;
             if (!ferroan_scene_charge(*entries, *text, depth)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, out, "scene function: the list argument is past its budget");
+                scene_list_refuse(L, "scene function: the list argument is past its budget");
             }
             out[at].kind = FERROAN_SCENE_KIND_STRING;
             out[at].text = reinterpret_cast<const uint8_t *>(str);
@@ -1643,7 +1703,7 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
             *text += str_len;
             if (!ferroan_scene_charge(*entries, *text, depth)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, out, "scene function: the list argument is past its budget");
+                scene_list_refuse(L, "scene function: the list argument is past its budget");
             }
             out[at].kind = FERROAN_SCENE_KIND_KEY;
             out[at].text = reinterpret_cast<const uint8_t *>(str);
@@ -1671,12 +1731,12 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
             // bounded even for an empty nested list.
             if (!ferroan_scene_charge(*entries, *text, depth + 1)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, out, "scene function: the list argument is past its budget");
+                scene_list_refuse(L, "scene function: the list argument is past its budget");
             }
             int child_count = lua_objlen(L, -1);
             if (child_count < 0) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, out, "scene function: the list argument is past the index cap");
+                scene_list_refuse(L, "scene function: the list argument is past the index cap");
             }
             int top = lua_gettop(L);
             child_span = static_cast<int>(walk_scene_list(L, top, out, entries, text, depth + 1));
@@ -1690,7 +1750,7 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
             break;
         default:
             lua_pop(L, 1);
-            scene_list_refuse(L, out, "scene function: the list argument carries a value with no LSL type");
+            scene_list_refuse(L, "scene function: the list argument carries a value with no LSL type");
         }
         lua_pop(L, 1);
         span += 1 + (type == static_cast<uint8_t>(LSLIType::LST_LIST) ? child_span : 0);
@@ -1698,24 +1758,32 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
     return span;
 }
 
+// The arena is the trampoline's registered heap vector (D181's closing
+// guard): the walk builds into it, the block points into it for the call, and
+// the trampoline drops it on the success path while every raise site's drain
+// frees it. The slot and the table checks below are refusals the shim
+// controls; both drain before they raise, so the arena this argument's own
+// trampoline registered goes with the refusal.
 void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot,
-                std::vector<FerroanSceneElement> &out) {
+                std::vector<FerroanSceneElement> *arena) {
     if (slot < 0 || slot >= 2) {
+        scene_arenas_drain();
         luaL_error(L, "scene function: list slot %d is past the block", slot);
     }
     if (lua_type(L, idx) != LUA_TTABLE) {
+        scene_arenas_drain();
         luaL_error(L, "scene function: argument %d is not a list", idx);
     }
     uint64_t entries = 0;
     uint64_t text = 0;
     size_t tops = static_cast<size_t>(lua_objlen(L, idx));
-    size_t slots = walk_scene_list(L, idx, out, &entries, &text, 0);
-    if (slots != out.size()) {
+    size_t slots = walk_scene_list(L, idx, *arena, &entries, &text, 0);
+    if (slots != arena->size()) {
         // The walk consumed every slot it appended: a mismatch is the
         // shape its charging cannot produce.
-        scene_list_refuse(L, out, "scene function: the list argument is malformed");
+        scene_list_refuse(L, "scene function: the list argument is malformed");
     }
-    args.lists[slot] = out.data();
+    args.lists[slot] = arena->data();
     args.list_slots[slot] = slots;
     args.list_tops[slot] = tops;
     args.list_count = slot + 1;
@@ -1911,14 +1979,20 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
             }
         }
         lua_settop(L, top);
+        // The re-raise crosses the call's arenas (the walk built them and the
+        // trampoline has not dropped them): the registry's drain frees them
+        // before the longjmp (D181's closing guard).
+        scene_arenas_drain();
         luaL_error(L, "%s", msg[0] != '\0' ? msg : "scene result push failed");
         return 0;
     }
     default:
         // THROW and INTERNAL: the script dies with the text. The slot
         // carries no block on these statuses; the free is the shape's
-        // defense, as it is a no-op there.
+        // defense, as it is a no-op there. The drain frees the call's arenas
+        // the raise would cross, as above.
         ferroan_scene_free_result(&result);
+        scene_arenas_drain();
         luaL_error(L, "%s", err[0] != '\0' ? err : "scene function failed");
         return 0;
     }
