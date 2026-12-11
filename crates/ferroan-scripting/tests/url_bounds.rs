@@ -497,15 +497,13 @@ fn the_url_keys_are_keys_not_strings() {
     thread.stop().expect("the thread stops");
 
     assert_eq!(
-        &says[0].message,
-        b"granted",
+        &says[0].message, b"granted",
         "the granted code was not truthy"
     );
+    assert_eq!(&says[1].message, b"1", "the key in a list was not TYPE_KEY");
     assert_eq!(
-        &says[1].message, b"1", "the key in a list was not TYPE_KEY"
-    );
-    assert_eq!(
-        &says[2].message, b"id-truthy", "the post's id argument was not truthy"
+        &says[2].message, b"id-truthy",
+        "the post's id argument was not truthy"
     );
 }
 
@@ -549,10 +547,11 @@ fn the_no_module_null_key_is_a_falsy_key() {
     thread.stop().expect("the thread stops");
 
     assert_eq!(
-        &says[0].message, b"falsy", "the no-module NULL_KEY was truthy"
+        &says[0].message, b"falsy",
+        "the no-module NULL_KEY was truthy"
     );
     assert_eq!(
-        &says[1].message, b"1", "the NULL_KEY in a list was not TYPE_KEY"
+        &says[1].message, b"1",
+        "the NULL_KEY in a list was not TYPE_KEY"
     );
 }
-
