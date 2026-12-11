@@ -130,6 +130,13 @@ rows.Add(RowFromPairs(module, "bad-texture", With("regionMapTexture", "zz"),
     "UUID.TryParse leaves the field at zero on a malformed id."));
 rows.Add(RowFromPairs(module, "bad-locX", With("locX", "wide"),
     "Convert.ToInt32 throws on a non-numeric position."));
+// The two readers trim the five ASCII whitespace code points and no more
+// (measured over seventeen, docs/found/Q568.md), so a cell carrying a Unicode
+// space is a throw here and not a number. A plain str::trim would read it.
+rows.Add(RowFromPairs(module, "nbsp-locX", With("locX", "\u00A0" + "1536"),
+    "Convert.ToInt32 trims the five ASCII whitespace code points, so a leading U+00A0 is a throw."));
+rows.Add(RowFromPairs(module, "nbsp-access", With("access", "\u00A0" + "13"),
+    "Convert.ToByte trims the same five, so the access cell is refused as well."));
 rows.Add(RowFromPairs(module, "no-name", Remove("regionName"),
     "RegionName stays at its String.Empty default."));
 

@@ -74,6 +74,11 @@ use uuid::Uuid;
 const NEIGHBOUR_DNS_WAIT: Duration = Duration::from_secs(2);
 
 use crate::config::RegionConfig;
+// The pin's number readers trim ASCII whitespace only, measured over seventeen
+// code points and recorded with `crate::xmlrpc::trim_pin_whitespace` (Q568).
+// `IGridService.cs` 331-352 reads these cells through the same `Convert`
+// methods, and one cell it refuses empties the whole range.
+use crate::xmlrpc::trim_pin_whitespace;
 
 const MAX_SERVICE_REPLY: usize = 1024 * 1024;
 /// Account level lookup during admission. A miss or a timeout is not a god.
@@ -578,7 +583,9 @@ fn parse_range_row(map: &FieldMap) -> Option<MapBlockRow> {
     // `Convert.ToByte` (350): decimal, and a value outside 0..=255 is refused.
     let access = match map.get("access") {
         None => 0,
-        Some(Field::Str(text)) => u8::try_from(text.trim().parse::<i64>().ok()?).ok()?,
+        Some(Field::Str(text)) => {
+            u8::try_from(trim_pin_whitespace(text).parse::<i64>().ok()?).ok()?
+        }
         _ => return None,
     };
     Some(MapBlockRow {
@@ -604,11 +611,12 @@ fn image(map: &FieldMap, key: &str) -> Uuid {
 
 /// `Convert.ToInt32` with the constructor's own default for an absent key
 /// (IGridService.cs 331-340). Unlike [`taken_u32`], a negative position is
-/// readable: a region west of the origin is a real row.
+/// readable: a region west of the origin is a real row. The trim is the pin's
+/// five ASCII whitespace code points, not `str::trim`'s seventeen.
 fn taken_i32(map: &FieldMap, key: &str, default: i32) -> Option<i32> {
     match map.get(key) {
         None => Some(default),
-        Some(Field::Str(text)) => text.trim().parse::<i32>().ok(),
+        Some(Field::Str(text)) => trim_pin_whitespace(text).parse::<i32>().ok(),
         Some(Field::Int(number)) => Some(*number),
         _ => None,
     }
@@ -1863,8 +1871,11 @@ mod tests {
     /// `sizeY`, and `IGridService.cs` 342-345 assigns `RegionSizeX` in that
     /// `else`, so a 512-wide row without a `sizeY` reads back 256 x 0 and the
     /// same row with one reads back 512 x 256; the pair is what tells the
-    /// overwrite apart from a plain default. Four key sets throw in the
-    /// constructor, and a throw empties the whole range.
+    /// overwrite apart from a plain default. Six key sets throw in the
+    /// constructor and a throw empties the whole range: four malformed cells,
+    /// and two carrying a leading U+00A0 that `Convert.ToInt32` and
+    /// `Convert.ToByte` refuse because they trim the five ASCII whitespace code
+    /// points and no more.
     #[test]
     fn a_recorded_key_set_reads_the_row_the_pin_read() {
         let fixture: serde_json::Value =
@@ -1916,7 +1927,7 @@ mod tests {
             read += 1;
         }
         assert!(read >= 18, "only {read} key sets read");
-        assert_eq!(refused, 4, "the key sets the constructor throws on");
+        assert_eq!(refused, 6, "the key sets the constructor throws on");
     }
 
     #[tokio::test]

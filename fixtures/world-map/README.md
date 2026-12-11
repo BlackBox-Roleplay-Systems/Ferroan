@@ -21,7 +21,7 @@ Three pinned methods run, and nothing else decides a value:
 flags every row is copied for: the two the reply distinguishes, the two above
 the single-cell bit, the mask itself and a value past it.
 
-`rows` — 23 grid regions. Each carries the object the oracle built, the keys
+`rows` — 25 grid regions. Each carries the object the oracle built, the keys
 `ToKeyValuePairs` (IGridService.cs 411-439) wrote for it, the region the pin
 read back out of those keys with its own dictionary constructor (326-409), and
 the block each of those two makes for every flag. The round trip is kept so a
@@ -45,12 +45,17 @@ field the copy reads cannot be mistaken for a field the port invented.
   no `sizeY` therefore ends at 256 × 0 whatever its `sizeX` said: 512 with no
   `sizeY` is overwritten with 256, and 512 with a `sizeY` keeps 512. The pair of
   cases is what tells the overwrite apart from a plain default.
-- `bad-access` (`OverflowException`), `empty-access`, `bad-uuid`, `bad-locX`
-  (`FormatException`) and `bad-texture` — what a malformed cell does. The first
-  four throw, and `GridServicesConnector.GetRegionRange` catches every exception
-  and answers an empty list (468-473), so a region whose row cannot be read
-  empties the whole range. `bad-texture` does not throw: `UUID.TryParse` leaves
-  the field at zero.
+- `bad-access` (`OverflowException`), `empty-access`, `bad-uuid`, `bad-locX`,
+  `nbsp-locX` and `nbsp-access` (each `FormatException`) and `bad-texture` — what
+  a malformed cell does. The first six throw, and
+  `GridServicesConnector.GetRegionRange` catches every exception and answers an
+  empty list (468-473), so a region whose row cannot be read empties the whole
+  range. `bad-texture` does not throw: `UUID.TryParse` leaves the field at zero.
+  The two `nbsp` rows carry a leading U+00A0 in `locX` and in `access`:
+  `Convert.ToInt32` and `Convert.ToByte` trim U+0009 through U+000D and U+0020
+  and no more, measured over seventeen code points in
+  [Q568](../found/Q568.md), so a Unicode space is a throw here and a plain
+  `str::trim` would read the cell.
 
 `packets` — 19 `SendMapBlock` calls, each with the blocks it was given and the
 datagrams that came back. `one-block` through `high-loc` cover the field order,

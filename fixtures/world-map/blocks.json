@@ -3431,6 +3431,58 @@
       "thrown": "FormatException"
     },
     {
+      "id": "nbsp-locX",
+      "source": "pairs",
+      "note": "Convert.ToInt32 trims the five ASCII whitespace code points, so a leading U\u002B00A0 is a throw.",
+      "pairs": {
+        "Token": "",
+        "access": "13",
+        "locX": "\u00A01536",
+        "locY": "8192",
+        "owner_uuid": "00000000-0000-0000-0000-000000000000",
+        "parcelMapTexture": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "regionMapTexture": "11111111-2222-3333-4444-555555555555",
+        "regionName": "Base",
+        "regionSecret": "",
+        "serverHttpPort": "9001",
+        "serverIP": "127.0.0.1",
+        "serverPort": "9000",
+        "serverURI": "http://127.0.0.1:9001/",
+        "sizeX": "256",
+        "sizeY": "256",
+        "uuid": "dddddddd-dddd-dddd-dddd-dddddddddddd"
+      },
+      "parsed": null,
+      "blocks": [],
+      "thrown": "FormatException"
+    },
+    {
+      "id": "nbsp-access",
+      "source": "pairs",
+      "note": "Convert.ToByte trims the same five, so the access cell is refused as well.",
+      "pairs": {
+        "Token": "",
+        "access": "\u00A013",
+        "locX": "4096",
+        "locY": "8192",
+        "owner_uuid": "00000000-0000-0000-0000-000000000000",
+        "parcelMapTexture": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "regionMapTexture": "11111111-2222-3333-4444-555555555555",
+        "regionName": "Base",
+        "regionSecret": "",
+        "serverHttpPort": "9001",
+        "serverIP": "127.0.0.1",
+        "serverPort": "9000",
+        "serverURI": "http://127.0.0.1:9001/",
+        "sizeX": "256",
+        "sizeY": "256",
+        "uuid": "dddddddd-dddd-dddd-dddd-dddddddddddd"
+      },
+      "parsed": null,
+      "blocks": [],
+      "thrown": "FormatException"
+    },
+    {
       "id": "no-name",
       "source": "pairs",
       "note": "RegionName stays at its String.Empty default.",
