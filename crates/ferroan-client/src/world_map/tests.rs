@@ -562,6 +562,51 @@ fn the_queue_bound_and_the_block_are_the_pins() {
     }
 }
 
+/// The past-cap request and the one inside the block are the two refusals the
+/// pin logs nothing for and ferroan reports: `udp.map-block-queue` at the cap
+/// and `udp.map-block-spam` while the agent is blocked. Both travel through
+/// [`WorldMap::request`], the reporting wrapper around `admit`, which the bound
+/// test above drives directly — so this test drives `request` itself, and only
+/// this test raises either id, which is what makes the deltas below sound.
+///
+/// Nothing here awaits: the current-thread runtime never polls the worker this
+/// map starts, so the queue holds every request until the test reads it back,
+/// and the bound is met deterministically rather than raced against a pass.
+#[tokio::test]
+async fn the_bound_and_the_block_report_their_ids() {
+    let queue_before = limit_refusals("udp.map-block-queue");
+    let spam_before = limit_refusals("udp.map-block-spam");
+    let source = Fake::with(vec![row("Home", 4096, 8192, 256, 256)]);
+    let world = WorldMap::start(Arc::clone(&source) as Arc<dyn MapBlockSource>, Uuid::nil());
+    let agent = Uuid::from_u128(7);
+    for _ in 0..MAX_MAP_BLOCK_QUEUE {
+        assert_eq!(
+            world.request(agent, request(16, 32, 0)),
+            MapBlockRequested::Queued
+        );
+    }
+    assert_eq!(
+        world.request(agent, request(16, 32, 0)),
+        MapBlockRequested::Blocked,
+        "the 151st request is refused, not queued (975-981)"
+    );
+    assert_eq!(
+        limit_refusals("udp.map-block-queue") - queue_before,
+        1,
+        "the refusal reports the queue bound at 150 seen as 151"
+    );
+    assert_eq!(
+        world.request(agent, request(16, 32, 0)),
+        MapBlockRequested::Blocked,
+        "the request inside the block is refused (921-932)"
+    );
+    assert_eq!(
+        limit_refusals("udp.map-block-spam") - spam_before,
+        1,
+        "the refusal inside the block reports the spam block"
+    );
+}
+
 /// An expired block releases the agent only when its queue has drained
 /// (921-932), and the slow expire pass examines the first blocked key only
 /// (936-953). Both are recorded, so the clock is moved rather than waited out.
@@ -1470,6 +1515,17 @@ fn map_block_reply_drops() -> u64 {
     ferroan_diag::metrics()
         .lines()
         .find_map(|line| line.strip_prefix(prefix)?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The refusals ferroan-diag has reported under one limit id. A test reads the
+/// delta around the requests it drives, which is sound only where no other
+/// test raises the same id concurrently.
+fn limit_refusals(id: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
         .unwrap_or(0)
 }
 
