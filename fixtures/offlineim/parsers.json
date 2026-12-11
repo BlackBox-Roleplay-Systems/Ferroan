@@ -327,6 +327,158 @@
       {
         "input": "1.5",
         "error": "FormatException"
+      },
+      {
+        "input": "\t5",
+        "parsed": "5"
+      },
+      {
+        "input": "\n5",
+        "parsed": "5"
+      },
+      {
+        "input": "\u000B5",
+        "parsed": "5"
+      },
+      {
+        "input": "\f5",
+        "parsed": "5"
+      },
+      {
+        "input": "\r5",
+        "parsed": "5"
+      },
+      {
+        "input": "\u00855",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u00A05",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u20005",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u30005",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u00015",
+        "error": "FormatException"
+      },
+      {
+        "input": "\b5",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u001F5",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u00005",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u0000\u00005",
+        "error": "FormatException"
+      },
+      {
+        "input": "5\t",
+        "parsed": "5"
+      },
+      {
+        "input": "5\n",
+        "parsed": "5"
+      },
+      {
+        "input": "5\u000B",
+        "parsed": "5"
+      },
+      {
+        "input": "5\f",
+        "parsed": "5"
+      },
+      {
+        "input": "5\r",
+        "parsed": "5"
+      },
+      {
+        "input": "5\u0085",
+        "error": "FormatException"
+      },
+      {
+        "input": "5\u00A0",
+        "error": "FormatException"
+      },
+      {
+        "input": "5\u2000",
+        "error": "FormatException"
+      },
+      {
+        "input": "5\u3000",
+        "error": "FormatException"
+      },
+      {
+        "input": "5\u0001",
+        "error": "FormatException"
+      },
+      {
+        "input": "5\b",
+        "error": "FormatException"
+      },
+      {
+        "input": "5\u001F",
+        "error": "FormatException"
+      },
+      {
+        "input": "5\u0000",
+        "parsed": "5"
+      },
+      {
+        "input": "5\u0000\u0000",
+        "parsed": "5"
+      },
+      {
+        "input": "5 \u0000",
+        "parsed": "5"
+      },
+      {
+        "input": "5\u0000 ",
+        "error": "FormatException"
+      },
+      {
+        "input": "\t5\u0000",
+        "parsed": "5"
+      },
+      {
+        "input": " 5 \u0000",
+        "parsed": "5"
+      },
+      {
+        "input": "5\t\u0000",
+        "parsed": "5"
+      },
+      {
+        "input": "\u002B5\u0000",
+        "parsed": "5"
+      },
+      {
+        "input": "-0\u0000",
+        "parsed": "0"
+      },
+      {
+        "input": "5\u0000x",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u0000\u002B5",
+        "error": "FormatException"
+      },
+      {
+        "input": " \u00005",
+        "error": "FormatException"
       }
     ],
     "uint32": [
@@ -416,6 +568,158 @@
       },
       {
         "input": "1.5",
+        "error": "FormatException"
+      },
+      {
+        "input": "\t5",
+        "parsed": "5"
+      },
+      {
+        "input": "\n5",
+        "parsed": "5"
+      },
+      {
+        "input": "\u000B5",
+        "parsed": "5"
+      },
+      {
+        "input": "\f5",
+        "parsed": "5"
+      },
+      {
+        "input": "\r5",
+        "parsed": "5"
+      },
+      {
+        "input": "\u00855",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u00A05",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u20005",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u30005",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u00015",
+        "error": "FormatException"
+      },
+      {
+        "input": "\b5",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u001F5",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u00005",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u0000\u00005",
+        "error": "FormatException"
+      },
+      {
+        "input": "5\t",
+        "parsed": "5"
+      },
+      {
+        "input": "5\n",
+        "parsed": "5"
+      },
+      {
+        "input": "5\u000B",
+        "parsed": "5"
+      },
+      {
+        "input": "5\f",
+        "parsed": "5"
+      },
+      {
+        "input": "5\r",
+        "parsed": "5"
+      },
+      {
+        "input": "5\u0085",
+        "error": "FormatException"
+      },
+      {
+        "input": "5\u00A0",
+        "error": "FormatException"
+      },
+      {
+        "input": "5\u2000",
+        "error": "FormatException"
+      },
+      {
+        "input": "5\u3000",
+        "error": "FormatException"
+      },
+      {
+        "input": "5\u0001",
+        "error": "FormatException"
+      },
+      {
+        "input": "5\b",
+        "error": "FormatException"
+      },
+      {
+        "input": "5\u001F",
+        "error": "FormatException"
+      },
+      {
+        "input": "5\u0000",
+        "parsed": "5"
+      },
+      {
+        "input": "5\u0000\u0000",
+        "parsed": "5"
+      },
+      {
+        "input": "5 \u0000",
+        "parsed": "5"
+      },
+      {
+        "input": "5\u0000 ",
+        "error": "FormatException"
+      },
+      {
+        "input": "\t5\u0000",
+        "parsed": "5"
+      },
+      {
+        "input": " 5 \u0000",
+        "parsed": "5"
+      },
+      {
+        "input": "5\t\u0000",
+        "parsed": "5"
+      },
+      {
+        "input": "\u002B5\u0000",
+        "parsed": "5"
+      },
+      {
+        "input": "-0\u0000",
+        "parsed": "0"
+      },
+      {
+        "input": "5\u0000x",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u0000\u002B5",
+        "error": "FormatException"
+      },
+      {
+        "input": " \u00005",
         "error": "FormatException"
       }
     ],

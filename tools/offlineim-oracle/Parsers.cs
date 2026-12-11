@@ -92,6 +92,20 @@ static class Parsers
         "0", "1", "255", "256", "-1", "+5", " 5 ", "5 ", " 5", "05", "5.0", "1e2",
         "0x5", "", "   ", "999", "2147483647", "2147483648", "4294967295",
         "4294967296", "-0", "1.5",
+        // The padding matrix the self-review of 11 December asked for: both
+        // white-space classes and NUL in every position and order the
+        // seventeenth pass's five samples could not decide, for
+        // `byte.Parse` and `UInt32.Parse` together. The two integer parsers
+        // now take exactly the rule these verdicts record, and
+        // `numbers_match_the_pin` replays them.
+        "\t5", "\n5", "\u000B5", "\u000C5", "\r5",
+        "\u00855", "\u00A05", "\u20005", "\u30005",
+        "\u00015", "\u00085", "\u001F5", "\u00005", "\u0000\u00005",
+        "5\t", "5\n", "5\u000B", "5\u000C", "5\r",
+        "5\u0085", "5\u00A0", "5\u2000", "5\u3000",
+        "5\u0001", "5\u0008", "5\u001F", "5\u0000", "5\u0000\u0000",
+        "5 \u0000", "5\u0000 ", "\t5\u0000", " 5 \u0000", "5\t\u0000",
+        "+5\u0000", "-0\u0000", "5\u0000x", "\u0000+5", " \u00005",
     };
 
     // The padding the two trim rules do not agree about. .NET trims every

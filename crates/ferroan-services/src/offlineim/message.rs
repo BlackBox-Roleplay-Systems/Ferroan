@@ -265,9 +265,34 @@ fn parse_guid(text: &str) -> Option<Uuid> {
     Uuid::parse_str(body).ok()
 }
 
+/// The pin's white space for the integer parsers: the five ASCII controls
+/// U+0009 through U+000D and space, and nothing else — the six characters
+/// `inventory`'s `PIN_WHITE` states for `int.TryParse`. `str::trim` takes
+/// every Unicode white space, which the pinned `byte.Parse` and `UInt32.Parse`
+/// refuse — the probe in `docs/found/Q28c.md` recorded that for
+/// `int.TryParse`, and the `byte` and `uint32` groups of
+/// `fixtures/offlineim/parsers.json` record it again for these two parsers.
+const PIN_WHITE: &[char] = &['\t', '\n', '\x0B', '\x0C', '\r', ' '];
+
+/// The integer parsers' padding, in the runtime's order: leading white, then a
+/// trailing NUL block, then trailing white. The accepted tails are white then
+/// NUL in any count — `"5 \0"` and `"5\0\0"` parse to 5 — while a NUL before
+/// white refuses the whole parse — `"5\0 "` answers a `FormatException` — and a
+/// leading or interior NUL is never skipped. `inventory`'s `parsed` states the
+/// same rule for `int.TryParse`
+/// (`crates/ferroan-services/src/inventory/pgsql.rs`); the thirty-eight padding
+/// cases this round's recording adds include every shape the two rules must
+/// agree on, and `numbers_match_the_pin` replays all sixty.
+fn number_trim(text: &str) -> &str {
+    text.trim_start_matches(PIN_WHITE)
+        .trim_end_matches('\0')
+        .trim_end_matches(PIN_WHITE)
+}
+
 fn parse_byte(text: &str) -> Result<u8, ParseFailure> {
-    // `byte.Parse` allows leading and trailing white space and a sign.
-    let text = text.trim();
+    // `byte.Parse` allows the pin's white space and a sign; the padding rule is
+    // `number_trim`'s, recorded case by case in `parsers.json`.
+    let text = number_trim(text);
     let (negative, digits) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, text.strip_prefix('+').unwrap_or(text)),
@@ -284,11 +309,11 @@ fn parse_byte(text: &str) -> Result<u8, ParseFailure> {
 }
 
 fn parse_u32(text: &str) -> Result<u32, ParseFailure> {
-    // `UInt32.Parse` takes a sign and white space like `byte.Parse`, and a `-0`
-    // is zero. Every other negative number is an `OverflowException` there and a
-    // `FormatException` here is the same refusal: the handler's catch answers
-    // both with the failure result.
-    let text = text.trim();
+    // `UInt32.Parse` takes a sign and the pin's white space like `byte.Parse`,
+    // and a `-0` is zero. Every other negative number is an `OverflowException`
+    // there and a `FormatException` here is the same refusal: the handler's
+    // catch answers both with the failure result.
+    let text = number_trim(text);
     let (negative, digits) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, text.strip_prefix('+').unwrap_or(text)),
@@ -310,9 +335,9 @@ fn parse_u32(text: &str) -> Result<u32, ParseFailure> {
 /// are not — so the rule is neither Unicode white space nor every character at
 /// or below `U+0020`. `fixtures/offlineim/parsers.json` `bool` records the
 /// fifteen padding cases and `boolean_matches_the_pin` replays them. The two
-/// integer parsers above still take their padding from `str::trim`, and a probe
-/// of them is in `docs/found/Q32.md`: they take a single trailing NUL and
-/// refuse it anywhere else, which is not a rule this port can state.
+/// integer parsers above take their padding from `number_trim`, the rule
+/// `parsers.json`'s `byte` and `uint32` groups record for them: leading white,
+/// a trailing NUL block, then trailing white.
 fn parse_bool(text: &str) -> Result<bool, ParseFailure> {
     let trimmed = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
     if trimmed.eq_ignore_ascii_case("true") {
