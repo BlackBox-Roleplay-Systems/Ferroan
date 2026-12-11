@@ -187,8 +187,11 @@ pub struct ObjectXmlOptions {
     /// The pin's dictionary can also hold a null value here, which
     /// `save oar --home-` leaves; [`crate::oar::save_console::SaveOarOptions::home`]
     /// reports that as `None` too, so a save written through that form leaves
-    /// the element out where the pin writes `;<name>`. [docs/found/Q677.md](../../../docs/found/Q677.md)
-    /// records it.
+    /// the element out where the pin writes `;<name>`. The divergence is
+    /// recorded as [D200](../../../docs/DECISIONS.md), which keeps the parser
+    /// row's two-state mapping until a row gives the field a third state;
+    /// [docs/found/Q677.md](../../../docs/found/Q677.md) records how it was
+    /// found and why reversing it here is not this row's.
     pub home: Option<String>,
 }
 
