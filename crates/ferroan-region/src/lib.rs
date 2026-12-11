@@ -13,6 +13,7 @@ pub mod child_drive;
 pub mod children;
 pub mod config;
 pub mod email;
+pub mod experience;
 pub mod fetch_caps;
 pub mod grid;
 pub mod groups;

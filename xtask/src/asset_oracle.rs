@@ -579,6 +579,24 @@ pub fn experience_service(writing: bool) -> ExitCode {
     )
 }
 
+/// Record or check the pinned region connector's forms, replies and parsed
+/// answers (Q641, P5.51a): the `ExperienceServicesConnector` the region
+/// loads, run through a recording handler in front of the pinned experience
+/// service over MySQL, so the Rust client in `ferroan-region` compares
+/// against the pinned connector's own output. Skips when
+/// `FERROAN_EXPERIENCE_ADO_MYSQL` is unset, as the service capture does.
+pub fn experience_connector(writing: bool) -> ExitCode {
+    service_http(
+        &EXPERIENCE_SERVICE,
+        writing,
+        &[(
+            "experience-connector",
+            "connector.json",
+            Some("FERROAN_EXPERIENCE_ADO_MYSQL"),
+        )],
+    )
+}
+
 /// Rust writes `os_groups_*` rows and the pinned groups plugin reads them,
 /// then the reverse, over the eight tables of `os_groups_Store` on SQLite.
 /// No MySQL, no PostgreSQL, no HTTP and no live harness.

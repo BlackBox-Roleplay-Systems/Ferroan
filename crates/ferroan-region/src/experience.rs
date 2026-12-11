@@ -1,0 +1,1338 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Services.Connectors/Experience/ExperienceServicesConnector.cs (55–315)
+//   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Experience/RemoteExperienceServiceConnector.cs (37–40)
+//   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Experience/LocalExperienceServiceConnector.cs (38–54)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// The form builder, the reply reader and the request deadline are the pins'
+// `ServerUtils` and `SynchronousRestFormsRequester` as `ferroan-http` already
+// ports them; the URI is checked without DNS, as the region's other service
+// URIs are. The key-value calls at 317–519 are P5.53 (Q642), not this row.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The region's experience connector: the remote HTTP connector a grid
+//! region loads, or the local connector's in-process service a standalone
+//! region loads, as the shipped includes select them (`Grid.ini` 29 and
+//! `GridHypergrid.ini` 35 set `[Modules] ExperienceServices =
+//! RemoteExperienceServicesConnector`; `Standalone.ini` 26 sets
+//! `[Modules] ExperienceService = LocalExperienceServicesConnector`, and 134–135
+//! point `LocalServiceModule` at the in-process `ExperienceService`).
+//!
+//! The remote connector posts to `[ExperienceService] ExperienceServerURI`
+//! + `/experience` — appended without the trailing-slash trim the string
+//! constructor does, because the region loads through `Initialise` (49). The
+//! local connector hosts the in-process service of `ferroan-services`, whose
+//! Experience store is MySQL only: the pin has no SQLite or PostgreSQL
+//! Experience store, so a standalone process still needs MySQL for it. A
+//! local load that fails logs and leaves the connector off, as C#'s
+//! `Initialise` returns without enabling; the region starts.
+//!
+//! The methods are the connector's 55–315: the six reads the row names
+//! (`getpermissions` through `getexperiencesforgroups`) and the two writes
+//! inside the range (`updatepermission`, `updateexperienceinfo`). Every read
+//! answer is pinned against `fixtures/experience/connector.json`, recorded by
+//! running the pinned `ExperienceServicesConnector` through a recording
+//! handler in front of the pinned experience service over MySQL
+//! (`cargo xtask experience connector-generate|connector-verify`,
+//! `tools/estate-experience-oracle`).
+//!
+//! No authentication header is sent: the pin's `BaseServiceConnector` adds
+//! one only for `BasicHttpAuthentication`, which this build does not model
+//! (the served service refuses it the same way), and neither shipped include
+//! sets an `AuthType`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use ferroan_config::Config;
+use ferroan_http::{Field, FieldMap, FormOptions, HttpError, post_form_with};
+use ferroan_services::experience::{
+    ExperienceInfo, ExperiencePermission, ExperienceService, StoreError, open_local_service,
+};
+use uuid::Uuid;
+
+use crate::config::{RegionConfigError, check_uri, value};
+
+/// One reply's bytes. The region's other service replies share the 1 MiB
+/// caller limit (`http.response-bytes` in docs/LIMITS.md); the pin's reader
+/// caps the document at `http.xml-chars` on top of whatever a caller passes.
+const MAX_EXPERIENCE_REPLY: usize = 1024 * 1024;
+
+/// `SynchronousRestFormsRequester.MakeRequest`'s body read carries a 30 s
+/// token (WebUtil.cs 1282), and the region's other service calls take the
+/// same deadline.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What a call answers when the pinned connector's call would throw, when
+/// the local service's store fails, or when no connector is registered.
+#[derive(Debug, thiserror::Error)]
+pub enum ExperienceClientError {
+    /// The call failed: a transport failure, a final non-2xx status, or a
+    /// body past the reply bound. The pin's `MakeRequest` throws on all
+    /// three (`EnsureSuccessStatusCode` before the body is read); a bound
+    /// hit reports itself through ferroan-diag under `http.response-bytes`
+    /// inside the HTTP client before it reaches here.
+    #[error(transparent)]
+    Http(#[from] HttpError),
+    /// The in-process service's store failed. C# lets the throw reach the
+    /// caller; the served service answers `Failure` over HTTP and the remote
+    /// connector reads that as an empty answer, so the two connectors differ
+    /// here as they do at the pin.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// A reply the pinned connector's parse throws on: `UUID.Parse`,
+    /// `bool.Parse`, the `ExperienceInfo` constructor's parse, or a repeated
+    /// permission id (`Dictionary.Add`). The text names the arm that threw.
+    #[error("experience reply: {0}")]
+    Reply(String),
+    /// No connector is registered: the `[Modules]` keys name none, or the
+    /// local connector's service failed to load.
+    #[error("no experience connector is registered")]
+    Disabled,
+}
+
+/// The region's experience connector, as the shipped includes select it.
+/// `Off` answers every read with [`ExperienceClientError::Disabled`]; the
+/// first consumer decides what that means for the region, as C#'s module
+/// system leaves the interface unregistered.
+#[derive(Clone)]
+pub struct ExperienceClient {
+    source: Option<Source>,
+}
+
+#[derive(Clone)]
+enum Source {
+    Remote(Remote),
+    Local(Local),
+}
+
+/// The remote connector: `ExperienceServicesConnector` over HTTP, the class
+/// the row cites. Its `m_Auth` stays null — no shipped include sets an
+/// `AuthType`, and `BasicHttpAuthentication` is not modelled here.
+#[derive(Clone)]
+pub(crate) struct Remote {
+    endpoint: String,
+}
+
+/// The local connector: the in-process service, loaded once as C#'s
+/// `LocalExperienceServicesConnector.Initialise` loads the plugin, and
+/// forwarded every call.
+#[derive(Clone)]
+struct Local {
+    service: Arc<ExperienceService>,
+}
+
+/// What the `[Modules]` keys and `[ExperienceService]` select, before the
+/// local connector's service opens.
+pub(crate) enum Selection {
+    /// No connector named, or the local connector's own gates failed: C#
+    /// logs and stays disabled, and so does this.
+    Off,
+    /// `[Modules] ExperienceServices = RemoteExperienceServicesConnector`.
+    Remote(Remote),
+    /// `[Modules] ExperienceService = LocalExperienceServicesConnector`,
+    /// with the section and `LocalServiceModule` the connector's gates read.
+    /// [`ExperienceClient::open`] loads the in-process service.
+    Local,
+}
+
+impl ExperienceClient {
+    /// Region setup: [`select`](Self::select), then the local connector's
+    /// in-process service load — `LocalExperienceServicesConnector
+    /// .Initialise`'s `LoadPlugin`, which answers a failure by logging and
+    /// staying off, leaving the region to start without the connector.
+    pub async fn open(config: &Config) -> Result<Self, RegionConfigError> {
+        let source = match Self::select(config)? {
+            Selection::Off => None,
+            Selection::Remote(remote) => Some(Source::Remote(remote)),
+            Selection::Local => match open_local_service(config).await {
+                Ok(service) => Some(Source::Local(Local {
+                    service: Arc::new(service),
+                })),
+                Err(error) => {
+                    tracing::warn!(
+                        "ferroan-region: [EXPERIENCE LOCALCONNECTOR]: Failed to load experience \
+                         service: {error}"
+                    );
+                    None
+                }
+            },
+        };
+        Ok(Self { source })
+    }
+
+    /// The gating of the two connectors, synchronous, as C#'s module
+    /// `Initialise` reads it before the local connector loads its service.
+    /// The remote key is plural (`ExperienceServices`, as `Grid.ini` 29 and
+    /// `GridHypergrid.ini` 35 set it); the local key is singular
+    /// (`ExperienceService`, as `Standalone.ini` 26 sets it). A
+    /// configuration naming both is malformed; the remote key wins, and the
+    /// two keys are never read together.
+    ///
+    /// A selected remote connector whose section or `ExperienceServerURI` is
+    /// missing or unusable is an error, as `ExperienceServicesConnector
+    /// .Initialise` 32–51 throws; the local connector's own gates answer by
+    /// logging and staying off, and so does this, with the warning.
+    pub(crate) fn select(config: &Config) -> Result<Selection, RegionConfigError> {
+        if config.get("Modules", "ExperienceServices") == Some("RemoteExperienceServicesConnector")
+        {
+            return Ok(Selection::Remote(Remote::from_config(config)?));
+        }
+        if config.get("Modules", "ExperienceService") == Some("LocalExperienceServicesConnector") {
+            return Ok(if local_gates(config) {
+                Selection::Local
+            } else {
+                Selection::Off
+            });
+        }
+        Ok(Selection::Off)
+    }
+
+    /// Whether a connector answered every gate. C#'s modules register the
+    /// interface only on this.
+    pub fn enabled(&self) -> bool {
+        self.source.is_some()
+    }
+
+    /// `FetchExperiencePermissions` (55–97): the agent's permission map, in
+    /// reply order. No connector is [`ExperienceClientError::Disabled`]; the
+    /// remote read's parse quirks are the method's own doc.
+    pub async fn fetch_experience_permissions(
+        &self,
+        agent: Uuid,
+    ) -> Result<Vec<(Uuid, bool)>, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.fetch_permissions(agent).await,
+            Some(Source::Local(local)) => Ok(local.service.permissions(agent).await?),
+        }
+    }
+
+    /// `UpdateExperiencePermissions` (99–110): the write's answer. The
+    /// remote read folds every call and parse failure into `false`, as
+    /// `doSimplePost` catches; the local read lets the store's failure
+    /// through, as C#'s local connector does.
+    pub async fn update_experience_permissions(
+        &self,
+        agent: Uuid,
+        experience: Uuid,
+        permission: ExperiencePermission,
+    ) -> Result<bool, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => {
+                remote
+                    .update_permission(agent, experience, permission)
+                    .await
+            }
+            Some(Source::Local(local)) => Ok(local
+                .service
+                .update_permission(agent, experience, permission)
+                .await?),
+        }
+    }
+
+    /// `GetExperienceInfos` (112–148): the infos for the ids, in reply
+    /// order.
+    pub async fn get_experience_infos(
+        &self,
+        experiences: &[Uuid],
+    ) -> Result<Vec<ExperienceInfo>, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.infos(experiences).await,
+            Some(Source::Local(local)) => Ok(local.service.infos(experiences).await?),
+        }
+    }
+
+    /// `GetAgentExperiences` (182–208): the experiences the agent owns, in
+    /// reply order.
+    pub async fn get_agent_experiences(
+        &self,
+        agent: Uuid,
+    ) -> Result<Vec<Uuid>, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.agent_experiences(agent).await,
+            Some(Source::Local(local)) => Ok(local.service.agent_experiences(agent).await?),
+        }
+    }
+
+    /// `UpdateExperienceInfo` (210–231): the written info read back, or the
+    /// null an empty reply gives. A failed call throws in C# and is
+    /// [`ExperienceClientError::Http`] here; a failed write answers the
+    /// service's `failed` document, which the connector's constructor reads
+    /// as a default info, not the null.
+    pub async fn update_experience_info(
+        &self,
+        info: &ExperienceInfo,
+    ) -> Result<Option<ExperienceInfo>, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.update_info(info).await,
+            Some(Source::Local(local)) => Ok(local.service.update_info(info).await?),
+        }
+    }
+
+    /// `FindExperiencesByName` (233–261): the infos whose name matches, in
+    /// reply order.
+    pub async fn find_experiences_by_name(
+        &self,
+        search: &str,
+    ) -> Result<Vec<ExperienceInfo>, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.find(search).await,
+            Some(Source::Local(local)) => Ok(local.service.find(search).await?),
+        }
+    }
+
+    /// `GetGroupExperiences` (263–286): the experiences the group holds, in
+    /// reply order.
+    pub async fn get_group_experiences(
+        &self,
+        group: Uuid,
+    ) -> Result<Vec<Uuid>, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.group_experiences(group).await,
+            Some(Source::Local(local)) => Ok(local.service.group_experiences(group).await?),
+        }
+    }
+
+    /// `GetExperiencesForGroups` (288–315): the experiences any of the
+    /// groups holds, in reply order.
+    pub async fn get_experiences_for_groups(
+        &self,
+        groups: &[Uuid],
+    ) -> Result<Vec<Uuid>, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.groups(groups).await,
+            Some(Source::Local(local)) => Ok(local.service.experiences_for_groups(groups).await?),
+        }
+    }
+}
+
+/// `LocalExperienceServicesConnector.Initialise` 47–61's own gates: the
+/// section and a non-empty `LocalServiceModule`. A failure logs and leaves
+/// the connector off; whether the named service loads is
+/// [`open_local_service`]'s answer.
+fn local_gates(config: &Config) -> bool {
+    if !config
+        .section_names()
+        .any(|name| name == "ExperienceService")
+    {
+        tracing::warn!(
+            "ferroan-region: [EXPERIENCE LOCALCONNECTOR]: ExperienceService missing from \
+             configuration"
+        );
+        return false;
+    }
+    let module = config
+        .get("ExperienceService", "LocalServiceModule")
+        .unwrap_or("")
+        .trim();
+    if module.is_empty() {
+        tracing::warn!(
+            "ferroan-region: [EXPERIENCE LOCALCONNECTOR]: No ExperienceModule named in section \
+             ExperienceService"
+        );
+        return false;
+    }
+    true
+}
+
+impl Remote {
+    /// `ExperienceServicesConnector.Initialise` 32–51: the section and its
+    /// `ExperienceServerURI`. A missing section or an empty URI throws there,
+    /// and the region does not start with a selected remote connector that
+    /// cannot name its service. The empty-URI log at 46 names
+    /// `GridUserService`, a section this connector never reads: the identical
+    /// line sits in `MuteListServicesConnector.cs` 73, which reads
+    /// `[MuteListService]` (TB330). Ferroan's startup error names the section
+    /// it reads.
+    fn from_config(config: &Config) -> Result<Self, RegionConfigError> {
+        if !config
+            .section_names()
+            .any(|name| name == "ExperienceService")
+        {
+            return Err(value(
+                "ExperienceService",
+                "ExperienceServerURI",
+                "the section is missing from the configuration",
+            ));
+        }
+        let uri = config
+            .get("ExperienceService", "ExperienceServerURI")
+            .unwrap_or("")
+            .trim();
+        if uri.is_empty() {
+            return Err(value(
+                "ExperienceService",
+                "ExperienceServerURI",
+                "no Server URI named in section ExperienceService",
+            ));
+        }
+        check_uri(uri).map_err(|why| value("ExperienceService", "ExperienceServerURI", why))?;
+        // 49 appends without the `TrimEnd('/')` the string constructor 24
+        // does, and the region loads through `Initialise`.
+        Ok(Self {
+            endpoint: format!("{uri}/experience"),
+        })
+    }
+
+    /// `MakeRequest`'s call (67 and the reads' own calls): a transport
+    /// failure or a final non-2xx status is the error C# throws, and the
+    /// body is read under the reply bound. The reply document parses to a
+    /// map; an empty or unreadable body answers the empty map
+    /// `ParseXmlResponse` gives, which every read below reads as empty.
+    async fn post(&self, fields: FieldMap) -> Result<FieldMap, ExperienceClientError> {
+        let reply = post_form_with(
+            &self.endpoint,
+            &fields,
+            FormOptions::checked(REQUEST_TIMEOUT, MAX_EXPERIENCE_REPLY),
+        )
+        .await?;
+        Ok(reply)
+    }
+
+    /// 55–97: the `getpermissions` form, then the reply scan.
+    async fn fetch_permissions(
+        &self,
+        agent: Uuid,
+    ) -> Result<Vec<(Uuid, bool)>, ExperienceClientError> {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".into(), Field::Str("getpermissions".into()));
+        fields.insert("agent_id".into(), Field::Str(agent.to_string()));
+        let reply = self.post(fields).await?;
+        scan_permissions(&reply)
+    }
+
+    /// 99–110 and `doSimplePost` 152–180: the enum's own spelling, and
+    /// every failure of the call and the parse folded into `false`. A bound
+    /// hit reports through ferroan-diag inside the HTTP client and joins
+    /// the same `false`; the pin's `catch` answers it the same way.
+    async fn update_permission(
+        &self,
+        agent: Uuid,
+        experience: Uuid,
+        permission: ExperiencePermission,
+    ) -> Result<bool, ExperienceClientError> {
+        let text = match permission {
+            ExperiencePermission::None => "forget",
+            ExperiencePermission::Allowed => "allow",
+            ExperiencePermission::Blocked => "block",
+        };
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".into(), Field::Str("updatepermission".into()));
+        fields.insert("agent_id".into(), Field::Str(agent.to_string()));
+        fields.insert("experience".into(), Field::Str(experience.to_string()));
+        fields.insert("permission".into(), Field::Str(text.into()));
+        match self.post(fields).await {
+            Ok(reply) => Ok(match reply.get("result") {
+                Some(result) => reply_text(result).to_ascii_lowercase() == "success",
+                None => false,
+            }),
+            Err(error) => {
+                tracing::debug!(
+                    "ferroan-region: [EXPERIENCE CONNECTOR]: updatepermission call failed: {error}"
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    /// 112–148: the `id_i` fields in array order, then the reply scan.
+    async fn infos(
+        &self,
+        experiences: &[Uuid],
+    ) -> Result<Vec<ExperienceInfo>, ExperienceClientError> {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".into(), Field::Str("getexperienceinfos".into()));
+        for (index, id) in experiences.iter().enumerate() {
+            fields.insert(format!("id_{index}").into(), Field::Str(id.to_string()));
+        }
+        let reply = self.post(fields).await?;
+        dict_infos(&reply)
+    }
+
+    /// 182–208: the `AGENT` form, then the reply scan.
+    async fn agent_experiences(&self, agent: Uuid) -> Result<Vec<Uuid>, ExperienceClientError> {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".into(), Field::Str("getagentexperiences".into()));
+        fields.insert("AGENT".into(), Field::Str(agent.to_string()));
+        let reply = self.post(fields).await?;
+        id_list(&reply)
+    }
+
+    /// 210–231: the info's own dictionary with `METHOD` last, and no catch —
+    /// a failed call throws as the pin's does, and an empty reply is the
+    /// null. A body that parses to nothing answers the same null: the HTTP
+    /// client hands back the parsed map, not the raw bytes, so a body that
+    /// is empty and one that parses to empty collapse together. The pinned
+    /// service sends neither for this method.
+    async fn update_info(
+        &self,
+        info: &ExperienceInfo,
+    ) -> Result<Option<ExperienceInfo>, ExperienceClientError> {
+        let mut fields = info.to_map();
+        fields.insert("METHOD".into(), Field::Str("updateexperienceinfo".into()));
+        let reply = self.post(fields).await?;
+        if reply.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(info_of(&reply)?))
+    }
+
+    /// 233–261: the `SEARCH` field — an empty search posts the bare key, as
+    /// `BuildQueryString` writes no `=` for an empty value — then the reply
+    /// scan.
+    async fn find(&self, search: &str) -> Result<Vec<ExperienceInfo>, ExperienceClientError> {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".into(), Field::Str("findexperiences".into()));
+        fields.insert("SEARCH".into(), Field::Str(search.to_owned()));
+        let reply = self.post(fields).await?;
+        dict_infos(&reply)
+    }
+
+    /// 263–286: the `GROUP` form, then the reply scan.
+    async fn group_experiences(&self, group: Uuid) -> Result<Vec<Uuid>, ExperienceClientError> {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".into(), Field::Str("getgroupexperiences".into()));
+        fields.insert("GROUP".into(), Field::Str(group.to_string()));
+        let reply = self.post(fields).await?;
+        id_list(&reply)
+    }
+
+    /// 288–315: the `id_i` fields in array order, then the reply scan.
+    async fn groups(&self, groups: &[Uuid]) -> Result<Vec<Uuid>, ExperienceClientError> {
+        let mut fields = FieldMap::new();
+        fields.insert(
+            "METHOD".into(),
+            Field::Str("getexperiencesforgroups".into()),
+        );
+        for (index, id) in groups.iter().enumerate() {
+            fields.insert(format!("id_{index}").into(), Field::Str(id.to_string()));
+        }
+        let reply = self.post(fields).await?;
+        id_list(&reply)
+    }
+}
+
+/// 73–93: the `uuid_i`/`perm_i` scan. The loop ends at the first index
+/// missing either key; an id that does not parse skips its pair and the
+/// scan continues; a `perm_i` that is not a boolean, or an id an earlier
+/// pair already took, is the throw C# lets reach the caller.
+fn scan_permissions(reply: &FieldMap) -> Result<Vec<(Uuid, bool)>, ExperienceClientError> {
+    let mut out: Vec<(Uuid, bool)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut index = 0usize;
+    loop {
+        let key = format!("uuid_{index}");
+        let perm = format!("perm_{index}");
+        let (Some(id), Some(allow)) = (reply.get(&key), reply.get(&perm)) else {
+            break;
+        };
+        if let Some(id) = omv_id(&reply_text(id)) {
+            let allow = dotnet_bool(&reply_text(allow))
+                .ok_or_else(|| ExperienceClientError::Reply("a perm_i is not a boolean".into()))?;
+            if !seen.insert(id) {
+                return Err(ExperienceClientError::Reply("a uuid_i repeats".into()));
+            }
+            out.push((id, allow));
+        }
+        index += 1;
+    }
+    Ok(out)
+}
+
+/// 137–144 and 250–257: the reply's values that are dictionaries, in reply
+/// order — the service's `result` strings, `null` among them, are not — each
+/// `new ExperienceInfo(dict)`, whose parse throws reach the caller.
+fn dict_infos(reply: &FieldMap) -> Result<Vec<ExperienceInfo>, ExperienceClientError> {
+    let mut out = Vec::new();
+    for value in reply.values() {
+        if let Field::Map(map) = value {
+            out.push(info_of(map)?);
+        }
+    }
+    Ok(out)
+}
+
+/// 226: `new ExperienceInfo(replyData)` — the whole reply map, whose
+/// `result`-only documents read as a default info, not the null.
+fn info_of(map: &FieldMap) -> Result<ExperienceInfo, ExperienceClientError> {
+    ExperienceInfo::from_form(map)
+        .map_err(|error| ExperienceClientError::Reply(format!("an info field: {}", error.0)))
+}
+
+/// 203, 281 and 310: `experienceList.Select(x => UUID.Parse(x.ToString()))`
+/// — every value of the reply, in order, each an id or the throw. The
+/// service's `Failure` document among them is the throw, so an empty list
+/// answers here and a failure does not.
+fn id_list(reply: &FieldMap) -> Result<Vec<Uuid>, ExperienceClientError> {
+    reply
+        .values()
+        .map(|value| {
+            omv_id(&reply_text(value))
+                .ok_or_else(|| ExperienceClientError::Reply("a reply value is not a uuid".into()))
+        })
+        .collect()
+}
+
+/// OpenMetaverse `UUID.TryParse`'s acceptance, as an option: spaces trimmed
+/// at both ends, 32 or 36 characters, the hex body parsing.
+/// `ferroan_scene::omv_uuid` answers nil for a failure, and nil is a reply
+/// value here, so the connector needs the difference (the same choice
+/// `groups.rs` makes for its strict parse).
+fn omv_id(text: &str) -> Option<Uuid> {
+    let trimmed = text.trim_matches(' ');
+    if matches!(trimmed.len(), 32 | 36) {
+        Uuid::parse_str(trimmed).ok()
+    } else {
+        None
+    }
+}
+
+/// `bool.Parse`: the two spellings in either case, and nothing else. The
+/// service writes `True` and `False`.
+fn dotnet_bool(text: &str) -> Option<bool> {
+    match text.to_ascii_lowercase().as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// `object.ToString()` on a parsed reply value, as the connector's parses
+/// read it. The documents the pinned service writes carry text nodes; the
+/// other arms are what the pin's dictionary renders for them.
+fn reply_text(value: &Field) -> String {
+    match value {
+        Field::Str(text) | Field::Uuid(text) => text.clone(),
+        Field::Bool(true) => "True".to_string(),
+        Field::Bool(false) => "False".to_string(),
+        Field::Int(number) => number.to_string(),
+        Field::List(_) => "System.Collections.Generic.List`1[System.String]".to_string(),
+        Field::Map(_) => {
+            "System.Collections.Generic.Dictionary`2[System.String,System.Object]".to_string()
+        }
+        Field::Null => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn remote_config(uri: &str) -> Config {
+        Config::parse(&format!(
+            "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n[ExperienceService]\nExperienceServerURI = {uri}\n"
+        ))
+        .unwrap()
+    }
+
+    fn parse(document: &str) -> FieldMap {
+        ferroan_http::parse_xml_response(document).unwrap()
+    }
+
+    // ---- the capture ----
+
+    use serde_json::{Value, json};
+
+    /// `fixtures/experience/connector.json` with its pin: the forms, the
+    /// service's reply bytes and the connector's own answers, recorded by
+    /// `cargo xtask experience connector-generate` from the pinned
+    /// `ExperienceServicesConnector` over the pinned service on MySQL.
+    fn connector_fixture() -> Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/experience/connector.json"
+        );
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        assert_eq!(fixture["backend"], json!("mysql"));
+        fixture
+    }
+
+    /// A loopback service on `/experience`: keeps every form it receives and
+    /// answers every call with the prepared reply bytes and status.
+    struct Stub {
+        reply: std::sync::Mutex<Vec<u8>>,
+        status: std::sync::Mutex<u16>,
+        bodies: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Stub {
+        async fn spawn() -> (Arc<Stub>, u16, tokio::task::JoinHandle<()>) {
+            let stub = Arc::new(Stub {
+                reply: std::sync::Mutex::new(Vec::new()),
+                status: std::sync::Mutex::new(200),
+                bodies: std::sync::Mutex::new(Vec::new()),
+            });
+            let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = socket.local_addr().unwrap().port();
+            let state = stub.clone();
+            let app = axum::Router::new().route(
+                "/experience",
+                axum::routing::post(move |body: String| {
+                    let state = state.clone();
+                    async move {
+                        state.bodies.lock().unwrap().push(body);
+                        let reply = state.reply.lock().unwrap().clone();
+                        let status = state.status.lock().unwrap();
+                        (
+                            axum::http::StatusCode::from_u16(*status)
+                                .unwrap_or(axum::http::StatusCode::OK),
+                            [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                            reply,
+                        )
+                    }
+                }),
+            );
+            let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+            (stub, port, task)
+        }
+
+        fn set_reply(&self, reply: &[u8]) {
+            *self.reply.lock().unwrap() = reply.to_vec();
+        }
+
+        fn set_status(&self, status: u16) {
+            *self.status.lock().unwrap() = status;
+        }
+
+        fn take_bodies(&self) -> Vec<String> {
+            std::mem::take(&mut *self.bodies.lock().unwrap())
+        }
+    }
+
+    /// Every recorded case: the client posts the pinned connector's form to
+    /// the stub, which answers the pinned service's reply bytes, and both the
+    /// form and the parsed answer equal the capture's. The case the pinned
+    /// connector threw on answers the error.
+    #[tokio::test]
+    async fn the_capture_pins_every_form_and_answer_the_row_names() {
+        let fixture = connector_fixture();
+        let cases = fixture["cases"].as_array().expect("the cases");
+        assert_eq!(cases.len(), 32, "the recorded case count");
+        let (stub, port, task) = Stub::spawn().await;
+        let client = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
+            .await
+            .unwrap();
+        assert!(client.enabled());
+        for case in cases {
+            let label = case["label"].as_str().expect("a label");
+            stub.set_reply(&hex_decode(case["reply"].as_str().expect("a reply")));
+            let outcome = call(&client, case, label).await;
+            let bodies = stub.take_bodies();
+            assert_eq!(
+                bodies.len(),
+                1,
+                "{label}: the client posted {} forms",
+                bodies.len()
+            );
+            assert_eq!(
+                bodies[0],
+                case["form"].as_str().expect("a form"),
+                "{label}: the form differs from the pinned connector's"
+            );
+            if case["threw"].as_bool().expect("a threw flag") {
+                assert!(
+                    matches!(outcome, Err(ExperienceClientError::Reply(_))),
+                    "{label}: the pinned connector threw {} and Ferroan answered {outcome:?}",
+                    case["threw_type"].as_str().expect("a threw type")
+                );
+            } else {
+                let answer = outcome.unwrap_or_else(|error| panic!("{label}: {error}"));
+                assert_eq!(
+                    answer, case["result"],
+                    "{label}: the answer differs from the pinned connector's"
+                );
+            }
+        }
+        task.abort();
+    }
+
+    /// One recorded call through the client, its answer as a JSON value.
+    async fn call(
+        client: &ExperienceClient,
+        case: &Value,
+        label: &str,
+    ) -> Result<Value, ExperienceClientError> {
+        let input = &case["input"];
+        match case["call"].as_str().expect("a call") {
+            "getpermissions" => client
+                .fetch_experience_permissions(id(input, "agent_id", label))
+                .await
+                .map(permissions_answer),
+            "updatepermission" => client
+                .update_experience_permissions(
+                    id(input, "agent_id", label),
+                    id(input, "experience", label),
+                    permission(input["permission"].as_str().expect("a permission"), label),
+                )
+                .await
+                .map(Value::Bool),
+            "getexperienceinfos" => client
+                .get_experience_infos(&ids(input, "experiences", label))
+                .await
+                .map(infos_answer),
+            "getagentexperiences" => client
+                .get_agent_experiences(id(input, "agent_id", label))
+                .await
+                .map(ids_answer),
+            "updateexperienceinfo" => {
+                client
+                    .update_experience_info(&info(case, label))
+                    .await
+                    .map(|written| match written {
+                        Some(info) => info_answer(&info),
+                        None => Value::Null,
+                    })
+            }
+            "findexperiences" => client
+                .find_experiences_by_name(input["search"].as_str().expect("a search"))
+                .await
+                .map(infos_answer),
+            "getgroupexperiences" => client
+                .get_group_experiences(id(input, "group_id", label))
+                .await
+                .map(ids_answer),
+            "getexperiencesforgroups" => client
+                .get_experiences_for_groups(&ids(input, "groups", label))
+                .await
+                .map(ids_answer),
+            other => panic!("{label}: unrecorded call {other}"),
+        }
+    }
+
+    fn id(input: &Value, key: &str, label: &str) -> Uuid {
+        let text = input[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("{label}: {key} is not text"));
+        Uuid::parse_str(text).unwrap_or_else(|error| panic!("{label}: {key}: {error}"))
+    }
+
+    fn ids(input: &Value, key: &str, label: &str) -> Vec<Uuid> {
+        input[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("{label}: {key} is not an array"))
+            .iter()
+            .map(|value| {
+                let text = value.as_str().expect("an id");
+                Uuid::parse_str(text).unwrap_or_else(|error| panic!("{label}: {text}: {error}"))
+            })
+            .collect()
+    }
+
+    fn permission(text: &str, label: &str) -> ExperiencePermission {
+        match text {
+            "Allowed" => ExperiencePermission::Allowed,
+            "Blocked" => ExperiencePermission::Blocked,
+            "None" => ExperiencePermission::None,
+            other => panic!("{label}: unrecorded permission {other}"),
+        }
+    }
+
+    fn info(case: &Value, label: &str) -> ExperienceInfo {
+        // The recorded input of an `updateexperienceinfo` case is the info's
+        // own ten fields, as `ExperienceInfo.ToDictionary` writes them.
+        let object = case["input"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{label}: the info is not an object"));
+        let mut result = ExperienceInfo::default();
+        result.public_id = field_id(object, "public_id", label);
+        result.owner_id = field_id(object, "owner_id", label);
+        result.group_id = field_id(object, "group_id", label);
+        result.logo = field_id(object, "logo", label);
+        result.name = field_text(object, "name", label);
+        result.description = field_text(object, "description", label);
+        result.marketplace = field_text(object, "marketplace", label);
+        result.slurl = field_text(object, "slurl", label);
+        result.properties = field_number(object, "properties", label);
+        result.maturity = field_number(object, "maturity", label);
+        result
+    }
+
+    fn field_id(object: &serde_json::Map<String, Value>, key: &str, label: &str) -> Uuid {
+        let text = field_text(object, key, label);
+        Uuid::parse_str(&text).unwrap_or_else(|error| panic!("{label}: info {key}: {error}"))
+    }
+
+    fn field_text(object: &serde_json::Map<String, Value>, key: &str, label: &str) -> String {
+        object[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("{label}: info {key} is not text"))
+            .to_owned()
+    }
+
+    fn field_number(object: &serde_json::Map<String, Value>, key: &str, label: &str) -> i32 {
+        object[key]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{label}: info {key} is not a number")) as i32
+    }
+
+    fn permissions_answer(permissions: Vec<(Uuid, bool)>) -> Value {
+        Value::Array(
+            permissions
+                .into_iter()
+                .map(|(id, allow)| json!([id.to_string(), allow]))
+                .collect(),
+        )
+    }
+
+    fn ids_answer(ids: Vec<Uuid>) -> Value {
+        Value::Array(
+            ids.into_iter()
+                .map(|id| Value::String(id.to_string()))
+                .collect(),
+        )
+    }
+
+    fn infos_answer(infos: Vec<ExperienceInfo>) -> Value {
+        Value::Array(infos.iter().map(info_answer).collect())
+    }
+
+    /// The answer in `ExperienceInfo.ToDictionary`'s order, the order the
+    /// capture's objects carry.
+    fn info_answer(info: &ExperienceInfo) -> Value {
+        json!({
+            "public_id": info.public_id.to_string(),
+            "owner_id": info.owner_id.to_string(),
+            "group_id": info.group_id.to_string(),
+            "name": info.name,
+            "description": info.description,
+            "logo": info.logo.to_string(),
+            "marketplace": info.marketplace,
+            "slurl": info.slurl,
+            "properties": info.properties,
+            "maturity": info.maturity,
+        })
+    }
+
+    fn hex_decode(text: &str) -> Vec<u8> {
+        assert!(text.len() % 2 == 0, "an odd hex reply");
+        (0..text.len() / 2)
+            .map(|index| {
+                u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)
+                    .unwrap_or_else(|error| panic!("reply hex: {error}"))
+            })
+            .collect()
+    }
+
+    // ---- the local connector over MySQL ----
+
+    /// The local connector against a real migrated MySQL `Experience` store:
+    /// the writes and the reads round-trip through the in-process service.
+    /// The store's schema must already exist — the C# oracle's run creates
+    /// it (`cargo xtask experience connector-generate`), because
+    /// `crates/ferroan-services` does not run the migration — and the rows
+    /// this run writes stay, the connector's range having no delete. Skips,
+    /// saying so, when `FERROAN_EXPERIENCE_ADO_MYSQL` is unset.
+    #[tokio::test]
+    async fn the_local_connector_round_trips_over_mysql() {
+        let Ok(ado) = std::env::var("FERROAN_EXPERIENCE_ADO_MYSQL") else {
+            eprintln!("FERROAN_EXPERIENCE_ADO_MYSQL unset; local experience connector skipped");
+            return;
+        };
+        let mut config = Config::default();
+        config.set(
+            "Modules",
+            "ExperienceService",
+            "LocalExperienceServicesConnector",
+        );
+        config.set(
+            "ExperienceService",
+            "LocalServiceModule",
+            "OpenSim.Services.ExperienceService.dll:ExperienceService",
+        );
+        config.set(
+            "ExperienceService",
+            "StorageProvider",
+            "OpenSim.Data.MySQL.dll:MySqlExperienceData",
+        );
+        config.set(
+            "ExperienceService",
+            "ConnectionString",
+            &without_pooling(&ado),
+        );
+        let client = ExperienceClient::open(&config).await.unwrap();
+        assert!(client.enabled(), "the local service did not load");
+        // Ids of this run: the store keeps earlier runs' rows, and the row
+        // writes have no delete in the connector's range.
+        let agent = Uuid::new_v4();
+        let group = Uuid::new_v4();
+        let experience = Uuid::new_v4();
+        let info = ExperienceInfo {
+            public_id: experience,
+            owner_id: agent,
+            group_id: group,
+            name: format!("Q641 local {}", &experience.to_string()[..8]),
+            description: "A fixture".to_owned(),
+            logo: Uuid::nil(),
+            marketplace: String::new(),
+            slurl: "secondlife://grid/region".to_owned(),
+            properties: 4,
+            maturity: 13,
+        };
+        let written = client
+            .update_experience_info(&info)
+            .await
+            .unwrap()
+            .expect("the write reads back");
+        assert_eq!(written, info);
+        assert!(
+            client
+                .update_experience_permissions(agent, experience, ExperiencePermission::Allowed)
+                .await
+                .unwrap()
+        );
+        assert!(
+            client
+                .fetch_experience_permissions(agent)
+                .await
+                .unwrap()
+                .contains(&(experience, true))
+        );
+        assert_eq!(
+            client.get_experience_infos(&[experience]).await.unwrap(),
+            vec![info.clone()]
+        );
+        assert!(
+            client
+                .find_experiences_by_name(&info.name)
+                .await
+                .unwrap()
+                .contains(&info)
+        );
+        assert!(
+            client
+                .get_agent_experiences(agent)
+                .await
+                .unwrap()
+                .contains(&experience)
+        );
+        assert!(
+            client
+                .get_group_experiences(group)
+                .await
+                .unwrap()
+                .contains(&experience)
+        );
+        assert!(
+            client
+                .get_experiences_for_groups(&[group])
+                .await
+                .unwrap()
+                .contains(&experience)
+        );
+        assert!(
+            client
+                .update_experience_permissions(agent, experience, ExperiencePermission::None)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !client
+                .fetch_experience_permissions(agent)
+                .await
+                .unwrap()
+                .contains(&(experience, true))
+        );
+    }
+
+    /// Ferroan refuses `Pooling` and `Maximum Pool Size`; the C# oracle keeps
+    /// them, as
+    /// `crates/ferroan-services/tests/experience_service.rs` applies the same
+    /// rule.
+    fn without_pooling(ado: &str) -> String {
+        ado.split(';')
+            .filter(|part| {
+                let key = part
+                    .split_once('=')
+                    .map(|(name, _)| name)
+                    .unwrap_or(part)
+                    .trim()
+                    .to_ascii_lowercase()
+                    .replace(' ', "");
+                key != "pooling" && key != "maximumpoolsize" && !part.trim().is_empty()
+            })
+            .collect::<Vec<_>>()
+            .join(";")
+    }
+
+    #[test]
+    fn the_remote_key_is_plural_and_the_local_key_singular() {
+        // Grid.ini 29 and GridHypergrid.ini 35 name the remote connector
+        // under the plural key; Standalone.ini 26 names the local one under
+        // the singular. Each key alone selects its connector; a name neither
+        // connector answers leaves it off.
+        let both = Config::parse(
+            "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\nExperienceService = LocalExperienceServicesConnector\n[ExperienceService]\nExperienceServerURI = http://127.0.0.1:9\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            ExperienceClient::select(&both).unwrap(),
+            Selection::Remote(_)
+        ));
+        let wrong =
+            Config::parse("[Modules]\nExperienceServices = LocalExperienceServicesConnector\n")
+                .unwrap();
+        assert!(matches!(
+            ExperienceClient::select(&wrong).unwrap(),
+            Selection::Off
+        ));
+        let none = Config::parse("[Modules]\nSearchModule = BasicSearchModule\n").unwrap();
+        assert!(matches!(
+            ExperienceClient::select(&none).unwrap(),
+            Selection::Off
+        ));
+    }
+
+    #[test]
+    fn a_selected_remote_connector_needs_its_section_and_uri() {
+        // ExperienceServicesConnector.Initialise 32–51 throws on both.
+        let missing =
+            Config::parse("[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n")
+                .unwrap();
+        assert!(ExperienceClient::select(&missing).is_err());
+        let empty = Config::parse(
+            "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n[ExperienceService]\nExperienceServerURI =\n",
+        )
+        .unwrap();
+        assert!(ExperienceClient::select(&empty).is_err());
+        let bad = remote_config("not a uri");
+        assert!(ExperienceClient::select(&bad).is_err());
+    }
+
+    #[test]
+    fn the_endpoint_appends_without_trimming_the_uri() {
+        // 49 appends without the string constructor's TrimEnd('/'), and the
+        // region loads through Initialise.
+        let plain = remote_config("http://127.0.0.1:9");
+        let Selection::Remote(remote) = ExperienceClient::select(&plain).unwrap() else {
+            panic!("remote");
+        };
+        assert_eq!(remote.endpoint, "http://127.0.0.1:9/experience");
+        let slashed = remote_config("http://127.0.0.1:9/");
+        let Selection::Remote(remote) = ExperienceClient::select(&slashed).unwrap() else {
+            panic!("remote");
+        };
+        assert_eq!(remote.endpoint, "http://127.0.0.1:9//experience");
+    }
+
+    #[tokio::test]
+    async fn the_local_connector_gates_and_refuses_what_the_pin_has_no_store_for() {
+        // LocalExperienceServicesConnector.Initialise 38–61: a missing
+        // section or an empty LocalServiceModule logs and stays off. The
+        // load then refuses what the pin has no store for, and a service
+        // that cannot load leaves the connector off (open logs and returns
+        // an unregistered client), as Initialise returns without enabling.
+        let local = Config::parse(
+            "[Modules]\nExperienceService = LocalExperienceServicesConnector\n[ExperienceService]\nLocalServiceModule = OpenSim.Services.ExperienceService.dll:ExperienceService\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            ExperienceClient::select(&local).unwrap(),
+            Selection::Local
+        ));
+        // No StorageProvider: ExperienceServiceBase 43 throws.
+        let client = ExperienceClient::open(&local).await.unwrap();
+        assert!(!client.enabled());
+
+        let no_section =
+            Config::parse("[Modules]\nExperienceService = LocalExperienceServicesConnector\n")
+                .unwrap();
+        assert!(matches!(
+            ExperienceClient::select(&no_section).unwrap(),
+            Selection::Off
+        ));
+        let no_module = Config::parse(
+            "[Modules]\nExperienceService = LocalExperienceServicesConnector\n[ExperienceService]\nStorageProvider = OpenSim.Data.MySQL.dll:MySqlExperienceData\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            ExperienceClient::select(&no_module).unwrap(),
+            Selection::Off
+        ));
+        let foreign = Config::parse(
+            "[Modules]\nExperienceService = LocalExperienceServicesConnector\n[ExperienceService]\nLocalServiceModule = OpenSim.Services.MuteListService.dll:MuteListService\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            ExperienceClient::select(&foreign).unwrap(),
+            Selection::Local
+        ));
+        let client = ExperienceClient::open(&foreign).await.unwrap();
+        assert!(!client.enabled());
+
+        // A SQLite provider is refused before any connection is attempted:
+        // the pin has no SQLite Experience store.
+        let sqlite = Config::parse(
+            "[Modules]\nExperienceService = LocalExperienceServicesConnector\n[ExperienceService]\nLocalServiceModule = ExperienceService\nStorageProvider = OpenSim.Data.SQLite.dll:SQLiteExperienceData\nConnectionString = Data Source=x.db\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            ExperienceClient::select(&sqlite).unwrap(),
+            Selection::Local
+        ));
+        let client = ExperienceClient::open(&sqlite).await.unwrap();
+        assert!(!client.enabled());
+    }
+
+    #[tokio::test]
+    async fn an_off_connector_answers_disabled() {
+        let client = ExperienceClient::open(&Config::parse("[Modules]\n").unwrap())
+            .await
+            .unwrap();
+        assert!(!client.enabled());
+        let agent = Uuid::from_u128(1);
+        assert!(matches!(
+            client.fetch_experience_permissions(agent).await,
+            Err(ExperienceClientError::Disabled)
+        ));
+        assert!(matches!(
+            client.get_experiences_for_groups(&[]).await,
+            Err(ExperienceClientError::Disabled)
+        ));
+    }
+
+    #[test]
+    fn the_permission_scan_skips_a_bad_id_and_stops_at_the_first_gap() {
+        // 73–93: the loop ends at the first index missing either key, and
+        // an id that does not parse skips its pair while the scan continues.
+        let reply = parse(
+            "<?xml version=\"1.0\"?><ServerResponse><uuid_0>66666666-6666-4666-8666-666666666666</uuid_0><perm_0>True</perm_0><uuid_1>nope</uuid_1><perm_1>False</perm_1><uuid_2>77777777-7777-4777-8777-777777777777</uuid_2><perm_2>False</perm_2><uuid_3>88888888-8888-4888-8888-888888888888</uuid_3></ServerResponse>",
+        );
+        // No perm_3: the scan ends at index 3 even though uuid_3 is there.
+        assert_eq!(
+            scan_permissions(&reply).unwrap(),
+            vec![
+                (
+                    Uuid::parse_str("66666666-6666-4666-8666-666666666666").unwrap(),
+                    true
+                ),
+                (
+                    Uuid::parse_str("77777777-7777-4777-8777-777777777777").unwrap(),
+                    false
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bad_bool_or_a_repeated_id_is_the_throw() {
+        let reply = parse(
+            "<?xml version=\"1.0\"?><ServerResponse><uuid_0>66666666-6666-4666-8666-666666666666</uuid_0><perm_0>yes</perm_0></ServerResponse>",
+        );
+        assert!(scan_permissions(&reply).is_err());
+        let repeated = parse(
+            "<?xml version=\"1.0\"?><ServerResponse><uuid_0>66666666-6666-4666-8666-666666666666</uuid_0><perm_0>True</perm_0><uuid_1>66666666-6666-4666-8666-666666666666</uuid_1><perm_1>False</perm_1></ServerResponse>",
+        );
+        assert!(scan_permissions(&repeated).is_err());
+    }
+
+    #[test]
+    fn the_id_reads_throw_on_a_failure_document() {
+        // The service's Failure document (the service capture's `empty body`
+        // step, byte for byte) is not an id list: UUID.Parse throws on it,
+        // so the read answers the error and not an empty list.
+        let failure = parse(
+            "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Failure</result>\n</ServerResponse>",
+        );
+        assert!(id_list(&failure).is_err());
+        // The empty document the service answers for an empty result is
+        // empty: the capture's `agent none` step.
+        let empty = parse("<?xml version=\"1.0\"?><ServerResponse />");
+        assert_eq!(id_list(&empty).unwrap(), Vec::<Uuid>::new());
+        // And the `result` string of an infos reply is not a dictionary:
+        // the capture's `infos missing` step answers no infos.
+        let null =
+            parse("<?xml version=\"1.0\"?><ServerResponse><result>null</result></ServerResponse>");
+        assert!(dict_infos(&null).unwrap().is_empty());
+    }
+
+    /// `doSimplePost`'s three arms that answer `false` without a `result`
+    /// text to read (161–179): a reply document naming no `result` field
+    /// (168–169), an empty reply (171–172 — the empty document the HTTP
+    /// client hands back collapses into the same arm, as `update_info`'s
+    /// note says), and a call that throws (174–177: the pin's `MakeRequest`
+    /// throws on a final non-2xx status and the `catch` folds it). The
+    /// shipped service always carries `result` — the capture's write cases
+    /// answer `Success` and `Failure` — so these three arms take hand-made
+    /// replies, the way the scan-quirk tests take hand-made documents.
+    #[tokio::test]
+    async fn the_write_folds_a_missing_result_an_empty_body_and_a_failed_call_into_false() {
+        let (stub, port, task) = Stub::spawn().await;
+        let client = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
+            .await
+            .unwrap();
+        let agent = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
+        let experience = Uuid::parse_str("66666666-6666-4666-8666-666666666666").unwrap();
+        // A document that parses but names no result.
+        stub.set_reply(b"<?xml version=\"1.0\"?><ServerResponse />");
+        assert!(
+            matches!(
+                client
+                    .update_experience_permissions(agent, experience, ExperiencePermission::Allowed)
+                    .await,
+                Ok(false)
+            ),
+            "a reply with no result field is false"
+        );
+        // An empty body: the pin's empty-reply arm and the empty document
+        // the client hands back are the same false.
+        stub.set_reply(b"");
+        assert!(
+            matches!(
+                client
+                    .update_experience_permissions(agent, experience, ExperiencePermission::Allowed)
+                    .await,
+                Ok(false)
+            ),
+            "an empty reply is false"
+        );
+        // A final non-2xx status: the throw the pin's `catch` folds.
+        stub.set_status(500);
+        assert!(
+            matches!(
+                client
+                    .update_experience_permissions(agent, experience, ExperiencePermission::Allowed)
+                    .await,
+                Ok(false)
+            ),
+            "a failed call is false, not an error"
+        );
+        task.abort();
+    }
+}
