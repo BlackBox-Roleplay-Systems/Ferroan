@@ -17339,6 +17339,68 @@ mod tests {
         );
     }
 
+    /// The four fields the create's fallback answers, read at the seat the
+    /// create built rather than from the helper that supplies them.
+    ///
+    /// `empty_appearance()` zeroes all four where the pin's `CreateBotIn`
+    /// 525–526 builds a default: `AvatarAppearance.cs` 180–191 calls
+    /// `SetDefaultParams()` (352–355, a 218-byte array whose length is
+    /// `VISUALPARAM_COUNT` at 54), `SetDefaultTexture()` (366–369,
+    /// `AppearanceManager.DEFAULT_AVATAR_TEXTURE`) and
+    /// `SetSize(new Vector3(0.45f, 0.6f, 1.9f))` (488–505, so `AvatarSize.Z`,
+    /// which `npc.rs` reads as the look's height, is 1.9), and leaves
+    /// `AvatarPreferencesHoverZ` (178) at its auto-property default of zero.
+    /// Ferroan answers the pin on `hover` alone.
+    ///
+    /// The two recorded scenarios cannot see three of those four fields:
+    /// `create-owner-absent` and `create-child-owner-no-service` compare
+    /// `appearance_tag`, and the tag is the seat's `visual_params` marker. This
+    /// reads all four. What it proves is narrow and is stated as such: it fails
+    /// when Ferroan's stand-in changes, and it is not a proof that the stand-in
+    /// matches the pin. No oracle on this host can record the pin's values —
+    /// `AvatarAppearance` is a double (`Stubs.cs` 236, `BotStubs.cs` 636) and
+    /// `NpcOracle.csproj` compiles nine pinned files, none of them
+    /// `AvatarAppearance.cs` — so a test that asserted the pin's numbers would
+    /// be a transcription of a reading, which is the defect D193 records and the
+    /// reason the thirteenth round's test was deleted.
+    /// [docs/found/Q631.md](../../../docs/found/Q631.md) records the divergence
+    /// and the rows that must settle it: Q549 (P4.G26.1, `botCreateBot`) makes
+    /// the create reachable from a script and so makes this answer observable,
+    /// Q638 (P5.47c) makes the saved-outfit branch reachable ahead of the
+    /// fallback, and Q637 (P5.47a) is the appearance row beside them.
+    #[test]
+    fn the_fallback_create_answers_a_zeroed_appearance_at_the_seat() {
+        let mut scene = bare_scene();
+        // An owner the region does not hold and an empty outfit name, so the
+        // saved-outfit branch is skipped and `root_look` answers nothing: 525–526
+        // runs and the seat is built from the fallback.
+        let owner = Uuid::from_u128(63180);
+        let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+            .expect("the create completes with the fallback appearance");
+        assert!(
+            !scene.presences.contains_key(&owner),
+            "the owner is not seated, so the fallback is the branch that ran"
+        );
+        let avatar = scene.presences.get(&bot).expect("the seat");
+        let seat = avatar.npc.as_ref().expect("the NPC seat");
+        assert!(
+            seat.look.visual_params.is_empty(),
+            "the pin's SetDefaultParams (352-355) is a 218-byte array"
+        );
+        assert!(
+            seat.look.texture.is_empty(),
+            "the pin's SetDefaultTexture (366-369) is DEFAULT_AVATAR_TEXTURE"
+        );
+        assert_eq!(
+            seat.look.height, 0.0,
+            "the pin's SetSize (488-505) makes AvatarSize.Z 1.9"
+        );
+        assert_eq!(
+            seat.look.hover, 0.0,
+            "the pin leaves AvatarPreferencesHoverZ (178) at its default"
+        );
+    }
+
     /// Q628: the oracle's `SetNPCAppearance` scenarios (121–149) through the
     /// door. The pin's `SendAppearance` (145–146) reaches the avatar factory
     /// module, whose `SendAppearance(ScenePresence)` (274–282) runs the
