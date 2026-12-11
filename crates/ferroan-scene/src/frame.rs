@@ -17033,6 +17033,43 @@ mod tests {
         assert!(take.try_recv().is_err(), "no take job queued");
     }
 
+    /// Q631 and TB332: a bot deleted through the NPC door keeps its record, as
+    /// it does at the pin, where `NPCModule.DeleteNPC` (417–449) removes from
+    /// `m_avatars` alone and `m_bots` has only the two removals at 570
+    /// (`RemoveBot`) and 244 (`RemoveRegion`). So `IsBot` (576–580) still answers
+    /// true for the deleted id, `GetBotOwner` (590–594) still answers the owner
+    /// the create stored, and the record's count does not fall while the cap at
+    /// 162–166 stops counting the presence. This test is what stops a later row
+    /// retiring the record here by accident: retiring it would answer false for
+    /// a deleted bot, which is a script result the pin answers true. The growth
+    /// is the pin's own and TB332 carries it upstream.
+    #[test]
+    fn a_bot_deleted_through_the_npc_door_keeps_its_record() {
+        let mut scene = bare_scene();
+        let owner = Uuid::from_u128(63132);
+        seat_owner(&mut scene, owner, 1);
+        let bot =
+            create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the create");
+        assert_eq!(scene.bots.record_count(), 1, "the create stored a record");
+        assert!(delete_npc(&mut scene, bot), "the NPC door deleted it");
+        assert!(!scene.presences.contains_key(&bot), "the seat is gone");
+        assert!(!scene.npcs.contains_key(&bot), "the NPC record is gone");
+        assert!(
+            bot_state(&mut scene, bot).is_some(),
+            "the bot record survives the NPC door, as at the pin"
+        );
+        assert_eq!(
+            scene.bots.record_count(),
+            1,
+            "the record count does not fall"
+        );
+        assert_eq!(
+            scene.bots.owner(bot),
+            owner,
+            "GetBotOwner still answers the owner the create stored"
+        );
+    }
+
     /// Q631, first-pass review: the bound the create door charges is reached
     /// from the door, and not only from the helper. A name one byte past
     /// `region.bot-outfit-name-bytes` refuses before the seat is built — the
