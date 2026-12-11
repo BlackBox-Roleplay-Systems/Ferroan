@@ -176,6 +176,8 @@ pub const REGION_NAME_LOOKUPS: &str = "region.name-lookups";
 pub const REGION_NAME_CIRCUIT_LOOKUPS: &str = "region.name-circuit-lookups";
 pub const REGION_NAME_CACHE: &str = "region.name-cache";
 pub const REGION_NAME_REPLIES: &str = "region.name-replies";
+/// Finished world-map reply batches one circuit may hold.
+pub const REGION_MAP_BLOCK_REPLIES: &str = "region.map-block-replies";
 pub const PRESENCE_AGENT_IDS: &str = "presence.agent-ids";
 pub const PRESENCE_CACHE: &str = "presence.cache-entries";
 pub const PRESENCE_NULL_SESSIONS: &str = "presence.null-sessions";

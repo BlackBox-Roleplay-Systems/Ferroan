@@ -703,6 +703,71 @@ fn the_release_rules_are_the_pins() {
     }
 }
 
+/// The recorded `client-logged-out` case removes the agent by hand. This one
+/// goes through `drain_pass`, which is the only place a closed circuit takes an
+/// agent with it, and the block has to outlive that: `ClientLoggedOut`
+/// (WorldMapModule.cs 330-340) removes `m_rootAgents` and `m_mapBlockRequests`
+/// and leaves `spamBlocked` alone, so an agent that logs out inside its block is
+/// still blocked when it logs back in and can fill 150 requests again only
+/// after the 30 seconds run out.
+#[test]
+fn a_pruned_agent_keeps_its_spam_block() {
+    let mut state = empty();
+    let agent = Uuid::from_u128(11);
+    let base = Instant::now();
+    for index in 0..MAX_MAP_BLOCK_QUEUE {
+        assert_eq!(
+            admit(
+                &mut state,
+                agent,
+                request(index as u16, index as u16, 0),
+                base
+            ),
+            Admitted::Queued,
+            "request {index}"
+        );
+    }
+    assert_eq!(
+        admit(&mut state, agent, request(999, 999, 0), base),
+        Admitted::QueueFull
+    );
+    let until = state.blocked.get(&agent).copied().expect("a block");
+
+    // The worker has taken the queue and the circuit has gone, so the next pass
+    // prunes the entry.
+    let agent_state = state.agents.get_mut(&agent).expect("an agent");
+    agent_state.queue.clear();
+    agent_state.replies = None;
+    assert!(state.drain_pass().is_empty());
+    assert!(!state.agents.contains_key(&agent), "the entry is pruned");
+    assert!(!state.order.contains(&agent));
+    assert_eq!(
+        state.blocked.get(&agent).copied(),
+        Some(until),
+        "the block outlives the queue"
+    );
+    assert!(blocked_order(&state).contains(&agent.to_string()));
+
+    // Inside the block a request from that agent is still refused, and the
+    // deadline is not extended: the pin only assigns it on a full queue (979).
+    let inside = base + SPAM_BLOCK_TIME / 2;
+    assert_eq!(
+        admit(&mut state, agent, request(1, 1, 0), inside),
+        Admitted::SpamBlocked(until)
+    );
+    assert_eq!(state.blocked.get(&agent).copied(), Some(until));
+    assert_eq!(queued(&state, agent), 0);
+
+    // Past it, the pruned entry reads as drained and the request is queued.
+    let after = until + Duration::from_secs(1);
+    assert_eq!(
+        admit(&mut state, agent, request(2, 2, 0), after),
+        Admitted::Queued
+    );
+    assert!(!state.blocked.contains_key(&agent));
+    assert_eq!(queued(&state, agent), 1);
+}
+
 fn id_value(case: &&Value, key: &str) -> Uuid {
     Uuid::parse_str(case[key].as_str().expect("an id")).expect("an id")
 }
@@ -951,6 +1016,54 @@ async fn the_worker_answers_and_prunes_a_closed_circuit() {
         !lock(&world.inner.state).agents.contains_key(&agent),
         "an agent whose circuit went away is pruned"
     );
+}
+
+/// A circuit that stops reading is a bound this crate put on the reply channel,
+/// not one the pin has: `MapBlocksProcess` hands each batch of ten to
+/// `SendMapBlock` as it finishes it, so nothing waits per region. A batch the
+/// channel refuses therefore reports, and this reads the readout back rather
+/// than trusting the call site.
+#[tokio::test]
+async fn a_refused_reply_batch_reports_the_bound() {
+    let source = Fake::with(vec![row("Home", 4096, 8192, 256, 256)]);
+    let world = WorldMap::start(Arc::clone(&source) as Arc<dyn MapBlockSource>, Uuid::nil());
+    let agent = Uuid::from_u128(5);
+    // Held for the whole test, so the channel never closes and the agent stays
+    // enrolled while its replies pile up unread.
+    let handle = CircuitWorldMap::new(world.clone(), agent);
+    let before = map_block_reply_drops();
+    for index in 0..=REPLY_DEPTH {
+        assert_eq!(
+            world.request(agent, request(index as u16, index as u16, 0)),
+            MapBlockRequested::Queued,
+            "request {index}"
+        );
+    }
+    // One request per agent per pass and the batch pause between passes, so the
+    // seventeenth send lands about REPLY_DEPTH * BATCH_PAUSE after the first.
+    for _ in 0..600 {
+        if map_block_reply_drops() > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        map_block_reply_drops() > before,
+        "the {}-th batch was refused with no readout",
+        REPLY_DEPTH + 1
+    );
+    drop(handle);
+}
+
+/// The `region.map-block-replies` drop counter. Only this test raises it, so a
+/// delta is sound (a process-global counter is only comparable where no other
+/// test raises the same id).
+fn map_block_reply_drops() -> u64 {
+    let prefix = "ferroan_limit_hits_total{limit=\"region.map-block-replies\",action=\"drop\"} ";
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix)?.parse().ok())
+        .unwrap_or(0)
 }
 
 /// The worker's first pass, waited for. An idle worker waits [`PASS_WAIT`] on

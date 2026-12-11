@@ -67,7 +67,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use ferroan_diag::{Action, Hit, Kind, UDP_MAP_BLOCK_QUEUE, UDP_MAP_BLOCK_SPAM, hit};
+use ferroan_diag::{
+    Action, Hit, Kind, REGION_MAP_BLOCK_REPLIES, UDP_MAP_BLOCK_QUEUE, UDP_MAP_BLOCK_SPAM, hit,
+};
 use ferroan_protocol::msgs::{MapBlockReply, map_block_reply};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -114,7 +116,9 @@ const SIZE_OVERHEAD: usize = 4;
 /// so a request that arrives while a pass runs is not lost.
 const WAKE_PERMITS: usize = 1;
 /// Replies one circuit may hold. The worker sends to a circuit that has stopped
-/// reading; the channel then refuses them and the agent's entry goes with it.
+/// reading; the channel then refuses them, the agent's entry goes with it on the
+/// next pass, and the refusal reports `region.map-block-replies` rather than
+/// passing silently.
 const REPLY_DEPTH: usize = 16;
 
 /// One grid region row, as `GetAndSendBlocksInternal` reads it (1059-1063 and
@@ -652,7 +656,11 @@ impl State {
         }
         for agent in remove {
             self.agents.remove(&agent);
-            release(self, agent);
+            // Not `release`: `ClientLoggedOut` (330-340) removes the agent from
+            // `m_rootAgents` and `m_mapBlockRequests` and leaves `spamBlocked`
+            // alone, so an agent that logs out inside its block is still blocked
+            // when it logs back in. The block is released by a later request,
+            // which is the only thing the pin releases it with.
             self.order.retain(|kept| kept != &agent);
         }
         run
@@ -679,7 +687,19 @@ async fn serve(inner: Arc<Inner>, mut wake: mpsc::Receiver<()>) {
                 .get(&agent)
                 .and_then(|agent_state| agent_state.replies.clone());
             if let Some(sender) = sender {
-                let _ = sender.try_send(Replies { agent, messages });
+                // The circuit stopped reading, so the next pass takes its entry
+                // with it. A reply the channel refused is a bound this crate put
+                // on it, so it reports rather than passing silently.
+                if let Err(mpsc::error::TrySendError::Full(_)) =
+                    sender.try_send(Replies { agent, messages })
+                {
+                    drop_report(
+                        REGION_MAP_BLOCK_REPLIES,
+                        REPLY_DEPTH as u64,
+                        (REPLY_DEPTH + 1) as u64,
+                        agent,
+                    );
+                }
             }
         }
         tokio::time::sleep(BATCH_PAUSE).await;
@@ -695,6 +715,21 @@ fn report(id: &'static str, configured: u64, observed: u64, agent: Uuid) {
         observed,
         action: Action::Refuse,
         route: "MapBlockRequest",
+        agent_id: Some(&agent),
+    });
+}
+
+/// A finished reply the circuit's channel refused. Nothing is answered for it,
+/// so the readout is a drop and not a refusal.
+fn drop_report(id: &'static str, configured: u64, observed: u64, agent: Uuid) {
+    let agent = agent.to_string();
+    hit(&Hit {
+        id,
+        kind: Kind::Hard,
+        configured,
+        observed,
+        action: Action::Drop,
+        route: "MapBlockReply",
         agent_id: Some(&agent),
     });
 }
