@@ -476,7 +476,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q172 | P3.24b: Saved `VehicleData` | READY after Q197 |
 | Q173 | P3.25: Untargeted actor ray and callback statuses | READY after Q157 and Q142 |
 | Q198a | P3.78a: The viewer-facing sit pipeline | IN PROGRESS (feat/q198a-sit-pipeline) |
-| Q198 | P3.78: The seat pose, exact | READY after Q198a |
+| Q198b | P3.78b: The seeded sit-target capture | READY after Q198a |
+| Q198 | P3.78: The seat pose, exact | READY after Q198b |
 | Q199 | P3.79: Stand, failure and the wide-top sit | READY after Q198 |
 | Q174 | P3.26: Attachment forces on the wearer | READY after Q149 and Q120 |
 | Q175 | P3.27: `jolt` console commands | DONE (#436) |

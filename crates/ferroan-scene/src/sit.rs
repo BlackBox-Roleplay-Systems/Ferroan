@@ -25,9 +25,14 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
-//     (FindNextAvailableSitTarget 3438-3481, SendSitResponse 3483-3565,
-//      HandleAgentSit's explicit-target seat pose 3817-3919, the seated
-//      AbsolutePosition getter 786-822 and SIT_TARGET_ADJUSTMENT 181)
+//     (FindNextAvailableSitTarget 3438-3481, SendSitResponse 3483-3565
+//      including the engine seat height 3500-3501 and 3516, the zero-height
+//      default of AddToPhysicalScene 5540-5542, HandleAgentSit's
+//      explicit-target seat pose 3817-3919, the seated AbsolutePosition
+//      getter 786-822 and SIT_TARGET_ADJUSTMENT 181)
+//   Source/OpenSim.Framework/AvatarAppearance.cs
+//     (SetSize 488-514 with AVBOXAJUST 44 and AVBOXMINZ 48: the avatar box
+//      the physics actor carries as its Size)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
