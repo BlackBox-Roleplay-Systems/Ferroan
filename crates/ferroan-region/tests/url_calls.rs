@@ -255,8 +255,16 @@ fn says_then_settle(notes: &mpsc::Receiver<RegionNote>, count: usize) -> Vec<Hos
             Err(error) => panic!("only {} says arrived: {error}", says.len()),
         }
     }
-    if let Ok(note) = notes.recv_timeout(SETTLE) {
-        panic!("a note arrived inside the settle window: {note:?}");
+    // The settle window: the session must add nothing - no further says,
+    // no fault, no kill. The drive's Ran trace is expected output of every
+    // start (P4.6): the region's delivery ignores these too, so a Ran note
+    // inside the window is not something arriving.
+    loop {
+        match notes.recv_timeout(SETTLE) {
+            Ok(RegionNote::Ran(_)) => continue,
+            Ok(note) => panic!("a note arrived inside the settle window: {note:?}"),
+            Err(_) => break,
+        }
     }
     says
 }
