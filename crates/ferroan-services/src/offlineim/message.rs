@@ -245,8 +245,40 @@ fn string_field<'fields>(fields: &'fields FieldMap, key: &str) -> Option<&'field
 }
 
 fn parse_guid(text: &str) -> Option<Uuid> {
-    // `new Guid(string)` takes the D, N, B and P formats and nothing else.
-    Uuid::parse_str(text).ok()
+    // `new Guid(string)` takes the D, N, B and P formats and nothing else:
+    // hyphenated, 32 hex digits, and the two bracketed forms wrapping the
+    // hyphenated one, with the runtime's white space trimmed around them and
+    // NUL refused. It throws a FormatException on `urn:uuid:...`, which
+    // `Uuid::parse_str` takes, and on the parenthesised form, which it does
+    // not, so the acceptance set is spelled out here rather than left to the
+    // crate. The recorded verdicts are the `store ... to agent id` steps and
+    // the `seed ... from agent id` steps of `fixtures/offlineim/service.json`;
+    // both the STORE form and the stored-document decode reach this one
+    // parser, through `from_fields` and `assign`.
+    let trimmed = text.trim();
+    let bytes = trimmed.as_bytes();
+    let inner: &[u8] = match bytes.len() {
+        32 | 36 => bytes,
+        38 if bytes[0] == b'{' && bytes[37] == b'}' => &bytes[1..37],
+        38 if bytes[0] == b'(' && bytes[37] == b')' => &bytes[1..37],
+        _ => return None,
+    };
+    let hyphenated = inner.len() == 36;
+    if hyphenated
+        && (inner[8] != b'-' || inner[13] != b'-' || inner[18] != b'-' || inner[23] != b'-')
+    {
+        return None;
+    }
+    for (index, byte) in inner.iter().enumerate() {
+        let hyphen_slot = hyphenated && matches!(index, 8 | 13 | 18 | 23);
+        if !hyphen_slot && !byte.is_ascii_hexdigit() {
+            return None;
+        }
+    }
+    // The shape check above leaves exactly the D and N formats, which
+    // `Uuid::parse_str` takes; a bracketed form never reaches it whole.
+    let inner = std::str::from_utf8(inner).ok()?;
+    Uuid::parse_str(inner).ok()
 }
 
 fn parse_byte(text: &str) -> Result<u8, ParseFailure> {

@@ -47,6 +47,15 @@ static class ServiceCases
     const string Carriage = "d5d5d5d5-d5d5-4d5d-8d5d-d5d5d5d5d5d5";
     const string Infinite = "e6e6e6e6-e6e6-4e6e-8e6e-e6e6e6e6e6e6";
     const string Nan = "f7f7f7f7-f7f7-4f7f-8f7f-f7f7f7f7f7f7";
+    // One recipient per id-grammar case and per stored-form case below, so
+    // the cap and the other cases cannot hide what each one records.
+    const string Braced = "1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a";
+    const string Parens = "1b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b";
+    const string Plain = "1c1c1c1c-1c1c-4c1c-8c1c-1c1c1c1c1c1c";
+    const string Padded = "1d1d1d1d-1d1d-4d1d-8d1d-1d1d1d1d1d1d";
+    const string GuidBraced = "1e1e1e1e-1e1e-4e1e-8e1e-1e1e1e1e1e1e";
+    const string GuidParens = "1f1f1f1f-1f1f-4f1f-8f1f-1f1f1f1f1f1f";
+    const string GuidUrn = "2a2a2a2a-2a2a-4a2a-8a2a-2a2a2a2a2a2a";
     // A store with no FromAgentID writes a nil sender, and the snapshot has to
     // name it or that row is invisible to a reader scoped by principal.
     const string Nil = "00000000-0000-0000-0000-000000000000";
@@ -55,7 +64,8 @@ static class ServiceCases
     {
         Sender, Recipient, Other, Third, Capped, Bucketed, OddHex, OddLength, Placed,
         Wrapping, Grouped, Offered, Inventory, Object, Reordered, Doubled, Sparse,
-        Control, Carriage, Infinite, Nan, Nil,
+        Control, Carriage, Infinite, Nan, Nil, Braced, Parens, Plain, Padded,
+        GuidBraced, GuidParens, GuidUrn,
     };
 
     const byte MessageFromAgent = (byte)InstantMessageDialog.MessageFromAgent;
@@ -340,6 +350,20 @@ static class ServiceCases
             Post("store bad region id", With(Third, "RegionID", "nope"));
             Post("store list field", "METHOD=STORE&ToAgentID=" + Third + "&Dialog[]=0&Dialog[]=1");
 
+            // The identifier grammars `OfflineIMDataUtils.GridInstantMessage`
+            // reaches: `new Guid(string)` takes the hyphenated, the 32-hex,
+            // `{...}` and `(...)` forms and trims the runtime's white space
+            // around them, and throws a FormatException on `urn:uuid:...`,
+            // which the handler's catch answers with the failure result and
+            // stores nothing. The port replays every verdict, and the row
+            // snapshots show what each accepted form stored.
+            Post("store braced to agent id", "METHOD=STORE&ToAgentID={" + Braced + "}", watch: true);
+            Post("store parenthesised to agent id", "METHOD=STORE&ToAgentID=(" + Parens + ")", watch: true);
+            Post("store plain to agent id", "METHOD=STORE&ToAgentID=" + Plain.Replace("-", ""), watch: true);
+            Post("store padded to agent id", "METHOD=STORE&ToAgentID=%20" + Padded + "%20");
+            Post("get padded principal", "METHOD=GET&PrincipalID=" + Padded, watch: true);
+            Post("store urn to agent id", "METHOD=STORE&ToAgentID=urn:uuid:" + Recipient);
+
             // What the pinned deserializer accepts in a stored Message: another
             // element order, an element it does not know, a field twice, and a
             // document that names only one field.
@@ -351,6 +375,18 @@ static class ServiceCases
             Post("get doubled element", "METHOD=GET&PrincipalID=" + Doubled, watch: true);
             Seed("seed sparse element", Sparse, Sender, SparseXml(), null);
             Post("get sparse element", "METHOD=GET&PrincipalID=" + Sparse, watch: true);
+
+            // The deserializer's side of the same grammars: a stored document
+            // whose `fromAgentID` element carries each form, so the GET
+            // answer to each is recorded rather than argued. A form the
+            // serializer refuses leaves the rows in place, the unreadable
+            // message's own answer below.
+            Seed("seed braced from agent id", GuidBraced, Sender, GuidFieldXml("fromAgentID", "{" + Recipient + "}"), null);
+            Post("get braced from agent id", "METHOD=GET&PrincipalID=" + GuidBraced, watch: true);
+            Seed("seed parenthesised from agent id", GuidParens, Sender, GuidFieldXml("fromAgentID", "(" + Recipient + ")"), null);
+            Post("get parenthesised from agent id", "METHOD=GET&PrincipalID=" + GuidParens, watch: true);
+            Seed("seed urn from agent id", GuidUrn, Sender, GuidFieldXml("fromAgentID", "urn:uuid:" + Recipient), null);
+            Post("get urn from agent id", "METHOD=GET&PrincipalID=" + GuidUrn, watch: true);
 
             // A stored Message the serializer cannot read, and the two-week expiry.
             Seed("seed unreadable message", Other, Sender, "<GridInstantMessage", null);
@@ -525,6 +561,27 @@ static class ServiceCases
         + " xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">"
         + "<message>sparse</message>"
         + "</GridInstantMessage>";
+
+    /// The serializer's document with one identifier element rewritten to a
+    /// text the pinned `new Guid(string)` takes or refuses, so the
+    /// deserializer's answer to each form is recorded rather than argued.
+    static string GuidFieldXml(string field, string text)
+    {
+        XmlElement root = Root(Serialize("guid form"));
+        XmlElement element = null;
+        foreach (XmlNode child in root.ChildNodes)
+        {
+            if (child is XmlElement candidate && candidate.Name == field)
+            {
+                element = candidate;
+                break;
+            }
+        }
+        if (element == null)
+            throw new InvalidOperationException("the serialized document has no " + field + " element");
+        element.InnerText = text;
+        return Written(root);
+    }
 
     static Reply Send(HttpClient client, uint port, string to, string body, bool shard)
     {

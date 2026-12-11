@@ -26,7 +26,14 @@
     "d5d5d5d5-d5d5-4d5d-8d5d-d5d5d5d5d5d5",
     "e6e6e6e6-e6e6-4e6e-8e6e-e6e6e6e6e6e6",
     "f7f7f7f7-f7f7-4f7f-8f7f-f7f7f7f7f7f7",
-    "00000000-0000-0000-0000-000000000000"
+    "00000000-0000-0000-0000-000000000000",
+    "1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a",
+    "1b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b",
+    "1c1c1c1c-1c1c-4c1c-8c1c-1c1c1c1c1c1c",
+    "1d1d1d1d-1d1d-4d1d-8d1d-1d1d1d1d1d1d",
+    "1e1e1e1e-1e1e-4e1e-8e1e-1e1e1e1e1e1e",
+    "1f1f1f1f-1f1f-4f1f-8f1f-1f1f1f1f1f1f",
+    "2a2a2a2a-2a2a-4a2a-8a2a-2a2a2a2a2a2a"
   ],
   "steps": [
     {
@@ -701,6 +708,95 @@
       "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e547275653c2f524553554c543e3c2f536572766572526573706f6e73653e"
     },
     {
+      "op": "post",
+      "label": "store braced to agent id",
+      "path": "/offlineim",
+      "body": "METHOD=STORE\u0026ToAgentID={1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a}",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e547275653c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "rows": [
+        {
+          "field": "PrincipalID",
+          "principal": "1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a",
+          "from": "00000000-0000-0000-0000-000000000000",
+          "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003E00000000-0000-0000-0000-000000000000\u003C/fromAgentID\u003E\u003CfromAgentName /\u003E\u003CtoAgentID\u003E1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage /\u003E\u003CimSessionID\u003E00000000-0000-0000-0000-000000000000\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket /\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003E00000000-0000-0000-0000-000000000000\u003C/RegionID\u003E\u003Ctimestamp\u003E0\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E"
+        }
+      ],
+      "scope": "1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a"
+    },
+    {
+      "op": "post",
+      "label": "store parenthesised to agent id",
+      "path": "/offlineim",
+      "body": "METHOD=STORE\u0026ToAgentID=(1b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b)",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e547275653c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "rows": [
+        {
+          "field": "PrincipalID",
+          "principal": "1b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b",
+          "from": "00000000-0000-0000-0000-000000000000",
+          "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003E00000000-0000-0000-0000-000000000000\u003C/fromAgentID\u003E\u003CfromAgentName /\u003E\u003CtoAgentID\u003E1b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage /\u003E\u003CimSessionID\u003E00000000-0000-0000-0000-000000000000\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket /\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003E00000000-0000-0000-0000-000000000000\u003C/RegionID\u003E\u003Ctimestamp\u003E0\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E"
+        }
+      ],
+      "scope": "1b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b"
+    },
+    {
+      "op": "post",
+      "label": "store plain to agent id",
+      "path": "/offlineim",
+      "body": "METHOD=STORE\u0026ToAgentID=1c1c1c1c1c1c4c1c8c1c1c1c1c1c1c1c",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e547275653c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "rows": [
+        {
+          "field": "PrincipalID",
+          "principal": "1c1c1c1c-1c1c-4c1c-8c1c-1c1c1c1c1c1c",
+          "from": "00000000-0000-0000-0000-000000000000",
+          "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003E00000000-0000-0000-0000-000000000000\u003C/fromAgentID\u003E\u003CfromAgentName /\u003E\u003CtoAgentID\u003E1c1c1c1c-1c1c-4c1c-8c1c-1c1c1c1c1c1c\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage /\u003E\u003CimSessionID\u003E00000000-0000-0000-0000-000000000000\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket /\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003E00000000-0000-0000-0000-000000000000\u003C/RegionID\u003E\u003Ctimestamp\u003E0\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E"
+        }
+      ],
+      "scope": "1c1c1c1c-1c1c-4c1c-8c1c-1c1c1c1c1c1c"
+    },
+    {
+      "op": "post",
+      "label": "store padded to agent id",
+      "path": "/offlineim",
+      "body": "METHOD=STORE\u0026ToAgentID=%201d1d1d1d-1d1d-4d1d-8d1d-1d1d1d1d1d1d%20",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e547275653c2f524553554c543e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "op": "post",
+      "label": "get padded principal",
+      "path": "/offlineim",
+      "body": "METHOD=GET\u0026PrincipalID=1d1d1d1d-1d1d-4d1d-8d1d-1d1d1d1d1d1d",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c5420747970653d224c697374223e3c696d2d3020747970653d224c697374223e3c42696e6172794275636b65743e3c2f42696e6172794275636b65743e3c4469616c6f673e303c2f4469616c6f673e3c46726f6d4167656e7449443e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f46726f6d4167656e7449443e3c46726f6d4167656e744e616d653e3c2f46726f6d4167656e744e616d653e3c46726f6d47726f75703e46616c73653c2f46726f6d47726f75703e3c53657373696f6e49443e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f53657373696f6e49443e3c4d6573736167653e3c2f4d6573736167653e3c4f66666c696e653e303c2f4f66666c696e653e3c45737461746549443e303c2f45737461746549443e3c506f736974696f6e3e266c743b302c20302c20302667743b3c2f506f736974696f6e3e3c526567696f6e49443e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f526567696f6e49443e3c54696d657374616d703e303c2f54696d657374616d703e3c546f4167656e7449443e31643164316431642d316431642d346431642d386431642d3164316431643164316431643c2f546f4167656e7449443e3c2f696d2d303e3c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "rows": [],
+      "scope": "1d1d1d1d-1d1d-4d1d-8d1d-1d1d1d1d1d1d"
+    },
+    {
+      "op": "post",
+      "label": "store urn to agent id",
+      "path": "/offlineim",
+      "body": "METHOD=STORE\u0026ToAgentID=urn:uuid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c524553554c543e46616c73653c2f524553554c543e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
       "op": "seed",
       "label": "seed reordered",
       "principal": "99999999-9999-4999-8999-999999999999",
@@ -815,6 +911,91 @@
       "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c5420747970653d224c697374223e3c696d2d3020747970653d224c697374223e3c42696e6172794275636b65743e3c2f42696e6172794275636b65743e3c4469616c6f673e303c2f4469616c6f673e3c46726f6d4167656e7449443e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f46726f6d4167656e7449443e3c46726f6d4167656e744e616d653e3c2f46726f6d4167656e744e616d653e3c46726f6d47726f75703e46616c73653c2f46726f6d47726f75703e3c53657373696f6e49443e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f53657373696f6e49443e3c4d6573736167653e7370617273653c2f4d6573736167653e3c4f66666c696e653e303c2f4f66666c696e653e3c45737461746549443e303c2f45737461746549443e3c506f736974696f6e3e266c743b302c20302c20302667743b3c2f506f736974696f6e3e3c526567696f6e49443e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f526567696f6e49443e3c54696d657374616d703e303c2f54696d657374616d703e3c546f4167656e7449443e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f546f4167656e7449443e3c2f696d2d303e3c2f524553554c543e3c2f536572766572526573706f6e73653e",
       "rows": [],
       "scope": "c3c3c3c3-c3c3-4c3c-8c3c-c3c3c3c3c3c3"
+    },
+    {
+      "op": "seed",
+      "label": "seed braced from agent id",
+      "principal": "1e1e1e1e-1e1e-4e1e-8e1e-1e1e1e1e1e1e",
+      "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003E{bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb}\u003C/fromAgentID\u003E\u003CfromAgentName\u003ESender\u003C/fromAgentName\u003E\u003CtoAgentID\u003Ebbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage\u003Eguid form\u003C/message\u003E\u003CimSessionID\u003Eaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E1.25\u003C/X\u003E\u003CY\u003E-2.5\u003C/Y\u003E\u003CZ\u003E3\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket\u003EAQID\u003C/binaryBucket\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003Eaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u003C/RegionID\u003E\u003Ctimestamp\u003E1700000000\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E",
+      "stored": true,
+      "rows": [
+        {
+          "field": "PrincipalID",
+          "principal": "1e1e1e1e-1e1e-4e1e-8e1e-1e1e1e1e1e1e",
+          "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003E{bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb}\u003C/fromAgentID\u003E\u003CfromAgentName\u003ESender\u003C/fromAgentName\u003E\u003CtoAgentID\u003Ebbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage\u003Eguid form\u003C/message\u003E\u003CimSessionID\u003Eaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E1.25\u003C/X\u003E\u003CY\u003E-2.5\u003C/Y\u003E\u003CZ\u003E3\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket\u003EAQID\u003C/binaryBucket\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003Eaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u003C/RegionID\u003E\u003Ctimestamp\u003E1700000000\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E"
+        }
+      ],
+      "scope": "1e1e1e1e-1e1e-4e1e-8e1e-1e1e1e1e1e1e"
+    },
+    {
+      "op": "post",
+      "label": "get braced from agent id",
+      "path": "/offlineim",
+      "body": "METHOD=GET\u0026PrincipalID=1e1e1e1e-1e1e-4e1e-8e1e-1e1e1e1e1e1e",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c5420747970653d224c697374223e3c696d2d3020747970653d224c697374223e3c42696e6172794275636b65743e30312030322030333c2f42696e6172794275636b65743e3c4469616c6f673e303c2f4469616c6f673e3c46726f6d4167656e7449443e62626262626262622d626262622d346262622d386262622d6262626262626262626262623c2f46726f6d4167656e7449443e3c46726f6d4167656e744e616d653e53656e6465723c2f46726f6d4167656e744e616d653e3c46726f6d47726f75703e46616c73653c2f46726f6d47726f75703e3c53657373696f6e49443e61616161616161612d616161612d346161612d386161612d6161616161616161616161613c2f53657373696f6e49443e3c4d6573736167653e6775696420666f726d3c2f4d6573736167653e3c4f66666c696e653e303c2f4f66666c696e653e3c45737461746549443e303c2f45737461746549443e3c506f736974696f6e3e266c743b312e32352c202d322e352c20332667743b3c2f506f736974696f6e3e3c526567696f6e49443e61616161616161612d616161612d346161612d386161612d6161616161616161616161613c2f526567696f6e49443e3c54696d657374616d703e313730303030303030303c2f54696d657374616d703e3c546f4167656e7449443e62626262626262622d626262622d346262622d386262622d6262626262626262626262623c2f546f4167656e7449443e3c2f696d2d303e3c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "rows": [],
+      "scope": "1e1e1e1e-1e1e-4e1e-8e1e-1e1e1e1e1e1e"
+    },
+    {
+      "op": "seed",
+      "label": "seed parenthesised from agent id",
+      "principal": "1f1f1f1f-1f1f-4f1f-8f1f-1f1f1f1f1f1f",
+      "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003E(bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb)\u003C/fromAgentID\u003E\u003CfromAgentName\u003ESender\u003C/fromAgentName\u003E\u003CtoAgentID\u003Ebbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage\u003Eguid form\u003C/message\u003E\u003CimSessionID\u003Eaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E1.25\u003C/X\u003E\u003CY\u003E-2.5\u003C/Y\u003E\u003CZ\u003E3\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket\u003EAQID\u003C/binaryBucket\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003Eaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u003C/RegionID\u003E\u003Ctimestamp\u003E1700000000\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E",
+      "stored": true,
+      "rows": [
+        {
+          "field": "PrincipalID",
+          "principal": "1f1f1f1f-1f1f-4f1f-8f1f-1f1f1f1f1f1f",
+          "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003E(bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb)\u003C/fromAgentID\u003E\u003CfromAgentName\u003ESender\u003C/fromAgentName\u003E\u003CtoAgentID\u003Ebbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage\u003Eguid form\u003C/message\u003E\u003CimSessionID\u003Eaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E1.25\u003C/X\u003E\u003CY\u003E-2.5\u003C/Y\u003E\u003CZ\u003E3\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket\u003EAQID\u003C/binaryBucket\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003Eaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u003C/RegionID\u003E\u003Ctimestamp\u003E1700000000\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E"
+        }
+      ],
+      "scope": "1f1f1f1f-1f1f-4f1f-8f1f-1f1f1f1f1f1f"
+    },
+    {
+      "op": "post",
+      "label": "get parenthesised from agent id",
+      "path": "/offlineim",
+      "body": "METHOD=GET\u0026PrincipalID=1f1f1f1f-1f1f-4f1f-8f1f-1f1f1f1f1f1f",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c5420747970653d224c697374223e3c696d2d3020747970653d224c697374223e3c42696e6172794275636b65743e30312030322030333c2f42696e6172794275636b65743e3c4469616c6f673e303c2f4469616c6f673e3c46726f6d4167656e7449443e62626262626262622d626262622d346262622d386262622d6262626262626262626262623c2f46726f6d4167656e7449443e3c46726f6d4167656e744e616d653e53656e6465723c2f46726f6d4167656e744e616d653e3c46726f6d47726f75703e46616c73653c2f46726f6d47726f75703e3c53657373696f6e49443e61616161616161612d616161612d346161612d386161612d6161616161616161616161613c2f53657373696f6e49443e3c4d6573736167653e6775696420666f726d3c2f4d6573736167653e3c4f66666c696e653e303c2f4f66666c696e653e3c45737461746549443e303c2f45737461746549443e3c506f736974696f6e3e266c743b312e32352c202d322e352c20332667743b3c2f506f736974696f6e3e3c526567696f6e49443e61616161616161612d616161612d346161612d386161612d6161616161616161616161613c2f526567696f6e49443e3c54696d657374616d703e313730303030303030303c2f54696d657374616d703e3c546f4167656e7449443e62626262626262622d626262622d346262622d386262622d6262626262626262626262623c2f546f4167656e7449443e3c2f696d2d303e3c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "rows": [],
+      "scope": "1f1f1f1f-1f1f-4f1f-8f1f-1f1f1f1f1f1f"
+    },
+    {
+      "op": "seed",
+      "label": "seed urn from agent id",
+      "principal": "2a2a2a2a-2a2a-4a2a-8a2a-2a2a2a2a2a2a",
+      "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003Eurn:uuid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u003C/fromAgentID\u003E\u003CfromAgentName\u003ESender\u003C/fromAgentName\u003E\u003CtoAgentID\u003Ebbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage\u003Eguid form\u003C/message\u003E\u003CimSessionID\u003Eaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E1.25\u003C/X\u003E\u003CY\u003E-2.5\u003C/Y\u003E\u003CZ\u003E3\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket\u003EAQID\u003C/binaryBucket\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003Eaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u003C/RegionID\u003E\u003Ctimestamp\u003E1700000000\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E",
+      "stored": true,
+      "rows": [
+        {
+          "field": "PrincipalID",
+          "principal": "2a2a2a2a-2a2a-4a2a-8a2a-2a2a2a2a2a2a",
+          "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003Eurn:uuid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u003C/fromAgentID\u003E\u003CfromAgentName\u003ESender\u003C/fromAgentName\u003E\u003CtoAgentID\u003Ebbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage\u003Eguid form\u003C/message\u003E\u003CimSessionID\u003Eaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E1.25\u003C/X\u003E\u003CY\u003E-2.5\u003C/Y\u003E\u003CZ\u003E3\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket\u003EAQID\u003C/binaryBucket\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003Eaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u003C/RegionID\u003E\u003Ctimestamp\u003E1700000000\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E"
+        }
+      ],
+      "scope": "2a2a2a2a-2a2a-4a2a-8a2a-2a2a2a2a2a2a"
+    },
+    {
+      "op": "post",
+      "label": "get urn from agent id",
+      "path": "/offlineim",
+      "body": "METHOD=GET\u0026PrincipalID=2a2a2a2a-2a2a-4a2a-8a2a-2a2a2a2a2a2a",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c524553554c543e46616c73653c2f524553554c543e0a3c2f536572766572526573706f6e73653e"
     },
     {
       "op": "seed",
@@ -1028,9 +1209,33 @@
         },
         {
           "field": "FromID",
+          "principal": "1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a",
+          "from": "00000000-0000-0000-0000-000000000000",
+          "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003E00000000-0000-0000-0000-000000000000\u003C/fromAgentID\u003E\u003CfromAgentName /\u003E\u003CtoAgentID\u003E1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage /\u003E\u003CimSessionID\u003E00000000-0000-0000-0000-000000000000\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket /\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003E00000000-0000-0000-0000-000000000000\u003C/RegionID\u003E\u003Ctimestamp\u003E0\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E"
+        },
+        {
+          "field": "FromID",
+          "principal": "1b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b",
+          "from": "00000000-0000-0000-0000-000000000000",
+          "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003E00000000-0000-0000-0000-000000000000\u003C/fromAgentID\u003E\u003CfromAgentName /\u003E\u003CtoAgentID\u003E1b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage /\u003E\u003CimSessionID\u003E00000000-0000-0000-0000-000000000000\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket /\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003E00000000-0000-0000-0000-000000000000\u003C/RegionID\u003E\u003Ctimestamp\u003E0\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E"
+        },
+        {
+          "field": "FromID",
+          "principal": "1c1c1c1c-1c1c-4c1c-8c1c-1c1c1c1c1c1c",
+          "from": "00000000-0000-0000-0000-000000000000",
+          "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003E00000000-0000-0000-0000-000000000000\u003C/fromAgentID\u003E\u003CfromAgentName /\u003E\u003CtoAgentID\u003E1c1c1c1c-1c1c-4c1c-8c1c-1c1c1c1c1c1c\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage /\u003E\u003CimSessionID\u003E00000000-0000-0000-0000-000000000000\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket /\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003E00000000-0000-0000-0000-000000000000\u003C/RegionID\u003E\u003Ctimestamp\u003E0\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E"
+        },
+        {
+          "field": "FromID",
           "principal": "22222222-2222-4222-8222-222222222222",
           "from": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
           "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003Ecccccccc-cccc-4ccc-8ccc-cccccccccccc\u003C/fromAgentID\u003E\u003CfromAgentName\u003ESender\u003C/fromAgentName\u003E\u003CtoAgentID\u003E22222222-2222-4222-8222-222222222222\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage\u003Eodd\u003C/message\u003E\u003CimSessionID\u003Ecccccccc-cccc-4ccc-8ccc-cccccccccccc\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket /\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003Ecccccccc-cccc-4ccc-8ccc-cccccccccccc\u003C/RegionID\u003E\u003Ctimestamp\u003E1700000000\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E"
+        },
+        {
+          "field": "FromID",
+          "principal": "2a2a2a2a-2a2a-4a2a-8a2a-2a2a2a2a2a2a",
+          "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003Eurn:uuid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u003C/fromAgentID\u003E\u003CfromAgentName\u003ESender\u003C/fromAgentName\u003E\u003CtoAgentID\u003Ebbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage\u003Eguid form\u003C/message\u003E\u003CimSessionID\u003Eaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E1.25\u003C/X\u003E\u003CY\u003E-2.5\u003C/Y\u003E\u003CZ\u003E3\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket\u003EAQID\u003C/binaryBucket\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003Eaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u003C/RegionID\u003E\u003Ctimestamp\u003E1700000000\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E"
         },
         {
           "field": "FromID",
@@ -1136,9 +1341,33 @@
         },
         {
           "field": "PrincipalID",
+          "principal": "1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a",
+          "from": "00000000-0000-0000-0000-000000000000",
+          "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003E00000000-0000-0000-0000-000000000000\u003C/fromAgentID\u003E\u003CfromAgentName /\u003E\u003CtoAgentID\u003E1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage /\u003E\u003CimSessionID\u003E00000000-0000-0000-0000-000000000000\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket /\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003E00000000-0000-0000-0000-000000000000\u003C/RegionID\u003E\u003Ctimestamp\u003E0\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E"
+        },
+        {
+          "field": "PrincipalID",
+          "principal": "1b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b",
+          "from": "00000000-0000-0000-0000-000000000000",
+          "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003E00000000-0000-0000-0000-000000000000\u003C/fromAgentID\u003E\u003CfromAgentName /\u003E\u003CtoAgentID\u003E1b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage /\u003E\u003CimSessionID\u003E00000000-0000-0000-0000-000000000000\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket /\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003E00000000-0000-0000-0000-000000000000\u003C/RegionID\u003E\u003Ctimestamp\u003E0\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E"
+        },
+        {
+          "field": "PrincipalID",
+          "principal": "1c1c1c1c-1c1c-4c1c-8c1c-1c1c1c1c1c1c",
+          "from": "00000000-0000-0000-0000-000000000000",
+          "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003E00000000-0000-0000-0000-000000000000\u003C/fromAgentID\u003E\u003CfromAgentName /\u003E\u003CtoAgentID\u003E1c1c1c1c-1c1c-4c1c-8c1c-1c1c1c1c1c1c\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage /\u003E\u003CimSessionID\u003E00000000-0000-0000-0000-000000000000\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket /\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003E00000000-0000-0000-0000-000000000000\u003C/RegionID\u003E\u003Ctimestamp\u003E0\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E"
+        },
+        {
+          "field": "PrincipalID",
           "principal": "22222222-2222-4222-8222-222222222222",
           "from": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
           "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003Ecccccccc-cccc-4ccc-8ccc-cccccccccccc\u003C/fromAgentID\u003E\u003CfromAgentName\u003ESender\u003C/fromAgentName\u003E\u003CtoAgentID\u003E22222222-2222-4222-8222-222222222222\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage\u003Eodd\u003C/message\u003E\u003CimSessionID\u003Ecccccccc-cccc-4ccc-8ccc-cccccccccccc\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket /\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003Ecccccccc-cccc-4ccc-8ccc-cccccccccccc\u003C/RegionID\u003E\u003Ctimestamp\u003E1700000000\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E"
+        },
+        {
+          "field": "PrincipalID",
+          "principal": "2a2a2a2a-2a2a-4a2a-8a2a-2a2a2a2a2a2a",
+          "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "message": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CGridInstantMessage xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CfromAgentID\u003Eurn:uuid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u003C/fromAgentID\u003E\u003CfromAgentName\u003ESender\u003C/fromAgentName\u003E\u003CtoAgentID\u003Ebbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u003C/toAgentID\u003E\u003Cdialog\u003E0\u003C/dialog\u003E\u003CfromGroup\u003Efalse\u003C/fromGroup\u003E\u003Cmessage\u003Eguid form\u003C/message\u003E\u003CimSessionID\u003Eaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u003C/imSessionID\u003E\u003Coffline\u003E0\u003C/offline\u003E\u003CPosition\u003E\u003CX\u003E1.25\u003C/X\u003E\u003CY\u003E-2.5\u003C/Y\u003E\u003CZ\u003E3\u003C/Z\u003E\u003C/Position\u003E\u003CbinaryBucket\u003EAQID\u003C/binaryBucket\u003E\u003CParentEstateID\u003E0\u003C/ParentEstateID\u003E\u003CRegionID\u003Eaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u003C/RegionID\u003E\u003Ctimestamp\u003E1700000000\u003C/timestamp\u003E\u003C/GridInstantMessage\u003E"
         },
         {
           "field": "PrincipalID",
