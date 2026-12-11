@@ -2398,7 +2398,7 @@ impl ScriptThread {
     /// `XmlRequest.cs` 67 and 91); any other value is a caller fault and is
     /// refused without a readout, the shape of the not-held refusal.
     pub fn post_remote_data(&self, item: Uuid, post: RemoteDataPost) -> Result<(), ScheduleError> {
-        if !matches!(post.kind, 1 | 2 | 3) {
+        if !matches!(post.kind, 1..=3) {
             return Err(ScheduleError::Engine(
                 "remote_data event kind is not one the pin posts".to_owned(),
             ));
