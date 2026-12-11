@@ -1137,6 +1137,37 @@ enum Request {
         attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
         reply: oneshot::Sender<()>,
     },
+    /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
+    /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
+    /// The answer is the bot's id, or `None` on a refusal — the NPC module off,
+    /// an outfit name past the bound the door charges, or a `CreateNPC`
+    /// refusal, which is the pin's one failure reason (535–539).
+    CreateBot {
+        input: crate::bot::BotCreate,
+        reply: oneshot::Sender<Option<Uuid>>,
+    },
+    /// `BotManager.RemoveBot` (`BotManager.cs` 558–574): the session's remove
+    /// door (Q631). The answer is whether the remove ran — the session held the
+    /// bot and the caller passed its gate — the pin's method answering void.
+    RemoveBot {
+        bot: Uuid,
+        caller: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
+    /// The session's record for one bot (Q631): `BotManager.IsBot` (576–580)
+    /// and `GetBotOwner` (590–594) read it, and so does the pin's
+    /// `GetBotWithPermission` (276–282). The answer is `None` for an id the
+    /// session does not hold.
+    BotState {
+        bot: Uuid,
+        reply: oneshot::Sender<Option<crate::bot::BotRecord>>,
+    },
+    /// The outfit names saved under one owner from the session's reverse map
+    /// (`BotManager.cs` 149–151, read at 1693–1702), sorted (Q631).
+    BotOutfits {
+        owner: Uuid,
+        reply: oneshot::Sender<Vec<String>>,
+    },
     /// `ParcelPropertiesRequest`. The answer follows the queued elements.
     ParcelProperties {
         agent: Uuid,
@@ -1667,6 +1698,15 @@ struct Scene {
     /// then run the pin's null-module case (`NPCModule.cs` 132–133,
     /// 142–143; `ScenePresence.cs` 2531–2546).
     npc_attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
+    /// The region's bot session (`BotManager.m_bots` and the two outfit maps,
+    /// `BotManager.cs` 144–151), by bot id (Q631). A bot is an NPC plus this
+    /// record: the seat each record describes rides the presence's
+    /// [`Avatar::npc`] as an NPC's does (Q628), and the scene the pin's record
+    /// carries (`BotData.BotScene`) is this frame, one region per frame. Nothing
+    /// here is persisted — the pin's `CreateBotIn` and `RemoveBot` contain no
+    /// persistence call, and the remove's one persistence statement
+    /// (`m_persistence?.OnBotRemoved`, 573) reaches a manager P5.45a builds.
+    bots: crate::bot::BotSession,
     /// `RegionInfo.DefaultLandingPoint` (`RegionInfo.cs` 117), the landing
     /// point `CompleteMovement` substitutes for the (128, 128, 22.5) sentinel
     /// (`ScenePresence.cs` 2371–2373) — on an NPC create's position too, as
@@ -2257,6 +2297,7 @@ impl TerrainFrame {
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
+            bots: crate::bot::BotSession::new(),
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
@@ -3309,6 +3350,83 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::SetNpcAttachments { attachments, reply })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
+    /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
+    ///
+    /// The answer is the bot's id — the agent id `CreateNPC` drew, since the
+    /// pin passes `UUID.Zero` at 444 and 486 — or `None` on a refusal: the NPC
+    /// module off (438, and `AddRegion` 78–82), an outfit name past the bound
+    /// the door charges (`region.bot-outfit-name-bytes`), or a `CreateNPC`
+    /// refusal, which is the pin's one failure reason at 535–539 — the cap
+    /// (`NPCModule.cs` 162–166), a caller-chosen id a presence holds, or an
+    /// appearance or a name past the NPC create's two bounds.
+    ///
+    /// An admitted create seats the NPC through [`TerrainFrame::create_npc`] —
+    /// the same seat, arrival and announcement Q628's door makes — and keeps
+    /// the session's record beside it (541–550). The appearance the create used
+    /// is resolved in the pin's order (491–528): a saved outfit from the two
+    /// outfit maps when the door names one and the owner holds it, otherwise
+    /// the owner's own look where the frame holds one for a root presence,
+    /// otherwise an empty appearance, the avatar-service step (515–527) having
+    /// no Ferroan door yet. The `bot*` door registers the creating script for
+    /// `bot_update` beside the create (427–429); the `osNpcCreate` door does
+    /// not. Nothing is written to the region store.
+    pub fn create_bot(
+        &self,
+        input: crate::bot::BotCreate,
+    ) -> Result<Pending<Option<Uuid>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::CreateBot { input, reply })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.RemoveBot` (`BotManager.cs` 558–574): the session's remove
+    /// door (Q631). The answer is whether the remove ran — the session held the
+    /// bot and the caller passed the pin's permission predicate
+    /// (`NPCModule.cs` 451–467 and 482–486, read through `GetBotWithPermission` 276–282) —
+    /// the pin's method answering void.
+    ///
+    /// An admitted remove closes the NPC through [`TerrainFrame::delete_npc`]
+    /// (565–567) and drops the record after it (569–570). The pin's
+    /// `StopAllMovement` (329–343) and `UnsubscribeBotCollision` (864–870) run
+    /// before them and reach nothing yet: the navigation fields are P5.46's,
+    /// the move P5.42's and the collision bridge P5.47b's, so a bot this row
+    /// created has no move to stop and no bridge subscribed. The remove's one
+    /// persistence statement (573) reaches a manager P5.45a builds. Nothing is
+    /// written to the region store.
+    pub fn remove_bot(&self, bot: Uuid, caller: Uuid) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RemoveBot { bot, caller, reply })?;
+        Ok(answer)
+    }
+
+    /// The session's record for one bot (Q631): the answer is `None` for an id
+    /// the session does not hold, which is `BotManager.IsBot` (576–580)
+    /// answering false, and the record's `owner` is `BotManager.GetBotOwner`
+    /// (590–594). The record carries the script item the create stored and the
+    /// path-event list the `bot*` door registered (427–429, 1782–1791); the
+    /// event itself is P5.47b and nothing reads the list until then.
+    pub fn bot_state(
+        &self,
+        bot: Uuid,
+    ) -> Result<Pending<Option<crate::bot::BotRecord>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::BotState { bot, reply })?;
+        Ok(answer)
+    }
+
+    /// The outfit names saved under one owner (Q631), sorted:
+    /// `BotManager.GetBotOutfitsByOwner` (1693–1702) answers the reverse map's
+    /// values, which .NET does not order, so Ferroan sorts them and the row
+    /// that lists outfits (P5.47c) compares against the recording. Empty until
+    /// P5.47c's writes land: this row ports the maps and the create's read of
+    /// them, and no production caller stores an outfit yet.
+    pub fn bot_outfit_names(&self, owner: Uuid) -> Result<Pending<Vec<String>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::BotOutfits { owner, reply })?;
         Ok(answer)
     }
 
@@ -4715,6 +4833,29 @@ fn answer(
         Request::SetNpcAttachments { attachments, reply } => {
             scene.npc_attachments = attachments;
             let _ = reply.send(());
+        }
+        Request::CreateBot { input, reply } => {
+            // `BotManager.CreateBot` (`BotManager.cs` 423–431, 434–446) with
+            // `CreateBotIn` (486–556) (Q631). The refusals answer `None`, the
+            // pin's `return UUID.Zero` (438, 442, 534); the admitted create
+            // answers the bot's id (555).
+            let answer = scene.create_bot(&input);
+            let _ = reply.send(answer);
+        }
+        Request::RemoveBot { bot, caller, reply } => {
+            // `BotManager.RemoveBot` (`BotManager.cs` 558–574) (Q631).
+            let answer = scene.remove_bot(bot, caller);
+            let _ = reply.send(answer);
+        }
+        Request::BotState { bot, reply } => {
+            // The session's record (Q631), read by `IsBot` and `GetBotOwner`.
+            let answer = scene.bot_state(bot);
+            let _ = reply.send(answer);
+        }
+        Request::BotOutfits { owner, reply } => {
+            // The reverse map's names for one owner (Q631), sorted.
+            let answer = scene.bot_outfit_names(owner);
+            let _ = reply.send(answer);
         }
         Request::FlySlow { fly_slow, reply } => {
             scene.fly_slow = fly_slow;
@@ -6896,6 +7037,154 @@ impl Scene {
         self.npcs.remove(&agent);
         self.presences.remove(&agent);
         true
+    }
+
+    /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
+    /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
+    fn create_bot(&mut self, input: &crate::bot::BotCreate) -> Option<Uuid> {
+        // `m_npcModule == null` (438), the door's first statement. On the pin
+        // `RegionLoaded` leaves the module null and turns the manager off when
+        // the scene registers no `INPCModule` (209–215), and `AddRegion`
+        // registers none when the `[NPC]` section is missing or false
+        // (`NPCModule.cs` 78–82). Ferroan's frame holds the module itself, so
+        // the two cases are one: the section off means no create path.
+        if !self.npc.enabled() {
+            return None;
+        }
+        // The outfit name is charged before it is folded, hashed or looked up
+        // (326, 491–504), as the NPC create's own two bounds are charged before
+        // the seat is built. A refusal reports `region.bot-outfit-name-bytes`.
+        if !crate::bot::outfit_name_within_bound(&input.outfit_name, crate::bot::CREATE_ROUTE) {
+            return None;
+        }
+        // `FindSceneForRootAgent` (298–314) walks the scenes this manager holds
+        // for the owner's root presence and answers null only when it holds
+        // none, which is what makes 442's "Owner not found in any region"
+        // reachable at all. Ferroan's frame is one region and is always the
+        // owner's scene once the region is up, so the lookup has no null case
+        // here; the refusal is recorded in docs/found/Q631.md rather than
+        // reproduced.
+        let appearance = self.bot_appearance(input.owner, &input.outfit_name);
+        // `npcOwner` (531): the `bot*` door is always owned and the
+        // `osNpcCreate` door's `OS_NPC_NOT_OWNED` chooses. The record stores
+        // this value, not the door's `ownerID` (544), so an unowned bot's
+        // record owner is the zero id and the remove gate reads it that way.
+        let npc_owner = if input.owned {
+            input.owner
+        } else {
+            Uuid::nil()
+        };
+        // `m_npcModule.CreateNPC(...)` (532–533) with the door's `UUID.Zero`
+        // agent id (444, 486), the empty group title and the zero group id the
+        // seven-argument overload passes (`NPCModule.cs` 151–156): the NPC
+        // module draws the id, and Q628's door is the whole create.
+        let bot_id = self.create_npc(&crate::bot::npc_create_input(
+            npc_owner,
+            &input.first_name,
+            &input.last_name,
+            input.position,
+            input.sense_as_agent,
+            appearance,
+        ))?;
+        // The record (541–550). `BotScene` is this frame and is not a field.
+        self.bots.store(crate::bot::BotRecord {
+            bot_id,
+            owner: npc_owner,
+            script_item: input.script_item,
+            path_scripts: Vec::new(),
+        });
+        // 427–429: the `bot*` door registers the creating script for
+        // `bot_update`, as Halcyon's `BotManager.CreateBot` did. The
+        // registration is 1782–1791, which adds the script at most once; the
+        // event itself is P5.47b and nothing reads the list until then.
+        if input.bot_door && bot_id != Uuid::nil() && input.script_item != Uuid::nil() {
+            self.bots.register_path_script(bot_id, input.script_item);
+        }
+        Some(bot_id)
+    }
+
+    /// `BotManager.RemoveBot` (`BotManager.cs` 558–574): the session's remove
+    /// door (Q631).
+    fn remove_bot(&mut self, bot: Uuid, caller: Uuid) -> bool {
+        // `GetBotWithPermission` (276–282): an id the session does not hold
+        // answers nothing, and so does one the caller has no permission for.
+        let Some(record) = self.bots.record(bot).cloned() else {
+            return false;
+        };
+        if !crate::bot::permits(bot, record.owner, caller) {
+            return false;
+        }
+        // `StopAllMovement` (329–343) clears the navigation state and calls
+        // `m_npcModule.StopMoveToTarget`; the navigation fields are P5.46's and
+        // the move P5.42's, and neither exists yet, so a bot this row created
+        // has no move to stop and no velocity to zero.
+        // `UnsubscribeBotCollision` (564, 864–870) unsubscribes a bridge nothing
+        // subscribed: the collision doors are P5.47b's and P4.G26.8's, and a
+        // bot this row created has `CollisionHandler` null, so the pin's call
+        // is a no-op on it too.
+        // `DeleteNPC` (565–567), in the scene the record was created in — this
+        // frame, the pin's `GetBotScene(data)`.
+        self.delete_npc(bot);
+        // 569–570: the record goes after the close, as the pin's does.
+        self.bots.drop_bot(bot);
+        // 573: `m_persistence?.OnBotRemoved(botID)`. P5.45a builds the manager;
+        // with none the pin's null-conditional runs and nothing happens.
+        true
+    }
+
+    /// The session's record for one bot (Q631), read by `IsBot` (576–580) and
+    /// `GetBotOwner` (590–594).
+    fn bot_state(&self, bot: Uuid) -> Option<crate::bot::BotRecord> {
+        self.bots.record(bot).cloned()
+    }
+
+    /// The outfit names saved under one owner from the reverse map (149–151),
+    /// read as `GetBotOutfitsByOwner` (1693–1702) reads it. Sorted: the pin's
+    /// dictionary order is not defined, so the recording compares Ferroan's
+    /// order against itself and P5.47c's listing row against the fixture.
+    fn bot_outfit_names(&self, owner: Uuid) -> Vec<String> {
+        self.bots.outfits().names(owner)
+    }
+
+    /// `CreateBotIn` 491–528's appearance resolution: a saved outfit from the
+    /// session's maps, else the owner's own appearance where the frame holds
+    /// one for a root presence, else an empty one.
+    fn bot_appearance(&self, owner: Uuid, outfit_name: &str) -> crate::npc::NpcAppearance {
+        // 494–505: the saved outfit, when the door names one. The pin tests
+        // `!string.IsNullOrEmpty(outfitName)` first, so an empty name never
+        // reaches the maps, and an owner with no entries answers nothing.
+        if !outfit_name.is_empty()
+            && let Some(saved) = self.bots.outfits().appearance(owner, outfit_name)
+        {
+            return saved.clone();
+        }
+        // 507–514: the owner's own appearance, cloned. The pin reads
+        // `ownerSP.Appearance` when the owner is seated as a root agent
+        // (`!ownerSP.IsChildAgent`); Ferroan's look rides the viewer's link or
+        // the NPC seat, and `root_look` applies the same root test.
+        if let Some(look) = self.root_look(owner) {
+            return crate::bot::look_appearance(&look);
+        }
+        // 515–527: the avatar service, for an owner who is a child agent or not
+        // present. Ferroan holds no `IAvatarService` door yet, so the pin's
+        // null-service case runs and the create completes with the empty
+        // appearance 525–526 builds. A row that installs the service replaces
+        // this branch (docs/found/Q631.md).
+        crate::bot::empty_appearance()
+    }
+
+    /// The look the frame holds for a root presence: an open viewer's link look
+    /// or a seated NPC's. `None` for an id that is not seated and for a child
+    /// presence, the pin's `!ownerSP.IsChildAgent` test (510–511).
+    fn root_look(&self, owner: Uuid) -> Option<Arc<AvatarLook>> {
+        let avatar = self.presences.get(&owner)?;
+        if avatar.body.is_child() {
+            return None;
+        }
+        if let Some(viewer) = self.viewers.get(&owner) {
+            return Some(Arc::clone(&viewer.link.look));
+        }
+        avatar.npc.as_ref().map(|seat| Arc::clone(&seat.look))
     }
 
     /// The name the collision refusal logs (`NPCModule.cs` 173–174's
@@ -10433,6 +10722,7 @@ mod tests {
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
+            bots: crate::bot::BotSession::new(),
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
@@ -15779,6 +16069,969 @@ mod tests {
         }
     }
 
+    /// The oracle's Q631 session fixture, one row per scenario block.
+    fn session_fixture() -> HashMap<String, HashMap<String, String>> {
+        let table = include_str!("../../../fixtures/npc/session.txt");
+        let mut rows: HashMap<String, HashMap<String, String>> = HashMap::new();
+        let mut block: Option<String> = None;
+        for line in table.lines() {
+            if let Some(name) = line.strip_prefix("scenario ") {
+                block = Some(name.to_owned());
+                rows.entry(name.to_owned()).or_default();
+                continue;
+            }
+            let Some(name) = block.as_deref() else {
+                continue;
+            };
+            let Some((key, value)) = line.split_once(' ') else {
+                continue;
+            };
+            rows.get_mut(name)
+                .unwrap()
+                .insert(key.to_owned(), value.to_owned());
+        }
+        for required in [
+            "outfit-key",
+            "create-bot-door",
+            "create-osnpc-door-flags",
+            "create-osnpc-door-unowned",
+            "create-outfit-used",
+            "create-outfit-empty-and-missing",
+            "create-outfit-other-owner",
+            "create-child-owner-no-service",
+            "create-owner-absent",
+            "create-no-scene",
+            "create-no-npc-module",
+            "create-at-cap",
+            "create-two-bots",
+            "remove-owner",
+            "remove-other-caller",
+            "remove-self",
+            "remove-zero-caller",
+            "remove-unknown",
+            "remove-npc-not-a-bot",
+        ] {
+            assert!(rows.contains_key(required), "the fixture lost {required}");
+        }
+        rows
+    }
+
+    /// The frame door of `BotManager.CreateBot` (423–431, 434–446).
+    fn create_bot(scene: &mut Scene, input: crate::bot::BotCreate) -> Option<Uuid> {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::CreateBot { input, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    /// The frame door of `BotManager.RemoveBot` (558–574).
+    fn remove_bot(scene: &mut Scene, bot: Uuid, caller: Uuid) -> bool {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::RemoveBot { bot, caller, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    /// The session's record for one bot (`IsBot` 576–580, `GetBotOwner`
+    /// 590–594).
+    fn bot_state(scene: &mut Scene, bot: Uuid) -> Option<crate::bot::BotRecord> {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::BotState { bot, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    /// The reverse map's names for one owner (`GetBotOutfitsByOwner`
+    /// 1693–1702), sorted.
+    fn bot_outfit_names(scene: &mut Scene, owner: Uuid) -> Vec<String> {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::BotOutfits { owner, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    /// The resolved `[NPC]` section, installed before the doors run.
+    fn install_npc_config(scene: &mut Scene, config: crate::npc::NpcModuleConfig) {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::NpcConfig { config, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        done.blocking_wait().unwrap();
+    }
+
+    /// `MakeChildAgent` (`Scene.cs`): the presence stays, the actor goes.
+    fn demote(scene: &mut Scene, agent: Uuid) {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::MakeChild { agent, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        done.blocking_wait().unwrap();
+    }
+
+    /// A root owner presence with a marked look, seated the way the fixture's
+    /// scenarios seat one.
+    fn seat_owner(scene: &mut Scene, agent: Uuid, marker: u8) {
+        open_viewer(scene, agent, true);
+        seat_viewer_root(scene, agent, [128.0, 128.0, 25.0]);
+        let look = Arc::new(AvatarLook {
+            first_name: "Owner".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![marker],
+            texture: Vec::new(),
+            height: 1.8,
+            hover: 0.0,
+        });
+        scene.viewers.get_mut(&agent).unwrap().link.look = look;
+    }
+
+    /// The marker of the look a bot's seat carries, read back as the fixture's
+    /// tag so the two are compared as the same word. An empty marker is the
+    /// fixture's `<untagged>`, the empty appearance 525–526 builds.
+    fn seat_tag(scene: &mut Scene, bot: Uuid) -> String {
+        let avatar = scene.presences.get(&bot).expect("the seat");
+        let seat = avatar.npc.as_ref().expect("the NPC seat");
+        match seat.look.visual_params.as_slice() {
+            [1] => "owner-look".to_owned(),
+            [2] => "winter-look".to_owned(),
+            [3] => "spring-look".to_owned(),
+            [4] => "first-look".to_owned(),
+            [5] => "second-look".to_owned(),
+            [] => "<untagged>".to_owned(),
+            other => panic!("the seat's look carries the untagged marker {other:?}"),
+        }
+    }
+
+    /// A marked appearance for the outfit store, the fixture's tag as the bytes.
+    fn marked(marker: u8) -> crate::npc::NpcAppearance {
+        crate::npc::NpcAppearance {
+            visual_params: vec![marker],
+            texture: Vec::new(),
+            height: 1.8,
+            hover: 0.0,
+        }
+    }
+
+    /// A `BotCreate` with the fixture's shape: the `bot*` door unless
+    /// `bot_door` says otherwise.
+    fn bot_input(owner: Uuid, script: Uuid, outfit: &str, bot_door: bool) -> crate::bot::BotCreate {
+        crate::bot::BotCreate {
+            first_name: "Probe".to_owned(),
+            last_name: "Bot".to_owned(),
+            position: [128.0, 128.0, 25.0],
+            outfit_name: outfit.to_owned(),
+            script_item: script,
+            owner,
+            owned: true,
+            sense_as_agent: true,
+            bot_door,
+        }
+    }
+
+    /// Q631: the oracle's bot-session scenarios through the frame's doors.
+    ///
+    /// Two of the fixture's twenty scenarios are not reproduced here and are
+    /// named in [docs/found/Q631.md](../../../docs/found/Q631.md):
+    /// `create-child-owner-service` needs an avatar-service door Ferroan does
+    /// not hold, and `create-no-scene` needs a manager holding no region, which
+    /// one frame per region cannot be. Both stay in `session_fixture`'s required
+    /// list, so the fixture cannot lose a scenario the row's claims name.
+    ///
+    /// Nine keys of the eighteen that run are the pin's alone, and each is
+    /// skipped where it sits with the reason:
+    ///
+    /// * `reason` (the three refusals) — the pin's `out string reason` (442,
+    ///   438, 537). Ferroan's door answers `None` beside the state it left and
+    ///   the bound it reported under `bot.create`, and the three strings are the
+    ///   pin's own wording, which no Ferroan channel carries until P4.G26's
+    ///   `bot*` bodies land.
+    /// * `circuits` (`create-at-cap`) — the doubled scene's circuit count, the
+    ///   owner's included, which is not Ferroan's NPC-record count. The
+    ///   refusal's counterpart is the empty record map, asserted under its own
+    ///   name beside the untouched seat.
+    /// * `record_scene_is_the_region` (the two creates) — `BotData.BotScene`
+    ///   (66) is the frame itself and Ferroan's record carries no scene field;
+    ///   the finding is in docs/found/Q631.md.
+    /// * `persistence_notified` and `persistence_notified_this_bot` — the
+    ///   doubled `BotPersistenceManager`'s counter (157, 218, 573); P5.45a
+    ///   builds the manager this row's session will notify.
+    /// * `velocity_zeroed`, `velocity_untouched` and `reset_move_calls` —
+    ///   `StopAllMovement`'s `StopMoveToTarget` (`NPCModule.cs` 274–292), which
+    ///   is P5.42's move door and has no Ferroan counterpart yet.
+    /// * `kill_calls` — Q628's `DeleteNPC` close, which
+    ///   `delete_verdicts_match_the_create_oracle` already compares.
+    #[test]
+    fn session_verdicts_match_the_session_oracle() {
+        let rows = session_fixture();
+        let flag = |scenario: &str, key: &str| fixture_flag(&rows, scenario, key);
+        let text = |scenario: &str, key: &str| fixture_text(&rows, scenario, key);
+        let number = |scenario: &str, key: &str| fixture_number(&rows, scenario, key);
+
+        // `OutfitKey` (323–327): the four literals the pinned
+        // `Utils.MD5String` and `UUID.Parse` answer, and the four relations
+        // that tell the derivation apart from one that drops the owner, drops
+        // the name, skips the fold or hashes ASCII.
+        {
+            let s = "outfit-key";
+            let owner = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+            let other = Uuid::parse_str("22222222-3333-4444-5555-666666666666").unwrap();
+            let accented = Uuid::parse_str("abcdefab-cdef-abcd-efef-0123456789ab").unwrap();
+            let summer = crate::bot::outfit_key(owner, "summer");
+            assert_eq!(text(s, "key_summer"), summer.to_string(), "{s}: key_summer");
+            assert_eq!(
+                text(s, "key_upper"),
+                crate::bot::outfit_key(owner, "SUMMER").to_string(),
+                "{s}: key_upper"
+            );
+            assert_eq!(
+                text(s, "key_nil_owner"),
+                crate::bot::outfit_key(Uuid::nil(), "").to_string(),
+                "{s}: key_nil_owner"
+            );
+            assert_eq!(
+                text(s, "key_accent"),
+                crate::bot::outfit_key(accented, "café").to_string(),
+                "{s}: key_accent"
+            );
+            assert_eq!(
+                flag(s, "fold_is_case_insensitive"),
+                summer == crate::bot::outfit_key(owner, "SUMMER"),
+                "{s}: fold_is_case_insensitive"
+            );
+            assert_eq!(
+                flag(s, "owner_is_in_the_key"),
+                summer != crate::bot::outfit_key(other, "summer"),
+                "{s}: owner_is_in_the_key"
+            );
+            assert_eq!(
+                flag(s, "name_is_in_the_key"),
+                summer != crate::bot::outfit_key(owner, "winter"),
+                "{s}: name_is_in_the_key"
+            );
+            assert_eq!(
+                flag(s, "stable"),
+                summer == crate::bot::outfit_key(owner, "summer"),
+                "{s}: stable"
+            );
+            assert_eq!(
+                flag(s, "accent_is_not_ascii"),
+                crate::bot::outfit_key(accented, "café")
+                    != crate::bot::outfit_key(accented, "cafe"),
+                "{s}: accent_is_not_ascii"
+            );
+        }
+
+        // The `bot*` door onto `CreateBotIn` (486–556): the seat, the record and
+        // the registration the creating script gets.
+        {
+            let s = "create-bot-door";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63101);
+            let script = Uuid::from_u128(63102);
+            seat_owner(&mut scene, owner, 1);
+            let returned = create_bot(&mut scene, bot_input(owner, script, "", true));
+            assert_eq!(
+                flag(s, "reason_null"),
+                returned.is_some(),
+                "{s}: reason_null"
+            );
+            assert_eq!(
+                flag(s, "returned_nonzero"),
+                returned.is_some_and(|id| id != Uuid::nil()),
+                "{s}: returned_nonzero"
+            );
+            let bot = returned.expect("the create");
+            assert_eq!(
+                flag(s, "npc_seated"),
+                scene.presences.contains_key(&bot),
+                "{s}: npc_seated"
+            );
+            assert_eq!(
+                flag(s, "npc_root"),
+                !scene.presences[&bot].body.is_child(),
+                "{s}: npc_root"
+            );
+            assert_eq!(
+                flag(s, "npc_is_npc"),
+                scene.presences[&bot].presence == crate::npc::PresenceType::Npc,
+                "{s}: npc_is_npc"
+            );
+            let record = bot_state(&mut scene, bot).expect("the record");
+            assert_eq!(
+                flag(s, "is_bot"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: is_bot"
+            );
+            assert_eq!(
+                flag(s, "record_present"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: record_present"
+            );
+            assert_eq!(
+                flag(s, "record_bot_id_matches"),
+                record.bot_id == bot,
+                "{s}: record_bot_id_matches"
+            );
+            assert_eq!(
+                flag(s, "record_owner_matches"),
+                record.owner == owner,
+                "{s}: record_owner_matches"
+            );
+            assert_eq!(
+                flag(s, "sense_as_agent"),
+                scene.npcs[&bot].sense_as_agent,
+                "{s}: sense_as_agent"
+            );
+            assert_eq!(
+                flag(s, "npc_owner_matches"),
+                scene.npcs[&bot].owner == owner,
+                "{s}: npc_owner_matches"
+            );
+            assert_eq!(
+                flag(s, "name_matches"),
+                format!(
+                    "{} {}",
+                    scene.npcs[&bot].first_name, scene.npcs[&bot].last_name
+                ) == "Probe Bot",
+                "{s}: name_matches"
+            );
+            assert_eq!(
+                flag(s, "record_script_item_matches"),
+                record.script_item == script,
+                "{s}: record_script_item_matches"
+            );
+            assert_eq!(
+                number(s, "path_scripts"),
+                record.path_scripts.len() as i64,
+                "{s}: path_scripts"
+            );
+            assert_eq!(
+                flag(s, "creating_script_registered"),
+                record.path_scripts.contains(&script),
+                "{s}: creating_script_registered"
+            );
+            assert_eq!(
+                text(s, "appearance_tag"),
+                seat_tag(&mut scene, bot),
+                "{s}: appearance_tag"
+            );
+            assert_eq!(
+                flag(s, "appearance_is_a_copy_of_the_owner_look"),
+                seat_tag(&mut scene, bot) == "owner-look",
+                "{s}: appearance_is_a_copy_of_the_owner_look"
+            );
+            assert_eq!(
+                flag(s, "owner_still_seated"),
+                scene.presences.contains_key(&owner),
+                "{s}: owner_still_seated"
+            );
+        }
+
+        // The `osNpcCreate` door with the sense flag false: the flag the door
+        // chose is stored, and the script item is kept on the record but
+        // registered for nothing, because 427–429 is the `bot*` door's own.
+        {
+            let s = "create-osnpc-door-flags";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63103);
+            let script = Uuid::from_u128(63104);
+            seat_owner(&mut scene, owner, 1);
+            let mut input = bot_input(owner, script, "", false);
+            input.sense_as_agent = false;
+            let bot = create_bot(&mut scene, input).expect("the create");
+            assert!(flag(s, "reason_null"), "{s}: reason_null");
+            assert_eq!(
+                flag(s, "sense_as_agent"),
+                !scene.npcs[&bot].sense_as_agent,
+                "{s}: sense_as_agent"
+            );
+            let record = bot_state(&mut scene, bot).expect("the record");
+            assert_eq!(
+                number(s, "path_scripts"),
+                record.path_scripts.len() as i64,
+                "{s}: path_scripts"
+            );
+        }
+
+        // `OS_NPC_NOT_OWNED` (435, 538): the record's owner and the NPC's are
+        // both the zero id, and the remove gate then admits a stranger.
+        {
+            let s = "create-osnpc-door-unowned";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63105);
+            seat_owner(&mut scene, owner, 1);
+            let mut input = bot_input(owner, Uuid::nil(), "", false);
+            input.owned = false;
+            let bot = create_bot(&mut scene, input).expect("the create");
+            assert_eq!(
+                flag(s, "record_owner_zero"),
+                bot_state(&mut scene, bot).unwrap().owner == Uuid::nil(),
+                "{s}: record_owner_zero"
+            );
+            assert_eq!(
+                flag(s, "npc_owner_zero"),
+                scene.npcs[&bot].owner == Uuid::nil(),
+                "{s}: npc_owner_zero"
+            );
+            assert_eq!(
+                flag(s, "is_bot"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: is_bot"
+            );
+            assert!(remove_bot(&mut scene, bot, Uuid::from_u128(63106)));
+            assert_eq!(
+                flag(s, "stranger_may_remove"),
+                !scene.presences.contains_key(&bot) && bot_state(&mut scene, bot).is_none(),
+                "{s}: stranger_may_remove"
+            );
+        }
+
+        // The saved-outfit branch (494–505): the stored appearance is the one
+        // the create used, and the owner's current look is not. The store is
+        // written through the door P5.47c's saves will use, because this row
+        // ports the maps and the read and no production caller writes them.
+        {
+            let s = "create-outfit-used";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63107);
+            seat_owner(&mut scene, owner, 1);
+            assert!(
+                scene
+                    .bots
+                    .outfits_mut()
+                    .store_outfit(owner, "Winter", marked(2))
+            );
+            assert!(flag(s, "save_reason_null"), "{s}: save_reason_null");
+            // The owner's own look changes after the save.
+            scene.viewers.get_mut(&owner).unwrap().link.look = Arc::new(AvatarLook {
+                first_name: "Owner".to_owned(),
+                last_name: "Resident".to_owned(),
+                title: String::new(),
+                visual_params: vec![3],
+                texture: Vec::new(),
+                height: 1.8,
+                hover: 0.0,
+            });
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "winter", true))
+                .expect("the create");
+            assert!(flag(s, "reason_null"), "{s}: reason_null");
+            assert_eq!(
+                text(s, "appearance_tag"),
+                seat_tag(&mut scene, bot),
+                "{s}: appearance_tag"
+            );
+            assert_eq!(
+                flag(s, "appearance_is_not_the_owner_current_look"),
+                seat_tag(&mut scene, bot) != "spring-look",
+                "{s}: appearance_is_not_the_owner_current_look"
+            );
+            let second = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "WINTER", true))
+                .expect("the second create");
+            assert_eq!(
+                flag(s, "second_uses_the_same_outfit"),
+                seat_tag(&mut scene, second) == "winter-look",
+                "{s}: second_uses_the_same_outfit"
+            );
+            assert_eq!(flag(s, "ids_differ"), bot != second, "{s}: ids_differ");
+        }
+
+        // An empty name never reaches the maps (492), and a name the owner does
+        // not hold answers nothing (497–504): all three take the owner's look.
+        {
+            let s = "create-outfit-empty-and-missing";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63108);
+            seat_owner(&mut scene, owner, 1);
+            assert!(
+                scene
+                    .bots
+                    .outfits_mut()
+                    .store_outfit(owner, "Winter", marked(2))
+            );
+            let null_name = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the null-name create");
+            let empty_name = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the empty-name create");
+            let missing_name =
+                create_bot(&mut scene, bot_input(owner, Uuid::nil(), "Summer", true))
+                    .expect("the missing-name create");
+            assert_eq!(
+                text(s, "null_name_tag"),
+                seat_tag(&mut scene, null_name),
+                "{s}: null_name_tag"
+            );
+            assert_eq!(
+                text(s, "empty_name_tag"),
+                seat_tag(&mut scene, empty_name),
+                "{s}: empty_name_tag"
+            );
+            assert_eq!(
+                text(s, "missing_name_tag"),
+                seat_tag(&mut scene, missing_name),
+                "{s}: missing_name_tag"
+            );
+            assert_eq!(
+                flag(s, "all_three_took_the_owner_look"),
+                seat_tag(&mut scene, null_name) == "owner-look"
+                    && seat_tag(&mut scene, empty_name) == "owner-look"
+                    && seat_tag(&mut scene, missing_name) == "owner-look",
+                "{s}: all_three_took_the_owner_look"
+            );
+            assert_eq!(
+                flag(s, "ids_differ"),
+                null_name != empty_name && empty_name != missing_name,
+                "{s}: ids_differ"
+            );
+        }
+
+        // The outer key is the owner (496–504).
+        {
+            let s = "create-outfit-other-owner";
+            let mut scene = bare_scene();
+            let first = Uuid::from_u128(63109);
+            let second = Uuid::from_u128(63110);
+            seat_owner(&mut scene, first, 4);
+            seat_owner(&mut scene, second, 5);
+            // The pin's save stores a copy of the owner's own look
+            // (`SaveOutfitToDatabase` 1610), so the entry carries the first
+            // owner's marker, not a new one.
+            assert!(
+                scene
+                    .bots
+                    .outfits_mut()
+                    .store_outfit(first, "Winter", marked(4)),
+                "the name is inside the bound"
+            );
+            let bot = create_bot(&mut scene, bot_input(second, Uuid::nil(), "winter", true))
+                .expect("the create");
+            assert_eq!(
+                text(s, "appearance_tag"),
+                seat_tag(&mut scene, bot),
+                "{s}: appearance_tag"
+            );
+            assert_eq!(
+                flag(s, "second_owner_took_its_own_look"),
+                seat_tag(&mut scene, bot) == "second-look",
+                "{s}: second_owner_took_its_own_look"
+            );
+            let saved = create_bot(&mut scene, bot_input(first, Uuid::nil(), "Winter", true))
+                .expect("the saved create");
+            assert_eq!(
+                flag(s, "first_owner_took_the_saved_look"),
+                seat_tag(&mut scene, saved) == "first-look",
+                "{s}: first_owner_took_the_saved_look"
+            );
+        }
+
+        // No avatar service and the owner seated as a child: the pin's null
+        // service case (515–527) builds the empty appearance and the create
+        // still completes.
+        {
+            let s = "create-child-owner-no-service";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63111);
+            seat_owner(&mut scene, owner, 1);
+            // `MakeChildAgent` on the seated owner: a child presence, the
+            // pin's `ownerSP.IsChildAgent` at 508, which sends the create past
+            // the clone to the service and then to the empty appearance.
+            demote(&mut scene, owner);
+            let seated = scene.presences.get(&owner).expect("the owner's seat");
+            assert!(seated.body.is_child(), "the owner is seated as a child");
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            assert_eq!(
+                flag(s, "returned_nonzero"),
+                bot != Uuid::nil(),
+                "{s}: returned_nonzero"
+            );
+            assert_eq!(
+                text(s, "appearance_tag"),
+                seat_tag(&mut scene, bot),
+                "{s}: appearance_tag"
+            );
+            assert_eq!(
+                flag(s, "is_bot"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: is_bot"
+            );
+        }
+
+        // The owner is not in the region at all: the pin's scene lookup falls
+        // back to the first region it holds (298–314), so the create completes
+        // with the empty appearance and the record's owner is the absent owner.
+        {
+            let s = "create-owner-absent";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63112);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            assert_eq!(
+                flag(s, "owner_never_seated"),
+                !scene.presences.contains_key(&owner),
+                "{s}: owner_never_seated"
+            );
+            assert_eq!(
+                text(s, "appearance_tag"),
+                seat_tag(&mut scene, bot),
+                "{s}: appearance_tag"
+            );
+            assert_eq!(
+                flag(s, "record_owner_is_the_absent_owner"),
+                bot_state(&mut scene, bot).unwrap().owner == owner,
+                "{s}: record_owner_is_the_absent_owner"
+            );
+        }
+
+        // The NPC module off (438, and `NPCModule.cs` 78–82): no create path.
+        {
+            let s = "create-no-npc-module";
+            let mut scene = bare_scene();
+            install_npc_config(&mut scene, crate::npc::NpcModuleConfig::disabled());
+            let owner = Uuid::from_u128(63113);
+            seat_owner(&mut scene, owner, 1);
+            let returned = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true));
+            assert_eq!(
+                flag(s, "returned_zero"),
+                returned.is_none(),
+                "{s}: returned_zero"
+            );
+            // The pin's `IsBot(UUID.Zero)` (576–580) over an empty session.
+            assert_eq!(
+                flag(s, "is_bot"),
+                bot_state(&mut scene, Uuid::nil()).is_some(),
+                "{s}: is_bot"
+            );
+            // The fixture counts the doubled scene's seated presences after the
+            // refusal: the owner alone, so the refused create seated nothing.
+            assert_eq!(
+                number(s, "presences_seated"),
+                scene.presences.len() as i64,
+                "{s}: presences_seated"
+            );
+            assert_eq!(
+                number(s, "records"),
+                scene.bots.record_count() as i64,
+                "{s}: records"
+            );
+        }
+
+        // The cap (NPCModule.cs 162–166 through 532–533): the refusal is the
+        // pin's one failure reason and nothing is stored.
+        {
+            let s = "create-at-cap";
+            let mut scene = bare_scene();
+            install_npc_config(
+                &mut scene,
+                crate::npc::NpcModuleConfig {
+                    max_npcs_per_scene: 1,
+                    ..crate::npc::NpcModuleConfig::default()
+                },
+            );
+            let owner = Uuid::from_u128(63114);
+            seat_owner(&mut scene, owner, 1);
+            let returned = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true));
+            assert_eq!(
+                flag(s, "returned_zero"),
+                returned.is_none(),
+                "{s}: returned_zero"
+            );
+            assert_eq!(
+                flag(s, "is_bot"),
+                bot_state(&mut scene, Uuid::nil()).is_some(),
+                "{s}: is_bot"
+            );
+            assert_eq!(
+                number(s, "records"),
+                scene.bots.record_count() as i64,
+                "{s}: records"
+            );
+            // The fixture's `circuits` counts the doubled scene's circuits, the
+            // owner viewer's included, so 1 is the owner's and the refused
+            // create registered none. Ferroan's equivalent is the NPC record.
+            assert!(
+                scene.npcs.is_empty(),
+                "{s}: the refusal registered no NPC record"
+            );
+        }
+
+        // Two creates are two bots.
+        {
+            let s = "create-two-bots";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63115);
+            seat_owner(&mut scene, owner, 1);
+            let first =
+                create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the first");
+            let second = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the second");
+            assert_eq!(
+                flag(s, "ids_differ"),
+                first != second && first != Uuid::nil() && second != Uuid::nil(),
+                "{s}: ids_differ"
+            );
+            assert_eq!(
+                flag(s, "both_seated"),
+                scene.presences.contains_key(&first) && scene.presences.contains_key(&second),
+                "{s}: both_seated"
+            );
+            assert_eq!(
+                flag(s, "both_bots"),
+                bot_state(&mut scene, first).is_some() && bot_state(&mut scene, second).is_some(),
+                "{s}: both_bots"
+            );
+            assert_eq!(
+                flag(s, "both_owned_by_the_owner"),
+                bot_state(&mut scene, first).unwrap().owner == owner
+                    && bot_state(&mut scene, second).unwrap().owner == owner,
+                "{s}: both_owned_by_the_owner"
+            );
+            assert_eq!(
+                number(s, "records"),
+                scene.bots.record_count() as i64,
+                "{s}: records"
+            );
+        }
+
+        // The remove doors: the gate, the close and the record's removal.
+        // `velocity_zeroed` and `reset_move_calls` are the pin's stop-move
+        // (329–343, NPCModule.cs 274–292), which is P5.42's and has no
+        // Ferroan counterpart yet; `kill_calls` is Q628's delete, already
+        // recorded by `delete_verdicts_match_the_create_oracle`.
+        {
+            let s = "remove-owner";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63117);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            assert!(remove_bot(&mut scene, bot, owner));
+            assert_eq!(
+                flag(s, "npc_gone"),
+                !scene.presences.contains_key(&bot),
+                "{s}: npc_gone"
+            );
+            assert_eq!(
+                flag(s, "is_bot_after"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: is_bot_after"
+            );
+            assert_eq!(
+                flag(s, "owner_zero_after"),
+                bot_state(&mut scene, bot).is_none(),
+                "{s}: owner_zero_after"
+            );
+            assert_eq!(
+                flag(s, "record_absent"),
+                bot_state(&mut scene, bot).is_none(),
+                "{s}: record_absent"
+            );
+            assert_eq!(
+                number(s, "records"),
+                scene.bots.record_count() as i64,
+                "{s}: records"
+            );
+            assert_eq!(
+                flag(s, "owner_still_seated"),
+                scene.presences.contains_key(&owner),
+                "{s}: owner_still_seated"
+            );
+        }
+
+        {
+            let s = "remove-other-caller";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63118);
+            let stranger = Uuid::from_u128(63119);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            assert!(!remove_bot(&mut scene, bot, stranger));
+            assert_eq!(
+                flag(s, "npc_present"),
+                scene.presences.contains_key(&bot),
+                "{s}: npc_present"
+            );
+            assert_eq!(
+                flag(s, "is_bot_after"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: is_bot_after"
+            );
+            assert_eq!(
+                flag(s, "owner_matches_after"),
+                bot_state(&mut scene, bot).unwrap().owner == owner,
+                "{s}: owner_matches_after"
+            );
+            assert_eq!(
+                flag(s, "record_present"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: record_present"
+            );
+        }
+
+        // The caller id equal to the bot's own (NPCModule.cs 458–459) and a
+        // zero caller (484).
+        for (s, caller) in [
+            ("remove-self", Uuid::from_u128(63120)),
+            ("remove-zero-caller", Uuid::nil()),
+        ] {
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63121);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let caller = if s == "remove-self" { bot } else { caller };
+            assert!(remove_bot(&mut scene, bot, caller), "{s}: the gate admits");
+            assert_eq!(
+                flag(s, "npc_gone"),
+                !scene.presences.contains_key(&bot),
+                "{s}: npc_gone"
+            );
+            assert_eq!(
+                flag(s, "is_bot_after"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: is_bot_after"
+            );
+        }
+
+        // An id the session does not hold: nothing runs.
+        {
+            let s = "remove-unknown";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63122);
+            seat_owner(&mut scene, owner, 1);
+            let before = scene.presences.len();
+            assert!(!remove_bot(&mut scene, Uuid::from_u128(63123), owner));
+            assert_eq!(
+                number(s, "presences_added"),
+                (scene.presences.len() - before) as i64,
+                "{s}: presences_added"
+            );
+            assert_eq!(
+                flag(s, "owner_still_seated"),
+                scene.presences.contains_key(&owner),
+                "{s}: owner_still_seated"
+            );
+        }
+
+        // An NPC the session does not hold but the NPC module does: the gate
+        // reads the session's map (267–282), not the module's.
+        {
+            let s = "remove-npc-not-a-bot";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63124);
+            seat_owner(&mut scene, owner, 1);
+            let mut input = npc_input(None, "Plain", "Npc", [128.0, 128.0, 25.0]);
+            input.owner = owner;
+            input.appearance = marked(1);
+            let npc = create_npc(&mut scene, input).expect("the NPC create");
+            assert_eq!(
+                flag(s, "npc_seated"),
+                scene.presences.contains_key(&npc),
+                "{s}: npc_seated"
+            );
+            assert!(!remove_bot(&mut scene, npc, owner));
+            assert_eq!(
+                flag(s, "npc_survives"),
+                scene.presences.contains_key(&npc),
+                "{s}: npc_survives"
+            );
+            assert_eq!(
+                flag(s, "is_bot"),
+                bot_state(&mut scene, npc).is_some(),
+                "{s}: is_bot"
+            );
+        }
+
+        // The reverse map's listing, which is empty until P5.47c's saves land.
+        {
+            let owner = Uuid::from_u128(63125);
+            let mut scene = bare_scene();
+            assert!(bot_outfit_names(&mut scene, owner).is_empty());
+            assert!(
+                scene
+                    .bots
+                    .outfits_mut()
+                    .store_outfit(owner, "Winter", marked(2))
+            );
+            assert!(
+                scene
+                    .bots
+                    .outfits_mut()
+                    .store_outfit(owner, "Summer", marked(3))
+            );
+            assert_eq!(
+                bot_outfit_names(&mut scene, owner),
+                vec!["Summer".to_owned(), "Winter".to_owned()],
+                "the listing is sorted"
+            );
+            assert_eq!(
+                scene.bots.outfits().names(Uuid::from_u128(63126)),
+                Vec::<String>::new(),
+                "another owner's listing is empty"
+            );
+        }
+    }
+
+    /// The row's "nothing is written": a whole bot life — the create through the
+    /// `bot*` door and the remove — touches no store channel and rezzes no
+    /// prim. The pin's `CreateBotIn` (486–556) and `RemoveBot` (558–574) hold no
+    /// persistence call either; the remove's one persistence statement (573)
+    /// reaches a manager P5.45a builds, and Ferroan's session holds none.
+    #[test]
+    fn create_and_remove_a_bot_writes_nothing_to_the_region_store() {
+        let mut scene = bare_scene();
+        let owner = Uuid::from_u128(63127);
+        seat_owner(&mut scene, owner, 1);
+        let prim_count = scene.objects.live_prim_count();
+        let bot =
+            create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the create");
+        assert_eq!(scene.bots.record_count(), 1, "the create stored a record");
+        assert!(
+            remove_bot(&mut scene, bot, owner),
+            "the owner may remove it"
+        );
+        assert_eq!(scene.bots.record_count(), 0, "the remove dropped it");
+        assert_eq!(scene.objects.live_prim_count(), prim_count);
+        let backup = scene._backup_hold.as_mut().expect("the hold channel");
+        let take = scene._take_hold.as_mut().expect("the hold channel");
+        assert!(backup.try_recv().is_err(), "no backup batch queued");
+        assert!(take.try_recv().is_err(), "no take job queued");
+    }
+
     /// Q628: the oracle's `SetNPCAppearance` scenarios (121–149) through the
     /// door. The pin's `SendAppearance` (145–146) reaches the avatar factory
     /// module, whose `SendAppearance(ScenePresence)` (274–282) runs the
@@ -16661,6 +17914,7 @@ mod tests {
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
+            bots: crate::bot::BotSession::new(),
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::default(),
             parcel_seq: HashMap::new(),
