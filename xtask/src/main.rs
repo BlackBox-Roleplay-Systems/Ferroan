@@ -30,6 +30,11 @@
 //! `login generate` and `login verify` run the pinned XML-RPC login handler
 //! and reply serializer over `fixtures/login`. Neither starts a server.
 //!
+//! `xmlrpc generate` and `xmlrpc verify` run the pinned `XMLRPCModule` over
+//! `fixtures/xmlrpc`: the inbound `llRemoteData` replies, the channel map and
+//! the outbound request bodies it sends to a loopback listener. Neither starts
+//! a region or a Robust server.
+//!
 //! `throttle generate` and `throttle verify` read the pinned category token
 //! buckets and compare `fixtures/throttle/rates.json`. They also record the
 //! child-agent distance scale in `fixtures/throttle/child.json`. Neither
@@ -38,6 +43,10 @@
 //! `viewer-bakes generate` and `viewer-bakes verify` read the pinned wearables
 //! packet, cached-texture reply, bake-upload LLSD and baked-texture cache
 //! check, and compare `fixtures/viewer-bakes/cases.json`. Neither starts a region.
+//!
+//! `wind generate` and `wind verify` read the pinned wind layer bytes, volume
+//! store, console text, finite-float reader, Nini getter verdicts and bundled
+//! wind plugin, and compare `fixtures/wind/round.json`. Neither starts a region.
 //!
 //! `jolt substeps` and `jolt substeps-verify` run the pinned
 //! `SubstepAccumulator` and compare `fixtures/jolt/substeps.json`. `jolt
@@ -58,6 +67,14 @@
 //! `session-zone` checks MySQL and PostgreSQL session zones against Pin8 on
 //! throwaway servers.
 //!
+//! `inventory cross sqlite` has the pinned `SQLiteXInventoryData` and the Rust
+//! inventory store read each other's `inventoryfolders` and `inventoryitems`
+//! rows on one SQLite file, in both directions. `inventory cross mysql` does
+//! the same against the shared MySQL server with the pinned
+//! `MySQLXInventoryData`, and its filter also runs the row bound's refusal
+//! test, so the running-total refusal has an automated leg on that backend.
+//! No HTTP and no live harness.
+//!
 //! `oar generate` builds the OAR oracle and writes the control-file fixture.
 //! `oar verify` rebuilds it and compares that fixture. Neither starts a region.
 //!
@@ -68,6 +85,12 @@
 //! `regionstore verify` reloads the object fixture. `regionstore unreadable-root`
 //! writes the pin's load of that fixture with an unreadable root. `regionstore scales` writes
 //! the admitted-scale fixture, and `regionstore scales-verify` checks it.
+//! `regionstore inertia` writes the group-inertia fixture (the set, the stored
+//! cell text and the computed get of actor-less groups),
+//! `regionstore inertia-verify` checks it, and
+//! `regionstore rotation-crosscheck` re-runs the 5000-rotation comparison of
+//! the pin's `Vector3 * Quaternion` operator against the matrix-form
+//! transcription `crates/ferroan-scene/src/obb.rs` ports.
 //! `regionstore cross` reloads SQLite and throwaway MySQL and PostgreSQL
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.
@@ -100,9 +123,28 @@
 //! fixture. Neither starts the live harness, and neither is part of
 //! `cargo xtask check`.
 //!
+//! `script-engine generate` rebuilds the `ResolveScriptEngine` routing oracle
+//! at the pin and writes `fixtures/script-engine`. `script-engine verify`
+//! diffs that fixture. It compiles the pinned `ScriptCompileTarget.cs` flag
+//! decode and mirrors `Scene.ResolveScriptEngine`. Neither starts a region, and
+//! neither is part of `cargo xtask check`.
+//!
 //! `load-oar-options generate` and `verify` rebuild the console parser oracle
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
 //! does not start the live harness.
+//!
+//! `oar-save generate` and `verify` rebuild the save-side oracle and diff
+//! `fixtures/oar-save`. It calls `ArchiverModule.HandleSaveOarConsoleCommand`
+//! on an in-process scene, reads the archive it wrote back with the pinned
+//! `TarArchiveReader`, and records `ArchiveWriteRequest.CreateControlFile` and
+//! the `ArchiveConstants` member names. The command does not start the live
+//! harness.
+//!
+//! `iar generate` and `verify` rebuild the IAR load oracle and diff
+//! `fixtures/iar`: the pinned `InventoryArchiverModule`'s `load iar` over
+//! synthetic archives, with the console command and the read request each
+//! observed. The scene is in-process; the command does not start the live
+//! harness.
 //!
 //! `terrain-member generate` and `verify` rebuild the terrain-member oracle
 //! at the pin. It calls `RAW32.LoadStream` on a generated 75,759,615-byte
@@ -116,8 +158,15 @@
 //! FSAssets plugins the same way. `asset fsassets-files` compares FSAssets
 //! paths and decompressed bytes. `griduser cross` runs the GridUser plugins
 //! the same way. `griduser service` runs one `POST /griduser` sequence on a
-//! new SQLite file. `avatar cross` runs the avatar plugins the same way. None
-//! of these starts a server or the live harness.
+//! new SQLite file. `avatar cross` runs the avatar plugins the same way.
+//! `groups cross sqlite` reads both directions over the eight `os_groups_Store`
+//! tables on SQLite, and `groups cross postgres` over the version 6 schema on
+//! PostgreSQL. None of these starts a server or the live harness.
+//!
+//! `groups service-generate` and `groups service-verify` run the pinned
+//! `GroupsServicePostHandler` behind a loopback listener and record or check
+//! the nine `POST /groups` reads and the three `GETMEMBERSHIP` bodies
+//! `fixtures/group-memberships` holds. Neither starts the live harness.
 //!
 //! `access` builds the C# full-region oracle and generates or verifies
 //! `fixtures/access`. It calls `Scene.CheckLandPositionAccess` with
@@ -126,7 +175,10 @@
 //!
 //! `live` builds the pinned Tranquillity region into `.scratch/live/`,
 //! starts or stops it, and runs bot scenarios against it. It runs on Linux.
-//! The live CI job runs standalone and grid mode.
+//! The live CI job runs standalone and grid mode. `live experience` starts
+//! the pinned C# Robust with `ExperienceServiceConnector` enabled over a
+//! MySQL `Experience` store and replays the committed Pin10 capture of
+//! `POST /experience` against the live process; no Ferroan store is built.
 //!
 //! `docker build` builds the Ferroan and pinned Tranquillity images without
 //! pushing them. `docker smoke` logs in through that grid. Both run on Linux.
@@ -156,11 +208,13 @@ mod diag_fetch;
 mod docker;
 mod dotnet_ci;
 mod estate;
+mod experience_live;
 mod ferrobot;
 mod ferrobot_build;
 mod ferrobot_chat;
 mod fixture_oracle;
 mod form_compare;
+mod friends_oracle;
 mod fsasset_live;
 mod gate;
 mod grid;
@@ -168,7 +222,9 @@ mod grid_smoke;
 mod grid_state;
 mod group_memberships;
 mod http_oracle;
+mod inventory_pg;
 mod inventory_probe;
+mod inventory_service;
 mod jolt;
 mod licence;
 mod limit_ids;
@@ -183,6 +239,7 @@ mod oar;
 mod offlineim_oracle;
 mod oracle;
 mod oracle_reference;
+mod ossl_builtins;
 mod owner_lookups;
 mod persist;
 mod personal_paths;
@@ -235,6 +292,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask compressed-split verify
        cargo xtask viewer-cache generate
        cargo xtask viewer-cache verify
+       cargo xtask script-engine generate
+       cargo xtask script-engine verify
        cargo xtask viewer-bakes generate
        cargo xtask viewer-bakes verify
        cargo xtask jolt substeps
@@ -252,11 +311,21 @@ usage: cargo xtask check [--docs-only]
        cargo xtask agentprefs cross
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
+       cargo xtask friends service-generate|service-verify
+       cargo xtask friends parse-generate|parse-verify
+       cargo xtask mutelist service-generate|service-verify
+       cargo xtask inventory cross sqlite
+       cargo xtask inventory cross mysql
+       cargo xtask inventory service-generate|service-verify
        cargo xtask offlineim service-generate|service-verify
        cargo xtask offlineim parsers-generate|parsers-verify
        cargo xtask offlineim cross
        cargo xtask presence generate
        cargo xtask presence verify
+       cargo xtask grid generate|verify
+       cargo xtask grid cross mysql
+       cargo xtask grid cross postgres
+       cargo xtask grid service-generate|service-verify
        cargo xtask presence cross mysql
        cargo xtask presence cross postgres
        cargo xtask session-zone
@@ -268,11 +337,19 @@ usage: cargo xtask check [--docs-only]
        cargo xtask asset fsassets-files
        cargo xtask griduser cross
        cargo xtask griduser service
+       cargo xtask library generate
+       cargo xtask library verify
+       cargo xtask library compare
        cargo xtask avatar bakes-generate|bakes-verify
        cargo xtask appearance service-generate|service-verify
        cargo xtask avatar service-generate|service-verify
+       cargo xtask avatar connector-generate|connector-verify
        cargo xtask avatar appearance-generate|appearance-verify
        cargo xtask avatar cross
+       cargo xtask groups cross sqlite
+       cargo xtask groups cross postgres
+       cargo xtask groups service-generate|service-verify
+       cargo xtask groups membership-generate|membership-verify
        cargo xtask regionstore generate
        cargo xtask regionstore prim-seed
        cargo xtask regionstore settings
@@ -288,9 +365,14 @@ usage: cargo xtask check [--docs-only]
        cargo xtask yengine-values generate|verify|write-check   (MigrateOut value fixture; write-check hands the Rust writer's bytes to the pin)
        cargo xtask yengine-globals generate|verify   (snapshot globals fixture)
        cargo xtask load-oar-options generate|verify
+       cargo xtask oar-save generate|verify
+       cargo xtask iar generate|verify   (the IAR load oracle; scene in-process)
        cargo xtask terrain-member generate|verify
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
+       cargo xtask regionstore inertia
+       cargo xtask regionstore inertia-verify
+       cargo xtask regionstore rotation-crosscheck
        cargo xtask regionstore cross
        cargo xtask regionstore bulk <db> <region-uuid> <count>
        cargo xtask oar generate
@@ -299,16 +381,26 @@ usage: cargo xtask check [--docs-only]
        cargo xtask pin3 generate|verify
        cargo xtask script-oracle generate|verify
        cargo xtask ossl-gate-oracle generate|verify
+       cargo xtask npc-oracle generate|verify
        cargo xtask access generate|verify
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
        cargo xtask prim-flags generate|verify
+       cargo xtask object-media generate|verify
+       cargo xtask link generate|verify
+       cargo xtask object-sale generate|verify
        cargo xtask take generate|verify
+       cargo xtask rez generate|verify
        cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
+       cargo xtask skywater generate|verify
+       cargo xtask vector-render generate|verify
+       cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask oar-assets generate|verify
+       cargo xtask oar-settings generate|verify
+       cargo xtask wind generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
@@ -331,6 +423,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live griduser
        cargo xtask live presence [--db sqlite|mysql|pgsql]
        cargo xtask live agentprefs
+       cargo xtask live experience [--db mysql]
        cargo xtask docker build
        cargo xtask docker smoke
        cargo xtask console-client
@@ -377,6 +470,8 @@ fn main() -> ExitCode {
         ["ossl-gate-oracle", "verify"] => {
             access_oracle::run_into("ossl-gate", "OsslGateOracle", "ossl-gate", false)
         }
+        ["npc-oracle", "generate"] => access_oracle::run_into("npc", "NpcOracle", "npc", true),
+        ["npc-oracle", "verify"] => access_oracle::run_into("npc", "NpcOracle", "npc", false),
         ["access", "generate"] => access_oracle::run("access", "AccessOracle", true),
         ["access", "verify"] => access_oracle::run("access", "AccessOracle", false),
         ["permissions", "generate"] => access_oracle::run("permissions", "PermissionsOracle", true),
@@ -385,8 +480,20 @@ fn main() -> ExitCode {
         ["prim-edit", "verify"] => access_oracle::run("prim-edit", "PrimEditOracle", false),
         ["prim-flags", "generate"] => access_oracle::run("prim-flags", "PrimFlagsOracle", true),
         ["prim-flags", "verify"] => access_oracle::run("prim-flags", "PrimFlagsOracle", false),
+        ["object-media", "generate"] => {
+            access_oracle::run("object-media", "ObjectMediaOracle", true)
+        }
+        ["object-media", "verify"] => {
+            access_oracle::run("object-media", "ObjectMediaOracle", false)
+        }
+        ["link", "generate"] => access_oracle::run("link", "LinkOracle", true),
+        ["link", "verify"] => access_oracle::run("link", "LinkOracle", false),
+        ["object-sale", "generate"] => access_oracle::run("object-sale", "ObjectSaleOracle", true),
+        ["object-sale", "verify"] => access_oracle::run("object-sale", "ObjectSaleOracle", false),
         ["take", "generate"] => access_oracle::run("take", "TakeOracle", true),
         ["take", "verify"] => access_oracle::run("take", "TakeOracle", false),
+        ["rez", "generate"] => access_oracle::run("rez", "RezOracle", true),
+        ["rez", "verify"] => access_oracle::run("rez", "RezOracle", false),
         ["persist", "generate"] => persist::generate(),
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
@@ -397,16 +504,40 @@ fn main() -> ExitCode {
         ["creator-name", "verify"] => {
             access_oracle::run("creator-name", "CreatorNameOracle", false)
         }
+        ["skywater", "generate"] => access_oracle::run("skywater", "SkyWaterOracle", true),
+        ["skywater", "verify"] => access_oracle::run("skywater", "SkyWaterOracle", false),
+        ["vector-render", "generate"] => {
+            access_oracle::run("vector-render", "VectorRenderOracle", true)
+        }
+        ["vector-render", "verify"] => {
+            access_oracle::run("vector-render", "VectorRenderOracle", false)
+        }
+        ["linkset-data", "generate"] => {
+            access_oracle::run("linkset-data", "LinksetDataOracle", true)
+        }
+        ["linkset-data", "verify"] => {
+            access_oracle::run("linkset-data", "LinksetDataOracle", false)
+        }
         ["oar-parcels", "generate"] => access_oracle::run("oar-parcels", "OarParcelsOracle", true),
         ["oar-parcels", "verify"] => access_oracle::run("oar-parcels", "OarParcelsOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
+        ["oar-settings", "generate"] => {
+            access_oracle::run("oar-settings", "OarSettingsOracle", true)
+        }
+        ["oar-settings", "verify"] => {
+            access_oracle::run("oar-settings", "OarSettingsOracle", false)
+        }
         ["load-oar-options", "generate"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)
         }
         ["load-oar-options", "verify"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", false)
         }
+        ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
+        ["oar-save", "verify"] => access_oracle::run("oar-save", "OarSaveOracle", false),
+        ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
+        ["iar", "verify"] => access_oracle::run("iar", "IarOracle", false),
         ["check", "--docs-only"] => check(true),
         ["oracle", "build"] => oracle::run(oracle::CommandKind::Build, None),
         ["oracle", "generate"] => oracle::run(oracle::CommandKind::Generate, None),
@@ -448,6 +579,18 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/login"),
             "verify",
         ),
+        ["xmlrpc", "generate"] => fixture_oracle::run(
+            "xmlrpc",
+            "XmlRpcOracle.csproj",
+            &repo_root().join("fixtures/xmlrpc"),
+            "generate",
+        ),
+        ["xmlrpc", "verify"] => fixture_oracle::run(
+            "xmlrpc",
+            "XmlRpcOracle.csproj",
+            &repo_root().join("fixtures/xmlrpc"),
+            "verify",
+        ),
         ["throttle", "generate"] => fixture_oracle::run(
             "throttle",
             "ThrottleOracle.csproj",
@@ -484,6 +627,18 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/viewer-cache"),
             "verify",
         ),
+        ["script-engine", "generate"] => fixture_oracle::run(
+            "script-engine",
+            "ScriptEngineOracle.csproj",
+            &repo_root().join("fixtures/script-engine"),
+            "generate",
+        ),
+        ["script-engine", "verify"] => fixture_oracle::run(
+            "script-engine",
+            "ScriptEngineOracle.csproj",
+            &repo_root().join("fixtures/script-engine"),
+            "verify",
+        ),
         ["viewer-bakes", "generate"] => fixture_oracle::run(
             "viewer-bakes",
             "ViewerBakesOracle.csproj",
@@ -496,6 +651,18 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/viewer-bakes"),
             "verify",
         ),
+        ["wind", "generate"] => fixture_oracle::run(
+            "wind",
+            "WindOracle.csproj",
+            &repo_root().join("fixtures/wind"),
+            "generate",
+        ),
+        ["wind", "verify"] => fixture_oracle::run(
+            "wind",
+            "WindOracle.csproj",
+            &repo_root().join("fixtures/wind"),
+            "verify",
+        ),
         ["jolt", "substeps"] => jolt::substeps(true),
         ["jolt", "substeps-verify"] => jolt::substeps(false),
         ["jolt", "config"] => jolt::config(true),
@@ -506,6 +673,22 @@ fn main() -> ExitCode {
         ["jolt", "record-verify"] => jolt::record(false),
         ["jolt", "generate"] => jolt::generate(true),
         ["jolt", "verify"] => jolt::generate(false),
+        ["grid", "cross", "mysql"] => asset_oracle::grid_mysql_cross(),
+        ["grid", "cross", "postgres"] => asset_oracle::grid_postgres_cross(),
+        ["grid", "generate"] => fixture_oracle::run(
+            "grid",
+            "GridOracle.csproj",
+            &repo_root().join("fixtures/grid"),
+            "generate",
+        ),
+        ["grid", "verify"] => fixture_oracle::run(
+            "grid",
+            "GridOracle.csproj",
+            &repo_root().join("fixtures/grid"),
+            "verify",
+        ),
+        ["grid", "service-generate"] => asset_oracle::grid_service(true),
+        ["grid", "service-verify"] => asset_oracle::grid_service(false),
         ["presence", "cross", "mysql"] => asset_oracle::presence_mysql_cross(),
         ["presence", "generate"] => fixture_oracle::run(
             "presence",
@@ -522,6 +705,17 @@ fn main() -> ExitCode {
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
         ["experience", "service-generate"] => asset_oracle::experience_service(true),
         ["experience", "service-verify"] => asset_oracle::experience_service(false),
+        ["friends", "service-generate"] => friends_oracle::friends_service(true),
+        ["friends", "service-verify"] => friends_oracle::friends_service(false),
+        ["friends", "parse-generate"] => friends_oracle::parse(true),
+        ["friends", "parse-verify"] => friends_oracle::parse(false),
+        ["mutelist", "service-generate"] => friends_oracle::mutelist_service(true),
+        ["mutelist", "service-verify"] => friends_oracle::mutelist_service(false),
+        ["inventory", "cross", "sqlite"] => asset_oracle::inventory_cross_sqlite(),
+        ["inventory", "cross", "mysql"] => asset_oracle::inventory_cross_mysql(),
+        ["inventory", "cross", "postgres"] => inventory_pg::cross(),
+        ["inventory", "service-generate"] => inventory_service::inventory_service(true),
+        ["inventory", "service-verify"] => inventory_service::inventory_service(false),
         ["offlineim", "service-generate"] => offlineim_oracle::service(true),
         ["offlineim", "service-verify"] => offlineim_oracle::service(false),
         ["offlineim", "parsers-generate"] => offlineim_oracle::parsers(true),
@@ -545,6 +739,9 @@ fn main() -> ExitCode {
         ["asset", "fsassets-files"] => asset_oracle::fsassets_files(),
         ["griduser", "cross"] => asset_oracle::griduser_cross(),
         ["griduser", "service"] => asset_oracle::griduser_service(),
+        ["library", "generate"] => asset_oracle::library_generate(),
+        ["library", "verify"] => asset_oracle::library_verify(),
+        ["library", "compare"] => asset_oracle::library_compare(),
         ["avatar", "appearance-generate"] => asset_oracle::avatar_appearance(true),
         ["avatar", "appearance-verify"] => asset_oracle::avatar_appearance(false),
         ["avatar", "bakes-generate"] => asset_oracle::avatar_bakes(true),
@@ -553,7 +750,15 @@ fn main() -> ExitCode {
         ["appearance", "service-verify"] => asset_oracle::appearance_service(false),
         ["avatar", "service-generate"] => asset_oracle::avatar_service(true),
         ["avatar", "service-verify"] => asset_oracle::avatar_service(false),
+        ["avatar", "connector-generate"] => asset_oracle::avatar_connector(true),
+        ["avatar", "connector-verify"] => asset_oracle::avatar_connector(false),
         ["avatar", "cross"] => asset_oracle::avatar_cross(),
+        ["groups", "cross", "sqlite"] => asset_oracle::groups_cross_sqlite(),
+        ["groups", "cross", "postgres"] => asset_oracle::groups_cross_postgres(),
+        ["groups", "service-generate"] => asset_oracle::groups_service(true),
+        ["groups", "service-verify"] => asset_oracle::groups_service(false),
+        ["groups", "membership-generate"] => asset_oracle::groups_membership(true),
+        ["groups", "membership-verify"] => asset_oracle::groups_membership(false),
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),
         ["regionstore", "generate"] => regionstore::generate(),
         ["regionstore", "parcels"] => regionstore::parcels(),
@@ -566,6 +771,8 @@ fn main() -> ExitCode {
         ["regionstore", "unreadable-root"] => regionstore::unreadable_root(),
         ["raw32", "verify"] => raw32::verify(),
         ["yengine-tokens", "verify"] => yengine_tokens::verify(),
+        ["ossl-builtins", "generate"] => ossl_builtins::generate(),
+        ["ossl-builtins", "verify"] => ossl_builtins::verify(),
         ["yengine-values", "generate"] => yengine_values::generate(),
         ["yengine-values", "verify"] => yengine_values::verify(),
         ["yengine-values", "write-check"] => yengine_values::write_check(),
@@ -579,6 +786,9 @@ fn main() -> ExitCode {
         }
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),
+        ["regionstore", "inertia"] => regionstore::inertia(true),
+        ["regionstore", "inertia-verify"] => regionstore::inertia(false),
+        ["regionstore", "rotation-crosscheck"] => regionstore::rotation_crosscheck(),
         ["regionstore", "cross"] => regionstore::cross(),
         ["regionstore", "bulk", db, region, count] => regionstore::bulk(db, region, count),
         ["oar", "generate"] => oar::generate(),
@@ -612,6 +822,12 @@ fn check(docs_only: bool) -> ExitCode {
     if docs_only {
         return ExitCode::SUCCESS;
     }
+    // The golden-fixtures feature carries the test-only part of the
+    // scripting shim (P4.27a): `SavedThread` and the shim's saved entries
+    // restore and run a saved thread on the calling thread. It is off by
+    // default so an ordinary library consumer cannot reach it; the check
+    // runs clippy and the tests with it on, and the plain build stays
+    // gate-free.
     // The conformance feature carries the test-only part of the scripting
     // shim (P4.28a1). It is off by default so an ordinary library consumer
     // cannot reach it; the check runs clippy and the tests with it on, and
@@ -624,7 +840,7 @@ fn check(docs_only: bool) -> ExitCode {
             "--all-targets",
             "--locked",
             "--features",
-            "ferroan-scripting/conformance",
+            "ferroan-scripting/conformance,ferroan-scripting/golden-fixtures",
             "--",
             "-D",
             "warnings",
@@ -634,7 +850,7 @@ fn check(docs_only: bool) -> ExitCode {
             "--workspace",
             "--locked",
             "--features",
-            "ferroan-scripting/conformance",
+            "ferroan-scripting/conformance,ferroan-scripting/golden-fixtures",
         ],
     ];
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
@@ -860,12 +1076,23 @@ mod tests {
         let live = fs::read_to_string(root.join(".github/workflows/live.yml")).unwrap();
         let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
         assert_eq!(live.matches("name: live (ubuntu-latest)").count(), 1);
-        assert!(ci.contains("name: checks (${{ matrix.os }})"));
-        // Linux is its own job so the service containers stay off Windows and
-        // macOS. The job name is still the required check `checks (ubuntu-latest)`.
-        assert_eq!(ci.matches("name: checks (ubuntu-latest)").count(), 1);
-        assert!(ci.contains("os: [windows-latest, macos-latest]"));
-        assert!(!ci.contains("ubuntu-latest, windows-latest, macos-latest"));
+        // One job per platform, each named after its required check. Linux keeps
+        // the service containers; Windows and macOS are skipped (reported as
+        // passed) on a docs-only pull request, and macOS runs only nightly and on
+        // a manual run.
+        for name in ["ubuntu-latest", "windows-latest", "macos-latest"] {
+            assert_eq!(
+                ci.matches(&format!("name: checks ({name})")).count(),
+                1,
+                "{name}"
+            );
+        }
+        assert!(!ci.contains("matrix.os"));
+        let macos = ci.split("name: checks (macos-latest)").nth(1).unwrap();
+        let macos = macos.split("\n  checks-").next().unwrap();
+        assert!(macos.contains(
+            "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+        ));
         assert_eq!(live.matches("cargo xtask docker smoke").count(), 2);
         assert_eq!(
             live.matches("name: Build images and smoke the example grid")
@@ -936,6 +1163,7 @@ mod tests {
         let help = ferroan_bot::register::live_run_help();
         let expected = concat!(
             "       cargo xtask live run object-cross grid --physics basicphysics\n",
+            "       cargo xtask live run object-cross grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live object-cross-fixtures <capture-dir>\n",
             "       cargo xtask live run seated-cross grid --physics basicphysics\n",
             "       cargo xtask live seated-cross-fixtures <capture-dir>\n",
@@ -958,6 +1186,8 @@ mod tests {
             "       cargo xtask live run child-view grid --physics basicphysics\n",
             "       cargo xtask live run child-view grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live run child-mirror grid --physics basicphysics\n",
+            "       cargo xtask live run child-teleport grid --physics basicphysics\n",
+            "       cargo xtask live run child-teleport grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live run prim-arrival grid --region ferroan\n",
             "       cargo xtask live run prim-arrival grid --physics basicphysics\n",
             "       cargo xtask live run material-override grid --physics basicphysics\n",
@@ -972,6 +1202,8 @@ mod tests {
             "       cargo xtask live run rez-prim grid --physics basicphysics\n",
             "       cargo xtask live run rez-ray grid --region ferroan\n",
             "       cargo xtask live run rez-ray grid --physics basicphysics\n",
+            "       cargo xtask live run perm-deny grid --region ferroan\n",
+            "       cargo xtask live run perm-deny grid --physics basicphysics\n",
             "       cargo xtask live run edit-transform grid --region ferroan\n",
             "       cargo xtask live run edit-transform grid --physics basicphysics\n",
             "       cargo xtask live run edit-linkset grid --region ferroan\n",
@@ -979,6 +1211,8 @@ mod tests {
             "       cargo xtask live run bakes grid --region ferroan\n",
             "       cargo xtask live run bakes grid --physics basicphysics\n",
             "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n",
+            "       cargo xtask live run set-appearance grid --region ferroan\n",
+            "       cargo xtask live run set-appearance grid --physics basicphysics\n",
             "       cargo xtask live run login grid --region ferroan\n",
             "       cargo xtask live run limits grid --region ferroan\n",
             "       cargo xtask live run caps grid [--region ferroan]\n",
