@@ -717,11 +717,7 @@ impl State {
     }
 }
 
-async fn serve(
-    inner: Arc<Inner>,
-    mut wake: mpsc::Receiver<()>,
-    mut stop: watch::Receiver<bool>,
-) {
+async fn serve(inner: Arc<Inner>, mut wake: mpsc::Receiver<()>, mut stop: watch::Receiver<bool>) {
     loop {
         if *stop.borrow_and_update() {
             // A discarded map's worker ends here instead of running for the
