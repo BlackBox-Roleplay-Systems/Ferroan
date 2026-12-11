@@ -12,8 +12,10 @@ paths that send nothing (the all-zero price `SendPayPrice` skips, the missing
 part, the missing scene, the child and deleted presences, the deleted group,
 the disabled module), the module's configuration verdicts (the same Nini reads
 the Rust `[Economy]` resolver reproduces, including the exceptions the pin
-throws on bad values), and the packet identities and id validation the UDP
-gate enforces. Every datagram is decoded back through the pin's own
+throws on bad values), the `economy` key `GridInfo.cs` 507 reads for
+`SceneGridInfo` measured over the pin's own Nini and `Util` at eleven
+cases (Q709's review fix), and the packet identities and id validation the
+UDP gate enforces. Every datagram is decoded back through the pin's own
 `Packet.BuildPacket` and its fields are checked before it is recorded, so the
 capture cannot drift from the module.
 

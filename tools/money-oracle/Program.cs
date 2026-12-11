@@ -596,6 +596,8 @@ PriceGroupCreate = -2
         table.Append("source Source/OpenSim.Region.OptionalModules/World/MoneyModule/SampleMoneyModule.cs\n");
         table.Append("source Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs\n");
         table.Append("source Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs\n");
+        table.Append("source Source/OpenSim.Framework/GridInfo.cs\n");
+        table.Append("source Source/OpenSim.Region.Framework/Scenes/Scene.cs\n");
         table.Append("sender SampleMoneyModule.Initialise ReadConfigAndPopulate SendMoneyBalance EconomyDataRequestHandler ApplyUploadCharge\n");
         table.Append("sender LLClientView.SendEconomyData LLClientView.SendMoneyBalance LLClientView.SendAlertMessage\n");
         table.Append("sender SampleMoneyModule.requestPayPrice LocateSceneClientIn\n");
@@ -781,6 +783,49 @@ PriceGroupCreate = -2
                 "doMoneyTransfer", BindingFlags.Instance | BindingFlags.NonPublic);
             object moved = transfer.Invoke(module, new object[] { agent, other, 5, 2, "desc" });
             table.Append("do_money_transfer ").Append(Bool((bool)moved)).Append('\n');
+        }
+
+        // Q709's review fix: SceneGridInfo is never null at the pin — Scene.cs
+        // 948 builds it from the region's own config — and its EconomyURL is
+        // the `economy` key read from ["Economy", "GridInfo"] through
+        // Util.GetConfigVarFromSections (2135-2173), the later section
+        // overwriting. Measure that read on the pin's own Nini and Util, so
+        // the Rust resolver compares against measured verdicts and not a
+        // citation. The startup refusal at GridInfo.cs 508-516 is asserted
+        // rather than driven: driving it needs DNS resolution, and
+        // docs/found/Q709.md records Ferroan's divergence from it.
+        string gridInfoText = File.ReadAllText(Path.Combine(
+            checkout, "Source/OpenSim.Framework/GridInfo.cs"));
+        string sceneText = File.ReadAllText(Path.Combine(
+            checkout, "Source/OpenSim.Region.Framework/Scenes/Scene.cs"));
+        Require(gridInfoText,
+            "m_economyURL = Util.GetConfigVarFromSections<string>(config, \"economy\", [\"Economy\", \"GridInfo\"]);",
+            0, null);
+        Require(gridInfoText,
+            "throw new Exception(\"economyURL configuration error\");", 0, null);
+        Require(sceneText,
+            "SceneGridInfo = new GridInfo(config, RegionInfo.ServerURI);", 0, null);
+        table.Append("=== economy\n");
+        foreach (var (name, ini) in new (string Name, string Ini)[]
+        {
+            ("neither-section", "[Network]\nbind_ip_address=127.0.0.1\n"),
+            ("economy-only", "[Economy]\neconomy = http://economy.example/\n"),
+            ("gridinfo-only", "[GridInfo]\neconomy = http://gridinfo.example/\n"),
+            ("both-sections", "[Economy]\neconomy = http://economy.example/\n[GridInfo]\neconomy = http://gridinfo.example/\n"),
+            ("later-key-absent", "[Economy]\neconomy = http://economy.example/\n[GridInfo]\nMaptileStaticUUID = 00000000-0000-0000-0000-000000000000\n"),
+            ("other-key-only", "[GridInfo]\nMaptileStaticUUID = 00000000-0000-0000-0000-000000000000\n"),
+            ("empty-value", "[Economy]\neconomy =\n"),
+            ("empty-override", "[Economy]\neconomy = http://economy.example/\n[GridInfo]\neconomy =\n"),
+            ("upper-key-miss", "[Economy]\nEconomy = http://economy.example/\n"),
+            ("lower-section-miss", "[economy]\neconomy = http://economy.example/\n"),
+            ("spaces-value", "[Economy]\neconomy =    \n"),
+        })
+        {
+            string economyVerdict = Util.GetConfigVarFromSections<string>(
+                LoadIni(ini), "economy", new[] { "Economy", "GridInfo" });
+            table.Append("case ").Append(name).Append('\n');
+            table.Append("section ").Append(Escape(ini)).Append('\n');
+            table.Append("verdict ").Append(economyVerdict == null ? "null" : Escape(economyVerdict)).Append('\n');
         }
 
         table.Append("=== packets\n");
