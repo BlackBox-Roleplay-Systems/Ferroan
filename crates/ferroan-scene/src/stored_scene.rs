@@ -2023,7 +2023,7 @@ impl StoredScene {
         let (_, group) = self.group_parts(local_id)?;
         let is_root = root.local_id == part.local_id;
         // `SceneObjectPart.AbsolutePosition` (1367–1374), the read
-        // `GetWorldPosition` (2747–2755) gives and `StandUp` takes at 3397.
+        // `GetWorldPosition` (2747–2753) gives and `StandUp` takes at 3390.
         let position = if is_root {
             part.group_position
         } else {
