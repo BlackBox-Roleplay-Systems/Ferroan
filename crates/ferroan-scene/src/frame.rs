@@ -423,7 +423,8 @@ const NPC_LOOK_AT: [f32; 3] = [0.99, 0.042, 0.0];
 const DEFAULT_NPC_LANDING: [f32; 3] = [128.0, 128.0, 30.0];
 /// `LLClientView.SendCantSitBecauseChildAgentResponse` (9511-9514): a child
 /// agent that asks to sit gets this modal alert (`SendAlertMessage`).
-const CANT_SIT_CHILD_AGENT: &str = "Can't sit on object because it is not in the same region as you.";
+const CANT_SIT_CHILD_AGENT: &str =
+    "Can't sit on object because it is not in the same region as you.";
 /// `ScenePresence.HandleAgentRequestSit` 3581: PRIM_SCRIPTED_SIT_ONLY refuses a
 /// manual sit with this non-modal alert (`SendAgentAlertMessage`).
 const NO_SUITABLE_SURFACE: &str = "There is no suitable surface to sit on, try another spot.";
@@ -6689,7 +6690,10 @@ impl Scene {
             .parts_of(clicked)
             .is_some_and(|(part, _)| part.scripted_sit_only)
         {
-            self.send(&agent, AvatarPacket::AgentAlert(NO_SUITABLE_SURFACE.to_owned()));
+            self.send(
+                &agent,
+                AvatarPacket::AgentAlert(NO_SUITABLE_SURFACE.to_owned()),
+            );
             return;
         }
         // Already seated (3585-3600): the same part is a no-op, another part
@@ -6752,7 +6756,11 @@ impl Scene {
             return;
         }
         let seat_world = Self::add3(Self::part_world(part, root), offset);
-        let Some(sitter) = self.presences.get(&agent).map(|avatar| avatar.pose.position) else {
+        let Some(sitter) = self
+            .presences
+            .get(&agent)
+            .map(|avatar| avatar.pose.position)
+        else {
             return;
         };
         if range > 1e-5 && Self::dist_sq(sitter, seat_world) > range * range {
@@ -6769,7 +6777,11 @@ impl Scene {
             if Self::dist_sq(sitter, seat_world) > 100.0 {
                 return;
             }
-            Some([seat_world[0], seat_world[1], seat_world[2] + SIT_AVATAR_HEIGHT_FALLBACK])
+            Some([
+                seat_world[0],
+                seat_world[1],
+                seat_world[2] + SIT_AVATAR_HEIGHT_FALLBACK,
+            ])
         };
         // The response (3530-3558): the camera offsets and the child/root
         // composition, then the packet. `SendSitResponse` names the linkset root
@@ -6814,14 +6826,14 @@ impl Scene {
         // position `SendSitResponse`'s fallback wrote and subtracts the group
         // position (3919), leaving `Rotation` as it was.
         let (seat_offset, world, new_rotation) = match engine_world {
-            Some(world) => (
-                Self::sub3(world, root.group_position),
-                world,
-                None,
-            ),
+            Some(world) => (Self::sub3(world, root.group_position), world, None),
             None => {
                 let (offset, rotation) = crate::sit::seat_pose(part, legacy, height);
-                (offset, crate::sit::seated_world_position(root, offset), Some(rotation))
+                (
+                    offset,
+                    crate::sit::seated_world_position(root, offset),
+                    Some(rotation),
+                )
             }
         };
         let Some(avatar) = self.presences.get_mut(&agent) else {
@@ -13419,7 +13431,10 @@ mod tests {
         };
         assert_eq!(response.sit_object.id, seat_uuid);
         assert!(response.sit_transform.auto_pilot);
-        assert_eq!(response.sit_transform.sit_position.to_array(), [0.0, 0.0, 1.0]);
+        assert_eq!(
+            response.sit_transform.sit_position.to_array(),
+            [0.0, 0.0, 1.0]
+        );
         assert_eq!(
             response.sit_transform.sit_rotation.to_array(),
             [0.0, 0.0, 0.0, 1.0]
@@ -13512,10 +13527,7 @@ mod tests {
             no_physics(),
         ));
         let _ = feed.take_avatar_packets(usize::MAX);
-        apply(Inbound::Child {
-            agent,
-            child: true,
-        }, &mut scene);
+        apply(Inbound::Child { agent, child: true }, &mut scene);
 
         apply(
             Inbound::SitRequest {

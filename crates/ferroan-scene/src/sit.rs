@@ -62,8 +62,8 @@
 
 use uuid::Uuid;
 
-use crate::objects::ObjectPart;
 use crate::obb::{quat_mul, rotate_vec};
+use crate::objects::ObjectPart;
 
 /// `ScenePresence.SIT_TARGET_ADJUSTMENT` (181): the seat pose sits this far
 /// above the sit target along the target's up axis.

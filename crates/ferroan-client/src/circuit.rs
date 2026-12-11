@@ -95,16 +95,15 @@ use ferroan_diag::{
 use ferroan_protocol::msgs::{
     AgentAnimation, AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest, AgentPause,
     AgentRequestSit, AgentResume, AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate,
-    AgentWearablesRequest,
-    ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject, DisableSimulator,
-    EconomyDataRequest, KickUser, LayerData, LogoutReply, LogoutRequest, MoneyBalanceRequest,
-    MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDelink, ObjectDescription,
-    ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RezObject,
-    SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
-    UseCircuitCode, logout_reply, packet_ack, start_ping_check,
+    AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject,
+    DisableSimulator, EconomyDataRequest, KickUser, LayerData, LogoutReply, LogoutRequest,
+    MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDelink,
+    ObjectDescription, ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate,
+    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo,
+    ObjectSelect, ObjectShape, PacketAck, ParcelOverlay, ParcelPropertiesRequest,
+    RegionHandshakeReply, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
+    RezObject, SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{

@@ -420,11 +420,12 @@ impl Body {
     /// What the animator reads now. The actor is the physics actor: none
     /// while sitting on the ground, away, or before the arrival.
     fn animator_inputs(&self, now_ms: u64) -> Inputs {
-        let actor = (!self.seated && !self.object_seat && !self.child && self.actor).then_some(Actor {
-            flying: self.motion.flying,
-            colliding: self.colliding,
-            velocity_z: self.physics_velocity[2],
-        });
+        let actor =
+            (!self.seated && !self.object_seat && !self.child && self.actor).then_some(Actor {
+                flying: self.motion.flying,
+                colliding: self.colliding,
+                velocity_z: self.physics_velocity[2],
+            });
         Inputs {
             sit_ground: self.motion.sit_ground,
             control_flags: self.motion.control_flags,
