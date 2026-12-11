@@ -10054,20 +10054,33 @@ impl Scene {
     /// on the group (`SceneObjectGroup.cs` 3014-3032). The stand pose
     /// (`StandUp` 3334-3430) is Q199, as [`Self::clear_seat`]'s doc says:
     /// this drops the seat reference and the body's sit flags and leaves the
-    /// avatar at its current world position, and the frame's next update
-    /// pass broadcasts it as the re-sit stand does.
+    /// avatar at its current world position. The pin's `StandUp` ends its
+    /// sat-on-object branch with `SendAvatarDataToAllAgents()`
+    /// (`ScenePresence.cs` 3426), so the corrected full block — the parent
+    /// released, the world position — goes to every open viewer here too;
+    /// without it the other viewers keep the seated block, whose parent
+    /// names the part that just left. The `Changed.LINK` (3424) and the
+    /// parcel-count taint (3427) on that path stay Q199.
     fn stand_up_seated_on(&mut self, part: Uuid) {
         let Some(owner) = self.sit_claims.get(&part).copied() else {
             return;
         };
-        let Some(avatar) = self.presences.get_mut(&owner) else {
-            return;
+        let stood = match self.presences.get_mut(&owner) {
+            Some(avatar) if avatar.seat.as_ref().is_some_and(|seat| seat.part == part) => {
+                avatar.seat = None;
+                avatar.body.stand_up();
+                avatar.pose.velocity = [0.0, 0.0, 0.0];
+                true
+            }
+            _ => false,
         };
-        if avatar.seat.as_ref().is_some_and(|seat| seat.part == part) {
-            avatar.seat = None;
-            avatar.body.stand_up();
-            avatar.pose.velocity = [0.0, 0.0, 0.0];
+        if !stood {
+            return;
         }
+        // The presence borrow ends with the match; the broadcast takes the
+        // scene afresh, as the sit path's trailing `send_avatar_data_to_all`
+        // does after seating.
+        self.send_avatar_data_to_all(owner);
     }
 
     /// `DeleteSceneObject(g, false)` for a Delete without trash (3027–3030):
@@ -14089,6 +14102,38 @@ mod tests {
             !presence.body.is_sitting(),
             "the sitter stands up with the group"
         );
+
+        // The pin's `StandUp` ends its sat-on-object branch with
+        // `SendAvatarDataToAllAgents` (`ScenePresence.cs` 3426): the
+        // corrected block reaches every open viewer — the sitter's own
+        // included — with the parent released and the avatar's world
+        // position. Without the broadcast the sitter's own viewer keeps the
+        // seated block, whose parent names the dead part.
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let fulls: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fulls.len(),
+            2,
+            "the seated block, then the stand-up's corrected block"
+        );
+        assert_eq!(
+            fulls[0].parent, root_local,
+            "the seated block names the part that is about to leave"
+        );
+        assert_eq!(fulls[1].parent, 0, "the stand-up releases the parent");
+        let world = scene.presences[&agent].pose.position;
+        for (value, expected) in fulls[1].position.iter().zip(world) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the stand-up block carries the world position {value}, expected {expected}"
+            );
+        }
     }
 
     /// The same eviction on the job path: a Take without a copy removes the
@@ -14174,6 +14219,35 @@ mod tests {
             !presence.body.is_sitting(),
             "the sitter stands up with the group"
         );
+
+        // The job path stands the sitter up and corrects the block the same
+        // way the delete path does: `SendAvatarDataToAllAgents` at the end of
+        // the pin's sat-on-object branch (`ScenePresence.cs` 3426).
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let fulls: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fulls.len(),
+            2,
+            "the seated block, then the stand-up's corrected block"
+        );
+        assert_eq!(
+            fulls[0].parent, root_local,
+            "the seated block names the part that is about to leave"
+        );
+        assert_eq!(fulls[1].parent, 0, "the stand-up releases the parent");
+        let world = scene.presences[&agent].pose.position;
+        for (value, expected) in fulls[1].position.iter().zip(world) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the stand-up block carries the world position {value}, expected {expected}"
+            );
+        }
     }
 
     /// The bound the eviction buys, over the shape the self-review found: two
