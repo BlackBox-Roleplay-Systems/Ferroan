@@ -302,15 +302,43 @@ internal static partial class Program
     }
 
     /// <summary>
+    /// How much of a recording the platform probe reads. The probe needs the first
+    /// two lines, which the tool writes itself and which together run to a few tens
+    /// of bytes, so the bound is headroom rather than a guess at the size. It is
+    /// what keeps this read bounded the way <see cref="SameBytes"/> bounds the
+    /// compare: the probe runs before the compare, on the one file the tool branches
+    /// on, and an unbounded read here would let an oversized file be buffered whole
+    /// after both READMEs and <c>docs/TESTING.md</c> said it is not.
+    /// </summary>
+    private const int PlatformProbeBytes = 4096;
+
+    /// <summary>
     /// The platform the recording already on disk at <paramref name="path"/> names
-    /// on its second line, or null when the file is missing or carries no platform
-    /// line.
+    /// on its second line, or null when the file is missing, carries no platform
+    /// line, or holds neither line inside its first <see cref="PlatformProbeBytes"/>
+    /// bytes. That last case is an oversized file: it answers null, the set is not
+    /// skipped, and the bounded compare reports the file as a mismatch, which is the
+    /// behaviour the bound exists for.
     /// </summary>
     private static string RecordedPlatform(string path)
     {
         try
         {
-            using var reader = new StreamReader(path);
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            byte[] head = new byte[PlatformProbeBytes];
+            int filled = 0;
+            while (filled < head.Length)
+            {
+                int n = file.Read(head, filled, head.Length - filled);
+                if (n == 0) break;
+                filled += n;
+            }
+            // The same reader the probe used before, over the bounded head instead of
+            // the whole file: BOM detection and ReadLine's line endings both survive,
+            // so a recording taken on any host reads the same as it did.
+            using var reader = new StreamReader(
+                new MemoryStream(head, 0, filled, writable: false), Encoding.UTF8,
+                detectEncodingFromByteOrderMarks: true);
             string pin = reader.ReadLine();
             string platform = reader.ReadLine();
             if (pin != null && pin.StartsWith("pin ") && platform != null && platform.StartsWith("platform "))
