@@ -2991,10 +2991,11 @@ void register_start_timer(lua_State *L, const char *table) {
 // functions, the region clock pair, the P4.F1.7 string bindings, the F1.2,
 // F1.3, F1.5 and F1.9 families, the five JSON functions of P4.F2.6 and
 // P4.F2.7 and the four URL calls (P4.F3.9, Q373) — the same bindings the
-// sleep — plus the timer row's two bindings the region-start environment
-// adds. The URL calls answer the pin's no-module returns until the region's
-// URL module is opened with the session. The region start is the production
-// path for a loaded prim's
+// default-script run installs beside the sleep — plus the timer row's two
+// bindings the region-start environment adds. The URL calls answer the
+// pin's no-module returns until the region's URL module is opened with the
+// session. The region start is the production path for a loaded prim's
+// scripts (ferroan_executor_region_open), and a script there calls the
 // same functions the default run does: the review's fault was a region
 // start calling llStringLength or iwReverseString faulting with "runtime
 // error" where the default run returned the pin's values, because this
