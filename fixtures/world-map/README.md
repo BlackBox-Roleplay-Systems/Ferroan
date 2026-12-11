@@ -1,0 +1,133 @@
+# World-map block fixtures
+
+`blocks.json` and `queue.json` are the output of [the world-map
+oracle](../../tools/world-map-oracle/README.md) at Pin10
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a`. `blocks-digest.txt` and
+`queue-digest.txt` are the SHA-256 of each file, including its trailing
+newline. `cargo xtask world-map generate` writes all four and
+`cargo xtask world-map verify` repeats the observations and compares them byte
+for byte.
+
+The datagrams are captured off a real `LLUDPClient` through a real
+`LLUDPServer`, so a byte here is a byte the pinned C# put on a socket, not a
+description of one.
+
+## blocks.json
+
+Three pinned methods run, and nothing else decides a value:
+`WorldMapModule.RequestMapBlocks` (WorldMapModule.cs 911-985),
+`WorldMapModule.MapBlockFromGridRegion` (1110-1140) and
+`LLClientView.SendMapBlock` (LLClientView.cs 2119-2240). `flags` names the ten
+flags every row is copied for: the two the reply distinguishes, the two above
+the single-cell bit, the mask itself and a value past it.
+
+`rows` — 23 grid regions. Each carries the object the oracle built, the keys
+`ToKeyValuePairs` (IGridService.cs 411-439) wrote for it, the region the pin
+read back out of those keys with its own dictionary constructor (326-409), and
+the block each of those two makes for every flag. The round trip is kept so a
+field the copy reads cannot be mistaken for a field the port invented.
+
+- `square-256`, `varregion-512x256`, `varregion-256x512`, `no-images`,
+  `access-255`, `size-zero`, `region-flags`, `empty-name`, `negative-loc` —
+  the shapes a shipped grid stores. `negative-loc` is a region west of the
+  origin: the cell casts at 1135-1138 are unchecked, so it answers 65535 and
+  65534 rather than failing.
+- `long-name` (300 characters), `utf8-name` (`Étage région 🦊 ini`) and
+  `no-name` — the name field's limits. `Util.osUTF8Getbytes` reads at most 254
+  code units and writes at most 254 bytes, then a terminator, so a 300-character
+  name loses its tail.
+- `null-region` — `MapBlockFromGridRegion` with a null region answers
+  `SimAccess.NonExistent` (255) and the zero image id and leaves the rest of
+  the block alone.
+- `missing-sizeY`, `sizeX-512-without-sizeY`, `sizeX-512-with-sizeY`,
+  `missing-sizeX`, `both-sizes-missing` — the constructor's `sizeY` branch
+  (342-345) assigns `RegionSizeX`, not `RegionSizeY`, in its `else`. A row with
+  no `sizeY` therefore ends at 256 × 0 whatever its `sizeX` said: 512 with no
+  `sizeY` is overwritten with 256, and 512 with a `sizeY` keeps 512. The pair of
+  cases is what tells the overwrite apart from a plain default.
+- `bad-access` (`OverflowException`), `empty-access`, `bad-uuid`, `bad-locX`
+  (`FormatException`) and `bad-texture` — what a malformed cell does. The first
+  four throw, and `GridServicesConnector.GetRegionRange` catches every exception
+  and answers an empty list (468-473), so a region whose row cannot be read
+  empties the whole range. `bad-texture` does not throw: `UUID.TryParse` leaves
+  the field at zero.
+
+`packets` — 19 `SendMapBlock` calls, each with the blocks it was given and the
+datagrams that came back. `one-block` through `high-loc` cover the field order,
+the batch bound of ten (WorldMapModule.cs 1095-1099, so 9, 10 and 11 straddle
+it), the flag masking at 1084 and a cell at the top of the `u16` range. The
+whole-batch Size decision at LLClientView.cs 2129-2141 has three cases:
+`big-sizes` with both sizes above 256, `tall-sizes` with a narrow region whose
+`SizeY` is 512, and `wide-sizes` with a wide region whose `SizeX` is 512 and no
+other region above 256. Neither term of `ut > 256` can be dropped without a
+recorded datagram changing. `zero-blocks` sends nothing at all.
+
+The last four are the payload cut. `LLUDPServer.MAXPAYLOAD` is 1200
+(LLUDPServer.cs 239) and the room a block has is that less the 31-byte header,
+less four more when the Size block is written (LLClientView.cs 2155 and
+2178-2179), so a batch of ten long-named regions crosses it:
+
+| case | blocks | datagrams | what it proves |
+| --- | --- | --- | --- |
+| `split-long-names` | 10 × 200-character names | 948, 719, 719 | four blocks, then three, then three; the block that crossed starts the next datagram |
+| `split-with-sizes` | the same with one region above 256 | 964, 731, 731 | every datagram writes the sizes of the blocks it carries, and the room is four bytes lower |
+| `split-name-bound` | 10 × 255-character names | 1164, 881, 881 | the cut at the name field's own limit |
+| `mixed-sizes` | 10 short names, the last region 1024 × 512 | 442 | one size above 256 turns the Size block on for the whole batch, including the blocks before it, with no cut |
+
+`envelopes` — 6 grid range exchanges, both halves of them.
+`GridServicesConnector.GetRegionRange` (425-474) builds the request with
+`ServerUtils.BuildQueryString`, posts it, parses the reply with
+`ServerUtils.ParseXmlResponse` and reads every `Dictionary<string, object>`
+value into a new `GridRegion`; `GridServerPostHandler.GetRegionRange`
+(414-461) answers `result["region" + i]` per region, or `result["result"] =
+"null"` for none, and writes it with `ServerUtils.BuildXmlResponse`. All four
+run here on real regions, so `query` is the form posted, `xml` and `xml_hex`
+are the bytes answered (UTF-8 without a BOM, `Util.UTF8NoBomEncoding`),
+`reply_keys` and `reply_values` are what the parser returned in enumeration
+order, and `regions` are the rows read back out of them. The cases are one
+region, none, three in order, an empty name and no images, a row whose access
+the constructor refuses (`OverflowException`, and no regions at all), and an
+empty reply, which the connector's own length guard never parses.
+
+## queue.json
+
+`WorldMapModule.RequestMapBlocks` keeps `m_mapBlockRequests` (a
+`Dictionary<UUID, Queue<MapBlockRequestData>>`) and `spamBlocked` (a
+`Dictionary<UUID, double>`) on the module and touches no scene, so the real
+method runs here against the pin's own `TestClient` and the two private
+dictionaries are read back by reflection. `ClientLoggedOut` (330-340) is
+private, so it is invoked by reflection rather than reimplemented. The worker
+thread is never started — `StartThreads` runs from `AddRegion` — which is what
+leaves a queue full.
+
+The eight cases are the queue bound and the block: 150 requests fill the queue
+with nothing blocked, the 151st is dropped and sets the block, a blocked agent
+does not block another, an expired block releases the agent only when its queue
+has drained, and the "ugly slow expire spammers" pass (936-953) has its `break`
+inside the `foreach` and so examines the first blocked key only. `bound` names
+the 150 the C# literal holds and `bound_proved_by` names the two cases that
+bracket it; `spam_block_ms` is `SPAMBLOCKTIMEms` read off the module by
+reflection, not typed.
+
+Nothing here records a wall-clock-derived number. A deadline is recorded as the
+boolean `expired`, and the block length as the pin's own constant, because a
+remaining count of milliseconds moves between two reads and would put a
+different digest in the file on every run.
+
+## Replaying it
+
+`world_map::tests` in `crates/ferroan-client/src/world_map/tests.rs` replays
+`blocks.json` and `queue.json`: every recorded datagram byte for byte, every
+recorded row through the copy, every recorded queue state through the port's own
+decision, and both digests. `grid::tests::region_range_reads_the_recorded_envelope`
+in `crates/ferroan-region/src/grid.rs` serves the recorded XML to a real
+`GridClient` over a local socket and compares both the form posted and the rows
+read back. `circuit::regression_tests::a_map_block_request_is_answered_by_the_region_worker`
+in `crates/ferroan-client/src/circuit_tests.rs` sends a real `MapBlockRequest`
+through a real circuit and reads the `MapBlockReply` datagrams back off the Land
+category.
+
+A region name, a cell and an access all come from the grid service, so the
+oracle needs a reference checkout with the history Nerdbank.GitVersioning can
+walk. The shared depth-1 checkout at `~/Git/reference` cannot; point
+`FERROAN_REF` at a full clone, as `tools/inventory-oracle/README.md` describes.
