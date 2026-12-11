@@ -181,3 +181,160 @@ impl RemoteDataDoor for XmlRpcDoor {
         posts
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    use uuid::Uuid;
+
+    use crate::xmlrpc::{XmlRpcConfig, XmlRpcOutcome, XmlRpcReply, XmlValue, parse_call};
+
+    use super::*;
+
+    /// The pin's pump answers a pass's inbound requests before its send
+    /// answers (`XmlRequest.cs` 71-89, then 91-111), and the frame posts what
+    /// the drain returns in that order, so the script's queue runs the inbound
+    /// event ahead of the send answer. One drain over a module holding both
+    /// kinds returns the kind-2 post first: swapping the drain's two loops
+    /// fails this — the request pending on a helper thread, the send completed
+    /// by the inline transport, and the request's own fields carried through
+    /// to the post.
+    #[test]
+    fn the_drain_answers_requests_before_send_answers() {
+        let module =
+            Arc::new(XmlRpcModule::new(XmlRpcConfig::new(9100, 0), &Dns::default()).unwrap());
+        let door = XmlRpcDoor::new(Arc::clone(&module), Dns::default(), |_| {
+            OutboundResult::Members(vec![(
+                "StringValue".to_owned(),
+                XmlValue::Text("ok".to_owned()),
+            )])
+        });
+        let item = Uuid::from_u128(0x4430_0031);
+
+        // The completed send: the inline transport answers it where it stands,
+        // and the `.invalid` host passes the module's filter, its lookup
+        // failing which the allow's catch allows — the replay type-3 test's
+        // route. The reply carries a StringValue only, so the answer's idata
+        // stays the send's and its sdata is overwritten.
+        let send_id = door
+            .send(
+                1,
+                item,
+                "meth",
+                "http://q443-drain.invalid:9100/x",
+                9,
+                "queued",
+            )
+            .unwrap();
+        assert_ne!(send_id, Uuid::nil(), "the send did not queue");
+
+        // The pending inbound: the channel is the module's own open, and
+        // `handle_request` adds its request before it blocks in the wait loop,
+        // so the request runs off this thread while the drain reads it.
+        let channel = module.open_channel(1, item, Uuid::nil()).unwrap();
+        assert_ne!(channel, Uuid::nil(), "the open did not generate a channel");
+        let body = format!(
+            "<?xml version=\"1.0\"?><methodCall><methodName>llRemoteData</methodName>\
+             <params><param><value><struct>\
+             <member><name>Channel</name><value><string>{channel}</string></value></member>\
+             <member><name>IntValue</name><value><i4>7</i4></value></member>\
+             <member><name>StringValue</name><value><string>ping</string></value></member>\
+             </struct></value></param></params></methodCall>"
+        );
+        let call = parse_call(body.as_bytes()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let helper = thread::spawn(move || {
+            let outcome = module.handle_request(&call, &mut |milliseconds: i64| {
+                thread::sleep(Duration::from_millis(milliseconds.max(0) as u64));
+            });
+            let answered = outcome
+                .map(|outcome| {
+                    matches!(outcome, XmlRpcOutcome::Reply(XmlRpcReply::Answered { .. }))
+                })
+                .unwrap_or(false);
+            let _ = tx.send(answered);
+        });
+
+        // The request is queued before the wait loop's first poll, and the
+        // helper's start is a spawn and a parse; the window is the settle the
+        // pin's own 100 ms pump gets over the same race.
+        thread::sleep(Duration::from_millis(200));
+
+        let posts = door.drain();
+        assert_eq!(
+            posts.len(),
+            2,
+            "the drain did not answer both kinds at once: {posts:?}"
+        );
+        let (request_item, request) = &posts[0];
+        assert_eq!(
+            *request_item, item,
+            "the request's post names the wrong item"
+        );
+        assert_eq!(
+            request.kind, 2,
+            "the inbound request must be answered first"
+        );
+        assert_eq!(
+            request.channel,
+            channel.to_string().into_bytes(),
+            "the request's post carries the wrong channel"
+        );
+        assert_eq!(
+            request.idata, 7,
+            "the request's post carries the wrong idata"
+        );
+        assert_eq!(
+            request.sdata,
+            b"ping".to_vec(),
+            "the request's post carries the wrong sdata"
+        );
+        let message_id = String::from_utf8(request.message_id.clone()).unwrap();
+        assert!(
+            Uuid::parse_str(&message_id).is_ok(),
+            "the request's message id is not a UUID: {message_id}"
+        );
+
+        let (answer_item, answer) = &posts[1];
+        assert_eq!(*answer_item, item, "the answer's post names the wrong item");
+        assert_eq!(answer.kind, 3, "the send answer must follow the requests");
+        assert_eq!(
+            answer.channel,
+            b"meth".to_vec(),
+            "the answer carries the wrong channel text"
+        );
+        assert_eq!(
+            answer.message_id,
+            send_id.to_string().into_bytes(),
+            "the answer carries the wrong request id"
+        );
+        assert_eq!(
+            answer.idata, 9,
+            "the reply without an IntValue leaves the send's idata"
+        );
+        assert_eq!(
+            answer.sdata,
+            b"ok".to_vec(),
+            "the reply's StringValue overwrote the sdata"
+        );
+
+        // Answering the taken request releases the helper thread with the
+        // reply it carries: the drain's post named the message id, and the
+        // module's reply scans the awaiting list the drain moved it into.
+        assert!(
+            matches!(
+                door.reply(&channel.to_string(), &message_id, "ack", 1),
+                Ok(ReplyOutcome::Matched)
+            ),
+            "the reply did not match the taken request"
+        );
+        assert!(
+            rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+            "the answered inbound did not return as answered"
+        );
+        helper.join().unwrap();
+    }
+}
