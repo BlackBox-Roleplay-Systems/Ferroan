@@ -729,9 +729,32 @@ fn dashed_prefix(bytes: &[u8]) -> bool {
 /// trimming is the pin's, not an addition: `fixtures/experience/replies.json`
 /// records `permissions padded bool`, `permissions tab bool` and
 /// `permissions nbsp bool` answering a permission, and `permissions digit
-/// bool` throwing. Rust's `trim` is the Unicode `White_Space` set, which is
-/// the set the probe of .NET 10's `bool.Parse` accepts padding from, over
-/// thirty-four characters. The service writes `True` and `False`.
+/// bool` throwing. Rust's `trim` is the Unicode `White_Space` set, and that
+/// equality is measured over the whole plane rather than sampled: a probe of
+/// .NET 10.0.15's `char.IsWhiteSpace` over every code point U+0000..U+FFFF
+/// (the surrogates skipped, since a `char` is one UTF-16 code unit and neither
+/// surrogate trims) and of Rust's `char::is_whitespace` over every code point
+/// U+0000..U+10FFFF both answer twenty-five characters, the two lists compare
+/// equal, and neither language holds a supplementary space separator. The set
+/// is `0009 000a 000b 000c 000d 0020 0085 00a0 1680 2000-200a 2028 2029 202f
+/// 205f 3000`, and `bool.Parse` over the same probe throws `FormatException`
+/// on every code point outside it. `dotnet_bool_trims_exactly_the_set_the_probe_measured`
+/// pins the set in code, in both directions.
+///
+/// U+0000 is the one character the two disagree on, and it cannot reach this
+/// function: .NET's `bool.Parse` ignores a leading or trailing NUL and answers
+/// `true` for a NUL-padded `True`, while `char.IsWhiteSpace` calls NUL False
+/// and `Trim` keeps it, so Rust's `trim` leaves it and this answers `None`.
+/// The pin's own reader refuses the character — as it refuses U+000B, U+000C
+/// and U+001C–U+001F, which XML 1.0 2.2's `Char` production forbids — so
+/// `ParseXmlResponse`'s catch (ServerUtils.cs 520–523) answers `[]` at 525 and
+/// 83 never sees one; `parse_xml_response` refuses the same characters through
+/// `is_xml_char` and answers the same empty map. The fixture's
+/// `permissions control bool` case records the pin's answer for a U+001C-padded
+/// permission: no permission and no throw. `dotnet_bool_does_not_trim_a_nul_the_pin_ignores`
+/// records the divergence and the refusal that makes it unreachable.
+///
+/// The service writes `True` and `False`.
 fn dotnet_bool(text: &str) -> Option<bool> {
     let trimmed = text.trim();
     if trimmed.eq_ignore_ascii_case("true") {
@@ -938,12 +961,17 @@ mod tests {
     /// list, skips a pair the pin keeps or errors where the pin answers, and
     /// the case below goes red on it. The five interior-space cases are what
     /// tells [`omv_parse_id`] apart from a rule that collected the first 36
-    /// non-space characters wherever they sat: the pin throws on all five.
+    /// non-space characters wherever they sat: the pin throws on all five. The
+    /// `permissions control bool` case is the one reply a control character
+    /// reaches: the pin's reader refuses the document, `ParseXmlResponse`
+    /// answers `[]` and the scan answers no permission, so a rule that trimmed
+    /// U+001C at [`dotnet_bool`] would answer a pair here where the capture
+    /// records none.
     #[tokio::test]
     async fn the_hand_made_replies_pin_the_three_parse_rules() {
         let fixture = replies_fixture();
         let cases = fixture["cases"].as_array().expect("the cases");
-        assert_eq!(cases.len(), 27, "the recorded case count");
+        assert_eq!(cases.len(), 28, "the recorded case count");
         let (stub, port, task) = Stub::spawn().await;
         let client = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
             .await
@@ -966,10 +994,14 @@ mod tests {
                 "{label}: the form differs from the pinned connector's"
             );
             if case["threw"].as_bool().expect("a threw flag") {
-                // Every throw in this capture is a parse's: `UUID.TryParse`
-                // skips a bad id and never throws, so the three `FormatException`
-                // cases are `bool.Parse` on the digits, `UUID.Parse` on a
-                // leading tab and `UUID.Parse` on the `Failure` document.
+                // Every throw in this capture is a parse's and every recorded
+                // type is `FormatException`, which the assert below requires:
+                // `UUID.TryParse` skips a bad id and never throws, so the
+                // eight throwing cases are `bool.Parse` on the digits, and
+                // `UUID.Parse` on a leading tab, on an interior space in a
+                // dashed or a compact id, on a space standing in for a hex
+                // digit, on an interior tab in two reads, and on the `Failure`
+                // document.
                 let threw_type = case["threw_type"].as_str().expect("a threw type");
                 assert_eq!(
                     threw_type, "FormatException",
@@ -1632,6 +1664,105 @@ mod tests {
             "<?xml version=\"1.0\"?><ServerResponse><uuid_0>66666666-6666-4666-8666-666666666666</uuid_0><perm_0>True</perm_0><uuid_1>66666666-6666-4666-8666-666666666666</uuid_1><perm_1>False</perm_1></ServerResponse>",
         );
         assert!(scan_permissions(&repeated).is_err());
+    }
+
+    /// The twenty-five characters [`dotnet_bool`] trims, measured rather than
+    /// assumed: a probe of .NET 10.0.15's `char.IsWhiteSpace` over every code
+    /// point U+0000..U+FFFF and of Rust's `char::is_whitespace` over every code
+    /// point U+0000..U+10FFFF both answer these and no others, the two lists
+    /// comparing equal, and neither language holding a supplementary space
+    /// separator. It is the Unicode `White_Space` property, and `bool.Parse`
+    /// over the same probe throws `FormatException` on every code point outside
+    /// it. Written as code points and not as escapes so that no character
+    /// literal in this file depends on an escape arriving intact.
+    const TRIMMED: [u32; 25] = [
+        0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x0020, 0x0085, 0x00A0, 0x1680, 0x2000, 0x2001,
+        0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x2028, 0x2029,
+        0x202F, 0x205F, 0x3000,
+    ];
+
+    /// The six characters a reply could carry that are in neither language's
+    /// whitespace set and that `bool.Parse` throws on: U+001C–U+001F, the four
+    /// a first-pass review named, and U+200B and U+FEFF, the two near-misses a
+    /// trim might be tempted to fold. None of the six is whitespace in either
+    /// language, and the probe answers `FormatException` for each one padded at
+    /// either end.
+    const REFUSED: [u32; 6] = [0x001C, 0x001D, 0x001E, 0x001F, 0x200B, 0xFEFF];
+
+    /// The trim set in both directions, because the two failures are different
+    /// bugs: a rule that stopped trimming reddens the first loop on
+    /// `permissions padded bool`'s neighbours, and one that trimmed U+001C at
+    /// either end — the fix the review suggested, and the only way to make a
+    /// U+001C-padded permission parse — reddens the second. Neither loop is
+    /// derived from the other's expectation, so a mutant that widens or narrows
+    /// the set cannot pass one by satisfying the other.
+    #[test]
+    fn dotnet_bool_trims_exactly_the_set_the_probe_measured() {
+        for code in TRIMMED {
+            let pad = char::from_u32(code).expect("a basic-plane code point");
+            assert_eq!(
+                dotnet_bool(&format!("{pad}True")),
+                Some(true),
+                "U+{code:04x} leading is in the measured trim set and the pin trims it"
+            );
+            assert_eq!(
+                dotnet_bool(&format!("False{pad}")),
+                Some(false),
+                "U+{code:04x} trailing is in the measured trim set and the pin trims it"
+            );
+        }
+        for code in REFUSED {
+            let pad = char::from_u32(code).expect("a basic-plane code point");
+            assert_eq!(
+                dotnet_bool(&format!("{pad}True")),
+                None,
+                "U+{code:04x} leading is not whitespace in either language and the pin throws"
+            );
+            assert_eq!(
+                dotnet_bool(&format!("True{pad}")),
+                None,
+                "U+{code:04x} trailing is not whitespace in either language and the pin throws"
+            );
+        }
+    }
+
+    /// U+0000, the one character the two rules disagree on. .NET's `bool.Parse`
+    /// ignores a leading or trailing NUL and answers `true` for a NUL-padded
+    /// `True`; `char.IsWhiteSpace` calls NUL False and `Trim` keeps it, so
+    /// Rust's `trim` leaves it and [`dotnet_bool`] answers `None`. The test
+    /// records the disagreement rather than hiding it, and then proves it
+    /// cannot arrive: the pin's reader throws `XmlException` on a document
+    /// carrying U+0000, as on U+000B, U+000C and U+001C–U+001F, which XML 1.0
+    /// 2.2's `Char` production forbids, and `ParseXmlResponse`'s catch answers
+    /// `[]`. Our reader refuses the same characters through `is_xml_char` and
+    /// answers the same empty map, which is the second half of the proof and is
+    /// asserted here rather than left to another crate's tests.
+    #[test]
+    fn dotnet_bool_does_not_trim_a_nul_the_pin_ignores() {
+        let nul = char::from_u32(0).expect("a code point");
+        assert_eq!(dotnet_bool(&format!("{nul}True")), None);
+        assert_eq!(dotnet_bool(&format!("True{nul}")), None);
+        assert_eq!(dotnet_bool(&format!("{nul}{nul}False{nul}")), None);
+        // The pin answers `true` for the first and `false` for the third.
+        // Neither can reach the scan.
+        let document = format!(
+            "<?xml version=\"1.0\"?><ServerResponse><uuid_0>66666666-6666-4666-8666-666666666666</uuid_0><perm_0>{nul}True{nul}</perm_0></ServerResponse>"
+        );
+        assert!(document.contains(nul), "the document carries the NUL");
+        let parsed = ferroan_http::parse_xml_response(&document)
+            .expect("an unreadable document is the empty map, not an error");
+        assert!(
+            parsed.is_empty(),
+            "the NUL-padded reply read as a map with entries"
+        );
+        // And the scan reads that empty map as no permission, as the pin's
+        // `[]` does: the fixture's `permissions control bool` case records the
+        // same answer for U+001C, which the same production forbids.
+        assert!(
+            scan_permissions(&parsed)
+                .expect("an empty reply scans")
+                .is_empty()
+        );
     }
 
     #[test]

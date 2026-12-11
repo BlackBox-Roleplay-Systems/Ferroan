@@ -183,6 +183,23 @@ static class ReplyCases
                 Document(("uuid_0", First), ("perm_0", "1")),
                 () => connector.FetchExperiencePermissions(Uuid(AgentA)));
 
+            // A control character the XML 1.0 `Char` production refuses (2.2:
+            // #x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] |
+            // [#x10000-#x10FFFF]), so the pin's reader throws on the whole
+            // document, `ParseXmlResponse`'s catch (520-523) logs at Debug and
+            // 525 answers `[]`, and the scan finds no `uuid_0`: no permission
+            // and no throw. This is the reader's answer and not
+            // `bool.Parse`'s — U+001C–U+001F are not whitespace to
+            // `char.IsWhiteSpace` either, and `bool.Parse` throws
+            // `FormatException` on a U+001C-padded `True`, both measured over
+            // every code point U+0000..U+FFFF under .NET 10.0.15 — so no
+            // padding of those characters reaches 83 through a reply at all.
+            // Q583 records the same characters answering `{}` for the shared
+            // reader (`fixtures/http/xml-control-text.json`).
+            Case("permissions control bool", "getpermissions", AgentInput(AgentA),
+                Document(("uuid_0", First), ("perm_0", Control(0x1c) + "True" + Control(0x1c))),
+                () => connector.FetchExperiencePermissions(Uuid(AgentA)));
+
             // The three id reads (203, 281, 310) take `UUID.Parse`, which
             // skips leading U+0020 and ignores whatever follows the first 36
             // or 32 characters: the Hypergrid UUI tail and a bare tail both
@@ -273,6 +290,14 @@ static class ReplyCases
 
     /// <summary>The compact spelling of an id: its thirty-two hex digits.</summary>
     static string Compact(string id) => id.Replace("-", "");
+
+    /// <summary>
+    /// One character built from its code point, so no control or non-ASCII
+    /// literal appears in this source. The reply cases need it for the padding
+    /// characters XML 1.0 forbids, which cannot be written as a literal here
+    /// and would be invisible if they were.
+    /// </summary>
+    static string Control(int code) => ((char)code).ToString();
 
     /// <summary>The text with one character inserted at <paramref name="at"/>.</summary>
     static string Insert(string text, int at, char with = ' ') =>
