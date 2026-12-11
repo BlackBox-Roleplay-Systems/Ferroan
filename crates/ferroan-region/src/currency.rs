@@ -400,10 +400,10 @@ pub fn attach(app: Router, config: &RegionConfig, simulation: &SimulationState) 
 
 /// `SampleMoneyModule.RegionLoaded` (177–190): the money module publishes the
 /// region's own server URI as the `currency-base-uri` extra feature, unless the
-/// grid supplies an economy URL or another module published the key first
-/// (Q709). The decision is [`ferroan_scene::money::currency_base_uri`]; this is
-/// the call `serve` makes once at startup, the write it answers with, and the
-/// log line the pin's module leaves silent.
+/// region's config supplies an economy URL or another module published the key
+/// first (Q709). The decision is [`ferroan_scene::money::currency_base_uri`];
+/// this is the call `serve` makes once at startup, the write it answers with,
+/// and the log line the pin's module leaves silent.
 ///
 /// It lives here rather than in `main.rs` so a test drives the function the
 /// binary calls and reads the map back, rather than reading the decision as a
@@ -417,18 +417,30 @@ pub fn attach(app: Router, config: &RegionConfig, simulation: &SimulationState) 
 /// test below asserts, and one lock across both would make Ferroan atomic
 /// where the pin is not.
 ///
-/// Ferroan's region reads no grid info, so `SceneGridInfo.EconomyURL` — the
-/// guard at 181 — has no source here and the call passes none. That branch is
-/// measured by the oracle's `feature-grid-economy-url` case and covered by the
-/// unit tests; the row that reads the grid's `get_grid_info` reply carries the
-/// wiring. `Scene.AllModulesLoaded` (1374–1378), which publishes the grid's own
+/// The guard's source is the region's own config, not a grid reply: the pin
+/// builds `SceneGridInfo` from it (`Scene.cs` 948, `new GridInfo(config,
+/// RegionInfo.ServerURI)`), and `GridInfo` reads `economy` from `[Economy]`,
+/// then `[GridInfo]`, the later section overwriting (`GridInfo.cs` 507,
+/// `Util.cs` 2135–2173). `RegionConfig::grid_economy_url` carries that read,
+/// and a region whose ini sets the URL publishes no key: the wiring test below
+/// drives it over a real config, the oracle's `feature-grid-economy-url` case
+/// measures the guard over the decision, and the oracle's `=== economy` block
+/// measures the config read itself. The pin refuses startup when a set URL has
+/// an invalid or unresolvable host (`GridInfo.cs` 508–516); Ferroan does not
+/// validate the URL here, and docs/found/Q709.md records that divergence.
+/// `Scene.AllModulesLoaded` (1374–1378), which publishes the grid's own
 /// economy URL when the key is free, runs after every module's `RegionLoaded`
 /// and is not this row.
 pub fn publish_currency_base_uri(config: &RegionConfig, simulation: &SimulationState) {
     let features = simulation.features();
     let published = {
         let guard = features.lock().unwrap_or_else(|poison| poison.into_inner());
-        money::currency_base_uri(config.money.enabled, None, &config.server_uri, &guard)
+        money::currency_base_uri(
+            config.money.enabled,
+            config.grid_economy_url.as_deref(),
+            &config.server_uri,
+            &guard,
+        )
     };
     let Some(uri) = published else {
         return;
@@ -523,6 +535,63 @@ mod tests {
         let simulation = state(&config);
         publish_currency_base_uri(&config, &simulation);
         assert_eq!(published(&simulation), None);
+    }
+
+    /// A region whose ini sets the economy URL publishes nothing: the pin's
+    /// guard at 181–182 returns when `SceneGridInfo.EconomyURL` is non-empty,
+    /// and that `SceneGridInfo` is built from the region's own config
+    /// (`Scene.cs` 948), its `EconomyURL` read from `economy` in `[Economy]`
+    /// then `[GridInfo]` (`GridInfo.cs` 507). A wiring that passed `None`, as
+    /// this function did before the review fix, publishes the server URI here
+    /// and turns this test red.
+    #[tokio::test]
+    async fn a_configured_economy_url_leaves_the_map_empty() {
+        let config = region_config("[Economy]\neconomy = http://economy.example/\n");
+        assert_eq!(
+            config.grid_economy_url.as_deref(),
+            Some("http://economy.example/")
+        );
+        let simulation = state(&config);
+        publish_currency_base_uri(&config, &simulation);
+        assert_eq!(published(&simulation), None);
+        // A second call leaves the map empty, as it leaves what the first
+        // published when there is no URL.
+        publish_currency_base_uri(&config, &simulation);
+        assert_eq!(published(&simulation), None);
+    }
+
+    /// `[GridInfo]`'s economy key overrides `[Economy]`'s — the later section
+    /// wins (`Util.cs` 2154–2173) — and either way the guard sees a non-empty
+    /// URL and publishes nothing.
+    #[tokio::test]
+    async fn a_gridinfo_economy_url_overrides_the_economy_section() {
+        let config = region_config(
+            "[Economy]\neconomy = http://economy.example/\n\
+             [GridInfo]\neconomy = http://gridinfo.example/\n",
+        );
+        assert_eq!(
+            config.grid_economy_url.as_deref(),
+            Some("http://gridinfo.example/")
+        );
+        let simulation = state(&config);
+        publish_currency_base_uri(&config, &simulation);
+        assert_eq!(published(&simulation), None);
+    }
+
+    /// An empty economy value is not a URL: the pin's `IsNullOrEmpty` at 181
+    /// lets the module publish anyway, so the resolver must read `economy =`
+    /// as `Some("")` rather than dropping the key, and the guard must treat
+    /// the empty string as no URL.
+    #[tokio::test]
+    async fn an_empty_economy_value_publishes_anyway() {
+        let config = region_config("[Economy]\neconomy =\n");
+        assert_eq!(config.grid_economy_url.as_deref(), Some(""));
+        let simulation = state(&config);
+        publish_currency_base_uri(&config, &simulation);
+        assert_eq!(
+            published(&simulation).as_deref(),
+            Some("http://127.0.0.1:9000/")
+        );
     }
 
     /// A quote carrying `currencyBuy` 5, the shape `fixtures/money/currency.txt`

@@ -261,6 +261,17 @@ pub struct RegionConfig {
     /// stops startup, as the pin's `GetInt`/`GetFloat`/`GetBoolean` throwing
     /// out of `Initialise` does.
     pub money: ferroan_scene::money::MoneyModuleConfig,
+    /// The region's economy URL (Q709): `economy` read from `[Economy]`, then
+    /// from `[GridInfo]`, the later section overwriting the earlier one
+    /// (`Util.GetConfigVarFromSections`, `Util.cs` 2135–2173, called by
+    /// `GridInfo.cs` 507 for the `SceneGridInfo` that `Scene.cs` 948 builds
+    /// from the region's own config — never from a grid reply). `None` when
+    /// neither section carries the key; an empty value reads as `Some("")`,
+    /// which the `currency-base-uri` guard at `SampleMoneyModule.cs` 181–182
+    /// treats as no URL. The pin refuses startup when a set URL has an
+    /// invalid or unresolvable host (`GridInfo.cs` 508–516); Ferroan does not
+    /// validate the URL here, and docs/found/Q709.md records that divergence.
+    pub grid_economy_url: Option<String>,
     /// `RegionInfo.AgentCapacity` (`RegionInfo.cs` 293, 698). The region's own
     /// section reads `MaxAgents`, default 100 — the same section and the same
     /// `GetInt` as `MaxPrims`, so this is not a `[Startup]` key. The
@@ -569,6 +580,16 @@ impl RegionConfig {
         handshake.product_name = product_name.to_owned();
         handshake.estate_owner = estate_owner;
         let scales = scale_limits(server, regions, name)?;
+        // GridInfo.cs 507 reads `economy` from ["Economy", "GridInfo"] through
+        // Util.GetConfigVarFromSections (2135–2173): the sections are visited
+        // in order and the later overwrites values already found, including an
+        // explicitly empty one, so GridInfo's key wins and an absent key keeps
+        // the earlier section's — the same read-the-later-section-first shape
+        // the GenerateMaptiles guard above follows.
+        let grid_economy_url = server
+            .get("GridInfo", "economy")
+            .or_else(|| server.get("Economy", "economy"))
+            .map(str::to_owned);
         Ok(Self {
             id,
             name: name.to_owned(),
@@ -635,6 +656,7 @@ impl RegionConfig {
             linkset_prims: linkset_prims(server, regions, name)?,
             object_capacity: object_capacity(regions, name)?,
             money: money_config(server)?,
+            grid_economy_url,
             agent_capacity: agent_capacity(regions, name)?,
             npc: npc_config(server)?,
             object_store: object_store(server),
@@ -2120,12 +2142,19 @@ mod tests {
                 rows.insert(rest.to_owned(), HashMap::new());
                 continue;
             }
+            if line == "=== economy" {
+                block = Some("economy".to_owned());
+                continue;
+            }
             if line.starts_with("=== ") {
                 block = Some("packets".to_owned());
                 continue;
             }
             match block.as_deref() {
                 None => {}
+                // The economy block belongs to
+                // economy_url_precedence_matches_the_money_oracle.
+                Some("economy") => {}
                 Some("packets") => {
                     let mut parts = line.splitn(3, ' ');
                     if let (Some(label), Some(key), Some(value)) =
@@ -2263,6 +2292,85 @@ mod tests {
         const { assert!(<MoneyBalanceReply as Msg>::ZEROCODED) };
         const { assert!(<EconomyData as Msg>::ZEROCODED) };
         const { assert!(!<AlertMessage as Msg>::ZEROCODED) };
+    }
+
+    /// Q709's review fix: the economy URL behind the `currency-base-uri`
+    /// guard is read from the region's own ini — `economy` in `[Economy]`,
+    /// then in `[GridInfo]`, the later section overwriting
+    /// (`Util.GetConfigVarFromSections`, `Util.cs` 2135–2173, called by
+    /// `GridInfo.cs` 507 for the `SceneGridInfo` `Scene.cs` 948 builds from
+    /// the region's config) — and every verdict the money oracle measured
+    /// over the pin's own Nini and `Util` agrees with the resolver's. Each
+    /// case's ini text and verdict come from the fixture's `=== economy`
+    /// block, so a resolver that read one section only, let the earlier
+    /// section win, dropped an empty value or matched a key or section
+    /// insensitively goes red on a named case.
+    #[test]
+    fn economy_url_precedence_matches_the_money_oracle() {
+        let table = include_str!("../../../fixtures/money/config.txt");
+
+        // `=== economy`, then per case a `case <name>` line, the escaped ini
+        // on its `section` line and the pin's verdict on its `verdict` line;
+        // the next `===` block ends it.
+        let mut cases: Vec<(String, String, String)> = Vec::new();
+        let mut in_block = false;
+        let mut name = String::new();
+        let mut section = String::new();
+        let mut verdict = String::new();
+        for line in table.lines() {
+            if line == "=== economy" {
+                in_block = true;
+                continue;
+            }
+            if in_block && line.starts_with("=== ") {
+                in_block = false;
+            }
+            if !in_block {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("case ") {
+                if !name.is_empty() {
+                    cases.push((
+                        std::mem::take(&mut name),
+                        std::mem::take(&mut section),
+                        std::mem::take(&mut verdict),
+                    ));
+                }
+                name = rest.to_owned();
+            } else if let Some((key, value)) = line.split_once(' ') {
+                match key {
+                    "section" => section = unescape_oracle(value),
+                    "verdict" => verdict = value.to_owned(),
+                    other => panic!("the economy block carries no {other} row"),
+                }
+            }
+        }
+        if !name.is_empty() {
+            cases.push((name, section, verdict));
+        }
+        assert!(
+            cases.len() >= 11,
+            "the fixture's economy block holds {} cases",
+            cases.len()
+        );
+
+        for (case, ini, expected) in &cases {
+            let mut cfg = server();
+            let parsed = Config::parse(ini).unwrap();
+            for (name, key, value) in parsed.entries() {
+                cfg.set(name, key, value);
+            }
+            let config = RegionConfig::from_configs(&cfg, &regions())
+                .unwrap_or_else(|error| panic!("{case}: {error}"));
+            match expected.as_str() {
+                "null" => assert_eq!(config.grid_economy_url, None, "{case}"),
+                value => assert_eq!(
+                    config.grid_economy_url,
+                    Some(unescape_oracle(value)),
+                    "{case}"
+                ),
+            }
+        }
     }
 
     /// Q627: every recorded variant of the NPC oracle runs through the

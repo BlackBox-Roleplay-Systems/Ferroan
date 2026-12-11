@@ -712,11 +712,12 @@ pub fn append_end_slash(path: &str) -> String {
 /// 1. `if (!m_enabled) return;` (179–180). A module named elsewhere registers
 ///    nothing, so it publishes nothing.
 /// 2. `if (scene.SceneGridInfo != null && !string.IsNullOrEmpty(scene.SceneGridInfo.EconomyURL))
-///    return;` (181–182). A grid that supplies an economy URL owns the key:
-///    `Scene.AllModulesLoaded` (1374–1378) then publishes that URL itself,
-///    because it runs after every module's `RegionLoaded` and guards its own
-///    write with `OpenSimExtraFeatureContains`. An empty economy URL is not a
-///    grid URL and the module publishes anyway.
+///    return;` (181–182). A region whose config supplies an economy URL owns
+///    the key: `SceneGridInfo` is never null — `Scene.cs` 948 builds it from
+///    the region's own config — and `Scene.AllModulesLoaded` (1374–1378) then
+///    publishes that URL itself, because it runs after every module's
+///    `RegionLoaded` and guards its own write with `OpenSimExtraFeatureContains`.
+///    An empty economy URL is not a grid URL and the module publishes anyway.
 /// 3. `fm != null` (183–184). Ferroan's region owns one features store, so
 ///    this guard cannot fail here; [`SimulatorFeatures`] stands in for the
 ///    module.
@@ -727,11 +728,16 @@ pub fn append_end_slash(path: &str) -> String {
 ///
 /// What is published is [`append_end_slash`] of the server URI (188).
 ///
-/// `grid_economy_url` is `None` for no `SceneGridInfo` and `Some` for the URL
-/// it holds. Ferroan's region does not read the grid's `get_grid_info` reply
-/// yet, so production passes `None` and the second guard is exercised by the
-/// tests and by the oracle's `feature-grid-economy-url` case; the row that
-/// reads grid info carries the wiring.
+/// `grid_economy_url` is the region's configured economy URL, and production
+/// passes it: the pin's `SceneGridInfo` is never null — `Scene.cs` 948 builds
+/// it from the region's own config — and its `EconomyURL` reads `economy`
+/// from `[Economy]`, then `[GridInfo]`, the later section overwriting
+/// (`GridInfo.cs` 507, `Util.cs` 2135–2173), which the region config's
+/// `grid_economy_url` field reproduces. `None` is the unset key; the guard
+/// treats it and an empty `Some` alike, as the pin's `IsNullOrEmpty` treats
+/// null and "". The tests and the oracle's `feature-grid-economy-url` case
+/// exercise the guard, and the oracle's `=== economy` block measures the
+/// config read over the pin's own Nini and `Util`.
 #[must_use]
 pub fn currency_base_uri(
     enabled: bool,
