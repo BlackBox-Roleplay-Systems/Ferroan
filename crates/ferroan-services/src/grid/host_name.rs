@@ -57,9 +57,11 @@ const LOWER_X: u16 = 0x78;
 const UPPER_X: u16 = 0x58;
 
 /// `s_validChars` (`DomainNameHelper.cs` 36–37): `-`, a digit, an ASCII letter,
-/// `_` and `.`. Everything else is outside the strict set.
+/// `_` and `.`. Everything else is outside the strict set. The pin's set
+/// holds the full stop, so a dotted ASCII name answers from this strict run
+/// itself and the IRI run behind it is the fallback for the names outside.
 fn is_strict_char(c: u16) -> bool {
-    matches!(c, 0x2D | 0x30..=0x39 | 0x41..=0x5A | 0x5F | 0x61..=0x7A)
+    matches!(c, 0x2D | DOT | 0x30..=0x39 | 0x41..=0x5A | 0x5F | 0x61..=0x7A)
 }
 
 /// `IriDotCharacters` (`DomainNameHelper.cs` 21): the ASCII full stop and the
@@ -492,6 +494,7 @@ fn hex_value(c: u16) -> Option<u8> {
 mod tests {
     use super::HostNameType;
     use super::check_host_name;
+    use super::domain_length;
 
     /// `Uri.CheckHostName` takes a UTF-16 string, so the code units are what the
     /// port sees: an astral code point is two of them.
@@ -664,5 +667,21 @@ mod tests {
         let musical = "\u{1d11e}";
         assert_eq!(host(&musical.repeat(14)), Some(HostNameType::Dns));
         assert_eq!(host(&musical.repeat(15)), None);
+    }
+
+    /// The strict run answers a dotted ASCII name itself: the pin's
+    /// `s_validChars` holds the full stop, so the two runs agree on the name
+    /// and the strict answer arrives first. A name with a character outside
+    /// the strict set still answers `None` here and leaves the IRI run its
+    /// work. The 453-row recording cannot see which branch a name answers
+    /// from, because both runs answer `Dns` for the same names, so the
+    /// branches are asserted directly.
+    #[test]
+    fn the_strict_run_answers_a_dotted_name_itself() {
+        let dotted: Vec<u16> = "probe.example.com".encode_utf16().collect();
+        assert_eq!(domain_length(&dotted, false), Some(dotted.len()));
+        assert_eq!(domain_length(&dotted, true), Some(dotted.len()));
+        let spaced: Vec<u16> = "probe example.com".encode_utf16().collect();
+        assert_eq!(domain_length(&spaced, false), None);
     }
 }
