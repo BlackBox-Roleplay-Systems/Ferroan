@@ -8345,10 +8345,10 @@ impl Scene {
     /// nothing (15489-15490). Otherwise the channel opens through the door
     /// (the pin's `OpenXMLRPCChannel(m_localID, m_itemID, UUID.Zero)`,
     /// 15495, the module's dedup and all), the open event posts to the
-    /// script's own item without waiting (15501-15503), and the answer is 1:
+    /// script's own item without waiting (15502-15503), and the answer is 1:
     /// the trampoline's one-second sleep (15509). A module bound refusal
     /// answers 1 without the event, as the pin's catch answers the sleep
-    /// with no post (15506-15509), and the module's own limit id reports the
+    /// with no post (15505-15509), and the module's own limit id reports the
     /// refusal.
     ///
     /// The pin's `WhileOurs` holder lock (15493, 586-597) has no counterpart:
@@ -8529,7 +8529,7 @@ impl Scene {
         SceneAnswer::Value(SceneValue::Void)
     }
 
-    /// The open event the pin's body posts (15501-15503): type 1, the
+    /// The open event the pin's body posts (15502-15503): type 1, the
     /// channel's text, the zero key, 0 and the empty text — the empty sender
     /// the delivery pushes, which the payload does not carry. The post does
     /// not wait: the script thread sits inside this call, and its command
