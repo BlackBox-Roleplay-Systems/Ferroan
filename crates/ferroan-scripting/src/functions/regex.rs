@@ -131,8 +131,9 @@ const MATCH_SEARCH_STEPS: u64 = 67_108_864;
 /// `docs/LIMITS.md`.
 const REGEX_INPUT_BYTES: u64 = 524_288;
 
-/// The route name this module's refusal readouts carry.
-const ROUTE: &str = "script.regex";
+/// The route name the regex calls' readouts carry: this module's refusals,
+/// and the `executor.rs` boundary's kill-text cut.
+pub(crate) const ROUTE: &str = "script.regex";
 
 /// What the pin shouts on the debug channel before the answer
 /// (`ShoutError`, `LSLSystemAPI.cs` 658-662, prefixes `Script error: `).

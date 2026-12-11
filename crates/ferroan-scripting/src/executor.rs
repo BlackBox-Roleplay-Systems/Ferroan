@@ -46,9 +46,9 @@ use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
     SCRIPT_CLOCK_FINITE, SCRIPT_JSON_BYTES, SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS,
     SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES,
-    SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SNAPSHOT_BYTES,
-    SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STATE_BYTES,
-    drop_bound, hit, refuse,
+    SCRIPT_REGEX_KILL_BYTES, SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES,
+    SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS,
+    SCRIPT_STATE_BYTES, drop_bound, hit, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -3375,8 +3375,8 @@ pub unsafe extern "C" fn ferroan_regex_call(
     err_cap: usize,
 ) -> c_int {
     use crate::functions::{
-        RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string, os_regex_is_match,
-        os_replace_string,
+        ROUTE, RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string,
+        os_regex_is_match, os_replace_string,
     };
 
     if args.is_null() {
@@ -3546,6 +3546,29 @@ pub unsafe extern "C" fn ferroan_regex_call(
             REGEX_OK_LIST
         }
         RegexOutcome::Die(text) => {
+            // The engine's kill text is its whole wording, and the `Invalid`
+            // message quotes the pattern inside it, so a script-controlled
+            // pattern can carry the text past this buffer's cap: the input
+            // bound admits patterns to 524,288 bytes and the pin's
+            // `TerminateWithError` carries its message uncapped, so the cut
+            // is the divergence (docs/found/Q347.md). The buffer is the
+            // shim's fixed `ERR_BYTES`, the figure the refusal bound ties to,
+            // and a cut reports as a truncate with the observed length, so
+            // the divergence leaves a readout instead of vanishing into the
+            // truncation (docs/LIMITS.md, `script.regex-kill-bytes`). The
+            // other texts this boundary writes are fixed and short; this is
+            // the one unbounded, script-controlled flow through the buffer.
+            if !err.is_null() && err_cap > 0 && text.len() >= err_cap {
+                hit(&Hit {
+                    id: SCRIPT_REGEX_KILL_BYTES,
+                    kind: Kind::Hard,
+                    configured: u64::try_from(ERR_BYTES).unwrap_or(u64::MAX),
+                    observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
+                    action: Action::Truncate,
+                    route: ROUTE,
+                    agent_id: None,
+                });
+            }
             write_err(err, err_cap, &text);
             REGEX_KILL
         }
@@ -5849,6 +5872,160 @@ seen = 1
             .find_map(|line| line.strip_prefix(&prefix))
             .and_then(|count| count.trim().parse().ok())
             .unwrap_or(0)
+    }
+
+    /// The truncate readouts of one limit id, counted from the diag metrics,
+    /// the twin of [`refuse_hits`] for the bounds that cut rather than refuse.
+    fn truncate_hits(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"truncate\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .and_then(|count| count.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// One `iwMatchString` call through the [`ferroan_regex_call`] boundary,
+    /// with the shim's fixed 512-byte error buffer, answering the status and
+    /// the text written into `err` up to its first NUL.
+    fn drive_regex_kill(subject: &[u8], pattern: &[u8], match_type: c_int) -> (c_int, Vec<u8>) {
+        let args = FerroanPureArgs {
+            str_ptr: [subject.as_ptr(), pattern.as_ptr(), std::ptr::null()],
+            str_len: [subject.len(), pattern.len(), 0],
+            str_count: 2,
+            ints: [match_type, 0],
+            int_count: 1,
+        };
+        let mut int_result = 0;
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut out_len = 0usize;
+        let mut out_cap = 0usize;
+        let mut list: *mut FerroanRegexList = std::ptr::null_mut();
+        let mut shout = 0;
+        let mut err = [0i8; 512];
+        // SAFETY: `args` names the two string slots and the one int this test
+        // holds alive across the call, and the bytes they point at are this
+        // test's own; `out`, `out_len`, `out_cap`, `list`, `shout` and `err`
+        // are this test's writable buffers, `err` being the shim's fixed 512
+        // bytes, and the call runs on this test's thread with no other user of
+        // any block. A list block, written only on the list status, is freed
+        // here exactly once below.
+        let status = unsafe {
+            ferroan_regex_call(
+                REGEX_IW_MATCH_STRING,
+                &args,
+                &mut int_result,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                &mut list,
+                &mut shout,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        // SAFETY: the block, if the call wrote one, came from this call and
+        // no other call frees it; every other status left the null pointer,
+        // which frees nothing.
+        unsafe { ferroan_regex_list_free(list) };
+        let text = err
+            .iter()
+            .take_while(|&&byte| byte != 0)
+            .map(|&byte| byte as u8)
+            .collect();
+        (status, text)
+    }
+
+    /// The kill text a regex call stops the script with is the engine's whole
+    /// wording, and a pattern the parse rejects can be longer than the shim's
+    /// fixed 512-byte `err` buffer: the `Invalid` message quotes the pattern
+    /// whole, the input bound admits patterns to 524,288 bytes, and the pin's
+    /// `TerminateWithError` carries the engine's message uncapped. The cut is
+    /// the divergence, and it reports as `script.regex-kill-bytes` with the
+    /// observed length (docs/LIMITS.md, docs/found/Q347.md). The
+    /// short-pattern control proves the report is the cut and not the kill: a
+    /// kill text that fits reports nothing, and the two past-the-buffer shapes
+    /// keep their 511 text bytes and report one truncate each. The 461-group
+    /// shape is the boundary: its message is exactly the buffer's size, the
+    /// one cut a `>` where `>=` belongs would miss, so that shape is what
+    /// kills the off-by-one. Only this test drives a kill text past the
+    /// buffer through this boundary, so the before-and-after counts are
+    /// race-free against the shared counter.
+    #[test]
+    fn the_regex_kill_text_reports_its_cut() {
+        let id = ferroan_diag::SCRIPT_REGEX_KILL_BYTES;
+        let before = truncate_hits(id);
+
+        // A 600-byte pattern of unclosed groups: inside the input bound,
+        // invalid at the parse, and quoted whole in the engine's wording —
+        // `iwMatchString`'s type 2 anchors it, so the kill text quotes
+        // "^(" plus the 600 groups plus "$", and the quote alone is past the
+        // buffer's 511 text bytes.
+        let long_pattern: Vec<u8> = vec![b'('; 600];
+        let (status, text) = drive_regex_kill(b"abc", &long_pattern, 2);
+        assert_eq!(
+            status, REGEX_KILL,
+            "the invalid pattern still stops the script"
+        );
+        assert_eq!(
+            text.len(),
+            511,
+            "the buffer keeps 511 text bytes and the NUL"
+        );
+        assert!(
+            text.starts_with(b"Invalid pattern '^("),
+            "the kill text quotes the anchored pattern whole: {}",
+            String::from_utf8_lossy(&text)
+        );
+        assert_eq!(
+            truncate_hits(id),
+            before + 1,
+            "the cut reports script.regex-kill-bytes"
+        );
+
+        // The boundary shape: 461 unclosed groups anchor to 463 characters,
+        // the message's fixed parts measure 46 (the control's recorded text
+        // over its own quote and offset), and the offset is three digits, so
+        // the message is exactly 512 bytes — the buffer's size, one past the
+        // 511 text bytes `write_err` keeps. The report must fire here, where
+        // a `>` condition instead of `>=` misses the cut by the one byte.
+        let edge_pattern: Vec<u8> = vec![b'('; 461];
+        let (status, text) = drive_regex_kill(b"abc", &edge_pattern, 2);
+        assert_eq!(
+            status, REGEX_KILL,
+            "the exact-cap pattern also stops the script"
+        );
+        assert_eq!(
+            text.len(),
+            511,
+            "the exact-cap text is cut to the same 511 bytes"
+        );
+        assert_eq!(
+            truncate_hits(id),
+            before + 2,
+            "the cut at the buffer's own size reports"
+        );
+
+        // The control: the same kill with a pattern that fits the buffer
+        // reports no cut and keeps the whole text. `(a` is two characters, an
+        // unclosed group, so the anchored form is `^(a$` and the engine's
+        // wording is the recorded one, docs/found/Q347.md entry 5.
+        let (status, text) = drive_regex_kill(b"abc", b"(a", 2);
+        assert_eq!(
+            status, REGEX_KILL,
+            "the short control also stops the script"
+        );
+        assert_eq!(
+            text,
+            b"Invalid pattern '^(a$' at offset 4. Not enough )'s.".to_vec(),
+            "the control's kill text is the engine's recorded wording"
+        );
+        assert!(text.len() < 511, "the control's text fits the buffer");
+        assert_eq!(
+            truncate_hits(id),
+            before + 2,
+            "a kill text that fits reports no cut"
+        );
     }
 
     /// The most entries whose blocks alone fit the budget.

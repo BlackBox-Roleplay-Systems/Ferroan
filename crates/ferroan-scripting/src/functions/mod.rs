@@ -123,8 +123,8 @@ pub use lists::{
 };
 
 pub(crate) use regex::{
-    RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string, os_regex_is_match,
-    os_replace_string,
+    ROUTE, RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string,
+    os_regex_is_match, os_replace_string,
 };
 
 // The three local-time bodies of P4.G27.11 (Q567), re-exported for the

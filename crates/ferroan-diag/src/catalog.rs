@@ -407,6 +407,9 @@ pub const SCRIPT_PARSE_SEARCH_STEPS: &str = "script.parse-search-steps";
 pub const SCRIPT_MATCH_SEARCH_STEPS: &str = "script.match-search-steps";
 /// Bytes one of the four regex calls' incoming subject, pattern or replacement may hold.
 pub const SCRIPT_REGEX_BYTES: &str = "script.regex-bytes";
+/// Bytes a regex call's kill text may hold before the shim's fixed error buffer
+/// cuts it; the cut reports with the observed length.
+pub const SCRIPT_REGEX_KILL_BYTES: &str = "script.regex-kill-bytes";
 /// Estimated heap bytes a list match and edit result may hold.
 pub const SCRIPT_LISTEDIT_HEAP_BYTES: &str = "script.listedit-heap-bytes";
 pub const SCRIPT_REGION_PUMP_PASSES: &str = "script.region-pump-passes";
