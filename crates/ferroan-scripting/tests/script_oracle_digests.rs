@@ -9,10 +9,10 @@
 //! instead of listing the sets, and holds three things: every `<set>.sha256` it
 //! finds must match its recording; every `<set>.txt` that is not a `*-cases.txt`
 //! input must have its `<set>.sha256`; and the count must not fall below the
-//! twenty-seven. So neither a digest lost from those twenty-seven nor a
-//! digest never written at all passes unseen, and no row has to keep a list
-//! here. `verify` adds the other half, failing on any file in the directory no
-//! set writes.
+//! twenty-eight the tool records. So neither a digest lost from those
+//! twenty-eight nor a digest never written at all passes unseen, and no row has
+//! to keep a list here. `verify` adds the other half, failing on any file in
+//! the directory no set writes.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -51,7 +51,7 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The sets the oracle records. The digests split at eleven
+    // The thirty sets the oracle records. The digests split at eleven
     // (Q432; timers landed with Q258 before the split), and Q337's `vec` and
     // Q360's three `json*` sets joined before this test was carried onto main;
     // Q361's `json-set` joined with that merge, Q339's `rot` with the next,
@@ -60,14 +60,15 @@ fn every_recording_set_matches_its_digest() {
     // Q265's `variables` with it, Q342's `base64` after that merge and without
     // raising the floor - the directory held twenty-four against the floor's
     // twenty-three - Q268's `permrestore` raised it to twenty-five, Q572's
-    // `damage` joined without raising it and Q567's `local-time` with this
-    // merge, so the floor is twenty-seven. Q347's `regex-calls` joined with
-    // the merge of this branch, so the directory holds twenty-eight recordings
-    // against the floor's twenty-seven. The count is the directory's own
-    // and not a remembered one: the floor main carried was nineteen against
-    // the twenty its own tree holds. A set is only ever added, so fewer means
-    // a digest went missing.
-    assert!(sets >= 27, "found {sets} recording sets");
+    // `damage` joined without raising it, Q567's `local-time` raised it to
+    // twenty-seven, Q347's `regex-calls` joined with the merge of this branch
+    // and this merge carries Q432c's `scale`, which joined without raising
+    // the floor, and Q261's `link`, which raised it to twenty-eight, so the
+    // directory holds thirty recordings against the floor's twenty-eight. The
+    // count is the directory's own and not a remembered one: the floor main
+    // carried was nineteen against the twenty its own tree holds. A set is
+    // only ever added, so fewer means a digest went missing.
+    assert!(sets >= 28, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
@@ -75,11 +76,11 @@ fn every_recording_set_matches_its_digest() {
     // The loop above keys on the `.sha256` names, so on its own a recording that
     // lands with no digest beside it is never read and `sets` does not move.
     // This requires the sibling, which is what the recipe already tells every row
-    // to write. The six files that are inputs and not recordings end in
+    // to write. The seven files that are inputs and not recordings end in
     // `-cases.txt` (`hash-cases.txt`, `int-cases.txt`, `local-time-cases.txt`,
-    // `ossl-cases.txt`, `rot-cases.txt` and `vec-cases.txt`), the convention
-    // the tool's own `Inputs` lists follow, so the rule needs no list a row
-    // has to keep.
+    // `ossl-cases.txt`, `rot-cases.txt`, `scale-cases.txt` and `vec-cases.txt`),
+    // the convention the tool's own `Inputs` lists follow, so the rule needs no
+    // list a row has to keep.
     for name in &names {
         let Some(stem) = name.strip_suffix(".txt") else {
             continue;
