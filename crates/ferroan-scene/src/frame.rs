@@ -11592,6 +11592,401 @@ mod tests {
         assert!(!frame.derez_script(7).unwrap().blocking_wait().unwrap());
     }
 
+    /// The door stub the refusal tests install: every method answers the
+    /// result the test sets and records the call as it received it, so a
+    /// test proves the handler passed the script's own arguments to the
+    /// door. The drain stays empty — none of these tests posts.
+    struct RefusingDoor {
+        open_result: Result<Uuid, DoorError>,
+        send_result: Result<Uuid, DoorError>,
+        reply_result: Result<ReplyOutcome, DoorError>,
+        close_result: Result<(), DoorError>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl RemoteDataDoor for RefusingDoor {
+        fn enabled(&self) -> bool {
+            true
+        }
+
+        fn open(&self, local: u32, item: Uuid, proposed: Uuid) -> Result<Uuid, DoorError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("open {local} {item} {proposed}"));
+            self.open_result
+        }
+
+        fn send(
+            &self,
+            local: u32,
+            item: Uuid,
+            channel: &str,
+            dest: &str,
+            idata: i32,
+            sdata: &str,
+        ) -> Result<Uuid, DoorError> {
+            self.calls.lock().unwrap().push(format!(
+                "send {local} {item} {channel} {dest} {idata} {sdata}"
+            ));
+            self.send_result
+        }
+
+        fn reply(
+            &self,
+            channel: &str,
+            message_id: &str,
+            sdata: &str,
+            idata: i32,
+        ) -> Result<ReplyOutcome, DoorError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("reply {channel} {message_id} {sdata} {idata}"));
+            self.reply_result
+        }
+
+        fn close(&self, channel: &str) -> Result<(), DoorError> {
+            self.calls.lock().unwrap().push(format!("close {channel}"));
+            self.close_result
+        }
+
+        fn drain(&self) -> Vec<(Uuid, RemoteDataPost)> {
+            Vec::new()
+        }
+    }
+
+    /// A frame with one stored running part and its item — the shape the
+    /// region-start tests drive, with the part's owner set so the stub
+    /// records the local id the handler read.
+    fn remote_data_door_frame() -> (TerrainFrame, RegionScriptItem) {
+        let part_id = Uuid::from_u128(44310);
+        let mut part = crate::xml::blank_part();
+        part.uuid = part_id;
+        part.owner_id = Uuid::from_u128(44311);
+        let mut running = crate::xml::blank_item(1);
+        running.item_id = Uuid::from_u128(44312);
+        running.inv_type = INV_TYPE_LSL;
+        running.running = true;
+        part.items.push(running);
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .unwrap();
+        let item = RegionScriptItem {
+            item_id: Uuid::from_u128(44312),
+            part_id,
+            asset_id: Uuid::nil(),
+        };
+        (frame, item)
+    }
+
+    /// The pin's `llRemoteDataReply` body (15535-15549): the module call
+    /// sits in a try whose catch logs the warning (15544-15547), and the
+    /// `ScriptSleep(3000)` at 15548 runs on every path. A key the door's
+    /// parse refuses is the pin's catch: the handler answers void, the
+    /// trampoline sleeps its three seconds, and the script parks exactly as
+    /// it parks on the success path — the say before the call is in the
+    /// drive's says, and the drive's park is the sleep's proof.
+    #[test]
+    fn a_remote_data_reply_with_a_key_the_door_refuses_parks_on_the_pin_s_sleep() {
+        let door = Arc::new(RefusingDoor {
+            open_result: Ok(Uuid::nil()),
+            send_result: Ok(Uuid::nil()),
+            reply_result: Err(DoorError::BadKey),
+            close_result: Ok(()),
+            calls: Mutex::new(Vec::new()),
+        });
+        let (frame, item) = remote_data_door_frame();
+        frame
+            .set_remote_data_door(Some(Arc::clone(&door) as Arc<dyn RemoteDataDoor>))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let source = b"default {\n    state_entry() {\n        llSay(0, \"entered\");\n        llRemoteDataReply(\"not-a-uuid\", \"also-not-a-uuid\", \"data\", 7);\n    }\n}\n";
+        let started = frame
+            .start_region_script(item, source, true, Box::new(|_| {}), shipped_layout())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(
+            matches!(
+                started,
+                RegionScriptOutcome::Started {
+                    sleep,
+                    ref says,
+                    ..
+                } if sleep == 3.0
+                    && says
+                        == &vec![HostSay {
+                            channel: 0,
+                            message: b"entered".to_vec(),
+                        }]
+            ),
+            "the refused reply did not park on the pin's three seconds: {started:?}"
+        );
+        let calls = door.calls.lock().unwrap();
+        assert!(
+            calls
+                .iter()
+                .any(|call| call == "reply not-a-uuid also-not-a-uuid data 7"),
+            "the door did not receive the script's own arguments: {calls:?}"
+        );
+    }
+
+    /// The pin's `llCloseRemoteDataChannel` body (15550-15564): the
+    /// `UUID.Parse(channel)` sits inside the try (15557) whose catch logs
+    /// the warning (15559-15562), and the `ScriptSleep(1000)` at 15563
+    /// runs on every path. The refused key parks the script one second, as
+    /// the success path does.
+    #[test]
+    fn a_remote_data_close_with_a_key_the_door_refuses_parks_on_the_pin_s_sleep() {
+        let door = Arc::new(RefusingDoor {
+            open_result: Ok(Uuid::nil()),
+            send_result: Ok(Uuid::nil()),
+            reply_result: Ok(ReplyOutcome::NotFound),
+            close_result: Err(DoorError::BadKey),
+            calls: Mutex::new(Vec::new()),
+        });
+        let (frame, item) = remote_data_door_frame();
+        frame
+            .set_remote_data_door(Some(Arc::clone(&door) as Arc<dyn RemoteDataDoor>))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let source = b"default {\n    state_entry() {\n        llSay(0, \"entered\");\n        llCloseRemoteDataChannel(\"not-a-uuid\");\n    }\n}\n";
+        let started = frame
+            .start_region_script(item, source, true, Box::new(|_| {}), shipped_layout())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(
+            matches!(
+                started,
+                RegionScriptOutcome::Started {
+                    sleep,
+                    ref says,
+                    ..
+                } if sleep == 1.0
+                    && says
+                        == &vec![HostSay {
+                            channel: 0,
+                            message: b"entered".to_vec(),
+                        }]
+            ),
+            "the refused close did not park on the pin's one second: {started:?}"
+        );
+        let calls = door.calls.lock().unwrap();
+        assert!(
+            calls.iter().any(|call| call == "close not-a-uuid"),
+            "the door did not receive the script's own key: {calls:?}"
+        );
+    }
+
+    /// The reply handler's `DoorError::Bound` arm: a bound is Ferroan's own
+    /// (the module's caps under their limit ids; `docs/found/Q568.md`
+    /// records them), so the handler answers the refusal and the script
+    /// stops with its text — the frame's established shape for a bound, the
+    /// shape the item-less refusal test above proves on the same path.
+    #[test]
+    fn a_remote_data_reply_refused_by_a_module_bound_stops_the_script() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let door = Arc::new(RefusingDoor {
+            open_result: Ok(Uuid::nil()),
+            send_result: Ok(Uuid::nil()),
+            reply_result: Err(DoorError::Bound),
+            close_result: Ok(()),
+            calls: Mutex::new(Vec::new()),
+        });
+        frame
+            .set_remote_data_door(Some(Arc::clone(&door) as Arc<dyn RemoteDataDoor>))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let source = b"default {\n    state_entry() {\n        llRemoteDataReply(\"not-a-uuid\", \"also-not-a-uuid\", \"data\", 7);\n    }\n}\n";
+        let answer = frame
+            .rez_script(7, source, true, test_routing())
+            .unwrap()
+            .blocking_wait();
+        match answer.unwrap() {
+            Err(RezError::Exec(ExecError::Engine(text))) => assert_eq!(
+                text, "llRemoteDataReply was refused by a module bound",
+                "the refusal is not the arm's own text"
+            ),
+            other => panic!("expected the arm's refusal, got {other:?}"),
+        }
+    }
+
+    /// The close handler's `DoorError::Bound` arm. The real door's close
+    /// parses no bound — the handler's own comment says the shape cannot
+    /// arrive — so this drives the defensive arm through the stub and pins
+    /// its text: if the shape ever arrives, the script stops with this.
+    #[test]
+    fn a_remote_data_close_refused_by_a_module_bound_stops_the_script() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let door = Arc::new(RefusingDoor {
+            open_result: Ok(Uuid::nil()),
+            send_result: Ok(Uuid::nil()),
+            reply_result: Ok(ReplyOutcome::NotFound),
+            close_result: Err(DoorError::Bound),
+            calls: Mutex::new(Vec::new()),
+        });
+        frame
+            .set_remote_data_door(Some(Arc::clone(&door) as Arc<dyn RemoteDataDoor>))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let source = b"default {\n    state_entry() {\n        llCloseRemoteDataChannel(\"not-a-uuid\");\n    }\n}\n";
+        let answer = frame
+            .rez_script(7, source, true, test_routing())
+            .unwrap()
+            .blocking_wait();
+        match answer.unwrap() {
+            Err(RezError::Exec(ExecError::Engine(text))) => assert_eq!(
+                text, "llCloseRemoteDataChannel was refused by a module bound",
+                "the refusal is not the arm's own text"
+            ),
+            other => panic!("expected the arm's refusal, got {other:?}"),
+        }
+    }
+
+    /// The send handler's `Err` arm: the pin bounds nothing here (15511-
+    /// 15534), so a door bound is Ferroan's own refusal, and the handler
+    /// answers it wrapped in the arm's text, the `DoorError`'s Display
+    /// carried through. The arm needs the calling script's item, which only
+    /// the region-start drive carries, so this is the region-start proof of
+    /// the shape: the script dies at the bound, the door received the
+    /// script's own send, and the entry say is the drive's.
+    #[test]
+    fn a_remote_data_send_refused_by_a_module_bound_stops_the_script() {
+        let door = Arc::new(RefusingDoor {
+            open_result: Ok(Uuid::nil()),
+            send_result: Err(DoorError::Bound),
+            reply_result: Ok(ReplyOutcome::NotFound),
+            close_result: Ok(()),
+            calls: Mutex::new(Vec::new()),
+        });
+        let (frame, item) = remote_data_door_frame();
+        frame
+            .set_remote_data_door(Some(Arc::clone(&door) as Arc<dyn RemoteDataDoor>))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let source = b"default {\n    state_entry() {\n        llSay(0, \"entered\");\n        llSendRemoteData(\"not-a-uuid\", \"http://example.invalid/x\", 3, \"sdata\");\n    }\n}\n";
+        let (tx, rx) = mpsc::channel();
+        let sink: RegionSink = Box::new(move |note| {
+            let _ = tx.send(note);
+        });
+        let started = frame
+            .start_region_script(item, source, true, sink, shipped_layout())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let mut notes = Vec::new();
+        while let Ok(note) = rx.recv_timeout(Duration::from_millis(500)) {
+            notes.push(note);
+        }
+        // The region-start drive reads the engine's short fault string, so
+        // a runtime death is classified there by its kind and the handler's
+        // text does not ride the outcome — the extended-message extraction
+        // is the asset runner's, in `run_asset` (`executor.cpp`). The exact
+        // refusal text is the rez path's proof above; what this pins is the
+        // arm itself: the script dies at the door's bound instead of
+        // surviving it, the door received the script's own arguments, and
+        // the say before the call is the drive's. The local id is the
+        // scene's random allocator's, so the record is matched by its parts.
+        assert!(
+            matches!(
+                started,
+                RegionScriptOutcome::Refused(ref text) if text == "runtime error"
+            ),
+            "the refused send did not stop the script: {started:?}"
+        );
+        assert_eq!(
+            notes,
+            vec![ferroan_scripting::RegionNote::Says(vec![HostSay {
+                channel: 0,
+                message: b"entered".to_vec(),
+            }])],
+            "the drive's notes are not the entry say alone: {notes:?}"
+        );
+        let calls = door.calls.lock().unwrap();
+        assert!(
+            calls.iter().any(|call| {
+                call.contains(&Uuid::from_u128(44312).to_string())
+                    && call.ends_with("not-a-uuid http://example.invalid/x 3 sdata")
+            }),
+            "the door did not receive the script's own send: {calls:?}"
+        );
+    }
+
+    /// The pin's `llOpenRemoteDataChannel` body (15484-15510): the
+    /// null-module `return` at 15490 skips the sleep, but a refusal inside
+    /// the try falls to the catch (15506-15509) and then to the
+    /// `ScriptSleep(1000)` at 15509 — the handler answers the success
+    /// integer, posts no event, and the script parks one second exactly as
+    /// it parks on the success path.
+    #[test]
+    fn an_open_the_door_refuses_answers_the_catch_and_posts_no_event() {
+        let door = Arc::new(RefusingDoor {
+            open_result: Err(DoorError::Bound),
+            send_result: Ok(Uuid::nil()),
+            reply_result: Ok(ReplyOutcome::NotFound),
+            close_result: Ok(()),
+            calls: Mutex::new(Vec::new()),
+        });
+        let (frame, item) = remote_data_door_frame();
+        frame
+            .set_remote_data_door(Some(Arc::clone(&door) as Arc<dyn RemoteDataDoor>))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // The handler's signature is the fixture's: the engine's builtin
+        // table declares channel and message id `key`, while the pin's C#
+        // interface (`MMRIEventHandlers.cs` 63, which the binding's comment
+        // cites) types them `string` — the two sources each cite true, and
+        // a script must compile against the engine's.
+        let source = b"default {\n    state_entry() {\n        llSay(0, \"entered\");\n        llOpenRemoteDataChannel();\n    }\n    remote_data(integer event_type, key channel, key message_id, string sender, integer idata, string sdata) {\n        llSay(0, \"event\");\n    }\n}\n";
+        let started = frame
+            .start_region_script(item, source, true, Box::new(|_| {}), shipped_layout())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(
+            matches!(
+                started,
+                RegionScriptOutcome::Started {
+                    sleep,
+                    ref says,
+                    ..
+                } if sleep == 1.0
+                    && says
+                        == &vec![HostSay {
+                            channel: 0,
+                            message: b"entered".to_vec(),
+                        }]
+            ),
+            "the refused open did not answer the catch and park: {started:?}"
+        );
+        // The door received the calling script's item and the pin's proposed
+        // zero key; the handler posted nothing, so the drive's says hold the
+        // entry say and no event say.
+        let calls = door.calls.lock().unwrap();
+        assert!(
+            calls.iter().any(|call| {
+                call.contains(&Uuid::from_u128(44312).to_string())
+                    && call.ends_with(&format!(" {}", Uuid::nil()))
+            }),
+            "the door did not receive the calling script's item: {calls:?}"
+        );
+    }
+
     /// One stored part holding LSL items with the given ids and flags, all
     /// running, on a frame with no map.
     fn frame_with_items(part_id: Uuid, items: &[(u128, u32)]) -> TerrainFrame {
