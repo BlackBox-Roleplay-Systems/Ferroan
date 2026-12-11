@@ -351,7 +351,7 @@ const AVATAR_BOX_MIN_Z: f32 = 1.2;
 /// (`AvatarLook.height` is `AvatarAppearance.AvatarHeight`). A height of zero
 /// takes the 1.9 default the pin takes (5540-5542); a height that is not
 /// finite also takes it, where the pin would carry a NaN into the position
-/// because both clamp comparisons at 499-503 are false for NaN.
+/// because both clamp comparisons at 499-503 are false for NaN (D210).
 pub fn sit_seat_height(avatar_height: f32) -> f32 {
     let height = if avatar_height == 0.0 || !avatar_height.is_finite() {
         DEFAULT_AVATAR_HEIGHT
@@ -664,7 +664,7 @@ mod tests {
 
     /// `AddToPhysicalScene` (5540-5542) takes a zero stored height as the
     /// 1.9 default, and Ferroan takes a non-finite height the same way rather
-    /// than carrying a NaN into the position.
+    /// than carrying a NaN into the position (D210).
     #[test]
     fn the_engine_seat_height_takes_the_default_for_zero_and_nan() {
         assert!((sit_seat_height(0.0) - 1.05).abs() < 1.0e-6);

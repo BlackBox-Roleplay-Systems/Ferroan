@@ -6912,8 +6912,10 @@ impl Scene {
     /// the part (`ScenePresence.cs` 3420-3423) and `RemoveSittingAvatar`
     /// zeroes `SitTargetAvatar` (`SceneObjectPart.cs` 5896-5897). A Ferroan
     /// claim whose owner is no longer a presence is the same stale state, so
-    /// this read treats it as free; the entry itself stays until Q199 releases
-    /// it at the departure (D203).
+    /// this read treats it as free; the entry itself leaves with the part
+    /// when the group is deRez'd or taken, and with the owner at the
+    /// departure (D203). The read-side guard is what the removal paths that
+    /// do not evict — the NPC removal among them — still rely on.
     fn sit_claim_active(&self, part: Uuid) -> bool {
         self.sit_claims
             .get(&part)
@@ -9807,7 +9809,7 @@ impl Scene {
     /// (`AsyncSceneObjectGroupDeleter.cs` 131–135), as a trashed delete's row
     /// goes. The snapshot comes from `StoredScene::take_copy_prepare`.
     fn derez_objects(
-        &self,
+        &mut self,
         agent: Uuid,
         action: crate::take::DerezAction,
         destination: Uuid,
@@ -9885,7 +9887,7 @@ impl Scene {
     /// viewer. A refused send leaves the prims in the world; the slot frees on
     /// the return.
     fn enqueue_derez_copies(
-        &self,
+        &mut self,
         agent: Uuid,
         action: crate::take::DerezAction,
         destination: Uuid,
@@ -9971,7 +9973,11 @@ impl Scene {
                     .objects
                     .parts_of(root)
                     .map(|(_, root_part)| root_part.uuid);
+                let claims = self.claims_of_group(root);
                 if self.objects.remove_group(root) {
+                    // The claims leave with the parts, as the pin's sit
+                    // state dies with the part it sits in (D203).
+                    self.sit_claims.retain(|part, _| !claims.contains(part));
                     if let Some(root_uuid) = root_uuid {
                         self.wind.on_object_being_removed_from_scene(root_uuid);
                     }
@@ -10017,6 +10023,21 @@ impl Scene {
         .unwrap_or(false)
     }
 
+    /// The sit claims of a group's parts, read before the group leaves. The
+    /// pin's sit state lives in the part (`m_sittingAvatars`, added and
+    /// removed at `SceneObjectPart.cs` 5863-5897) and dies with it — the
+    /// deletion paths stand the sitters up where they must
+    /// (`StandSittersUpInsideRegion`, `SceneObjectGroup.cs` 1042-1056,
+    /// before `DeleteSceneObject`) — so a Ferroan claim must not outlive
+    /// its part (D203).
+    fn claims_of_group(&self, root: u32) -> Vec<Uuid> {
+        self.sit_claims
+            .keys()
+            .copied()
+            .filter(|part| self.objects.root_of_uuid(*part) == Some(root))
+            .collect()
+    }
+
     /// `DeleteSceneObject(g, false)` for a Delete without trash (3027–3030):
     /// `UnlinkSceneObject` takes the group out of the scene graph and
     /// `SimulationDataService.RemoveObject` its store row with it, then
@@ -10026,14 +10047,18 @@ impl Scene {
     /// ([`Self::flush_storage_deletes`]: `DeleteFromStorage` does not wait for
     /// the backup frame), and the row stays gone because a removed group is
     /// hidden from every later backup.
-    fn delete_without_trash(&self, root: u32) {
+    fn delete_without_trash(&mut self, root: u32) {
         let Some((_, root_part)) = self.objects.parts_of(root) else {
             return;
         };
         let uuid = root_part.uuid;
+        let claims = self.claims_of_group(root);
         if !self.objects.remove_group(root) {
             return;
         }
+        // The claims leave with the parts, as the pin's sit state dies with
+        // the part it sits in (D203).
+        self.sit_claims.retain(|part, _| !claims.contains(part));
         // The wind volumes end with the group, as `DeleteSceneObject`'s
         // removal event ends them, keyed by the root's UUID.
         self.wind.on_object_being_removed_from_scene(uuid);
@@ -13936,6 +13961,264 @@ mod tests {
         }
         assert!(avatar.body.sits_on_object());
         assert!(scene.sit_claims.contains_key(&seat_uuid));
+    }
+
+    /// Q198a self-review, the deRez side of the claim bound: a Delete without
+    /// trash evicts the sitting part's claim with the group, because the
+    /// pin's sit state lives in the part and dies with it
+    /// (`m_sittingAvatars`, `SceneObjectPart.cs` 5863-5897; the deletion
+    /// paths stand the sitters up where they must,
+    /// `StandSittersUpInsideRegion`, `SceneObjectGroup.cs` 1042-1056).
+    /// Without the eviction the part-keyed map keeps one entry per dead part
+    /// over sit/deRez cycles — unbounded inbound growth (D203).
+    #[test]
+    fn a_de_rez_of_a_seated_part_evicts_its_sit_claim() {
+        let seat_uuid = Uuid::from_u128(0x7198_0021);
+        let agent = Uuid::from_u128(7301);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        // The derez agent owns the prim, as `CanDeleteObject` reads the
+        // owner (`PermissionsModule.cs` 1256-1292).
+        part.owner_id = agent;
+        part.last_owner_id = agent;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let root_local = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        // The arrival's packets are not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        assert!(
+            scene.sit_claims.contains_key(&seat_uuid),
+            "the claim binds the seat before the deRez"
+        );
+
+        // A plain delete — the trash setting off, as the no-trash path needs
+        // — rides `delete_without_trash`.
+        scene.use_trash_on_delete = false;
+        apply(
+            Inbound::DeRezDelete {
+                agent,
+                destination_id: Uuid::nil(),
+                local_ids: vec![root_local],
+            },
+            &mut scene,
+        );
+        assert!(scene.objects.view(root_local).is_none(), "the group left");
+        assert!(
+            !scene.sit_claims.contains_key(&seat_uuid),
+            "the claim left with the part"
+        );
+    }
+
+    /// The same eviction on the job path: a Take without a copy removes the
+    /// group in `enqueue_derez_copies`'s deletion loop, as
+    /// `DeleteToInventory`'s `DeleteGroupFromScene` does, and the claim
+    /// leaves with it (D203).
+    #[test]
+    fn a_take_of_a_seated_part_evicts_its_sit_claim() {
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+        let seat_uuid = Uuid::from_u128(0x7198_0022);
+        let agent = Uuid::from_u128(7302);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        part.owner_id = agent;
+        part.last_owner_id = agent;
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let root_local = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        assert!(
+            scene.sit_claims.contains_key(&seat_uuid),
+            "the claim binds the seat before the take"
+        );
+
+        apply(
+            Inbound::DeRezTake {
+                agent,
+                take_copy: false,
+                destination_id: Uuid::nil(),
+                local_ids: vec![root_local],
+            },
+            &mut scene,
+        );
+        assert!(scene.objects.view(root_local).is_none(), "the group left");
+        assert!(
+            !scene.sit_claims.contains_key(&seat_uuid),
+            "the claim left with the part"
+        );
+    }
+
+    /// The bound the eviction buys, over the shape the self-review found: two
+    /// sit/deRez cycles by one agent leave the map empty, where the
+    /// pre-eviction shape kept one entry per dead part (D203). The second
+    /// sit is the re-sit: `clear_seat` stands the avatar up from the first
+    /// part before the second claim binds.
+    #[test]
+    fn two_sit_and_de_rez_cycles_leave_the_claim_map_empty() {
+        let first_uuid = Uuid::from_u128(0x7198_0023);
+        let second_uuid = Uuid::from_u128(0x7198_0024);
+        let agent = Uuid::from_u128(7303);
+        let seated_part = |uuid: Uuid| {
+            let mut part = crate::xml::blank_part();
+            part.uuid = uuid;
+            part.group_position = [128.0, 128.0, 25.0];
+            part.shape.pcode = 9;
+            part.shape.scale = [1.0, 1.0, 1.0];
+            part.sit_target_position = [0.0, 0.0, 1.0];
+            part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+            part.sit_target_active = true;
+            part.sit_active_range = 0.0;
+            part.owner_id = agent;
+            part.last_owner_id = agent;
+            part
+        };
+        let groups = vec![
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seated_part(first_uuid)],
+            },
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seated_part(second_uuid)],
+            },
+        ];
+        let mut scene = object_scene(
+            groups,
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let first_root = scene.objects.root_of_uuid(first_uuid).unwrap();
+        let second_root = scene.objects.root_of_uuid(second_uuid).unwrap();
+        let _ = feed.take_avatar_packets(usize::MAX);
+        scene.use_trash_on_delete = false;
+
+        for (target, root) in [(first_uuid, first_root), (second_uuid, second_root)]
+        {
+            apply(
+                Inbound::SitRequest {
+                    agent,
+                    target,
+                    offset: [0.0, 0.0, 0.0],
+                },
+                &mut scene,
+            );
+            assert!(
+                scene.sit_claims.contains_key(&target),
+                "the claim binds {target:?} before the deRez"
+            );
+            apply(
+                Inbound::DeRezDelete {
+                    agent,
+                    destination_id: Uuid::nil(),
+                    local_ids: vec![root],
+                },
+                &mut scene,
+            );
+            assert!(scene.objects.view(root).is_none(), "the group left");
+            assert!(
+                !scene.sit_claims.contains_key(&target),
+                "the claim left with {target:?}"
+            );
+        }
+        assert!(
+            scene.sit_claims.is_empty(),
+            "the cycles accumulated nothing: {:?}",
+            scene.sit_claims.len()
+        );
     }
 
     /// Q198a: a child agent that asks to sit gets the modal alert
