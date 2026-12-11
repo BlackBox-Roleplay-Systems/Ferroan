@@ -13347,6 +13347,198 @@ mod tests {
         }
     }
 
+    /// Q198a: a root prim with an explicit sit target. The viewer asks to sit on
+    /// it; `HandleAgentRequestSit` (3569-3605) runs `SendSitResponse`
+    /// (3483-3567), which answers with the `AvatarSitResponse` carrying the
+    /// prim's sit target, then the `HandleAgentSit` (3795-3941) seat parents the
+    /// avatar to the prim, writes the explicit-target pose into `m_pos` and
+    /// broadcasts the seated block. The block's parent is the linkset root and
+    /// its `OffsetPosition` the group-relative seat offset, not the world
+    /// position. The viewer's `AgentSit` confirms a seat that already ran, so it
+    /// changes nothing.
+    #[test]
+    fn a_sit_request_seats_the_avatar_and_answers_the_viewer() {
+        let seat_uuid = Uuid::from_u128(0x7198_0001);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        // An explicit sit target one metre above the prim's centre, identity
+        // orientation, no range limit.
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7198);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let root_local = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        // The arrival's packets are not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+
+        // The response names the linkset root and carries the prim's sit target,
+        // not the offset the viewer asked for (the explicit branch, 3503-3507).
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the sit response, got {:?}", packets[0]);
+        };
+        assert_eq!(response.sit_object.id, seat_uuid);
+        assert!(response.sit_transform.auto_pilot);
+        assert_eq!(response.sit_transform.sit_position.to_array(), [0.0, 0.0, 1.0]);
+        assert_eq!(
+            response.sit_transform.sit_rotation.to_array(),
+            [0.0, 0.0, 0.0, 1.0]
+        );
+        assert!(!response.sit_transform.force_mouselook);
+
+        // The seated block: the group-relative seat offset and the root as its
+        // parent. The legacy pose lifts the seat 0.05 below the target plus the
+        // 0.4 adjustment: 1.0 - 0.05 + 0.4 = 1.35 (3852-3866).
+        let AvatarPacket::Full(full) = &packets[1] else {
+            panic!("expected the seated block, got {:?}", packets[1]);
+        };
+        assert_eq!(full.parent, root_local);
+        assert_eq!(full.velocity, [0.0, 0.0, 0.0]);
+        for axis in 0..3 {
+            let expected = if axis == 2 { 1.35 } else { 0.0 };
+            assert!(
+                (full.position[axis] - expected).abs() < 1.0e-4,
+                "seat offset axis {axis}: {}",
+                full.position[axis]
+            );
+        }
+
+        // The seat state: the parent, the world position (the root plus the
+        // rotated offset, 814-818) and the claim on the part.
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert_eq!(
+            avatar.seat,
+            Some(crate::sit::ObjectSeat {
+                part: seat_uuid,
+                root_local,
+                offset: [0.0, 0.0, 1.35],
+            })
+        );
+        for axis in 0..3 {
+            let expected = [128.0, 128.0, 26.35][axis];
+            assert!(
+                (avatar.pose.position[axis] - expected).abs() < 1.0e-3,
+                "world position axis {axis}: {}",
+                avatar.pose.position[axis]
+            );
+        }
+        assert!(avatar.body.sits_on_object());
+        assert!(scene.sit_claims.contains_key(&seat_uuid));
+
+        // The viewer's `AgentSit` confirms a seat that already ran: `IsSitting`
+        // (3800) holds, so nothing more goes out.
+        apply(Inbound::AgentSit { agent }, &mut scene);
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "the confirmation after the seat sends nothing"
+        );
+    }
+
+    /// Q198a: a child agent that asks to sit gets the modal alert
+    /// (`SendCantSitBecauseChildAgentResponse`, 9511-9514) and seats nothing, as
+    /// `LLClientView.HandleAgentRequestSit` (9482-9486) and the scene handler's
+    /// own `IsChildAgent` check (3571-3572) both return before the seat.
+    #[test]
+    fn a_child_sit_request_alerts_and_seats_nothing() {
+        let seat_uuid = Uuid::from_u128(0x7198_0002);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7199);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+        apply(Inbound::Child {
+            agent,
+            child: true,
+        }, &mut scene);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the child alert only");
+        let AvatarPacket::Alert(text) = &packets[0] else {
+            panic!("expected the child alert, got {:?}", packets[0]);
+        };
+        assert_eq!(text, CANT_SIT_CHILD_AGENT);
+        assert!(
+            scene.presences.get(&agent).unwrap().seat.is_none(),
+            "a child seats nothing"
+        );
+    }
+
     /// Q615: the pay price answer rides the frame queue. `requestPayPrice`
     /// (667–680) answers a `RequestPayPrice` with the root part's pay price:
     /// the default five −2s, a priced part's values, or a child part's
