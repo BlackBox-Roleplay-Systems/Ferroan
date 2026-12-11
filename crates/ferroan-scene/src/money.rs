@@ -1290,6 +1290,44 @@ mod tests {
         );
     }
 
+    /// The blank-URI guard's whitespace set (184) at the characters that
+    /// decide it. .NET 10.0.14's `string.IsNullOrWhiteSpace` and Rust's
+    /// `char::is_whitespace` were measured character by character over the
+    /// candidates and return the same verdict for every one of them — exactly
+    /// the Unicode White_Space characters, with NUL, U+001C–U+001F, U+180E
+    /// and U+200B whitespace to neither;
+    /// [docs/found/Q709.md](../../../docs/found/Q709.md) carries the
+    /// measurement. A production server URI can never reach the interesting
+    /// end at all — `config.rs` rejects a whitespace `ExternalHostName` and
+    /// builds `http://{host}:{port}/`, so the URI is never wholly blank — but
+    /// the function is public and its guard mirrors the pin's for whatever it
+    /// is given.
+    #[test]
+    fn the_blank_uri_guard_matches_the_pins_whitespace_set() {
+        let features = SimulatorFeatures::new();
+        // Whitespace to both runtimes: the guard leaves the key alone, as
+        // `IsNullOrWhiteSpace` at 184 does.
+        for blank in [" ", "\t", "\u{a0}", "\u{2003}", "\u{3000}", " \u{a0}\t"] {
+            assert_eq!(
+                currency_base_uri(true, None, blank, &features),
+                None,
+                "{blank:?} is whitespace to both runtimes"
+            );
+        }
+        // Whitespace to neither, measured on both runtimes: a lone NUL is not
+        // blank, and it is one UTF-16 unit, so it is published exactly as it
+        // stands — `AppendEndSlash`'s length rule at the pin's 2808–2815
+        // keeps the slash off a one-character string. U+001C behaves the same.
+        assert_eq!(
+            currency_base_uri(true, None, "\u{0}", &features),
+            Some("\u{0}".to_owned())
+        );
+        assert_eq!(
+            currency_base_uri(true, None, "\u{1c}", &features),
+            Some("\u{1c}".to_owned())
+        );
+    }
+
     /// The quote's reply tree, spelled out once so a test above cannot agree
     /// with a wrong implementation by repeating it.
     fn quote_reply(amount: i32) -> CurrencyValue {
