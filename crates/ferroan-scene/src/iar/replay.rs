@@ -458,8 +458,10 @@ fn run_part_a(case: &Value, part_a: &Value, seed: &Seed, archive: &[u8], name: &
         other => panic!("{context}: option_exception is neither null nor a string: {other}"),
     }
     // The load-path resolution's exception, when one left the handler: the
-    // fixture's `type` is the pin's own exception type; the port surfaces
-    // one `SourceError` whose text is what the two share.
+    // fixture's `type` is the pin's own exception type, and the port surfaces
+    // one `SourceError` — the variant that shape maps to, whose text is what
+    // the two share. Both the type and the text are pinned; a variant raised
+    // from the wrong exception shape fails here, not only on a text mismatch.
     let escaped = part_a
         .get("escaped")
         .unwrap_or_else(|| panic!("{context}: escaped is missing"));
@@ -478,6 +480,19 @@ fn run_part_a(case: &Value, part_a: &Value, seed: &Seed, archive: &[u8], name: &
                 expected,
                 "{context}: the source error text differs"
             );
+            // One case records an escaped exception so far (`uri-http-404`);
+            // a type the mapping does not name fails the run instead of
+            // passing on the text alone, so a future recording cannot slip
+            // through an unmapped shape.
+            match text_field(&escaped["type"], &context) {
+                "System.Net.Http.HttpRequestException" => assert!(
+                    matches!(error, SourceError::HttpStatus { .. }),
+                    "{context}: the fixture records an HttpRequestException and the run raised {error:?}"
+                ),
+                other => panic!(
+                    "{context}: the fixture records an escaped {other}, which the port's mapping does not name"
+                ),
+            }
         }
         other => panic!("{context}: escaped is neither null nor an object: {other}"),
     }
