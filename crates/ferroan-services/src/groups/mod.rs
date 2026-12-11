@@ -50,9 +50,11 @@
 //! The writes (`PUTGROUP`, `ADDAGENTTOGROUP`, `PUTROLE`, `BAN`, …) are
 //! P1.10e (Q33e): the eleven write methods join `service.rs`, the eleven
 //! handlers their dispatcher joins, and the powers the write paths'
-//! permission tests name join `rules.rs`. The dispatcher's remaining
-//! unknown methods still answer as it answers any method it does not
-//! know.
+//! permission tests name join `rules.rs`. The `BAN` split carries one bound
+//! the pin has none of — `groups.ban-entries` counts the entries and refuses
+//! past 4,096, because the body bound caps bytes and not the store statements
+//! each entry runs. The dispatcher's remaining unknown methods still answer
+//! as it answers any method it does not know.
 
 mod http;
 mod model;
@@ -68,7 +70,7 @@ mod store;
 mod tests;
 mod wire;
 
-pub use http::{GroupsHttp, BAN_ENTRIES, QUERY_BYTES, REQUEST_BYTES};
+pub use http::{BAN_ENTRIES, GroupsHttp, QUERY_BYTES, REQUEST_BYTES};
 pub use model::{
     BATCH_SIZE, BanData, DEFAULT_REALM, GroupData, InvitationData, MembershipData, NoticeData,
     OLD_ROWS_SECONDS, PrincipalData, RoleData, RoleMembershipData, TABLES, Table, escape_like,

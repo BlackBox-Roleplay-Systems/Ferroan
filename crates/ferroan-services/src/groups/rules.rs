@@ -70,11 +70,17 @@ pub const MEMBER_VISIBLE: u64 = 1 << 47;
 /// pin's; `docs/found/Q33d.md` measures the `1 << 50` mutation red on it.
 pub const GROUP_BAN_ACCESS: u64 = 1 << 51;
 
-// The bits the write paths of Q33e name, read out of the same assembly dump the
-// two above came from (`docs/found/Q33e.md` records the run). Each is pinned
-// end to end by the recorded steps that turn it on: the seed's own masks and
-// the roles `PUTROLE` creates carry the values below, and a reply or a stored
-// row that moves with a one-bit mutation goes red.
+// The bits the write paths of Q33e name, read out of the same assembly dump
+// the two above came from; `docs/found/Q33e.md` records the run and the enum.
+// Each is pinned end to end by a recorded step that turns it on for an actor
+// who does not hold every power: the seed's Everyone mask carries
+// ChangeOptions, the ejectors' 4 carries Eject, the mentor's 192 carries
+// RoleProperties and AssignMemberLimited, and the powers actor's one role —
+// its Powers exactly the eight bits below and none other — carries those
+// eight, one success per bit. The campaign that measured it mutates each of
+// the twelve below and the two above to `1 << 60`, a bit no stored mask, no
+// powers set and no actor holds, and reruns the replay: all fourteen go red,
+// each on a named step, and `docs/found/Q33e.md` carries the verdicts.
 
 /// OpenMetaverse `GroupPowers.Invite`, bit 1: "Invite new residents".
 pub const INVITE: u64 = 1 << 1;
