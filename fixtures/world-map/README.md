@@ -54,7 +54,7 @@ field the copy reads cannot be mistaken for a field the port invented.
   The two `nbsp` rows carry a leading U+00A0 in `locX` and in `access`:
   `Convert.ToInt32` and `Convert.ToByte` trim U+0009 through U+000D and U+0020
   and no more, measured over seventeen code points in
-  [Q568](../found/Q568.md), so a Unicode space is a throw here and a plain
+  [Q568](../../docs/found/Q568.md), so a Unicode space is a throw here and a plain
   `str::trim` would read the cell.
 
 `packets` — 19 `SendMapBlock` calls, each with the blocks it was given and the
