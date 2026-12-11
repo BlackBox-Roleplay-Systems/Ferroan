@@ -447,7 +447,9 @@ async fn a_document_the_dispatch_refuses_is_a_404() {
 /// value shape in Q568's `parse_value`, and that row measured the same
 /// `Library/xmlrpc.dll` and left its typing unchanged; this test turns red when
 /// someone changes that, which is the point of pinning a departure.
-/// [docs/found/Q709.md](../../../docs/found/Q709.md) records it.
+/// [D194](../../../docs/DECISIONS.md) records the divergence and the row that
+/// owns the parser fix; [docs/found/Q709.md](../../../docs/found/Q709.md) carries
+/// the measurement.
 #[tokio::test]
 async fn an_unparsable_i4_answers_a_quote_where_the_pin_refuses_the_document() {
     let (base, _server) = serve(true).await;

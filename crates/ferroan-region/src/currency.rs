@@ -192,7 +192,8 @@ async fn handle(uri: axum::http::Uri, request: Request) -> Response {
     // where the pin answers 404. The fix is a distinct value shape in Q568's
     // `parse_value`, which that row left unchanged, so the divergence is pinned by
     // `an_unparsable_i4_answers_a_quote_where_the_pin_refuses_the_document` and
-    // recorded in [docs/found/Q709.md](../../../docs/found/Q709.md).
+    // recorded in [D194](../../../docs/DECISIONS.md) and
+    // [docs/found/Q709.md](../../../docs/found/Q709.md).
     if call.param.as_ref().is_some_and(|members| {
         members.iter().any(|(_, value)| {
             matches!(value, XmlValue::Number(number) if i32::try_from(*number).is_err())
