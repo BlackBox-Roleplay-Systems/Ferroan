@@ -113,10 +113,11 @@
 //! own is empty, built from the option and the creator's name. Neither option
 //! reaches anything else in the document.
 //!
-//! The original format has no option-aware form. `ToOriginalXmlFormat` takes no
-//! options dictionary at any of its three overloads, so nothing on the pin's
-//! side reads the two options in that shape, and `ArchiveWriteRequest.Save`
-//! writes an `objects/` member as XML2 at 624.
+//! The original format has no option-aware form. `ToOriginalXmlFormat` takes
+//! no options dictionary at any of its five declarations — 164, 175, 193, 198
+//! and the private implementation at 223 — so nothing on the pin's side reads
+//! the two options in that shape, and `ArchiveWriteRequest.Save` writes an
+//! `objects/` member as XML2 at 624.
 
 #[path = "xml_float.rs"]
 mod xml_float;
