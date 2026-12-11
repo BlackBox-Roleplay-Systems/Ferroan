@@ -36,6 +36,9 @@
 //   OsGroupsRole.cs, OsGroupsRolemembership.cs, OsGroupsPrincipal.cs,
 //   OsGroupsInvite.cs and OsGroupsNotice.cs, for the DTO shapes and the
 //   column sets of the eight os_groups_Store tables
+//   Source/OpenSim.Framework/Util.cs (ParseUniversalUserIdentifier 4333-4340),
+//   for the Hypergrid identifier's head `is_banned`, `find_invitation` and
+//   `same_invitee` read
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The MPL-2.0 parts remain available under MPL-2.0 as part of Ferroan's
 // MIT-licensed work.
