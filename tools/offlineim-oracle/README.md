@@ -20,7 +20,9 @@ differs is the store, which `cross` compares instead;
 and compares the rows each side reads after every write. That is what measures
 TB258 — PostgreSQL replaces a second message from one sender to one recipient and
 SQLite and MySQL add one — rather than asserting a row count from either
-implementation alone. It needs `FERROAN_OFFLINEIM_ORACLE`,
+implementation alone. It calls the `deleteold` mode per backend as well, so the
+two-week expiry runs against live MySQL and PostgreSQL rows on the pinned
+connector and on the port, and not on SQLite alone. It needs `FERROAN_OFFLINEIM_ORACLE`,
 `FERROAN_OFFLINEIM_CROSS=1`, `FERROAN_MYSQL_URL` and `FERROAN_POSTGRES_URL`, and
 takes `FERROAN_OFFLINEIM_ADO_MYSQL` and `FERROAN_OFFLINEIM_ADO_POSTGRES` for the
 two SQL legs; the SQLite leg runs on the oracle alone. Those strings are not
