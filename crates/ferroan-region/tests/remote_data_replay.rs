@@ -1237,7 +1237,7 @@ fn the_refusal_shout_cuts_at_1023_utf16_units() {
     // 29 command characters + 22 destination characters + 972 "a"
     // characters: the cut ends the shout at 1023, inside the run.
     let mut want = b"llSendRemoteData: Request to http://127.0.0.1:9100/".to_vec();
-    want.extend(std::iter::repeat(b'a').take(972));
+    want.extend(std::iter::repeat_n(b'a', 972));
     assert_eq!(
         all.texts(DEBUG_CHANNEL),
         vec![want],
@@ -1322,7 +1322,7 @@ fn the_refusal_shout_replaces_a_cut_high_surrogate_with_the_replacement() {
     // The 1022 units before the high half stay as the script wrote them,
     // and the half itself rides as the encoder's replacement character.
     let mut want = b"llSendRemoteData: Request to http://127.0.0.1:9100/".to_vec();
-    want.extend(std::iter::repeat(b'a').take(971));
+    want.extend(std::iter::repeat_n(b'a', 971));
     want.extend_from_slice(&[0xef, 0xbf, 0xbd]);
     assert_eq!(
         all.texts(DEBUG_CHANNEL),
