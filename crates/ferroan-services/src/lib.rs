@@ -5,9 +5,10 @@
 //! service (including user aliases), authentication, the grid-user service,
 //! the friends and mute-list services, the Null, MySQL and PostgreSQL Presence
 //! stores, the agent preferences service, the raw avatar service, the offline
-//! IM service, the viewer bake read, the Groups V2 store on SQLite, the Null,
-//! MySQL and PostgreSQL regions stores, the grid service, and the inventory
-//! service reads and their `POST /xinventory` forms on SQLite.
+//! IM service, the viewer
+//! bake read, the Groups V2 store on SQLite, the Null, MySQL and PostgreSQL
+//! regions stores, the grid service, the SQLite profiles store, and the
+//! inventory service reads and their `POST /xinventory` forms on SQLite.
 //!
 //! `ferroan-robust` serves a service when its ini section is present.
 //! The inventory service writes and the other Robust services are later work;
@@ -41,6 +42,7 @@ pub mod login;
 pub mod mutelist;
 pub mod offlineim;
 pub mod presence;
+pub mod profiles;
 pub mod regions;
 mod request_query;
 
