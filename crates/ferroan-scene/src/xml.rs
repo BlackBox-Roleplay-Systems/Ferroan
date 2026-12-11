@@ -2609,8 +2609,9 @@ mod tests {
                 .get("home")
                 .and_then(|value| value.as_str())
                 .map(str::to_owned);
+            let has_home = home.is_some();
             saw_wipe |= wipe;
-            saw_home |= home.is_some();
+            saw_home |= has_home;
 
             let case_handle = case["region_handle"].as_u64().unwrap();
             assert_eq!(
@@ -2670,6 +2671,34 @@ mod tests {
                         "{name}: {element} is not the zero id the pin wrote"
                     );
                 }
+            }
+            if has_home {
+                // Not vacuous: the recorded part carries no stored `CreatorData`,
+                // so the pin's home branch had to build the element, and the
+                // expected document holds one the plain document does not. A part
+                // carrying stored data would have the pin write it in the plain
+                // document too — `SOPToXml2` 1652 tests `IsNullOrEmpty` before
+                // the `home` branch — and every comparison for this case would
+                // pass without testing the branch the `-home` half of this row
+                // exists for. The oracle records the stored value per case, and
+                // all four recorded the empty string.
+                let stored = case["creator_data"].as_str().unwrap();
+                assert!(
+                    stored.is_empty(),
+                    "{name}: the recorded part carries stored creator data \
+                     {stored:?}, so this home case compares a stored element \
+                     and proves nothing about the built one"
+                );
+                assert!(
+                    expected.contains("<CreatorData>"),
+                    "{name}: the pin's home document holds no CreatorData \
+                     element"
+                );
+                assert!(
+                    !plain.contains("<CreatorData>"),
+                    "{name}: the plain document holds a CreatorData element, \
+                     so no home case can show the built one"
+                );
             }
         }
         assert!(saw_wipe, "no recorded case sets wipe-owners");
