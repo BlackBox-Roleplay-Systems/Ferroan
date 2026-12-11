@@ -538,7 +538,9 @@ fn write_item(out: &mut Out, item: &InventoryItem, write: &Write<'_>) {
     out.display("Flags", item.flags);
     // `SceneObjectSerializer.cs` 1920, 1928 and 1934. `OwnerChanged` at 1944 is
     // `!wipe-owners && item.OwnerChanged`; this model keeps no `OwnerChanged`,
-    // so the writer answers false and the published form is the pin's.
+    // so the writer answers false and the published form is the pin's. The
+    // divergence is recorded as [D207](../../../docs/DECISIONS.md), which keeps
+    // the constant until the model row gives `InventoryItem` the field.
     out.uuid("GroupID", wipe_owner(write.options, item.group_id));
     out.display("GroupPermissions", item.group_permissions);
     out.display("InvType", item.inv_type);
