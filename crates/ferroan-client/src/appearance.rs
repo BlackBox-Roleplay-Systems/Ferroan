@@ -354,7 +354,10 @@ mod tests {
             position: [130.0, 128.0, 22.0],
             velocity: [2.0, 0.5, 0.0],
             rotation: [0.0, 0.0, -0.6, -0.8],
-            parent: 0,
+            // A seated avatar's block carries the linkset root's local id as
+            // its parent (`CreateAvatarUpdateBlock` 7537-7541); the standing
+            // `still` above keeps 0 and equals the arrival block.
+            parent: 5,
         };
         let update = wire.live_update(99, &moving, 1.0);
         let blob = &update.object_data[0].object_data;
@@ -366,6 +369,9 @@ mod tests {
         // A negative W flips the packed axes.
         assert_eq!(&blob[60..64], &0.6f32.to_le_bytes());
         assert_eq!(&blob[64..76], &[0u8; 12]);
+        // The parent follows the object data: dropping the assignment would
+        // leave the default 0 here and this line red.
+        assert_eq!(update.object_data[0].parent_id, 5);
     }
 
     #[test]

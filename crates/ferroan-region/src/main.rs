@@ -7137,6 +7137,55 @@ mod tests {
         });
     }
 
+    /// Q198a: the seated parent rides the bridge. A full update whose
+    /// `AvatarFull.parent` is a linkset root's local id reaches the wire
+    /// block's `ParentID` field (`CreateAvatarUpdateBlock` 7537-7541) through
+    /// `take_avatar_packets`: dropping the `parent: full.parent` copy would
+    /// leave the block's default 0 and this test red.
+    #[test]
+    fn the_seated_parent_rides_the_bridge_into_the_block() {
+        let feed = Arc::new(ferroan_scene::terse::ViewerFeed::new(
+            ferroan_scene::terse::AvatarBoard::default(),
+        ));
+        let look = ferroan_scene::AvatarLook {
+            first_name: "Seated".to_string(),
+            last_name: "Resident".to_string(),
+            title: String::new(),
+            visual_params: vec![7, 8],
+            texture: vec![1; 64],
+            height: 1.9,
+            hover: 0.0,
+        };
+        feed.send_avatar_packet(ferroan_scene::AvatarPacket::Full(
+            ferroan_scene::AvatarFull {
+                agent: Uuid::from_u128(90),
+                local_id: 77,
+                look: Arc::new(look),
+                collision_plane: [0.0, 0.0, 0.0, 1.0],
+                // A seated block's position is the group-relative seat offset.
+                position: [0.0, 0.0, 1.05],
+                velocity: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                parent: 5,
+            },
+        ));
+        let scene_feed = SceneFeed {
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            viewer_objects_cache: false,
+            viewer: Uuid::from_u128(91),
+            feed,
+            region_handle: 77,
+            events: None,
+        };
+        let packets = scene_feed.take_avatar_packets(1);
+        assert_eq!(packets.len(), 1);
+        let ferroan_client::AvatarPacket::Full(update) = &packets[0] else {
+            panic!("the full update comes through, got {:?}", packets[0]);
+        };
+        assert_eq!(update.object_data[0].parent_id, 5);
+    }
+
     fn override_list(faces: &[(u8, &str)]) -> ferroan_scene::RenderMaterials {
         ferroan_scene::RenderMaterials {
             overrides: Some(
