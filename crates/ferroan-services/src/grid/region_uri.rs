@@ -599,12 +599,13 @@ fn flush_run(out: &mut Vec<u8>, run: &[u8], original: &[u8]) {
 }
 
 /// `string.IsNullOrWhiteSpace` (109): the empty string, or every character
-/// Unicode whitespace. `char.IsWhiteSpace` on .NET also counts 0x1C–0x1F.
+/// Unicode whitespace. A probe on .NET 10.0.15, the runtime the grid's
+/// recording names, answers false for U+001B to U+001F, U+007F, U+200B and
+/// NUL and true for U+0020, U+0085, U+00A0 and U+3000: the runtime's
+/// whitespace set is the Unicode `White_Space` property itself, and Rust's
+/// `char::is_whitespace` tests that property.
 fn is_null_or_whitespace(text: &str) -> bool {
-    text.is_empty()
-        || text
-            .chars()
-            .all(|c| c.is_whitespace() || matches!(c as u32, 0x001C..=0x001F))
+    text.is_empty() || text.chars().all(|c| c.is_whitespace())
 }
 
 /// A parsed `RegionURI`. The fields are public because the pin's are, and the
@@ -1152,6 +1153,18 @@ mod tests {
         assert!(is_null_or_whitespace("\u{3000}"));
         assert!(!is_null_or_whitespace(" a "));
         assert!(!is_null_or_whitespace("a"));
+        // Probed on .NET 10.0.15: the controls below answer false to the
+        // runtime's whitespace set, so they are not whitespace here either,
+        // alone or beside a letter, and U+0085 is.
+        assert!(is_null_or_whitespace("\u{85}"));
+        assert!(!is_null_or_whitespace("\u{1B}"));
+        assert!(!is_null_or_whitespace("\u{1C}"));
+        assert!(!is_null_or_whitespace("\u{1F}"));
+        assert!(!is_null_or_whitespace("\u{7F}"));
+        assert!(!is_null_or_whitespace("\u{200B}"));
+        assert!(!is_null_or_whitespace("\0"));
+        assert!(!is_null_or_whitespace("a\u{1C}"));
+        assert!(!is_null_or_whitespace("\u{1C}a"));
     }
 
     /// The Z scan's sign read (360 and 449) runs off the end of the window on a
