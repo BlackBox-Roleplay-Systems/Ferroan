@@ -24,6 +24,7 @@ using System.Text.Json.Nodes;
 using OpenMetaverse;
 using OpenSim.Framework.Servers.HttpServer;
 using OpenSim.Services.Connectors;
+using OpenSim.Services.Interfaces;
 
 static class ReplyCases
 {
@@ -34,6 +35,7 @@ static class ReplyCases
     const string First = "66666666-6666-4666-8666-666666666666";
     const string Second = "77777777-7777-4777-8777-777777777777";
     const string Third = "88888888-8888-4888-8888-888888888888";
+    const string Logo = "55555555-5555-4555-8555-555555555555";
 
     /// <summary>
     /// A loopback `/experience` handler that answers every call with the one
@@ -246,6 +248,20 @@ static class ReplyCases
                 Document(("id_0", Third + "\t"), ("id_1", First)),
                 () => connector.GetExperiencesForGroups([Uuid(GroupA)]));
 
+            // The two info reads take the same constructor rule, through
+            // ExperienceInfo's dictionary constructor (IExperienceService.cs
+            // 71, 73, 75 and 81), which the pin's served handler also calls on
+            // a request dictionary (ExperienceServerPostHandler.cs 281). A
+            // tail in an id field is read through here as it is in the three
+            // id reads, and the fields the document leaves out keep the
+            // constructor's defaults on both sides.
+            Case("infos tail", "getexperienceinfos", Ids(First),
+                InfosDocument((First + ";http://grid/;Name", "Tailed")),
+                () => connector.GetExperienceInfos([Uuid(First)]));
+            Case("info write tail", "updateexperienceinfo", InfoJson(Info(First)),
+                InfoReplyDocument(Second + "\n"),
+                () => connector.UpdateExperienceInfo(Info(First)));
+
             var document = new JsonObject { ["pin"] = pin, ["backend"] = "loopback", ["cases"] = cases };
             return Steps.Finish(action, path, "experience-reply", document, cases.Count, "loopback");
         }
@@ -273,6 +289,68 @@ static class ReplyCases
         return builder.Append("</ServerResponse>").ToString();
     }
 
+    /// <summary>
+    /// A `getexperienceinfos` reply: one `type="List"` element per info, the
+    /// shape `ServerUtils.ScanXmlResponse` reads as a nested dictionary
+    /// (460–493) and the shape the pinned service writes.
+    /// </summary>
+    static string InfosDocument(params (string PublicId, string Name)[] entries)
+    {
+        var builder = new StringBuilder("<?xml version=\"1.0\"?><ServerResponse>");
+        for (int index = 0; index < entries.Length; index++)
+        {
+            builder.Append("<experience_").Append(index).Append(" type=\"List\">");
+            builder.Append("<public_id>").Append(entries[index].PublicId).Append("</public_id>");
+            builder.Append("<name>").Append(entries[index].Name).Append("</name>");
+            builder.Append("</experience_").Append(index).Append('>');
+        }
+        return builder.Append("</ServerResponse>").ToString();
+    }
+
+    /// <summary>
+    /// An `updateexperienceinfo` reply: the whole document is the info
+    /// (ExperienceServicesConnector.cs 226), so it is flat.
+    /// </summary>
+    static string InfoReplyDocument(string publicId) =>
+        "<?xml version=\"1.0\"?><ServerResponse>"
+        + "<public_id>" + publicId + "</public_id>"
+        + "<name>Tailed</name>"
+        + "<properties>4</properties>"
+        + "<maturity>13</maturity>"
+        + "</ServerResponse>";
+
+    static ExperienceInfo Info(string id) => new()
+    {
+        public_id = Uuid(id),
+        owner_id = Uuid(AgentA),
+        group_id = Uuid(GroupA),
+        name = "Fixture Quest",
+        description = "A fixture",
+        logo = Uuid(Logo),
+        marketplace = "",
+        slurl = "secondlife://grid/region",
+        properties = 4,
+        maturity = 13,
+    };
+
+    /// <summary>The info's own ten fields, as its input and its answer both read.</summary>
+    static JsonObject InfoJson(ExperienceInfo info) => new()
+    {
+        ["public_id"] = info.public_id.ToString(),
+        ["owner_id"] = info.owner_id.ToString(),
+        ["group_id"] = info.group_id.ToString(),
+        ["name"] = info.name,
+        ["description"] = info.description,
+        ["logo"] = info.logo.ToString(),
+        ["marketplace"] = info.marketplace,
+        ["slurl"] = info.slurl,
+        ["properties"] = info.properties,
+        ["maturity"] = info.maturity,
+    };
+
+    static JsonObject Ids(params string[] ids) =>
+        new() { ["experiences"] = new JsonArray(ids.Select(id => (JsonNode)id).ToArray()) };
+
     static JsonObject AgentInput(string agent) => new() { ["agent_id"] = agent };
 
     static JsonObject GroupInput(string group) => new() { ["group_id"] = group };
@@ -288,6 +366,10 @@ static class ReplyCases
             .Select(pair => (JsonNode)new JsonArray { pair.Key.ToString(), pair.Value })
             .ToArray()),
         UUID[] ids => new JsonArray(ids.Select(id => (JsonNode)id.ToString()).ToArray()),
+        ExperienceInfo[] infos => new JsonArray(infos
+            .Select(info => (JsonNode)InfoJson(info))
+            .ToArray()),
+        ExperienceInfo info => InfoJson(info),
         bool answer => answer,
         _ => throw new InvalidOperationException(
             "unrecorded connector answer " + value.GetType().FullName),

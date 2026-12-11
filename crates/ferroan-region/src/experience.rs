@@ -943,7 +943,7 @@ mod tests {
     async fn the_hand_made_replies_pin_the_three_parse_rules() {
         let fixture = replies_fixture();
         let cases = fixture["cases"].as_array().expect("the cases");
-        assert_eq!(cases.len(), 25, "the recorded case count");
+        assert_eq!(cases.len(), 27, "the recorded case count");
         let (stub, port, task) = Stub::spawn().await;
         let client = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
             .await
