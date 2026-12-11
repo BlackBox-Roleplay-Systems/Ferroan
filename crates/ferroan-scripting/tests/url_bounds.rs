@@ -3,7 +3,8 @@
 
 //! The engine's URL queue paths under pressure (P4.F3.9, Q373): the
 //! queue's depth, the answer buffers' refusal, the state change's clear,
-//! and the release argument the pin's lookup miss no-ops.
+//! the release argument the pin's lookup miss no-ops, and the key type the
+//! three calls hand the script.
 //!
 //! The recording replay (`crates/ferroan-region/tests/url_calls.rs`)
 //! proves the bridge against the pin's six module states, and no recorded
@@ -438,3 +439,120 @@ fn a_release_argument_that_is_not_text_reaches_the_module_and_no_ops() {
         vec!["\u{FFFD}\u{FFFD}\u{FFFD}".to_owned()]
     );
 }
+
+/// The three keys the URL calls hand the script are LSL keys, not strings:
+/// the pin's compiler reads a key in a condition through `lsl.is_key_truthy`
+/// (`Compiler/src/LSLCompiler.cpp` 228-231, 924-929), which typeerrors for
+/// anything that is not uuid userdata (`VM/src/llsl.cpp` 909-913), and the
+/// pin's own calls answer a key — `UUID.Zero.ToString()` without the module
+/// and the drawn code with it (`LSLSystemAPI.cs` 15393-15413). A plain
+/// string would fault `if (k)`, and a key global would carry a string into
+/// the state snapshot. The granted code is truthy, the `http_request` id
+/// argument is truthy, and the key in a list reports `TYPE_KEY` — 4, the
+/// engine's `builtins.txt` 1535 and `LST_KEY` (`VM/include/llsl.h` 11) —
+/// through the pin's `llGetListEntryType` (`LSLSystemAPI.cs` 16119-16134:
+/// a UUID element is TYPE_KEY).
+#[test]
+fn the_url_keys_are_keys_not_strings() {
+    let mut thread = ScriptThread::start().expect("the script thread starts");
+    let item = Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00C1);
+    let (sink, notes) = channel_sink();
+    let host = Arc::new(FixedHost {
+        body: "http://localhost:8080/lslhttp/37333733-0000-4000-8000-000000000001/".to_owned(),
+    });
+    let source = r#"default {
+        state_entry() {
+            key k = llRequestURL();
+            if (k) {
+                llSay(0, "granted");
+            } else {
+                llSay(0, "falsy");
+            }
+            llSay(0, (string)(llGetListEntryType([k], 0) == TYPE_KEY));
+        }
+        http_request(key id, string status, string body) {
+            if (id) {
+                llSay(0, "id-truthy");
+            } else {
+                llSay(0, "id-falsy");
+            }
+        }
+    }"#;
+    let start = thread
+        .region_start(
+            item,
+            Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00A4),
+            source.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            Some(host),
+        )
+        .expect("the start is admitted");
+    assert!(start.ran_state_entry, "the handler ran");
+    assert!(start.finished, "the session finished within its drive");
+
+    let says = says_then_settle(&notes, 3);
+    thread.stop().expect("the thread stops");
+
+    assert_eq!(
+        &says[0].message,
+        b"granted",
+        "the granted code was not truthy"
+    );
+    assert_eq!(
+        &says[1].message, b"1", "the key in a list was not TYPE_KEY"
+    );
+    assert_eq!(
+        &says[2].message, b"id-truthy", "the post's id argument was not truthy"
+    );
+}
+
+/// The no-module answer is the pin's NULL_KEY as a key: falsy in a
+/// condition — `lsl_is_key_truthy` validates the UUID and the zero UUID is
+/// not valid (`VM/src/llsl.cpp` 909-925) — and still a key in a list. The
+/// bridge is absent, the path the pin's `urlMod == null` branch takes
+/// (`LSLSystemAPI.cs` 15397-15399).
+#[test]
+fn the_no_module_null_key_is_a_falsy_key() {
+    let mut thread = ScriptThread::start().expect("the script thread starts");
+    let item = Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00C2);
+    let (sink, notes) = channel_sink();
+    let source = r#"default {
+        state_entry() {
+            key k = llRequestURL();
+            if (k) {
+                llSay(0, "granted");
+            } else {
+                llSay(0, "falsy");
+            }
+            llSay(0, (string)(llGetListEntryType([k], 0) == TYPE_KEY));
+        }
+    }"#;
+    let start = thread
+        .region_start(
+            item,
+            Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00A4),
+            source.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            None,
+        )
+        .expect("the start is admitted");
+    assert!(start.ran_state_entry, "the handler ran");
+    assert!(start.finished, "the session finished within its drive");
+
+    let says = says_then_settle(&notes, 2);
+    thread.stop().expect("the thread stops");
+
+    assert_eq!(
+        &says[0].message, b"falsy", "the no-module NULL_KEY was truthy"
+    );
+    assert_eq!(
+        &says[1].message, b"1", "the NULL_KEY in a list was not TYPE_KEY"
+    );
+}
+

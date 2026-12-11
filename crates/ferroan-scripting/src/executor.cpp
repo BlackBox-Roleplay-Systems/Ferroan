@@ -2829,8 +2829,13 @@ int url_request(lua_State *L, int secure) {
     }
     if (record->bridge.user == nullptr) {
         // The missing module: UUID.Zero.ToString(), and no post — the pin
-        // returns before the module could post (15397-15399).
-        lua_pushlstring(L, kUrlNullKey, sizeof(kUrlNullKey) - 1);
+        // returns before the module could post (15397-15399). The key
+        // crosses as the engine's uuid value, the declared type (builtins
+        // `key llRequestURL()`): a plain string would fault the compiler's
+        // key-in-condition rule — `lsl.is_key_truthy` typeerrors for
+        // anything that is not uuid userdata — and carry a string into a
+        // key global's state snapshot.
+        luaSL_pushuuidstring(L, kUrlNullKey);
         return 1;
     }
     char code[FERROAN_URL_CODE_BYTES];
@@ -2848,7 +2853,11 @@ int url_request(lua_State *L, int secure) {
         luaL_error(L, "url module refused the request: %s", err);
     }
     url_event_push(*record, code, status, body, body_len);
-    lua_pushlstring(L, code, strlen(code));
+    // The granted key crosses as the engine's uuid value, as the no-module
+    // answer above does: the call's declared type is `key`, and the value
+    // the script holds must be one for the condition, list and snapshot
+    // rules that read a key.
+    luaSL_pushuuidstring(L, code);
     return 1;
 }
 
@@ -2933,7 +2942,11 @@ int ll_release_url(lua_State *L) {
 // denial reason. The handler's three parameters read them off the stack.
 void push_url_event(lua_State *handler, void *ctx) {
     const PendingUrlEvent *event = static_cast<const PendingUrlEvent *>(ctx);
-    lua_pushlstring(handler, event->code.c_str(), event->code.size());
+    // The id crosses as the engine's uuid value, as the two requests'
+    // returns do: the handler's declared parameter is `key request_id`
+    // (builtins 1646), and `if (id)` reads it through the compiler's
+    // key-in-condition rule. The status and the body are strings.
+    luaSL_pushuuidlstring(handler, event->code.c_str(), event->code.size());
     lua_pushlstring(handler, event->status.c_str(), event->status.size());
     lua_pushlstring(handler, event->body.c_str(), event->body.size());
 }
