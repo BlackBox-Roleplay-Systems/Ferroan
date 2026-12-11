@@ -16098,6 +16098,7 @@ mod tests {
             "create-outfit-used",
             "create-outfit-empty-and-missing",
             "create-outfit-other-owner",
+            "create-child-owner-service",
             "create-child-owner-no-service",
             "create-owner-absent",
             "create-no-scene",

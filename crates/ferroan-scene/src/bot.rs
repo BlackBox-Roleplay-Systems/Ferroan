@@ -267,9 +267,17 @@ impl OutfitStore {
 /// (`BotManager.cs` 144–151).
 #[derive(Clone, Debug, Default)]
 pub struct BotSession {
-    /// `m_bots` (144), by bot id. The pin's count is bounded by the NPC cap the
-    /// create door's `CreateNPC` enforces (`NPCModule.cs` 162–166), so a record
-    /// cannot outgrow the region's root-presence cap.
+    /// `m_bots` (144), by bot id. A *create* is bounded — the door's
+    /// `CreateNPC` refuses at the cap (`NPCModule.cs` 162–166) and the count it
+    /// reads is every root presence — but a *record* is not retired by a delete:
+    /// the pin's two removals are `RemoveBot` (570) and `RemoveRegion` (244), and
+    /// `NPCModule.DeleteNPC` (417–449) touches `m_avatars` alone. So a bot deleted
+    /// through the NPC door keeps its record, `IsBot` still answers true for it
+    /// and the cap no longer counts it, and repeated create-then-delete cycles
+    /// grow the map without bound. Ferroan reproduces that rather than bounding
+    /// it, because a Ferroan-only cap would refuse a create the pin admits and
+    /// dropping the record on the NPC door would change what `IsBot` answers;
+    /// `docs/found/Q631.md` and TB332 record it.
     bots: HashMap<Uuid, BotRecord>,
     /// The two outfit maps (145–151).
     outfits: OutfitStore,
