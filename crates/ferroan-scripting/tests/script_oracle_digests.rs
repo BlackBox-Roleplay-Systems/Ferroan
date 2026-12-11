@@ -52,17 +52,19 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The twenty-two sets the oracle records. The digests split at eleven
+    // The twenty-three sets the oracle records. The digests split at eleven
     // (Q432; timers landed with Q258 before the split), and Q337's `vec` and
     // Q360's three `json*` sets joined before this test was carried onto main;
     // Q361's `json-set` joined with that merge, Q339's `rot` with the next,
     // Q418's `ossl` with merge round 7, Q260's `sensors` and Q363's
-    // `listmatch` with merges, Q343's `hash` with this one, and Q357's `sort`
-    // on its own branch, so the floor is twenty-two. The count is the
-    // directory's own and not a remembered one: the floor main carried was
-    // nineteen against the twenty its own tree holds. A set is only ever
+    // `listmatch` with merges, Q343's `hash` with this one, Q357's `sort` on
+    // its own branch, and Q270's `service` with the merge that joined the two,
+    // so the floor is twenty-three. The count is the directory's own and not a
+    // remembered one, and a merge is where the two come apart: `origin/main`
+    // holds twenty-two sets against a floor of twenty-one, so a floor carried
+    // through unchanged would let a digest go missing unseen. A set is only ever
     // added, so fewer means a digest went missing.
-    assert!(sets >= 22, "found {sets} recording sets");
+    assert!(sets >= 23, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
