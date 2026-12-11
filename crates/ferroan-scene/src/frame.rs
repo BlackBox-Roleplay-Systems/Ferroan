@@ -14055,7 +14055,7 @@ mod tests {
         ));
         assert!(!scene.presences.contains_key(&first));
         assert!(
-            scene.sit_claims.get(&seat_uuid).is_none(),
+            !scene.sit_claims.contains_key(&seat_uuid),
             "the departure evicts the claim with the presence (D203)"
         );
 
@@ -14451,7 +14451,12 @@ mod tests {
         part.shape.scale = [1.0, 1.0, 1.0];
         part.sit_target_position = [0.0, 0.0, 1.0];
         // 90° pitch: X survives the block only while the seat holds it.
-        part.sit_target_rotation = [0.7071, 0.0, 0.0, 0.7071];
+        part.sit_target_rotation = [
+            std::f32::consts::FRAC_1_SQRT_2,
+            0.0,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ];
         part.sit_target_active = true;
         part.sit_active_range = 0.0;
         let group = crate::ObjectGroup {
@@ -14494,7 +14499,12 @@ mod tests {
         let AvatarPacket::Full(full) = &packets[1] else {
             panic!("expected the seated block, got {:?}", packets[1]);
         };
-        for (value, expected) in full.rotation.iter().zip([0.7071, 0.0, 0.0, 0.7071]) {
+        for (value, expected) in full.rotation.iter().zip([
+            std::f32::consts::FRAC_1_SQRT_2,
+            0.0,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ]) {
             assert!(
                 (value - expected).abs() < 1.0e-4,
                 "the seated block keeps the seat tilt, {value}, expected {expected}"
@@ -14738,11 +14748,11 @@ mod tests {
     /// Q198a: the engine seat on a rotated root tracks the position the
     /// pin's seated getter derives. The pin's `HandleAgentSit` engine branch
     /// keeps the group-relative offset (`m_pos -= part.GroupPosition`,
-    /// 3919-3920) and its getter returns `rootPart.AbsolutePosition + (m_pos
-    /// * rootPart.GetWorldRotation())` (786-822), so the tracked world
-    /// position is the offset turned by the root's rotation — not the raw
-    /// fallback point `SendSitResponse` composed (3492, 3516). A 90° yaw
-    /// root with a 1 m east click offset tracks 1 m north; the
+    /// 3919-3920), and its seated `AbsolutePosition` getter (786-822) returns
+    /// the root's position plus that offset turned by the root's world
+    /// rotation, so the tracked world position is the turned offset — not
+    /// the raw fallback point `SendSitResponse` composed (3492, 3516). A
+    /// 90° yaw root with a 1 m east click offset tracks 1 m north; the
     /// identity-rotation capture cannot tell the two apart, the identity
     /// turn leaving both unchanged.
     #[test]
