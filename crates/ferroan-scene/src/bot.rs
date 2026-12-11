@@ -382,9 +382,17 @@ pub(crate) fn outfit_name_within_bound(outfit_name: &str, route: &str) -> bool {
     true
 }
 
-/// The empty appearance `CreateBotIn` 525–526 falls back to: the pin's
-/// `new AvatarAppearance()`, whose visual parameters, baked texture, size and
-/// hover are all at their defaults.
+/// The appearance `CreateBotIn` 525–526 falls back to, as Ferroan stands in
+/// for it. The two are **not** the same. At the pin that constructor
+/// (`AvatarAppearance.cs` 180–191) calls `SetDefaultParams()` (352–355, a
+/// 218-byte array), `SetDefaultTexture()` (366–369, `AppearanceManager.DEFAULT_AVATAR_TEXTURE`)
+/// and `SetSize(new Vector3(0.45f, 0.6f, 1.9f))` (488–505, so `AvatarSize` is
+/// (0.45, 0.6, 1.9) and its Z is 1.9), and leaves `AvatarPreferencesHoverZ`
+/// (178) at its auto-property default of zero. Ferroan zeroes all four fields,
+/// so it answers the pin on hover alone.
+/// [docs/found/Q631.md](../../../docs/found/Q631.md)
+/// records the divergence, why no oracle on this host can record the pin's
+/// values, and what a fix would have to settle.
 pub(crate) fn empty_appearance() -> NpcAppearance {
     NpcAppearance {
         visual_params: Vec::new(),
@@ -624,15 +632,5 @@ mod tests {
             before + 2,
             "the write charges the same bound"
         );
-    }
-
-    /// The empty appearance the last fallback builds (525–526).
-    #[test]
-    fn the_fallback_appearance_is_empty() {
-        let look = empty_appearance();
-        assert!(look.visual_params.is_empty());
-        assert!(look.texture.is_empty());
-        assert_eq!(look.height, 0.0);
-        assert_eq!(look.hover, 0.0);
     }
 }

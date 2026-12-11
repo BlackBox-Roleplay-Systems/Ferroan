@@ -3370,8 +3370,13 @@ impl TerrainFrame {
     /// is resolved in the pin's order (491–528): a saved outfit from the two
     /// outfit maps when the door names one and the owner holds it, otherwise
     /// the owner's own look where the frame holds one for a root presence,
-    /// otherwise an empty appearance, the avatar-service step (515–527) having
-    /// no Ferroan door yet. The `bot*` door registers the creating script for
+    /// otherwise the pin's own `new AvatarAppearance()`, which the avatar-service
+    /// step (515–527) never reaches here because Ferroan holds no door for it; that
+    /// last one Ferroan stands in for with a zeroed `NpcAppearance`, and the two are
+    /// not the same appearance — at the pin it carries default visual parameters, a
+    /// default texture entry and a height of 1.9
+    /// ([docs/found/Q631.md](../../../docs/found/Q631.md)). The `bot*` door registers
+    /// the creating script for
     /// `bot_update` beside the create (427–429); the `osNpcCreate` door does
     /// not. Nothing is written to the region store.
     pub fn create_bot(
@@ -7181,9 +7186,11 @@ impl Scene {
         }
         // 515–527: the avatar service, for an owner who is a child agent or not
         // present. Ferroan holds no `IAvatarService` door yet, so the pin's
-        // null-service case runs and the create completes with the empty
-        // appearance 525–526 builds. A row that installs the service replaces
-        // this branch (docs/found/Q631.md).
+        // null-service case runs and the create completes with the appearance
+        // 525–526 builds — which at the pin is a default, not an empty one, and
+        // which `empty_appearance` stands in for with all four fields zeroed.
+        // The divergence is measured and recorded in docs/found/Q631.md. A row
+        // that installs the service replaces this branch.
         crate::bot::empty_appearance()
     }
 
@@ -16237,7 +16244,8 @@ mod tests {
 
     /// The marker of the look a bot's seat carries, read back as the fixture's
     /// tag so the two are compared as the same word. An empty marker is the
-    /// fixture's `<untagged>`, the empty appearance 525–526 builds.
+    /// fixture's `<untagged>`, the appearance Ferroan's zeroed stand-in carries
+    /// for the pin's 525–526 fallback.
     fn seat_tag(scene: &mut Scene, bot: Uuid) -> String {
         let avatar = scene.presences.get(&bot).expect("the seat");
         let seat = avatar.npc.as_ref().expect("the NPC seat");
@@ -16678,8 +16686,10 @@ mod tests {
         }
 
         // No avatar service and the owner seated as a child: the pin's null
-        // service case (515–527) builds the empty appearance and the create
-        // still completes.
+        // service case (515–527) builds an appearance and the create still
+        // completes. Ferroan's stand-in for it is zeroed where the pin's is a
+        // default; the fixture records only the tag, so the two agree on that
+        // and differ on the fields (docs/found/Q631.md).
         {
             let s = "create-child-owner-no-service";
             let mut scene = bare_scene();
@@ -16687,7 +16697,8 @@ mod tests {
             seat_owner(&mut scene, owner, 1);
             // `MakeChildAgent` on the seated owner: a child presence, the
             // pin's `ownerSP.IsChildAgent` at 508, which sends the create past
-            // the clone to the service and then to the empty appearance.
+            // the clone to the service and then to the fallback appearance, which
+            // Ferroan zeroes (docs/found/Q631.md).
             demote(&mut scene, owner);
             let seated = scene.presences.get(&owner).expect("the owner's seat");
             assert!(seated.body.is_child(), "the owner is seated as a child");
@@ -16712,7 +16723,9 @@ mod tests {
 
         // The owner is not in the region at all: the pin's scene lookup falls
         // back to the first region it holds (298–314), so the create completes
-        // with the empty appearance and the record's owner is the absent owner.
+        // with the fallback appearance and the record's owner is the absent
+        // owner. As above, Ferroan's stand-in is zeroed where the pin's is a
+        // default and the fixture records only the tag.
         {
             let s = "create-owner-absent";
             let mut scene = bare_scene();
