@@ -59,8 +59,10 @@
 //! 250 MiB but streams this one unbounded, and a fetched archive is kept
 //! whole before the walk reads it. The fetch itself arrives as an
 //! [`IarFetch`] the caller supplies, so the scene crate keeps no HTTP client;
-//! the region's implementation streams under the ceiling and reports the
-//! refusal here, once, from the mapped error.
+//! the region's implementation streams under the ceiling, and `open_load_path`
+//! charges the body it keeps once more at the consumption point, so an
+//! implementation that materialises an over-ceiling body cannot hand it to
+//! the walk. Either refusal reports here, once, from the mapped error.
 //!
 //! The fetcher's transport failures carry Ferroan's text: the pin's ride on
 //! its socket layer's exception, which no port reproduces. Everything with
@@ -149,8 +151,11 @@ pub enum SourceError {
         status: u16,
         reason: String,
     },
-    /// `ContentLength == 0` threw `IOException` (WebUtil 413-414): the
-    /// `{uri}` is the normalized `Uri.ToString()`.
+    /// `ContentLength == 0` threw `IOException` (WebUtil 413-414). The pin's
+    /// text interpolates `Uri.ToString()`, the raw form; this variant carries
+    /// the normalized absolute form. The two are the same text for every
+    /// path without an escapable character — every path the fixture records —
+    /// and `docs/found/Q683.md` names the divergence for a path that has one.
     EmptyFile { uri: String },
     /// The fetched body passed [`MAX_FETCH_BYTES`]: Ferroan's refusal, which
     /// the pin has no counterpart to. Reported through ferroan-diag under
@@ -233,8 +238,12 @@ pub fn open_load_path(path: &str, fetch: &mut impl IarFetch) -> Result<Vec<u8>, 
             std::fs::read(&target).map_err(|error| SourceError::Read(error.to_string()))
         }
         "http" | "https" => {
-            // `URIFetch` → `WebUtil.OpenHttpStream(uri)`: the normalized
-            // `Uri.ToString()` is what the request and the messages carry.
+            // `URIFetch` → `WebUtil.OpenHttpStream(uri)`: the request line
+            // the pin's HTTP layer writes carries the escaped path (probed on
+            // this host through a real listener — a space rides `%20`, C0
+            // controls `%NN`, non-ASCII rides UTF-8 `%NN`), while the
+            // messages interpolate the raw `Uri.ToString()`. `absolute()`
+            // reconstructs the escaped form the request carries.
             let normalized = uri.absolute();
             match fetch.get(&normalized, MAX_FETCH_BYTES) {
                 Err(FetchError::Transport(text)) => Err(SourceError::Transport(text)),
@@ -260,6 +269,17 @@ pub fn open_load_path(path: &str, fetch: &mut impl IarFetch) -> Result<Vec<u8>, 
                     }
                     if reply.content_length == Some(0) {
                         return Err(SourceError::EmptyFile { uri: normalized });
+                    }
+                    // The ceiling's consumption point: the implementation's
+                    // contract is to stop at the ceiling and answer
+                    // `TooLarge`, but a body that arrives whole in `Ok` is
+                    // charged here too, so an implementation that materialises
+                    // before it checks cannot hand the walk an over-ceiling
+                    // archive. The refusal reports under the same id.
+                    let kept = reply.body.len() as u64;
+                    if kept > MAX_FETCH_BYTES {
+                        refuse(IAR_FETCH_BYTES, Kind::Hard, MAX_FETCH_BYTES, kept, "iar");
+                        return Err(SourceError::FetchTooLarge);
                     }
                     Ok(reply.body)
                 }
@@ -368,8 +388,8 @@ fn parse_uri(input: &str) -> Option<ParsedUri> {
         // Another scheme: accepted as itself for `GetStream` to refuse. The
         // pin's `Uri` keeps its authority and path rules for the schemes it
         // knows; the ones it does not still parse their authority, and a
-        // malformed one still throws. The fixture's `ftp-uri` case pins the
-        // accept; the malformed-scheme cases pin the throw.
+        // malformed one still throws. The fixture's `ftp-scheme` case pins
+        // the accept; the malformed-scheme cases pin the throw.
         other => parse_other_scheme(other, rest),
     }
 }
@@ -433,7 +453,7 @@ fn parse_http(scheme: &str, rest: &str) -> Option<ParsedUri> {
     let (authority, tail) = split_authority(rest);
     if authority.is_empty() {
         // `http:///path` and `http://` carry no host, and .NET throws on
-        // both (the fixture's `empty-host` cases pin it).
+        // both (the fixture's `http-empty-host` case pins it).
         return None;
     }
     // The userinfo, if any, is not part of the request the fixture's server
@@ -564,16 +584,25 @@ fn split_tail(tail: &str) -> (String, Option<String>, Option<String>) {
     (path.to_owned(), query, fragment)
 }
 
-/// The path's characters `Uri.ToString()` escapes: the space becomes `%20`,
-/// and the control characters never reach a request. The fixture's
-/// `space-path` and `escape-path` cases pin the rest against the request
-/// target the pin's server saw.
+/// The path's escaping, in the form the request line carries it. `Uri.ToString()`
+/// keeps the raw characters and the pin's HTTP layer escapes the request
+/// target when it writes it — probed on this host through a real listener: a
+/// space rides `%20`, C0 controls `%NN`, non-ASCII rides UTF-8 `%NN`, and a
+/// pre-escaped `%20` stays `%20`. The port escapes the space and the C0
+/// controls here, so the uri handed to the fetcher is already the wire form
+/// for them; non-ASCII rides to the transport, whose URL parser UTF-8-encodes
+/// it the same way. No fixture case puts an escapable character in an http
+/// path — the recorded http sources' server rows carry the targets the pin's
+/// listener saw for the recorded paths — so the unit tests pin this rule, and
+/// a space-path oracle case is the follow-up row's candidate.
 fn escape_path(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for character in path.chars() {
-        match character {
-            ' ' => out.push_str("%20"),
-            _ => out.push(character),
+        if character == ' ' || character <= '\u{1f}' {
+            out.push('%');
+            out.push_str(&format!("{:02X}", character as u32));
+        } else {
+            out.push(character);
         }
     }
     out
@@ -612,7 +641,7 @@ mod tests {
     #[test]
     fn an_existing_file_wins_over_a_uri_reading_of_the_same_text() {
         // The scratch file is named like a URI authority; `File.Exists` on
-        // the raw text answers first (the fixture's `uri-named-file` case).
+        // the raw text answers first (the fixture's `colon-named-file` case).
         let dir = std::env::temp_dir().join("ferroan-iar-source-unit");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("http:probe.iar");
@@ -765,5 +794,49 @@ mod tests {
         let mut fetch = ScriptedFetch(vec![Ok(reply(200, "OK", Some(5), b"hello"))]);
         let bytes = open_load_path("http://127.0.0.1:1/x.iar", &mut fetch).unwrap();
         assert_eq!(bytes, b"hello");
+    }
+
+    #[test]
+    fn a_kept_body_past_the_ceiling_is_refused_at_the_consumption_point() {
+        // An implementation whose contract is to stop at the ceiling and
+        // answer `TooLarge` never answers `Ok` with an over-ceiling body —
+        // but one that materialises before it checks would, and the walk
+        // must not see it whole.
+        let oversized = vec![0u8; MAX_FETCH_BYTES.saturating_add(1) as usize];
+        let mut fetch = ScriptedFetch(vec![Ok(FetchReply {
+            status: 200,
+            reason: "OK".to_owned(),
+            content_length: None,
+            body: oversized,
+        })]);
+        let error = open_load_path("http://127.0.0.1:1/x.iar", &mut fetch).unwrap_err();
+        assert_eq!(error, SourceError::FetchTooLarge);
+    }
+
+    /// A fetch double that records the request target it was asked for.
+    struct CapturingFetch {
+        seen: Vec<String>,
+    }
+
+    impl IarFetch for CapturingFetch {
+        fn get(&mut self, uri: &str, _max_bytes: u64) -> Result<FetchReply, FetchError> {
+            self.seen.push(uri.to_owned());
+            Ok(reply(200, "OK", Some(5), b"hello"))
+        }
+    }
+
+    #[test]
+    fn an_http_path_rides_the_request_with_its_escapes() {
+        // The probe of this host's .NET HTTP layer through a real listener:
+        // the request target carries the escaped path — the space `%20`, the
+        // C0 controls `%NN` — while `Uri.ToString()` keeps the raw characters.
+        let mut fetch = CapturingFetch { seen: Vec::new() };
+        let bytes = open_load_path("http://127.0.0.1:1/a b\tc\u{1}.iar", &mut fetch).unwrap();
+        assert_eq!(bytes, b"hello");
+        assert_eq!(
+            fetch.seen,
+            vec!["http://127.0.0.1:1/a%20b%09c%01.iar".to_owned()],
+            "the request target carries the escaped path"
+        );
     }
 }
