@@ -831,6 +831,14 @@ static class Program
     /// module is the one the scene holds, which is the one <c>SOPToXml2</c>
     /// resolves through <c>sop.ParentGroup.Scene</c>.
     ///
+    /// The block also records which group that was — its root UUID and its part
+    /// count, as <c>root_id</c> and <c>part_count</c> — because the caller takes
+    /// the first <c>SceneObjectGroup</c> out of <c>GetEntities()</c> and nothing
+    /// else in the block names it. <c>PlacePrim</c> records the id of the group
+    /// it placed, so the two together say whether the four documents are about
+    /// the prim the fixture says it placed; without them a scene that yielded
+    /// another group first would still match every case.
+    ///
     /// The prim has no task inventory, so <c>WriteTaskInventory</c>'s own reads of
     /// the same two dictionaries (1907–1914, 1920, 1928, 1934 and 1944) are not
     /// recorded here. Adding an item would mean building a <c>TaskInventoryItem</c>
@@ -858,6 +866,11 @@ static class Program
             cases.Add(new Dictionary<string, object> { ["name"] = "no-scene-object-group" });
             return block;
         }
+        // Which group this block is about, recorded before any case runs so the
+        // comparison can be tied to the prim `PlacePrim` placed. `SceneObjectGroup`
+        // exposes its root part's id as `UUID` and its parts as `Parts`.
+        block["root_id"] = prim.UUID.ToString();
+        block["part_count"] = prim.Parts.Length;
         // Both pieces of harness data go in before any case runs, and before any
         // GetUserName call: AddCreatorUser returns early for an id the cache
         // already holds, and the first miss answers UnknownUMM2 and puts an

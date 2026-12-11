@@ -2525,6 +2525,24 @@ mod tests {
             document["prim"]["added"].as_bool().unwrap(),
             "the pin did not place the prim the cases serialise"
         );
+        // What the recording is about, bound to what the fixture says it placed.
+        // The oracle's caller takes the first `SceneObjectGroup` out of
+        // `GetEntities()`, so without these two the four documents below are
+        // about an object nothing in the block names, and a scene that yielded
+        // another group first would still match every case. `root_id` and
+        // `part_count` come from the group the oracle serialised and `prim.id`
+        // and `prim.parts` from the group `PlacePrim` placed, so they are equal
+        // only if the same object was picked.
+        assert_eq!(
+            block["root_id"].as_str().unwrap(),
+            document["prim"]["id"].as_str().unwrap(),
+            "the recorded documents are not of the prim the fixture placed"
+        );
+        assert_eq!(
+            block["part_count"].as_u64().unwrap(),
+            document["prim"]["parts"].as_u64().unwrap(),
+            "the recorded group holds a different part count from the prim placed"
+        );
 
         // The miss answer, which is the text the writer falls back to.
         let unseen = block["unseen_id"].as_str().unwrap();
