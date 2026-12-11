@@ -30,7 +30,7 @@ The six control cases call `ArchiveWriteRequest.CreateControlFile` over scenes p
 
 ## What it does not record
 
-An archive member's body. Its bytes belong to the row that writes it — P5.64 for `landdata/` and `objects/`, P5.65 for `assets/`, P5.66 for `settings/` and `terrains/` — and a size in this fixture would go red on a change those rows own. What the `saves` group records is the layout: which members exist, in what order, with which type flag, and the `archive.xml` text.
+An archive member's body. Its bytes belong to the row that writes it — P5.66 for `settings/` and `landdata/`, P5.64 for `objects/` and `terrains/`, P5.65 for `assets/` — the assignment [the phase plan](../../docs/plans/PHASE5-REGION-FEATURES.md) gives those rows and `MemberKind`'s doc comments in `crates/ferroan-scene/src/oar/save.rs` carry — and a size in this fixture would go red on a change those rows own. What the `saves` group records is the layout: which members exist, in what order, with which type flag, and the `archive.xml` text.
 
 The `serialise` group is the one exception, and it is not an archive member: it records the object writer's own document, which is what Q677 ports and what `crates/ferroan-scene/src/xml.rs` compares against. It is recorded whole rather than as a digest because the two options change a handful of elements inside a document the P2.S1 fixture already pins byte for byte, and a digest would not say which.
 

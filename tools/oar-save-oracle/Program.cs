@@ -23,11 +23,11 @@
 //
 // A member's body is not recorded, with the one exception of the `serialise`
 // group's documents, which are the object writer's own output and not an archive
-// member: the archive bodies belong to the rows that write them (P5.64 landdata
-// and objects, P5.65 assets, P5.66 settings and terrain), and a size in the
-// `saves` group would go red on a change those rows own. What the `saves` group
-// records is the layout: which members exist, in what order, with which type
-// flag, and the control file's own text.
+// member: the archive bodies belong to the rows that write them (P5.66 writes
+// `settings/` and `landdata/`, P5.64 `objects/` and `terrains/`, P5.65
+// `assets/`), and a size in the `saves` group would go red on a change those
+// rows own. What the `saves` group records is the layout: which members exist,
+// in what order, with which type flag, and the control file's own text.
 //
 // The compressed bytes are not recorded either. Ferroan writes the same tar
 // stream through flate2, whose deflate output is not .NET GZipStream's, so a
