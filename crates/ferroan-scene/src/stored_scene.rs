@@ -2002,9 +2002,9 @@ impl StoredScene {
     /// so an unknown uuid, a removed part and a group the store no longer holds
     /// all refuse the sit without a word.
     pub(crate) fn sit_facts(&self, uuid: Uuid) -> Option<SitFacts> {
-        // The uuid resolution, as `media_facts` (1990ff) reads it: the stored
-        // map first, the runtime layer second. `describe` refuses a removed
-        // part (1848–1850) and answers the group root for either layer.
+        // The uuid resolution, as `media_facts` reads it: the stored map
+        // first, the runtime layer second. `describe` refuses a removed part
+        // and answers the group root for either layer.
         let local_id = match self.by_uuid.get(&uuid) {
             Some(local_id) => *local_id,
             None => {

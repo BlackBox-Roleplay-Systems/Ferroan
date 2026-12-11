@@ -6710,6 +6710,19 @@ impl Scene {
         // already gone aborts the removal with the pin's error (4030–4043) and
         // only the record goes.
         //
+        // The stand (4059–4063) runs before the root branch below and is not
+        // gated on the child test: a presence whose circuit is being removed
+        // stands up first, so a seated NPC releases its sit target here rather
+        // than leaving the entry held. The pin's condition is `ParentID != 0`,
+        // the object seat alone; a ground sit has no door for an NPC
+        // (docs/found/Q629.md), and `StandUp` clears `SitGround` either way.
+        if self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.body.sitting_on().is_some())
+        {
+            self.stand_up_presence(agent);
+        }
         // The root branch (4080–4091) runs while the presence is still in the
         // graph — the pin removes it only in the cleanup (4111), after the
         // derez (4083) and the kill (4085–4089) — so the seat is read, not
@@ -6773,8 +6786,8 @@ impl Scene {
             return false;
         }
         // Then the presence (254). A record and a seat go in and out together
-        // (`create_npc` 6370, 6410; `delete_npc` 6535–6536), so the pair is
-        // either both there or both gone; the pin's two lookups still read
+        // — `create_npc` inserts both, `delete_npc` removes both — so the pair
+        // is either both there or both gone; the pin's two lookups still read
         // separately, and the fixtures record both refusals.
         let Some(avatar) = self.presences.get_mut(&agent) else {
             return false;
@@ -6826,9 +6839,12 @@ impl Scene {
         let land = land_at_target && shouldfly;
         // `m_moveToSpeed` (3296): the module's call takes the default
         // `tau = -1`, so the speed is `AgentControlNormalVel * m_speedModifier`
-        // — 4.096 times the 1.0 the field initial gives (1143–1152), which no
-        // row writes. The `tau > 0` branch (3282–3294) and its two speed
-        // bounds are therefore not reached here.
+        // — 4.096 times the 1.0 the field initial gives (1143–1152), whose only
+        // writer in the pin is the bot module's `SetBotSpeed` (`BotManager.cs`
+        // 1308, P5.45, not ported). `NORMAL_SPEED` is that product, and a bot's
+        // own multiplier is the divergence to record when that row lands. The
+        // `tau > 0` branch (3282–3294) and its two speed bounds are therefore
+        // not reached here.
         //
         // `SetAlwaysRun` (3298), `Flying` (3299), the target and
         // `m_movingToTarget` (3300–3301), with `m_delayedStop` back at −1 as
@@ -16434,7 +16450,7 @@ mod tests {
     }
 
     /// One rezzed part carrying `seat`, inserted into the bare scene's runtime
-    /// layer the way `rez_inventory` inserts one (8539–8549). The target reads as
+    /// layer the way `rez_inventory` inserts one. The target reads as
     /// set when it is not zero or the orientation is not the identity, which is
     /// what `IsSitTargetSet` (`SceneObjectPart.cs` 159–172) computes with no
     /// explicit flag.
@@ -17224,6 +17240,69 @@ mod tests {
         );
     }
 
+    /// `Scene.RemoveClient` 4059–4063: the stand runs before the root branch,
+    /// so deleting a seated NPC releases the occupancy it holds and the seat
+    /// comes back. `DeleteNPC` reaches it through 435 → `CloseAgent` →
+    /// `RemoveClient`. Without the stand the entry stays in
+    /// [`Scene::sit_occupancy`] — a stand is its only other release — and a
+    /// second NPC asking for the same part reads the target as taken and falls
+    /// back to the direct path (3451–3453) instead of the target.
+    #[test]
+    fn a_deleted_npc_releases_its_seat() {
+        let mut scene = bare_scene();
+        let part = sit_part(
+            &mut scene,
+            0x6290_00B7,
+            117,
+            [100.0, 100.0, 20.0],
+            &Seat::new([0.5, 0.25, 1.0], [0.0, 0.0, 0.0, 1.0], 2.0),
+        );
+        let sitter = create_npc(
+            &mut scene,
+            npc_input(
+                Some(Uuid::from_u128(62926)),
+                "Sitter",
+                "Npc",
+                [100.5, 100.0, 21.0],
+            ),
+        )
+        .expect("the sitter");
+        assert!(npc_sit(&mut scene, sitter, part));
+        assert_eq!(
+            scene.sit_occupancy.get(&117),
+            Some(&sitter),
+            "3528: the sit holds the target"
+        );
+        assert!(
+            delete_npc(&mut scene, sitter),
+            "435: the module knew the id"
+        );
+        assert!(
+            scene.sit_occupancy.is_empty(),
+            "4060–4063: the stand released the occupancy"
+        );
+        assert!(!scene.presences.contains_key(&sitter));
+        assert!(!scene.npcs.contains_key(&sitter));
+        // The seat is free again: a second NPC takes the target, not the direct
+        // path, which is what 3503 reads.
+        let second = create_npc(
+            &mut scene,
+            npc_input(
+                Some(Uuid::from_u128(62927)),
+                "Taker",
+                "Npc",
+                [100.5, 100.0, 21.0],
+            ),
+        )
+        .expect("the second npc");
+        assert!(npc_sit(&mut scene, second, part));
+        assert_eq!(
+            scene.sit_occupancy.get(&117),
+            Some(&second),
+            "3503: the freed target is the one the second sits on"
+        );
+    }
+
     /// 3489–3498: an active range above `1e-5` bounds the distance from where
     /// the presence stands to the part's absolute position, and a negative
     /// range refuses outright. The NPC here stands three metres off a seat with
@@ -17617,8 +17696,8 @@ mod tests {
     /// `ScriptedSitOnlyRefusesManualSit` (3636–3647) both scan
     /// `group.Parts`, which holds one entry for a solo part. The local ids come
     /// from the allocator in order, the root first, as `StoredScene::admit`
-    /// assigns them (`stored_scene.rs` 1156, 1188), and `group_parts` reads the parts in the
-    /// order they are listed (1738).
+    /// assigns them, and `group_parts` reads the parts in the order they are
+    /// listed.
     fn scene_with_group(parts: Vec<ObjectPart>) -> Scene {
         let mut scene = bare_scene();
         let mut next = 200u32;
