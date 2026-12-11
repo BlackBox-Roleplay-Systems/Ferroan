@@ -104,3 +104,134 @@ impl MapBlockSource for GridMapBlocks {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `GridServicesConnector.GetRegionRange` catches every exception its call
+    /// and its parser throw and answers an empty list (468-473), so a grid
+    /// service that refuses the post leaves the world map with an empty range
+    /// and its single-cell `NonExistent` answer rather than an error the circuit
+    /// could act on. `crate::grid::tests::region_range_reads_the_recorded_envelope`
+    /// covers the rows that arrive; this covers the one that does not, through
+    /// the trait the worker actually calls.
+    #[tokio::test]
+    async fn a_grid_service_that_refuses_answers_an_empty_range() {
+        let refused = axum::Router::new().fallback(|| async {
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                [(axum::http::header::CONTENT_TYPE, "text/plain")],
+                "no grid service here",
+            )
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, refused).await.unwrap() });
+        let blocks = GridMapBlocks {
+            grid: GridClient::from_base(&base),
+        };
+        let rows = blocks.range(Uuid::nil(), 0, 512, 0, 512).await;
+        serving.abort();
+        assert!(
+            rows.is_empty(),
+            "a range the grid refuses is empty, as the connector's catch answers"
+        );
+    }
+
+    /// The same trait answered, with the recorded envelope: the rectangle the
+    /// worker asks for is posted as the pin posts it, and the rows come back
+    /// unchanged for `MapBlockFromGridRegion` to copy. The form is compared and
+    /// not only the rows, because `RequestMapBlocks` takes
+    /// `(minX, minY, maxX, maxY)` (WorldMapModule.cs 911) and passes
+    /// `(xmin, xmax, ymin, ymax)` to `GetRegionRange` (1059-1063), whose own
+    /// parameters are a different order again: a transposition asks for a
+    /// rectangle turned 90 degrees, which a square map hides.
+    #[tokio::test]
+    async fn a_recorded_range_is_posted_and_answered_through_the_trait() {
+        use std::sync::{Arc, Mutex};
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/world-map/blocks.json")).unwrap();
+        let entry = fixture["envelopes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| {
+                entry["query"].is_string()
+                    && entry["regions"]
+                        .as_array()
+                        .is_some_and(|rows| rows.len() == 3)
+            })
+            .expect("a recorded envelope with three regions");
+        let request = entry["request"].as_object().expect("the form posted");
+        let number = |key: &str| {
+            request[key]
+                .as_str()
+                .unwrap_or_else(|| panic!("{key} is a string"))
+                .parse::<i32>()
+                .unwrap_or_else(|error| panic!("{key} is an i32: {error}"))
+        };
+        let xml = entry["xml"].as_str().expect("the reply").to_owned();
+        let posted = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&posted);
+        let app = axum::Router::new().fallback(move |body: String| {
+            seen.lock().unwrap().push(body);
+            let xml = xml.clone();
+            async move {
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                    xml,
+                )
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let blocks = GridMapBlocks {
+            grid: GridClient::from_base(&base),
+        };
+        let rows = blocks
+            .range(
+                Uuid::parse_str(request["SCOPEID"].as_str().expect("scope")).expect("a uuid"),
+                number("XMIN"),
+                number("XMAX"),
+                number("YMIN"),
+                number("YMAX"),
+            )
+            .await;
+        serving.abort();
+
+        let want: Vec<MapBlockRow> = entry["regions"]
+            .as_array()
+            .expect("regions")
+            .iter()
+            .map(|region| MapBlockRow {
+                region_name: region["region_name"].as_str().expect("name").to_owned(),
+                loc_x: region["loc_x"].as_i64().expect("locX") as i32,
+                loc_y: region["loc_y"].as_i64().expect("locY") as i32,
+                size_x: region["size_x"].as_i64().expect("sizeX") as i32,
+                size_y: region["size_y"].as_i64().expect("sizeY") as i32,
+                access: region["access"].as_u64().expect("access") as u8,
+                terrain_image: Uuid::parse_str(region["terrain_image"].as_str().expect("terrain"))
+                    .expect("a uuid"),
+                parcel_image: Uuid::parse_str(region["parcel_image"].as_str().expect("parcel"))
+                    .expect("a uuid"),
+            })
+            .collect();
+        assert_eq!(rows.len(), want.len(), "the rows that came back");
+        assert_eq!(
+            rows,
+            want,
+            "{}",
+            entry["note"].as_str().unwrap_or("the recorded rows")
+        );
+        let posted = posted.lock().unwrap().clone();
+        assert_eq!(posted.len(), 1, "one post for one range");
+        assert_eq!(
+            posted[0],
+            entry["query"].as_str().expect("the recorded query"),
+            "the form posted"
+        );
+    }
+}
