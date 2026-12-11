@@ -61,8 +61,9 @@
 //!
 //! Section 5 item 4 of [the Phase 5 region
 //! plan](../../../docs/plans/PHASE5-REGION-FEATURES.md) was accepted on
-//! 10 December 2026: stay off unless `enabled` is true, and refuse to bind
-//! while the password is empty or still the shipped word. The last clause is a
+//! 10 December 2026 and recorded as [D179](../../../docs/DECISIONS.md): stay off
+//! unless `enabled` is true, and refuse to bind while the password is empty or
+//! still the shipped word. The last clause is a
 //! departure from the pin, which binds and then accepts any non-empty password
 //! when none is configured (TB226, recorded in `auth.json` under "no password is
 //! configured"). The shipped `RegionServerDefaults.ini` sets
