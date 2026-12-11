@@ -6856,10 +6856,23 @@ impl Scene {
             .unwrap_or(0.0);
         // The seat offset (`m_pos`) and rotation. The explicit branch lifts the
         // seat off the target (3819-3911); the engine branch keeps the world
-        // position `SendSitResponse`'s fallback wrote and subtracts the group
-        // position (3919), leaving `Rotation` as it was.
+        // point `SendSitResponse`'s fallback wrote (3516), subtracts the group
+        // position (3919-3920) and leaves `Rotation` as it was — and the
+        // tracked world position is the one the seated getter derives from
+        // the offset, `rootPart.AbsolutePosition + (m_pos *
+        // rootPart.GetWorldRotation())` (786-822), not the raw fallback
+        // point: an identity-rotation root agrees with both, a rotated one
+        // tracks the turned offset, as the explicit branch derives its own
+        // the same way.
         let (seat_offset, world, new_rotation) = match engine_world {
-            Some(world) => (Self::sub3(world, root.group_position), world, None),
+            Some(world) => {
+                let offset = Self::sub3(world, root.group_position);
+                (
+                    offset,
+                    crate::sit::seated_world_position(root, offset),
+                    None,
+                )
+            }
             None => {
                 let (offset, rotation) = crate::sit::seat_pose(part, legacy, height);
                 (
@@ -14720,6 +14733,113 @@ mod tests {
             feed.take_avatar_packets(usize::MAX).is_empty(),
             "the confirmation after the seat sends nothing"
         );
+    }
+
+    /// Q198a: the engine seat on a rotated root tracks the position the
+    /// pin's seated getter derives. The pin's `HandleAgentSit` engine branch
+    /// keeps the group-relative offset (`m_pos -= part.GroupPosition`,
+    /// 3919-3920) and its getter returns `rootPart.AbsolutePosition + (m_pos
+    /// * rootPart.GetWorldRotation())` (786-822), so the tracked world
+    /// position is the offset turned by the root's rotation — not the raw
+    /// fallback point `SendSitResponse` composed (3492, 3516). A 90° yaw
+    /// root with a 1 m east click offset tracks 1 m north; the
+    /// identity-rotation capture cannot tell the two apart, the identity
+    /// turn leaving both unchanged.
+    #[test]
+    fn the_engine_seat_on_a_rotated_root_tracks_the_derived_position() {
+        let seat_uuid = Uuid::from_u128(0x7198_0011);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        // 90° yaw: the tracked position turns the group-relative offset.
+        part.rotation = [
+            0.0,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ];
+        // No sit target: the engine branch's seat, and range 0 keeps the
+        // sitter inside (the ten-metre check still applies).
+        part.sit_target_active = false;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7220);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        // The one-metre east click offset on the 90° yaw root.
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [1.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the sit response, got {:?}", packets[0]);
+        };
+        // The engine branch keeps the offset the viewer asked for.
+        for (value, expected) in response
+            .sit_transform
+            .sit_position
+            .to_array()
+            .iter()
+            .zip([1.0, 0.0, 0.0])
+        {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the engine branch keeps the requested offset, {value}, expected {expected}"
+            );
+        }
+        // The tracked world position is the derived one: the group position
+        // plus the group-relative offset — [1, 0, 1.05], the stored look's
+        // 1.05 box height — turned by the root's 90° yaw, so one metre east
+        // tracks one metre north at [128, 129, 26.05]. The raw fallback
+        // point would be [129, 128, 26.05].
+        let avatar = scene.presences.get(&agent).unwrap();
+        for (value, expected) in avatar.pose.position.iter().zip([128.0, 129.0, 26.05]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the seated getter derives the tracked position, {value}, expected {expected}"
+            );
+        }
+        // The seated block carries the group-relative offset, unturned.
+        let AvatarPacket::Full(full) = &packets[1] else {
+            panic!("expected the seated block, got {:?}", packets[1]);
+        };
+        for (value, expected) in full.position.iter().zip([1.0, 0.0, 1.05]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the block carries the group-relative offset, {value}, expected {expected}"
+            );
+        }
     }
 
     /// Q615: the pay price answer rides the frame queue. `requestPayPrice`
