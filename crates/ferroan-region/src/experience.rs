@@ -651,7 +651,7 @@ fn id_list(reply: &FieldMap) -> Result<Vec<Uuid>, ExperienceClientError> {
 /// `permissions newline id` and `permissions nbsp id`, which each answer no
 /// permission. `ferroan_scene::omv_uuid` answers nil for a failure, and nil
 /// is a reply value here, so the connector needs the difference (the same
-/// choice `groups.rs` makes for its strict parse).
+/// choice `ferroan_services`'s `groups/model.rs` makes for its strict parse).
 fn omv_try_parse_id(text: &str) -> Option<Uuid> {
     let trimmed = text.trim_matches(' ');
     if matches!(trimmed.len(), 32 | 36) {

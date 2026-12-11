@@ -72,14 +72,19 @@ static class ReplyCases
             return reply;
         }
 
-        public string Take()
+        /// <summary>
+        /// The one form the connector posted and the bytes this handler
+        /// answered it with, so the fixture keeps what went over the wire
+        /// rather than a re-encoding of the document.
+        /// </summary>
+        public (string Form, byte[] Reply) Take()
         {
             lock (m_posts)
             {
                 if (m_posts.Count != 1)
                     throw new InvalidOperationException("the connector posted "
                             + m_posts.Count + " forms");
-                return m_posts[0];
+                return (m_posts[0], m_reply);
             }
         }
     }
@@ -111,13 +116,14 @@ static class ReplyCases
                     threwType = e.GetType().Name;
                     result = null;
                 }
+                (string form, byte[] reply) = canned.Take();
                 cases.Add(new JsonObject
                 {
                     ["label"] = label,
                     ["call"] = call,
                     ["input"] = input,
-                    ["form"] = canned.Take(),
-                    ["reply"] = Convert.ToHexStringLower(ReplyBytes(document)),
+                    ["form"] = form,
+                    ["reply"] = Convert.ToHexStringLower(reply),
                     ["result"] = result,
                     ["threw"] = threw,
                     ["threw_type"] = threwType,
@@ -219,9 +225,6 @@ static class ReplyCases
 
     /// <summary>The compact spelling of an id: its thirty-two hex digits.</summary>
     static string Compact(string id) => id.Replace("-", "");
-
-    /// <summary>The bytes the handler answers a document with.</summary>
-    static byte[] ReplyBytes(string document) => Encoding.UTF8.GetBytes(document);
 
     static string Document(params (string Key, string Value)[] fields)
     {
