@@ -281,9 +281,40 @@ fn parse_guid(text: &str) -> Option<Uuid> {
     Uuid::parse_str(inner).ok()
 }
 
+/// The pinned runtime's white space for the number parsers: the five ASCII
+/// controls U+0009 through U+000D and U+0020, and nothing else.
+///
+/// `str::trim` takes every Unicode white space, so it accepts U+00A0 where the
+/// pinned parsers throw. Measured on 12 December 2026 against .NET 10.0.15,
+/// the runtime `tools/offlineim-oracle` builds with: `XmlConvert.ToByte`,
+/// `ToUInt32`, `ToInt32` and `ToBoolean` each answer a `FormatException` on a
+/// value padded with U+00A0 and read one padded with U+0000 as the number,
+/// while `char.IsWhiteSpace` is true for U+00A0; `Byte.Parse` and `Int32.Parse`
+/// agree, and refuse U+2003 as well. The same rule is recorded for
+/// `int.TryParse` and `short.TryParse` over 72 runs in `docs/found/Q28c.md`,
+/// and `crates/ferroan-http/src/xmlrpc.rs` already trims with these six
+/// characters. The recording adds two STORE forms for the two parsers this
+/// handler reaches — a U+00A0-padded `Dialog` and `EstateID`, each answered
+/// `<RESULT>False</RESULT>` — against a space-padded `Dialog`'s
+/// `<RESULT>True</RESULT>`.
+const PIN_WHITE: &[char] = &['\t', '\n', '\x0B', '\x0C', '\r', ' '];
+
+/// The number parsers' padding in the runtime's order: leading white, then a
+/// trailing NUL block, then trailing white. The order is the measurement and
+/// not a style: a value followed by white and then NULs parses, while a NUL
+/// before white refuses the whole parse, and a leading or interior NUL is never
+/// skipped. `docs/found/Q28c.md` records that shape for `int.TryParse`.
+fn number_trim(text: &str) -> &str {
+    text.trim_start_matches(PIN_WHITE)
+        .trim_end_matches('\0')
+        .trim_end_matches(PIN_WHITE)
+}
+
 fn parse_byte(text: &str) -> Result<u8, ParseFailure> {
-    // `byte.Parse` allows leading and trailing white space and a sign.
-    let text = text.trim();
+    // `byte.Parse` allows leading and trailing white space and a sign; the
+    // padding is `number_trim`'s, and the recording states which characters
+    // count as white here.
+    let text = number_trim(text);
     let (negative, digits) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, text.strip_prefix('+').unwrap_or(text)),
@@ -300,7 +331,8 @@ fn parse_byte(text: &str) -> Result<u8, ParseFailure> {
 }
 
 fn parse_u32(text: &str) -> Result<u32, ParseFailure> {
-    let text = text.trim();
+    // `UInt32.Parse` takes no sign, and its padding is `number_trim`'s.
+    let text = number_trim(text);
     let digits = text.strip_prefix('+').unwrap_or(text);
     digits.parse().map_err(|_| ParseFailure::Number)
 }

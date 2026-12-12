@@ -56,6 +56,10 @@ static class ServiceCases
     const string GuidBraced = "1e1e1e1e-1e1e-4e1e-8e1e-1e1e1e1e1e1e";
     const string GuidParens = "1f1f1f1f-1f1f-4f1f-8f1f-1f1f1f1f1f1f";
     const string GuidUrn = "2a2a2a2a-2a2a-4a2a-8a2a-2a2a2a2a2a2a";
+    // One recipient for the integer-padder cases below, which store a row the
+    // existing parse-failure recipient must not gain: `Third` is counted twice
+    // further down, so a row added there would move those counts.
+    const string PaddedNum = "3b3b3b3b-3b3b-4b3b-8b3b-3b3b3b3b3b3b";
     // A store with no FromAgentID writes a nil sender, and the snapshot has to
     // name it or that row is invisible to a reader scoped by principal.
     const string Nil = "00000000-0000-0000-0000-000000000000";
@@ -65,7 +69,7 @@ static class ServiceCases
         Sender, Recipient, Other, Third, Capped, Bucketed, OddHex, OddLength, Placed,
         Wrapping, Grouped, Offered, Inventory, Object, Reordered, Doubled, Sparse,
         Control, Carriage, Infinite, Nan, Nil, Braced, Parens, Plain, Padded,
-        GuidBraced, GuidParens, GuidUrn,
+        GuidBraced, GuidParens, GuidUrn, PaddedNum,
     };
 
     const byte MessageFromAgent = (byte)InstantMessageDialog.MessageFromAgent;
@@ -349,6 +353,21 @@ static class ServiceCases
             Post("store bad session id", With(Third, "SessionID", "nope"));
             Post("store bad region id", With(Third, "RegionID", "nope"));
             Post("store list field", "METHOD=STORE&ToAgentID=" + Third + "&Dialog[]=0&Dialog[]=1");
+
+            // The pinned integer parsers' padding, recorded rather than argued.
+            // `byte.Parse` and `UInt32.Parse` run with the runtime's white-space
+            // set, which is U+0009 through U+000D and U+0020 and nothing else,
+            // while a Rust `str::trim` takes every Unicode white space and so
+            // accepts U+00A0 the pinned parsers refuse. `docs/found/Q28c.md`
+            // records the same rule for `int.TryParse` and `short.TryParse`
+            // over 72 runs, and `crates/ferroan-http/src/xmlrpc.rs` already
+            // trims with it; these three steps record it for the two parsers
+            // this handler reaches. The space-padded form is the control that
+            // shows the rule is about which characters are padding and not
+            // about padding failing.
+            Post("store nbsp-padded dialog", With(PaddedNum, "Dialog", "5\u00a0"), watch: true);
+            Post("store nbsp-padded estate", With(PaddedNum, "EstateID", "5\u00a0"), watch: true);
+            Post("store space-padded dialog", With(PaddedNum, "Dialog", " 5 "), watch: true);
 
             // The identifier grammars `OfflineIMDataUtils.GridInstantMessage`
             // reaches: `new Guid(string)` takes the hyphenated, the 32-hex,
