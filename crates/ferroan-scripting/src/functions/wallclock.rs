@@ -47,6 +47,12 @@
 //! different rule for a year after 2007 would diverge from this, and that is a
 //! recorded limit rather than a silent one.
 //!
+//! Both halves of this divergence are the recorded decision D227: the carried
+//! rule, and the unimplemented null-zone fallback — the pin's
+//! `OsslPstZone == null` branch at `LSLSystemAPI.cs` 14146, which answers the
+//! host's own local reading when neither zone id resolves on the host, is not
+//! taken here. D227's found-note half is docs/found/Q546.md.
+//!
 //! # The answer
 //!
 //! `(float)TimeOfDay.TotalSeconds` is a `double` of whole and fractional
