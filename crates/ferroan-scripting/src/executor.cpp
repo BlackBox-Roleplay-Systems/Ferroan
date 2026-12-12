@@ -3245,14 +3245,19 @@ double terrain_noise(double x, double y) {
 }
 
 // `SmoothedNoise1(x, y)` (78-84). The four corners over 16, the four sides
-// over 8 and the centre over 4, summed in that order. The arguments are the
-// integer cell and its neighbours widened to double, so the ±1 is the C# int's
-// and wraps.
+// over 8 and the centre over 4, summed in that order. The C# parameters are
+// doubles and the ±1 is double arithmetic on the widened cell (78-84), so a
+// cell at either end of the int range steps out of it and `Noise`'s `(int)`
+// casts saturate the step back (71-76): the pin answers the cell's own end of
+// the range, not the opposite end as a wrapping int would. The saturating
+// cast is `net_trunc_int` inside `terrain_noise`; the one int `+1` the chain
+// does, `integer_X + 1` in `InterpolatedNoise` (101-102), is the wrapping sum
+// and keeps `net_wrap_add`.
 double terrain_smoothed_noise1(int32_t x, int32_t y) {
-    double left = static_cast<double>(net_wrap_add(x, -1));
-    double right = static_cast<double>(net_wrap_add(x, 1));
-    double down = static_cast<double>(net_wrap_add(y, -1));
-    double up = static_cast<double>(net_wrap_add(y, 1));
+    double left = static_cast<double>(x) - 1.0;
+    double right = static_cast<double>(x) + 1.0;
+    double down = static_cast<double>(y) - 1.0;
+    double up = static_cast<double>(y) + 1.0;
     double centre_x = static_cast<double>(x);
     double centre_y = static_cast<double>(y);
     double corners =
