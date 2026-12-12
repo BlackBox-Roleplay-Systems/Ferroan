@@ -20173,6 +20173,89 @@ mod tests {
             [100.0, 100.0, 21.05],
         );
     }
+
+    /// 3522–3523: a sit ends a move the NPC was already under way on, and
+    /// `ResetMoveToTarget` (3311–3328) takes the target with it — `m_movingToTarget`
+    /// false and the speed to −1 — and clears `AgentControlFlags` because the
+    /// animator reads those flags to pick the resting animation and an NPC has no
+    /// client that would clear them (3321–3324, the pin's own comment).
+    /// [`the_move_stops_and_snaps_on_a_close_target`] reaches the same reset from
+    /// inside the update; this is the other caller.
+    ///
+    /// The target and the flags are the two assertions that tell this arm apart:
+    /// the move door sets both, so a port that dropped the call leaves the first
+    /// red and one that dropped only the flag write leaves the second. The
+    /// velocities at 3525–3526 are recorded as well, but the block that follows
+    /// zeroes them whatever this arm did, so they prove nothing here. Nor can the
+    /// animator's state separate them: 3327's `UpdateMovementAnimations` runs
+    /// before `HandleAgentSit` plays the sit animation (3931–3936), so the state
+    /// read afterwards is the sitted one either way.
+    #[test]
+    fn a_sit_ends_a_move_in_progress() {
+        let mut scene = bare_scene();
+        let part = sit_part(
+            &mut scene,
+            0x6290_00E1,
+            141,
+            [128.0, 128.0, 25.0],
+            &Seat::new([0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0], 4.0),
+        );
+        let npc = create_npc(
+            &mut scene,
+            npc_input(
+                Some(Uuid::from_u128(62947)),
+                "Walker",
+                "Npc",
+                [128.0, 128.0, 25.0],
+            ),
+        )
+        .expect("the npc");
+        // Ten metres due north at the NPC's own height. That is over the 0.5 m
+        // the pin's own call passes at 3304 against the comparison at 3100, so
+        // the move stays under way. `no_fly` is what keeps the walker on its
+        // feet: the look is 1.85 tall, so the terrain the lift computes is
+        // 22.125 (21.0 + 0.925 + 0.2) and the fly rule at 3266–3272 compares
+        // against 23.975, which 25.0 is over. The seat is under the NPC and
+        // inside its 4 m range, so the sit reaches 3522 with the move running.
+        assert!(move_to_target(
+            &mut scene,
+            npc,
+            [128.0, 138.0, 25.0],
+            true,
+            false,
+            false,
+            None
+        ));
+        let before = scene.presences.get(&npc).expect("the presence");
+        assert!(
+            before.body.move_to().is_some(),
+            "3301: the move is under way"
+        );
+        assert_eq!(
+            before.body.view().control_flags,
+            crate::motion::CONTROL_AT_POS,
+            "3197: the direction flag the sit has to clear"
+        );
+        assert_ne!(
+            before.body.view().target_velocity,
+            [0.0; 3],
+            "3305: the move is driving the velocity"
+        );
+        assert!(npc_sit(&mut scene, npc, part));
+        let avatar = scene.presences.get(&npc).expect("the presence");
+        assert!(avatar.body.is_sitting(), "the sit took");
+        assert!(avatar.body.move_to().is_none(), "3522–3523: the move ended");
+        assert_eq!(avatar.body.view().control_flags, 0, "3325");
+        // 3525–3526.
+        assert_eq!(avatar.pose.velocity, [0.0; 3]);
+        assert_eq!(avatar.body.view().target_velocity, [0.0; 3]);
+        assert_eq!(
+            scene.sit_occupancy.get(&141),
+            Some(&npc),
+            "3528: the occupancy"
+        );
+    }
+
     /// The agent ids of the full updates, appearances, animations, kills,
     /// create-update and region-info replies, in the order a feed holds them.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
