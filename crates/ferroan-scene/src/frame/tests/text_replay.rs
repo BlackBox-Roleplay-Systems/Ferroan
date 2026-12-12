@@ -91,12 +91,18 @@ const ENGINE_SCRIPT_LOAD_SCHEDULE: u32 = 1;
 /// table does not carry, or a file whose hash the recording's `script` line
 /// does not match, fails the parse.
 const TEXT_SCRIPTS: &[(&str, &str)] = &[
-    ("text", include_str!("../../../../../fixtures/script-oracle/text.lsl")),
+    (
+        "text",
+        include_str!("../../../../../fixtures/script-oracle/text.lsl"),
+    ),
     (
         "touch_sit",
         include_str!("../../../../../fixtures/script-oracle/touch-sit.lsl"),
     ),
-    ("click", include_str!("../../../../../fixtures/script-oracle/click.lsl")),
+    (
+        "click",
+        include_str!("../../../../../fixtures/script-oracle/click.lsl"),
+    ),
     (
         "click_pay",
         include_str!("../../../../../fixtures/script-oracle/click-pay.lsl"),
@@ -531,9 +537,13 @@ fn assert_says(what: &str, got: &[HostSay], recorded: &[Vec<u8>]) {
         recorded.len()
     );
     for (index, (say, want)) in got.iter().zip(recorded).enumerate() {
-        assert_eq!(say.channel, 0, "the {what} line {index} did not say on channel 0");
         assert_eq!(
-            &say.message, want,
+            say.channel, 0,
+            "the {what} line {index} did not say on channel 0"
+        );
+        assert_eq!(
+            &say.message,
+            want,
             "the {what} line {index}: Ferroan says {:?}, the pin recorded {:?}",
             String::from_utf8_lossy(&say.message),
             String::from_utf8_lossy(want)
@@ -544,19 +554,39 @@ fn assert_says(what: &str, got: &[HostSay], recorded: &[Vec<u8>]) {
 /// One recorded part dump against the replay's read of the same part: the
 /// UUID ties the two, and every field the dump carries compares.
 fn assert_dump(what: &str, dump: &PartDump, state: &crate::stored_scene::PartState) {
-    let uuid = Uuid::parse_str(&dump.uuid)
-        .unwrap_or_else(|error| panic!("the recording's part UUID is not one: {}: {error}", dump.uuid));
-    assert_eq!(dump.uuid, uuid.to_string(), "{what}: the recording's UUID is not canonical");
+    let uuid = Uuid::parse_str(&dump.uuid).unwrap_or_else(|error| {
+        panic!(
+            "the recording's part UUID is not one: {}: {error}",
+            dump.uuid
+        )
+    });
+    assert_eq!(
+        dump.uuid,
+        uuid.to_string(),
+        "{what}: the recording's UUID is not canonical"
+    );
     assert_eq!(&dump.text, &state.text, "{what}: the floating text");
     assert_eq!(dump.color, state.color, "{what}: the packed ARGB colour");
     assert_eq!(&dump.touch, &state.touch_name, "{what}: the touch label");
     assert_eq!(&dump.sit, &state.sit_name, "{what}: the sit label");
     assert_eq!(dump.click, state.click_action, "{what}: the click action");
-    assert_eq!(&dump.particles, &state.particles, "{what}: the particle blob");
+    assert_eq!(
+        &dump.particles, &state.particles,
+        "{what}: the particle blob"
+    );
     assert_eq!(dump.unsit, state.allow_unsit, "{what}: ALLOW_UNSIT");
-    assert_eq!(dump.scripted, state.scripted_sit_only, "{what}: SCRIPTED_ONLY");
-    assert_eq!(dump.stored, state.sit_flags_stored, "{what}: SitFlagsStored");
-    assert_eq!(dump.target, state.sit_target_active, "{what}: the sit target");
+    assert_eq!(
+        dump.scripted, state.scripted_sit_only,
+        "{what}: SCRIPTED_ONLY"
+    );
+    assert_eq!(
+        dump.stored, state.sit_flags_stored,
+        "{what}: SitFlagsStored"
+    );
+    assert_eq!(
+        dump.target, state.sit_target_active,
+        "{what}: the sit target"
+    );
     assert_eq!(dump.sit_flags, state.sit_flags, "{what}: the sit flags");
 }
 
@@ -581,8 +611,12 @@ fn replay_section(
     engine_script_load: u32,
 ) {
     for dump in &section.before {
-        let uuid = Uuid::parse_str(&dump.uuid)
-            .unwrap_or_else(|error| panic!("the {} before dump carries a bad UUID: {error}", section.name));
+        let uuid = Uuid::parse_str(&dump.uuid).unwrap_or_else(|error| {
+            panic!(
+                "the {} before dump carries a bad UUID: {error}",
+                section.name
+            )
+        });
         let Some((_, want_link_num)) = fixture.iter().find(|(part, _)| *part == uuid) else {
             panic!(
                 "the {} before dump names {}, which the fixture does not carry",
@@ -618,8 +652,12 @@ fn replay_section(
     assert_says(&format!("{} sink", section.name), &notes, &section.says);
 
     for dump in &section.after {
-        let uuid = Uuid::parse_str(&dump.uuid)
-            .unwrap_or_else(|error| panic!("the {} after dump carries a bad UUID: {error}", section.name));
+        let uuid = Uuid::parse_str(&dump.uuid).unwrap_or_else(|error| {
+            panic!(
+                "the {} after dump carries a bad UUID: {error}",
+                section.name
+            )
+        });
         let state = read_state(frame, uuid);
         assert_dump(&format!("{} after {}", section.name, uuid), dump, &state);
         let before = section
@@ -645,10 +683,7 @@ fn replay_section(
         assert_eq!(
             got, want,
             "the {} part {} scheduled {} full updates, the pin recorded {}",
-            section.name,
-            uuid,
-            got,
-            want
+            section.name, uuid, got, want
         );
     }
 }

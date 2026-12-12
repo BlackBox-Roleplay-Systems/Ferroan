@@ -87,8 +87,8 @@ use ferroan_physics::{
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
     SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_SCALE, SCENE_LINK_PARTICLE_SYSTEM, SCENE_PARTICLE_SYSTEM,
-    SCENE_SET_CLICK_ACTION, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_TEXT,
-    SCENE_SET_TOUCH_TEXT, SCENE_SET_LINK_SIT_FLAGS,
+    SCENE_SET_CLICK_ACTION, SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT,
+    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
 };
 use ferroan_scripting::{
     EngineLayout, ExecError, HostSay, ListValue, OsslGate, RegionClock, RegionSink, RezError,
@@ -122,7 +122,9 @@ use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
-use crate::stored_scene::{LinkMember, MediaFacts, ScriptFieldEdit, ScriptWriteEffect, StoredScene};
+use crate::stored_scene::{
+    LinkMember, MediaFacts, ScriptFieldEdit, ScriptWriteEffect, StoredScene,
+};
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
 };
@@ -8480,7 +8482,9 @@ impl Scene {
             return gone;
         };
         let Some(link) = call.args.ints.first() else {
-            return SceneAnswer::Failed("llLinkParticleSystem arrived without its link number".into());
+            return SceneAnswer::Failed(
+                "llLinkParticleSystem arrived without its link number".into(),
+            );
         };
         let Some(rules) = call.args.lists.first() else {
             return SceneAnswer::Failed("llLinkParticleSystem arrived without its rules".into());
@@ -8543,10 +8547,9 @@ impl Scene {
             return SceneAnswer::Failed("llSetLinkSitFlags arrived without its flags".into());
         };
         for &local_id in &self.objects.link_parts(host, *link) {
-            let _ = self.objects.apply_script_field(
-                local_id,
-                &ScriptFieldEdit::SitFlags { flags: *flags },
-            );
+            let _ = self
+                .objects
+                .apply_script_field(local_id, &ScriptFieldEdit::SitFlags { flags: *flags });
         }
         SceneAnswer::Value(SceneValue::Void)
     }

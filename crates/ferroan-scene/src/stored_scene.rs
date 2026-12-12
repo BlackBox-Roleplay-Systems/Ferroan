@@ -3243,13 +3243,7 @@ impl StoredScene {
         let root = self.root_local(local_id).unwrap_or(local_id);
         let linkset = self.linkset_for_edit(local_id, &part);
         let revised = match view.update.as_ref() {
-            Ok(block) => block.revise_steps(
-                &part,
-                &linkset,
-                root,
-                steps,
-                self.is_attachment(root),
-            ),
+            Ok(block) => block.revise_steps(&part, &linkset, root, steps, self.is_attachment(root)),
             Err(err) => Err(copy_update_error(err)),
         };
         let revised = Arc::new(revised);
@@ -3364,7 +3358,8 @@ impl StoredScene {
     }
 
     fn sit_flags_of(part: &ObjectPart) -> i32 {
-        let mut flags = part.sit_flags_stored & (Self::SIT_FLAG_NO_COLLIDE | Self::SIT_FLAG_NO_DAMAGE);
+        let mut flags =
+            part.sit_flags_stored & (Self::SIT_FLAG_NO_COLLIDE | Self::SIT_FLAG_NO_DAMAGE);
         if part.sit_target_active {
             flags |= Self::SIT_FLAG_SIT_TARGET;
         }
@@ -3417,10 +3412,12 @@ impl StoredScene {
         // The live wire CRC off the view's update block: the admitted entry
         // carries the restored baseline before any write, the runtime entry
         // the revised one after.
-        let crc = self.view(local_id).and_then(|view| match view.update.as_ref() {
-            Ok(update) => Some(update.crc()),
-            Err(_) => None,
-        });
+        let crc = self
+            .view(local_id)
+            .and_then(|view| match view.update.as_ref() {
+                Ok(update) => Some(update.crc()),
+                Err(_) => None,
+            });
         Some(PartState {
             text: part.text.clone().into_bytes(),
             color: part.color,

@@ -108,7 +108,7 @@
 //! or 98.
 
 use crate::bits::BitPack;
-use ferroan_scripting::{try_parse_float_component, uuid_try_parse, ListValue};
+use ferroan_scripting::{ListValue, try_parse_float_component, uuid_try_parse};
 use uuid::Uuid;
 
 /// The rule ids (SlConst.cs 310-336). The ids run 0 through 27 with 14
@@ -938,8 +938,14 @@ mod tests {
         // The largest f32 below 2^31 — 2147483647.0 is not an f32, it rounds
         // to 2^31 exactly as the pin's float literal does, and the guard
         // takes it.
-        assert_eq!(get_lsl_integer_item(&ListValue::Float(2147483520.0)), 2147483520);
-        assert_eq!(get_lsl_integer_item(&ListValue::Float(2147483647.0)), i32::MIN);
+        assert_eq!(
+            get_lsl_integer_item(&ListValue::Float(2147483520.0)),
+            2147483520
+        );
+        assert_eq!(
+            get_lsl_integer_item(&ListValue::Float(2147483647.0)),
+            i32::MIN
+        );
         assert_eq!(get_lsl_integer_item(&text("12abc")), 12);
         assert_eq!(get_lsl_integer_item(&text("+5")), 5);
         assert_eq!(get_lsl_integer_item(&text(" 5")), 5);
