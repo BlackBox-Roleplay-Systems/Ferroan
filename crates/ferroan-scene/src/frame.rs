@@ -7161,19 +7161,35 @@ impl Scene {
     /// fresh. The stand pose (`StandUp` 3334-3430) is Q199; this drops the
     /// claim, the parent and the body's sit flags and leaves the avatar at its
     /// current world position.
+    ///
+    /// An object sitter's stand-up ends with the pin's
+    /// `SendAvatarDataToAllAgents()` (`StandUp` 3426): the corrected block —
+    /// the parent released, the world position — goes to every open viewer,
+    /// the sitter's own included. A re-sit runs this before
+    /// [`Self::send_sit_response`]'s refusals (the negative range, the range
+    /// distance and the ten-metre engine check), so without the broadcast a
+    /// refused re-sit would leave every viewer holding the seated block whose
+    /// parent names the part the avatar no longer sits on — the stale-block
+    /// case [`Self::stand_up_seated_on`] already fixes for the eviction. A
+    /// ground sit has no parent block to correct, and the pin's ground
+    /// stand-up sends nothing (3426 sits inside the sat-on-object branch), so
+    /// the broadcast follows the object seat.
     fn clear_seat(&mut self, agent: Uuid) {
-        if let Some(part) = self
+        let seated_part = self
             .presences
             .get(&agent)
             .and_then(|avatar| avatar.seat.as_ref())
-            .map(|seat| seat.part)
-        {
+            .map(|seat| seat.part);
+        if let Some(part) = seated_part {
             self.sit_claims.remove(&part);
         }
         if let Some(avatar) = self.presences.get_mut(&agent) {
             avatar.seat = None;
             avatar.body.stand_up();
             avatar.pose.velocity = [0.0, 0.0, 0.0];
+        }
+        if seated_part.is_some() {
+            self.send_avatar_data_to_all(agent);
         }
     }
 
@@ -14923,8 +14939,9 @@ mod tests {
     /// Q198a: a sitter already on one part who asks for another stands first
     /// (`ScenePresence.cs` 3586-3598, the `StandUp()` at 3598): `clear_seat`
     /// releases the first claim —
-    /// the map's only release on this path, the one D203 names — and the
-    /// response seats the avatar on the new part.
+    /// the map's only release on this path, the one D203 names — sends the
+    /// stand-up's corrected block (`StandUp` 3426), and the response seats the
+    /// avatar on the new part.
     #[test]
     fn a_sit_on_another_part_releases_the_first_claim() {
         let first_uuid = Uuid::from_u128(0x7198_0007);
@@ -14986,8 +15003,9 @@ mod tests {
         assert!(!scene.sit_claims.contains_key(&second_uuid));
 
         // The request on the other part stands first: the first claim is gone
-        // before the new seat is chosen, and the new response names the new
-        // root.
+        // before the new seat is chosen, the stand-up's corrected block
+        // reaches the viewer before the response (`StandUp` 3426), and the new
+        // response names the new root.
         apply(
             Inbound::SitRequest {
                 agent,
@@ -14997,9 +15015,20 @@ mod tests {
             &mut scene,
         );
         let packets = feed.take_avatar_packets(usize::MAX);
-        assert_eq!(packets.len(), 2, "the re-sit answers and seats");
-        let AvatarPacket::SitResponse(response) = &packets[0] else {
-            panic!("expected the re-sit response, got {:?}", packets[0]);
+        assert_eq!(
+            packets.len(),
+            3,
+            "the stand-up's corrected block, then the re-sit response and the seated block"
+        );
+        let AvatarPacket::Full(standing) = &packets[0] else {
+            panic!("expected the stand-up block, got {:?}", packets[0]);
+        };
+        assert_eq!(
+            standing.parent, 0,
+            "the re-sit's stand-up releases the first part's parent (StandUp 3426)"
+        );
+        let AvatarPacket::SitResponse(response) = &packets[1] else {
+            panic!("expected the re-sit response, got {:?}", packets[1]);
         };
         assert_eq!(response.sit_object.id, second_uuid);
         assert!(
@@ -15013,6 +15042,119 @@ mod tests {
             Some(second_uuid)
         );
         assert!(avatar.body.sits_on_object());
+    }
+
+    /// Q198a review round: a re-sit the range check refuses still sends the
+    /// stand-up's corrected block. The pin stands the sitter up inside
+    /// `HandleAgentRequestSit` (3597) — before `SendSitResponse` runs its
+    /// checks — and the pin's `StandUp` ends its sat-on-object branch with
+    /// `SendAvatarDataToAllAgents()` (3426), so a viewer never keeps the
+    /// seated block whose parent names the part the avatar no longer sits on.
+    /// Twelve metres from a two-metre range seat, the refusal (3493-3497)
+    /// answers after the stand-up already ran.
+    #[test]
+    fn a_refused_resit_still_sends_the_standing_block() {
+        let first_uuid = Uuid::from_u128(0x7198_0051);
+        let second_uuid = Uuid::from_u128(0x7198_0052);
+        let seat_part = |uuid: Uuid, x: f32, range: f32| {
+            let mut part = crate::xml::blank_part();
+            part.uuid = uuid;
+            part.group_position = [x, 128.0, 25.0];
+            part.shape.pcode = 9;
+            part.shape.scale = [1.0, 1.0, 1.0];
+            part.sit_target_position = [0.0, 0.0, 1.0];
+            part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+            part.sit_target_active = true;
+            part.sit_active_range = range;
+            part
+        };
+        let groups = vec![
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seat_part(first_uuid, 128.0, 0.0)],
+            },
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seat_part(second_uuid, 140.0, 2.0)],
+            },
+        ];
+        let mut scene = object_scene(groups, crate::culling::settings(false, false, 5000.0, 32.0));
+        let agent = Uuid::from_u128(7241);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        // The first sit: the zero range skips the distance check.
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: first_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the first sit answers and seats");
+        assert!(scene.sit_claims.contains_key(&first_uuid));
+
+        // The re-sit onto the two-metre seat twelve metres away: the range
+        // check refuses, and the stand-up already ran.
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: second_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let fulls: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fulls.len(),
+            1,
+            "the stand-up's corrected block only, the refusal is silent, got {:?}",
+            packets
+        );
+        assert_eq!(
+            fulls[0].parent, 0,
+            "the refused re-sit releases the first part's parent"
+        );
+        let world = scene.presences[&agent].pose.position;
+        for (value, expected) in fulls[0].position.iter().zip(world) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the stand-up block carries the world position {value}, expected {expected}"
+            );
+        }
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert!(avatar.seat.is_none(), "the refused re-sit leaves no seat");
+        assert!(!avatar.body.is_sitting(), "the sitter stands up");
+        assert!(
+            !scene.sit_claims.contains_key(&first_uuid),
+            "the refused re-sit released the first claim"
+        );
+        assert!(!scene.sit_claims.contains_key(&second_uuid));
     }
 
     /// Q198a: a claim whose owner departed does not bind the next sitter. The
