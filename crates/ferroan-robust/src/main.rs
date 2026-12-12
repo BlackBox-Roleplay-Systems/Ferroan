@@ -6,8 +6,10 @@
 //! estate, Experience, friends, inventory, grid and mute-list routes whose ini
 //! sections are present. It also serves the configured XBakes connector on
 //! this listener. When the appearance connector is selected, the viewer bake
-//! read is served on the connector's public port. //! The offline IM route is the exception: a `[Messaging]` section
-//! is in the shipped ini whether or not the service runs, so
+//! read is served on the connector's public port.
+//!
+//! The offline IM route is the exception: a `[Messaging]` section is in the
+//! shipped ini whether or not the service runs, so
 //! `POST /offlineim` is mounted only when a `[ServiceList]` or
 //! `[Startup] ServiceConnectors` entry
 //! names `OfflineIMServiceRobustConnector`. A port of 0, or
@@ -38,10 +40,12 @@
 //! database must already be a MuteListStore: SQLite version 1, MySQL version 1,
 //! or PostgreSQL version 2. An inventory database must already be a
 //! XInventoryStore: SQLite version 3, the only backend the inventory service
-//! reads have. //! An offline IM database must already be an IM_Store: SQLite
-//! version 1, MySQL version 5, or PostgreSQL version 3. This program does not create or migrate those
-//! files. User aliases need a table the pin does not ship for SQLite; the
-//! process refuses to start that section until the table exists.
+//! reads have.
+//!
+//! An offline IM database must already be an IM_Store: SQLite version 1,
+//! MySQL version 5, or PostgreSQL version 3. This program does not create or
+//! migrate those files. User aliases need a table the pin does not ship for
+//! SQLite; the process refuses to start that section until the table exists.
 //! Authorization does not open a database. The estate, Experience and
 //! inventory connectors are served only when listed in `[ServiceList]` or
 //! `[Startup] ServiceConnectors` (or, with no list, when their section is
@@ -175,7 +179,7 @@ fn run() -> Result<(), String> {
             && appearance.is_none()
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService or LoginService section, and no [ServiceList] OfflineIMServiceConnector entry"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService or LoginService section, and no [ServiceList] or [Startup] ServiceConnectors entry naming OpenSim.Addons.OfflineIM.dll:OfflineIMServiceRobustConnector"
                     .to_string(),
             );
         }

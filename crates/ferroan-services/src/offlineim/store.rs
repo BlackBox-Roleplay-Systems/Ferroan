@@ -136,10 +136,13 @@ impl OfflineImStore {
 
     /// `IOfflineIMData.Get("PrincipalID", principalID.ToString())`.
     ///
-    /// The query asks for one row more than [`MAX_ROWS`] allows so that the
-    /// refusal can report what the table actually held, and it returns the
-    /// stored length beside the text, so a row another writer left past
-    /// [`MESSAGE_BYTE_CAP`] is refused before those bytes are decoded into a
+    /// The query asks for one row more than [`MAX_ROWS`] allows so that a read
+    /// can tell a table at the cap from one past it while streaming, without
+    /// counting the whole set first. The refusal reports that one row more — the
+    /// count past the cap — and not what the table held, which the query never
+    /// reaches; [`ferroan_diag::OFFLINEIM_ROWS`] carries the same pair. The read
+    /// returns the stored length beside the text, so a row another writer left
+    /// past [`MESSAGE_BYTE_CAP`] is refused before those bytes are decoded into a
     /// string. The rows stream rather than arrive whole, and the total the reply
     /// is built from is checked against [`MAX_GET_BYTES`] as each one lands.
     pub(crate) async fn get(&self, principal: Uuid) -> Result<Vec<OfflineRow>, StoreError> {
