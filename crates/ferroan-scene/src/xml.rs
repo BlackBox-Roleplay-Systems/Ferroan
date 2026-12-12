@@ -791,7 +791,15 @@ fn i32_len(len: usize) -> i32 {
     i32::try_from(len).unwrap_or(i32::MAX)
 }
 
-fn animation_bytes(anims: &[ObjectAnimation]) -> Vec<u8> {
+/// The `sopanims` blob for one part's live animation list: `SerializeAnimations`
+/// (`SceneObjectPart.cs` 6118-6150 at Pin10) in the store's own format — the
+/// `{0}` byte for the emptied list, the u16 count, then each entry's id, the
+/// name's length byte and its UTF-8 bytes capped at 63 (the pin's
+/// `Util.StringToBytes(value, 64)` with `len = str.Length - 1` caps at the
+/// same 63). `write_part` emits it for the object XML; the backup binds it
+/// over the live list as the pin's backup binds `SerializeAnimations()`
+/// (Q477, docs/found/Q477.md).
+pub(crate) fn animation_bytes(anims: &[ObjectAnimation]) -> Vec<u8> {
     if anims.is_empty() {
         return vec![0];
     }

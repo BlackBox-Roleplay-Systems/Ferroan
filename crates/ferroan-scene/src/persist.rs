@@ -454,8 +454,15 @@ async fn insert_prim(
         (uuid_text(part.sound), part.sound_gain)
     };
     let keyframe = part.raw.keyframe_motion.clone().unwrap_or_default();
-    // `SerializeAnimations` returns null when the part has no animation list.
-    let animations = part.raw.sopanims.as_deref();
+    // `SerializeAnimations` (`SceneObjectPart.cs` 6118-6150 at Pin10): the
+    // part's live animation list in the blob's own format — null for the
+    // part that never had one (`AnimationsNames == null`), `{0}` for the
+    // emptied one. The load-time blob (`part.raw.sopanims`) would write what
+    // the store loaded, not what a script has since started or stopped; the
+    // live list is what the pin's backup binds, as `insert_shape` binds the
+    // live scale, and the materialized enumeration order is the order the
+    // serializer walks (Q477, docs/found/Q477.md).
+    let animations = part.animations.as_deref().map(crate::xml::animation_bytes);
     let vehicle = part
         .raw
         .vehicle
@@ -1257,6 +1264,89 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(root_left, 1);
+        pool.close().await;
+    }
+
+    /// The backup binds the live animation list (Q477): `SerializeAnimations`
+    /// over the part's live dictionaries — the started entry's bytes, the
+    /// emptied list's `{0}` — and never the load-time blob, which the part
+    /// keeps in `raw.sopanims` untouched. The load-time binding would write
+    /// what the store loaded, so a script's start or stop would vanish at the
+    /// next backup; the garbage blob this test plants is what the old binding
+    /// would have written.
+    #[tokio::test]
+    async fn the_backup_binds_the_live_animation_list() {
+        let (_dir, pool) = open_copy("rows").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        let mut part = groups[0].parts[0].clone();
+        let entry = crate::ObjectAnimation {
+            id: Uuid::from_u128(0x4770_00a1),
+            name: "walk".to_owned(),
+            sequence: 7,
+        };
+        part.raw.sopanims = Some(vec![0xde, 0xad]);
+        part.animations = Some(vec![entry.clone()]);
+        let group = ObjectGroup {
+            from_item_id: groups[0].from_item_id,
+            rez_parameter: groups[0].rez_parameter.clone(),
+            parts: vec![part.clone()],
+        };
+        save_groups(&pool, region, &[group]).await.unwrap();
+        let sqlite = pool.sqlite().unwrap();
+        let anim: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT sopanims FROM prims WHERE UUID = ?1")
+                .bind(uuid_text(part.uuid))
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        // `SerializeAnimations`' bytes for the one entry: the u16 count, the
+        // id, the name's length byte and its UTF-8.
+        let mut want = vec![1u8, 0];
+        want.extend_from_slice(entry.id.as_bytes());
+        want.push(4);
+        want.extend_from_slice(b"walk");
+        assert_eq!(
+            anim.as_deref(),
+            Some(want.as_slice()),
+            "the backup did not bind the live animation list"
+        );
+        // The reload reads the live list back: the entry by id and name, the
+        // sequence the load's own counter draws (the blob carries none, as
+        // `DeSerializeAnimations` redraws it).
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        let reloaded = groups
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|candidate| candidate.uuid == part.uuid)
+            .expect("the part reloads")
+            .clone();
+        let entries = reloaded.animations.expect("the live list reloads");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, entry.id);
+        assert_eq!(entries[0].name, entry.name);
+        // The emptied list binds `{0}`, as the pin's non-null empty
+        // dictionary does, and reloads as the empty list.
+        let mut emptied = part.clone();
+        emptied.animations = Some(Vec::new());
+        let group = ObjectGroup {
+            from_item_id: groups[0].from_item_id,
+            rez_parameter: groups[0].rez_parameter.clone(),
+            parts: vec![emptied.clone()],
+        };
+        save_groups(&pool, region, &[group]).await.unwrap();
+        let sqlite = pool.sqlite().unwrap();
+        let anim: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT sopanims FROM prims WHERE UUID = ?1")
+                .bind(uuid_text(emptied.uuid))
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(
+            anim.as_deref(),
+            Some(&[0u8][..]),
+            "the emptied list did not bind the serializer's single zero byte"
+        );
         pool.close().await;
     }
 
