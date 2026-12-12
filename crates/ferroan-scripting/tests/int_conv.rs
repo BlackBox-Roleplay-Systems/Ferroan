@@ -22,14 +22,14 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::mpsc;
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use ferroan_scripting::scene_ids::SCENE_GET_TIME;
 use ferroan_scripting::{
     CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, ExecError, HostSay, RegionNote, RegionSink,
-    ScheduleError, SceneAnswer, SceneBridge, SceneCall, SceneValue, ScriptThread, StartRouting,
+    SceneAnswer, SceneBridge, SceneCall, SceneValue, ScheduleError, ScriptThread, StartRouting,
 };
 use uuid::Uuid;
 
@@ -474,9 +474,7 @@ fn the_modulus_zero_kill_matches_the_phlox_recording() {
     // The region path's bridge (Q432c, Q510): the recorded script's
     // `llGetTime` is a scene call now, answered here as the pin's
     // fresh-script reading stands in for the frame's.
-    worker
-        .set_scene_bridge(Arc::new(KillTimeBridge))
-        .unwrap();
+    worker.set_scene_bridge(Arc::new(KillTimeBridge)).unwrap();
     let item = Uuid::from_u128(0x33604);
     let (tx, rx) = mpsc::channel::<RegionNote>();
     let sink: RegionSink = Box::new(move |note| {
@@ -565,9 +563,7 @@ fn a_kill_on_a_later_drive_matches_the_phlox_recording() {
     let mut worker = ScriptThread::start().unwrap();
     // As above: the resume drive's `llGetTime` is a scene call, answered
     // by the bridge the region path installs (Q432c, Q510).
-    worker
-        .set_scene_bridge(Arc::new(KillTimeBridge))
-        .unwrap();
+    worker.set_scene_bridge(Arc::new(KillTimeBridge)).unwrap();
     let item = Uuid::from_u128(0x33605);
     let (tx, rx) = mpsc::channel::<RegionNote>();
     let sink: RegionSink = Box::new(move |note| {

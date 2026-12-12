@@ -81,16 +81,16 @@ const TIME_STEPS: [(u64, &[u8], &str); 10] = [
 /// each zone answers are the recording's said lines: the replay compares
 /// those byte for byte and never re-derives them.
 const WALL_CASES: [(&str, i64); 10] = [
-    ("w1", 1_772_963_999_000_000_000),        // 2026-03-08T09:59:59Z
-    ("w2", 1_772_964_000_000_000_000),        // 2026-03-08T10:00:00Z, the jump
-    ("w3", 1_793_523_599_000_000_000),        // 2026-11-01T08:59:59Z
-    ("w4", 1_793_523_600_000_000_000),        // 2026-11-01T09:00:00Z, the fall-back
-    ("w5", 1_793_527_199_000_000_000),        // 2026-11-01T09:59:59Z
-    ("w6", 1_768_505_445_500_000_000),        // 2026-01-15T19:30:45.5Z, the fraction
-    ("w7", 1_784_143_845_000_000_000),        // 2026-07-15T19:30:45Z
-    ("w8", 1_784_098_800_000_000_000),        // 2026-07-15T07:00:00Z, midnight
-    ("w9", 1_784_098_799_999_000_000),        // 2026-07-15T06:59:59.999Z, the day's last ms
-    ("w10", 1_772_963_999_750_000_000),       // 2026-03-08T09:59:59.750Z
+    ("w1", 1_772_963_999_000_000_000),  // 2026-03-08T09:59:59Z
+    ("w2", 1_772_964_000_000_000_000),  // 2026-03-08T10:00:00Z, the jump
+    ("w3", 1_793_523_599_000_000_000),  // 2026-11-01T08:59:59Z
+    ("w4", 1_793_523_600_000_000_000),  // 2026-11-01T09:00:00Z, the fall-back
+    ("w5", 1_793_527_199_000_000_000),  // 2026-11-01T09:59:59Z
+    ("w6", 1_768_505_445_500_000_000),  // 2026-01-15T19:30:45.5Z, the fraction
+    ("w7", 1_784_143_845_000_000_000),  // 2026-07-15T19:30:45Z
+    ("w8", 1_784_098_800_000_000_000),  // 2026-07-15T07:00:00Z, midnight
+    ("w9", 1_784_098_799_999_000_000),  // 2026-07-15T06:59:59.999Z, the day's last ms
+    ("w10", 1_772_963_999_750_000_000), // 2026-03-08T09:59:59.750Z
 ];
 
 /// The getters section's injected instant: 2026-03-08T10:00:00.250Z, the
@@ -193,7 +193,9 @@ fn time_recording() -> TimeRecording {
                 assert!(words.next().is_none(), "a script line has extra words");
             }
             Some("zone") => {
-                let zone = words.next().unwrap_or_else(|| panic!("a zone line has no id"));
+                let zone = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a zone line has no id"));
                 assert!(words.next().is_none(), "a zone line has extra words");
                 current_time_section(&mut sections).zone = Some(zone.to_owned());
             }
@@ -201,7 +203,10 @@ fn time_recording() -> TimeRecording {
                 let zone = words
                     .next()
                     .unwrap_or_else(|| panic!("a zone-yengine line has no id"));
-                assert!(words.next().is_none(), "a zone-yengine line has extra words");
+                assert!(
+                    words.next().is_none(),
+                    "a zone-yengine line has extra words"
+                );
                 current_time_section(&mut sections).zone_yengine = Some(zone.to_owned());
             }
             Some("said") => {
@@ -217,13 +222,18 @@ fn time_recording() -> TimeRecording {
             }
             Some("engine-read") => {
                 let value = words.next().expect("an engine-read line has no value");
-                assert!(words.next().is_none(), "an engine-read line has extra words");
+                assert!(
+                    words.next().is_none(),
+                    "an engine-read line has extra words"
+                );
                 // The value parses as the float the engine held: the R
                 // spelling round-trips, so the bits settle here too.
-                let parsed: f32 = value
-                    .parse()
-                    .unwrap_or_else(|error| panic!("the engine-read {value} is not a float: {error}"));
-                current_time_section(&mut sections).engine_reads.push(parsed);
+                let parsed: f32 = value.parse().unwrap_or_else(|error| {
+                    panic!("the engine-read {value} is not a float: {error}")
+                });
+                current_time_section(&mut sections)
+                    .engine_reads
+                    .push(parsed);
             }
             Some("queue") => {
                 let count: usize = words
@@ -237,7 +247,9 @@ fn time_recording() -> TimeRecording {
             Some(other) if other.starts_with("live-") => {
                 // The getters section's verdict lines: the tool asserted
                 // them before it recorded, so every one holds `true`.
-                let verdict = words.next().unwrap_or_else(|| panic!("a verdict line has no value"));
+                let verdict = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a verdict line has no value"));
                 assert!(words.next().is_none(), "a verdict line has extra words");
                 assert_eq!(verdict, "true", "the recorded verdict {other} is not true");
                 current_time_section(&mut sections)
@@ -491,7 +503,11 @@ fn recv_say(rx: &mpsc::Receiver<RegionNote>, what: &str) -> HostSay {
             Ok(RegionNote::Says(says)) => {
                 assert_eq!(says.len(), 1, "the {what} drive said {} lines", says.len());
                 let say = &says[0];
-                assert_eq!(say.channel, 0, "the {what} drive said on channel {}", say.channel);
+                assert_eq!(
+                    say.channel, 0,
+                    "the {what} drive said on channel {}",
+                    say.channel
+                );
                 return say.clone();
             }
             Ok(RegionNote::Ran(_)) => continue,
@@ -519,7 +535,8 @@ fn recv_start_note(rx: &mpsc::Receiver<RegionNote>, says: &[HostSay], what: &str
             for (a, b) in noted.iter().zip(says) {
                 assert_eq!(a.channel, b.channel, "the {what} start's channels disagree");
                 assert_eq!(
-                    a.message, b.message,
+                    a.message,
+                    b.message,
                     "the {what} start's note and the outcome disagree: {:?} vs {:?}",
                     String::from_utf8_lossy(&a.message),
                     String::from_utf8_lossy(&b.message)
@@ -570,9 +587,7 @@ fn the_script_time_section_matches_the_phlox_recording() {
     let frame = time_frame(None, None);
     let thread = time_thread(&frame);
     let item = Uuid::from_u128(TIME_ITEM);
-    thread
-        .set_region_clock(Some(TIME_BASE_MS))
-        .unwrap();
+    thread.set_region_clock(Some(TIME_BASE_MS)).unwrap();
     let (says, rx) = start_time_script(&frame);
 
     // The start's says: the four live lines and the entry, the recording's
@@ -585,7 +600,8 @@ fn the_script_time_section_matches_the_phlox_recording() {
         start.len()
     );
     assert_eq!(
-        start[0], section.says[0],
+        start[0],
+        section.says[0],
         "the entry line: Ferroan says {:?}, the pin recorded {:?}",
         String::from_utf8_lossy(&start[0]),
         String::from_utf8_lossy(&section.says[0])
@@ -608,18 +624,24 @@ fn the_script_time_section_matches_the_phlox_recording() {
             .post_listen(item, TIME_CHANNEL, TIME_DRIVER, TIME_DRIVER_KEY, drive)
             .unwrap();
         pump(&thread, item, base);
-        let said = recv_say(&rx, &format!("step {step} ({})", String::from_utf8_lossy(drive)));
+        let said = recv_say(
+            &rx,
+            &format!("step {step} ({})", String::from_utf8_lossy(drive)),
+        );
         assert!(
             String::from_utf8_lossy(&said.message).starts_with(prefix),
             "step {step} said {:?}, not a {prefix:?} line",
             String::from_utf8_lossy(&said.message)
         );
-        let want = section
-            .says
-            .get(step + 1)
-            .unwrap_or_else(|| panic!("the recording holds {} says, not the entry's and ten steps'", section.says.len()));
+        let want = section.says.get(step + 1).unwrap_or_else(|| {
+            panic!(
+                "the recording holds {} says, not the entry's and ten steps'",
+                section.says.len()
+            )
+        });
         assert_eq!(
-            said.message, *want,
+            said.message,
+            *want,
             "step {step}: Ferroan says {:?}, the pin recorded {:?}",
             String::from_utf8_lossy(&said.message),
             String::from_utf8_lossy(want)
@@ -674,11 +696,7 @@ fn the_wallclock_sections_match_the_phlox_recording() {
             Some("America/Los_Angeles"),
             None::<&str>,
         ),
-        (
-            "wallclock-yengine",
-            None,
-            Some("America/Los_Angeles"),
-        ),
+        ("wallclock-yengine", None, Some("America/Los_Angeles")),
         (
             "wallclock-both",
             Some("America/Los_Angeles"),
@@ -694,15 +712,14 @@ fn the_wallclock_sections_match_the_phlox_recording() {
         let frame = time_frame(zone, yengine_zone);
         let thread = time_thread(&frame);
         let item = Uuid::from_u128(TIME_ITEM);
-        thread
-            .set_region_clock(Some(TIME_BASE_MS))
-            .unwrap();
+        thread.set_region_clock(Some(TIME_BASE_MS)).unwrap();
         let (says, rx) = start_time_script(&frame);
         // The frozen start's entry line, as above.
         let start = split_start_says(&says);
         assert_eq!(start.len(), 1, "the {name} start said more than the entry");
         assert_eq!(
-            start[0], b"entry +0".to_vec(),
+            start[0],
+            b"entry +0".to_vec(),
             "the {name} section's entry is not the frozen start's 0"
         );
         // The start's five says arrive as one batch; drain it before the
@@ -719,16 +736,25 @@ fn the_wallclock_sections_match_the_phlox_recording() {
             base += 1000;
             thread.set_region_clock(Some(base)).unwrap();
             thread
-                .post_listen(item, TIME_CHANNEL, TIME_DRIVER, TIME_DRIVER_KEY, case_name.as_bytes())
+                .post_listen(
+                    item,
+                    TIME_CHANNEL,
+                    TIME_DRIVER,
+                    TIME_DRIVER_KEY,
+                    case_name.as_bytes(),
+                )
                 .unwrap();
             pump(&thread, item, base);
             let said = recv_say(&rx, &format!("{name} {case_name}"));
-            let want = section
-                .says
-                .get(case)
-                .unwrap_or_else(|| panic!("the {name} section holds {} says, not ten", section.says.len()));
+            let want = section.says.get(case).unwrap_or_else(|| {
+                panic!(
+                    "the {name} section holds {} says, not ten",
+                    section.says.len()
+                )
+            });
             assert_eq!(
-                said.message, *want,
+                said.message,
+                *want,
                 "{name} case {case_name}: Ferroan says {:?}, the pin recorded {:?}",
                 String::from_utf8_lossy(&said.message),
                 String::from_utf8_lossy(want)
@@ -781,9 +807,7 @@ fn the_wall_getters_section_replays_at_the_injected_instant() {
     // four reads straddle a tick; the injected instant makes them one).
     frame.set_wallclock_override(Some(GETTERS_NANOS));
     let thread = time_thread(&frame);
-    thread
-        .set_region_clock(Some(TIME_BASE_MS))
-        .unwrap();
+    thread.set_region_clock(Some(TIME_BASE_MS)).unwrap();
     let (says, _rx) = start_time_script(&frame);
 
     let lines: Vec<String> = says
@@ -793,12 +817,23 @@ fn the_wall_getters_section_replays_at_the_injected_instant() {
             String::from_utf8_lossy(&say.message).into_owned()
         })
         .collect();
-    assert_eq!(lines.len(), 5, "the start said {} lines, not five", lines.len());
+    assert_eq!(
+        lines.len(),
+        5,
+        "the start said {} lines, not five",
+        lines.len()
+    );
     assert_eq!(lines[0], GETTERS_TS, "the timestamp is not the probe's");
     assert_eq!(lines[1], GETTERS_DATE, "the date is not the probe's");
     assert_eq!(lines[2], GETTERS_GMT, "the GMT clock is not the probe's");
-    assert_eq!(lines[3], GETTERS_UNIX, "the Unix seconds are not the probe's");
-    assert_eq!(lines[4], GETTERS_ENTRY, "the entry is not the frozen start's 0");
+    assert_eq!(
+        lines[3], GETTERS_UNIX,
+        "the Unix seconds are not the probe's"
+    );
+    assert_eq!(
+        lines[4], GETTERS_ENTRY,
+        "the entry is not the frozen start's 0"
+    );
 
     // The timestamp's shape, the verdict the recording's first line names:
     // 27 characters, the literals at their positions, digits elsewhere.
@@ -815,7 +850,10 @@ fn the_wall_getters_section_replays_at_the_injected_instant() {
         if matches!(i, 4 | 7 | 10 | 13 | 16 | 19 | 26) {
             continue;
         }
-        assert!(c.is_ascii_digit(), "the timestamp holds {c:?} at {i}: {ts:?}");
+        assert!(
+            c.is_ascii_digit(),
+            "the timestamp holds {c:?} at {i}: {ts:?}"
+        );
     }
     // The date agrees with the timestamp's own date part — the verdict the
     // recording's third line names.
@@ -826,7 +864,11 @@ fn the_wall_getters_section_replays_at_the_injected_instant() {
     );
 
     // The recording's five verdicts, every one the tool asserted true.
-    let verdicts: Vec<&str> = section.verdicts.iter().map(|(name, _)| name.as_str()).collect();
+    let verdicts: Vec<&str> = section
+        .verdicts
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
     assert_eq!(
         verdicts,
         [
@@ -859,9 +901,7 @@ fn a_session_with_no_run_time_mark_is_refused() {
     let frame = time_frame(None, None);
     let thread = time_thread(&frame);
     let item = Uuid::from_u128(TIME_ITEM);
-    thread
-        .set_region_clock(Some(TIME_BASE_MS))
-        .unwrap();
+    thread.set_region_clock(Some(TIME_BASE_MS)).unwrap();
     let (says, rx) = start_time_script(&frame);
 
     // The frozen start: the entry line and the mark it was measured on, so
@@ -874,7 +914,8 @@ fn a_session_with_no_run_time_mark_is_refused() {
         start.len()
     );
     assert_eq!(
-        start[0], section.says[0],
+        start[0],
+        section.says[0],
         "the entry line: Ferroan says {:?}, the pin recorded {:?}",
         String::from_utf8_lossy(&start[0]),
         String::from_utf8_lossy(&section.says[0])
@@ -898,9 +939,7 @@ fn a_session_with_no_run_time_mark_is_refused() {
     thread
         .post_listen(item, TIME_CHANNEL, TIME_DRIVER, TIME_DRIVER_KEY, b"r")
         .unwrap();
-    let report = thread
-        .set_region_clock(Some(TIME_BASE_MS + 2500))
-        .unwrap();
+    let report = thread.set_region_clock(Some(TIME_BASE_MS + 2500)).unwrap();
     assert!(
         !report.capped,
         "the drain hit a cap after {} passes and {} drives",
@@ -916,7 +955,8 @@ fn a_session_with_no_run_time_mark_is_refused() {
         Ok(RegionNote::Says(says)) => {
             for say in &says {
                 assert_ne!(
-                    say.channel, 0,
+                    say.channel,
+                    0,
                     "the markless session said {:?} on channel 0 instead of being refused",
                     String::from_utf8_lossy(&say.message)
                 );

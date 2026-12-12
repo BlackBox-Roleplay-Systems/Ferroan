@@ -18,11 +18,14 @@
 //   (.scratch/probe-time, 12 December 2026, kept as evidence).
 // - wallclock-pacific: GetWallclockTimeZone = America/Los_Angeles, and the
 //   pin's WallclockUtcNow seam (LSLSystemAPI.cs 1886) set per case to the
-//   probe's instants: both 2026 Pacific daylight changes (the spring-forward
-//   jump 7199 -> 10800 across 2026-03-08T10:00Z, the fall-back 7199 -> 3600
-//   across 2026-11-01T09:00Z), midnight and the day's last second, and the
-//   two fractional instants that prove the truncation (41445.5 -> 41445,
-//   86399.999 -> 86399).
+//   probe's ten instants: the spring-forward jump 7199 -> 10800 across
+//   2026-03-08T10:00Z with the second before it, the fall-back 7199 -> 3600
+//   across 2026-11-01T09:00Z with the second before it and the hour after,
+//   midnight and the day's last millisecond, a winter and a summer
+//   noon-and-a-half, and the spring jump's own second at a 0.750 fraction —
+//   three of the ten carrying a sub-second fraction (41445.5 -> 41445,
+//   86399.999 -> 86399, 7199.75 -> 7199), which is what tells a truncating
+//   wall clock from a rounding one.
 // - wallclock-yengine: the same Pacific zone under [YEngine]'s key alone, the
 //   pin's second-key shape (LSLSystemAPI.cs 1900-1905, and the pin's own
 //   YEngineSettingAloneIsFollowed). The lines are the Pacific section's: the
@@ -34,7 +37,7 @@
 // - wallclock-utc: the same script and instants with no zone configured —
 //   the pin's UTC case, the values the unknown section must equal.
 // - wallclock-unknown: GetWallclockTimeZone = Not/AZone-Q510, the pin's
-//   unknown id: UTC with the warning (WallclockZone.cs 40-44). The values
+//   unknown id: UTC with the warning (WallclockZone.cs 38-40). The values
 //   are the UTC section's — the section is the fallback's proof.
 // - wall-getters: the four getters with no pin seam (llGetDate,
 //   llGetTimestamp, llGetGMTclock, llGetUnixTime read DateTime.UtcNow

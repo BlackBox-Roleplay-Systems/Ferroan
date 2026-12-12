@@ -3354,8 +3354,11 @@ fn script_main(
                             // answered 0 on a still clock (Q510).
                             runtime.mark(SessionId::Item(item), runtime.now_ms());
                             let opened = {
-                                let _context =
-                                    drive_context(scene_bridge.as_ref(), Some(owner), SessionId::Item(item));
+                                let _context = drive_context(
+                                    scene_bridge.as_ref(),
+                                    Some(owner),
+                                    SessionId::Item(item),
+                                );
                                 executor::region_open(&source, change, run, clock)
                             };
                             match opened {
@@ -7015,14 +7018,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         // takes sit on the same basis `region_clock` bounds them with (Q510).
         let runtime = SharedRuntime::new(epoch);
         let pass_start = region_clock(epoch);
-        region_work(
-            &mut lane,
-            &mut started,
-            &mut host,
-            &account,
-            None,
-            &runtime,
-        );
+        region_work(&mut lane, &mut started, &mut host, &account, None, &runtime);
         let pass_end = region_clock(epoch);
         assert_eq!(collect_says(&notes, 1), vec![say(0, b"a")]);
         let ready = host.next_wake().expect("the second session slept");

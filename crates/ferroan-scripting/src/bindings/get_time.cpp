@@ -6,7 +6,7 @@
 // `m_thisScript?.ScriptState?.TotalRuntime ?? 0f` (LSLSystemAPI.cs 1932 at
 // Pin10 7dbaf74dd6), and `TotalRuntime` is `OtherRuntime +
 // ((Clock.GetLongTickCount() - StartTimeOnSimulator) / 1000.0f)`
-// (`RuntimeState.cs` 284-303): the run time measured on the engine's one
+// (`RuntimeState.cs` 284-302): the run time measured on the engine's one
 // tick source, which the harness freezes and steps by hand
 // (`Clock.SetSourceForTesting`). The frame thread answers this call (D39):
 // the script thread is blocked inside it, so the run-time marks the thread

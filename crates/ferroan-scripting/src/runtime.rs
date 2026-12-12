@@ -7,7 +7,7 @@
 //! they are measured on.
 //!
 //! The pin keeps each script's run time in its `RuntimeState`, on the
-//! engine's one tick source (`RuntimeState.cs` 284-303 and 565-569 at
+//! engine's one tick source (`RuntimeState.cs` 284-302 and 565-569 at
 //! Pin10 7dbaf74dd6): `TotalRuntime` is `OtherRuntime +
 //! ((Clock.GetLongTickCount() - StartTimeOnSimulator) / 1000.0f)`, and
 //! `ResetRuntime` sets `OtherRuntime` to 0 and `StartTimeOnSimulator` to
@@ -183,7 +183,9 @@ impl SharedRuntime {
     /// refuses rather than answer a guess from.
     pub fn runtime_s(&self, id: SessionId) -> Option<f32> {
         let marks = self.lock_marks();
-        marks.get(&id).map(|mark| mark.total_runtime_s(self.clock.now_ms()))
+        marks
+            .get(&id)
+            .map(|mark| mark.total_runtime_s(self.clock.now_ms()))
     }
 
     /// Reset the session's run time at the reading now: `OtherRuntime` to
@@ -249,10 +251,10 @@ mod tests {
         let id = SessionId::Item(Uuid::nil());
         runtime.mark(id, 1_000_000);
         let cases: [(u64, u32); 6] = [
-            (1_000_000, 0x0000_0000), // 0
-            (1_002_500, 0x4020_0000), // 2.5
-            (1_000_750, 0x3f40_0000), // 0.75
-            (1_090_061, 0x42b4_1f3b), // 90.061
+            (1_000_000, 0x0000_0000),  // 0
+            (1_002_500, 0x4020_0000),  // 2.5
+            (1_000_750, 0x3f40_0000),  // 0.75
+            (1_090_061, 0x42b4_1f3b),  // 90.061
             (17_779_717, 0x4683_176f), // 16779.717
             (18_779_717, 0x468a_e76f), // 17779.717
         ];
@@ -348,6 +350,9 @@ mod tests {
         assert_eq!(runtime.now_ms(), 9_000_000_000);
         runtime.clock.freeze(None);
         let live = runtime.now_ms();
-        assert!(live < 60_000, "the unfrozen reading is {live} ms, not the thread's own");
+        assert!(
+            live < 60_000,
+            "the unfrozen reading is {live} ms, not the thread's own"
+        );
     }
 }

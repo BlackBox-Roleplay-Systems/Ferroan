@@ -153,10 +153,7 @@ pub fn wallclock_seconds(now: WallNow, zone: Option<&WallclockZone>) -> f32 {
             .naive_local()
             .time()
             .num_seconds_from_midnight() as f32,
-        (Some(utc), None) => utc
-            .naive_utc()
-            .time()
-            .num_seconds_from_midnight() as f32,
+        (Some(utc), None) => utc.naive_utc().time().num_seconds_from_midnight() as f32,
         (None, _) => 0.0,
     }
 }
@@ -371,8 +368,14 @@ mod tests {
             timestamp_text(at(2026, 3, 8, 9, 59, 59, 750)),
             "2026-03-08T09:59:59.750000Z"
         );
-        assert_eq!(timestamp_text(at(2026, 7, 15, 6, 59, 59, 999)), "2026-07-15T06:59:59.999000Z");
-        assert_eq!(timestamp_text(at(2026, 3, 8, 10, 0, 0, 0)), "2026-03-08T10:00:00.000000Z");
+        assert_eq!(
+            timestamp_text(at(2026, 7, 15, 6, 59, 59, 999)),
+            "2026-07-15T06:59:59.999000Z"
+        );
+        assert_eq!(
+            timestamp_text(at(2026, 3, 8, 10, 0, 0, 0)),
+            "2026-03-08T10:00:00.000000Z"
+        );
         assert_eq!(date_text(at(2026, 3, 8, 10, 0, 0, 0)), "2026-03-08");
         assert_eq!(date_text(at(2026, 1, 15, 19, 30, 45, 500)), "2026-01-15");
     }

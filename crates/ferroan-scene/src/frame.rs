@@ -89,15 +89,15 @@ use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
     SCENE_GET_AND_RESET_TIME, SCENE_GET_DATE, SCENE_GET_GMT_CLOCK, SCENE_GET_LINK_GLTF_OVERRIDES,
     SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GET_TIME,
-    SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GET_TIMESTAMP, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_IS_LINK_GLTF_MATERIAL,
     SCENE_RENDER_MATERIAL, SCENE_RESET_TIME, SCENE_SET_LINK_GLTF_OVERRIDES,
     SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE,
 };
 use ferroan_scripting::{
-    EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, OsslGate, RegionClock, RegionSink,
-    RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
-    SharedRuntime, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone,
-    timestamp_text, unix_seconds, wallclock_seconds,
+    EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, OsslGate, RegionClock,
+    RegionSink, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue,
+    ScriptThread, SharedRuntime, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds,
+    lookup_zone, timestamp_text, unix_seconds, wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -9207,7 +9207,7 @@ impl Scene {
     // The pin's bodies are `LSLSystemAPI.cs` 1883-1884 and 1912-1914 (the
     // five wall getters) and 1928-1944 (the three script-time functions) at
     // Pin10 7dbaf74dd6, the zone in `WallclockZone.cs` and the run-time
-    // arithmetic in `RuntimeState.cs` 284-303, 403 and 565-569. None of
+    // arithmetic in `RuntimeState.cs` 284-302, 403 and 565-569. None of
     // these handlers touch the stored scene: the wall getters read the
     // frame's wall instant, and the script-time functions read and write
     // the script thread's shared run-time state — the thread is blocked
@@ -9249,7 +9249,7 @@ impl Scene {
     /// `llGetTime` (Q510): `m_thisScript?.ScriptState?.TotalRuntime ?? 0f`
     /// (`LSLSystemAPI.cs` 1932), where `TotalRuntime` is `OtherRuntime +
     /// ((Clock.GetLongTickCount() - StartTimeOnSimulator) / 1000.0f)`
-    /// (`RuntimeState.cs` 284-303). The shared run-time state holds the
+    /// (`RuntimeState.cs` 284-302). The shared run-time state holds the
     /// session's mark and the clock reading — the frozen cell
     /// `ScriptThread::set_region_clock` writes, else the thread's own
     /// monotonic basis — and the mark carries the pin's float arithmetic,
@@ -9311,7 +9311,9 @@ impl Scene {
     /// digits truncated from the reading. As `llGetDate`: verdict-recording,
     /// instant-injecting replay (docs/found/Q510.md).
     fn scene_get_timestamp(&self, _call: &SceneCall) -> SceneAnswer {
-        SceneAnswer::Value(SceneValue::Text(timestamp_text(self.wall_now()).into_bytes()))
+        SceneAnswer::Value(SceneValue::Text(
+            timestamp_text(self.wall_now()).into_bytes(),
+        ))
     }
 
     /// `llGetGMTclock` (Q510): `(float)DateTime.UtcNow.TimeOfDay.TotalSeconds`
