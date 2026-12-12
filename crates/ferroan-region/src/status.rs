@@ -1481,6 +1481,71 @@ mod tests {
         assert!(named.text().await.unwrap().contains("RootAgents"));
     }
 
+    /// The page through the real router. `simstatus_and_readyz_follow_registration`
+    /// reaches `/monitorstats` only through its 404 branch, so this asserts the
+    /// 200 answer: the whole `StatsPage` document, every element in
+    /// `AddMonitors` order and nothing after the last one, plus one
+    /// `?monitor=<name>` answer. `state()` holds no frame, so every figure is
+    /// the pin's initial zero and this checks the names; the values are
+    /// `the_monitor_figures_match_the_pinned_recording`'s.
+    #[tokio::test]
+    async fn the_monitor_page_answers_through_the_real_route() {
+        let state = state();
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = region_router(state.clone());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::new();
+        let base = format!("http://{address}");
+        let id = "6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01";
+        let page = client
+            .get(format!("{base}/monitorstats/{id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(page.status(), reqwest::StatusCode::OK);
+        let content_type = page
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        assert_eq!(content_type, "text/xml");
+        let body = page.text().await.unwrap();
+        assert!(body.starts_with("<data>"), "{body}");
+        // Each element must open, close and follow the one before it, so a
+        // swapped pair or a dropped monitor is missing rather than out of
+        // place, and an unclosed one leaves the length short.
+        let mut at = "<data>".len();
+        for monitor in MONITORS {
+            let open = format!("<{}>", monitor.name);
+            let close = format!("</{}>", monitor.name);
+            let found = body[at..]
+                .find(&open)
+                .unwrap_or_else(|| panic!("{} is missing from the page: {body}", monitor.name));
+            let after_open = at + found + open.len();
+            let closed = body[after_open..]
+                .find(&close)
+                .unwrap_or_else(|| panic!("{} is not closed: {body}", monitor.name));
+            at = after_open + closed + close.len();
+        }
+        assert_eq!(body.len(), at + "</data>".len(), "{body}");
+        // Ferroan answers a monitor's own name. The pin strips the type
+        // namespace from `ToString()` instead, so it 404s this one and answers
+        // `?monitor=GenericMonitor` with the first generic monitor's value
+        // (TB339).
+        let one = client
+            .get(format!("{base}/monitorstats/{id}?monitor=SimFPSMonitor"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(one.status(), reqwest::StatusCode::OK);
+        assert_eq!(one.text().await.unwrap(), "0");
+    }
+
     #[test]
     fn captured_status_forms_match() {
         assert_eq!(
@@ -1600,6 +1665,17 @@ mod tests {
 
             let xml = monitor_document(&figures);
             let report = monitor_report("Ferroan Test", &figures);
+            // The document lists them in this order, so a swapped pair is red
+            // here and not only in the route test. `contains` below cannot see
+            // an order: the reversed-document mutant left it green.
+            let mut at = 0;
+            for name in &ferroan_names {
+                let open = format!("<{name}>");
+                let found = xml[at..].find(&open).unwrap_or_else(|| {
+                    panic!("{context}: {name} does not follow the names before it")
+                });
+                at += found + open.len();
+            }
             for entry in &case.monitors {
                 let name = entry.name.as_str();
                 let monitor = MONITORS

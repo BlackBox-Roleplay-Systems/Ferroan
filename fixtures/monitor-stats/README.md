@@ -6,7 +6,7 @@ It records three things the Rust side cannot derive:
 
 - **`monitors`** — each static monitor's name, `GetFriendlyName()`, the number it resolved to, the `GetValue()` text and `GetFriendlyValue()` text. These are `MonitorModule.AddMonitors` (`MonitorModule.cs` 138–311 at Pin10) running against a real `Scene`.
 - **`managed`** — the nineteen region statistics `RegisterStatsManagerRegionStatistics` (`MonitorModule.cs` 404–426) registers, plus the `SlowFrames` stat the reporter registers (`SimStatsReporter.cs` 202–214), each with the value `Stat.Value` held when it was pulled.
-- **`registration_order`** — the array the closures captured at registration beside the array a heartbeat assigned in its place, and the values served before and after that assignment. This is the record of [TB336](../../docs/TRANQUILLITY_BUGS.md).
+- **`registration_order`** — the array the closures captured at registration beside the array a heartbeat assigned in its place, and the values served before and after that assignment. This is the record of [TB338](../../docs/TRANQUILLITY_BUGS.md).
 
 `extra` records `StatsManager.GetExtraSimStats` per case. It is empty in all four: the pin appends its extra sim stats to the monitor page only when a physics scene exists (`SimStatsReporter.cs` 415–421), and a short scene has none, which is why Ferroan's document and `monitor report` carry no extra lines.
 
@@ -41,21 +41,21 @@ Two runs in a row produced byte-identical files and the same `digest`. Two thing
 
 Every number is written as its IEEE-754 bit pattern in hex, sixteen digits for a double and eight for a float — not as the host's bytes, so the recording reads the same on every machine. `the_monitor_figures_match_the_pinned_recording` decodes both with `from_bits` and compares.
 
-Each case also records the 41-slot `array` the reporter published and the `counts` the scene graph held, so a Ferroan test can build a `StatsSnapshot` from pinned data and let only the mapping from a name to its source and the friendly formats come from Ferroan. The values are not Ferroan's own output read back.
+Each case also records the 41-slot `array` the reporter published and the `counts` the scene graph held, so a Ferroan test can build a `StatsSnapshot` from pinned data and let only the mapping from a name to its source and the friendly formats come from Ferroan. The values are not Ferroan's own output read back. `cases.json` is the oracle's input and writes its floats the same way: `dilation_bits`, `update_bits` and `physics_fps_bits` are IEEE-754 bit patterns as eight hex digits, which `Program.cs`'s `TryBits` reads back with `BitConverter.UInt32BitsToSingle`.
 
 - `idle` — an empty scene and no frames. Every figure is 0, which is the constant P0.12 emits and the page a region with no scene publishes.
 - `region-live` — one root agent, two children, three NPCs, five objects, four physical prims, two active scripts, three agent updates, two events, 204800 unacked bytes, a 0.5 time dilation and two frames of 2 ms and 1 ms.
-- `counts` — two roots, three children, four NPCs, twelve objects, seven physical prims, eleven active scripts, nine agent updates, five events, a 0.75 dilation and one 12.5 ms frame. Every count differs from `region-live`'s, so a monitor wired to the wrong source changes.
+- `counts` — two roots, three children, four NPCs, twelve objects, seven physical prims, eleven active scripts, nine agent updates, five events, a 0.75 dilation and one 12.5 ms frame. Every count differs from `region-live`'s, so a monitor wired to the wrong source changes. Its 0.75 dilation is also the one figure that tells `ToString("0.#")` from the general format: the recording holds the text `0.75` beside the friendly value `0.8`, and a mutant that gave `TimeDilationMonitor` the plain format is red. Every other monitor in the `Tenth` format is whole in all four cases and cannot tell the two apart.
 - `distinct` — the `counts` scene beside a distinct value in every slot a monitor or a managed stat reads: 0.5 dilation, 3 FPS, 0.800000011920929 physics FPS, 9 agent updates, 7 active objects, 11 active scripts, 5 events per second, 204800 unacked bytes, a 7 ms frame, 4 ms of physics, 3 ms of agents, 5 ms of other, 6 ms of sleep and three 8 ms frames. Each of those lands on a different name, so a transposed slot or a dropped monitor cannot match. It is also the one case where the pin counts slow frames: three 0.8 s frames against a 45 ms target exceed the pin's 54 ms threshold three times (`SimStatsReporter.cs` 200 and 475), and Ferroan counts none, because its frame loop measures no per-frame duration. [docs/found/Q700.md](../../docs/found/Q700.md) records the gap.
 
 `formats` is the runtime's own answer to the six forms the monitors print through, over twelve probes including two ties. `ToString("0.#")` and `ToString("0.")` round **half away from zero** — 1.25 prints `1.3` and 2.5 prints `3`, where Rust's `{:.1}` and `{:.0}` round a tie to even and would print `1.2` and `2` — and `(int)` truncates toward zero, so −3.7 prints `-3`. `the_recorded_formats_are_the_ones_ferroan_reproduces` compares `dot_net_fixed` and `truncated` against all of it.
 
 ## What the tests compare
 
-`cargo test -p ferroan-region --lib status::` runs three tests against this file.
+`cargo test -p ferroan-region --lib status::` runs thirteen tests; three read this file, and a fourth, `the_monitor_page_answers_through_the_real_route`, drives `/monitorstats/<id>` through the real router with no frame behind it and checks that the document lists every element in order and closes each one. It reads no figure from here.
 
 - `the_monitor_figures_match_the_pinned_recording` builds a snapshot from each case's `array` and `counts`, then checks the name order, every monitor's figure, text, friendly name and friendly value, that each figure appears in the monitor document and its line in `monitor report`, that the four process-reading monitors publish the constant, that all nineteen managed names resolve to the recorded values and appear in the managed body, and that `extra` is empty.
-- `the_pinned_managed_stats_keep_the_array_they_captured` checks [TB336](../../docs/TRANQUILLITY_BUGS.md) against the recording: nothing served moves when the array is replaced, and `TimeDilation` and `SimFPS` serve 0 while the live array holds 0.75 and 45.0.
+- `the_pinned_managed_stats_keep_the_array_they_captured` checks [TB338](../../docs/TRANQUILLITY_BUGS.md) against the recording: nothing served moves when the array is replaced, and `TimeDilation` and `SimFPS` serve 0 while the live array holds 0.75 and 45.0.
 - `the_recorded_formats_are_the_ones_ferroan_reproduces` checks the six formats over the twelve probes.
 
 A Firestorm check is pending: no viewer has read this page or run `monitor report` against a Ferroan region.
