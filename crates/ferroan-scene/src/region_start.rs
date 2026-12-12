@@ -558,7 +558,7 @@ mod tests {
                 .expect("the [OSSL] text parses"),
         )
         .expect("the gate reads");
-        thread.set_ossl_gate(&std::sync::Arc::new(gate)).unwrap();
+        thread.set_ossl_gate(std::sync::Arc::new(gate)).unwrap();
 
         let source =
             b"default { state_entry() { llSay(0, (string)osRegexIsMatch(\"abc\", \"b\")); } }";

@@ -208,7 +208,7 @@ fn the_four_answer_with_the_gate_off() {
     let source = b"default\n{\n    state_entry()\n    {\n        string t = osAESEncryptTo(\"secret\", \"Hello, AES!\", \"lane-l-fixed-iv\");\n        llSay(0, t);\n    }\n}\n";
     let mut worker = ScriptThread::start().unwrap();
     worker
-        .set_ossl_gate(&gate("[OSSL]\nAllowOSFunctions = false\n"))
+        .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = false\n"))
         .unwrap();
     let (result, notes) = start(&worker, 0x3530_0004, Uuid::nil(), source);
     result.unwrap();
@@ -346,7 +346,7 @@ fn replay_continuing(name: &str, lsl: &str, item: u128, gate_off: bool) {
     let mut worker = ScriptThread::start().unwrap();
     if gate_off {
         worker
-            .set_ossl_gate(&gate("[OSSL]\nAllowOSFunctions = false\n"))
+            .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = false\n"))
             .unwrap();
     }
     let (result, notes) = start(&worker, item, Uuid::nil(), lsl.as_bytes());
