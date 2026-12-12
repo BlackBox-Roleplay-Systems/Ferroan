@@ -14032,11 +14032,18 @@ mod tests {
     /// two-part linkset whose root is turned 90° in yaw, so `SendSitResponse`
     /// (3483-3565) has to name the group root and not the part clicked
     /// (`part.ParentGroup.UUID`, 3557), turn the seat through the child's own
-    /// rotation and add its offset (3535-3541), take the root's camera offsets
-    /// when the child's are both zero (3540-3543) and finish with the root's
-    /// rotation (3555). The root-first read is `live_group_parts`'s own guard —
-    /// the parts must start at the root — and the seated block's parent is the
-    /// root's local id, not the clicked part's.
+    /// rotation and add its offset (3535-3541), compose the child's non-zero
+    /// camera eye through the child's rotation and offset (3544-3552 — the
+    /// branch runs when EITHER offset is non-zero, and the child's zero
+    /// `camera_at` composes to the plain offset, so the root's values stay a
+    /// distinguishable wrong answer), and finish with the root's rotation
+    /// (3555). The root-first read is `live_group_parts`'s own guard — the
+    /// parts must start at the root — and the seated block's parent is the
+    /// root's local id, not the clicked part's. The review round gave the
+    /// child the non-zero camera eye: the composed answer is one the pure
+    /// `sit.rs` maths cannot produce at the call site, because a frame that
+    /// passed the root in the child's place — or dropped the composition —
+    /// answers the root's raw offsets or the unturned eye instead.
     #[test]
     fn a_sit_on_a_child_of_a_turned_linkset_names_the_root() {
         // The pin composes the child's rotation into the seat (3535) and then the
@@ -14091,6 +14098,11 @@ mod tests {
         child.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
         child.sit_target_active = true;
         child.sit_active_range = 0.0;
+        // A non-zero camera eye, one metre east in the child's own frame: the
+        // pin's branch runs when EITHER offset is non-zero (3541), so the
+        // child's zero `camera_at` composes to the plain offset and the
+        // root's raw values stay a distinguishable wrong answer.
+        child.camera_eye = [1.0, 0.0, 0.0];
 
         let group = crate::ObjectGroup {
             from_item_id: Uuid::nil(),
@@ -14176,16 +14188,41 @@ mod tests {
                 "seat rotation {value}, expected {expected}"
             );
         }
-        // 3540-3543: the child's camera offsets are both zero, so the root's
-        // are the answer.
-        assert_eq!(
-            response.sit_transform.camera_at_offset.to_array(),
-            [1.0, 2.0, 3.0]
-        );
-        assert_eq!(
-            response.sit_transform.camera_eye_offset.to_array(),
-            [4.0, 5.0, 6.0]
-        );
+        // 3544-3552: the child's eye is non-zero, so the composition branch
+        // runs for BOTH offsets — turned through the child's 45° yaw, then
+        // the child's one-metre offset added. The eye answers
+        // [cos45 + 1, sin45, 0]; the zero `camera_at` composes to the offset
+        // alone. The fallback would answer the root's raw [1, 2, 3] /
+        // [4, 5, 6], a dropped turn [2, 0, 0], and a dropped offset
+        // [0.7071068, 0.7071068, 0] — none of them this.
+        for (value, expected) in response
+            .sit_transform
+            .camera_eye_offset
+            .to_array()
+            .iter()
+            .zip([
+                std::f32::consts::FRAC_1_SQRT_2 + 1.0,
+                std::f32::consts::FRAC_1_SQRT_2,
+                0.0,
+            ])
+        {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "camera eye offset {value}, expected {expected}"
+            );
+        }
+        for (value, expected) in response
+            .sit_transform
+            .camera_at_offset
+            .to_array()
+            .iter()
+            .zip([1.0, 0.0, 0.0])
+        {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "camera at offset {value}, expected {expected}"
+            );
+        }
         assert!(!response.sit_transform.force_mouselook);
 
         // The seated block's parent is the linkset root, not the clicked part.
