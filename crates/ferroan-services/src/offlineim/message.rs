@@ -1428,6 +1428,56 @@ mod tests {
         }
     }
 
+    /// The stored documents whose unknown subtrees walk two thousand elements
+    /// deep. The sixth self-review pass reported that `decode`'s skip branch
+    /// walks `depth` past `MAX_XML_DEPTH` unrefused, where the pinned reader's
+    /// quotas were assumed to refuse the document; the recording refutes the
+    /// premise — `XmlSerializer.Deserialize`, the very call `GetMessages` makes,
+    /// reads every one of them and delivers the message — so the port's
+    /// unbounded skip path is the reference behavior, and a bound the pin does
+    /// not have would refuse a document the pin delivers. The group records the
+    /// acceptance, so a later tightening of the skip path fails here instead of
+    /// diverging on the wire.
+    #[test]
+    fn deep_subtrees_match_the_pin() {
+        let parsers = parsers();
+        for case in parsers["depth"].as_array().expect("deep cases") {
+            let input = case["input"].as_str().expect("input");
+            let message = match decode(&nested_document(input)) {
+                Ok(message) => message,
+                Err(error) => panic!(
+                    "{input:?}: the recording has the pin reading this document and decode answered {error:?}"
+                ),
+            };
+            assert_eq!(message.message, "deep", "{input:?}");
+            assert_eq!(
+                message.dialog.to_string(),
+                recorded(case, "dialog").expect("dialog"),
+                "{input:?}"
+            );
+            let from = recorded(case, "fromAgentName").expect("fromAgentName");
+            if from == "<null>" {
+                assert!(
+                    message.from_agent_name.is_empty(),
+                    "{input:?}: the pin produced no name and the port read {:?}",
+                    message.from_agent_name
+                );
+            } else {
+                assert_eq!(message.from_agent_name.as_str(), from, "{input:?}");
+            }
+            assert_eq!(
+                position_text(message.position),
+                recorded(case, "position").expect("position"),
+                "{input:?}"
+            );
+            assert_eq!(
+                message.binary_bucket.len().to_string(),
+                recorded(case, "bucket").expect("bucket"),
+                "{input:?}"
+            );
+        }
+    }
+
     /// An end tag with no open element to close. `decode` counts `depth` from the
     /// events the reader hands it and decrements it on every `EndElement`, so one
     /// arriving at depth zero would take `depth` past zero: a panic under the

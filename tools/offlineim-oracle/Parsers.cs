@@ -227,6 +227,57 @@ static class Parsers
         "<Position><m:X xmlns:m=\"urn:offlineim-probe\">1</m:X><Y>0</Y><Z>0</Z></Position>",
     };
 
+    // The unknown subtrees `decode` skips, nested to and past the depth the
+    // port's `MAX_XML_DEPTH` rule would bound. The sixth self-review pass
+    // assumed the pinned reader's quotas refuse a skipped subtree past that
+    // depth; the recording refutes it - `XmlSerializer.Deserialize`, the call
+    // `GetMessages` itself makes, reads every one of them, so no flip falls at
+    // any depth probed and the port's unbounded skip path is the reference
+    // behavior. Children nested one inside the next put the innermost element
+    // at depth 2 + children: 61 to 64 bracket the port's rule at depths 63 to
+    // 66, 200 and 2000 stand far past it, and the `Position` document walks
+    // the depth three route an unknown child of `Position` takes, innermost at
+    // depth 66. Each carries a readable `<message>` after the subtree, so an
+    // accepted case records what the read delivers; a refused one would record
+    // the exception the quota throws.
+    static readonly string[] DeepDocuments =
+    {
+        DeepNest(61),
+        DeepNest(62),
+        DeepNest(63),
+        DeepNest(64),
+        DeepNestPosition(63),
+        DeepNest(200),
+        DeepNest(2000),
+    };
+
+    // One unknown depth two element with `children` elements nested one inside
+    // the next, then a readable field: the innermost sits at depth 2 + children.
+    static string DeepNest(int children) =>
+        Nest("<unknown>", "</unknown>", children) + "<message>deep</message>";
+
+    // The depth three route: an unknown child of `Position` with `children`
+    // elements nested inside it, so the innermost sits at depth 3 + children.
+    static string DeepNestPosition(int children) =>
+        "<Position><X>1</X>"
+        + Nest("<Unknown>", "</Unknown>", children)
+        + "</Position><message>deep</message>";
+
+    // `children` `<a>` elements nested one inside the next inside the one pair
+    // of tags. Siblings would all sit at one depth and record nothing about
+    // the quota; the nesting is the point of the group.
+    static string Nest(string openTag, string closeTag, int children)
+    {
+        string open = "";
+        string close = "";
+        for (int i = 0; i < children; i++)
+        {
+            open += "<a>";
+            close += "</a>";
+        }
+        return openTag + open + close + closeTag;
+    }
+
     // The code points and the texts the pinned writer refuses, normalizes and
     // passes through, in the two fields a STORE form carries arbitrary text in.
     // `XmlWriterSettings.CheckCharacters` is true unless a caller sets it and
@@ -267,6 +318,7 @@ static class Parsers
         parsers["hex"] = HexCases();
         parsers["bucket-text"] = BucketTextCases();
         parsers["nested"] = NestedCases();
+        parsers["depth"] = DeepCases();
         parsers["writer"] = WriterCases();
 
         var document = new JsonObject
@@ -490,6 +542,38 @@ static class Parsers
     {
         var array = new JsonArray();
         foreach (string inner in NestedDocuments)
+        {
+            var entry = new JsonObject { ["input"] = inner };
+            try
+            {
+                using var stream = new MemoryStream(Util.UTF8NoBomEncoding.GetBytes(Document(inner)));
+                var read = (GridInstantMessage)new XmlSerializer(typeof(GridInstantMessage)).Deserialize(stream);
+                entry["message"] = read.message ?? "<null>";
+                entry["fromAgentName"] = read.fromAgentName ?? "<null>";
+                entry["dialog"] = read.dialog.ToString(CultureInfo.InvariantCulture);
+                entry["position"] = read.Position.ToString();
+                entry["bucket"] = read.binaryBucket == null
+                    ? "<null>"
+                    : read.binaryBucket.Length.ToString(CultureInfo.InvariantCulture);
+            }
+            catch (Exception error)
+            {
+                entry["error"] = error.GetType().Name;
+            }
+            array.Add(entry);
+        }
+        return array;
+    }
+
+    /// What the pinned serializer does with a stored `Message` whose unknown
+    /// subtree is nested to and past its reader's depth quota. The harness is
+    /// the nested group's: the same wrapper, the same fields or the exception
+    /// type, because a document the quota refuses is one `GetMessages` cannot
+    /// deliver and does not delete.
+    static JsonArray DeepCases()
+    {
+        var array = new JsonArray();
+        foreach (string inner in DeepDocuments)
         {
             var entry = new JsonObject { ["input"] = inner };
             try
