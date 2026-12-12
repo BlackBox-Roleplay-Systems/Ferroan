@@ -59,9 +59,11 @@ use ferroan_types::{PERM_ALL, PERM_COPY, PERM_EXPORT, PERM_FOLDED_MASK, PERM_MOV
 
 use crate::objects::ObjectPart;
 
-const PHYSICS: u32 = 1;
-const PHANTOM: u32 = 0x400;
-const VOLUME_DETECT: u32 = 0x4000;
+pub(crate) const PHYSICS: u32 = 1;
+pub(crate) const PHANTOM: u32 = 0x400;
+/// `PrimFlags.JointLP2P`, the bit `VolumeDetectActive` reads and writes
+/// (`SceneObjectPart.cs` 310-312), as stored_scene's own copy.
+pub(crate) const VOLUME_DETECT: u32 = 0x4000;
 /// `PrimFlags.TemporaryOnRez`. `oar::save_bodies` reads the root part's bit
 /// the same way `SceneObjectGroup.IsTemporary` does.
 pub(crate) const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
@@ -114,6 +116,25 @@ pub enum PrimFlagEdit {
     /// and advances its wire CRC once; a child schedules when one of the four
     /// broadcast masks changes (`ClonePermissions`). Not a viewer packet.
     Adjust { local_id: u32 },
+    /// `SceneObjectPart.ScriptSetVolumeDetect` (`SceneObjectPart.cs`
+    /// 5957-5978 at the pin), the write `osVolumeDetect` runs (Q531,
+    /// P4.G18.2): the root's call goes to the group's `UpdateFlags`
+    /// (`SceneObjectGroup.cs` 3621, 5376) and every part takes the group's
+    /// current physics, temporary and phantom flags plus the new
+    /// volume-detect state; a child's runs its own `UpdatePrimFlags` under
+    /// those flags (5972-5978), which the group's volume-detect state refuses
+    /// when it is already on (5969-5970). Not a viewer packet: the viewer's
+    /// flag packet carries no volume-detect bit
+    /// (`LLClientView.cs` `HandleObjectFlagUpdate`, 9817), which is why
+    /// `Flags` derives it from phantom and this variant states it. The
+    /// capacity and size re-check `UpdatePartFlags` runs on a physics group
+    /// and the actor work `UpdatePrimFlags` hangs off the flag writes stay on
+    /// the physics row (D147), as every flag path here does.
+    ScriptVolumeDetect {
+        local_id: u32,
+        /// `detect != 0` (`LSLSystemAPI.cs` 12696-12701).
+        set_volume: bool,
+    },
 }
 
 impl PrimFlagEdit {
@@ -122,7 +143,8 @@ impl PrimFlagEdit {
             Self::Flags { local_id, .. }
             | Self::Permissions { local_id, .. }
             | Self::Transfer { local_id }
-            | Self::Adjust { local_id } => local_id,
+            | Self::Adjust { local_id }
+            | Self::ScriptVolumeDetect { local_id, .. } => local_id,
         }
     }
 }
@@ -192,6 +214,33 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
                     && parts.iter().any(|part| part.local_id == local_id)
             });
             (false, physics, false)
+        }
+        PrimFlagEdit::ScriptVolumeDetect { local_id, set_volume } => {
+            // `ScriptSetVolumeDetect` (`SceneObjectPart.cs` 5957-5978): the
+            // group's flags the pin reads are the root part's — `UsesPhysics`,
+            // `IsTemporary` and `IsPhantom` read `RootPart.Flags`
+            // (`SceneObjectGroup.cs` 498-527) — and the addressed part is the
+            // root's when its local id is (`_parentID == 0`, 5962), which runs
+            // the group's `UpdateFlags` over every part (`UpdateFlags` 5376
+            // into `UpdatePartFlags` 5389: the root and every child take the
+            // same four flags). A child's call runs its own `UpdatePrimFlags`
+            // under those flags and only when the group's volume-detect state
+            // is off (`IsVolumeDetect`, the root's bit, 529 and 5969-5970).
+            let (use_physics, temporary, phantom) = (
+                parts[0].flags & PHYSICS != 0,
+                parts[0].flags & TEMPORARY_ON_REZ != 0,
+                parts[0].flags & PHANTOM != 0,
+            );
+            if local_id == parts[0].local_id {
+                for part in parts.iter_mut() {
+                    update_prim_flags(part, use_physics, temporary, phantom, set_volume);
+                }
+            } else if !volume_on(&parts[0])
+                && let Some(part) = parts.iter_mut().find(|part| part.local_id == local_id)
+            {
+                update_prim_flags(part, use_physics, temporary, phantom, set_volume);
+            }
+            (false, false, false)
         }
         PrimFlagEdit::Permissions {
             field,
@@ -274,6 +323,16 @@ fn crc_steps(parts: &[ObjectPart], before: &[ObjectPart], edit: &PrimFlagEdit) -
                 .collect()
         }
         PrimFlagEdit::Transfer { .. } => parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| (part.local_id, u32::from(part != &before[index])))
+            .collect(),
+        // `UpdatePrimFlags` ends with the group's `HasGroupChanged` and the
+        // part's `ScheduleFullUpdate` (`SceneObjectPart.cs` 5022-5026), and a
+        // part whose four flags all stand early-returns before either
+        // (4937-4941): every part whose flags changed schedules one and
+        // advances the wire CRC once, as the flag packet's do.
+        PrimFlagEdit::ScriptVolumeDetect { .. } => parts
             .iter()
             .enumerate()
             .map(|(index, part)| (part.local_id, u32::from(part != &before[index])))

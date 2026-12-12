@@ -4512,23 +4512,37 @@ impl StoredScene {
     /// cancel a delete. Returning to permanent drops a delete that has not
     /// been written, so a later save is not erased.
     fn note_temporary_storage(&self, parts: &[ObjectPart], edit: &crate::prim_flags::PrimFlagEdit) {
-        let crate::prim_flags::PrimFlagEdit::Flags {
-            temporary, extra, ..
-        } = edit
-        else {
-            return;
+        // The temporary state the storage dance reads: the flag packet's own
+        // bit, or — Q531's root path — the root part's current bit, the value
+        // `UpdatePartFlags` receives from `UpdateFlags(UsesPhysics,
+        // IsTemporary, ...)` (`SceneObjectGroup.cs` 3621-3625 at the pin). A
+        // child's volume-detect write runs the part's own `UpdatePrimFlags`
+        // and never reaches the group's dance (`SceneObjectPart.cs`
+        // 5972-5978), so it notes nothing.
+        let temporary = match *edit {
+            crate::prim_flags::PrimFlagEdit::Flags {
+                temporary, extra, ..
+            } => {
+                let ordinary = match extra {
+                    Some(extra) => extra.shape_type == crate::prim_flags::PHYS_INVALID,
+                    None => true,
+                };
+                if !ordinary {
+                    return;
+                }
+                temporary
+            }
+            crate::prim_flags::PrimFlagEdit::ScriptVolumeDetect { local_id, .. }
+                if parts.first().is_some_and(|root| root.local_id == local_id) =>
+            {
+                parts[0].flags & crate::prim_flags::TEMPORARY_ON_REZ != 0
+            }
+            _ => return,
         };
-        let ordinary = match extra {
-            Some(extra) => extra.shape_type == crate::prim_flags::PHYS_INVALID,
-            None => true,
-        };
-        if !ordinary {
-            return;
-        }
         let Some(uuid) = parts.first().map(|part| part.uuid) else {
             return;
         };
-        if *temporary {
+        if temporary {
             self.queue_storage_delete(uuid);
         } else {
             self.cancel_storage_delete(uuid);

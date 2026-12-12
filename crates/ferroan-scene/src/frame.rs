@@ -83,19 +83,20 @@ use ferroan_diag::{
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
     HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
-    console_physics, statistics_fps_factor,
+    console_physics, statistics_fps_factor, ENGINE_NAME, ENGINE_TYPE,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_RENDER_MATERIAL,
+    SCENE_CHECK_ODE, SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_MATERIAL_OVERRIDE,
+    SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_RENDER_MATERIAL,
     SCENE_GET_SCALE, SCENE_IS_LINK_GLTF_MATERIAL, SCENE_RENDER_MATERIAL,
     SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_RENDER_MATERIAL,
-    SCENE_SET_SCALE,
+    SCENE_SET_SCALE, SCENE_VOLUME_DETECT,
 };
 use ferroan_scripting::{
-    EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, OsslGate, RegionClock,
-    RegionSink, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue,
-    ScriptThread,
+    CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, NoWorld, OsslGate,
+    RegionClock, RegionSink, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner,
+    SceneValue, ScriptThread, ThreatLevel,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -1443,6 +1444,13 @@ enum Request {
         local_id: u32,
         reply: oneshot::Sender<Option<PartMaterialsState>>,
     },
+    /// The stored flag state of one part, for the osVolumeDetect replay
+    /// test (Q531). Test-only.
+    #[cfg(test)]
+    PartFlagRead {
+        local_id: u32,
+        reply: oneshot::Sender<Option<PartFlagState>>,
+    },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
     Stall {
@@ -1479,6 +1487,21 @@ pub(crate) struct PartMaterialsState {
     pub entries: Vec<(u8, Uuid)>,
     pub overrides: Option<Vec<(u8, String)>>,
     pub mat_ovrd: Option<Vec<u8>>,
+}
+
+/// One part's flag state as the recording's flags lines carry it (Q531):
+/// the physics, phantom and volume-detect bits the pin's
+/// `SceneObjectGroup.UsesPhysics`, `IsPhantom` and `IsVolumeDetect` read
+/// (`SceneObjectGroup.cs` 498-535), the volume-detect bit through the
+/// part's own field or its flag bit, as `volume_on` reads them. Tests only:
+/// the osVolumeDetect replay reads the part's state back through the frame
+/// after the write the script made landed.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PartFlagState {
+    pub physics: bool,
+    pub phantom: bool,
+    pub volume_detect: bool,
 }
 
 /// Posts with no answer. These share the bounded inbound queue.
@@ -1968,6 +1991,12 @@ struct Scene {
     /// `Scene.PhysicsEnabled`. The constructor default is true. The estate
     /// and console keys change it through [`console_physics`].
     physics_enabled: bool,
+    /// The region's OSSL gate (Q418), the same instance the script thread
+    /// carries (`install_ossl_gate`). Q531's `os*` scene handlers run it
+    /// where the pin's bodies run it — before the body's own work, on the
+    /// frame's answer — so a denial stops the script with the pin's text
+    /// through the bridge's refusal.
+    ossl: Arc<OsslGate>,
     /// Script rays waiting for the next simulate (`JoltScene.cs` 2802–2811).
     /// A disabled frame leaves them. A failed heartbeat puts them back.
     held_rays: Vec<oneshot::Sender<Result<RayReply, Refusal>>>,
@@ -2515,6 +2544,7 @@ impl TerrainFrame {
             #[cfg(test)]
             rez_follow_hold: false,
             physics_enabled: true,
+            ossl: Arc::clone(&ossl),
             held_rays: Vec::new(),
             camera_supported: false,
             camera_out: Vec::new(),
@@ -4193,6 +4223,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One part's flag state, read the way the recording's flags lines carry
+    /// it (Q531). Tests only: the osVolumeDetect replay drives the script
+    /// through the real path and reads the part's flags back through the
+    /// frame, on the frame thread, after the write the script made landed in
+    /// frame order.
+    #[cfg(test)]
+    pub(crate) fn part_flag_state(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<PartFlagState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartFlagRead { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590)
     /// for one part: the frame stores the override on the group's root and
     /// the next hand-off forwards it to the worker, where the Jolt module's
@@ -5223,6 +5268,18 @@ fn answer(
                     mat_ovrd: part.raw.mat_ovrd.clone(),
                 });
             let _ = reply.send(materials);
+        }
+        #[cfg(test)]
+        Request::PartFlagRead { local_id, reply } => {
+            let flags = scene
+                .objects
+                .script_part(local_id)
+                .map(|part| PartFlagState {
+                    physics: part.flags & crate::prim_flags::PHYSICS != 0,
+                    phantom: part.flags & crate::prim_flags::PHANTOM != 0,
+                    volume_detect: crate::prim_flags::volume_on(&part),
+                });
+            let _ = reply.send(flags);
         }
         Request::RezScript {
             id,
@@ -9048,6 +9105,10 @@ impl Scene {
             SCENE_GET_MATERIAL_OVERRIDE => self.scene_get_material_override(call),
             SCENE_SET_LINK_RENDER_MATERIAL => self.scene_set_link_render_material(call),
             SCENE_GET_LINK_GLTF_OVERRIDES => self.scene_get_link_gltf_overrides(call),
+            SCENE_GET_PHYSICS_ENGINE_TYPE => self.scene_get_physics_engine_type(call),
+            SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
+            SCENE_CHECK_ODE => self.scene_check_ode(),
+            SCENE_VOLUME_DETECT => self.scene_volume_detect(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -9547,6 +9608,138 @@ impl Scene {
             break;
         }
         SceneAnswer::Value(SceneValue::List(result))
+    }
+
+    // ── The Q531 engine-identity and volume-detect bindings ───────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 11829-11843, 12317-12321 and
+    // 12696-12701 at Pin10 7dbaf74dd6 (the same bodies at Pin9), and the
+    // flag write is `SceneObjectPart.ScriptSetVolumeDetect`
+    // (`SceneObjectPart.cs` 5957-5978). The engine strings are the pin's
+    // Jolt module's own, carried by `ferroan_physics::{ENGINE_TYPE,
+    // ENGINE_NAME}`. The gate runs here, on the frame's answer, where the
+    // pin's bodies run it: the three bare `OsslCheck()` calls stop the
+    // script with the gate's text through the bridge's refusal, and
+    // `osGetPhysicsEngineType`'s two refusals answer as empty text.
+
+    /// `osGetPhysicsEngineType` (Q531, P4.G18.2): the pin's body at
+    /// `LSLSystemAPI.cs` 11829-11835. Both refusals answer as empty text
+    /// rather than stopping the script — the master switch off, and the
+    /// `High` threat test refused, which the shipped `VeryLow` ceiling
+    /// refuses by default, so a shipped region answers `""` here — and the
+    /// pin's last line reads `World.PhysicsScene?.EngineType ?? "unknown"`.
+    /// The frame's physics scene always starts as Jolt, so the null-scene
+    /// branch has no counterpart and the answer is [`ENGINE_TYPE`].
+    ///
+    /// The gate test carries the calling part's owner, as the pin's `Test`
+    /// reads `m_host.OwnerID` through an `OWNERUUID` grant line. The
+    /// position is `[0.0; 3]`: this row's [`NoWorld`] answers no land, so
+    /// the parcel tokens fail closed whatever the position holds, and a
+    /// later scene-backed world line supplies the part's `AbsolutePosition`
+    /// with the scene's own facts (Q418's stance, as the gate row in
+    /// `ossl_gate.rs` records). The script's inventory item is not plumbed
+    /// through the scene bridge, so a `Creators_` grant fails closed where
+    /// the pin's `OsslItem` would read it.
+    fn scene_get_physics_engine_type(&self, call: &SceneCall) -> SceneAnswer {
+        if !self.ossl.enabled() {
+            return SceneAnswer::Value(SceneValue::Text(Vec::new()));
+        }
+        let host_owner = self
+            .scene_owner_local(&call.owner)
+            .and_then(|local_id| self.with_target(local_id, |target| target.part.owner_id))
+            .unwrap_or_else(Uuid::nil);
+        let caller = CallContext {
+            host_owner,
+            host_position: [0.0; 3],
+            item: None,
+        };
+        if self
+            .ossl
+            .test(
+                ThreatLevel::High,
+                "osGetPhysicsEngineType",
+                &caller,
+                &NoWorld,
+            )
+            .is_err()
+        {
+            return SceneAnswer::Value(SceneValue::Text(Vec::new()));
+        }
+        SceneAnswer::Value(SceneValue::Text(ENGINE_TYPE.as_bytes().to_vec()))
+    }
+
+    /// `osGetPhysicsEngineName` (Q531): the pin's body at
+    /// `LSLSystemAPI.cs` 11838-11843 — the bare `OsslCheck()` (the gate's
+    /// master switch only, `OsslGate.cs` 115-119), whose denial stops the
+    /// script with the gate's text — then `World.PhysicsScene == null →
+    /// "NoEngine"`, else `EngineName ?? "UnknownEngine"`. The frame's
+    /// physics scene always starts as Jolt, so the null-scene branch has no
+    /// counterpart and the answer is [`ENGINE_NAME`] (`"Jolt 5.x"`, the
+    /// pin's Jolt backend's own name and version joined).
+    fn scene_get_physics_engine_name(&self) -> SceneAnswer {
+        if let Err(error) = self.ossl.check() {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        SceneAnswer::Value(SceneValue::Text(ENGINE_NAME.as_bytes().to_vec()))
+    }
+
+    /// `osCheckODE` (Q531): the pin's body at `LSLSystemAPI.cs`
+    /// 12317-12321 — the bare `OsslCheck()`, then
+    /// `World?.PhysicsScene?.EngineType == "OpenDynamicsEngine" ? 1 : 0`.
+    /// The frame's engine is Jolt ([`ENGINE_TYPE`]), so the pin's own test
+    /// answers 0; Ferroan links no ODE module, and the row keeps the test
+    /// so a later engine identity reads through it.
+    fn scene_check_ode(&self) -> SceneAnswer {
+        if let Err(error) = self.ossl.check() {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        SceneAnswer::Value(SceneValue::Int(i32::from(ENGINE_TYPE == "OpenDynamicsEngine")))
+    }
+
+    /// `osVolumeDetect` (Q531): the pin's body at `LSLSystemAPI.cs`
+    /// 12696-12701 — the bare `OsslCheck()`, whose denial stops the script
+    /// with the gate's text; then the null host, deleted group and attachment
+    /// group all return with nothing run; then
+    /// `m_host.ScriptSetVolumeDetect(detect != 0)`.
+    ///
+    /// The flag write runs through the stored scene's own
+    /// [`crate::PrimFlagEdit::ScriptVolumeDetect`] path, which cites the
+    /// pin's root and child rules; the change reaches the viewers with the
+    /// frame's next offer, in frame order (D39). The pin checks no
+    /// permission here, so no edit decision gates the write, as `llSetScale`
+    /// does not. Unlike `llVolumeDetect` the flag is not recorded in the
+    /// script's state, and the capacity and actor work `UpdatePrimFlags`
+    /// hangs off the write stay on the physics row (D147).
+    fn scene_volume_detect(&self, call: &SceneCall) -> SceneAnswer {
+        if let Err(error) = self.ossl.check() {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        // The pin's null host, deleted group and attachment group all
+        // return: a gone part and a hidden one are the null host here, as
+        // every scene read and write answers it (Q432c).
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        if facts.attachment {
+            return gone;
+        }
+        let Some(&detect) = call.args.ints.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its integer is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("osVolumeDetect arrived without its integer".into());
+        };
+        let effect = self.objects.apply_flag_edit(&crate::PrimFlagEdit::ScriptVolumeDetect {
+            local_id,
+            set_volume: detect != 0,
+        });
+        self.offer_flag_effect(&effect);
+        self.flush_storage_deletes();
+        SceneAnswer::Value(SceneValue::Void)
     }
 
     /// The `AbsolutePosition` setter's crossing (`SceneObjectGroup.cs`
@@ -11295,6 +11488,9 @@ mod tests {
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
+            ossl: Arc::new(
+                OsslGate::new(&Config::default()).expect("the default config builds the gate"),
+            ),
             held_rays: Vec::new(),
             camera_supported: false,
             camera_out: Vec::new(),
@@ -17530,6 +17726,9 @@ mod tests {
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
+            ossl: Arc::new(
+                OsslGate::new(&Config::default()).expect("the default config builds the gate"),
+            ),
             held_rays: Vec::new(),
             camera_supported: false,
             camera_out: Vec::new(),
