@@ -17,7 +17,7 @@ pinned `BotManager` — `CreateBot`'s two doors (423–431, 434–446) over the 
 body `CreateBotIn` (486–556), `RemoveBot` (558–574), `IsBot` (576–580),
 `GetBotOwner` (590–594), `GetBotName` (582–588), `OutfitKey` (323–327),
 `SaveOutfitToDatabase` (1594–1625) and `RemoveRegion` (229–250) — and record what
-each decided: the four `OutfitKey` literals beside the four relations that tell
+each decided: the six `OutfitKey` literals beside the seven relations that tell
 the derivation apart, the seat and the stored record for each create, which of
 the pin's four appearance fallbacks (494–527) ran, the three refusal reasons, and
 the gate's four clauses and the state each remove left. Every drawn value is
@@ -213,11 +213,13 @@ appearance changes and five deletes:
 
 Twenty-one more run the pinned `BotManager` over the Q631 doubles:
 
-- `outfit-key` runs the pinned `OutfitKey` four ways and records the four
-  literals plus the four relations — the fold, the owner in the key, the name in
-  the key and stability — which is what makes the OpenMetaverse build's
-  `Utils.MD5String` and `UUID.Parse` byte order recorded facts rather than a
-  reading of a transcription.
+- `outfit-key` runs the pinned `OutfitKey` and records six literals plus the
+  seven relations — the fold, the owner in the key, the name in the key,
+  stability, the accented name against its ASCII spelling, and the two
+  characters that part `ToLowerInvariant` (326) from Rust's full special
+  casing, U+0130 and a word-final U+03A3 — which is what makes the
+  OpenMetaverse build's `Utils.MD5String` and `UUID.Parse` byte order recorded
+  facts rather than a reading of a transcription.
 - `create-bot-door` and `create-osnpc-door-flags` run the two `CreateBot` doors
   and record the seat's identity, the stored record (bot id, owner, script item,
   scene, path-event list), the sense flag, the owner's look the create copied and

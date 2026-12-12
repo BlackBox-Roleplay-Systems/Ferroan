@@ -16329,10 +16329,10 @@ mod tests {
         let text = |scenario: &str, key: &str| fixture_text(&rows, scenario, key);
         let number = |scenario: &str, key: &str| fixture_number(&rows, scenario, key);
 
-        // `OutfitKey` (323–327): the four literals the pinned
-        // `Utils.MD5String` and `UUID.Parse` answer, and the four relations
-        // that tell the derivation apart from one that drops the owner, drops
-        // the name, skips the fold or hashes ASCII.
+        // `OutfitKey` (323–327): the six literals the pinned `Utils.MD5String`
+        // and `UUID.Parse` answer, and the seven relations that tell the
+        // derivation apart from one that drops the owner, drops the name, skips
+        // the fold, hashes ASCII, expands U+0130 or applies the final sigma.
         {
             let s = "outfit-key";
             let owner = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
@@ -16354,6 +16354,20 @@ mod tests {
                 text(s, "key_accent"),
                 crate::bot::outfit_key(accented, "café").to_string(),
                 "{s}: key_accent"
+            );
+            // The two characters that part the pin's `ToLowerInvariant` (326) from
+            // Rust's full special casing: U+0130, and a final-position U+03A3.
+            // The fixture holds the pin's answers, so these two are the ones that
+            // go red if `outfit_key` folds with `str::to_lowercase`.
+            assert_eq!(
+                text(s, "key_dotted_i"),
+                crate::bot::outfit_key(owner, "\u{130}").to_string(),
+                "{s}: key_dotted_i"
+            );
+            assert_eq!(
+                text(s, "key_final_sigma"),
+                crate::bot::outfit_key(owner, "\u{391}\u{3A3}").to_string(),
+                "{s}: key_final_sigma"
             );
             assert_eq!(
                 flag(s, "fold_is_case_insensitive"),
@@ -16380,6 +16394,23 @@ mod tests {
                 crate::bot::outfit_key(accented, "café")
                     != crate::bot::outfit_key(accented, "cafe"),
                 "{s}: accent_is_not_ascii"
+            );
+            // The pin applies no context to either character, which is what the
+            // two relations below record: U+0130 does not fold to `i`, and a
+            // word-final capital sigma folds like any other rather than to the
+            // final sigma `str::to_lowercase` answers there.
+            assert_eq!(
+                flag(s, "dotted_i_is_not_folded_to_i"),
+                crate::bot::outfit_key(owner, "\u{130}") != crate::bot::outfit_key(owner, "i"),
+                "{s}: dotted_i_is_not_folded_to_i"
+            );
+            assert_eq!(
+                flag(s, "sigma_is_not_contextual"),
+                crate::bot::outfit_key(owner, "\u{391}\u{3A3}")
+                    == crate::bot::outfit_key(owner, "\u{3b1}\u{3c3}")
+                    && crate::bot::outfit_key(owner, "\u{391}\u{3A3}")
+                        != crate::bot::outfit_key(owner, "\u{3b1}\u{3c2}"),
+                "{s}: sigma_is_not_contextual"
             );
         }
 

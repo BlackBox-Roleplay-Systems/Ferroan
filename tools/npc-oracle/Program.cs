@@ -1252,6 +1252,17 @@ static class NpcOracle
             run.Set("key_upper", BotManager.OutfitKey(owner, "SUMMER").ToString());
             run.Set("key_nil_owner", BotManager.OutfitKey(UUID.Zero, "").ToString());
             run.Set("key_accent", BotManager.OutfitKey(accented, "café").ToString());
+            // The fold is `ToLowerInvariant` (326), a per-code-unit simple
+            // mapping, and two characters part it from Rust's `str::to_lowercase`
+            // and its full special casing: U+0130, whose lowercase is two code
+            // points and which the invariant fold leaves alone, and a
+            // final-position U+03A3, which no context reaches. Both are written
+            // as escapes so the recording cannot drift with the file's encoding.
+            // The two literals are the pin's answers for those names, and the two
+            // relations tell the key apart from a fold that expands U+0130 to `i`
+            // or applies the final sigma.
+            run.Set("key_dotted_i", BotManager.OutfitKey(owner, "\u0130").ToString());
+            run.Set("key_final_sigma", BotManager.OutfitKey(owner, "\u0391\u03A3").ToString());
             run.Flag("fold_is_case_insensitive",
                 summer == BotManager.OutfitKey(owner, "SUMMER"));
             run.Flag("owner_is_in_the_key", summer != BotManager.OutfitKey(other, "summer"));
@@ -1260,6 +1271,13 @@ static class NpcOracle
             run.Flag("accent_is_not_ascii",
                 BotManager.OutfitKey(accented, "café")
                 != BotManager.OutfitKey(accented, "cafe"));
+            run.Flag("dotted_i_is_not_folded_to_i",
+                BotManager.OutfitKey(owner, "\u0130") != BotManager.OutfitKey(owner, "i"));
+            run.Flag("sigma_is_not_contextual",
+                BotManager.OutfitKey(owner, "\u0391\u03A3")
+                == BotManager.OutfitKey(owner, "\u03b1\u03c3")
+                && BotManager.OutfitKey(owner, "\u0391\u03A3")
+                != BotManager.OutfitKey(owner, "\u03b1\u03c2"));
         }),
 
         // The `bot*` door (423-431) onto the nine-argument door (434-446) and

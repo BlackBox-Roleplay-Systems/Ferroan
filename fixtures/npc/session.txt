@@ -15,11 +15,15 @@ key_summer 8c012a5e-43ce-89b6-3deb-341ebf87993c
 key_upper 8c012a5e-43ce-89b6-3deb-341ebf87993c
 key_nil_owner e4db8471-b2b1-b952-d3fa-4930b0c3dc8d
 key_accent 5850d7ec-21a2-e438-c4cf-e9ed0c958e95
+key_dotted_i bed5ab73-8450-a5d6-4941-7ab5c715587e
+key_final_sigma fd2ee523-b130-202c-4807-c763b31890df
 fold_is_case_insensitive true
 owner_is_in_the_key true
 name_is_in_the_key true
 stable true
 accent_is_not_ascii true
+dotted_i_is_not_folded_to_i true
+sigma_is_not_contextual true
 scenario create-bot-door
 reason_null true
 returned_nonzero true

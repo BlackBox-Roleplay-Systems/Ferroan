@@ -108,6 +108,37 @@ pub(crate) const CREATE_ROUTE: &str = "bot.create";
 /// is hashed or kept, as [`crate::npc::NAME_BYTES`] is at the NPC create.
 pub(crate) const OUTFIT_NAME_BYTES: usize = 255;
 
+/// `string.ToLowerInvariant()`, written as a per-code-point simple mapping:
+/// lower one `char` at a time and keep the character when its lowercase is not
+/// exactly one `char`.
+///
+/// This is the rule [D184](../../../docs/DECISIONS.md) recorded for the draw
+/// list's parameter string, and the call it stands in for is not the same API
+/// — `ferroan-modules`' `draw::dotnet::to_lower` is the invariant culture's
+/// `TextInfo.ToLower`, this is `ToLowerInvariant` — so the rule is written out
+/// here rather than shared, and no dependency edge is added for it. The two
+/// agree on every character measured: U+0130 is the only code point in the
+/// range whose `char::to_lowercase` is not one code point, and neither call
+/// applies the final-sigma context `str::to_lowercase` does. Measured on .NET
+/// 10.0.114 against rustc 1.100.0 on 11 December 2026, and recorded by the
+/// oracle's `outfit-key` scenarios against the pinned `OutfitKey`.
+fn dotnet_lower_invariant(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        // The simple mapping, one code point at a time. A character whose
+        // lowercase is not exactly one code point — U+0130 is the only one in
+        // the range — is kept unchanged, which is what the pin's fold answers
+        // for it.
+        let mut lowered = c.to_lowercase();
+        let first = lowered.next();
+        match (first, lowered.next()) {
+            (Some(one), None) => out.push(one),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// `BotManager.cs` 323–327: `UUID.Parse(Utils.MD5String(ownerID.ToString() +
 /// ":" + outfitName.ToLowerInvariant()))`.
 ///
@@ -116,12 +147,17 @@ pub(crate) const OUTFIT_NAME_BYTES: usize = 255;
 /// reads a 32-character hex string as those same bytes in order, in the standard
 /// 8-4-4-4-12 grouping. Both facts are recorded by the oracle's `outfit-key`
 /// scenarios against the pinned `OutfitKey`, not read off the transcription.
-/// The case fold is .NET's `ToLowerInvariant`, which Rust's `to_lowercase`
-/// matches on the simple and special mappings the two share; an outfit name
-/// carrying a character the two fold differently keys a different entry on each
-/// side, and nothing on the wire reads the key until P5.47c's row.
+/// The case fold is the pin's `ToLowerInvariant` (326) and not Rust's
+/// `str::to_lowercase`: the two part company on U+0130, which the pin leaves
+/// alone and `to_lowercase` expands to U+0069 U+0307, and on a final-position
+/// U+03A3, which the pin folds to U+03C3 and `to_lowercase` to U+03C2. Either
+/// character changes the hashed bytes and would key a different outfit entry on
+/// each side, so [`dotnet_lower_invariant`] applies the pin's simple mapping.
+/// [D220](../../../docs/DECISIONS.md) records the measurement and the residual
+/// Unicode-version skew, and nothing on the wire reads the key until P5.47c's
+/// row.
 pub fn outfit_key(owner: Uuid, outfit_name: &str) -> Uuid {
-    let text = format!("{owner}:{}", outfit_name.to_lowercase());
+    let text = format!("{owner}:{}", dotnet_lower_invariant(outfit_name));
     let digest = Md5::digest(text.as_bytes());
     // `Md5::digest` answers exactly 16 bytes for every input, so the
     // conversion cannot fail; the fallback keeps the door free of an `unwrap`
@@ -507,6 +543,43 @@ mod tests {
     fn the_outfit_name_fold_is_case_insensitive() {
         let owner = Uuid::nil();
         assert_eq!(outfit_key(owner, "Winter"), outfit_key(owner, "wInter"));
+    }
+
+    /// The fold is the pin's simple mapping and not Rust's full special casing,
+    /// and two characters part them apart. Measured on .NET 10.0.114 against
+    /// rustc 1.100.0 on 11 December 2026 and recorded by the oracle's
+    /// `outfit-key` scenarios: U+0130, which the pin leaves alone and
+    /// `to_lowercase` expands to U+0069 U+0307, and a final-position U+03A3,
+    /// which the pin folds to U+03C3 and `to_lowercase` to U+03C2. Every
+    /// `assert_ne!` here goes red if `dotnet_lower_invariant` goes back to
+    /// `str::to_lowercase`, and the first two `assert_eq!` lines go red if it
+    /// stops being a simple mapping at all.
+    #[test]
+    fn the_outfit_name_fold_is_the_pins_simple_mapping() {
+        // What the two rules agree on, so a regression here is not a silent one.
+        assert_eq!(dotnet_lower_invariant("SUMMER"), "summer");
+        assert_eq!(dotnet_lower_invariant("café"), "café");
+        // U+0130 survives the fold: its lowercase is two code points.
+        assert_eq!(dotnet_lower_invariant("\u{130}"), "\u{130}");
+        assert_ne!(dotnet_lower_invariant("\u{130}"), "\u{130}".to_lowercase());
+        // No final-sigma context: a word-final capital sigma folds like any
+        // other, where `to_lowercase` reads the preceding cased letter.
+        assert_eq!(dotnet_lower_invariant("\u{391}\u{3A3}"), "\u{3b1}\u{3c3}");
+        assert_ne!(
+            dotnet_lower_invariant("\u{391}\u{3A3}"),
+            "\u{391}\u{3A3}".to_lowercase()
+        );
+        // And the key follows the fold, which is what the two maps are keyed by.
+        let owner = Uuid::nil();
+        assert_eq!(
+            outfit_key(owner, "\u{391}\u{3A3}"),
+            outfit_key(owner, "\u{3b1}\u{3c3}")
+        );
+        assert_ne!(
+            outfit_key(owner, "\u{391}\u{3A3}"),
+            outfit_key(owner, "\u{3b1}\u{3c2}")
+        );
+        assert_ne!(outfit_key(owner, "\u{130}"), outfit_key(owner, "i"));
     }
 
     /// The store's read and write agree on the key, and a second save of the
