@@ -9343,7 +9343,7 @@ impl Scene {
     /// table holds the id (4802-4804), by the UUID's own text otherwise. A
     /// null item or a zero granter answers "" silently (4785-4788); a refused
     /// permission answers "" where the pin shouts first (4790-4794); an
-    /// absent or child granter (4796-4797) and an unset state (4800-4801)
+    /// absent or child granter (4797-4798) and an unset state (4800-4801)
     /// answer "".
     fn scene_get_animation_override(&self, call: &SceneCall) -> SceneAnswer {
         let empty = || SceneAnswer::Value(SceneValue::Text(Vec::new()));
