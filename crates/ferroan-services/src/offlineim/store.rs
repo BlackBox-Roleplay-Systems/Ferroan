@@ -152,7 +152,9 @@ impl OfflineImStore {
         // decode to the concrete one, so each backend expands this on its own.
         // The three bounds are the same everywhere; only the last argument is,
         // because PostgreSQL's identifier columns are `uuid` while the other
-        // two are `char(36)` text the pin runs `UUID.TryParse` on.
+        // two are `char(36)` text the two pinned row readers disagree on, and
+        // [`CellRule`] is the argument that says which reader a row went
+        // through.
         macro_rules! collect_rows {
             ($pool:expr, $sql:expr, $bind:expr, $row:ident, $message:ident, $build:expr) => {{
                 let mut stream = sqlx::query($sql).bind($bind).fetch($pool);
@@ -240,6 +242,7 @@ impl OfflineImStore {
                     row.try_get::<String, _>("PrincipalID").map_err(bad_row)?,
                     row.try_get::<String, _>("FromID").map_err(bad_row)?,
                     message,
+                    CellRule::Sqlite,
                 )?
             );
             return Ok(out);
@@ -260,6 +263,7 @@ impl OfflineImStore {
                     row.try_get::<String, _>("PrincipalID").map_err(bad_row)?,
                     row.try_get::<String, _>("FromID").map_err(bad_row)?,
                     message,
+                    CellRule::Mysql,
                 )?
             );
             return Ok(out);
@@ -457,18 +461,105 @@ fn bad_row(error: sqlx::Error) -> StoreError {
 }
 
 /// One row's three columns, after the identifier check and the byte bound.
-fn read_one(principal: String, from: String, message: String) -> Result<OfflineRow, StoreError> {
+/// The rule is the backend's: the two text backends hold the same `char(36)`
+/// spellings under two pinned readers that disagree on the grammar and on
+/// what a refusal means, and [`CellRule`] is the last argument that says
+/// which reader a row went through.
+fn read_one(
+    principal: String,
+    from: String,
+    message: String,
+    rule: CellRule,
+) -> Result<OfflineRow, StoreError> {
+    let principal_id = match rule {
+        CellRule::Sqlite => try_parse_cell(&principal),
+        CellRule::Mysql => strict_d_cell(&principal, "PrincipalID")?,
+    };
+    let from_id = match rule {
+        CellRule::Sqlite => try_parse_cell(&from),
+        CellRule::Mysql => strict_d_cell(&from, "FromID")?,
+    };
     Ok(OfflineRow {
-        principal_id: uuid_text(principal, "PrincipalID")?,
-        from_id: uuid_text(from, "FromID")?,
+        principal_id,
+        from_id,
         message: bounded(message)?,
     })
 }
 
-/// A `char(36)` column on SQLite and MySQL. The pin reads it as text and runs
-/// `UUID.TryParse` on it, so surrounding spaces are the parser's, not ours.
-fn uuid_text(text: String, name: &str) -> Result<Uuid, StoreError> {
-    Uuid::parse_str(text.trim()).map_err(|error| StoreError::Row(format!("{name}: {error}")))
+/// Which pinned row reader a backend's identifier cells go through. The
+/// pin's SQLite handler seeds `UUID.Zero` and runs `UUID.TryParse` on the
+/// cell (`SQLiteGenericTableHandler.cs` 194–199), so a refusal reads as the
+/// zero uuid and the row is still served; the MySQL handler runs
+/// `DBGuid.FromDB` on the cell (`MySQLGenericTableHandler.cs` 240–242) under
+/// the connector's Guid mode, which accepts only the strict 36-character D
+/// form and throws a `FormatException` that fails the whole get.
+/// PostgreSQL's identifier columns are `uuid` — the version 3 migration's
+/// own type — and the cell cannot hold another spelling, so that branch
+/// decodes the typed column and takes no rule.
+/// `fixtures/offlineim/row-cells.json` records both matrices captured from
+/// the pinned handlers, and the cross-read's row-cell leg replays them
+/// against live servers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CellRule {
+    Sqlite,
+    Mysql,
+}
+
+/// The strict hex forms both pinned readers spell a uuid with: 32 hex
+/// digits, or 36 with a hyphen at 8, 13, 18 and 23 — either casing. What
+/// each backend does with a cell that is not one of them is
+/// [`try_parse_cell`]'s and [`strict_d_cell`]'s, and the two differ.
+fn strict_hex_form(text: &str) -> Option<&str> {
+    let bytes = text.as_bytes();
+    let digit = |byte: u8| byte.is_ascii_hexdigit();
+    if bytes.len() == 32 && bytes.iter().all(|byte| digit(*byte)) {
+        return Some(text);
+    }
+    if bytes.len() != 36 {
+        return None;
+    }
+    for (index, byte) in bytes.iter().enumerate() {
+        if index == 8 || index == 13 || index == 18 || index == 23 {
+            if *byte != b'-' {
+                return None;
+            }
+        } else if !digit(*byte) {
+            return None;
+        }
+    }
+    Some(text)
+}
+
+/// The pin's SQLite row cell: `UUID uuid = UUID.Zero;` then
+/// `UUID.TryParse(reader[name].ToString(), out uuid);` — U+0020 padding on
+/// either side only, then the strict D or N form case-insensitively, and a
+/// refusal reads as the ZERO uuid with the row still served. The capture
+/// records which side of that refusal each of its 22 spellings falls on, and
+/// the port's answer is the capture's `from` value on every one of them.
+pub(super) fn try_parse_cell(text: &str) -> Uuid {
+    match strict_hex_form(text.trim_matches(' ')) {
+        Some(form) => Uuid::parse_str(form).unwrap_or_else(|_| Uuid::nil()),
+        None => Uuid::nil(),
+    }
+}
+
+/// The pin's MySQL row cell: `DBGuid.FromDB(reader[name])` under the
+/// connector's default Guid mode, which accepts only the strict 36-character
+/// D form on the raw text — no trim, and a simple-32 arrives space-padded by
+/// the column and still throws. A refusal is a `FormatException` that fails
+/// the whole get, so the port answers the same failure with a row error
+/// naming the cell; the over-long spellings never reach a reader at all,
+/// because `char(36)` refuses them at the column, and the capture records
+/// those six where the seeding fails.
+pub(super) fn strict_d_cell(text: &str, name: &str) -> Result<Uuid, StoreError> {
+    match strict_hex_form(text) {
+        Some(form) if form.len() == 36 => {
+            Uuid::parse_str(form).map_err(|error| StoreError::Row(format!("{name}: {error}")))
+        }
+        _ => Err(StoreError::Row(format!(
+            "{name}: the pinned connector refuses this CHAR(36) cell"
+        ))),
+    }
 }
 
 /// Bound the stored text before it is decoded or copied into a reply.

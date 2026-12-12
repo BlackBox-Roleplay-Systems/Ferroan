@@ -1,0 +1,153 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "captured": "2026-12-11",
+  "how": "Captured 11 December 2026 by seeding each spelling into a fresh im_offline (SQLite: a file database; MySQL: its own ferroan_probe database on the lane test container, dropped again after the run) and asking the pinned SQLiteOfflineIMData and MySQLOfflineIMData for the rows through tools/offlineim-oracle get op. docs/found/Q425.md records the reading, the two pin code paths and the probe method. MySQL char(36) refuses the over-long spellings at the column itself, so those six are recorded where the seeding fails and no pin read answers them.",
+  "cells": {
+    "sqlite": [
+      {
+        "cell": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        "from": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      {
+        "cell": "{cccccccc-cccc-4ccc-8ccc-cccccccccccc}",
+        "from": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "cell": "(cccccccc-cccc-4ccc-8ccc-cccccccccccc)",
+        "from": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "cell": "urn:uuid:cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        "from": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "cell": "not-a-uuid",
+        "from": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "cell": "  cccccccc-cccc-4ccc-8ccc-cccccccccccc  ",
+        "from": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      {
+        "cell": "\tcccccccc-cccc-4ccc-8ccc-cccccccccccc\t",
+        "from": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "cell": "cccccccc-cccc-4ccc-8ccc-cccccccccccc\n",
+        "from": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "cell": "cccccccc-cccc-4ccc-8ccc-cccccccccccc\r",
+        "from": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "cell": "cccccccc-cccc-4ccc-8ccc-cccccccccccc\u000b",
+        "from": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "cell": "cccccccc-cccc-4ccc-8ccc-cccccccccccc\f",
+        "from": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "cell": "cccccccc-cccc-4ccc-8ccc-cccccccccccc\u0000",
+        "from": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "cell": "\u0000cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        "from": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "cell": "cccccccc-cccc-4ccc-8ccc-cccccccccccc \u0000",
+        "from": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "cell": "CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCCC",
+        "from": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      {
+        "cell": "cccccccccccc4ccc8ccccccccccccccc",
+        "from": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      {
+        "cell": "CCCCCCCCCCCC4CCC8CCCCCCCCCCCCCCC",
+        "from": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      {
+        "cell": "cccccccc-cccc-4ccc-8ccc-cccccccccccc-",
+        "from": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "cell": "cccccccc-cccc-4ccc-8ccc-cccccccccccc\u0001",
+        "from": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "cell": "\bcccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        "from": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "cell": "cccccccc-cccc-4ccc-8ccc-cccccccccccc\u001f",
+        "from": "00000000-0000-0000-0000-000000000000"
+      },
+      {
+        "cell": "",
+        "from": "00000000-0000-0000-0000-000000000000"
+      }
+    ],
+    "mysql_stored": [
+      {
+        "cell": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        "from": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+      },
+      {
+        "cell": "DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD",
+        "from": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+      },
+      {
+        "cell": "dddddddddddd4ddd8ddddddddddddddd",
+        "error": "FormatException: Could not parse CHAR(36) value as Guid"
+      },
+      {
+        "cell": "not-a-uuid",
+        "error": "FormatException: Could not parse CHAR(36) value as Guid: not-a-uuid"
+      },
+      {
+        "cell": "dddddddd-dddd-4ddd-8ddd-ddddddddddd",
+        "error": "FormatException: Could not parse CHAR(36) value as Guid"
+      },
+      {
+        "cell": "",
+        "error": "FormatException: Could not parse CHAR(36) value as Guid:"
+      },
+      {
+        "cell": "00000000-0000-0000-0000-000000000000",
+        "from": "00000000-0000-0000-0000-000000000000"
+      }
+    ],
+    "mysql_insert_refused": [
+      {
+        "cell": "{dddddddd-dddd-4ddd-8ddd-dddddddddddd}",
+        "length": 38
+      },
+      {
+        "cell": "(dddddddd-dddd-4ddd-8ddd-dddddddddddd)",
+        "length": 38
+      },
+      {
+        "cell": "urn:uuid:dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        "length": 45
+      },
+      {
+        "cell": "dddddddd-dddd-4ddd-8ddd-dddddddddddd\u0000",
+        "length": 37
+      },
+      {
+        "cell": "  dddddddd-dddd-4ddd-8ddd-dddddddddddd  ",
+        "length": 40
+      },
+      {
+        "cell": "\tdddddddd-dddd-4ddd-8ddd-dddddddddddd\t",
+        "length": 38
+      }
+    ]
+  }
+}

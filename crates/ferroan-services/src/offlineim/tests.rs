@@ -44,7 +44,10 @@ use super::http::OfflineImHttp;
 use super::message::{MESSAGE_BYTE_CAP, StoredMessage, decode, encode};
 use super::open::OfflineImError;
 use super::service::{AT_CAP, OfflineImService};
-use super::store::{Column, MAX_GET_BYTES, MAX_ROWS, OfflineImStore, OfflineRow, StoreError};
+use super::store::{
+    Column, MAX_GET_BYTES, MAX_ROWS, OfflineImStore, OfflineRow, StoreError, strict_d_cell,
+    try_parse_cell,
+};
 
 /// The migration resource the pin's three offline IM stores name.
 const STORE: &str = "IM_Store";
@@ -917,9 +920,13 @@ async fn seed_aged_row(
         Pool::connect_sqlx_url(source).await.expect("seed pool")
     };
     let when = stamp(days);
+    // PostgreSQL's version 3 migration types the identifier columns `uuid`
+    // and the stamp `timestamp(6)`, and a bound text refuses both; the casts
+    // are the INSERT's, and the first live run of this leg is what found
+    // them missing.
     let sql: String = if backend == "postgres" {
         format!(
-            r#"INSERT INTO {REALM} ("PrincipalID","FromID","Message","TMStamp") VALUES ($1,$2,$3,$4)"#
+            r#"INSERT INTO {REALM} ("PrincipalID","FromID","Message","TMStamp") VALUES ($1::uuid,$2::uuid,$3,$4::timestamp)"#
         )
     } else {
         format!(
@@ -955,6 +962,254 @@ async fn seed_aged_row(
             .execute(pool.postgres().expect("postgres pool"))
             .await
             .expect("seed aged row");
+    }
+}
+
+/// One row-cell variant, seeded through a pool of its own like
+/// [`seed_aged_row`]: the spelling goes into `FromID`, the canonical
+/// principal of its unused family into `PrincipalID`, and the message is the
+/// marker the comparison keys on. The `Err` is the column refusing the
+/// spelling — on MySQL, `char(36)` answering `Data too long` for the
+/// over-long forms, which no reader ever sees.
+async fn seed_row_cell(
+    backend: &str,
+    source: &str,
+    principal: &str,
+    from: &str,
+) -> Result<(), String> {
+    let pool = if backend == "sqlite" {
+        open_pool(std::path::Path::new(source)).await
+    } else {
+        Pool::connect_sqlx_url(source)
+            .await
+            .map_err(|error| error.to_string())?
+    };
+    let when = stamp(0);
+    // The same casts `seed_aged_row` states: the row-cell leg never runs on
+    // PostgreSQL — its identifier columns are `uuid` and the cell cannot hold
+    // another spelling — but the helper keeps the branch honest.
+    let sql: String = if backend == "postgres" {
+        format!(
+            r#"INSERT INTO {REALM} ("PrincipalID","FromID","Message","TMStamp") VALUES ($1::uuid,$2::uuid,$3,$4::timestamp)"#
+        )
+    } else {
+        format!(
+            "INSERT INTO `{REALM}` (`PrincipalID`,`FromID`,`Message`,`TMStamp`) VALUES (?,?,?,?)"
+        )
+    };
+    // Each backend executes its own query and converts inside its own branch,
+    // because sqlx ties the result type to the concrete pool; the error
+    // surfaces instead of panicking, and the refused group asserts on it.
+    if backend == "sqlite" {
+        sqlx::query(&sql)
+            .bind(principal)
+            .bind(from)
+            .bind("row cell")
+            .bind(&when)
+            .execute(pool.sqlite().expect("sqlite pool"))
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    } else if backend == "mysql" {
+        sqlx::query(&sql)
+            .bind(principal)
+            .bind(from)
+            .bind("row cell")
+            .bind(&when)
+            .execute(pool.mysql().expect("mysql pool"))
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    } else {
+        sqlx::query(&sql)
+            .bind(principal)
+            .bind(from)
+            .bind("row cell")
+            .bind(&when)
+            .execute(pool.postgres().expect("postgres pool"))
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// The capture both the live leg and the offline replay read, with its pin
+/// asserted against the revision the port compiles to.
+fn row_cells_capture() -> Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/offlineim/row-cells.json");
+    let capture: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("the row-cells fixture"))
+            .expect("row-cells json");
+    assert_eq!(
+        capture["pin"].as_str().expect("pin"),
+        ferroan_http::REFERENCE_TRANQUILLITY_REVISION,
+        "the capture was taken at another revision"
+    );
+    capture
+}
+
+/// The two pinned row-cell readers against their capture: every spelling in
+/// `fixtures/offlineim/row-cells.json` is seeded into the backend's own
+/// `im_offline` under a principal of its own from the unused
+/// `00000000-0000-4000-8000-` family, read through the pinned plugin and
+/// through the port, and the two answers must agree — the read uuid strings
+/// where both serve the row, the refusal where both refuse it, and the
+/// column's own `Data too long` where `char(36)` will not hold the spelling
+/// at all. PostgreSQL is not a row-cell backend: its identifier columns are
+/// the migration's `uuid` and the cell cannot hold another spelling, so the
+/// leg does not run on it.
+async fn cross_row_cells(
+    oracle: &str,
+    backend: &str,
+    ado: &str,
+    store: &OfflineImStore,
+    source: &str,
+) {
+    let capture = row_cells_capture();
+    let entries = if backend == "sqlite" {
+        capture["cells"]["sqlite"].as_array().expect("sqlite cells")
+    } else {
+        capture["cells"]["mysql_stored"]
+            .as_array()
+            .expect("mysql cells")
+    };
+    let mut served = 0;
+    let mut refused = 0;
+    for (index, entry) in entries.iter().enumerate() {
+        let cell = entry["cell"].as_str().expect("cell");
+        let principal = format!("00000000-0000-4000-8000-{:012x}", index);
+        let id = Uuid::parse_str(&principal).expect("family uuid");
+        seed_row_cell(backend, source, &principal, cell)
+            .await
+            .unwrap_or_else(|error| panic!("{backend} seed {cell:?}: {error}"));
+        let pin = csharp_get(oracle, backend, ado, &principal);
+        let port = store.get(id).await;
+        match (entry.get("error"), entry.get("from")) {
+            (None, Some(expected)) => {
+                let expected = expected.as_str().expect("from");
+                let rows =
+                    pin.unwrap_or_else(|stderr| panic!("{backend} pin refused {cell:?}: {stderr}"));
+                assert_eq!(rows.len(), 1, "{backend} pin rows for {cell:?}");
+                assert_eq!(rows[0].0, principal, "{backend} pin principal for {cell:?}");
+                assert_eq!(rows[0].1, expected, "{backend} pin from for {cell:?}");
+                let ported =
+                    port.unwrap_or_else(|error| panic!("{backend} port refused {cell:?}: {error}"));
+                assert_eq!(ported.len(), 1, "{backend} port rows for {cell:?}");
+                assert_eq!(
+                    ported[0].principal_id.to_string(),
+                    principal,
+                    "{backend} port principal for {cell:?}"
+                );
+                assert_eq!(
+                    ported[0].from_id.to_string(),
+                    expected,
+                    "{backend} port from for {cell:?}"
+                );
+                served += 1;
+            }
+            (Some(error), None) => {
+                let stderr = pin.expect_err("the pin served a cell it records as refusing");
+                assert!(
+                    stderr.contains("FormatException"),
+                    "{backend} pin's refusal for {cell:?} was not the connector's: {stderr}"
+                );
+                let port_error = port.expect_err("the port served a cell the pin refuses");
+                assert!(
+                    matches!(port_error, StoreError::Row(_)),
+                    "{backend} port's refusal for {cell:?} was not a row error: {port_error:?}"
+                );
+                assert!(
+                    error.as_str().expect("error").contains("FormatException"),
+                    "{backend} capture's refusal for {cell:?} was not the connector's"
+                );
+                refused += 1;
+            }
+            _ => panic!(
+                "{backend} capture entry for {cell:?} carries both or neither of error and from"
+            ),
+        }
+        store
+            .delete(Column::Principal, id)
+            .await
+            .expect("delete the variant's row");
+    }
+    let mut held = 0;
+    if backend == "mysql" {
+        // The six over-long spellings: the column refuses them before any
+        // reader sees them, which is why the capture records them as seeding
+        // failures and not as reads.
+        for (index, entry) in capture["cells"]["mysql_insert_refused"]
+            .as_array()
+            .expect("refused cells")
+            .iter()
+            .enumerate()
+        {
+            let cell = entry["cell"].as_str().expect("cell");
+            assert!(
+                cell.len() > 36,
+                "{cell:?} is not over-long and `char(36)` would hold it"
+            );
+            let principal = format!("00000000-0000-4000-8000-{:012x}", 100 + index);
+            let error = seed_row_cell(backend, source, &principal, cell)
+                .await
+                .expect_err("the column must refuse the over-long spelling");
+            assert!(
+                error.contains("Data too long"),
+                "the column's refusal for {cell:?} was not the length one: {error}"
+            );
+            held += 1;
+        }
+    }
+    eprintln!(
+        "{backend} cross-read: row cells {served} served, {refused} refused, {held} held by the column"
+    );
+}
+
+/// The capture replayed offline: both rule functions against every recorded
+/// verdict, without a live server. The cross-read leg replays the same
+/// capture against the pinned plugins on the live backends; this is the gate
+/// that runs everywhere.
+#[test]
+fn row_cells_match_the_capture() {
+    let capture = row_cells_capture();
+    for entry in capture["cells"]["sqlite"].as_array().expect("sqlite cells") {
+        let cell = entry["cell"].as_str().expect("cell");
+        let expected = Uuid::parse_str(entry["from"].as_str().expect("from")).expect("from uuid");
+        assert_eq!(try_parse_cell(cell), expected, "{cell:?}");
+    }
+    for entry in capture["cells"]["mysql_stored"]
+        .as_array()
+        .expect("mysql cells")
+    {
+        let cell = entry["cell"].as_str().expect("cell");
+        match entry.get("from") {
+            Some(from) => {
+                let expected = Uuid::parse_str(from.as_str().expect("from")).expect("from uuid");
+                assert_eq!(
+                    strict_d_cell(cell, "FromID").expect("the pin read this cell"),
+                    expected,
+                    "{cell:?}"
+                );
+            }
+            None => {
+                let error = strict_d_cell(cell, "FromID").expect_err("the pin refuses this cell");
+                assert!(
+                    matches!(error, StoreError::Row(_)),
+                    "the refusal was not a row error: {error:?}"
+                );
+            }
+        }
+    }
+    for entry in capture["cells"]["mysql_insert_refused"]
+        .as_array()
+        .expect("refused cells")
+    {
+        assert!(
+            entry["cell"].as_str().expect("cell").len() > 36,
+            "{:?} is not over-long and `char(36)` would hold it",
+            entry["cell"]
+        );
     }
 }
 
@@ -1051,6 +1306,15 @@ async fn cross_one(oracle: &str, backend: &str, ado: &str, store: OfflineImStore
     // SQLite dialect the fixture's `delete old` step reaches runs here too,
     // through the same leg, so all three are exercised on one backend set.
     let aged = Uuid::parse_str(AGED).expect("uuid");
+    // The end-of-leg delete is the leg's last step, so a run that goes red
+    // before it leaves this principal's rows behind and the next run seeds on
+    // top of them: clear the family before the first seed, and clear it again
+    // after the pin phase, whose survivor the re-seeds would otherwise land
+    // beside.
+    store
+        .delete(Column::Principal, aged)
+        .await
+        .expect("delete aged leftovers");
     seed_aged_row(backend, source, AGED, SENDER, "aged row", 20).await;
     seed_aged_row(backend, source, AGED, SENDER, "recent row", 0).await;
     csharp(oracle, backend, ado, "deleteold", serde_json::json!({}));
@@ -1059,6 +1323,13 @@ async fn cross_one(oracle: &str, backend: &str, ado: &str, store: OfflineImStore
         vec!["recent row".to_string()],
         "{backend} pin delete old"
     );
+    // The pin's DeleteOld left the recent row standing, and the port's own
+    // delete_old must run against a pair it seeded itself, not against that
+    // survivor.
+    store
+        .delete(Column::Principal, aged)
+        .await
+        .expect("clear the survivor before re-seeding");
     seed_aged_row(backend, source, AGED, SENDER, "aged row", 20).await;
     seed_aged_row(backend, source, AGED, SENDER, "recent row", 0).await;
     assert_eq!(
@@ -1133,6 +1404,9 @@ async fn cross_one(oracle: &str, backend: &str, ado: &str, store: OfflineImStore
             "{backend} csharp count after {text}"
         );
     }
+    if backend != "postgres" {
+        cross_row_cells(oracle, backend, ado, &store, source).await;
+    }
     // A leg that never ran would print nothing, so each one says so.
     eprintln!("{backend} cross-read: {writes} writes, both sides agree");
     wipe(&store).await;
@@ -1158,26 +1432,10 @@ fn row(principal: &str, from: &str, message: &str) -> OfflineRow {
 }
 
 fn csharp_rows(oracle: &str, backend: &str, ado: &str, principal: &str) -> Vec<(String, String)> {
-    let value = csharp(
-        oracle,
-        backend,
-        ado,
-        "get",
-        serde_json::json!({ "principal": principal }),
-    );
-    value["rows"]
-        .as_array()
-        .expect("rows")
-        .iter()
-        .map(|entry| {
-            (
-                entry["principal"].as_str().expect("principal").to_string(),
-                entry["data"]["Message"]
-                    .as_str()
-                    .expect("message")
-                    .to_string(),
-            )
-        })
+    csharp_get(oracle, backend, ado, principal)
+        .unwrap_or_else(|stderr| panic!("get {backend}: {stderr}"))
+        .into_iter()
+        .map(|(principal, _, message)| (principal, message))
         .collect()
 }
 
@@ -1215,6 +1473,21 @@ fn csharp_store(
 }
 
 fn csharp(oracle: &str, backend: &str, ado: &str, op: &str, body: Value) -> Value {
+    csharp_outcome(oracle, backend, ado, op, body)
+        .unwrap_or_else(|stderr| panic!("{op} {backend}: {stderr}"))
+}
+
+/// One oracle call without the success assertion: a pinned reader that threw
+/// answers `Err` with the child's stderr, which is what the row-cell leg
+/// compares against the port's own refusal. A reply the harness cannot parse
+/// is not a refusal — that stays a panic.
+fn csharp_outcome(
+    oracle: &str,
+    backend: &str,
+    ado: &str,
+    op: &str,
+    body: Value,
+) -> Result<Value, String> {
     let mut child = std::process::Command::new("dotnet")
         .arg(oracle)
         .arg(op)
@@ -1231,18 +1504,49 @@ fn csharp(oracle: &str, backend: &str, ado: &str, op: &str, body: Value) -> Valu
         .expect("dotnet");
     serde_json::to_writer(child.stdin.take().expect("stdin"), &body).expect("request");
     let output = child.wait_with_output().expect("wait");
-    assert!(
-        output.status.success(),
-        "{op} {backend}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).to_string());
+    }
     let text = String::from_utf8_lossy(&output.stdout);
     let line = text
         .lines()
         .rev()
         .find(|line| !line.trim().is_empty())
         .expect("a line of json");
-    serde_json::from_str(line).expect("json")
+    Ok(serde_json::from_str(line).expect("json"))
+}
+
+/// The pinned `get` without the success assertion: `Ok` with one entry per
+/// row as `(principal, from, message)` — the three strings the reply carries
+/// — or `Err` with the child's stderr when the pinned reader threw.
+fn csharp_get(
+    oracle: &str,
+    backend: &str,
+    ado: &str,
+    principal: &str,
+) -> Result<Vec<(String, String, String)>, String> {
+    let value = csharp_outcome(
+        oracle,
+        backend,
+        ado,
+        "get",
+        serde_json::json!({ "principal": principal }),
+    )?;
+    Ok(value["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|entry| {
+            (
+                entry["principal"].as_str().expect("principal").to_string(),
+                entry["from"].as_str().expect("from").to_string(),
+                entry["data"]["Message"]
+                    .as_str()
+                    .expect("message")
+                    .to_string(),
+            )
+        })
+        .collect())
 }
 // ---------------------------------------------------------------------------
 // The configuration the connector reads

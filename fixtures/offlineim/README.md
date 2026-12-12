@@ -5,6 +5,7 @@ Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` replies for `POST /offlineim`, 
 | File | Backend |
 | --- | --- |
 | [service.json](service.json) | SQLite, a copy of [IM_Store.db](../db/sqlite/IM_Store.db) |
+| [row-cells.json](row-cells.json) | SQLite and MySQL identifier cells — the two pinned row readers' matrices, captured live |
 
 `cargo xtask offlineim service-generate` rewrites it and `cargo xtask offlineim service-verify` checks it. The oracle is [tools/offlineim-oracle](../../tools/offlineim-oracle/README.md).
 
@@ -22,6 +23,10 @@ The steps cover:
 - four seeded documents the reader must accept or refuse — reordered, an unknown element, a doubled element, a sparse one — and an unreadable one whose rows stay;
 - the two-week expiry, seeded with an old, a recent and an undated row, and the delete that empties a recipient without touching the sender's other rows;
 - `/offlineim/` and `/offlineim/extra`, the two paths `BaseHttpServer`'s trailing-slash trim and prefix match reach.
+
+## What row-cells.json holds
+
+The two readers the pin runs on `char(36)` identifier cells, captured live on 11 December 2026 by seeding each spelling into a fresh `im_offline` and asking the pinned plugin for the rows through the oracle's `get` op, and replayed by `crates/ferroan-services/src/offlineim/tests.rs` — offline against the capture at every run, and on the live backends by the cross-read's row-cell leg. The SQLite group is 22 spellings of one uuid under the pin's SQLite row reader, which seeds `UUID.Zero` and runs `UUID.TryParse` (`SQLiteGenericTableHandler.cs` 194–199): U+0020 padding on either side, the plain, upper-case and simple-32 forms read, and the braced, parenthesised, urn, garbage, control-padded, NUL-padded and empty spellings read as the zero uuid with the row still served. The MySQL group is what `char(36)` can hold and what the connector then accepts: `DBGuid.FromDB` under the connector's Guid mode (`MySQLGenericTableHandler.cs` 240–242) reads the plain, upper-case and zero spellings and throws `FormatException` on the simple-32, which arrives space-padded, on the garbage, the truncated and the empty — failing the whole get, which is the failure the port's row error answers. Six over-long spellings — braced, parenthesised, urn, NUL-trail, space-pad and tab-pad — the column refuses at `Data too long` before any reader sees them, and the capture records them where the seeding fails.
 
 ## What it does not record
 
