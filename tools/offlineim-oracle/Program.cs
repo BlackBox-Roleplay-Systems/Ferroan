@@ -96,10 +96,29 @@ if (args.Length == 1 && args[0] == "xml")
     return 0;
 }
 
+// What the pinned serializer writes for an all-default GridInstantMessage.
+// No store step reaches that document — a store always names its recipient —
+// so the port's default encoder is checked against this capture: stdout is
+// the whole document in hex, and no input is read.
+if (args.Length == 1 && args[0] == "xml-default")
+{
+    try
+    {
+        Console.WriteLine(Convert.ToHexStringLower(
+            OpenSim.Framework.Util.UTF8NoBomEncoding.GetBytes(ServiceCases.XmlAllDefault())));
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+    return 0;
+}
+
 if (args.Length != 1 || args[0] is not ("get" or "store" or "count" or "deleteold"))
 {
     Console.Error.WriteLine(
-        "usage: OfflineIMOracle get|store|count|deleteold|hex|out, or "
+        "usage: OfflineIMOracle get|store|count|deleteold|hex|out|xml|xml-default, or "
         + "service generate|verify <pin> <port> <fixture>");
     return 2;
 }

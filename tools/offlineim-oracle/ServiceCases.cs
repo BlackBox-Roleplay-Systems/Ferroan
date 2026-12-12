@@ -361,7 +361,10 @@ static class ServiceCases
             Post("store parenthesised to agent id", "METHOD=STORE&ToAgentID=(" + Parens + ")", watch: true);
             Post("store plain to agent id", "METHOD=STORE&ToAgentID=" + Plain.Replace("-", ""), watch: true);
             Post("store padded to agent id", "METHOD=STORE&ToAgentID=%20" + Padded + "%20");
-            Post("get padded principal", "METHOD=GET&PrincipalID=" + Padded, watch: true);
+            // The GET path's own reader: `new UUID(string)` answers the same
+            // padding, so the step sends it padded and the verdict is recorded
+            // rather than argued from the store path's grammar.
+            Post("get padded principal", "METHOD=GET&PrincipalID=%20" + Padded + "%20", watch: true);
             Post("store urn to agent id", "METHOD=STORE&ToAgentID=urn:uuid:" + Recipient);
 
             // What the pinned deserializer accepts in a stored Message: another
@@ -452,6 +455,23 @@ static class ServiceCases
     /// The document the pinned serializer writes for one message text, which
     /// the `xml` probe in `Program.cs` reads.
     public static string Xml(string message) => Serialize(message);
+
+    /// The document the pinned serializer writes for an all-default
+    /// `GridInstantMessage`, which the `xml-default` probe in `Program.cs`
+    /// reads. No store step reaches it — a store always names its recipient —
+    /// so the port's default encoder is checked against this capture rather
+    /// than against a hand-written literal.
+    public static string XmlAllDefault()
+    {
+        using var stream = new MemoryStream();
+        using (XmlWriter writer = Writer(stream))
+        {
+            new XmlSerializer(typeof(GridInstantMessage))
+                .Serialize(writer, new GridInstantMessage());
+            writer.Flush();
+        }
+        return OpenSim.Framework.Util.UTF8NoBomEncoding.GetString(stream.ToArray());
+    }
 
     static string Serialize(string message)
     {

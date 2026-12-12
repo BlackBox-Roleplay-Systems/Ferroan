@@ -475,31 +475,20 @@ fn text(fields: &FieldMap, key: &str) -> String {
 
 #[test]
 fn stored_text_follows_the_pinned_writer() {
-    // The document the pin writes when nothing was supplied: every empty element
-    // self-closing with the space, and both prefix declarations on the root.
-    assert_eq!(
-        encode(&StoredMessage::default()).expect("encode"),
-        concat!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
-            "<GridInstantMessage xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"",
-            " xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">",
-            "<fromAgentID>00000000-0000-0000-0000-000000000000</fromAgentID>",
-            "<fromAgentName />",
-            "<toAgentID>00000000-0000-0000-0000-000000000000</toAgentID>",
-            "<dialog>0</dialog>",
-            "<fromGroup>false</fromGroup>",
-            "<message />",
-            "<imSessionID>00000000-0000-0000-0000-000000000000</imSessionID>",
-            "<offline>0</offline>",
-            "<Position><X>0</X><Y>0</Y><Z>0</Z></Position>",
-            "<binaryBucket />",
-            "<ParentEstateID>0</ParentEstateID>",
-            "<RegionID>00000000-0000-0000-0000-000000000000</RegionID>",
-            "<timestamp>0</timestamp>",
-            "</GridInstantMessage>",
-        ),
-        "the document a minimal store produced"
-    );
+    // The writer's exact document is not restated here: the replay compares
+    // `encode` against the `Message` text every accepted store step recorded,
+    // byte for byte. The `store minimal` snapshot is the pin's document for a
+    // store that supplied nothing but its recipient — the declaration, both
+    // prefix declarations, the nil sender, the zero session, region and from
+    // identifiers and every empty element self-closing with the space — and
+    // every other recorded document is the same writer over different fields.
+    // An all-default literal stood here until the oracle's `xml-default` probe
+    // refuted its premise: the serializer omits a null string element outright,
+    // so the document `new GridInstantMessage()` writes holds neither
+    // `<fromAgentName />` nor `<message />`, and the shape this port's default
+    // holds — empty strings, the elements present — is the store path's, which
+    // the fixture records. The probe and its verdict are in
+    // tools/offlineim-oracle/README.md.
 
     // A carriage return becomes one line feed and a CRLF pair becomes one; a tab,
     // a non-ASCII character and DEL pass through. `&`, `<` and `>` become

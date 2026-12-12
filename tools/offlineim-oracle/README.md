@@ -88,7 +88,30 @@ printf 'a\rb\r\nc' | DOTNET_NOLOGO=1 dotnet "$DLL" xml
 A carriage return and a CRLF pair both come out as one line feed, a tab and a
 line feed pass through, and NUL, BEL, BS, VT, FF, US, ESC, U+FFFE and U+FFFF all
 throw — `InvalidOperationException: There was an error generating the XML
-document`. DEL and U+0080 do not.
+document`. DEL and U+0080 do not. The escaping the writer test asserts was read
+with the text the test carries:
+
+```sh
+printf 'a\rb\r\nc\td <&> é "quote"' | DOTNET_NOLOGO=1 dotnet "$DLL" xml
+```
+
+comes out as `<message>a\nb\nc\td &lt;&amp;&gt; é "quote"</message>`: `<`, `&`
+and `>` become entities, a quote does not, and the non-ASCII character passes
+through as UTF-8.
+
+`xml-default` writes the same document for an all-default `GridInstantMessage`,
+in hex, and reads no input. What it records off the serializer is that a null
+string element is omitted outright — the document holds neither
+`<fromAgentName />` nor `<message />` — while the null bucket still comes out
+as `<binaryBucket />`. The store path never holds a null: a `STORE` whose form
+omits `Message` or `FromAgentName` writes the empty string, and the empty
+string serializes as the self-closing element, so the `store minimal` snapshot
+in `fixtures/offlineim/service.json` is the recorded all-empty document and the
+byte-for-byte comparison the replay makes against it is what checks the writer.
+The verdict lives here and in `docs/found/Q425.md` rather than as a fixture,
+because no port behaviour turns on the null shape: `decode` reads a missing
+element as the field's default, which the fixture's sparse-element seed already
+records.
 
 ## What the connector does
 
