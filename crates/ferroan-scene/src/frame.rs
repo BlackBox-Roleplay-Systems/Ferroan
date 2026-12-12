@@ -20401,6 +20401,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
 
@@ -20426,6 +20427,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         sent.lock().unwrap().clear();
 
@@ -20535,6 +20537,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
         let sound = crate::parcels::edit::flags::SOUND_LOCAL;
@@ -20912,6 +20915,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         let current = scene
             .parcels
@@ -21241,6 +21245,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         let stored_of = |scene: &Scene| {
             scene
