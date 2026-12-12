@@ -908,8 +908,23 @@ static class Program
     ///
     /// The prim has no task inventory, so <c>WriteTaskInventory</c>'s own reads of
     /// the same two dictionaries (1907–1914, 1920, 1928, 1934 and 1944) are not
-    /// recorded here. Adding an item would mean building a <c>TaskInventoryItem</c>
-    /// and changing the group the layout cases above already ran over.
+    /// recorded here. The order of the groups is not the obstacle, which an earlier
+    /// wording of this comment said it was: this one runs last, so an item built
+    /// here cannot move what <c>bodies</c>, <c>filters</c>, <c>perms</c> or
+    /// <c>tall</c> recorded. The obstacle is the comparison this group feeds.
+    /// <c>the_object_writer_matches_the_pin_under_publish_and_home</c> reads the
+    /// <c>plain</c> document back with <c>from_xml2</c> and requires that read to
+    /// write back byte for byte before it compares any case, and
+    /// <c>crates/ferroan-scene/src/xml_read.rs</c> 516 drops <c>OldItemID</c>,
+    /// <c>PermsGranter</c>, <c>PermsMask</c> and <c>OwnerChanged</c> while
+    /// <c>crates/ferroan-scene/src/xml.rs</c> 598, 606, 607 and 609 write those
+    /// four back as the zero id, the zero id, <c>"0"</c> and <c>false</c>. A
+    /// recorded item would round trip only if the pin's item held exactly those
+    /// four values, and the recording would then prove the writer's constants and
+    /// not the port — whether <c>PermissionsMask.ToString()</c> renders a default
+    /// mask as <c>0</c> is not measured here. `docs/DECISIONS.md`'s D207 records
+    /// the divergence, and closing the recording needs a reader row that carries
+    /// the four, not a case added to this group.
     /// </summary>
     static Dictionary<string, object> Serialise(SceneObjectGroup prim, IUserManagement users)
     {
