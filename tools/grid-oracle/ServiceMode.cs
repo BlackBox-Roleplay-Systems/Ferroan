@@ -518,6 +518,15 @@ static class ServiceMode
         form("a schema word alone", "http");
         form("a forbidden character in the name", "probe.example.com/Fer,roan");
         form("a port past the cap", "probe.example.com:70000/Ferroan");
+        // The port accumulator (180-195) is an unchecked C# `int` and the pin
+        // sets no `CheckForOverflowUnderflow`, so a digit run long enough wraps.
+        // The wrapped value is what the `tmpport > 64 * 1024` test at 193 then
+        // answers against, so the wrap is observable in the recorded `port`:
+        // 4294967297 is 2^32 + 1, which accumulates to 1 and passes the cap
+        // rather than being refused by it. `a port past the cap` above cannot
+        // see this — five digits never leave the range — and neither can any
+        // other recorded form.
+        form("a port whose digit run wraps", "probe.example.com:4294967297/Ferroan");
         form("a bare region name", "Ferroan");
         form("a bare region name in lower case", "ferroan");
         form("a bare region name with a space", "Ferroan East");
@@ -526,6 +535,24 @@ static class ServiceMode
         form("a bare region name with a plus", "Ferroan+East");
         form("a bare region name with coordinates", "Ferroan/128/128/2");
         form("a bare region name with parenthesised coordinates", "Ferroan(128)(128)(2)");
+        // The coordinate accumulators wrap the same way — 310-327 for the `/`
+        // grammar and 398-412 for the `(,)` one — and Z's `sig * tmp` (379 and
+        // 468) overflows on its own: -2147483648 accumulates to `int.MinValue`,
+        // and multiplying that by the sign the scan already read answers
+        // `int.MinValue` again rather than the positive value a checked build
+        // would raise on. These three record what the pin answers for each, so a
+        // checked accumulator fails the replay instead of wrapping silently: the
+        // X form kills the shared digit walk, and the two Z forms kill the sign
+        // multiply in each of the two grammars. The parenthesised form is one
+        // `(x,y,z)` group and not three — the window ends at the first `)` (388)
+        // — which is why `a bare region name with parenthesised coordinates`
+        // above records `x` 128 with `y` and `z` left at their 127 and 2.
+        form("an x coordinate whose digit run wraps", "Ferroan/4294967297/128/2");
+        form("a z coordinate whose sign multiply overflows", "Ferroan/128/128/-2147483648");
+        form(
+            "a parenthesised z coordinate whose sign multiply overflows",
+            "Ferroan(128,128,-2147483648)"
+        );
         // The two forms that run the Z scan's sign read (360 and 449) off the
         // end of the window. `osUTF8Slice`'s indexer clamps rather than throwing
         // (`OSUTF8Slice.cs` 127–149), so the read answers the byte before the
