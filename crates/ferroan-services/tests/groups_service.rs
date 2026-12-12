@@ -582,8 +582,8 @@ async fn sqlite_groups_http_matches_pin10() {
     let replayed = replay(&http, &pool, FIXTURE).await;
     // A fixture whose steps silently stopped matching would still pass, and a
     // floor left at the read half's count would pass a regenerated file that
-    // dropped the write half with it. The fixture holds 220 steps at this tip,
-    // 84 reads and 136 write and readback steps, so the floor sits just under
+    // dropped the write half with it. The fixture holds 221 steps at this tip,
+    // 84 reads and 137 write and readback steps, so the floor sits just under
     // the whole: a regeneration that loses the writes goes red here, and one
     // that grows the file cannot lower it.
     assert!(replayed >= 200, "only {replayed} steps replayed");

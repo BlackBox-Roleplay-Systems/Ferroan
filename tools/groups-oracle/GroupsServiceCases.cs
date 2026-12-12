@@ -663,6 +663,19 @@ static class GroupsServiceCases
         ("putgroup update defaults", "METHOD=PUTGROUP&OP=UPDATE&RequestingAgentID=" + Owner
             + "&GroupID=" + East + "&Charter=East%20charter%20v3&InsigniaID=" + Insignia
             + "&MembershipFee=500", true),
+        // The record's four ids are UUID.Parse (GroupsExtendedData.cs 148, 156,
+        // 164 and 176), and the pin's own assembly answers Parse with the
+        // constructor's acceptance — a leading id with any tail constructs, the
+        // tail ignored, probed over thirty-eight spellings beside TryParse on
+        // UtopiaSkye.OpenMetaverse.Types 1.2.9 (docs/found/Q33e.md) — so this
+        // step applies: East takes the new charter, the tailed InsigniaID
+        // stores its parsed head, and the missing keys store the record's
+        // defaults. Every tailed id exercises one of the four parse sites, so
+        // a group_request that refused tails at any one of them would answer
+        // the failure document and write nothing instead.
+        ("putgroup update ids with tails accepted", "METHOD=PUTGROUP&OP=UPDATE&RequestingAgentID=" + Owner
+            + "&GroupID=" + East + "x&FounderID=" + Owner + "x&InsigniaID=" + InsigniaTwo + "x"
+            + "&OwnerRoleID=" + Owners + "x&Charter=tails%20accepted", true),
         // REMOVEAGENTFROMGROUP (367-387): the self leave, the owner's eject of
         // a member in no role but Everyone's peer, and the refusal the
         // power-less ejector earns.
