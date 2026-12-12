@@ -1584,8 +1584,18 @@ mod tests {
     /// the scene-less region answers it with the zeros
     /// [`StatusState::figures`] falls back to. Every printed name and value
     /// below comes from the recording's `idle` case, not from Ferroan's own
-    /// output read back, so the registration, the closure, the help entry and
-    /// the scene-less fallback are all checked rather than transcribed.
+    /// output read back. What each part of that covers: the registration, the
+    /// closure and the scene-less fallback are checked through the router;
+    /// the help entry is checked as served, with its `Module`, `HelpText` and
+    /// `LongHelp` asserted against the literals the pin's `AddCommand` call
+    /// carries (`MonitorModule.cs` 91–94). The entry's XML shape is a cited
+    /// transcription, not a recording: the command's words nest as `Level`
+    /// elements (`CommandConsole.cs` 290–311) and the `Command` writes
+    /// `Module`, `Shared`, `HelpText`, `LongHelp` and `Description` in that
+    /// order (`CommandConsole.cs` 545–589); `Shared` is false for this
+    /// non-shared module (`MonitorModule.cs` 44, `SceneBase.cs` 590) and the
+    /// description empty (`SceneBase.cs` 550–553). No oracle run starts the
+    /// pin's console.
     #[tokio::test]
     async fn the_monitor_report_command_answers_through_the_console_router() {
         let settings = ferroan_log::Settings::remote_console(
