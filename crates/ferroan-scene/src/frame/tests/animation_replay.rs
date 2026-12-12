@@ -609,8 +609,8 @@ fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
         .expect("the frame did not answer")
 }
 
-/// A gated call under the trigger section's part and granter, with the
-/// given function and text arguments.
+/// A gated call under the section's part and granter, with the given
+/// function and text arguments.
 fn gated_call(
     func: i32,
     part: Uuid,
@@ -629,15 +629,25 @@ fn gated_call(
 }
 
 /// The child granter (D181's presence gate, the pin's `IsChildAgent` checks
-/// at 4758, 4774, 4796 and 4823): every gated call answers the pin's silent
-/// branch and the reads answer "", and the animator state stands still —
-/// while the same start on the same part answers the root once the flag
-/// drops, so a handler that skipped the child check (or refused for some
-/// other reason) fails here.
+/// at 4759, 4775, 4798, 4824 and 4865): every gated call answers the pin's
+/// silent branch, the reads answer "" and the empty list, the animator state
+/// stands still and the override map keeps exactly what the root saved
+/// before the flag rose — while the same start on the same part answers the
+/// root once the flag drops. The section is the recording's `granted` one on
+/// purpose: its mask carries both bits, so the trio's three calls reach their
+/// own child gates instead of dying at the mask gate first, and the read's
+/// gate has a saved state to answer for. The write paths' child checks are
+/// doubled on purpose, as the pin's stack is: `Motion::add_scripted_animation`
+/// and `remove_scripted_animation` refuse a child themselves
+/// (`ScenePresenceAnimator.AddAnimation` 81-98 at Pin10 checks `IsChildAgent`
+/// before the add), so dropping a write handler's own child check is
+/// behaviourally invisible — the state stands still either way — while the
+/// reads' and the trio's checks have no second gate, and dropping one fails
+/// here.
 #[test]
 fn a_child_granter_answers_the_pins_silence() {
     let recording = anim_recording();
-    let section = recording.section("trigger");
+    let section = recording.section("granted");
     let frame = anim_frame(vec![anim_part(section)]);
     login(&frame, section.granter, pose_at(section.granter_at));
     reuse(&frame, section.granter);
@@ -647,17 +657,60 @@ fn a_child_granter_answers_the_pins_silence() {
     // hyphenated lowercase the engine's compressed form renders to and the
     // script's constant already is.
     let granter_text = section.granter.hyphenated().to_string().into_bytes();
+
+    // The root saves an override before the flag rises: the child phase's
+    // read then has a saved state to answer for, and its reset has one to
+    // leave standing.
+    assert_eq!(
+        scene_call_answer(
+            &frame,
+            gated_call(
+                SCENE_SET_ANIMATION_OVERRIDE,
+                section.part,
+                Some(item),
+                vec![b"SIT".to_vec(), wave.clone()],
+            ),
+        ),
+        SceneAnswer::Value(SceneValue::Void),
+        "the root granter's set did not answer"
+    );
+
+    // The save is visible at the root before the flag rises: the child
+    // phase below asserts the map still holds it, and this read tells a
+    // refused pre-save from one the trio cleared.
+    let state = frame
+        .agent_animation_state(section.granter)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the replay holds the granter");
+    assert_eq!(
+        state.overrides,
+        vec![("SIT".to_owned(), section.wave_asset)],
+        "the root granter's pre-save did not land"
+    );
+
     frame.set_child(section.granter, true).unwrap();
     wait_frames(&frame, 2);
 
     let answers = [
         scene_call_answer(
             &frame,
-            gated_call(SCENE_START_ANIMATION, section.part, Some(item), vec![wave.clone()]),
+            gated_call(
+                SCENE_START_ANIMATION,
+                section.part,
+                Some(item),
+                vec![wave.clone()],
+            ),
         ),
         scene_call_answer(
             &frame,
-            gated_call(SCENE_STOP_ANIMATION, section.part, Some(item), vec![wave.clone()]),
+            gated_call(
+                SCENE_STOP_ANIMATION,
+                section.part,
+                Some(item),
+                vec![wave.clone()],
+            ),
         ),
         scene_call_answer(
             &frame,
@@ -674,7 +727,7 @@ fn a_child_granter_answers_the_pins_silence() {
                 SCENE_SET_ANIMATION_OVERRIDE,
                 section.part,
                 Some(item),
-                vec![b"SIT".to_vec(), wave.clone()],
+                vec![b"CROUCH".to_vec(), wave.clone()],
             ),
         ),
         scene_call_answer(
@@ -738,7 +791,11 @@ fn a_child_granter_answers_the_pins_silence() {
         "the child granter's animator moved: {:?}",
         state.animations
     );
-    assert!(state.overrides.is_empty(), "the child granter gained an override");
+    assert_eq!(
+        state.overrides,
+        vec![("SIT".to_owned(), section.wave_asset)],
+        "the child granter's trio changed the override map"
+    );
 
     // The same part and item under the root granter: the start plays, with
     // the part as the entry's object id. The refusal above was the child
