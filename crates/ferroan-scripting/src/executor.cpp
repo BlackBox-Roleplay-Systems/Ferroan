@@ -2304,13 +2304,24 @@ int ll_round(lua_State *L) {
     return 1;
 }
 
-// The kill message: the pin's `DivideByZeroException.Message`
-// ("Attempted to divide by zero." on .NET 10), which `TerminateWithError`
-// carries in the shout (PhloxExecutionScheduler.cs 3475). One constant is
-// the signal and the payload: `handler_killed` reads it back off the fault
+// The kill messages: the pin's throws a builtin reproduces, each the
+// signal and the payload — `handler_killed` reads one back off the fault
 // the builtin set, and the region pair reports the fault text, which is
 // this string, as the engine's message.
+// - "Attempted to divide by zero." — `DivideByZeroException.Message`
+//   (.NET 10), the modulus-zero `llModPow` (LSLSystemAPI.cs 1518-1527),
+//   recorded in `int-kill.txt`; `TerminateWithError` carries it in the
+//   shout (PhloxExecutionScheduler.cs 3475).
+// - "Index was outside the bounds of the array." —
+//   `IndexOutOfRangeException.Message` (the .NET 10.0.114 capture at
+//   docs/found/Q415.md), the out-of-range `src.Data[i + j]` read on both
+//   index-wrap edges of `llListFindStrided` (LSLSystemAPI.cs
+//   16275-16299), where the tick catch stops the script
+//   (PhloxExecutionScheduler.cs 1441-1452); the search family's
+//   `the_strided_index_wrap_stops_matches_the_pin` requires the stop on
+//   both entries (Q356).
 const char kModPowDivideByZero[] = "Attempted to divide by zero.";
+const char kIndexOutOfRange[] = "Index was outside the bounds of the array.";
 
 // The one reader of the kill marker. `FaultKind::Unknown` is the engine's
 // host-marked kind (Script.h 35-43); its other producer is `abortHandler`
@@ -2342,7 +2353,8 @@ bool handler_killed(Script *script) {
         return false;
     }
     const auto &fault = script->getFaultString();
-    return fault == kModPowDivideByZero || (!t_ossl_denial.empty() && fault == t_ossl_denial) ||
+    return fault == kModPowDivideByZero || fault == kIndexOutOfRange ||
+           (!t_ossl_denial.empty() && fault == t_ossl_denial) ||
            (!t_format_kill.empty() && fault == t_format_kill) ||
            (!t_host_kill.empty() && fault == t_host_kill);
 }
@@ -3990,14 +4002,22 @@ void populate_listedit(IEnvironment &environment, lua_State *L) {
 // LSL string `GetLSLStringItem` gives (LSLList.cs 437-463), so an int `1` and
 // a float `1.0` are the same text and match each other. The text below is what
 // the pin's runtime writes for one element, measured against .NET 10 under the
-// invariant culture the oracle sets (Program.cs 495-496):
+// server's en-US culture (Culture.cs 84), which the oracle records under
+// since Q341's switch:
 //
 //   1f "1"   2.5f "2.5"   100f "100"   -0f "-0"   0f "0"
 //   0.0001f "0.0001"   1e-05f "1E-05"   1e8f "100000000"   1e9f "1E+09"
 //   123456792f "123456790"   2147483648f "2.1474836E+09"
-//   NaN "NaN"   +inf "Infinity"   -inf "-Infinity"
+//   NaN "NaN"   +inf "∞"   -inf "-∞"
 //   Vector3 (1, -2.5, 1e8) "<1, -2.5, 100000000>"
 //   Quaternion (1, 2, 3, 4) "<1, 2, 3, 4>"
+//
+// Every finite text and NaN above re-measured the same under en-US and the
+// invariant culture; the infinity symbols are the one pair that differs —
+// en-US writes "∞"/"-∞" (U+221E) where the invariant writes "Infinity"/
+// "-Infinity" — which is why `find_infinity_text` and
+// `find_negative_infinity_text` answer -1 against their literals under the
+// server culture (docs/found/Q356.md).
 //
 // A Single reads back from at most nine significant digits, so the shortest is
 // the first width whose text parses back to the value, and the decimal
@@ -4078,7 +4098,12 @@ bool dotnet_single_text(float value, std::string *out) {
         return true;
     }
     if (std::isinf(value)) {
-        *out = value < 0.0f ? "-Infinity" : "Infinity";
+        // The en-US infinity symbols (U+221E, written here as UTF-8): the
+        // server runs under Culture.cs 84's en-US and .NET 10 writes
+        // "∞"/"-∞" there, where the invariant culture writes the words.
+        // The recording's two infinity-text cases answer -1 against their
+        // "Infinity" literals under the server culture (docs/found/Q356.md).
+        *out = value < 0.0f ? "-\xE2\x88\x9E" : "\xE2\x88\x9E";
         return true;
     }
     std::string digits;
