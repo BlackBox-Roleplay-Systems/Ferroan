@@ -458,7 +458,13 @@ pub fn test_parcel_cover(owner: Uuid, flags: u32) -> ParcelMap {
 
 /// One band of parcels for [`test_parcel_bands`]: the integer-metre X range a
 /// parcel covers across every Y, and the `LandData` values its row carries.
-#[doc(hidden)]
+///
+/// `cfg(test)` and not `pub` the way [`test_parcel_cover`] is: that one is
+/// exported because a region's tests compile this crate as a dependency and
+/// build frames with it, and this one's only caller is this crate's own region
+/// identity replay, so gating it keeps a fixture builder that writes into
+/// `map.cells` out of the production library entirely.
+#[cfg(test)]
 pub struct ParcelBand {
     /// Inclusive lower bound in integer metres.
     pub min_x: i32,
@@ -479,10 +485,11 @@ pub struct ParcelBand {
 /// with nothing outside the bands — so a lookup past the last band answers no
 /// parcel, which is the branch `llScriptDanger`'s `parcel == null` reads
 /// (`LSLSystemAPI.cs` 11102-11103 at Pin10 `7dbaf74dd6`). The live parcel map
-/// comes from the parcel store at startup; this is what the region identity
-/// replay (Q459) builds its parcels from, the same shape [`test_parcel_cover`]
-/// is, and it is exported the same way for the same reason.
-#[doc(hidden)]
+/// comes from the parcel store at startup. This is what the region identity
+/// replay (Q459) builds its parcels from, and unlike [`test_parcel_cover`] its
+/// only caller is inside this crate's own test tree, so it is `cfg(test)` and
+/// is never part of the library a region links.
+#[cfg(test)]
 pub fn test_parcel_bands(bands: &[ParcelBand]) -> ParcelMap {
     // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
     #[allow(clippy::expect_used)]
