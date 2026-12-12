@@ -46,12 +46,12 @@ use ferroan_llsd::xml::{self, Element};
 use ferroan_services::inventory::{FolderBase, ItemBase};
 use ferroan_services::library::Library;
 use ferroan_services::login::response::{
-    CLASSIFIED_CATEGORIES, DEFAULT_LOOK_AT, DEFAULT_REGION_X, DEFAULT_REGION_Y,
-    DEFAULT_WELCOME_MESSAGE, Destination, FolderHash, HomeRegion, LIBRARY_OWNER_ID,
-    LIBRARY_ROOT_FOLDER_ID, ReplyInputs, ReplySections, RootHash, Vector3, assemble,
-    caps_seed_path, daylight_savings, fill_out_active_gestures, fill_out_home_data,
-    fill_out_seed_cap, format_look_at, get_inventory_library, get_inventory_skeleton,
-    get_library_owner, library_root, zone_resolves,
+    CLASSIFIED_CATEGORIES, DEFAULT_CLASSIFIED_FEE, DEFAULT_LOOK_AT, DEFAULT_MAX_AGENT_GROUPS,
+    DEFAULT_REGION_X, DEFAULT_REGION_Y, DEFAULT_WELCOME_MESSAGE, Destination, FolderHash,
+    HomeRegion, LIBRARY_OWNER_ID, LIBRARY_ROOT_FOLDER_ID, ReplyInputs, ReplySections, RootHash,
+    Vector3, assemble, caps_seed_path, daylight_savings, fill_out_active_gestures,
+    fill_out_home_data, fill_out_seed_cap, format_look_at, get_inventory_library,
+    get_inventory_skeleton, get_library_owner, library_root, zone_resolves,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -388,13 +388,13 @@ fn assemble_case(record: &Value, library: Option<&Library>) -> ReplySections {
 fn assemble_case_with(record: &Value, library: Option<&Library>, urls: [&str; 7]) -> ReplySections {
     // The three scalars below are the values every recorded case passes, and
     // they are the same three values `SetDefaultValues` leaves, which is why
-    // only `assemble_case_over` can tell the assignments at 839, 847 and 848
+    // only `assemble_case_over` can tell the assignments at 847, 855 and 856
     // from the defaults they leave behind.
     assemble_case_over(record, library, urls, "last", "0", 60)
 }
 
 /// The same case with the three scalars `assemble` copies from the inputs at
-/// 839 (`startLocation`), 847 (`classifiedFee`) and 848 (`maxAgentGroups`)
+/// 847 (`startLocation`), 855 (`classifiedFee`) and 856 (`maxAgentGroups`)
 /// taken from the caller rather than from the recording.
 fn assemble_case_over(
     record: &Value,
@@ -746,7 +746,7 @@ fn every_recorded_case_replays() {
             assert_eq!(got, want, "{case}: member {name}");
         }
         // Nothing here asserts that `sections.dst.value()` is "Y" or "N".
-        // `value` is `if self.flag { "Y" } else { "N" }` (response.rs 317–319),
+        // `value` is `if self.flag { "Y" } else { "N" }` (response.rs 325–327),
         // so such an assertion cannot fail whatever the switch does, and
         // comparing it with `fixed_dst` cannot either, "fixed" being neither
         // branch. The property is pinned where a mutation can reach it: for the
@@ -1531,12 +1531,34 @@ fn the_default_texts_are_the_pins() {
     // parameterless constructor built. Comparing it with the recording anchors
     // the constant against the pin's own bytes, and against nothing else: a
     // typo in the literal was green against every test in this file before this
-    // line existed, because `assemble` overwrites the field at 838 and no test
+    // line existed, because `assemble` overwrites the field at 846 and no test
     // reads the constant.
     assert_eq!(
         recorded.get("message"),
         Some(&text(DEFAULT_WELCOME_MESSAGE)),
         "the default welcome message is the pin's literal at 437"
+    );
+    // The same anchor for the other two defaults a section recording cannot
+    // show. Every recorded case passes "0" and 60 for `classifiedFee` and
+    // `maxAgentGroups`, which are exactly the two values `SetDefaultValues`
+    // leaves, so the eleven section recordings carry the same text whether the
+    // port's defaults are right or wrong: dropping either assignment is green
+    // against all of them, and so is a wrong default, because the caller's value
+    // replaces it at 855 and 856 and no recording can see the difference. This
+    // reply can, and only it does: it was built through the parameterless
+    // constructor, so its `classified_fee` and `max-agent-groups` are what 487
+    // and 488 left and nothing replaced them. Both are read off the port's side
+    // of that comparison here, which is the whole reason `DEFAULT_CLASSIFIED_FEE`
+    // is named rather than left inline in `set_default_values`.
+    assert_eq!(
+        recorded.get("classified_fee"),
+        Some(&text(DEFAULT_CLASSIFIED_FEE)),
+        "the default classified fee is the pin's literal at 487"
+    );
+    assert_eq!(
+        recorded.get("max-agent-groups"),
+        Some(&number(DEFAULT_MAX_AGENT_GROUPS)),
+        "the default max agent groups is Constants.MaxAgentGroups, 60 at Constants.cs 35"
     );
     let flags = first_struct(
         recorded
@@ -1597,10 +1619,17 @@ fn the_defaults_the_recording_does_not_carry() {
     assert_eq!(sections.ever_logged_in, "Y");
     // `classified_fee` and `max_agent_groups` are not asserted here either, for
     // the same reason and measured the same way: this case passes "0" and 60 and
-    // the defaults are "0" and 60, so dropping either assignment (847, 848)
-    // leaves the section carrying the very text the recording carries. Both are
-    // anchored against the pin's bytes by `every_recorded_case_replays` and read
-    // from the caller by `the_three_scalars_are_the_inputs_and_not_the_defaults`.
+    // the defaults are "0" and 60, so dropping either assignment (855, 856)
+    // leaves the section carrying the very text the recording carries. The two
+    // *assignments* are anchored against the pin's bytes by
+    // `every_recorded_case_replays` and read from the caller by
+    // `the_three_scalars_are_the_inputs_and_not_the_defaults`. The two *defaults*
+    // are anchored somewhere else, and not here: `the_default_texts_are_the_pins`
+    // compares `reply-success.xml`'s `classified_fee` and `max-agent-groups` with
+    // `DEFAULT_CLASSIFIED_FEE` and `DEFAULT_MAX_AGENT_GROUPS`, because this test's
+    // section recordings cannot tell a default from the caller's value that
+    // happens to equal it. Both were measured to survive the whole file green
+    // before those two assertions existed.
     assert_eq!(
         sections.classified_categories,
         CLASSIFIED_CATEGORIES.to_vec()
@@ -1630,7 +1659,7 @@ fn the_defaults_the_recording_does_not_carry() {
     // 258's `Message = message;` is a third replacement of that kind and gets
     // no `assert_ne!` here, because the case recordings already carry the
     // answer: every one passes the caller's text and not the default, so an
-    // `assemble` that dropped the assignment at 838 leaves
+    // `assemble` that dropped the assignment at 846 leaves
     // `DEFAULT_WELCOME_MESSAGE` in the section and `every_recorded_case_replays`
     // fails on the `message` member. Measured, not argued — dropping the
     // assignment goes red in that one test and no other. The literal itself is
@@ -1683,14 +1712,16 @@ fn the_seven_urls_are_the_inputs_the_caller_passed() {
 }
 
 /// The three scalars every recorded case passes at the very value
-/// `SetDefaultValues` leaves: `startLocation` "last" (912) against the input's
-/// "last", `classifiedFee` "0" (943) and `maxAgentGroups` 60 (944). `assemble`
-/// copies all three from the inputs (839, 847, 848), and no recording can show
+/// `SetDefaultValues` leaves: `startLocation` "last" (920) against the input's
+/// "last", `classifiedFee` "0" (951) and `maxAgentGroups` 60 (952). `assemble`
+/// copies all three from the inputs (847, 855, 856), and no recording can show
 /// that it does — drop any one of the three assignments and the section still
 /// carries the text the recording carries, so the reply is byte-identical for
-/// every recorded input. That is measured rather than argued: dropping 839, 847
-/// and 848 one at a time each leaves every test in this file green, which
-/// [docs/found/Q36e.md](../../../docs/found/Q36e.md) records. Distinct inputs
+/// every recorded input. That was measured rather than argued, and the
+/// measurement is of the tip before this test existed: dropping 847, 855 and 856
+/// one at a time each then left every test in this file green, which
+/// [docs/found/Q36e.md](../../../docs/found/Q36e.md) records, and the same three
+/// now die here and nowhere else. Distinct inputs
 /// through the same path are the only thing that tells the three apart, and they
 /// are what this drives.
 #[test]

@@ -111,8 +111,16 @@ pub const DEFAULT_LOOK_AT: &str = "[r0.99949799999999999756,r0.03166859999999999
 pub const DEFAULT_REGION_X: u32 = 255_232;
 pub const DEFAULT_REGION_Y: u32 = 254_976;
 
+/// `SetDefaultValues`' `ClassifiedFee = "0"` (487), which the constructor's
+/// argument replaces (269). Named rather than left inline for the same reason
+/// `DEFAULT_WELCOME_MESSAGE` is: `assemble` overwrites the field on every path
+/// (855), so a typo in it is green against every section recording and only
+/// `reply-success.xml`, which the parameterless constructor built, can catch it.
+pub const DEFAULT_CLASSIFIED_FEE: &str = "0";
+
 /// `Constants.MaxAgentGroups` (Constants.cs 35), which `SetDefaultValues`
-/// (488) leaves until the constructor's argument replaces it (270).
+/// (488) leaves until the constructor's argument replaces it (270). Named for
+/// the same reason and overwritten by the same path (856).
 pub const DEFAULT_MAX_AGENT_GROUPS: i32 = 60;
 
 /// `Util.RegionToWorldLoc(1000)` (Util.cs 450–453, `regionCoord << 8`): the
@@ -940,7 +948,7 @@ fn set_default_values() -> ReplySections {
         avatars_url: String::new(),
         agent_appearance_service_url: String::new(),
         currency: String::new(),
-        classified_fee: "0".to_owned(),
+        classified_fee: DEFAULT_CLASSIFIED_FEE.to_owned(),
         max_agent_groups: DEFAULT_MAX_AGENT_GROUPS,
         sim_address: None,
         sim_port: 0,
