@@ -4151,6 +4151,14 @@ fn script_main(
             }
         }
     }
+    // Every route the loop leaves by breaking retires the marks, not only
+    // `Command::Stop`'s own above: the command channel ending ends the thread
+    // the same way, at the three breaks in the command select, and the frame
+    // holds an `Arc` of this runtime after the thread is gone. A panic
+    // unwinding through a drive skips this line; what such a thread leaves is
+    // bounded by the session bounds, and the frame reads a runtime only for a
+    // session that runtime's own thread published.
+    runtime.clear();
     // Stop the lane's workers and join them, as the pin's scheduler
     // teardown waits for its service threads. A worker blocked in a body
     // is the caller's to release first: the join waits for it.

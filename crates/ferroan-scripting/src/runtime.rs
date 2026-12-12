@@ -38,13 +38,19 @@
 //! is published at the region start's admission (`thread.rs` 3355) and
 //! retired on every path that drops the session: the start's lane fault
 //! (3412) and its first-drive fault (3478), a held drive's lane fault
-//! (1482) and fault or kill (1520), a timer restart's fault (1664), and
-//! `Command::Stop`, which clears the whole map so a frame still holding
-//! the runtime after the thread ended reads no stale session (3276). The
-//! three in the held-drive helpers each sit beside the `started.remove`
-//! that drops the session, and the two in the start handler retire a mark
-//! published before the session was kept (3457's insert comes after them),
-//! so there is no path that drops a held session and leaves its mark.
+//! (1482) and fault or kill (1520), a timer restart's fault (1664), and the
+//! two clears that end the thread: `Command::Stop`'s own (3276) and the one
+//! past the loop's closing brace (4161), which covers every other route the
+//! loop leaves by breaking — the three breaks in the command select where the
+//! channel ends. A frame therefore reads no stale session however the thread
+//! ended, a panic unwinding through a drive being the one exception; what
+//! such a thread leaves is bounded by the session bounds above, and the frame
+//! reads a runtime only for a session that runtime's own thread published, so
+//! no live script can read what a dead one left. The three in the held-drive
+//! helpers each sit beside the `started.remove` that drops the session, and
+//! the two in the start handler retire a mark published before the session
+//! was kept (3457's insert comes after them), so there is no path that drops
+//! a held session and leaves its mark.
 //!
 //! A rezzed (`SessionId::Rez`) mark's whole life is the rez run that
 //! publishes it: it goes in before the `state_entry` drive (3815) and comes
@@ -190,8 +196,12 @@ impl SharedRuntime {
         marks.remove(&id);
     }
 
-    /// Drop every mark. The thread's stop runs it, so a frame that holds
-    /// the runtime after the thread ended reads no stale session.
+    /// Drop every mark. The thread runs it twice: on `Command::Stop`, and
+    /// past the loop's closing brace, which covers every other route the loop
+    /// leaves by breaking — the three breaks in the command select where the
+    /// channel ends. A frame therefore reads no stale session however the
+    /// thread ended; a panic unwinding through a drive is the one exception,
+    /// and what it leaves is bounded by the session bounds the map mirrors.
     pub fn clear(&self) {
         let mut marks = self.lock_marks();
         marks.clear();
