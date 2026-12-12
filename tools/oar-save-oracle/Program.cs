@@ -229,6 +229,14 @@ static class Program
                 new[] { "save", "oar", "--all+", "region.oar" }),
             Grammar("all-minus", scratch, archiver,
                 new[] { "save", "oar", "--all-", "region.oar" }),
+            // Q677's review FIX: `publish` is registered the same way `all` is, so
+            // the `-` suffix leaves the same shape — the key present with `false`
+            // rather than the key absent — and the serializer's eleven reads of
+            // that key are all `ContainsKey`, which is true here. The case records
+            // the dictionary the pin's own parse leaves, which is what tells that
+            // reading apart from a test of the value.
+            Grammar("publish-minus", scratch, archiver,
+                new[] { "save", "oar", "--publish-", "region.oar" }),
             Grammar("noassets-plus", scratch, archiver,
                 new[] { "save", "oar", "--noassets+" }),
             Grammar("home-plus", scratch, archiver,
@@ -869,11 +877,17 @@ static class Program
 
     /// <summary>
     /// The object XML the pinned serializer writes for one group under the two
-    /// option dictionaries <c>save oar --publish</c> and <c>-home</c> fill.
-    /// <c>ArchiveWriteRequest.Save</c> calls
+    /// option dictionaries <c>save oar --publish</c> and <c>-home</c> fill, plus
+    /// the third state <c>save oar --publish-</c> leaves: <c>wipe-owners</c>
+    /// present with <c>false</c>. <c>ArchiveWriteRequest.Save</c> calls
     /// <c>serializer.SerializeGroupToXml2(sceneObject, m_options)</c> at 624, and
     /// <c>SOPToXml2</c> reads <c>wipe-owners</c> at 1718–1727 and <c>home</c> at
-    /// 1652–1658.
+    /// 1652–1658. Every one of the serializer's eight reads of the key is
+    /// <c>options.ContainsKey("wipe-owners")</c> and none reads the value beside
+    /// it — as are <c>LandDataSerializer.cs</c>'s three at 200, 203 and 225 — so
+    /// the <c>wipe-owners-false</c> case records the document <c>publish</c>
+    /// records, and the comparison in
+    /// <c>crates/ferroan-scene/src/xml.rs</c> requires the two to be equal.
     ///
     /// Each case records the dictionary, the part's own creator data and its four
     /// owner ids, the name <c>IUserManagement.GetUserName</c> answered for its
@@ -886,7 +900,7 @@ static class Program
     /// count, as <c>root_id</c> and <c>part_count</c> — because the caller takes
     /// the first <c>SceneObjectGroup</c> out of <c>GetEntities()</c> and nothing
     /// else in the block names it. <c>PlacePrim</c> records the id of the group
-    /// it placed, so the two together say whether the four documents are about
+    /// it placed, so the two together say whether the five documents are about
     /// the prim the fixture says it placed; without them a scene that yielded
     /// another group first would still match every case.
     ///
@@ -944,10 +958,19 @@ static class Program
 
         var plain = new Dictionary<string, object>();
         var publish = new Dictionary<string, object> { ["wipe-owners"] = true };
+        // Q677's review FIX. `save oar --publish-` leaves this dictionary — the key
+        // present with `false`, which the grammar case `publish-minus` records from
+        // the pin's own parse — and the serializer writes the zero ids anyway,
+        // because every one of its eleven reads of the key is
+        // `options.ContainsKey("wipe-owners")` and none reads the value beside it.
+        // The document this case records has to come out the same as `publish`'s,
+        // and the Rust comparison requires the two to be equal.
+        var wipeFalse = new Dictionary<string, object> { ["wipe-owners"] = false };
         var home = new Dictionary<string, object> { ["home"] = HomeUrl };
         var both = new Dictionary<string, object> { ["wipe-owners"] = true, ["home"] = HomeUrl };
         cases.Add(SerialiseCase(prim, users, "plain", plain));
         cases.Add(SerialiseCase(prim, users, "publish", publish));
+        cases.Add(SerialiseCase(prim, users, "wipe-owners-false", wipeFalse));
         cases.Add(SerialiseCase(prim, users, "home", home));
         cases.Add(SerialiseCase(prim, users, "publish-and-home", both));
 

@@ -111,7 +111,11 @@
 //! for a part's group, owner, last owner and rezzer and for a task item's group,
 //! last owner and owner; `-home` writes a `CreatorData` for a part or item whose
 //! own is empty, built from the option and the creator's name. Neither option
-//! reaches anything else in the document.
+//! reaches anything else in the document. The pin asks whether the
+//! `wipe-owners` key is *present* and never what it holds, so
+//! [`ObjectXmlOptions::wipe_owners`] keeps both halves of that answer and every
+//! form that puts the key in the dictionary — `--publish`, `--publish+` and
+//! `--publish-` — writes the zero ids.
 //!
 //! The original format has no option-aware form. `ToOriginalXmlFormat` takes
 //! no options dictionary at any of its five declarations — 164, 175, 193, 198
@@ -179,7 +183,29 @@ pub struct ObjectXmlOptions {
     /// (`ArchiverModule.cs` 286). The zero id goes out for the owners the pin
     /// zeroes, so a later load gives every parcel and object to the estate
     /// owner.
-    pub wipe_owners: bool,
+    ///
+    /// `None` is an absent key and `Some(_)` a present one, and **only the
+    /// presence is read**. Every one of the pin's eleven reads of the key is an
+    /// `options.ContainsKey("wipe-owners")` test: seven write `UUID.Zero` for a
+    /// part's or an item's group, owner and last owner and, for the part, its
+    /// rezzer (`SceneObjectSerializer.cs` 1718, 1721, 1724, 1727, 1920, 1928 and
+    /// 1934), one negates `item.OwnerChanged` at 1944, and three belong to
+    /// `LandDataSerializer.cs` (200, 203 and 225), which is P5.66's member and
+    /// not written here. The value the handler stores, `v != null` at
+    /// `ArchiverModule.cs` 286, is read nowhere: those three files are the only
+    /// ones in the pin's `Source/` tree that name the key at all, and the one
+    /// `["wipe-owners"]` subscript between them is the write. So
+    /// `save oar --publish-` — which NDesk leaves as the key present with
+    /// `false`, the grammar case `publish-minus` in `fixtures/oar-save/save.json`
+    /// recording it from the pin's own parse and `all-minus` having recorded the
+    /// same shape first for the identically-registered `all` — still zeroes every
+    /// id, and [`ObjectXmlOptions::wipes_owners`] is the field's only reader.
+    ///
+    /// The archive's own two flags are the opposite case and stay plain `bool`s
+    /// in [`crate::oar::save_console::SaveOarOptions`]: `ArchiveWriteRequest.cs`
+    /// 136 and 140 read them as `options.ContainsKey("all") && (bool)options["all"]`,
+    /// presence *and* value, which a `bool` already carries.
+    pub wipe_owners: Option<bool>,
     /// `options["home"]`, which `save oar -home` sets (`ArchiverModule.cs` 283).
     /// A part or item whose `CreatorData` is empty gains one built from this and
     /// the creator's name. `None` is an absent key.
@@ -205,9 +231,16 @@ impl ObjectXmlOptions {
     /// not a `const fn`, which [`PLAIN`] needs.
     const fn empty() -> Self {
         Self {
-            wipe_owners: false,
+            wipe_owners: None,
             home: None,
         }
+    }
+
+    /// `options.ContainsKey("wipe-owners")`, the test every one of the pin's
+    /// eleven reads makes. The stored value is not part of the answer, so this
+    /// — and not the field — is what a writer asks.
+    pub fn wipes_owners(&self) -> bool {
+        self.wipe_owners.is_some()
     }
 }
 
@@ -485,9 +518,11 @@ fn write_color(out: &mut Out, color: u32) {
 }
 
 /// `--publish`'s zero id, or the stored one. `SceneObjectSerializer.cs` reads
-/// `options.ContainsKey("wipe-owners")` at each of the sites this replaces.
+/// `options.ContainsKey("wipe-owners")` at each of the sites this replaces and
+/// never the value beside it, so the question asked here is the key's presence
+/// and not what `save oar --publish-` left in it.
 fn wipe_owner(options: &ObjectXmlOptions, id: Uuid) -> Uuid {
-    if options.wipe_owners { Uuid::nil() } else { id }
+    if options.wipes_owners() { Uuid::nil() } else { id }
 }
 
 /// `SOPToXml2` 1652–1658 and `WriteTaskInventory` 1907–1914: the part's or the
@@ -2218,7 +2253,10 @@ mod tests {
         xml.contains(&format!("<{name}>"))
     }
 
-    fn options(wipe_owners: bool, home: Option<&str>) -> ObjectXmlOptions {
+    /// The writer's two options, with the first half spelled the way the pin's
+    /// dictionary spells it: `None` is the absent key and `Some(_)` a present
+    /// one, whatever the value beside it.
+    fn options(wipe_owners: Option<bool>, home: Option<&str>) -> ObjectXmlOptions {
         ObjectXmlOptions {
             wipe_owners,
             home: home.map(str::to_owned),
@@ -2237,7 +2275,7 @@ mod tests {
     #[test]
     fn publish_zeroes_the_four_part_owners_and_nothing_else() {
         let group = owned_group();
-        let published = to_xml2_with(&group, &options(true, None), &NO_NAMES);
+        let published = to_xml2_with(&group, &options(Some(true), None), &NO_NAMES);
         let plain = to_xml2(&group);
         for (name, stored) in [
             ("GroupID", GROUP_TEXT),
@@ -2272,7 +2310,7 @@ mod tests {
     #[test]
     fn publish_zeroes_the_task_item_owners_and_nothing_else() {
         let group = owned_group_with_item();
-        let published = to_xml2_with(&group, &options(true, None), &NO_NAMES);
+        let published = to_xml2_with(&group, &options(Some(true), None), &NO_NAMES);
         let plain = to_xml2(&group);
         for (name, stored) in [
             ("GroupID", GROUP_TEXT),
@@ -2305,6 +2343,92 @@ mod tests {
         }
     }
 
+    /// `SceneObjectSerializer.cs` 1718–1727, 1920, 1928, 1934 and 1944: every one
+    /// of the pin's eleven reads of the key is `options.ContainsKey("wipe-owners")`
+    /// and the value beside it is read nowhere in the pin, so `save oar --publish-`
+    /// — which NDesk leaves as the key present with `false`, the grammar case
+    /// `publish-minus` in `fixtures/oar-save/save.json` recording it from the
+    /// pin's own parse and `all-minus` having recorded the shape first for the
+    /// identically-registered `all` — writes the document `--publish` writes, and
+    /// both differ from the absent key.
+    ///
+    /// A writer that branched on the value rather than on the presence is the
+    /// mutant this kills, and before this test nothing in the module held: every
+    /// other case here passed `Some(true)` or `None`, so the two readings agreed
+    /// on all of them. `the_object_writer_matches_the_pin_under_publish_and_home`
+    /// kills it against the recording as well, from the `wipe-owners-false` case.
+    #[test]
+    fn a_present_false_wipe_owners_writes_what_a_present_true_writes() {
+        let group = owned_group_with_item();
+        let absent = to_xml2_with(&group, &options(None, None), &NO_NAMES);
+        let on = to_xml2_with(&group, &options(Some(true), None), &NO_NAMES);
+        let off = to_xml2_with(&group, &options(Some(false), None), &NO_NAMES);
+
+        // One document for the two present forms, byte for byte: nothing else in
+        // the writer reads the value.
+        assert_eq!(
+            off,
+            on,
+            "--publish- wrote a different document than --publish"
+        );
+        assert_ne!(off, absent, "a present false wiped nothing at all");
+
+        // The part's four owners, zeroed under the present false and stored under
+        // the absent key.
+        for (name, stored) in [
+            ("GroupID", GROUP_TEXT),
+            ("OwnerID", OWNER_TEXT),
+            ("LastOwnerID", LAST_TEXT),
+            ("RezzerID", REZZER_TEXT),
+        ] {
+            assert_eq!(
+                uuid_element(&off, name).as_deref(),
+                Some(ZERO_TEXT),
+                "{name} is not the zero id under a present false"
+            );
+            assert_eq!(
+                uuid_element(&absent, name).as_deref(),
+                Some(stored),
+                "{name} is not the stored id under an absent key"
+            );
+        }
+        // The item's three are reached by the same presence reading. `write_part`
+        // puts the task inventory before the part's own owners, so the item's
+        // element comes first in the document.
+        for name in ["GroupID", "OwnerID", "LastOwnerID"] {
+            assert_eq!(
+                uuid_elements(&off, name),
+                vec![ZERO_TEXT.to_owned(), ZERO_TEXT.to_owned()],
+                "{name} is not zeroed in both the task item and the part"
+            );
+        }
+        assert_eq!(
+            uuid_elements(&off, "RezzerID").len(),
+            1,
+            "the placed group has one part, so one RezzerID"
+        );
+        // Neither form reaches the creator data, and neither reaches an id that
+        // is not an owner.
+        assert!(
+            !off.contains("<CreatorData>"),
+            "a present false built creator data: {off}"
+        );
+        for name in [
+            "AssetID",
+            "ItemID",
+            "ParentID",
+            "ParentPartID",
+            "CreatorID",
+            "UUID",
+        ] {
+            assert_eq!(
+                uuid_elements(&off, name),
+                uuid_elements(&absent, name),
+                "{name} changed under a present false"
+            );
+        }
+    }
+
     /// `SceneObjectSerializer.cs` 1652–1658: the part's own `CreatorData` when
     /// it has one, one built from `home` and the creator's name when it does
     /// not, and nothing at all when neither applies.
@@ -2314,7 +2438,7 @@ mod tests {
 
         // A bare creator id: the stored identification carries no name, so the
         // element is built from the option.
-        let built = to_xml2_with(&group, &options(false, Some(HOME)), &resident());
+        let built = to_xml2_with(&group, &options(None, Some(HOME)), &resident());
         assert_eq!(
             text_elements(&built, "CreatorData"),
             vec![format!("{HOME};Resident One")],
@@ -2331,7 +2455,7 @@ mod tests {
         // does not replace it.
         let mut kept = owned_group();
         kept.parts[0].creator_id = format!("{CREATOR_TEXT};https://stored.example/;Stored Name");
-        let stored = to_xml2_with(&kept, &options(false, Some(HOME)), &resident());
+        let stored = to_xml2_with(&kept, &options(None, Some(HOME)), &resident());
         assert_eq!(
             text_elements(&stored, "CreatorData"),
             vec!["https://stored.example/;Stored Name"],
@@ -2339,7 +2463,7 @@ mod tests {
         );
 
         // A miss: the pin answers `UnknownUMM2 <uuid>`.
-        let missed = to_xml2_with(&group, &options(false, Some(HOME)), &NO_NAMES);
+        let missed = to_xml2_with(&group, &options(None, Some(HOME)), &NO_NAMES);
         assert_eq!(
             text_elements(&missed, "CreatorData"),
             vec![format!("{HOME};UnknownUMM2 {CREATOR_TEXT}")],
@@ -2353,7 +2477,7 @@ mod tests {
     #[test]
     fn home_writes_creator_data_for_a_task_item_too() {
         let group = owned_group_with_item();
-        let built = to_xml2_with(&group, &options(false, Some(HOME)), &resident());
+        let built = to_xml2_with(&group, &options(None, Some(HOME)), &resident());
         assert_eq!(
             text_elements(&built, "CreatorData"),
             vec![format!("{HOME};Resident One"); 2],
@@ -2367,7 +2491,7 @@ mod tests {
         let mut item = blank_item(1_700_000_000);
         item.creator_id = format!("{CREATOR_TEXT};https://stored.example/;Stored Name");
         kept.parts[0].items.push(item);
-        let text = to_xml2_with(&kept, &options(false, Some(HOME)), &resident());
+        let text = to_xml2_with(&kept, &options(None, Some(HOME)), &resident());
         assert_eq!(
             text_elements(&text, "CreatorData"),
             vec![
@@ -2397,7 +2521,7 @@ mod tests {
         );
 
         // With it, the part and the item each gain one built from the option.
-        let built = to_xml2_with(&group, &options(false, Some(HOME)), &resident());
+        let built = to_xml2_with(&group, &options(None, Some(HOME)), &resident());
         assert_eq!(
             text_elements(&built, "CreatorData"),
             vec![format!("{HOME};Resident One"); 2],
@@ -2405,7 +2529,7 @@ mod tests {
         );
 
         // `--publish` alone is still the empty dictionary for this element.
-        let published = to_xml2_with(&group, &options(true, None), &resident());
+        let published = to_xml2_with(&group, &options(Some(true), None), &resident());
         assert!(
             !has_element(&published, "CreatorData"),
             "--publish built creator data over an empty stored one"
@@ -2497,7 +2621,8 @@ mod tests {
     }
 
     /// The object XML Pin10's own serializer writes for the recorded prim under
-    /// the two option dictionaries `save oar --publish` and `-home` fill.
+    /// the option dictionaries `save oar --publish`, `save oar --publish-` and
+    /// `-home` fill.
     ///
     /// `ArchiveWriteRequest.Save` 624 calls
     /// `serializer.SerializeGroupToXml2(sceneObject, m_options)`, and the
@@ -2525,14 +2650,14 @@ mod tests {
             block["setup_error"]
         );
         let cases = block["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 4, "the fixture records {cases:?}");
+        assert_eq!(cases.len(), 5, "the fixture records {cases:?}");
         assert!(
             document["prim"]["added"].as_bool().unwrap(),
             "the pin did not place the prim the cases serialise"
         );
         // What the recording is about, bound to what the fixture says it placed.
         // The oracle's caller takes the first `SceneObjectGroup` out of
-        // `GetEntities()`, so without these two the four documents below are
+        // `GetEntities()`, so without these two the five documents below are
         // about an object nothing in the block names, and a scene that yielded
         // another group first would still match every case. `root_id` and
         // `part_count` come from the group the oracle serialised and `prim.id`
@@ -2587,7 +2712,12 @@ mod tests {
         );
 
         let mut saw_wipe = false;
+        let mut saw_wipe_false = false;
         let mut saw_home = false;
+        // The documents the two present-value cases produced, compared for
+        // identity after the loop: the pin never reads the value beside the key,
+        // so `true` and `false` have to write the same bytes.
+        let mut by_value: Vec<(&str, String)> = Vec::new();
         for case in cases {
             let name = case["name"].as_str().unwrap();
             assert!(
@@ -2601,16 +2731,27 @@ mod tests {
                 "{name}: the recorded document does not start with the root element"
             );
             let options = &case["options"];
-            let wipe = options
-                .get("wipe-owners")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false);
+            // The pin asks `ContainsKey` and never the value, so the comparison
+            // feeds the writer the same answer and keeps the recorded value
+            // beside it. A case whose value is `false` and whose document still
+            // holds the zero ids is what tells the two readings apart, and
+            // `saw_wipe_false` below requires the recording to carry one.
+            let recorded_wipe = options.get("wipe-owners");
+            let wipe = recorded_wipe.is_some();
+            let wipe_value = recorded_wipe.and_then(|value| value.as_bool());
             let home = options
                 .get("home")
                 .and_then(|value| value.as_str())
                 .map(str::to_owned);
             let has_home = home.is_some();
             saw_wipe |= wipe;
+            saw_wipe_false |= wipe && wipe_value == Some(false);
+            // Only the cases with no `home` beside it: one holding both options
+            // writes a `CreatorData` the others do not, and that difference is
+            // the `-home` half's, not the value's.
+            if wipe && !has_home {
+                by_value.push((name, expected.to_owned()));
+            }
             saw_home |= has_home;
 
             let case_handle = case["region_handle"].as_u64().unwrap();
@@ -2657,8 +2798,13 @@ mod tests {
                     Box::new(NO_NAMES)
                 }
             };
+            assert!(
+                !wipe || wipe_value.is_some(),
+                "{name}: the pin holds a non-boolean wipe-owners, which its own \
+                 delegate at ArchiverModule.cs 286 cannot produce"
+            );
             let written = ObjectXmlOptions {
-                wipe_owners: wipe,
+                wipe_owners: wipe_value,
                 home,
             };
             assert_same(
@@ -2698,7 +2844,7 @@ mod tests {
                 // the `home` branch — and every comparison for this case would
                 // pass without testing the branch the `-home` half of this row
                 // exists for. The oracle records the stored value per case, and
-                // all four recorded the empty string.
+                // every recorded case carries the empty string.
                 let stored = case["creator_data"].as_str().unwrap();
                 assert!(
                     stored.is_empty(),
@@ -2719,6 +2865,36 @@ mod tests {
             }
         }
         assert!(saw_wipe, "no recorded case sets wipe-owners");
+        // The fixture has to carry a case whose recorded value is `false`, or
+        // nothing here distinguishes the pin's `ContainsKey` reading from a test
+        // of the value: every present case could hold `true` and both readings
+        // would agree on all of them.
+        assert!(
+            saw_wipe_false,
+            "no recorded case holds wipe-owners present with false, so this fixture \
+             cannot tell the pin's ContainsKey reading from a value test"
+        );
+        // And the two values have to write the same bytes. `save oar --publish`
+        // and `save oar --publish-` leave the key present with `true` and `false`
+        // respectively, the pin's eleven reads all ask `ContainsKey`, and so the
+        // documents are one document; a writer that branched on the value differs
+        // here and at the case comparison above.
+        let wipe_names: Vec<&str> = by_value.iter().map(|(name, _)| *name).collect();
+        assert!(
+            by_value.len() >= 2,
+            "the recording holds one wipe-owners case with no home ({wipe_names:?}), \
+             so the two values cannot be compared"
+        );
+        for pair in by_value.windows(2) {
+            assert_eq!(
+                pair[0].1,
+                pair[1].1,
+                "{} and {} differ, so the value beside wipe-owners reached its \
+                 document; every one of the pin's eleven reads is a ContainsKey",
+                pair[0].0,
+                pair[1].0
+            );
+        }
         assert!(saw_home, "no recorded case sets home");
     }
 

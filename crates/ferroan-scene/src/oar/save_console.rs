@@ -38,10 +38,14 @@
 //! value that never arrives is an `OptionException` and the save does not start.
 //! Every `--` is dropped and the first one closes the options; a trailing `+`
 //! enables the option its stem names, a value option receiving the whole
-//! argument, and a trailing `-` disables it with no value; and a single-dash
-//! token whose full name the table does not register bundles into its first
-//! character when that character is a registered short option. Both of the
-//! handler's short options, `p` and `h`, take a value, so the bundle consumes
+//! argument, and a trailing `-` disables it with no value. That last form is the
+//! pin's "off" for `noassets` and `all`, whose two readers ask
+//! `ContainsKey(key) && (bool)options[key]` (`ArchiveWriteRequest.cs` 136 and
+//! 140); for `publish` it leaves the key present with `false`, whose reader asks
+//! only `ContainsKey`, so `--publish-` writes the zero ids here as it does there.
+//! A single-dash token whose full name the table does not register bundles into
+//! its first character when that character is a registered short option. Both of
+//! the handler's short options, `p` and `h`, take a value, so the bundle consumes
 //! the rest of the token as that value: the recording's `-ph x` warns and writes
 //! `x`, and `-pisle` warns and writes `region.oar`. None of this grammar is
 //! inferred — the fixture's `grammar` group records every form through the
@@ -99,7 +103,17 @@ pub struct SaveOarOptions {
     /// `options["noassets"]`.
     pub no_assets: bool,
     /// `options["wipe-owners"]`, from `--publish`. P5.63a reads it.
-    pub wipe_owners: bool,
+    ///
+    /// `None` is an absent key and `Some(_)` a present one, and the writer reads
+    /// only the presence: the pin's eleven reads of the key are all
+    /// `options.ContainsKey("wipe-owners")` and the value the handler stores is
+    /// read nowhere, so `--publish-` — which NDesk leaves as the key present with
+    /// `false` — still writes the zero ids. `no_assets` and `all` are the
+    /// opposite case and stay plain `bool`s, because `ArchiveWriteRequest.cs` 136
+    /// and 140 read them as `ContainsKey(key) && (bool)options[key]`.
+    /// [`ObjectXmlOptions::wipe_owners`](crate::xml::ObjectXmlOptions::wipe_owners)
+    /// carries the same three states into the document.
+    pub wipe_owners: Option<bool>,
     /// `options["checkPermissions"]`, from `--perm`. P5.64 reads it.
     pub check_permissions: Option<String>,
     /// `options["all"]`.
@@ -144,7 +158,7 @@ pub fn parse_save_oar(args: &[&str]) -> SaveOarParse {
         path: DEFAULT_PATH.to_owned(),
         home: None,
         no_assets: false,
-        wipe_owners: false,
+        wipe_owners: None,
         check_permissions: None,
         all: false,
         notices: Vec::new(),
@@ -273,7 +287,12 @@ fn spec(name: &str) -> Option<SaveSpec> {
 fn set_flag(options: &mut SaveOarOptions, name: &str, enabled: bool) {
     match name {
         "noassets" => options.no_assets = enabled,
-        "publish" => options.wipe_owners = enabled,
+        // `Some` for both forms of the option: the handler stores `v != null`, so
+        // a bare `--publish` and a `--publish+` leave `true` and a `--publish-`
+        // leaves `false`, and the dictionary holds the key present with whichever
+        // it is. The writer reads the presence and not the value, so the `false`
+        // still zeroes the owners.
+        "publish" => options.wipe_owners = Some(enabled),
         "all" => options.all = enabled,
         _ => {}
     }
@@ -333,7 +352,7 @@ mod tests {
         assert_eq!(options.path, "region.oar");
         assert_eq!(options.home, None);
         assert!(!options.no_assets);
-        assert!(!options.wipe_owners);
+        assert_eq!(options.wipe_owners, None);
         assert_eq!(options.check_permissions, None);
         assert!(!options.all);
         assert!(options.notices.is_empty());
@@ -382,8 +401,24 @@ mod tests {
         assert_eq!(options.home.as_deref(), Some(""));
         let options = ready(&["save", "oar", "--perm=full"]);
         assert_eq!(options.check_permissions.as_deref(), Some("full"));
-        let options = ready(&["save", "oar", "--publish"]);
-        assert!(options.wipe_owners);
+        // The three states the dictionary can hold for this key, and the two
+        // orders the line can put a present one in. A bare `--publish` and a
+        // `--publish+` leave it present with `true`; a `--publish-` leaves it
+        // present with `false`, which is the form NDesk's `-` suffix produces for
+        // an identically-registered flag and the one the fixture's `all-minus`
+        // case records; and the option never given is `None`. The writer reads
+        // the presence and not the value, so the last two orders both still wipe.
+        assert_eq!(ready(&["save", "oar", "--publish"]).wipe_owners, Some(true));
+        assert_eq!(ready(&["save", "oar", "--publish+"]).wipe_owners, Some(true));
+        assert_eq!(ready(&["save", "oar", "--publish-"]).wipe_owners, Some(false));
+        assert_eq!(
+            ready(&["save", "oar", "--publish", "--publish-"]).wipe_owners,
+            Some(false)
+        );
+        assert_eq!(
+            ready(&["save", "oar", "--publish-", "--publish"]).wipe_owners,
+            Some(true)
+        );
     }
 
     #[test]
@@ -447,6 +482,10 @@ mod tests {
         assert!(ready(&["save", "oar", "--all+"]).all);
         // A disabled option that was never set stays unset.
         assert!(!ready(&["save", "oar", "--noassets-"]).no_assets);
+        // `publish`'s `-` form is not "off" in the document the way the other two
+        // flags' are: the key stays present with `false` and the writer still
+        // zeroes the owners, because the pin reads that key's presence alone.
+        assert_eq!(ready(&["save", "oar", "--publish-"]).wipe_owners, Some(false));
         // The recording's value options: `+` passes the whole argument as the
         // value, and `-` passes none, which the pin's dictionary holds as null
         // and this parser as `None`.
@@ -506,7 +545,11 @@ mod tests {
 
         // `--publish` zeroes the four owners and builds nothing.
         let published = ready(&["save", "oar", "--publish"]).object_xml_options();
-        assert!(published.wipe_owners, "--publish did not reach the writer");
+        assert_eq!(
+            published.wipe_owners,
+            Some(true),
+            "--publish did not reach the writer"
+        );
         assert_eq!(published.home, None, "--publish set a home");
         let written = to_xml2_with(&group, &published, &names);
         for name in ["GroupID", "OwnerID", "LastOwnerID", "RezzerID"] {
@@ -524,9 +567,32 @@ mod tests {
             "--publish built creator data: {written}"
         );
 
+        // `--publish-` reaches the writer the same way and writes the same
+        // document. The key is present with `false`, the pin reads the presence
+        // and not the value, and this is the whole path the row's review FIX
+        // names — the parse, the adapter and the writer — so a parser that
+        // collapsed the `-` form to an absent key or an adapter that dropped the
+        // state goes red here and not only in the units above.
+        let minus = ready(&["save", "oar", "--publish-"]).object_xml_options();
+        assert_eq!(
+            minus.wipe_owners,
+            Some(false),
+            "--publish- did not reach the writer as a present false"
+        );
+        assert!(
+            minus.wipes_owners(),
+            "the adapter lost the presence the writer reads"
+        );
+        assert_eq!(minus.home, None, "--publish- set a home");
+        let written_minus = to_xml2_with(&group, &minus, &names);
+        assert_eq!(
+            written_minus, written,
+            "--publish- wrote a different document than --publish"
+        );
+
         // `-h` builds the creator data and changes no owner.
         let home = ready(&["save", "oar", "-h", HOME]).object_xml_options();
-        assert!(!home.wipe_owners, "-h set wipe-owners");
+        assert_eq!(home.wipe_owners, None, "-h set wipe-owners");
         assert_eq!(
             home.home.as_deref(),
             Some(HOME),
