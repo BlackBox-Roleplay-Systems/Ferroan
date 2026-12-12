@@ -425,6 +425,9 @@ async fn seed_classified(
 /// `priceforlisting` are the values the conversion phase needs. The three are
 /// bound as text and cast, because the columns are `varchar(20)`, `integer` and
 /// `integer` and a text parameter does not infer either of the last two.
+/// `parentestate` is seeded 9 and not the 0 the other classified seeds carry,
+/// because 269's assignment would otherwise be indistinguishable from the
+/// model's initializer and the phase's assertion on it vacuous.
 async fn seed_classified_converted(
     raw: &sqlx::postgres::PgPool,
     id: &str,
@@ -439,7 +442,7 @@ async fn seed_classified_converted(
         "INSERT INTO classifieds (classifieduuid, creatoruuid, creationdate, \
          expirationdate, category, name, description, parceluuid, parentestate, \
          snapshotuuid, simname, posglobal, parcelname, classifiedflags, priceforlisting) \
-         VALUES ($1::uuid, $2::uuid, 1700000000, 1700604800, $3, $4, $5, $6::uuid, 0, \
+         VALUES ($1::uuid, $2::uuid, 1700000000, 1700604800, $3, $4, $5, $6::uuid, 9, \
          $7::uuid, 'seedsim', '<9,9,9>', 'Unknown', $8::integer, $9::integer)",
         &[
             id,
@@ -1224,7 +1227,7 @@ async fn the_conversions_that_stop_the_fill(oracle: &str, raw: &sqlx::postgres::
         ("Category", json!(3)),
         ("Name", json!("conversion ad")),
         ("Description", json!("d")),
-        ("ParentEstate", json!(0)),
+        ("ParentEstate", json!(9)),
         ("SimName", json!("seedsim")),
         ("GlobalPos", json!("<9,9,9>")),
         ("ParcelName", json!("Unknown")),
@@ -1253,7 +1256,7 @@ async fn the_conversions_that_stop_the_fill(oracle: &str, raw: &sqlx::postgres::
         json!(1_700_604_800),
         "268 landed"
     );
-    assert_eq!(after_flags("ParentEstate"), json!(0), "269 landed");
+    assert_eq!(after_flags("ParentEstate"), json!(9), "269 landed");
     assert_eq!(after_flags("Flags"), json!(0), "270 threw, so Flags kept 0");
     assert_eq!(after_flags("Category"), json!(0), "271 never ran");
     assert_eq!(after_flags("Price"), json!(0), "272 never ran");
