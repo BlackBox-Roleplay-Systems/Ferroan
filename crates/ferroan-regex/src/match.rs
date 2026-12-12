@@ -377,7 +377,7 @@ pub fn first_match_timeout(
             message: START_MESSAGE.to_owned(),
         });
     }
-    let mut clock = SharedDeadline::start(Some(MATCH_TIMEOUT));
+    let mut clock = SharedDeadline::start(Some(MATCH_TIMEOUT), MatchBound::DEFAULT);
     let Some(span) = next_span(&parsed, &units, slots, start, start, &mut clock)? else {
         return Ok(Vec::new());
     };
@@ -430,6 +430,8 @@ pub fn match_count(pattern: &str, subject: &str) -> Result<usize, MatchError> {
             deadline,
             started,
             steps: 0,
+            bound: MatchBound::DEFAULT,
+            case: parsed.case_mapping(),
         };
         match run.search(&parsed.tree, pos)? {
             None => break,
