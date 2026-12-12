@@ -17557,15 +17557,21 @@ mod tests {
         assert!(scene.sit_occupancy.is_empty(), "and nothing was held");
     }
 
-    /// 3445 and 3503: `SitTargetAvatar.IsZero()`, which
+    /// 3445, 3493–3498 and 3503: `SitTargetAvatar.IsZero()`, which
     /// [`Scene::sit_occupancy`] stands in for. The first NPC holds the seat's
-    /// target, and the second — eleven metres off, outside the seat's 2 m
-    /// active range — is refused at 3489–3498 before the direct path's own
-    /// bound is reached. A group of one falls back to the clicked part
-    /// (3451–3453), so without the range the second would have seated on the
-    /// part anyway.
+    /// target, so the group-of-one fallback (3451–3453) hands the second the
+    /// clicked part and 3503's target branch is closed by the occupancy: the
+    /// second goes down the direct path, and what turns it away there is the
+    /// seat's own active range at 3493–3498 and nothing else. Three metres along
+    /// and one up is 10 m², past the two-metre range and inside the hundred
+    /// square metres a direct sit reaches at 3513–3514, so the bound further
+    /// down would let it through and deleting the range comparison seats it. The
+    /// refusal leaves the occupancy naming the first — 3528 writes nothing when
+    /// the target is taken — and the pose where the second stood. A second NPC
+    /// the range lets through seats on the placement of 3516 instead of on the
+    /// target, which `a_second_npc_on_a_held_seat_takes_the_direct_path` covers.
     #[test]
-    fn a_held_seat_target_refuses_a_second_npc_out_of_reach() {
+    fn a_held_seat_target_refuses_a_second_npc_outside_its_range() {
         let mut scene = bare_scene();
         let part = sit_part(
             &mut scene,
@@ -17584,13 +17590,15 @@ mod tests {
             ),
         )
         .expect("the first npc");
+        // Three metres along and one up: 10 m², outside the seat's 2 m range
+        // and inside the 100 m² a direct sit reaches.
         let second = create_npc(
             &mut scene,
             npc_input(
                 Some(Uuid::from_u128(62925)),
                 "Walker",
                 "Npc",
-                [111.0, 100.0, 21.0],
+                [103.0, 100.0, 21.0],
             ),
         )
         .expect("the second npc");
@@ -17601,12 +17609,15 @@ mod tests {
             Some(&first),
             "3445: the first holds the target"
         );
-        let seated = scene.presences.get(&second).expect("the presence");
-        assert!(seated.body.sitting_on().is_none(), "the second was refused");
+        let refused = scene.presences.get(&second).expect("the presence");
+        assert!(
+            refused.body.sitting_on().is_none(),
+            "the second was refused"
+        );
         close3(
             "the second's pose",
-            seated.pose.position,
-            [111.0, 100.0, 21.0],
+            refused.pose.position,
+            [103.0, 100.0, 21.0],
         );
     }
 
