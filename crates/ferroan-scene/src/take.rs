@@ -1236,7 +1236,8 @@ mod tests {
                 zero,
                 zero,
                 zero,
-                zero
+                zero,
+                crate::create_update::FULL_MASK_PERMISSIONS
             ),
             fixture.crc.zero_ids,
             "the zero-ids CRC sum"
@@ -1278,6 +1279,7 @@ mod tests {
                     creator,
                     item,
                     folder,
+                    crate::create_update::FULL_MASK_PERMISSIONS,
                 ),
                 pinned.crc,
                 "{argument}: the CRC with that one uuid argument"
@@ -1306,6 +1308,7 @@ mod tests {
                 creator_id,
                 item_id,
                 folder_id,
+                crate::create_update::FULL_MASK_PERMISSIONS,
             ),
             fixture.crc.all_distinct,
             "the CRC over six distinct uuid arguments"
