@@ -719,7 +719,7 @@ mod tests {
             rows += 1;
         }
         assert!(
-            rows >= 8,
+            rows >= 10,
             "the fixture carries {rows} rows, the grid has ten"
         );
     }
