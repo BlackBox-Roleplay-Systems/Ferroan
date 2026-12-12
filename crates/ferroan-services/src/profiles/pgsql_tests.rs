@@ -116,6 +116,32 @@ const NOTE_WRITE: &str = "34c00000-0000-4000-8000-000000000012";
 const NOTE_ROW_A: &str = "34c00000-0000-4000-8000-000000000013";
 const NOTE_ROW_B: &str = "34c00000-0000-4000-8000-000000000014";
 
+/// The conversion phase's five rows: the control that fills completely, and the
+/// four whose stored value 270-272 refuse or truncate. None of the three columns
+/// they differ in is writable through the store — `UserClassifiedAdd.Flags` is a
+/// `u8` and `Category` an `int` — so each is seeded the way an outside writer
+/// would seed it, which is the only way a row the pin refuses can exist here.
+const CV_CONTROL: &str = "34c00000-0000-4000-8000-000000000015";
+const CV_FLAGS_BIG: &str = "34c00000-0000-4000-8000-000000000016";
+const CV_FLAGS_NEG: &str = "34c00000-0000-4000-8000-000000000017";
+const CV_CATEGORY_WORD: &str = "34c00000-0000-4000-8000-000000000018";
+const CV_PRICE_BIG: &str = "34c00000-0000-4000-8000-000000000019";
+
+/// Every `classified_info*` key [`read_all`] answers, and the oracle reads the
+/// body's own keys with that prefix rather than a list of its own. This is the
+/// Rust side's half of that contract: a key the plugin answers and this list
+/// omits compares a present answer against a missing one and fails, which is the
+/// direction a mistake should fail in.
+const CONVERSION_KEYS: [&str; 7] = [
+    "classified_info",
+    "classified_info_two",
+    "classified_info_control",
+    "classified_info_flags_big",
+    "classified_info_flags_neg",
+    "classified_info_category_word",
+    "classified_info_price_big",
+];
+
 /// The app-data phase's tag. `userdata` can never hold a row on this backend, so
 /// the tag names a read that is refused rather than a row.
 const TAG: &str = "tag-one";
@@ -361,6 +387,41 @@ async fn seed_classified(
          VALUES ($1::uuid, $2::uuid, 1700000000, 1700604800, $3, $4, $5, $6::uuid, 0, \
          $7::uuid, 'seedsim', '<0,0,0>', 'Unknown', 0, 0)",
         &[id, creator, category, name, description, PARCEL, SNAPSHOT],
+    )
+    .await;
+}
+
+/// One `classifieds` row whose `category`, `classifiedflags` and
+/// `priceforlisting` are the values the conversion phase needs. The three are
+/// bound as text and cast, because the columns are `varchar(20)`, `integer` and
+/// `integer` and a text parameter does not infer either of the last two.
+async fn seed_classified_converted(
+    raw: &sqlx::postgres::PgPool,
+    id: &str,
+    category: &str,
+    flags: i32,
+    price: i32,
+) {
+    let flags = flags.to_string();
+    let price = price.to_string();
+    seed(
+        raw,
+        "INSERT INTO classifieds (classifieduuid, creatoruuid, creationdate, \
+         expirationdate, category, name, description, parceluuid, parentestate, \
+         snapshotuuid, simname, posglobal, parcelname, classifiedflags, priceforlisting) \
+         VALUES ($1::uuid, $2::uuid, 1700000000, 1700604800, $3, $4, $5, $6::uuid, 0, \
+         $7::uuid, 'seedsim', '<9,9,9>', 'Unknown', $8::integer, $9::integer)",
+        &[
+            id,
+            C,
+            category,
+            "conversion ad",
+            "d",
+            PARCEL,
+            SNAPSHOT,
+            flags.as_str(),
+            price.as_str(),
+        ],
     )
     .await;
 }
@@ -1056,7 +1117,7 @@ async fn read_all(store: &ProfilesStore, body: &Value) -> Value {
         );
     }
 
-    for key in ["classified_info", "classified_info_two"] {
+    for key in CONVERSION_KEYS {
         let Some(id) = body[key].as_str() else {
             continue;
         };
@@ -1072,6 +1133,162 @@ async fn read_all(store: &ProfilesStore, body: &Value) -> Value {
     }
 
     Value::Object(out)
+}
+
+/// 270-272: the three conversions that end the fill, and the one value that is
+/// not a refusal.
+///
+/// `Convert.ToInt16` of `classifiedflags` overflows past 32767, `Convert.ToInt32`
+/// of the `varchar(20)` `category` throws on a word, and `Convert.ToInt16` of
+/// `priceforlisting` overflows past 32767. Each throw ends the fill inside the
+/// pin's one `try`, whose catch at 284-287 only logs, so the method still answers
+/// true and the model keeps `UserClassifiedAdd`'s field initialisers for
+/// everything after it — among them `GlobalPos`'s `"<0,0,0>"`, which is not the
+/// empty string, and which is why the seeded row carries `"<9,9,9>"` instead. A
+/// negative `classifiedflags` is **not** a refusal: it is a valid `short`, and
+/// 270's `(byte)` cast takes its low byte, so the fill runs on and `Flags` reads
+/// 255.
+///
+/// The comparison below would still pass if both sides stopped at the first field
+/// or refused every row, so each of the five also asserts the field it keeps and
+/// the ones it does not. The control is what makes the four meaningful.
+async fn the_conversions_that_stop_the_fill(oracle: &str, raw: &sqlx::postgres::PgPool) {
+    cleanup(raw).await;
+    seed_classified_converted(raw, CV_CONTROL, "3", 2, 250).await;
+    seed_classified_converted(raw, CV_FLAGS_BIG, "3", 40_000, 250).await;
+    seed_classified_converted(raw, CV_FLAGS_NEG, "3", -1, 250).await;
+    seed_classified_converted(raw, CV_CATEGORY_WORD, "abc", 2, 250).await;
+    seed_classified_converted(raw, CV_PRICE_BIG, "3", 2, 40_000).await;
+
+    let body = json!({
+        "classified_info_control": CV_CONTROL,
+        "classified_info_flags_big": CV_FLAGS_BIG,
+        "classified_info_flags_neg": CV_FLAGS_NEG,
+        "classified_info_category_word": CV_CATEGORY_WORD,
+        "classified_info_price_big": CV_PRICE_BIG,
+    });
+    let plugin = pin(oracle, "get", &body);
+    let rust = {
+        let store = open_store().await;
+        let view = read_all(&store, &body).await;
+        store.close().await;
+        view
+    };
+    assert_same_view(&plugin, &rust, "both sides stop the fill at the same value");
+
+    // Every row answers true, as 289 does, whether or not the fill ran.
+    for key in CONVERSION_KEYS {
+        if key == "classified_info" || key == "classified_info_two" {
+            continue;
+        }
+        assert_eq!(
+            rust[key]["found"],
+            json!(true),
+            "{key}: the read answers true even where the fill stopped"
+        );
+    }
+
+    let control = [
+        ("CreationDate", json!(1_700_000_000)),
+        ("ExpirationDate", json!(1_700_604_800)),
+        ("Category", json!(3)),
+        ("Name", json!("conversion ad")),
+        ("Description", json!("d")),
+        ("ParentEstate", json!(0)),
+        ("SimName", json!("seedsim")),
+        ("GlobalPos", json!("<9,9,9>")),
+        ("ParcelName", json!("Unknown")),
+        ("Flags", json!(2)),
+        ("Price", json!(250)),
+    ];
+    for (name, expected) in control {
+        assert_eq!(
+            converted(&rust, "classified_info_control", name),
+            expected,
+            "the control row fills completely, so {name} is its stored value"
+        );
+    }
+
+    // 270 overflows: everything before it is filled, everything after it keeps
+    // the initialiser. `CreationDate` is the last of the six that land, and
+    // `GlobalPos` the clearest of the ones that do not.
+    let after_flags = |name: &str| converted(&rust, "classified_info_flags_big", name);
+    assert_eq!(
+        after_flags("CreationDate"),
+        json!(1_700_000_000),
+        "267 landed"
+    );
+    assert_eq!(
+        after_flags("ExpirationDate"),
+        json!(1_700_604_800),
+        "268 landed"
+    );
+    assert_eq!(after_flags("ParentEstate"), json!(0), "269 landed");
+    assert_eq!(after_flags("Flags"), json!(0), "270 threw, so Flags kept 0");
+    assert_eq!(after_flags("Category"), json!(0), "271 never ran");
+    assert_eq!(after_flags("Price"), json!(0), "272 never ran");
+    assert_eq!(after_flags("Name"), json!(""), "273 never ran");
+    assert_eq!(
+        after_flags("GlobalPos"),
+        json!("<0,0,0>"),
+        "276 never ran, and the initialiser is not the empty string"
+    );
+    assert_eq!(after_flags("ParcelName"), json!(""), "277 never ran");
+
+    // -1 is a valid short. The fill runs on, and `(byte)` takes the low byte.
+    let negative = |name: &str| converted(&rust, "classified_info_flags_neg", name);
+    assert_eq!(negative("Flags"), json!(255), "270 took the low byte of -1");
+    assert_eq!(negative("Category"), json!(3), "271 ran");
+    assert_eq!(negative("Price"), json!(250), "272 ran");
+    assert_eq!(
+        negative("GlobalPos"),
+        json!("<9,9,9>"),
+        "276 ran and read the stored text"
+    );
+
+    // 271 throws on a word: 270 landed, 271 onwards did not.
+    let word = |name: &str| converted(&rust, "classified_info_category_word", name);
+    assert_eq!(word("Flags"), json!(2), "270 landed");
+    assert_eq!(word("Category"), json!(0), "271 threw, so Category kept 0");
+    assert_eq!(word("Price"), json!(0), "272 never ran");
+    assert_eq!(word("Name"), json!(""), "273 never ran");
+    assert_eq!(
+        word("GlobalPos"),
+        json!("<0,0,0>"),
+        "276 never ran and kept the initialiser"
+    );
+
+    // 272 throws: 270 and 271 landed, and the five `.ToString()` fields did not.
+    let price = |name: &str| converted(&rust, "classified_info_price_big", name);
+    assert_eq!(price("Flags"), json!(2), "270 landed");
+    assert_eq!(price("Category"), json!(3), "271 landed");
+    assert_eq!(price("Price"), json!(0), "272 threw, so Price kept 0");
+    assert_eq!(price("Name"), json!(""), "273 never ran");
+    assert_eq!(price("Description"), json!(""), "274 never ran");
+    assert_eq!(price("SimName"), json!(""), "275 never ran");
+    assert_eq!(price("GlobalPos"), json!("<0,0,0>"), "276 never ran");
+    assert_eq!(price("ParcelName"), json!(""), "277 never ran");
+
+    // The plugin's own answer carries the same stop, which is what makes the
+    // comparison above a measurement of the pin and not of two shared mistakes.
+    assert_eq!(
+        plugin["classified_info_flags_big"]["fields"]["Flags"],
+        json!(0),
+        "the pin's 270 overflow leaves Flags at its initialiser too"
+    );
+    assert_eq!(
+        plugin["classified_info_flags_neg"]["fields"]["Flags"],
+        json!(255),
+        "and the pin's `(byte)` cast of -1 is 255"
+    );
+}
+
+/// One field of one converted row's answer.
+fn converted(view: &Value, key: &str, name: &str) -> Value {
+    let entry = view
+        .get(key)
+        .unwrap_or_else(|| panic!("the view answered no {key}"));
+    entry["fields"][name].clone()
 }
 
 // ---------------------------------------------------------- field records
@@ -1246,6 +1463,7 @@ async fn profiles_pgsql_cross_read() {
     the_stored_email_lower_cased(&oracle, &raw).await;
     the_unreachable_app_data(&oracle, &raw).await;
     the_rekey_and_the_refusal(&oracle, &raw).await;
+    the_conversions_that_stop_the_fill(&oracle, &raw).await;
 
     cleanup(&raw).await;
     assert_eq!(

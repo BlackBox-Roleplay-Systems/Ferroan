@@ -93,9 +93,12 @@
 //!   thirteen columns and the INSERT's list omits the fourteenth, so a pick the
 //!   plugin writes has a NULL `gatekeeper` and `GetPickInfo` never reads it.
 //! * **`classifiedflags` goes through `Convert.ToInt16`** (270), not the
-//!   `Convert.ToUInt32` the SQLite plugin's 269 uses, so a negative or a value
-//!   past 32767 overflows and stops the fill; `priceforlisting` is the same
-//!   conversion at 272.
+//!   `Convert.ToUInt32` the SQLite plugin's 269 uses, so a value past 32767
+//!   overflows and stops the fill; `priceforlisting` is the same conversion at
+//!   272. A negative is **not** a refusal, which an earlier version of this note
+//!   claimed: it is a valid `short`, 270's `(byte)` cast takes its low byte, and
+//!   the fill runs on with 255 in `Flags`. `profiles_pgsql_cross_read`'s
+//!   conversion phase measures both halves at the pin.
 //! * **`category` is a `varchar(20)` read through `Convert.ToInt32`** (271), so
 //!   the pin's own default ad — whose `Category` is the integer 0 bound as the
 //!   text `"0"` — reads back, and a word does not.
@@ -413,8 +416,9 @@ pub(super) async fn get_avatar_properties(
 /// and does not reassign `ClassifiedId`, which stays the caller's. The fill at
 /// 264-277 stops at the first value the pin would have refused: the three `uuid`
 /// columns through `DBGuid.FromDB`, `classifiedflags` through `Convert.ToInt16`
-/// at 270 — a negative or a value past 32767 overflows, where the SQLite
-/// plugin's 269 uses `Convert.ToUInt32` — `category` through `Convert.ToInt32`
+/// at 270 — a value past 32767 overflows, where the SQLite plugin's 269 uses
+/// `Convert.ToUInt32`; a negative does not, and 270's `(byte)` cast takes its low
+/// byte — `category` through `Convert.ToInt32`
 /// of its `varchar(20)` text at 271, and `priceforlisting` through
 /// `Convert.ToInt16` at 272.
 pub(super) async fn get_classified_info(
