@@ -96,6 +96,28 @@ iterations 0
 frame-list 0
 keyframes 1
 kf 0 pos none rot 0 0 0 1 time 1000
+case nan_rotation
+script 0381374579da07a96e814561c5a92e1f055ae5fa410052d316b58711a4459ecc
+said 0 6e616e5f726f746174696f6e
+motion set
+mode Forward
+data Rotation
+running true
+iterations 0
+frame-list 0
+keyframes 1
+kf 0 pos none rot 0 0 0 1 time 1000
+case overflow_rotation
+script 96f0d1d062e26873191d9d88cb7340755a67e307d56620ad041bd767525729d4
+said 0 6f766572666c6f775f726f746174696f6e
+motion set
+mode Forward
+data Rotation
+running true
+iterations 0
+frame-list 0
+keyframes 1
+kf 0 pos none rot 0 0 0 0 time 1000
 case data_both
 script 749f0d900fe74a3a035226b1d8fd182980394474118fe7276377897387e3fd6b
 said 0 646174615f626f7468

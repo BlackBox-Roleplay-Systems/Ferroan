@@ -70,6 +70,24 @@ default
         llSay(0, "zero_rotation");
     }
 }
+// == nan_rotation ==
+default
+{
+    state_entry()
+    {
+        llSetKeyframedMotion([<1e38*1e38-1e38*1e38,0,0,0>, 1.0], [KFM_DATA, KFM_ROTATION]);
+        llSay(0, "nan_rotation");
+    }
+}
+// == overflow_rotation ==
+default
+{
+    state_entry()
+    {
+        llSetKeyframedMotion([<1e30*1.0,0,0,0>, 1.0], [KFM_DATA, KFM_ROTATION]);
+        llSay(0, "overflow_rotation");
+    }
+}
 // == data_both ==
 default
 {

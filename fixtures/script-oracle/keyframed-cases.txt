@@ -6,6 +6,8 @@ forward_explicit	llSetKeyframedMotion([<1,0,0>, <0,0,2,0>, 1.0, <2,0,0>, <0,0,1,
 mode_unknown	llSetKeyframedMotion([<1,0,0>, <0,0,2,0>, 1.0, <2,0,0>, <0,0,1,0>, 2.5], [KFM_MODE, 9]);
 rotation_only	llSetKeyframedMotion([<0,0,2,0>, 1.0, <0,0,1,0>, 2.5], [KFM_DATA, KFM_ROTATION]);
 zero_rotation	llSetKeyframedMotion([<0,0,0,0>, 1.0], [KFM_DATA, KFM_ROTATION]);
+nan_rotation	llSetKeyframedMotion([<1e38*1e38-1e38*1e38,0,0,0>, 1.0], [KFM_DATA, KFM_ROTATION]);
+overflow_rotation	llSetKeyframedMotion([<1e30*1.0,0,0,0>, 1.0], [KFM_DATA, KFM_ROTATION]);
 data_both	llSetKeyframedMotion([<1,0,0>, <0,0,2,0>, 1.0, <2,0,0>, <0,0,1,0>, 2.5], [KFM_DATA, 3]);
 data_none	llSetKeyframedMotion([<1,0,0>, <0,0,2,0>, 1.0, <2,0,0>, <0,0,1,0>, 2.5], [KFM_DATA, 0]);
 option_truncated	llSetKeyframedMotion([<1,0,0>, <0,0,2,0>, 1.0, <2,0,0>, <0,0,1,0>, 2.5], [KFM_MODE]);

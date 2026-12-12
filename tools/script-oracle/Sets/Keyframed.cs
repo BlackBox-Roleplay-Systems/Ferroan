@@ -9,8 +9,10 @@
 //
 // - root: the row's own cases on a nonphysical root prim — the two-frame
 //   loop, ping-pong, reverse, forward and an unknown mode; the three data
-//   kinds, an unknown one and none; a zero rotation, which Normalize answers
-//   as the identity; a truncated option pair; a command with
+//   kinds, an unknown one and none; a zero rotation and a NaN-component
+//   rotation, which Normalize answers as the identity, and an overflowed
+//   rotation, which it scales to zero components; a truncated option pair;
+//   a command with
 //   no motion to act on and an unknown command; pause, play and stop, each
 //   armed by the case before it; the empty call that stops and clears; an
 //   empty frame list with options, which builds a motion of no frames; a play
@@ -71,9 +73,11 @@
 // literals in the script, as the pin's own test builds them
 // (VehicleMassKeyframeTests.cs 142-145). The rotations are <0, 0, 2, 0> and
 // <0, 0, 1, 0>, whose normalizations are exact in binary floating point, so
-// the recorded rotation is the engine's own and not a rounding of it, and
-// <0, 0, 0, 0>, whose normalization is the identity the pinned library
-// answers for a sum of nothing (docs/found/Q470.md carries the probe).
+// the recorded rotation is the engine's own and not a rounding of it, and the
+// degenerate three — <0, 0, 0, 0>, a NaN component and an overflowing sum —
+// whose normalizations the probe in docs/found/Q470.md reads off the assembly
+// the pin resolves: the identity for the first two and zero components for
+// the third.
 // keyframed-cases.txt is the case name and the statements of each, tab
 // separated.
 
@@ -156,6 +160,25 @@ internal static partial class Program
         // assembly the pin resolves for <0,0,0,0>, and this case records the
         // engine's own answer for the call a script can actually make.
         Kf("zero_rotation", $"llSetKeyframedMotion([<0,0,0,0>, 1.0], {DataRotation});"),
+        // The other two degenerate arms of the same Normalize. Both components
+        // are runtime expressions rather than bare literals, so the quaternion
+        // is built at run time on both engines and the constant pool's text
+        // round trip — plain decimal, because the assembler's FLOAT token
+        // carries no exponent (`GenVisitor.cs` 85-94) — stays out of them. The
+        // NaN arm cannot be carried by a division: the patched engine errors
+        // on a division by zero or a NaN result (`lvmexecute.cpp` 2125, the
+        // ServerLua patch where the pin's `Op_Fdiv` is plain,
+        // `Interpreter.Actions.cs` 887-893), so `0.0/0.0` is refused here
+        // while the pin answers NaN. `1e38*1e38-1e38*1e38` carries the NaN on
+        // the pin's f32 arithmetic — the product overflows to infinity and the
+        // difference is NaN, which `Normalize` answers as the identity — and
+        // evaluates to zero on the engine's double arithmetic, which
+        // Ferroan's `normalize` also answers as the identity; the recording
+        // ties the shared answer, and the unit test pins Ferroan's NaN arm
+        // where the code is. `1e30*1.0` is the probed overflowing sum, which
+        // the pin answers zero components.
+        Kf("nan_rotation", $"llSetKeyframedMotion([<1e38*1e38-1e38*1e38,0,0,0>, 1.0], {DataRotation});"),
+        Kf("overflow_rotation", $"llSetKeyframedMotion([<1e30*1.0,0,0,0>, 1.0], {DataRotation});"),
         Kf("data_both", $"llSetKeyframedMotion({Both2}, {DataBoth});"),
         Kf("data_none", $"llSetKeyframedMotion({Both2}, {DataNone});"),
         Kf("option_truncated", $"llSetKeyframedMotion({Both2}, {ModeTruncated});"),

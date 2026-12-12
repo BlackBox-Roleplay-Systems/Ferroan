@@ -594,7 +594,9 @@ mod tests {
         // resolves (UtopiaSkye.OpenMetaverse.Types 1.2.9, net10.0) by the
         // probe recorded in docs/found/Q470.md: a zero sum and a NaN sum both
         // answer the identity, and the two controls are the recorded
-        // rotations, whose scalings are exact in binary floating point.
+        // rotations, whose scalings are exact in binary floating point. The
+        // recording's `zero_rotation` and `nan_rotation` cases tie the first
+        // two answers to the engine's own.
         assert_eq!(normalize([0.0; 4]), [0.0, 0.0, 0.0, 1.0]);
         assert_eq!(normalize([0.0, 0.0, f32::NAN, 0.0]), [0.0, 0.0, 0.0, 1.0]);
         assert_eq!(normalize([0.0, 0.0, 2.0, 0.0]), [0.0, 0.0, 1.0, 0.0]);
@@ -606,6 +608,8 @@ mod tests {
         // The probe's overflow rows: a sum past the float range is infinity,
         // one over infinity is zero, and the components scale to zero rather
         // than answering the identity, which only a zero or NaN sum takes.
+        // The recording's `overflow_rotation` case ties the zero to the
+        // engine's own for the same input.
         assert_eq!(normalize([1e30, 0.0, 0.0, 0.0]), [0.0, 0.0, 0.0, 0.0]);
     }
 
