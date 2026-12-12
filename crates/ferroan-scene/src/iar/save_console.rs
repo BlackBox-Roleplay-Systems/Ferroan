@@ -25,7 +25,7 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.CoreModules/Avatar/Inventory/Archiver/InventoryArchiverModule.cs
-//     (the `save iar` registration 124-142, HandleSaveInvConsoleCommand 433-497,
+//     (the `save iar` registration 124-142, HandleSaveInvConsoleCommand 433-493,
 //      DEFAULT_INV_BACKUP_FILENAME 59)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,

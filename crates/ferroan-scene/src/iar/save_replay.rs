@@ -612,10 +612,10 @@ fn compare_logs(
 
 /// The three lines the pin's asset gatherer writes and P5.68a (Q685) owns.
 ///
-/// `SaveInvItem` 232–253 logs the per-item line for every item whose asset the
+/// `SaveInvItem` 233–253 logs the per-item line for every item whose asset the
 /// gatherer could not fetch, and `Execute` 468–477 logs the two summaries over
 /// the whole walk. Reproducing them needs the `AssetType` names the per-item line
-/// prints, the gatherer's 170-entry skip table (`UuidGatherer.cs` 53–225) and an
+/// prints, the gatherer's 167-entry `ToSkip` table (`UuidGatherer.cs` 53–222) and an
 /// asset service to fail against; this row has none of the three, and the row
 /// itself puts assets in P5.68a. The fixture records all three for every case
 /// that saves an item with assets on.

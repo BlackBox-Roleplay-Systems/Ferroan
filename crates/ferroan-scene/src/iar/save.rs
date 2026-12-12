@@ -30,8 +30,8 @@
 //      CreateControlFile 587-623, SaveUsers 502-522 and its commented call
 //      463-464, the save-stream constructor 105-117)
 //   Source/OpenSim.Region.CoreModules/Avatar/Inventory/Archiver/InventoryArchiverModule.cs
-//     (HandleSaveInvConsoleCommand 433-497, ArchiveInventory 244-286,
-//      SaveInvConsoleCommandCompleted 500-525, DEFAULT_INV_BACKUP_FILENAME 59)
+//     (HandleSaveInvConsoleCommand 433-493, ArchiveInventory 244-286,
+//      SaveInvConsoleCommandCompleted 495-521, DEFAULT_INV_BACKUP_FILENAME 59)
 //   Source/OpenSim.Framework.Serialization/External/UserInventoryItemSerializer.cs
 //     (Serialize 217-302)
 //   Source/OpenSim.Framework.Serialization/TarArchiveWriter.cs (WriteDir 56-63,
@@ -71,7 +71,7 @@
 //! `verbose` alone. `skip_bad_assets`, `creators`, `exclude`, `exclude_folders`
 //! and `check_permissions` arrive parsed and unread; P5.68a (Q685) reads them,
 //! with the `--exclude` and `--excludefolders` skips at 170–186 and 278–291, the
-//! permission filter at 320–344, `--skipbadassets` and `--creators` in the item
+//! permission filter at 324–345, `--skipbadassets` and `--creators` in the item
 //! body, and the gatherer's members. `m_userUuids` (202) is not carried either:
 //! its only reader is the commented-out `SaveUsers`.
 //!
@@ -84,10 +84,10 @@
 //! caps none of the six.
 //!
 //! The asset gatherer's three log lines are not this row's: `SaveInvItem`
-//! 232–253 logs one per item whose asset could not be fetched and `Execute`
+//! 233–253 logs one per item whose asset could not be fetched and `Execute`
 //! 468–477 logs the two summaries over the walk, and reproducing them needs the
-//! `AssetType` names, the gatherer's 170-entry skip table
-//! (`UuidGatherer.cs` 53–225) and an asset service to fail against. P5.68a (Q685)
+//! `AssetType` names, the gatherer's 167-entry `ToSkip` table
+//! (`UuidGatherer.cs` 53–222) and an asset service to fail against. P5.68a (Q685)
 //! owns all three, as the row's "Filters and assets are P5.68a" says, and
 //! `save_replay.rs` names them as the one family this port does not write while
 //! requiring the count each recorded case's members imply.
@@ -315,7 +315,7 @@ pub fn save_iar<W: Write>(
         // nothing, so 407 hands the null back as the folder and 421's item
         // lookup dereferences it at `InventoryArchiveUtils.cs` 326; a real path
         // reaches `FindFoldersByPath`, which reads `startFolder.Owner` at 200,
-        // or returns the null it was given at 176–179 and so lands on 326 all
+        // or returns the null it was given at 177–180 and so lands on 326 all
         // the same. Either way the pin throws a `NullReferenceException` out of
         // the handler, which catches only `InventoryArchiverException`, after
         // the "Saving archive" line and before any member is written. The
@@ -406,7 +406,7 @@ pub fn save_iar<W: Write>(
 
     // 466–490: the assets. P5.68a (Q685) owns the gatherer, the `assets/`
     // members and the three lines this block logs — the per-item
-    // `[INVENTORY ARCHIVER Warning]` from `SaveInvItem` 232–253 and the two
+    // `[INVENTORY ARCHIVER Warning]` from `SaveInvItem` 233–253 and the two
     // `Debug` summaries here. The fixture records all three for every case that
     // saves an item with assets on, and `crates/ferroan-scene/src/iar/
     // save_replay.rs` names them as the one family this row does not reproduce;
@@ -534,7 +534,7 @@ pub fn save_iar_command<W: Write>(
         filter_count: 0,
         exception: None,
     };
-    // `SaveInvConsoleCommandCompleted` 500–525: the stored account's names, as
+    // `SaveInvConsoleCommandCompleted` 495–521: the stored account's names, as
     // the load's completion lines carry them.
     if outcome.filter_count == 0 {
         notices.push(Notice::information(format!(
@@ -627,7 +627,7 @@ fn walk<W: Write, I: IarSaveInventory>(
         if level.folder_next < level.children.len() {
             let child = level.children[level.folder_next].clone();
             level.folder_next += 1;
-            // 305–308: the child is handed this level's *extended* path and adds
+            // 296–309: the child is handed this level's *extended* path and adds
             // its own directory name to it, so the walk never appends twice.
             let path = level.path.clone();
             stack.push(level);
