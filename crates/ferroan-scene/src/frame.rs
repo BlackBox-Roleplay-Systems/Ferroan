@@ -10491,6 +10491,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 #[cfg(test)]
 mod tests {
     mod cache_states;
+    mod creation_replay;
     mod health_damage;
     mod probes;
     mod scale_replay;
