@@ -879,6 +879,99 @@ fn the_host_linkset_section_matches_the_phlox_recording() {
     replay_linkset("host_linkset");
 }
 
+// ── The viewer side ──────────────────────────────────────────────────────────
+//
+// The section replays run on frames with no viewers: `offer_properties_all`
+// walks an empty order there and the `Offer::Full` emissions have nowhere to
+// go, so the replays compare stored fields and CRC counters only. This test
+// carries the viewer-facing half they cannot: one open viewer, the touch_sit
+// section's six label writes, and the feed between them and the wire. Both
+// queues merge per part (`PropertyQueue` and `EntityUpdateQueue` key on the
+// local id), so the six writes leave one properties block and one full
+// update — the three touch writes' schedules — for the addressed part, and
+// the block carries the recording's own stored labels: what the pin's client
+// would receive, byte for byte.
+
+/// The wire form of a stored label: the recording's bytes plus the NUL
+/// terminator `limited_text` appends to every non-empty field — the
+/// recording holds the stored value, the feed carries the wire's.
+fn wire_label(stored: &[u8]) -> Vec<u8> {
+    let mut bytes = stored.to_vec();
+    if !bytes.is_empty() {
+        bytes.push(0);
+    }
+    bytes
+}
+
+#[test]
+fn an_open_viewer_hears_the_label_writes_and_the_scheduled_full_update() {
+    let agent = Uuid::from_u128(5061);
+    let frame = text_frame(vec![text_part(TEXT_SOLO_UUID, 0, Some(TEXT_ITEM_SOLO))]);
+    let feed = attach(&frame, agent).1;
+    login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+    // Initial data runs over the frames after the reply; let it land, then
+    // clear it so the feed holds the section's own traffic only — the sale
+    // test's shape.
+    wait_frames(&frame, 6);
+    let _ = full_flags(&feed, agent);
+    let _ = feed.drain_properties(10_000);
+
+    let sections = text_recording();
+    let section = sections
+        .iter()
+        .find(|section| section.name == "touch_sit")
+        .unwrap_or_else(|| panic!("the recording holds no touch_sit section"));
+    let recorded = section
+        .after
+        .iter()
+        .find(|dump| dump.uuid == Uuid::from_u128(TEXT_SOLO_UUID).to_string())
+        .unwrap_or_else(|| panic!("the touch_sit after dump has no solo part"));
+    start_text_script(
+        &frame,
+        Uuid::from_u128(TEXT_SOLO_UUID),
+        TEXT_ITEM_SOLO,
+        section.script,
+    );
+
+    let drained = feed.drain_properties(10_000);
+    assert_eq!(
+        drained.objects.len(),
+        1,
+        "the six label writes leave one merged properties reply"
+    );
+    let mut reader = ferroan_protocol::Reader::new(&drained.objects[0]);
+    let block = ferroan_protocol::msgs::object_properties::ObjectData::decode(&mut reader)
+        .expect("an object properties block");
+    assert_eq!(block.object_id, Uuid::from_u128(TEXT_SOLO_UUID));
+    assert_eq!(
+        block.touch_name,
+        wire_label(&recorded.touch),
+        "the pin's stored touch label"
+    );
+    assert_eq!(
+        block.sit_name,
+        wire_label(&recorded.sit),
+        "the pin's stored sit label"
+    );
+
+    let mut fulls = Vec::new();
+    feed.drain_pass(
+        false,
+        &mut Vec::<u32>::new(),
+        |_: &Vec<u32>, _| true,
+        |_, update| {
+            if let crate::terse::ViewerUpdate::Full { part, .. } = update {
+                fulls.push(part.uuid);
+            }
+        },
+    );
+    assert_eq!(
+        fulls,
+        vec![Uuid::from_u128(TEXT_SOLO_UUID)],
+        "the three touch schedules leave one full update for the addressed part"
+    );
+}
+
 fn text_hex_decode(text: &str) -> Vec<u8> {
     assert!(
         text.len().is_multiple_of(2),
