@@ -404,8 +404,33 @@ fn assemble_case_over(
     classified_fee: &str,
     max_agent_groups: i32,
 ) -> ReplySections {
+    let recorded = skeleton(record);
+    assemble_with_skeleton(
+        record,
+        library,
+        urls,
+        start_location,
+        classified_fee,
+        max_agent_groups,
+        recorded.as_deref(),
+    )
+}
+
+/// The same case with the skeleton list taken from the caller rather than from
+/// the recording. Every recorded case either carries a zero-parent folder named
+/// `ROOT_FOLDER_NAME` or is the null list, so this is the only way to reach the
+/// branch the pin leaves `rootID` at `UUID.Zero` for (798, 803–806, 816) and
+/// still writes a root hash (339–342).
+fn assemble_with_skeleton(
+    record: &Value,
+    library: Option<&Library>,
+    urls: [&str; 7],
+    start_location: &str,
+    classified_fee: &str,
+    max_agent_groups: i32,
+    skeleton: Option<&[FolderBase]>,
+) -> ReplySections {
     let destination = destination(record);
-    let skeleton = skeleton(record);
     let gestures = gestures(record);
     let home = record["home"]
         .as_bool()
@@ -426,7 +451,7 @@ fn assemble_case_over(
         home_position: vector(record, "home_position"),
         home_look_at: vector(record, "home_look_at"),
         destination: &destination,
-        skeleton: skeleton.as_deref(),
+        skeleton,
         library,
         start_location,
         look_at: vector(record, "look_at"),
@@ -1045,10 +1070,84 @@ fn the_root_is_the_last_zero_parent_match() {
     assert_eq!(root, Uuid::nil());
 }
 
+/// A non-null list whose zero-parent folders are none named `ROOT_FOLDER_NAME`
+/// leaves the pin's `rootID` at `UUID.Zero` (798), and 340 writes it
+/// unconditionally inside `if (inventData != null)` (335–344). There is no
+/// `rootFolderID != UUID.Zero` guard anywhere in 318–357, so the wire carries
+/// the zero uuid and not an absent root: the root hash is missing only when the
+/// skeleton threw, which is the `skeleton-null` case and not this one.
+///
+/// No recorded case reaches this branch. The oracle's `Skeleton`
+/// (Program.cs 588–602) always carries a zero-parent folder named
+/// `ROOT_FOLDER_NAME`, `two-roots` adds a second one, and `skeleton-null`
+/// drives the null list, so the test builds the list instead of recording one.
+#[test]
+fn a_list_with_no_root_folder_still_writes_the_root_hash() {
+    let record = case_record("bare");
+    let folders = vec![
+        // A zero parent whose name is not `ROOT_FOLDER_NAME`.
+        folder("00000000-0000-4000-8000-000000000021", None, "My Suitcase", 9, 1),
+        // A child of it, so the list is not a single folder.
+        folder(
+            "00000000-0000-4000-8000-000000000022",
+            Some("00000000-0000-4000-8000-000000000021"),
+            "Scripts",
+            6,
+            1,
+        ),
+        // `ROOT_FOLDER_NAME` under a parent: 803's conjunction fails on the
+        // parent alone, so this folder does not become the root either.
+        folder(
+            "00000000-0000-4000-8000-000000000023",
+            Some("00000000-0000-4000-8000-000000000021"),
+            "My Inventory",
+            8,
+            1,
+        ),
+    ];
+    let sections = assemble_with_skeleton(
+        &record,
+        None,
+        ["", "", "", "", "", "", ""],
+        "last",
+        "0",
+        60,
+        Some(&folders),
+    );
+    assert_eq!(
+        sections.inventory_root,
+        vec![RootHash {
+            folder_id: "00000000-0000-0000-0000-000000000000".to_owned(),
+        }],
+        "798 leaves rootID at UUID.Zero and 340 writes it with no guard"
+    );
+    // The list still fills the skeleton, and none of its three folders is the
+    // root: the assertion above is not the empty-list shape arriving by another
+    // route.
+    assert_eq!(sections.inventory_skeleton.len(), 3);
+    assert!(
+        sections
+            .inventory_skeleton
+            .iter()
+            .all(|hash| hash.folder_id != "00000000-0000-0000-0000-000000000000"),
+        "every folder is hashed under its own id"
+    );
+    assert!(
+        sections
+            .inventory_skeleton
+            .iter()
+            .any(|hash| hash.name == "My Inventory"),
+        "the folder named `ROOT_FOLDER_NAME` is in the list and still not the root"
+    );
+}
+
 /// A null skeleton list throws inside the pin's `foreach` (801), the catch at
 /// 326–333 logs and ignores, and both lists stay at the empty ones the
 /// parameterless constructor made (228, 230). The difference from a list that
-/// filled nothing is the root hash: a caught throw writes no root hash at all.
+/// filled nothing is the root hash: a caught throw leaves `inventData` null, so
+/// the guard at 335 skips the add and no root hash is written at all. 340 itself
+/// carries no `rootFolderID != UUID.Zero` guard, which is why a list that filled
+/// nothing still writes one — `a_list_with_no_root_folder_still_writes_the_root_hash`.
 #[test]
 fn a_null_skeleton_leaves_the_default_lists() {
     let record = case_record("skeleton-null");
