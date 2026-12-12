@@ -1,7 +1,7 @@
 {
   "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
   "mode": "experience-whitespace",
-  "runtime": ".NET 10.0.15",
+  "runtime": ".NET 10",
   "enumeration": {
     "basic_multilingual_plane": "U\u002B0000..U\u002BFFFF, surrogates skipped",
     "supplementary": "U\u002B10000..U\u002B10FFFF",

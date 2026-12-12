@@ -102,7 +102,7 @@ static class WhitespaceCases
         {
             ["pin"] = pin,
             ["mode"] = "experience-whitespace",
-            ["runtime"] = RuntimeInformation.FrameworkDescription,
+            ["runtime"] = RuntimeMajor(),
             ["enumeration"] = new JsonObject
             {
                 ["basic_multilingual_plane"] = "U+0000..U+FFFF, surrogates skipped",
@@ -120,6 +120,28 @@ static class WhitespaceCases
 
     static JsonArray Codes(IEnumerable<int> codes) =>
         new(codes.Select(code => (JsonNode)code.ToString("x4")).ToArray());
+
+    /// <summary>
+    /// The runtime the record names, cut to its major version: ".NET 10" out
+    /// of ".NET 10.0.15". The full `FrameworkDescription` carries the patch
+    /// release, and the patch release differs between hosts without moving any
+    /// measured answer — the whitespace set is a property of the runtime's
+    /// Unicode database, and on 11 December 2026 a verify run on the 10.0.14
+    /// runtime against the record the 10.0.15 runtime wrote failed on the
+    /// runtime field alone, every measured row matching — so comparing the
+    /// full string made `reply-verify` fail on every host but the generating
+    /// one. The major version is the granularity that still binds: a move
+    /// across majors can change the Unicode database the enumeration rests
+    /// on, and that failure is the signal to regenerate.
+    /// `fixtures/experience/README.md` says so.
+    /// </summary>
+    static string RuntimeMajor()
+    {
+        var description = RuntimeInformation.FrameworkDescription;
+        int space = description.IndexOf(' ');
+        int dot = space < 0 ? -1 : description.IndexOf('.', space + 1);
+        return dot < 0 ? description : description[..dot];
+    }
 
     static string Answer(string text)
     {
