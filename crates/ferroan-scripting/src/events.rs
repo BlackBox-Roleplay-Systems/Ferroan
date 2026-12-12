@@ -243,20 +243,20 @@ pub const POST_MESSAGE_BYTES: usize = 1024;
 /// item it belongs to: the event's type, the channel, the message id and the
 /// data, as the module's pump posts them to the one script they are for
 /// (`XmlRequest.CheckXMLRPCRequests`,
-/// `Source/Phlox.ScriptEngine/AsyncCommand/Plugins/XmlRequest.cs` 55-101 at
+/// `Source/Phlox.ScriptEngine/AsyncCommand/Plugins/XmlRequest.cs` 55-112 at
 /// Pin10 `7dbaf74dd6`), and as the open's own body posts them (`LSLSystemAPI.cs`
 /// 15484-15510). The `sender` argument the pin passes is `String.Empty` on all
-/// three kinds (the open's `string.Empty` at 15497, `XmlRequest.cs` 72 and 94),
+/// three kinds (the open's `string.Empty` at 15497, `XmlRequest.cs` 81 and 103),
 /// so the delivery pushes the empty string and the payload does not carry it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteDataPost {
     /// The event's type: 1 the channel opened (`LSLSystemAPI.cs` 15497's
-    /// `1`), 2 an inbound request (`XmlRequest.cs` 67), 3 an outbound send's
-    /// answer (`XmlRequest.cs` 91).
+    /// `1`), 2 an inbound request (`XmlRequest.cs` 78), 3 an outbound send's
+    /// answer (`XmlRequest.cs` 100).
     pub kind: i32,
     /// The channel's text: the opened channel for kinds 1 and 2, and the
     /// `llSendRemoteData` channel argument as the script passed it for kind 3
-    /// (`srdInfo.Channel`, `XmlRequest.cs` 92 — the raw text, which is the
+    /// (`srdInfo.Channel`, `XmlRequest.cs` 101 — the raw text, which is the
     /// method name when it is not a UUID, `XMLRPCModule.cs` 706-711). At most
     /// [`POST_KEY_BYTES`] bytes.
     pub channel: Vec<u8>,
@@ -276,12 +276,25 @@ pub struct RemoteDataPost {
 
 /// The cap on a posted `remote_data` event's channel and message-id bytes.
 /// Ferroan's own bound, not the pin's: the pin's pump passes both as strings
-/// with no cap (`XmlRequest.cs` 68-71, 92-93). Both are UUID text on every
-/// path that posts them — a channel key and a message id — and 64 is the cap
-/// the scene-call keys already ride under (`script.scene-key-bytes`,
-/// `crates/ferroan-scripting/src/scene.rs`); a kind-3 channel is the script's
-/// own argument and can be any text, but it is charged the chunk cap on the
-/// way in, so 64 refuses only what no pinned path produces.
+/// with no cap (`XmlRequest.cs` 79-80 and 101-102, every bare `XmlRequest.cs`
+/// citation in this file naming the Phlox pump the header above cites). A
+/// kind-1 or kind-2 channel and both message ids are UUID text on every path
+/// that posts them, and 64 is the cap the scene-call keys already ride under
+/// (`script.scene-key-bytes`, `crates/ferroan-scripting/src/scene.rs`). A
+/// kind-3 channel is the one slot that need not be a UUID: it is the script's
+/// own `llSendRemoteData` channel argument, the raw text the module puts on
+/// the wire as the method name when it is not a UUID (`XMLRPCModule.cs`
+/// 706-711), and the pin carries it at any length — the body takes it as a
+/// `string` and passes it on whole (`LSLSystemAPI.cs` 15511-15534, the call at
+/// 15525), `SendRemoteData` stores it in the request with no length test
+/// (`XMLRPCModule.cs` 383-400, the field at 637 and its assignment at 678),
+/// and the pump posts it back (`XmlRequest.cs` 101). Ferroan bounds the slot
+/// at this same 64 twice instead: the scene-call key reader refuses the
+/// argument past it and stops the script (`FERROAN_SCENE_KEY_BYTES`,
+/// `executor.cpp`, reported under `script.scene-key-bytes`), and this cap
+/// refuses the answer past it. A channel text over 64 bytes therefore runs at
+/// the pin and is refused here. That is a divergence, not a cap no pinned path
+/// reaches, and `docs/found/Q443.md` records it with its evidence.
 pub const POST_KEY_BYTES: usize = 64;
 
 /// The cap on a posted `remote_data` event's data bytes. Ferroan's own bound,

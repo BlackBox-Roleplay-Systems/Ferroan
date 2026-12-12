@@ -63,9 +63,13 @@ int ll_send_remote_data(lua_State *L) {
     // text — the compact bytes formatted as the engine's key-to-string cast
     // writes them, a string or LSL-mode key as they are — and the cap
     // refuses a key past it. The channel is the raw text on the wire — the
-    // method name when it is not a UUID (`XMLRPCModule.cs` 706-711) — so
-    // any text is admissible. The buffer is the trampoline's own and stays
-    // alive through the call.
+    // method name when it is not a UUID (`XMLRPCModule.cs` 706-711) — and the
+    // pin carries it at any length (`LSLSystemAPI.cs` 15511-15534 takes it as
+    // a `string`, `XMLRPCModule.cs` 383-400 stores it with no length test), so
+    // the cap is a Ferroan bound this call does not match: a channel text past
+    // `FERROAN_SCENE_KEY_BYTES` stops the script here where the pin sends it,
+    // the divergence `docs/found/Q443.md` records. The buffer is the
+    // trampoline's own and stays alive through the call.
     char channel_text[FERROAN_SCENE_KEY_BYTES + 1];
     const uint8_t *channel = scene_key(L, 1, &len, channel_text, sizeof(channel_text));
     args.text[0] = channel;
