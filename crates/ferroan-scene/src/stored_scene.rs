@@ -3327,10 +3327,17 @@ impl StoredScene {
     }
 
     /// A part's `LinkNum` (SceneObjectPart.cs 1204): the runtime part's own,
-    /// else the stored group's row for it. The link number never changes at
-    /// runtime, so the stored row answers for a part the runtime does not
-    /// hold; a part nowhere answers `None`, which [`Self::link_parts`] sorts
-    /// as the lowest — the position a group Ferroan builds never reaches.
+    /// else the stored group's row for it — the position the prepared part
+    /// carries. Admission builds the local-id index, the position and the
+    /// snapshot together from the same row and the group's array stays
+    /// immutable, so the position is the row's own and the lookup is the
+    /// media count's, not a scan: `link_parts` asks about every member of
+    /// every group, and the stored-only state is the steady one — the
+    /// runtime starts empty at region startup and only the rez and link
+    /// commits fill it. The link number never changes at runtime, so the
+    /// stored row answers for a part the runtime does not hold; a part
+    /// nowhere answers `None`, which [`Self::link_parts`] sorts as the
+    /// lowest — the position a group Ferroan builds never reaches.
     fn part_link_num(&self, local_id: u32) -> Option<i32> {
         {
             let runtime = self.runtime();
@@ -3341,11 +3348,7 @@ impl StoredScene {
         let &index = self.by_local_id.get(&local_id)?;
         let entry = self.parts.get(index)?;
         let group = self.groups.get(entry.group)?;
-        group
-            .parts
-            .iter()
-            .find(|part| part.local_id == local_id)
-            .map(|part| part.link_num)
+        group.parts.get(entry.part).map(|part| part.link_num)
     }
 
     /// `PartSitFlags` (LSLSystemAPI.cs 17034-17041): the stored NO_COLLIDE
@@ -7315,6 +7318,62 @@ mod link_runtime_tests {
         let mut live = member(scene, local_id);
         edit(&mut live.part);
         live
+    }
+
+    /// The cap-scale figure Q506's review pass asked for: `link_parts`
+    /// resolving a stored-only linkset at the `region.linkset-prims` cap —
+    /// the steady state every persisted group is in, the runtime starting
+    /// empty at region startup and only the rez and link commits filling it.
+    /// Both `llLinkParticleSystem(LINK_SET, …)` and `llGetLinkSitFlags(LINK_SET)`
+    /// delegate their selection to this one call; the positive row exercises
+    /// the position check `GetLinkNumPart` tries first. Run it under the
+    /// release profile, where the figure is honest:
+    ///
+    /// ```sh
+    /// cargo test -p ferroan-scene --release the_cap_scale -- --ignored --nocapture
+    /// ```
+    ///
+    /// It prints the elapsed times and asserts only the answers.
+    #[test]
+    #[ignore]
+    fn the_cap_scale_stored_link_set_lookup_times() {
+        const CAP: usize = 10_000;
+        let parts: Vec<ObjectPart> = (0..CAP)
+            .map(|index| {
+                let mut part = crate::xml::blank_part();
+                part.link_num = index as i32 + 1;
+                part
+            })
+            .collect();
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts,
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root = scene.groups[0].parts[0].local_id;
+        let start = std::time::Instant::now();
+        let selected = scene.link_parts(root, StoredScene::LINK_SET);
+        let link_set = start.elapsed();
+        assert_eq!(selected.len(), CAP, "the link set is every prim");
+        assert_eq!(selected[0], root, "the link order runs root first");
+        let start = std::time::Instant::now();
+        let one = scene.link_parts(root, 5_000);
+        let positive = start.elapsed();
+        assert_eq!(one.len(), 1, "the positive number selects one prim");
+        println!("link_parts(LINK_SET) over {CAP} stored-only prims: {link_set:?}");
+        println!("link_parts(5000)    over {CAP} stored-only prims: {positive:?}");
     }
 
     #[test]
