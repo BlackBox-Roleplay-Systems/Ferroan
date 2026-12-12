@@ -885,9 +885,9 @@ fn the_host_linkset_section_matches_the_phlox_recording() {
 // walks an empty order there and the `Offer::Full` emissions have nowhere to
 // go, so the replays compare stored fields and CRC counters only. This test
 // carries the viewer-facing half they cannot: one open viewer, the touch_sit
-// section's six label writes, and the feed between them and the wire. Both
+// section's five label writes, and the feed between them and the wire. Both
 // queues merge per part (`PropertyQueue` and `EntityUpdateQueue` key on the
-// local id), so the six writes leave one properties block and one full
+// local id), so the five writes leave one properties block and one full
 // update — the three touch writes' schedules — for the addressed part, and
 // the block carries the recording's own stored labels: what the pin's client
 // would receive, byte for byte.
@@ -937,7 +937,7 @@ fn an_open_viewer_hears_the_label_writes_and_the_scheduled_full_update() {
     assert_eq!(
         drained.objects.len(),
         1,
-        "the six label writes leave one merged properties reply"
+        "the five label writes leave one merged properties reply"
     );
     let mut reader = ferroan_protocol::Reader::new(&drained.objects[0]);
     let block = ferroan_protocol::msgs::object_properties::ObjectData::decode(&mut reader)
