@@ -167,7 +167,9 @@ internal static partial class Program
         Kf("empty_with_options", $"llSetKeyframedMotion({NoOptions}, {DataTranslation});"),
         // The bad frame lists. A list shorter than its stride gives zero
         // frames; a list of the wrong kinds gives the getters' defaults — a
-        // zero vector and a zero time (LSLList.cs 345-412) — which is what the
+        // zero vector and a zero rotation (LSLList.cs 345-389) — while each
+        // frame's time still reads the float at the stride's own offset, so
+        // these two frames are 2000 ms and 4000 ms and not zero — which is what the
         // pin's frame list looks like when the script passes floats where
         // vectors belong.
         Kf("frames_shorter_than_stride", $"llSetKeyframedMotion([<1,0,0>], {DataTranslation});"),

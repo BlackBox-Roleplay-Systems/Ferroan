@@ -351,21 +351,27 @@ fn keyframed_value(words: &[&str], what: &str) -> String {
 }
 
 /// The play mode, named by the engine's own `PlayMode` (`KeyframeMotion.cs`
-/// 174-180), which is what the recorder writes.
+/// 174-180), which is what the recorder writes. The numbers are the pin's own
+/// literals and not `crate::keyframe`'s constants: those are what the handler
+/// under test writes, so decoding with them would make the compare tautological
+/// and a swapped mapping would pass. `keyframe::tests::the_engine_numbers_are_the_pins_own`
+/// ties the constants to these same literals.
 fn keyframed_play_mode(words: &[&str]) -> i32 {
     match keyframed_value(words, "mode").as_str() {
-        "Forward" => crate::keyframe::PLAY_FORWARD,
-        "Reverse" => crate::keyframe::PLAY_REVERSE,
-        "Loop" => crate::keyframe::PLAY_LOOP,
-        "PingPong" => crate::keyframe::PLAY_PING_PONG,
+        "Forward" => 0,
+        "Reverse" => 1,
+        "Loop" => 2,
+        "PingPong" => 3,
         other => panic!("a mode line is not a PlayMode name: {other}"),
     }
 }
 
 /// The data format, named by the engine's `DataFormat` composite
-/// (`KeyframeMotion.cs` 183-187): one name per set bit, ascending, and `0` for
-/// none. Summed rather than ordered, so a runtime that named them the other way
-/// round still reads as the same flags.
+/// (`KeyframeMotion.cs` 183-187, `Rotation = 1` and `Translation = 2`): one
+/// name per set bit, ascending, and `0` for none. Summed rather than ordered, so
+/// a runtime that named them the other way round still reads as the same flags.
+/// The numbers are the pin's literals for the reason `keyframed_play_mode`
+/// gives.
 fn keyframed_data_format(words: &[&str]) -> i32 {
     let text = keyframed_value(words, "data");
     if let Ok(value) = text.parse::<i32>() {
@@ -376,8 +382,8 @@ fn keyframed_data_format(words: &[&str]) -> i32 {
     for name in text.split(',') {
         let name = name.trim();
         flags |= match name {
-            "Rotation" => crate::keyframe::FORMAT_ROTATION,
-            "Translation" => crate::keyframe::FORMAT_TRANSLATION,
+            "Rotation" => 1,
+            "Translation" => 2,
             other => panic!("a data line names no DataFormat flag: {other}"),
         };
     }
@@ -816,27 +822,13 @@ fn the_linkset_section_matches_the_phlox_recording() {
     }
 }
 
-/// The root rule on the call itself, the bridge's own shape: a scene call whose
-/// owner is a linkset member leaves the member's motion alone and does not
-/// touch the root's, which is the part the pin's `RootPart` check protects, and
-/// answers the pin's null-host `Void`. The recording's linkset section shows the
-/// same rule through a script, but not the shout the pin sends with it.
-#[test]
-fn a_child_prim_carries_no_motion() {
-    let child = Uuid::from_u128(KEYFRAMED_CHILD_UUID);
-    let root = Uuid::from_u128(KEYFRAMED_ROOT_MEMBER);
-    let mut root_part = keyframed_part(root, 0, 0);
-    root_part.link_num = 1;
-    let mut child_part = keyframed_part(child, 0, 0);
-    child_part.link_num = 2;
-    let frame = keyframed_frame(vec![root_part, child_part]);
-    let child_local = frame
-        .objects
-        .local_id_of_uuid(child)
-        .expect("the child is live");
+/// One `llSetKeyframedMotion` scene call owned by `local`, answered by the
+/// frame, carrying the two lists the pin's own test builds
+/// (`VehicleMassKeyframeTests.cs` 142-145).
+fn keyframed_call(frame: &TerrainFrame, local: u32) -> SceneAnswer {
     let call = SceneCall {
         func: ferroan_scripting::scene_ids::SCENE_SET_KEYFRAMED_MOTION,
-        owner: ferroan_scripting::SceneOwner::Local(child_local as u64),
+        owner: ferroan_scripting::SceneOwner::Local(local as u64),
         args: ferroan_scripting::SceneArgs {
             lists: vec![
                 vec![
@@ -855,9 +847,54 @@ fn a_child_prim_carries_no_motion() {
     frame
         .request(Request::ScriptScene { call, reply: tx })
         .unwrap();
-    let answer = rx.recv_timeout(KEYFRAMED_WAIT).expect("the frame answered");
+    rx.recv_timeout(KEYFRAMED_WAIT).expect("the frame answered")
+}
+
+/// The root rule on the call itself, the bridge's own shape: a scene call whose
+/// owner is a linkset member leaves the member's motion alone, does not touch
+/// the root's, and answers the pin's null-host `Void`. The recording's linkset
+/// section shows the same rule through a script, but not the shout the pin
+/// sends with it.
+#[test]
+fn a_child_prim_carries_no_motion_and_leaves_the_root_alone() {
+    let child = Uuid::from_u128(KEYFRAMED_CHILD_UUID);
+    let root = Uuid::from_u128(KEYFRAMED_ROOT_MEMBER);
+    let mut root_part = keyframed_part(root, 0, 0);
+    root_part.link_num = 1;
+    let mut child_part = keyframed_part(child, 0, 0);
+    child_part.link_num = 2;
+    let frame = keyframed_frame(vec![root_part, child_part]);
+    let child_local = frame
+        .objects
+        .local_id_of_uuid(child)
+        .expect("the child is live");
+    let root_local = frame
+        .objects
+        .local_id_of_uuid(root)
+        .expect("the root is live");
+
+    // Seed the root with a motion of its own before the child calls. Reading
+    // the child alone proves nothing about the root: a handler that resolved
+    // the owner to the group root — exactly the mistake the pin's
+    // `RootPart != m_host` guard (2684-2688) prevents — would set the motion on
+    // the root and leave the child at none, which is the state the child alone
+    // reads as the rule holding.
     assert_eq!(
-        answer,
+        keyframed_call(&frame, root_local),
+        SceneAnswer::Value(SceneValue::Void),
+        "the root's seeding call"
+    );
+    let seeded = frame
+        .part_keyframe(root_local)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let Some(seeded) = seeded else {
+        panic!("the root's seeding call left no motion");
+    };
+
+    assert_eq!(
+        keyframed_call(&frame, child_local),
         SceneAnswer::Value(SceneValue::Void),
         "the child call's answer"
     );
@@ -867,4 +904,15 @@ fn a_child_prim_carries_no_motion() {
         .blocking_wait()
         .unwrap();
     assert!(motion.is_none(), "a child prim carries a keyframed motion");
+
+    let after = frame
+        .part_keyframe(root_local)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert_eq!(
+        after,
+        Some(seeded),
+        "the child call moved the motion the root carries"
+    );
 }

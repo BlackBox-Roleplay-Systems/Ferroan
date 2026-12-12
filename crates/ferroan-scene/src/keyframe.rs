@@ -33,8 +33,10 @@
 //! a zero float or a zero integer (`LSLList.cs` 347-350, 370-373, 393-396,
 //! 416-419), so a bad frame list builds frames of defaults and the body's bare
 //! catch (2778-2781) has nothing to catch. That is why a frame list of floats
-//! where vectors belong records zero-time frames at the origin and not a
-//! refusal.
+//! where vectors belong builds frames of default positions and rotations and
+//! not a refusal — while each frame's time still comes from the float element
+//! the stride lands on, so `[1.0, 2.0, 3.0, 4.0]` at a translation stride
+//! records 2000 ms and 4000 ms and not zeros.
 //!
 //! One divergence is recorded in `docs/found/Q470.md` rather than closed here.
 //! Every getter parses a string element: a vector through Halcyon's
@@ -419,7 +421,9 @@ mod tests {
 
     #[test]
     fn a_frame_list_of_the_wrong_kinds_builds_the_getters_defaults() {
-        // Floats where vectors belong: a zero vector, a zero time.
+        // Floats where vectors belong: the position is the getter's zero
+        // vector, and the time still reads the float at the stride's own
+        // offset, so the frames are not zero-timed.
         let frames: Vec<ListValue> = [1.0f32, 2.0, 3.0, 4.0]
             .iter()
             .copied()
@@ -436,6 +440,27 @@ mod tests {
         assert_eq!(keyframes[0].position, Some([0.0; 3]));
         assert_eq!(keyframes[0].time_ms, 2000);
         assert_eq!(keyframes[1].time_ms, 4000);
+    }
+
+    /// The engine's own numbers, asserted against the literals the pin prints
+    /// (`KeyframeMotion.cs` 174-187) and not against each other. Every other
+    /// test in this module compares the port against the constants above, so a
+    /// swapped `PLAY_LOOP` and `PLAY_REVERSE`, or a wrong `FORMAT_*`, would
+    /// leave all of them green; this one is the only place the numbers are
+    /// pinned to the pin.
+    #[test]
+    fn the_engine_numbers_are_the_pins_own() {
+        assert_eq!(PLAY_FORWARD, 0);
+        assert_eq!(PLAY_REVERSE, 1);
+        assert_eq!(PLAY_LOOP, 2);
+        assert_eq!(PLAY_PING_PONG, 3);
+        assert_eq!(FORMAT_ROTATION, 1);
+        assert_eq!(FORMAT_TRANSLATION, 2);
+        assert_eq!(KFM_CMD_PLAY, 0);
+        assert_eq!(KFM_CMD_STOP, 1);
+        assert_eq!(KFM_CMD_PAUSE, 2);
+        assert_eq!(DEFAULT_DATA, 3);
+        assert_eq!(DEFAULT_MODE, 0);
     }
 
     #[test]
