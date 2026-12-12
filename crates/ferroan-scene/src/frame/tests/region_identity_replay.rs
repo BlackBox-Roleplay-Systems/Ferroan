@@ -620,9 +620,11 @@ fn section_frame(
             }
         }
     }
-    let mut model = crate::region_info::RegionInfoModel::default();
-    model.sim_name = region_name.to_owned();
-    model.settings = settings;
+    let model = crate::region_info::RegionInfoModel {
+        sim_name: region_name.to_owned(),
+        settings,
+        ..Default::default()
+    };
 
     let parcels = if section.parcels.is_empty() {
         None
