@@ -58,6 +58,8 @@ default
         llSay(0, "keys_textures_not_full_perm " + L(osGetInventoryItemKeys(0)));
         llSay(0, "keys_objects " + L(osGetInventoryItemKeys(6)));
         llSay(0, "keys_no_such_type " + L(osGetInventoryItemKeys(99)));
+        llSay(0, "keys_all_types " + L(llDeleteSubList(osGetInventoryItemKeys(-1), llGetListLength(osGetInventoryItemKeys(-1)) - 1, llGetListLength(osGetInventoryItemKeys(-1)) - 1)));
+        llSay(0, "keys_all_types_count " + (string)(llGetListLength(osGetInventoryItemKeys(-1))));
         llSay(0, "names_order_is_the_equality " + (string)(osGetInventoryNames(7) == ["zeta", "blank", "split"]));
         llSay(0, "keys_order_is_the_equality " + (string)(osGetInventoryItemKeys(7) == ["00000000-0000-0000-0000-0000005350d1", "00000000-0000-0000-0000-000000535003", "00000000-0000-0000-0000-000000535004"]));
     }

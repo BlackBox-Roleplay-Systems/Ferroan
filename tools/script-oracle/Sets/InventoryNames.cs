@@ -96,7 +96,10 @@ internal static partial class Program
     // The item ids, the two owners and the asset ids, all distinct and all
     // fixed: the recording must not carry a value that moves between runs, and
     // `RezScriptInto` gives the script item a random id of its own, which no
-    // case below asks for.
+    // case below asks for by value. One case does reach that row — the keys
+    // getter's all-types arm carries it, as the names getter's does — and it
+    // drops the row by index and carries its number, so neither case writes the
+    // random value into the fixture and `verify` still compares byte for byte.
     //
     // `ZetaId` carries hex letters and the rest of the item ids do not. That is
     // deliberate: the uppercase spelling below is `ZetaId` upper-cased, and an
@@ -297,6 +300,24 @@ internal static partial class Program
         ("keys_textures_not_full_perm", "L(osGetInventoryItemKeys(0))"),
         ("keys_objects", "L(osGetInventoryItemKeys(6))"),
         ("keys_no_such_type", "L(osGetInventoryItemKeys(99))"),
+        // The keys getter's all-types arm, which `names_all_types` above also
+        // carries and no typed case reaches. Without it an implementation that
+        // dropped `|| type == -1` from the keys getter would match every case
+        // in the tree, because the filter's other arm answers the four typed
+        // cases and the gone part's `-1` returns before the filter runs. The
+        // list is one longer than the five seeded ids it carries: the harness
+        // appends the script's own row after them and that row is
+        // full-permission, `TaskInventoryHelpers.AddScript` 136-153 setting no
+        // permission column and so taking `TaskInventoryItem`'s full-mask
+        // default at line 40. Its id is `UUID.Random()` per run
+        // (`SchedulerHarness.RezScriptInto` 313-314), so the two cases below
+        // drop it by index and carry its number instead: every element the pin
+        // answers, in the pin's order, and the count of them. An implementation
+        // without the all-types arm answers `[]` and `0`.
+        ("keys_all_types", "L(llDeleteSubList(osGetInventoryItemKeys(-1), "
+            + "llGetListLength(osGetInventoryItemKeys(-1)) - 1, "
+            + "llGetListLength(osGetInventoryItemKeys(-1)) - 1))"),
+        ("keys_all_types_count", "(string)(llGetListLength(osGetInventoryItemKeys(-1)))"),
         ("names_order_is_the_equality", "(string)(osGetInventoryNames(7) == [\"zeta\", \"blank\", \"split\"])"),
         ("keys_order_is_the_equality", "(string)(osGetInventoryItemKeys(7) == [\"" + ZetaText + "\", \""
             + BlankId + "\", \"" + SplitId + "\"])"),
