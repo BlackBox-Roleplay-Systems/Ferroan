@@ -1837,6 +1837,15 @@ mod tests {
         server.set("YEngine", "AllowGodFunctions", "true");
         server.set("InWorldz.Phlox", "AllowGodFunctions", "perhaps");
         assert!(read(&server).is_err());
+        // The key lives in the engine's two sections and nowhere else: a
+        // read that also picked it up from an unrelated section would pass
+        // every case above and fail here, both engine sections refusing and
+        // `[Startup]` answering true. The pin reads the two sections and
+        // nothing third (`PhloxEngine.cs` 294-298).
+        server.set("YEngine", "AllowGodFunctions", "false");
+        server.set("InWorldz.Phlox", "AllowGodFunctions", "false");
+        server.set("Startup", "AllowGodFunctions", "true");
+        assert!(!read(&server).unwrap().allow_god_functions);
     }
 
     #[test]
