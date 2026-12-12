@@ -1919,6 +1919,24 @@ mod tests {
     /// unit and becomes exactly one U+FFFD in the text the engine matches —
     /// the count the engine indexes by and the count `units` gave stay the
     /// same, which a lossy UTF-8 read would not (docs/found/Q347.md).
+    ///
+    /// The asserted bytes are Ferroan's own conversion, **not a pin capture**,
+    /// and no recording can make them one. The pin's `llChar` — the only
+    /// mechanism `fixtures/script-oracle/regex-answers.lsl` has for spelling a
+    /// character — runs `char.ConvertFromUtf32` (`LSLSystemAPI.cs`
+    /// 16027-16034), which refuses every surrogate code point: measured on
+    /// .NET 10.0.15, the runtime the pin's assemblies carry, 0xD800, 0xDBFF,
+    /// 0xDC00 and 0xDFFF each answer `string.Empty`, while 0xE000 and 0x200B
+    /// answer one character and 0x1F600 answers a surrogate pair. The
+    /// recording channel would flatten the answer even if a script could hold
+    /// one: `tools/script-oracle/Program.cs` 346, 351, 391 and 394 encode the
+    /// script and every say with `Encoding.UTF8.GetBytes`, which on that
+    /// runtime writes `61 EF BF BD 62` for `a` U+D800 `b` and throws under a
+    /// strict encoder, so a recording answers U+FFFD for either reading and
+    /// can never show the three-byte form. What this test decides is the count
+    /// and not the bytes: it would still pass if the pin wrote the three-byte
+    /// form, and it goes red if the conversion stops being one unit in and one
+    /// U+FFFD out.
     #[test]
     fn a_lone_surrogate_reads_as_one_replacement_character() {
         // The three-byte form `strings::bytes` writes for a lone surrogate.
@@ -1926,6 +1944,7 @@ mod tests {
         assert_eq!(units(src), vec![0x61, 0xD800, 0x62]);
         let call = os_match_string(src, b"a.b", 0);
         let captured = list(call);
+        // Ferroan's own conversion and not a pin capture: see the doc above.
         assert_eq!(
             captured,
             vec![entry("a\u{FFFD}b"), index(0)],
