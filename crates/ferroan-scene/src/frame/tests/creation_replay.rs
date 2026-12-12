@@ -727,6 +727,147 @@ fn the_creation_recording_is_what_the_row_names() {
     }
 }
 
+// ── Every figure the recording carries ───────────────────────────────────────
+
+/// One `status` record's fields, in the order the pin writes them
+/// (`SchedulerHarness.StatusOf`): `Found`, `RunState`, `Enabled`,
+/// `GeneralEnable`, `LocalDisable`, `queued` and `terminated`. The terminated
+/// text carries spaces of its own, so it is split off before the rest is split
+/// on the space between fields.
+fn status_fields(status: &str) -> Vec<(&str, &str)> {
+    let (head, terminated) = status
+        .split_once(" terminated=")
+        .unwrap_or_else(|| panic!("the status record carries no terminated field: {status}"));
+    let mut fields: Vec<(&str, &str)> = head
+        .split(' ')
+        .map(|word| {
+            let (name, value) = word
+                .split_once('=')
+                .unwrap_or_else(|| panic!("the status field {word} has no ="));
+            (name, value)
+        })
+        .collect();
+    fields.push(("terminated", terminated));
+    fields
+}
+
+/// The whole run record of all five sections: every field of the `status` line,
+/// and the `state`, `on-run-queue` and `queue` lines beside it. `assert_stop`
+/// reads two of the status record's seven fields and the stopped sections'
+/// `state` is read nowhere, so a figure the C# side recorded and Ferroan never
+/// answered to would pass — the review rule's "keep every return value the C#
+/// side records". The wall-clock section records no `status` and no
+/// `on-run-queue` line, because a run that answers is not stopped and the
+/// harness writes those two for a stop alone; that absence is asserted rather
+/// than assumed, so a section that grew one cannot slip past unread.
+#[test]
+fn every_recorded_run_figure_is_compared() {
+    let recording = creation_recording();
+
+    let running: Vec<(&str, &str)> = vec![
+        ("Found", "True"),
+        ("RunState", "Waiting"),
+        ("Enabled", "True"),
+        ("GeneralEnable", "True"),
+        ("LocalDisable", "None"),
+        ("queued", "0"),
+        ("terminated", "-"),
+    ];
+    for name in ["stamps", "nostamps"] {
+        let section = recording.section(name);
+        let status = section
+            .status
+            .as_deref()
+            .unwrap_or_else(|| panic!("the {name} section records no status"));
+        assert_eq!(
+            status_fields(status),
+            running,
+            "the {name} section's status record is not what a running script leaves: {status}"
+        );
+        assert_eq!(
+            section.state.as_deref(),
+            Some("Waiting"),
+            "the {name} section's state is not the pin's"
+        );
+        assert_eq!(
+            section.on_run_queue.as_deref(),
+            Some("false"),
+            "the {name} section's run-queue line is not the pin's"
+        );
+        assert_eq!(
+            section.queue,
+            Some(0),
+            "the {name} section left events queued"
+        );
+    }
+
+    let stopped: Vec<(&str, &str)> = vec![
+        ("Found", "True"),
+        ("RunState", "Killed"),
+        ("Enabled", "False"),
+        ("GeneralEnable", "False"),
+        ("LocalDisable", "None"),
+        ("queued", "0"),
+    ];
+    for (name, terminated) in [
+        ("default", CREATION_SHIPPED_REFUSAL),
+        (
+            "allow-line",
+            "OSSL Permission Error: osLoadedCreationDate disabled in region configuration",
+        ),
+    ] {
+        let section = recording.section(name);
+        let status = section
+            .status
+            .as_deref()
+            .unwrap_or_else(|| panic!("the {name} section records no status"));
+        let mut want = stopped.clone();
+        want.push(("terminated", terminated));
+        assert_eq!(
+            status_fields(status),
+            want,
+            "the {name} section's status record is not what the gate's stop leaves: {status}"
+        );
+        assert_eq!(
+            section.state.as_deref(),
+            Some("Killed"),
+            "the {name} section's state is not the pin's"
+        );
+        assert_eq!(
+            section.on_run_queue.as_deref(),
+            Some("false"),
+            "the {name} section's run-queue line is not the pin's"
+        );
+        assert_eq!(
+            section.queue,
+            Some(0),
+            "the {name} section left events queued"
+        );
+    }
+
+    let wall = recording.section("wallclock");
+    assert!(
+        wall.status.is_none(),
+        "the wall-clock section records a status: {:?}",
+        wall.status
+    );
+    assert!(
+        wall.on_run_queue.is_none(),
+        "the wall-clock section records a run-queue line: {:?}",
+        wall.on_run_queue
+    );
+    assert_eq!(
+        wall.state.as_deref(),
+        Some("Waiting"),
+        "the wall-clock section's state is not the pin's"
+    );
+    assert_eq!(
+        wall.queue,
+        Some(0),
+        "the wall-clock section left events queued"
+    );
+}
+
 // ── The gate ─────────────────────────────────────────────────────────────────
 
 /// The shipped stance: no `[OSSL]` key, so the gate's own maximum is `VeryLow`
