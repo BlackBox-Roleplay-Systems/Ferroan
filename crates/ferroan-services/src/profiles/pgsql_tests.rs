@@ -301,8 +301,7 @@ async fn assert_no_foreign_rows(raw: &sqlx::postgres::PgPool) {
             .await
             .unwrap_or_else(|error| panic!("count foreign {table}: {error}"));
         assert_eq!(
-            foreign,
-            0,
+            foreign, 0,
             "{table} holds {foreign} row(s) whose {column} is outside the 34c00000- and \
              534c0000- families. The three upserts' UPDATE carries no WHERE, so a write \
              here would re-key or refuse over them; clear them, or move this run to a \
@@ -343,15 +342,7 @@ async fn seed_classified(
          snapshotuuid, simname, posglobal, parcelname, classifiedflags, priceforlisting) \
          VALUES ($1::uuid, $2::uuid, 1700000000, 1700604800, $3, $4, $5, $6::uuid, 0, \
          $7::uuid, 'seedsim', '<0,0,0>', 'Unknown', 0, 0)",
-        &[
-            id,
-            creator,
-            category,
-            name,
-            description,
-            PARCEL,
-            SNAPSHOT,
-        ],
+        &[id, creator, category, name, description, PARCEL, SNAPSHOT],
     )
     .await;
 }
@@ -391,7 +382,13 @@ async fn seed_note(raw: &sqlx::postgres::PgPool, user: &str, target: &str, notes
 }
 
 /// One `usersettings` row, which nothing on this backend's read path creates.
-async fn seed_settings(raw: &sqlx::postgres::PgPool, user: &str, im: bool, visible: bool, email: &str) {
+async fn seed_settings(
+    raw: &sqlx::postgres::PgPool,
+    user: &str,
+    im: bool,
+    visible: bool,
+    email: &str,
+) {
     seed(
         raw,
         "INSERT INTO usersettings (useruuid, imviaemail, visible, email) \
@@ -753,8 +750,8 @@ fn member(value: &Value, key: &str) -> Value {
     let text = value.as_str().unwrap_or_else(|| {
         panic!("the write recorded {key} as JSON text, not as anything else: {value}")
     });
-    let parsed: Value =
-        serde_json::from_str(text).unwrap_or_else(|error| panic!("the recorded members {text}: {error}"));
+    let parsed: Value = serde_json::from_str(text)
+        .unwrap_or_else(|error| panic!("the recorded members {text}: {error}"));
     parsed[key].clone()
 }
 
@@ -994,7 +991,12 @@ async fn read_all(store: &ProfilesStore, body: &Value) -> Value {
             let mut notes = UserProfileNotes::new(user_id, uuid(target));
             let found = store.get_avatar_notes(&mut notes).await.unwrap();
             out.insert(
-                if key == "target" { "notes" } else { "notes_two" }.to_string(),
+                if key == "target" {
+                    "notes"
+                } else {
+                    "notes_two"
+                }
+                .to_string(),
                 json!({ "found": found, "fields": note_fields(&notes) }),
             );
         }
@@ -1160,7 +1162,10 @@ fn assert_clocks(dump: &Value, what: &str) {
     assert_eq!(rows.len(), 1, "{what}: the one ad is stored");
     let row = &rows[0];
     let id = cell_text(&row["classifieduuid"]).unwrap_or_else(|| panic!("{what}: {row}"));
-    assert_eq!(id, AD_ONE, "{what}: the stored ad is the one the script wrote");
+    assert_eq!(
+        id, AD_ONE,
+        "{what}: the stored ad is the one the script wrote"
+    );
     let created = row["creationdate"].as_i64().unwrap();
     let expires = row["expirationdate"].as_i64().unwrap();
     assert!(
@@ -1188,7 +1193,11 @@ fn assert_clocks(dump: &Value, what: &str) {
 #[tokio::test]
 async fn profiles_pgsql_cross_read() {
     let oracle = std::env::var("FERROAN_PROFILES_ORACLE").unwrap_or_default();
-    if std::env::var("FERROAN_PROFILES_POSTGRES_CROSS").ok().as_deref() != Some("1") {
+    if std::env::var("FERROAN_PROFILES_POSTGRES_CROSS")
+        .ok()
+        .as_deref()
+        != Some("1")
+    {
         eprintln!(
             "FERROAN_PROFILES_POSTGRES_CROSS is unset; the PostgreSQL profiles cross-read \
              was not run"
@@ -1220,7 +1229,11 @@ async fn profiles_pgsql_cross_read() {
     the_rekey_and_the_refusal(&oracle, &raw).await;
 
     cleanup(&raw).await;
-    assert_eq!(counts(&raw).await, before, "the shared server is left as found");
+    assert_eq!(
+        counts(&raw).await,
+        before,
+        "the shared server is left as found"
+    );
 }
 
 /// The plugin writes one database state and the Rust store another, and Npgsql
@@ -1267,7 +1280,13 @@ async fn write_parity(oracle: &str, raw: &sqlx::postgres::PgPool) {
         "and pickuuid as a Guid, so the listing adds OSD.FromUUID at 330"
     );
     assert_eq!(
-        cell_clr(&plugin_dump, "classifieds", "creatoruuid", C, "classifieduuid"),
+        cell_clr(
+            &plugin_dump,
+            "classifieds",
+            "creatoruuid",
+            C,
+            "classifieduuid"
+        ),
         "System.Guid",
         "as does classifieds' key"
     );
@@ -1601,7 +1620,11 @@ async fn the_stored_email_lower_cased(oracle: &str, raw: &sqlx::postgres::PgPool
     // The plugin writes, and Npgsql dumps the row it left.
     cleanup(raw).await;
     seed_settings(raw, C, false, true, L_SEEDED).await;
-    let plugin = pin(oracle, "store", &json!({ "preferences": preferences_json() }));
+    let plugin = pin(
+        oracle,
+        "store",
+        &json!({ "preferences": preferences_json() }),
+    );
     assert_eq!(
         plugin["preferences_updated"],
         json!(true),
@@ -1651,7 +1674,10 @@ async fn the_stored_email_lower_cased(oracle: &str, raw: &sqlx::postgres::PgPool
         .await
         .unwrap();
     store.close().await;
-    assert!(rust_written, "the Rust write over the same row answers true");
+    assert!(
+        rust_written,
+        "the Rust write over the same row answers true"
+    );
     assert!(rust_found, "and the Rust read answers true");
     assert_eq!(result, "", "with no message");
     assert_eq!(
@@ -1666,7 +1692,11 @@ async fn the_stored_email_lower_cased(oracle: &str, raw: &sqlx::postgres::PgPool
     // miss path and inserts the `userprofile` row for `C`, so no dump is compared
     // after it and the next phase cleans up before it writes.
     let hit = pin(oracle, "get", &json!({ "user": C }));
-    assert_eq!(hit["preferences"]["result"], json!(""), "a hit writes no message");
+    assert_eq!(
+        hit["preferences"]["result"],
+        json!(""),
+        "a hit writes no message"
+    );
     assert_same_view(
         &hit["preferences"],
         &json!({
@@ -1872,16 +1902,24 @@ async fn the_rekey_and_the_refusal(oracle: &str, raw: &sqlx::postgres::PgPool) {
         // connection string's `Include Error Detail` key, so it is not one string
         // to carry. Either way nothing is written, which is what the counts say.
         match &rust_two {
-            Ok(value) => assert!(!value, "{table}: the Rust write over two rows answered true"),
+            Ok(value) => assert!(
+                !value,
+                "{table}: the Rust write over two rows answered true"
+            ),
             Err(StoreError::Db(_)) => {}
             other => panic!("{table}: the Rust write over two rows answered {other:?}"),
         }
         assert_eq!(
-            counts(raw).await, seeded,
+            counts(raw).await,
+            seeded,
             "{table}: a refused write changed no count"
         );
         let refused_dump = pin(oracle, "dump", &owned_body());
-        assert_eq!(rows_of(&refused_dump, table), 2, "{table} still holds both rows");
+        assert_eq!(
+            rows_of(&refused_dump, table),
+            2,
+            "{table} still holds both rows"
+        );
         for id in phase_seeded_ids(table) {
             let row = dump_row(&refused_dump, table, phase_id_column(table), id);
             assert_eq!(
@@ -2125,7 +2163,15 @@ async fn profiles_pgsql_single_row_bounds_refuse() {
     seed_note(&raw, B_CREATOR, B_NOTE, &oversize).await;
     seed_note(&raw, B_CREATOR, B_NOTE_OK, "ordinary note").await;
     seed_pick(&raw, B_PICK, B_CREATOR, "oversized pick", &oversize, None).await;
-    seed_pick(&raw, B_PICK_OK, B_CREATOR, "ordinary pick", "ordinary", None).await;
+    seed_pick(
+        &raw,
+        B_PICK_OK,
+        B_CREATOR,
+        "ordinary pick",
+        "ordinary",
+        None,
+    )
+    .await;
     seed_profile(&raw, B_PROFILE, &oversize).await;
     seed_profile(&raw, B_PROFILE_OK, "ordinary about").await;
 
@@ -2165,7 +2211,10 @@ async fn profiles_pgsql_single_row_bounds_refuse() {
         .get_avatar_notes(&mut notes)
         .await
         .expect_err("a note past the text bound is refused, not truncated");
-    assert!(matches!(error, StoreError::RowBytes), "the note refusal names the text bound: {error}");
+    assert!(
+        matches!(error, StoreError::RowBytes),
+        "the note refusal names the text bound: {error}"
+    );
 
     let mut ordinary_notes = UserProfileNotes::new(uuid(B_CREATOR), uuid(B_NOTE_OK));
     assert!(
@@ -2238,5 +2287,9 @@ async fn profiles_pgsql_single_row_bounds_refuse() {
     );
 
     cleanup(&raw).await;
-    assert_eq!(counts(&raw).await, before, "the shared server is left as found");
+    assert_eq!(
+        counts(&raw).await,
+        before,
+        "the shared server is left as found"
+    );
 }

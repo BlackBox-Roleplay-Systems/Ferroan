@@ -133,8 +133,8 @@
 //! plugin's declared widths made it dead. `docs/LIMITS.md` carries the split.
 
 use futures_util::TryStreamExt;
-use sqlx::postgres::{PgPool, PgRow};
 use sqlx::Row;
+use sqlx::postgres::{PgPool, PgRow};
 use uuid::Uuid;
 
 use super::convert::{Cast, Cell, dotnet_bool_try_parse, dotnet_uuid_try_parse};
@@ -907,8 +907,9 @@ async fn collect_image_assets(
     }
 
     // 843-860: userprofile, both images raw at 855-856.
-    let profile =
-        format!("SELECT \"profileImage\", \"profileFirstImage\" FROM {USERPROFILE} WHERE useruuid = $1");
+    let profile = format!(
+        "SELECT \"profileImage\", \"profileFirstImage\" FROM {USERPROFILE} WHERE useruuid = $1"
+    );
     if let Some(row) = sqlx::query(&profile).bind(id).fetch_optional(pool).await? {
         guard.row()?;
         let image = uuid_column(&row, "profileImage")?.to_string();
