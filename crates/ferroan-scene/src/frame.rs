@@ -85,7 +85,11 @@ use ferroan_physics::{
     console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
-use ferroan_scripting::scene_ids::{SCENE_GET_SCALE, SCENE_SET_SCALE};
+use ferroan_scripting::scene_ids::{
+    SCENE_GET_ALPHA, SCENE_GET_COLOUR, SCENE_GET_LINK_NUMBER_OF_SIDES, SCENE_GET_NUMBER_OF_SIDES,
+    SCENE_GET_SCALE, SCENE_SET_ALPHA, SCENE_SET_COLOUR, SCENE_SET_LINK_ALPHA,
+    SCENE_SET_LINK_COLOUR, SCENE_SET_SCALE,
+};
 use ferroan_scripting::{
     EngineLayout, EngineThrottles, ExecError, HostSay, OsslGate, RegionClock, RegionSink, RezError,
     RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
@@ -6258,6 +6262,18 @@ fn may_wait_for(caller: ThreadId, script: Option<ThreadId>) -> bool {
     script.is_none_or(|thread| caller != thread)
 }
 
+/// What a script's colour or alpha call asks one part's texture entry to do
+/// (Q499): the pin's `SetColor` (`LSLSystemAPI.cs` 7254-7263 at Pin10
+/// 7dbaf74dd6, into `SceneObjectPart.SetFaceColorAlpha` with a null alpha) and
+/// its `SetAlpha` (7266-7299). The two link forms run the same pair over the
+/// parts their link number selects, one part at a time, as the pin's loops do.
+enum TextureRule {
+    /// `SetColor(part, colour, face)`.
+    Colour { colour: [f32; 3], face: i32 },
+    /// `SetAlpha(part, alpha, face)`.
+    Alpha { alpha: f32, face: i32 },
+}
+
 impl Scene {
     /// `ScenePresence.checkCameraCollision` (`ScenePresence.cs` 2640–2685)
     /// for one root agent after an `AgentUpdate`. A reset goes straight to
@@ -8205,6 +8221,14 @@ impl Scene {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
+            SCENE_GET_COLOUR => self.scene_get_colour(call),
+            SCENE_SET_COLOUR => self.scene_set_colour(call),
+            SCENE_GET_ALPHA => self.scene_get_alpha(call),
+            SCENE_SET_ALPHA => self.scene_set_alpha(call),
+            SCENE_SET_LINK_COLOUR => self.scene_set_link_colour(call),
+            SCENE_SET_LINK_ALPHA => self.scene_set_link_alpha(call),
+            SCENE_GET_NUMBER_OF_SIDES => self.scene_get_number_of_sides(call),
+            SCENE_GET_LINK_NUMBER_OF_SIDES => self.scene_get_link_number_of_sides(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -8286,6 +8310,220 @@ impl Scene {
         );
         self.offer_edit(&applied.offers);
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    // ── The colour and alpha calls of the G12.5 row (Q499) ───────────────────
+    //
+    // The pin's bodies are cited per handler. Every one of them reads or
+    // writes the part the script belongs to, resolved here against the stored
+    // scene as `scene_get_scale` resolves it, and the gone part answers what
+    // the pin's null host answers: a zero colour, a zero alpha, a zero side
+    // count, and nothing at all for a write.
+
+    /// `llGetColor` (Q499): `ColorOf(m_host, face)` (`LSLSystemAPI.cs` 9485 at
+    /// Pin10 7dbaf74dd6, the helper at 9488-9513). A gone part and a part with
+    /// no texture entry answer <0, 0, 0> as the pin's null part and null entry
+    /// do; ALL_SIDES averages every face's RGB over the side count in float
+    /// accumulation order and answers zero when the count is not positive; a
+    /// face inside [0, sides) answers that face; any other face answers zero.
+    fn scene_get_colour(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Vector([0.0, 0.0, 0.0]));
+        };
+        let Some((sides, entry)) = self.objects.part_texture(local_id) else {
+            return SceneAnswer::Value(SceneValue::Vector([0.0, 0.0, 0.0]));
+        };
+        let Some(face) = call.args.ints.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its face is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llGetColor arrived without its face".into());
+        };
+        SceneAnswer::Value(SceneValue::Vector(crate::prim_appearance::colour_of(
+            &entry, sides, *face,
+        )))
+    }
+
+    /// `llGetAlpha` (Q499): `GetAlpha(m_host, face)` (`LSLSystemAPI.cs` 9520 at
+    /// Pin10 7dbaf74dd6, the helper at 7306-7321). A gone part and a part with
+    /// no texture entry answer 0; ALL_SIDES sums every face's alpha in a
+    /// `double` and casts the sum once, which is the form the pin's comment
+    /// gives scripts to compare with `llGetNumberOfSides`; a face inside
+    /// [0, sides) answers that face's alpha; any other face answers 0.
+    fn scene_get_alpha(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Float(0.0));
+        };
+        let Some((sides, entry)) = self.objects.part_texture(local_id) else {
+            return SceneAnswer::Value(SceneValue::Float(0.0));
+        };
+        let Some(face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetAlpha arrived without its face".into());
+        };
+        SceneAnswer::Value(SceneValue::Float(crate::prim_appearance::alpha_of(
+            &entry, sides, *face,
+        )))
+    }
+
+    /// `llGetNumberOfSides` (Q499): `m_host?.GetNumberOfSides() ?? 0`
+    /// (`LSLSystemAPI.cs` 1849 at Pin10 7dbaf74dd6, the body at
+    /// `SceneObjectPart.cs` 4031-4174). A gone part answers 0, as the pin's
+    /// null host does; otherwise the count the part's own shape gives through
+    /// [`crate::prim_appearance::number_of_sides`], the port of that body.
+    fn scene_get_number_of_sides(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        let Some(sides) = self.objects.part_sides(local_id) else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        SceneAnswer::Value(SceneValue::Int(sides))
+    }
+
+    /// `llGetLinkNumberOfSides` (Q499): `LSLSystemAPI.cs` 9468-9476 at Pin10
+    /// 7dbaf74dd6 — 0 for a null host, and otherwise the sum of
+    /// `GetNumberOfSides` over every part `GetLinkParts` (7050-7080) selects,
+    /// the comment there being Halcyon's "the sides of every prim the link
+    /// number selects". A link number past the group's part count selects
+    /// nothing and so answers 0. The sum is saturating: every part contributes
+    /// at most nine and the group is bounded by the region's object cap, so the
+    /// pin's wrapping `+=` cannot be reached.
+    fn scene_get_link_number_of_sides(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetLinkNumberOfSides arrived without its link".into());
+        };
+        let Some(parts) = self.objects.link_parts(local_id, *link) else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        let mut sides = 0i32;
+        for part in parts {
+            if let Some(count) = self.objects.part_sides(part) {
+                sides = sides.saturating_add(count);
+            }
+        }
+        SceneAnswer::Value(SceneValue::Int(sides))
+    }
+
+    /// `llSetColor` (Q499): `SetColor(m_host, color, face)`
+    /// (`LSLSystemAPI.cs` 9480-9483 at Pin10 7dbaf74dd6). A gone part is the
+    /// pin's null host and writes nothing.
+    fn scene_set_colour(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Void);
+        };
+        let (Some(colour), Some(face)) = (
+            call.args.vectors.first().copied(),
+            call.args.ints.first().copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetColor arrived without its arguments".into());
+        };
+        self.scene_write_texture(local_id, &TextureRule::Colour { colour, face });
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetAlpha` (Q499): `SetAlpha(m_host, alpha, face)`
+    /// (`LSLSystemAPI.cs` 9515-9518 at Pin10 7dbaf74dd6). A gone part is the
+    /// pin's null host and writes nothing.
+    fn scene_set_alpha(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Void);
+        };
+        let (Some(alpha), Some(face)) = (
+            call.args.floats.first().copied(),
+            call.args.ints.first().copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetAlpha arrived without its arguments".into());
+        };
+        self.scene_write_texture(local_id, &TextureRule::Alpha { alpha, face });
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetLinkColor` (Q499): the loop over `GetLinkParts(linknumber)`
+    /// calling `SetColor(part, color, face)` for each (`LSLSystemAPI.cs`
+    /// 9634-9638 at Pin10 7dbaf74dd6). A gone part selects nothing, as the
+    /// pin's null host does, and a link number past the group's part count
+    /// selects nothing too: the loop runs over no part and changes nothing.
+    fn scene_set_link_colour(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let (Some(link), Some(colour), Some(face)) = (
+            call.args.ints.first().copied(),
+            call.args.vectors.first().copied(),
+            call.args.ints.get(1).copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetLinkColor arrived without its arguments".into());
+        };
+        let rule = TextureRule::Colour { colour, face };
+        if let Some(parts) = self.objects.link_parts(local_id, link) {
+            for part in parts {
+                self.scene_write_texture(part, &rule);
+            }
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetLinkAlpha` (Q499): the loop over `GetLinkParts(linknumber)`
+    /// calling `SetAlpha(part, alpha, face)` for each (`LSLSystemAPI.cs`
+    /// 9628-9632 at Pin10 7dbaf74dd6), with the same two empty selections.
+    fn scene_set_link_alpha(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let (Some(link), Some(alpha), Some(face)) = (
+            call.args.ints.first().copied(),
+            call.args.floats.first().copied(),
+            call.args.ints.get(1).copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetLinkAlpha arrived without its arguments".into());
+        };
+        let rule = TextureRule::Alpha { alpha, face };
+        if let Some(parts) = self.objects.link_parts(local_id, link) {
+            for part in parts {
+                self.scene_write_texture(part, &rule);
+            }
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// One part's colour or alpha write (Q499): read the part's stored texture
+    /// entry, run the pin's rule over it, and store the result through the
+    /// scene's own appearance write, which revises the part's viewer update and
+    /// stamps the persistence window as a viewer's texture edit does. The pin's
+    /// `SetColor` then calls `SendFullUpdateToAllClients` (`LSLSystemAPI.cs`
+    /// 7262) and its `SetAlpha` leaves the entry's dirty flags to
+    /// `UpdateTextureEntry` (`SceneObjectPart.cs` 5390-5414);
+    /// [`crate::prim_appearance::update_texture`]'s effect says which update a
+    /// changed entry produces, and the frame offers it here, so the viewers see
+    /// the change with this frame's offer, in frame order (D39).
+    fn scene_write_texture(&self, local_id: u32, rule: &TextureRule) {
+        let Some((sides, mut entry)) = self.objects.part_texture(local_id) else {
+            // The part is gone or hidden: as the pin's null part, nothing runs.
+            return;
+        };
+        match rule {
+            TextureRule::Colour { colour, face } => {
+                crate::prim_appearance::set_face_colour(&mut entry, sides, *face, *colour);
+            }
+            TextureRule::Alpha { alpha, face } => {
+                crate::prim_appearance::set_face_alpha(&mut entry, sides, *face, *alpha);
+            }
+        }
+        let effect = self.objects.apply_appearance(
+            local_id,
+            &crate::AppearanceEdit::Texture {
+                local_id,
+                bytes: entry.to_bytes(),
+            },
+        );
+        if effect.full {
+            self.offer_appearance(local_id, effect.anim);
+        }
     }
 
     /// The local id a scene call's owner names: a region-start session's
@@ -9869,6 +10107,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 #[cfg(test)]
 mod tests {
     mod cache_states;
+    mod colour_replay;
     mod health_damage;
     mod probes;
     mod scale_replay;

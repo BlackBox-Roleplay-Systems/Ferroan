@@ -64,6 +64,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
 use ferroan_diag::{Kind, OBJECT_MEDIA_LLSD, REGION_OBJECTS, refuse};
+use ferroan_types::TextureEntry;
 
 #[cfg(test)]
 use crate::PhysicsInertia;
@@ -86,6 +87,16 @@ const FLEXIBLE: u8 = 0x80; // Extrusion.Flexible
 const TEMPORARY_ON_REZ: u32 = 0x2000_0000; // PrimFlags.TemporaryOnRez
 /// `SceneObjectPart` cuts Description to 127 UTF-8 bytes on assignment.
 const DESCRIPTION_LIMIT: usize = 127;
+
+// The link-number selectors `GetLinkParts` switches on (`LSL_Constants.cs`
+// 365-369 and `SlConst.cs` 134-138 at Pin10 7dbaf74dd6). LINK_SET carries the
+// same value as the colour and alpha rules' ALL_SIDES, which
+// `crate::prim_appearance` names separately, as the pin's two tables do.
+const LINK_SET: i32 = -1;
+const LINK_ALL_OTHERS: i32 = -2;
+const LINK_ALL_CHILDREN: i32 = -3;
+const LINK_THIS: i32 = -4;
+const LINK_ROOT: i32 = 1;
 
 /// `region.object-media-llsd`, the reply cap `ObjectMedia::handle` enforces
 /// (`crates/ferroan-region/src/object_media.rs` `MAX_LLSD`). The read bounds
@@ -1957,6 +1968,115 @@ impl StoredScene {
             .map(|posed| Arc::clone(&posed.part))
             .unwrap_or_else(|| Arc::clone(&entry.snapshot));
         Some(part.shape.scale)
+    }
+
+    /// The side count and the parsed texture entry of the addressed part, for
+    /// a scene call's colour and alpha reads and writes (Q499):
+    /// `GetNumberOfSides` (`SceneObjectPart.cs` 4031 at Pin10 7dbaf74dd6)
+    /// through [`crate::prim_appearance::number_of_sides`], and
+    /// `Shape.Textures` through [`crate::prim_appearance::parsed_entry`], which
+    /// is what the part's own getter answers for bytes that do not parse. The
+    /// read is the view the edit authority writes — runtime, then posed, then
+    /// snapshot — as [`Self::part_scale`] does, so a colour or an alpha the
+    /// part's own script wrote reads back. A hidden part is absent, as every
+    /// live-state read is.
+    pub(crate) fn part_texture(&self, local_id: u32) -> Option<(i32, TextureEntry)> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        let view = self.view(local_id)?;
+        Some((
+            crate::prim_appearance::number_of_sides(&view.part.shape),
+            crate::prim_appearance::parsed_entry(&view.part.shape.texture),
+        ))
+    }
+
+    /// The side count alone, for the two side-count reads (Q499): the count
+    /// `GetNumberOfSides` (`SceneObjectPart.cs` 4031 at Pin10 7dbaf74dd6)
+    /// gives without the texture entry those reads do not parse. A hidden or
+    /// unknown part is absent, as every live-state read is.
+    pub(crate) fn part_sides(&self, local_id: u32) -> Option<i32> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        let view = self.view(local_id)?;
+        Some(crate::prim_appearance::number_of_sides(&view.part.shape))
+    }
+
+    /// The parts a script's link number selects (`GetLinkParts`,
+    /// `LSLSystemAPI.cs` 7050-7080 at Pin10), in the order the pin yields them.
+    /// A null host selects nothing and so answers `None`, as a gone or hidden
+    /// part does here: LINK_SET takes every part in link order,
+    /// LINK_ALL_OTHERS every part but the host's own, LINK_ALL_CHILDREN every
+    /// part but the root's, LINK_THIS the host's own, 0 and LINK_ROOT the
+    /// root's, and a positive number the part [`Self::link_num_part`] finds
+    /// while it is at most the group's part count — so a number past the count
+    /// selects nothing. The set selectors keep the pin's `OrderBy(p =>
+    /// p.LinkNum)`, a stable sort over the group's own order, and the root is
+    /// the group's first part as the store keeps it.
+    pub(crate) fn link_parts(&self, host: u32, link: i32) -> Option<Vec<u32>> {
+        if self.hidden(host) {
+            return None;
+        }
+        let order = self.group_local_ids(host)?;
+        let mut numbered: Vec<(i32, u32)> = Vec::with_capacity(order.len());
+        for local_id in &order {
+            // A part the scene no longer resolves is left out rather than
+            // refusing the whole selection: the pin's `group.Parts` holds the
+            // parts the group has, and a hidden one is a part it no longer has.
+            if let Some(view) = self.view(*local_id) {
+                numbered.push((view.part.link_num, *local_id));
+            }
+        }
+        numbered.sort_by_key(|(link_num, _)| *link_num);
+        let ordered: Vec<u32> = numbered.iter().map(|(_, local_id)| *local_id).collect();
+        let root = order.first().copied()?;
+        match link {
+            // LINK_SET, LINK_ALL_OTHERS and LINK_ALL_CHILDREN.
+            LINK_SET | LINK_ALL_OTHERS | LINK_ALL_CHILDREN => {
+                let root_id = root;
+                Some(match link {
+                    LINK_SET => ordered,
+                    LINK_ALL_OTHERS => ordered
+                        .into_iter()
+                        .filter(|local_id| *local_id != host)
+                        .collect(),
+                    _ => ordered
+                        .into_iter()
+                        .filter(|local_id| *local_id != root_id)
+                        .collect(),
+                })
+            }
+            LINK_THIS => Some(vec![host]),
+            // 0 and LINK_ROOT: the root, and `GetLinkNumPart` answers the root
+            // for a number under 2 as well.
+            0 | LINK_ROOT => Some(vec![root]),
+            other => self
+                .link_num_part(&numbered, root, other)
+                .map(|local_id| vec![local_id]),
+        }
+    }
+
+    /// `SceneObjectGroup.GetLinkNumPart` (`SceneObjectGroup.cs` 4192-4216 at
+    /// Pin10 7dbaf74dd6): a number under 2 is the root, and a negative one
+    /// selects nothing; otherwise the part at that index when its `LinkNum`
+    /// matches it, and failing that the first part whose `LinkNum` it is.
+    /// `numbered` is the group in link order and `root` its first part.
+    fn link_num_part(&self, numbered: &[(i32, u32)], root: u32, link: i32) -> Option<u32> {
+        if link < 2 {
+            return (link >= 0).then_some(root);
+        }
+        let count = i32::try_from(numbered.len()).unwrap_or(i32::MAX);
+        if link <= count
+            && let Some(at) = numbered.get(usize::try_from(link - 1).ok()?)
+            && at.0 == link
+        {
+            return Some(at.1);
+        }
+        numbered
+            .iter()
+            .find(|(link_num, _)| *link_num == link)
+            .map(|(_, local_id)| *local_id)
     }
 
     /// The root's `PrimFlags.Physics` bit for the addressed part, as
