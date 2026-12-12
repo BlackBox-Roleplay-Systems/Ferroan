@@ -64,12 +64,11 @@ const CREATION_ITEM: u128 = 0x5460_0011;
 /// `CreationAsset`, one key per section and not one per set: the loader's
 /// bytecode cache is a file keyed on the asset id, so a section that rezzed on
 /// an earlier section's key would start the earlier section's compiled script
-/// and never see its own source). The first four sections record theirs on an
+/// and never see its own source). All five sections record theirs on an
 /// `asset` line and the replay drives the recorded key, so a stop's shout
-/// compares as bytes and not as a shape; the wall-clock section records none,
-/// and its key is the one Creation.cs gives section five.
+/// compares as bytes and not as a shape; the wall-clock section's key is tied
+/// to the pin's run the same way, though being ungated no shout names it.
 const CREATION_ASSET_PREFIX: &str = "00000000-0000-0000-0000-00000546";
-const CREATION_WALL_ASSET: &str = "00000000-0000-0000-0000-000005460005";
 
 /// The stamp and the id the `stamps` section installs (Creation.cs
 /// `CreationStampSeconds`, `CreationStampId`): 2026-01-01T13:05:09Z, which is
@@ -582,7 +581,7 @@ fn the_creation_recording_is_what_the_row_names() {
     // would run the first section's compiled script under the second, which is
     // what the oracle's first generate run recorded before the keys were split.
     let mut assets = Vec::new();
-    for (index, name) in ["default", "stamps", "nostamps", "allow-line"]
+    for (index, name) in ["default", "stamps", "nostamps", "allow-line", "wallclock"]
         .iter()
         .enumerate()
     {
@@ -613,11 +612,6 @@ fn the_creation_recording_is_what_the_row_names() {
             );
         }
     }
-    assert_eq!(
-        CREATION_WALL_ASSET,
-        format!("{CREATION_ASSET_PREFIX}0005"),
-        "the wall-clock section's key is not the one the prefix gives section five"
-    );
 
     // The `[OSSL]` keys each section ran under, against the region ini the
     // replay opens for it. The recording's lines and the Rust config are the
@@ -1321,10 +1315,15 @@ fn the_wallclock_is_ungated_where_the_stamps_are_refused() {
     let frame = creation_frame(CREATION_SHIPPED_INI);
     install_settings(&frame, CREATION_STAMP_SECONDS, CREATION_STAMP_ID);
     let source = include_str!("../../../../../fixtures/script-oracle/creation-wall.lsl");
+    assert_eq!(
+        section.script.as_deref(),
+        Some(creation_sha256(source.as_bytes()).as_str()),
+        "the wall-clock section is not the recording of creation-wall.lsl"
+    );
     // The two instants bracket the whole region start, so the travel the
     // assertion allows is the run's own duration and not a guess at it.
     let before = unix_now();
-    let (outcome, notes) = start_creation(&frame, CREATION_WALL_ASSET, source);
+    let (outcome, notes) = start_creation(&frame, section.asset_key(), source);
     let after = unix_now();
     assert!(
         !notes

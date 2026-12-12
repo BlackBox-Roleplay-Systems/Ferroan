@@ -413,7 +413,8 @@ internal static partial class Program
 
         // The clock's travel across the run, bracketing the reading.
         double before = PacificSeconds(pst, DateTime.UtcNow);
-        UUID item = h.RezScript(CreationWallScript, CreationAsset(5));
+        UUID asset = CreationAsset(5);
+        UUID item = h.RezScript(CreationWallScript, asset);
         var tap = new EventTap(h, item);
         Require(
             tap.PumpUntil(() => h.SaidOn.Count >= 1 && h.RunStateOf(item) == "Waiting", Cap),
@@ -445,6 +446,16 @@ internal static partial class Program
         Require(
             CreationWrap(reading, DateTime.Now.TimeOfDay.TotalSeconds) > 10.0,
             $"the reading {reading} is the host's local reading, so the call answered DateTime.Now and not the zone");
+
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(CreationWallScript))));
+        // The asset the run rez's with. The wall clock is ungated, so no stop
+        // shout names it, but the line ties the replay's key and the replay's
+        // source hash to the pin's own run the way the four written sections'
+        // do: the item carries the key, so the line is the item's own and not
+        // one written beside the run.
+        UUID carried = h.Prim.Inventory.GetInventoryItem(item)?.AssetID ?? UUID.Zero;
+        Require(carried == asset, $"the item's asset is {carried}, not this section's {asset}");
+        Line(sb, "asset " + carried.ToString());
 
         Line(sb, "wallclock-live-range true");
         Line(sb, "wallclock-live-pacific true");

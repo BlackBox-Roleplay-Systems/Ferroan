@@ -60,6 +60,8 @@ ossl (shipped)
 wallclock-zone Pacific Standard Time
 wallclock-base-offset -28800
 wallclock-dst true
+script 91d0b6ea3e90e7a16fcf885ad08c83b1f18f10026514aa7a31383427c342408f
+asset 00000000-0000-0000-0000-000005460005
 wallclock-live-range true
 wallclock-live-pacific true
 wallclock-live-not-local true
