@@ -1597,7 +1597,7 @@ struct FerroanSceneArgs {
     int32_t text_count;
     int32_t ints[4];
     int32_t int_count;
-    float floats[2];
+    float floats[3];
     int32_t float_count;
     float vectors[2][3];
     int32_t vector_count;
@@ -1626,7 +1626,9 @@ struct FerroanSceneResult {
 };
 
 /// The status codes `ferroan_scene_call` returns, matching `SCENE_*` in
-/// executor.rs. A throw or an internal error carries its text in `err`.
+/// executor.rs. A throw, an internal error or a kill carries its text in
+/// `err`; a kill is the pin's throw the OSSL gate raises, and the shim stops
+/// the script with its text the way the format kill does.
 enum : int32_t {
     FERROAN_SCENE_VOID = 0,
     FERROAN_SCENE_INT = 1,
@@ -1638,6 +1640,7 @@ enum : int32_t {
     FERROAN_SCENE_LIST = 7,
     FERROAN_SCENE_THROW = 8,
     FERROAN_SCENE_INTERNAL = 9,
+    FERROAN_SCENE_KILL = 10,
 };
 
 /// The list element kinds: the engine's own `LSLIType` numbers (llsl.h
@@ -2153,6 +2156,16 @@ int scene_push_entry(lua_State *L) {
     }
 }
 
+// The OSSL scene gate's kill marker (Q530): the master-switch denial text a
+// generated scene arm raised on this thread — the same kill the unported
+// placeholder raises through `t_ossl_denial`, on the bound `ossl` scene rows
+// whose gate test the generator runs in front of every arm. The text is the
+// signal and the payload the way `t_format_kill` is for the format rows:
+// `scene_invoke` sets it beside `setFault`, before the raise, and
+// `handler_killed` reads it back off the fault. It lives here, above
+// `scene_invoke`, which is its only writer.
+thread_local std::string t_scene_kill;
+
 // Calls one Rust scene entry and pushes the answer. A throw or an internal
 // error raises a Lua error, which stops the script the way the pin's kill
 // stops it. The heap blocks are freed after the push copied their bytes —
@@ -2227,6 +2240,27 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
         // longjmp, as the walk's refusals do.
         scene_arena_drain();
         luaL_error(L, "%s", msg[0] != '\0' ? msg : "scene result push failed");
+        return 0;
+    }
+    case FERROAN_SCENE_KILL: {
+        // The pin's throw: the OSSL gate's master-switch denial, which a
+        // generated arm returns before the block is decoded or the frame is
+        // asked. Mark the fault first so the engine keeps it (Script.cpp
+        // setLuaFaultFromStatus does not clobber an existing fault), set
+        // this thread's kill marker, then raise the same text — the shape
+        // the format kill and the unported placeholder take, so the drive
+        // stops the script with the pin's text and not a runtime error. The
+        // slot carries no block on this status; the free is the shape's
+        // defense, and the drain covers a list argument's arena the raise
+        // would otherwise cross.
+        ferroan_scene_free_result(&result);
+        scene_arena_drain();
+        t_scene_kill.assign(err);
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setFault(Luau::Executor::FaultKind::Unknown, err);
+        }
+        luaL_error(L, "%s", err[0] != '\0' ? err : "scene function failed");
         return 0;
     }
     default:
@@ -2344,6 +2378,7 @@ bool handler_killed(Script *script) {
     const auto &fault = script->getFaultString();
     return fault == kModPowDivideByZero || (!t_ossl_denial.empty() && fault == t_ossl_denial) ||
            (!t_format_kill.empty() && fault == t_format_kill) ||
+           (!t_scene_kill.empty() && fault == t_scene_kill) ||
            (!t_host_kill.empty() && fault == t_host_kill);
 }
 
@@ -3997,6 +4032,9 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
+    // Q530's six inertia calls: the `ossl` scene entries, replacing the
+    // placeholders `register_ossl` wrote for the six names this row binds.
+    register_scene(L, "ossl");
 }
 
 // Both builtin tables are process-global and their loaders are not
@@ -5199,6 +5237,9 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
+    // Q530's six inertia calls: the `ossl` scene entries, replacing the
+    // placeholders `register_ossl` wrote for the six names this row binds.
+    register_scene(L, "ossl");
     register_lane(L, "ll", "llReadKeyValue", "ReadKeyValue");
     register_lane(L, "llcompat", "llReadKeyValue", "ReadKeyValue");
     register_lane(L, "ll", "llRequestUsername", "RequestUsername");
@@ -8306,6 +8347,9 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
+    // Q530's six inertia calls: the `ossl` scene entries, replacing the
+    // placeholders `register_ossl` wrote for the six names this row binds.
+    register_scene(L, "ossl");
 }
 
 std::mutex &quanta_mutex() {

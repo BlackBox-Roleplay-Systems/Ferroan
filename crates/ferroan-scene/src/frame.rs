@@ -88,9 +88,11 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_RENDER_MATERIAL,
-    SCENE_GET_SCALE, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE,
-    SCENE_IS_LINK_GLTF_MATERIAL, SCENE_RENDER_MATERIAL, SCENE_SET_LINK_GLTF_OVERRIDES,
+    SCENE_CLEAR_INERTIA, SCENE_GET_INERTIA_DATA, SCENE_GET_LINK_GLTF_OVERRIDES,
+    SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GROUND,
+    SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_RENDER_MATERIAL, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
+    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_LINK_GLTF_OVERRIDES,
     SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_WATER,
 };
 use ferroan_scripting::{
@@ -1999,8 +2001,9 @@ struct Scene {
     /// Inertia overrides a `SetInertiaData` post stored that the worker has
     /// not taken yet, as `(root, data)` pairs. The hand-off pushes them to
     /// `Physics::set_inertia_data`, where the Jolt module's empty virtual
-    /// writes nothing. Q530's OSSL bodies feed this queue; until then only
-    /// tests post to it.
+    /// writes nothing. Q530's `osSetInertia*` and `osClearInertia` handlers
+    /// feed this queue from the frame's own request loop, as the Q573 posts
+    /// do.
     inertia_pending: Vec<(u32, ferroan_physics::InertiaData)>,
     /// Tests only: every `(root, data)` pair [`submit_inertia`] has forwarded
     /// to the worker, in hand-off order. The worker accepts each value and
@@ -4406,8 +4409,9 @@ impl TerrainFrame {
     /// the next hand-off forwards it to the worker, where the Jolt module's
     /// empty virtual writes nothing — the body's mass, centre of mass and
     /// inertia stay the ones it was created with. A negative mass clears the
-    /// stored override, as the C# method nulls it. Tests only: Q530's OSSL
-    /// bodies are what call it in a region.
+    /// stored override, as the C# method nulls it. Q530's `osSetInertia*`
+    /// and `osClearInertia` handlers apply the same post from the frame's
+    /// own request loop; this handle stays the tests' entry.
     #[cfg(test)]
     pub(crate) fn set_inertia_data(
         &self,
@@ -4726,6 +4730,7 @@ fn answer(
     layers: &[TerrainLayer],
     frames: u64,
     physics_pose: Pose,
+    physics: Option<&Physics>,
 ) -> bool {
     let fly_slow = scene.fly_slow;
     let culling_on = scene.interest.enabled;
@@ -5417,7 +5422,10 @@ fn answer(
             // answer on its own wait; this loop is what answers it. The
             // heightmap rides along for the calls that sample it (Q457): the
             // terrain the frame owns, as every other reader of it takes it.
-            let answer = scene.scene_call(&call, map);
+            // The worker rides along for the calls that read the actors
+            // (Q530's `osGetInertiaData`); the direct-call path's `None`
+            // answers that read the way the worker-less requests above do.
+            let answer = scene.scene_call(&call, map, physics);
             let _ = reply.send(answer);
         }
         #[cfg(test)]
@@ -6749,6 +6757,7 @@ fn run(
             &layers,
             frames,
             physics_pose,
+            Some(&physics),
         ) {
             break;
         }
@@ -9342,8 +9351,15 @@ impl Scene {
     /// handler; the write runs through the stored scene's own change path —
     /// `apply_change`, the one the viewer's `ClientChangeObject` rides — so
     /// the change reaches the viewers with this frame's offer, in frame
-    /// order (D39: the frame owns the scene state).
-    fn scene_call(&self, call: &SceneCall, map: Option<&Heightmap>) -> SceneAnswer {
+    /// order (D39: the frame owns the scene state). `physics` is the frame's
+    /// worker for the calls that read the actors (Q530), or `None` on the
+    /// direct-call path, which has no worker to ask.
+    fn scene_call(
+        &mut self,
+        call: &SceneCall,
+        map: Option<&Heightmap>,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
@@ -9360,6 +9376,12 @@ impl Scene {
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
             SCENE_GROUND_NORMAL => self.scene_ground_normal(call, map),
             SCENE_GROUND_CONTOUR => self.scene_ground_contour(call, map),
+            SCENE_GET_INERTIA_DATA => self.scene_get_inertia_data(call, physics),
+            SCENE_SET_INERTIA => self.scene_set_inertia(call),
+            SCENE_SET_INERTIA_AS_BOX => self.scene_set_inertia_as_box(call),
+            SCENE_SET_INERTIA_AS_SPHERE => self.scene_set_inertia_as_sphere(call),
+            SCENE_SET_INERTIA_AS_CYLINDER => self.scene_set_inertia_as_cylinder(call),
+            SCENE_CLEAR_INERTIA => self.scene_clear_inertia(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -9573,6 +9595,307 @@ impl Scene {
             }
             other => other,
         }
+    }
+
+    // ── The Q530 inertia bindings ──────────────────────────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 12143-12162 and 12783-12840 at
+    // Pin10 7dbaf74dd6, and the group methods they call are
+    // `SceneObjectGroup.cs` 6547-6590. Every body opens with the bare
+    // `OsslCheck()` master switch, which the generated dispatch runs before
+    // the block is decoded (the `ossl` scene arm's gate, Q530); a null or
+    // deleted group returns the pin's null-host answer — an empty list for
+    // the read, nothing for the writes. The write bodies store through
+    // `StoredScene::set_inertia_data` (`SceneObjectGroup.SetInertiaData`:
+    // a negative mass nulls the root's stored override) and queue the value
+    // for the next hand-off's `Physics::set_inertia_data`, where the Jolt
+    // module's empty virtual writes nothing — the pin's `pa?.SetInertiaData`
+    // does the same on an actor-less group.
+
+    /// `OsslNormalisedRot` (`LSLSystemAPI.cs` 12783-12788): the quaternion
+    /// as a `Vector4` run through `Vector4.Normalize` (`Vector4.cs`
+    /// 184-197) — each term scaled by `1 / sqrt(length²)` when the squared
+    /// length is above `1e-6`, the zero quaternion otherwise (a NaN length
+    /// fails the test both ways and zeroes). The scalar sum is the
+    /// reference's non-SSE form; the SSE `DotProduct` can differ in the last
+    /// ulp, as [`crate::avatars`]' camera normal notes for its own divide.
+    fn ossl_normalised_rot(rot: [f32; 4]) -> [f32; 4] {
+        let squared = rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3];
+        if squared > 1e-6 {
+            let factor = 1.0 / squared.sqrt();
+            [
+                rot[0] * factor,
+                rot[1] * factor,
+                rot[2] * factor,
+                rot[3] * factor,
+            ]
+        } else {
+            [0.0; 4]
+        }
+    }
+
+    /// The pin's `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs`
+    /// 6573-6590) for one write body: store the override on the group root —
+    /// a negative mass nulls it — and queue the value for the next hand-off,
+    /// as the C# method hands it to the root's actor. A gone or hidden part
+    /// is the null host: nothing runs. The answer is the pin's: nothing.
+    fn store_inertia(&mut self, local_id: u32, data: &crate::PhysicsInertia) -> SceneAnswer {
+        let Some(root) = self.objects.set_inertia_data(local_id, data) else {
+            return SceneAnswer::Value(SceneValue::Void);
+        };
+        self.inertia_pending.push((
+            root,
+            ferroan_physics::InertiaData {
+                mass: data.mass,
+                center: data.center,
+                inertia: data.inertia,
+                rotation: data.rotation,
+            },
+        ));
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `osGetInertiaData` (`LSLSystemAPI.cs` 12143-12162): the group's
+    /// [`Scene::inertia_answer`] — the pin's `GetInertiaData`
+    /// (`SceneObjectGroup.cs` 6547-6571) over the worker's part states —
+    /// with the read body's own scaling: the inertia and the aux's first
+    /// three terms divided by the mass when the mass is positive, the aux's
+    /// W and the centre left alone. The list is the mass, the centre of
+    /// mass, the inertia and the aux as a quaternion; a gone or hidden
+    /// part answers the pin's empty list. The direct-call path (`None`) has
+    /// no worker to ask, and the states-less read answers the group's
+    /// computed branch with zero masses — the actor-less condition the
+    /// recording harness holds.
+    fn scene_get_inertia_data(&self, call: &SceneCall, physics: Option<&Physics>) -> SceneAnswer {
+        let empty = SceneAnswer::Value(SceneValue::List(Vec::new()));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return empty;
+        };
+        let data = match physics {
+            Some(physics) => match self.inertia_answer(physics, local_id) {
+                Ok(data) => data,
+                Err(error) => {
+                    // C# has no equivalent of this: its actors live in the
+                    // scene's own process. A worker that cannot answer is a
+                    // Ferroan failure, and the call dies as one.
+                    return SceneAnswer::Failed(
+                        format!("osGetInertiaData: the worker did not answer: {error}").into(),
+                    );
+                }
+            },
+            None => self.objects.inertia_data(local_id, &HashMap::new()),
+        };
+        let Some(data) = data else {
+            // A hidden or unknown address: the pin's null host.
+            return empty;
+        };
+        // The read body's scaling (12150-12155): `t = 1.0f / totalMass` and
+        // the inertia and the aux's XYZ through it, only when the mass is
+        // positive.
+        let mut inertia = data.inertia;
+        let mut aux = data.rotation;
+        if data.mass > 0.0 {
+            let t = 1.0 / data.mass;
+            inertia = [inertia[0] * t, inertia[1] * t, inertia[2] * t];
+            aux = [aux[0] * t, aux[1] * t, aux[2] * t, aux[3]];
+        }
+        SceneAnswer::Value(SceneValue::List(vec![
+            ListValue::Float(data.mass),
+            ListValue::Vector(data.center),
+            ListValue::Vector(inertia),
+            ListValue::Rotation(aux),
+        ]))
+    }
+
+    /// `osSetInertia` (`LSLSystemAPI.cs` 12791-12798): the guard, then the
+    /// store — a null or deleted group returns, and so does a negative mass
+    /// or any negative component of `principalInertiaScaled`; the body
+    /// stores `principalInertiaScaled * mass` with `OsslNormalisedRot(lslrot)`.
+    /// The script's argument is the inertia divided by mass, the reading
+    /// Q573 recorded (`docs/found/Q573.md`).
+    fn scene_set_inertia(&mut self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(mass) = call.args.floats.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its mass is the shape that check
+            // cannot produce.
+            return SceneAnswer::Failed("osSetInertia arrived without its mass".into());
+        };
+        let Some([cx, cy, cz]) = call.args.vectors.first() else {
+            return SceneAnswer::Failed("osSetInertia arrived without its centre".into());
+        };
+        let Some([px, py, pz]) = call.args.vectors.get(1).copied() else {
+            return SceneAnswer::Failed("osSetInertia arrived without its inertia".into());
+        };
+        let Some(rot) = call.args.rotations.first() else {
+            return SceneAnswer::Failed("osSetInertia arrived without its rotation".into());
+        };
+        // The guard (12795): NaN fails every `< 0` test here and in the C#
+        // body alike, and the store runs.
+        if *mass < 0.0 || px < 0.0 || py < 0.0 || pz < 0.0 {
+            return gone;
+        }
+        self.store_inertia(
+            local_id,
+            &crate::PhysicsInertia {
+                mass: *mass,
+                center: [*cx, *cy, *cz],
+                inertia: [px * *mass, py * *mass, pz * *mass],
+                rotation: Self::ossl_normalised_rot(*rot),
+            },
+        )
+    }
+
+    /// `osSetInertiaAsBox` (`LSLSystemAPI.cs` 12801-12808): the guard — a
+    /// null or deleted group and a negative mass return — then `t = mass /
+    /// 12.0f` and the box inertia `(t * (ly*ly + lz*lz), t * (lx*lx +
+    /// lz*lz), t * (lx*lx + ly*ly))` with `OsslNormalisedRot(lslrot)`.
+    fn scene_set_inertia_as_box(&mut self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(mass) = call.args.floats.first() else {
+            return SceneAnswer::Failed("osSetInertiaAsBox arrived without its mass".into());
+        };
+        let Some([lx, ly, lz]) = call.args.vectors.first() else {
+            return SceneAnswer::Failed("osSetInertiaAsBox arrived without its box size".into());
+        };
+        let Some([cx, cy, cz]) = call.args.vectors.get(1).copied() else {
+            return SceneAnswer::Failed("osSetInertiaAsBox arrived without its centre".into());
+        };
+        let Some(rot) = call.args.rotations.first() else {
+            return SceneAnswer::Failed("osSetInertiaAsBox arrived without its rotation".into());
+        };
+        if *mass < 0.0 {
+            return gone;
+        }
+        let t = *mass / 12.0;
+        self.store_inertia(
+            local_id,
+            &crate::PhysicsInertia {
+                mass: *mass,
+                center: [cx, cy, cz],
+                inertia: [
+                    t * (ly * ly + lz * lz),
+                    t * (lx * lx + lz * lz),
+                    t * (lx * lx + ly * ly),
+                ],
+                rotation: Self::ossl_normalised_rot(*rot),
+            },
+        )
+    }
+
+    /// `osSetInertiaAsSphere` (`LSLSystemAPI.cs` 12811-12818): the guard — a
+    /// null or deleted group and a negative mass return — then `t = 0.4f *
+    /// mass * radius * radius`, the inertia `(t, t, t)` and the identity
+    /// quaternion `(0, 0, 0, 1)` the body builds; the call takes no rotation.
+    fn scene_set_inertia_as_sphere(&mut self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(mass) = call.args.floats.first() else {
+            return SceneAnswer::Failed("osSetInertiaAsSphere arrived without its mass".into());
+        };
+        let Some(radius) = call.args.floats.get(1) else {
+            return SceneAnswer::Failed("osSetInertiaAsSphere arrived without its radius".into());
+        };
+        let Some([cx, cy, cz]) = call.args.vectors.first() else {
+            return SceneAnswer::Failed("osSetInertiaAsSphere arrived without its centre".into());
+        };
+        if *mass < 0.0 {
+            return gone;
+        }
+        // The body's left-to-right product (12816): `((0.4f * mass) * radius)
+        // * radius`.
+        let t = 0.4 * *mass * *radius * *radius;
+        self.store_inertia(
+            local_id,
+            &crate::PhysicsInertia {
+                mass: *mass,
+                center: [*cx, *cy, *cz],
+                inertia: [t, t, t],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+    }
+
+    /// `osSetInertiaAsCylinder` (`LSLSystemAPI.cs` 12821-12831): the guard —
+    /// a null or deleted group and a negative mass return — then `r = radius
+    /// * radius`, `t = length * length`, `t += 3.0f * r`, `t *= 8.333333e-2f
+    /// * mass` and the inertia `(t, t, 0.5f * mass * r)` with
+    /// `OsslNormalisedRot(lslrot)`.
+    ///
+    /// Its three floats are the first use of the argument block's third
+    /// float slot (Q530 lifted the cap for it).
+    fn scene_set_inertia_as_cylinder(&mut self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(mass) = call.args.floats.first() else {
+            return SceneAnswer::Failed("osSetInertiaAsCylinder arrived without its mass".into());
+        };
+        let Some(radius) = call.args.floats.get(1) else {
+            return SceneAnswer::Failed("osSetInertiaAsCylinder arrived without its radius".into());
+        };
+        let Some(length) = call.args.floats.get(2) else {
+            return SceneAnswer::Failed("osSetInertiaAsCylinder arrived without its length".into());
+        };
+        let Some([cx, cy, cz]) = call.args.vectors.first() else {
+            return SceneAnswer::Failed("osSetInertiaAsCylinder arrived without its centre".into());
+        };
+        let Some(rot) = call.args.rotations.first() else {
+            return SceneAnswer::Failed(
+                "osSetInertiaAsCylinder arrived without its rotation".into(),
+            );
+        };
+        if *mass < 0.0 {
+            return gone;
+        }
+        let r = *radius * *radius;
+        let mut t = *length * *length;
+        t += 3.0 * r;
+        // The compound assignment multiplies by the product first, as the
+        // C# body does (12829).
+        t *= 8.333333e-2 * *mass;
+        self.store_inertia(
+            local_id,
+            &crate::PhysicsInertia {
+                mass: *mass,
+                center: [*cx, *cy, *cz],
+                inertia: [t, t, 0.5 * *mass * r],
+                rotation: Self::ossl_normalised_rot(*rot),
+            },
+        )
+    }
+
+    /// `osClearInertia` (`LSLSystemAPI.cs` 12834-12840): a null or deleted
+    /// group returns, and the body calls `SetInertiaData(-1, Vector3.Zero,
+    /// Vector3.Zero, Vector4.Zero)` — the group method's negative-mass arm
+    /// nulls the root's stored override (`SceneObjectGroup.cs` 6586-6587)
+    /// and still hands the value to the root's actor, whose empty virtual
+    /// writes nothing. [`Scene::store_inertia`] runs the same store with the
+    /// negative mass, clearing the override and queueing the value for the
+    /// hand-off.
+    fn scene_clear_inertia(&mut self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        self.store_inertia(
+            local_id,
+            &crate::PhysicsInertia {
+                mass: -1.0,
+                center: [0.0; 3],
+                inertia: [0.0; 3],
+                rotation: [0.0; 4],
+            },
+        )
     }
 
     /// The local id a scene call's owner names: a region-start session's
@@ -10722,12 +11045,13 @@ impl Scene {
         self.objects.set_empty_region(!occupied);
     }
 
-    /// `GetInertiaData` end to end: the group's part locals, one worker read
+    /// `SceneObjectGroup.GetInertiaData` (`SceneObjectGroup.cs` 6547–6571)
+    /// for one group: the group's part locals, one worker read
     /// for them, then the stored computation ([`StoredScene::inertia_data`]).
     /// An unknown or hidden address is `Ok(None)` without asking the worker;
     /// a worker that cannot answer is the error, which C# has no equivalent
-    /// of because its actors live in the scene's own process.
-    #[cfg(test)]
+    /// of because its actors live in the scene's own process. Q530's
+    /// `osGetInertiaData` handler calls it from the frame's own request loop.
     fn inertia_answer(
         &self,
         physics: &Physics,
@@ -11660,6 +11984,7 @@ mod tests {
     mod gltf_replay;
     mod ground_replay;
     mod health_damage;
+    mod inertia_replay;
     mod probes;
     mod scale_replay;
     mod stored_arrival;
@@ -11813,6 +12138,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         feed
     }
@@ -11858,6 +12184,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         let pose = stored.blocking_wait().unwrap();
         assert_eq!(pose.draw_distance, 16.0);
@@ -11922,6 +12249,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert_eq!(stored.blocking_wait().unwrap().draw_distance, 16.0);
         scene.send_initial_data(child);
@@ -11945,6 +12273,7 @@ mod tests {
                 &[],
                 0,
                 no_physics(),
+                None,
             ));
             assert_eq!(stored.blocking_wait().unwrap().draw_distance, expected);
         }
@@ -11984,6 +12313,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert_eq!(stored.blocking_wait().unwrap().draw_distance, 16.0);
         scene.send_initial_data(child);
@@ -12021,6 +12351,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert_eq!(stored.blocking_wait().unwrap().draw_distance, 32.0);
         let mut kept = standing_return([20.0, 30.0, 40.0]);
@@ -12037,6 +12368,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert_eq!(stored.blocking_wait().unwrap().draw_distance, 200.0);
         let mut edge = standing_return([20.0, 30.0, 40.0]);
@@ -12053,6 +12385,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert_eq!(stored.blocking_wait().unwrap().draw_distance, 32.0);
 
@@ -12068,6 +12401,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         let missing = stored.blocking_wait().unwrap();
         assert_eq!(missing.pose.draw_distance, 16.0);
@@ -12090,6 +12424,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert_eq!(stored.blocking_wait().unwrap().pose.draw_distance, 64.0);
 
@@ -12112,6 +12447,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         objects
             .presences
@@ -15002,6 +15338,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         );
         apply(Inbound::EconomyDataRequest { agent }, &mut scene);
         apply(
@@ -15128,6 +15465,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         // Whatever the attach and the arrival queued is not this test's subject.
         let _ = feed.take_avatar_packets(usize::MAX);
@@ -15283,6 +15621,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         let _ = neighbor_feed.take_avatar_packets(usize::MAX);
         apply(
@@ -15344,6 +15683,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         );
         apply(
             Inbound::RequestPayPrice {
@@ -15398,6 +15738,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert_eq!(
             login.blocking_wait().unwrap(),
@@ -15418,6 +15759,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         // The answer is the record the frame thread kept.
         assert_eq!(
@@ -15481,6 +15823,7 @@ mod tests {
                 &[],
                 0,
                 no_physics(),
+                None,
             ));
             installed.blocking_wait().unwrap();
 
@@ -15496,6 +15839,7 @@ mod tests {
                 &[],
                 0,
                 no_physics(),
+                None,
             ));
             assert_eq!(
                 stored.blocking_wait().unwrap(),
@@ -15596,6 +15940,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         done.blocking_wait().unwrap()
     }
@@ -15617,6 +15962,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         done.blocking_wait().unwrap()
     }
@@ -15630,6 +15976,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         done.blocking_wait().unwrap()
     }
@@ -15650,6 +15997,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         login.blocking_wait().unwrap();
         let (arrive_tx, arrive) = pending();
@@ -15665,6 +16013,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         arrive.blocking_wait().unwrap();
     }
@@ -15822,6 +16171,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         installed.blocking_wait().unwrap();
         let user = Uuid::from_u128(6285);
@@ -16054,6 +16404,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         stored.blocking_wait().unwrap();
         assert!(!set_npc_appearance(&mut scene, child, &small_appearance()));
@@ -16197,6 +16548,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         done.blocking_wait().unwrap();
         let npc = Uuid::from_u128(6281);
@@ -16467,6 +16819,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         installed.blocking_wait().unwrap();
         assert_eq!(
@@ -16605,6 +16958,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         done.blocking_wait().unwrap();
     }
@@ -17274,6 +17628,7 @@ mod tests {
                 &[],
                 0,
                 no_physics(),
+                None,
             ));
             stored.blocking_wait().unwrap();
             // The seat's packets are the seating's, not the refusal's: drain
@@ -18072,6 +18427,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         (feed, circuit_open)
     }
@@ -18224,6 +18580,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         let _ = pose.blocking_wait();
         feed
@@ -18340,6 +18697,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         note_parcel_crossings(&mut scene);
         assert!(sent.lock().unwrap().is_empty());
@@ -18379,6 +18737,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert_eq!(sent.lock().unwrap().len(), 1);
         note_parcel_crossings(&mut scene);
@@ -18476,6 +18835,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         {
             let avatar = scene.presences.get_mut(&agent).unwrap();
@@ -18587,6 +18947,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         scene
             .presences
@@ -18668,6 +19029,7 @@ mod tests {
                 &[],
                 0,
                 no_physics(),
+                None,
             ));
         };
         ask(
@@ -18759,6 +19121,7 @@ mod tests {
                 &[],
                 0,
                 no_physics(),
+                None,
             ));
         };
         ask(&mut scene, 8, false);
@@ -18918,6 +19281,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         let (reply, _answer) = oneshot::channel();
         assert!(answer(
@@ -18932,6 +19296,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert_eq!(scene.presences.get(&child).unwrap().pose.position, start);
         let (feed, _) = open_viewer_flags(&mut scene, child, true, 0);
@@ -18982,6 +19347,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         let replaced = scene.presences.get(&child).unwrap();
         assert_eq!(replaced.pose.position, [1.0, 1.0, 1.0]);
@@ -19019,6 +19385,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert_eq!(
             answer_rx.blocking_recv().unwrap().position,
@@ -19039,6 +19406,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         let _ = staying_feed.take_avatar_packets(usize::MAX);
         let (reply, _answer) = oneshot::channel();
@@ -19054,6 +19422,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert!(packet_kinds(&staying_feed).is_empty());
     }
@@ -19081,6 +19450,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         let (_child_feed, _) = open_viewer_flags(&mut scene, child, true, 0);
         for _ in 0..4 {
@@ -19106,6 +19476,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert!(
             packet_kinds(&staying_feed)
@@ -19138,6 +19509,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         answer.blocking_recv().unwrap()
     }
@@ -19164,6 +19536,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         let camera = [1.0, 2.0, 3.0];
         let before = child_move(&mut scene, child, [10.0, 128.0, 6.916], camera, 255.0).unwrap();
@@ -19293,6 +19666,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         let (_feed, _) = open_viewer_flags(&mut scene, child, true, 0);
         {
@@ -19341,7 +19715,7 @@ mod tests {
             look_at: EAST,
             reply,
         };
-        assert!(answer(request, scene, None, &[], 0, no_physics()));
+        assert!(answer(request, scene, None, &[], 0, no_physics(), None));
     }
 
     /// The minimap packets a feed holds, dropping the rest.
@@ -19448,6 +19822,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert!(packet_kinds(&feed).is_empty());
         open.store(true, Ordering::Release);
@@ -19603,6 +19978,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert_eq!(done.wait().await.unwrap(), Some(npc));
         let seat_local = scene.presences[&npc]
@@ -19984,6 +20360,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert_eq!(
             packet_kinds(&leaving_feed),
@@ -20014,6 +20391,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert!(scene.presences[&rooted].parcel.is_none());
         assert!(!scene.presences[&rooted].parcel_hide);
@@ -20135,6 +20513,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         let _ = (0..EVERY).fold(frames, |frames, _| tick(&mut scene, None, frames));
         let got = dots(&feed);
@@ -26538,6 +26917,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert!(
             save_rx.try_recv().is_err(),
@@ -26956,6 +27336,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         assert!(
             save_rx.try_recv().is_err(),
@@ -26976,6 +27357,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         let job = save_rx
             .try_recv()
@@ -27016,6 +27398,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            None,
         ));
         scene
             .presences
