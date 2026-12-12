@@ -187,6 +187,14 @@ pub struct RegionConfig {
     /// A value other than true or false stops startup. The region passes
     /// this to the frame (`TerrainFrame::set_fly_slow`) before logins.
     pub fly_slow: bool,
+    /// `[InWorldz.Phlox] AllowGodFunctions`, else `[YEngine]
+    /// AllowGodFunctions`, else false: the script engine's god-function
+    /// switch, which `llSetObjectPermMask` gates on before the
+    /// administrator rule (D222, `LSLSystemAPI.cs` 11638-11639). A value
+    /// other than true or false stops startup, as the engine's
+    /// `GetBoolean` parse does. The region passes this to the frame
+    /// (`TerrainFrame::set_allow_god_functions`) before logins.
+    pub allow_god_functions: bool,
     /// `[Startup] UseSceneBackup`, `UpdateStorageEveryNFrames` and the two
     /// persistence windows. `PeriodicBackup` starts true. It is not an ini key.
     pub backup: ferroan_scene::BackupPolicy,
@@ -603,6 +611,7 @@ impl RegionConfig {
             circuit_throttle: circuit_throttle(server)?,
             login_connect_wait: login_connect_wait(server)?,
             fly_slow: boolean(server, "Startup", "enableflyslow")?,
+            allow_god_functions: allow_god_functions(server)?,
             backup: backup_policy(server)?,
             channel_version: concat!("Ferroan ", env!("CARGO_PKG_VERSION")).to_owned(),
             region_secret: Uuid::new_v4(),
@@ -1673,6 +1682,23 @@ pub(crate) fn script_engines(
     ))
 }
 
+/// `[InWorldz.Phlox] AllowGodFunctions`, else `[YEngine]
+/// AllowGodFunctions`, else false (Q496, D222).
+///
+/// `PhloxEngine.cs` 294-298 reads the two sections in that order and the
+/// shipped ini carries neither key uncommented (`RegionServerDefaults.ini`
+/// 2431 and 2538-2539 under `[YEngine]` and `[InWorldz.Phlox]`, with 2171
+/// noting the key is read from `[YEngine]`), so a stock region refuses
+/// every god function. C# evaluates the fallback eagerly — the second
+/// argument of `GetBoolean` is an argument — so a malformed `[YEngine]`
+/// value stops startup even where `[InWorldz.Phlox]` answers it; this read
+/// does the same, and a value other than true or false is an error in
+/// either section as `boolean_or` makes it.
+fn allow_god_functions(server: &Config) -> Result<bool, RegionConfigError> {
+    let yengine = boolean_or(server, "YEngine", "AllowGodFunctions", false)?;
+    boolean_or(server, "InWorldz.Phlox", "AllowGodFunctions", yengine)
+}
+
 pub(crate) fn boolean_or(
     config: &Config,
     section: &str,
@@ -1787,6 +1813,29 @@ mod tests {
         server.set("Startup", "enableflyslow", "True");
         assert!(read(&server).unwrap().fly_slow);
         server.set("Startup", "enableflyslow", "maybe");
+        assert!(read(&server).is_err());
+    }
+
+    /// Q496's god-function switch (D222): false by default, the `[YEngine]`
+    /// key when `[InWorldz.Phlox]` carries none, the Phlox key winning over
+    /// it, and a malformed value in either section stopping startup — the
+    /// fallback is read eagerly, as `PhloxEngine.cs` 294-298's argument list
+    /// reads it.
+    #[test]
+    fn allow_god_functions_reads_phlox_then_yengine_and_defaults_false() {
+        let mut server = server();
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        assert!(!read(&server).unwrap().allow_god_functions);
+        server.set("YEngine", "AllowGodFunctions", "true");
+        assert!(read(&server).unwrap().allow_god_functions);
+        server.set("InWorldz.Phlox", "AllowGodFunctions", "false");
+        assert!(!read(&server).unwrap().allow_god_functions);
+        server.set("InWorldz.Phlox", "AllowGodFunctions", "true");
+        assert!(read(&server).unwrap().allow_god_functions);
+        server.set("YEngine", "AllowGodFunctions", "maybe");
+        assert!(read(&server).is_err());
+        server.set("YEngine", "AllowGodFunctions", "true");
+        server.set("InWorldz.Phlox", "AllowGodFunctions", "perhaps");
         assert!(read(&server).is_err());
     }
 
