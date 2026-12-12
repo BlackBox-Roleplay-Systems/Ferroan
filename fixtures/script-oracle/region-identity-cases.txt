@@ -1,0 +1,5 @@
+region_name	llGetRegionName()
+region_corner	V(llGetRegionCorner())
+simulator_hostname	llGetSimulatorHostname()
+region_agent_count	(string)llGetRegionAgentCount()
+region_flags	(string)llGetRegionFlags()
