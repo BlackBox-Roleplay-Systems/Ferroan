@@ -9000,6 +9000,14 @@ impl Scene {
     /// [`crate::prim_appearance::update_texture`]'s effect says which update a
     /// changed entry produces, and the frame offers it here, so the viewers see
     /// the change with this frame's offer, in frame order (D39).
+    ///
+    /// The pin makes that send unconditional, so it runs for a colour the face
+    /// already holds and for a face outside `[0, sides)` that left the entry
+    /// untouched too, while the offer below waits for a stored change. The
+    /// alpha form agrees with the pin: `SetAlpha` sends nothing either, and
+    /// `UpdateTextureEntry` returns on a clean entry (`SceneObjectPart.cs`
+    /// 5394-5395). `docs/found/Q499.md` records the divergence and why this
+    /// row does not reproduce it.
     fn scene_write_texture(&self, local_id: u32, rule: &TextureRule) {
         let Some((sides, mut entry)) = self.objects.part_texture(local_id) else {
             // The part is gone or hidden: as the pin's null part, nothing runs.
