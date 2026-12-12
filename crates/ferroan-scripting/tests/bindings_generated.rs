@@ -587,13 +587,13 @@ fn the_scene_generators_emit_the_ids_arms_and_registration() {
     // vector, rotation, list — the order `scene_arm` checks the block in.
     assert!(
         dispatch.contains(
-            "crate::scene_ids::SCENE_GET_SCALE => scene_arm(args, owner, &bridge, func, (0, 0, 0, 0, 0, 0), crate::scene::SceneExpect::Vector, err, err_cap),"
+            "crate::scene_ids::SCENE_GET_SCALE => scene_arm(args, owner, session, &bridge, func, (0, 0, 0, 0, 0, 0), crate::scene::SceneExpect::Vector, err, err_cap),"
         ),
         "{dispatch}"
     );
     assert!(
         dispatch.contains(
-            "crate::scene_ids::SCENE_SET_SCALE => scene_arm(args, owner, &bridge, func, (2, 1, 1, 1, 1, 1), crate::scene::SceneExpect::Void, err, err_cap),"
+            "crate::scene_ids::SCENE_SET_SCALE => scene_arm(args, owner, session, &bridge, func, (2, 1, 1, 1, 1, 1), crate::scene::SceneExpect::Void, err, err_cap),"
         ),
         "{dispatch}"
     );

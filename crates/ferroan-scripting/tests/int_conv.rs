@@ -23,11 +23,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::Duration;
 
+use ferroan_scripting::scene_ids::SCENE_GET_TIME;
 use ferroan_scripting::{
     CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, ExecError, HostSay, RegionNote, RegionSink,
-    ScheduleError, ScriptThread, StartRouting,
+    ScheduleError, SceneAnswer, SceneBridge, SceneCall, SceneValue, ScriptThread, StartRouting,
 };
 use uuid::Uuid;
 
@@ -36,6 +38,27 @@ fn routing() -> StartRouting {
         object: Uuid::nil(),
         flags: 0,
         layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
+
+/// The scene-call bridge the region path installs (Q432c), standing in for
+/// the frame in the two kill tests that run the recorded script: the kill
+/// script's one scene call is `llGetTime`, and Q510's binding answers it
+/// from the region frame — the engine's own `GetTime` native (`lll.cpp`
+/// 833-844, registered on the `lllib` table at 865) is overridden by the
+/// binding on every environment now. The answer is the pin's fresh-script
+/// reading, `0.0`;
+/// any number would do, as the script multiplies it by `0.0`. Any other
+/// call is a shape these tests do not run, and answers the refusal.
+struct KillTimeBridge;
+
+impl SceneBridge for KillTimeBridge {
+    fn call(&self, call: SceneCall) -> SceneAnswer {
+        if call.func == SCENE_GET_TIME {
+            SceneAnswer::Value(SceneValue::Float(0.0))
+        } else {
+            SceneAnswer::Failed(format!("the kill bridge has no {}", call.func).into())
+        }
     }
 }
 
@@ -448,6 +471,12 @@ fn the_modulus_zero_kill_matches_the_phlox_recording() {
 
     let source = include_bytes!("../../../fixtures/script-oracle/int-kill.lsl");
     let mut worker = ScriptThread::start().unwrap();
+    // The region path's bridge (Q432c, Q510): the recorded script's
+    // `llGetTime` is a scene call now, answered here as the pin's
+    // fresh-script reading stands in for the frame's.
+    worker
+        .set_scene_bridge(Arc::new(KillTimeBridge))
+        .unwrap();
     let item = Uuid::from_u128(0x33604);
     let (tx, rx) = mpsc::channel::<RegionNote>();
     let sink: RegionSink = Box::new(move |note| {
@@ -534,6 +563,11 @@ fn a_kill_on_a_later_drive_matches_the_phlox_recording() {
     // compiler folding can answer the call.
     let source = b"default\n{\n    state_entry()\n    {\n        llSay(0, \"before\");\n        llSleep(0.05);\n        integer m = (integer)(llGetTime() * 0.0);\n        llModPow(1, 0, m);\n        llSay(0, \"after\");\n    }\n}\n";
     let mut worker = ScriptThread::start().unwrap();
+    // As above: the resume drive's `llGetTime` is a scene call, answered
+    // by the bridge the region path installs (Q432c, Q510).
+    worker
+        .set_scene_bridge(Arc::new(KillTimeBridge))
+        .unwrap();
     let item = Uuid::from_u128(0x33605);
     let (tx, rx) = mpsc::channel::<RegionNote>();
     let sink: RegionSink = Box::new(move |note| {
@@ -614,21 +648,28 @@ fn a_kill_on_a_later_drive_matches_the_phlox_recording() {
 }
 
 /// The kill on the worker entries: the same engine message the pin records
-/// as the termination reason comes back from the default-script run (the
-/// recorded kill script itself), from the scheduled quanta entry and from
-/// the one-shot quanta entry, and the failed open keeps no session. The
-/// pin's stop applies to a scheduled script; these entries have no session
-/// to stop, and the engine's message is what they carry.
+/// as the termination reason comes back from the default-script run, from
+/// the scheduled quanta entry and from the one-shot quanta entry, and the
+/// failed open keeps no session. The pin's stop applies to a scheduled
+/// script; these entries have no session to stop, and the engine's message
+/// is what they carry.
 #[test]
 fn the_kill_error_reaches_the_worker_entries() {
     let recording = kill_recording();
-    let lsl = include_str!("../../../fixtures/script-oracle/int-kill.lsl");
+    // The recorded kill script's `llGetTime` is Q510's scene binding, and
+    // these entries run without a region host: a scene call there is
+    // refused with Q432c's text, so the default-script run takes the same
+    // kill with the literal the Luau entries take — the run-time modulus
+    // throws the pin's message the same way. The fixture itself stays
+    // byte-for-byte the recording's; the two region tests above run it
+    // under the bridge the production path installs.
+    let lsl = b"default\n{\n    state_entry()\n    {\n        llSay(0, \"before\");\n        llModPow(1, 0, 0);\n        llSay(0, \"after\");\n    }\n}\n";
     // The Luau entries take the literal modulus: the engine has no
     // compiler that could fold the call away, which is what the recording's
     // run-time modulus guards against on the pin's side.
     let luau = b"ll.ModPow(1, 0, 0)\n";
     let mut worker = ScriptThread::start().unwrap();
-    match worker.run_script(lsl.as_bytes(), true) {
+    match worker.run_script(lsl, true) {
         Err(ExecError::Engine(message)) => assert_eq!(
             message, recording.terminated,
             "the default-script run does not carry the pin's message"

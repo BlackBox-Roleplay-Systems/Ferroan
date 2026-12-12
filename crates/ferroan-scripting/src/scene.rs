@@ -105,6 +105,23 @@ pub enum SceneOwner {
     Local(u64),
 }
 
+/// One script session's identity, the key its run-time mark is kept
+/// under (Q510). The pin keeps every script's run time in its own
+/// `RuntimeState` (`m_thisScript?.ScriptState`, `LSLSystemAPI.cs` 1932),
+/// so two scripts in one part have two run times and the mark cannot key
+/// on the part alone. The owner names the part a call belongs to; this
+/// names the script that made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SessionId {
+    /// A region-start session, by its item id — the key the script
+    /// thread's held-session map holds and the frame's region start
+    /// carries.
+    Item(Uuid),
+    /// A rezzed default script, by the local id its rez named — the id
+    /// `Command::RezScript` carries and `derez` retires.
+    Rez(u64),
+}
+
 /// One element of a script's LSL list, as the flat array carries it: the
 /// engine's own type numbers (`LSLIType`, llsl.h) say the kind, and a nested
 /// list's children are the slots that follow its element, `child_span` of
@@ -238,15 +255,20 @@ pub struct SceneArgs {
     pub lists: Vec<Vec<ListValue>>,
 }
 
-/// One scene call: the id, the part that owns the calling script and its
-/// arguments. The bridge carries it to the frame, which resolves the owner
-/// against the scene state it owns.
+/// One scene call: the id, the part that owns the calling script, the
+/// script itself and its arguments. The bridge carries it to the frame,
+/// which resolves the owner against the scene state it owns and the
+/// session against the run-time marks it shares with the script thread
+/// (Q510).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneCall {
     /// The scene function id, a `crate::scene_ids::SCENE_*` constant.
     pub func: i32,
     /// The part the calling script belongs to.
     pub owner: SceneOwner,
+    /// The calling script's session, the key its run-time mark is kept
+    /// under (Q510).
+    pub session: SessionId,
     /// The decoded arguments.
     pub args: SceneArgs,
 }
@@ -445,21 +467,23 @@ fn encode_items(
 
 // ── The thread's host context ─────────────────────────────────────────────
 
-/// The bridge and the owner a drive runs under.
+/// The bridge, the owner and the session a drive runs under.
 #[derive(Clone)]
 struct SceneContext {
     bridge: Arc<dyn SceneBridge>,
     owner: SceneOwner,
+    session: SessionId,
 }
 
 thread_local! {
     static CONTEXT: RefCell<Option<SceneContext>> = const { RefCell::new(None) };
 }
 
-/// Installs the host context for one drive: the bridge the thread was given
-/// and the part the driven session belongs to. `None` when either is
-/// absent — a thread with no bridge installed, or a session with no owner
-/// (a restored script until P4.27c wires its routing) — and no context is
+/// Installs the host context for one drive: the bridge the thread was given,
+/// the part the driven session belongs to and the session's own identity
+/// (Q510). `None` when either of the first two is absent — a thread with no
+/// bridge installed, or a session with no owner (a restored script until
+/// P4.27c wires its routing) — and no context is
 /// installed: a scene call there is refused by the entry with its own text,
 /// as a call from a script the region did not start on a part is.
 ///
@@ -468,11 +492,13 @@ thread_local! {
 pub(crate) fn drive_context(
     bridge: Option<&Arc<dyn SceneBridge>>,
     owner: Option<SceneOwner>,
+    session: SessionId,
 ) -> Option<SceneDriveGuard> {
     let (bridge, owner) = (bridge?, owner?);
     let context = SceneContext {
         bridge: Arc::clone(bridge),
         owner,
+        session,
     };
     let previous = CONTEXT.with(|cell| cell.replace(Some(context)));
     Some(SceneDriveGuard { previous })
@@ -495,11 +521,11 @@ impl Drop for SceneDriveGuard {
 /// the thread runs no drive: the entries call this to reach the bridge
 /// without holding the thread-local's borrow across the call itself.
 pub(crate) fn with_scene_context<T>(
-    f: impl FnOnce(SceneOwner, Arc<dyn SceneBridge>) -> T,
+    f: impl FnOnce(SceneOwner, SessionId, Arc<dyn SceneBridge>) -> T,
 ) -> Option<T> {
     let context = CONTEXT.with(|cell| cell.borrow().clone());
     let context = context?;
-    Some(f(context.owner, context.bridge))
+    Some(f(context.owner, context.session, context.bridge))
 }
 
 #[cfg(test)]
