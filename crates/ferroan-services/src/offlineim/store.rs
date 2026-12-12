@@ -68,8 +68,15 @@ use super::message::MESSAGE_BYTE_CAP;
 /// table holds for that principal and builds the reply from all of them, so the
 /// count reaches the allocation, the decode loop and the reply length unbounded.
 /// Ferroan refuses past this, as `avatar.rows` and `groups.membership-rows` do.
-/// Every write the service makes is already inside it, because `[Messaging]
-/// MaxOfflineIMs` defaults to 25, so it fires only on rows another writer left.
+/// At the shipped default every write the service makes is inside it, because
+/// `[Messaging] MaxOfflineIMs` defaults to 25, so the cap fires only on rows
+/// another writer left. The write cap is operator-set and unclamped, though:
+/// `parse_max` takes any `i64`, so a value above this one lets the service's
+/// own writes pass the read cap, and every later `GET` for such a principal is
+/// refused with `METHOD=DELETE` the only way back. Clamping the write cap to
+/// this one is the remedy and it is not taken here, because the pin serves that
+/// configuration and a clamp would refuse stores the pin stores; the
+/// interaction is recorded in the `offlineim.rows` row of LIMITS.md.
 ///
 /// The value is `ferroan_http::MAX_FIELDS` (4,096) and not a number of its own,
 /// and the coupling is written down in the `offlineim.rows` row of

@@ -172,6 +172,50 @@ async fn offlineim_default_cap_is_twenty_five() {
     assert_eq!(counted, step["count"].as_i64().expect("count"));
 }
 
+/// The absent cap key: `[Messaging]` present and `MaxOfflineIMs` not, which is
+/// the shape a deployed grid runs and the only path that reaches `DEFAULT_MAX`.
+/// The other two config tests miss it - `offlineim_default_cap_is_twenty_five`
+/// builds its service from the fixture's own `max` and never reads the config,
+/// and `open_reads_messaging_over_database_service` sets the key to 3 - so
+/// neither would notice `DEFAULT_MAX` changing. The loop is driven by the
+/// capture's `default_cap` and not by a literal, so the port's fallback is
+/// compared with the pin's recorded 25: lowering `DEFAULT_MAX` turns the first
+/// loop assertion red and raising it turns the last one red.
+#[tokio::test]
+async fn the_absent_cap_key_falls_back_to_the_recorded_default() {
+    let doc = fixture();
+    let default = doc["default_cap"].as_i64().expect("default_cap");
+    let (_dir, path) = sqlite_copy();
+    let base = database_service(&path);
+    let http = OfflineImHttp::open(&ini(&format!("{base}[Messaging]\n")))
+        .await
+        .expect("open");
+
+    let mut wrote = 0i64;
+    for index in 0..default {
+        let (written, reason) = http
+            .service()
+            .store_message(&stored(SENDER, RECIPIENT, &format!("d{index}")))
+            .await
+            .expect("store");
+        assert!(written, "store {index} of {default}: {reason}");
+        wrote += 1;
+    }
+    assert_eq!(
+        wrote, default,
+        "the default cap stored fewer than the pin's"
+    );
+
+    let (written, reason) = http
+        .service()
+        .store_message(&stored(SENDER, RECIPIENT, "one past the default"))
+        .await
+        .expect("store");
+    assert!(!written, "the message past the default cap was stored");
+    assert_eq!(reason, AT_CAP, "the refusal is the pin's own text");
+    http.closer().close().await;
+}
+
 async fn replay_post(
     app: &Router,
     sqlite: &sqlx::sqlite::SqlitePool,
