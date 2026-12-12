@@ -17517,6 +17517,69 @@ mod tests {
         );
     }
 
+    /// The stand's turned-offset path on a CHILD, which is the one place
+    /// [`SitFacts::world_rotation`] composes rather than copies: `stored_scene`
+    /// 2065–2069 gives a root its own rotation and a child
+    /// `quat_mul(root.rotation, part.rotation)`, and the field's single reader
+    /// is the arm above. Both parts here are turned by a quarter turn about Z,
+    /// so the composition is a half turn: each factor's `W` and `Z` are
+    /// 1/sqrt(2), the product's `W` is `c² - s²`, which is zero for two equal
+    /// factors, and its `Z` is `2sc`, which is one — so `stand_yaw`'s scale is
+    /// 1 and it leaves the half turn alone while turning `<0.3, -0.2, 0.05>`
+    /// into `<-0.3, 0.2, 0.05>`. Neither factor alone gives that: either
+    /// quarter turn would leave the offset at `<0.2, 0.3, 0.05>`, half a metre
+    /// away in both X and Y, which is well past `close3`'s 1e-5. The child
+    /// carries no offset of its own, so its world position is the root's
+    /// `<100, 100, 20>` exactly rather than the seated pose the zero path
+    /// stands from, and the appearance height 1.85 lifts by 1.025.
+    #[test]
+    fn a_stand_on_a_child_turns_the_offset_by_the_composed_rotation() {
+        let mut root = group_part(
+            0x6290_00D6,
+            0,
+            [100.0, 100.0, 20.0],
+            [0.0; 3],
+            &Seat::new([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0.0),
+        );
+        root.rotation = QUARTER_TURN_Z;
+        let mut child = group_part(
+            0x6290_00D7,
+            1,
+            [100.0, 100.0, 20.0],
+            [0.0; 3],
+            &Seat {
+                stand_offset: [0.3, -0.2, 0.05],
+                ..Seat::new([0.25, 0.5, 1.0], [0.0, 0.0, 0.0, 1.0], 2.0)
+            },
+        );
+        child.rotation = QUARTER_TURN_Z;
+        let mut scene = scene_with_group(vec![root, child]);
+        let npc = create_npc(
+            &mut scene,
+            npc_input(
+                Some(Uuid::from_u128(62943)),
+                "Sitter",
+                "Npc",
+                [101.5, 100.0, 21.0],
+            ),
+        )
+        .expect("the npc");
+        // The clicked root carries no target, so the walk seats on the child,
+        // as `a_linkset_sit_lands_on_the_child_and_names_its_root` does.
+        assert!(npc_sit(&mut scene, npc, Uuid::from_u128(0x6290_00D6)));
+
+        assert!(npc_stand(&mut scene, npc));
+
+        let avatar = scene.presences.get(&npc).expect("the presence");
+        assert!(avatar.body.sitting_on().is_none(), "the seat cleared");
+        assert!(scene.sit_occupancy.is_empty(), "3423: the occupancy goes");
+        close3(
+            "the standing pose",
+            avatar.pose.position,
+            [99.7, 100.2, 21.075],
+        );
+    }
+
     /// `SendAvatarDataToAllAgents`'s two gates a sit can reach, and the pin
     /// orders them this way: the block goes to the god viewer and stops at the
     /// plain one in another parcel (4522–4528, read with the receiver's god
