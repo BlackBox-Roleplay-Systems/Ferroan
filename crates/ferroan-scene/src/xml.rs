@@ -2485,6 +2485,43 @@ mod tests {
         );
     }
 
+    /// D200's claim about `save oar --home=`, which the fixture's `home-empty`
+    /// grammar case records from the pin's own parse: the key present with the
+    /// empty string. `ExternalRepresentationUtils.CalcCreatorData` 386–389 is
+    /// `homeURL + ";" + name`, so an empty URL concatenates as empty and the
+    /// element is `;<name>` and not `<name>` alone. The pin's document for that
+    /// dictionary is the fixture's `home-empty` serialise case, which
+    /// [`the_object_writer_matches_the_pin_under_publish_and_home`] compares byte
+    /// for byte; this test states the same form on the writer's side alone, so a
+    /// change that dropped the element or the separator fails here too.
+    #[test]
+    fn home_present_with_the_empty_string_writes_a_leading_semicolon() {
+        let group = owned_group();
+        let built = to_xml2_with(&group, &options(None, Some("")), &resident());
+        assert_eq!(
+            text_elements(&built, "CreatorData"),
+            vec![";Resident One".to_owned()],
+            "the empty home did not produce the `;<name>` form D200 states"
+        );
+
+        // The miss text follows the separator, which is what the concatenation
+        // answers when the module has never seen the creator.
+        let missed = to_xml2_with(&group, &options(None, Some("")), &NO_NAMES);
+        assert_eq!(
+            text_elements(&missed, "CreatorData"),
+            vec![format!(";UnknownUMM2 {CREATOR_TEXT}")],
+            "the miss form is not the pin's for an empty home"
+        );
+
+        // An empty string is a present key and not the absent one D200 records as
+        // the divergent form: the no-option document writes no element at all.
+        assert!(
+            !has_element(&to_xml2(&group), "CreatorData"),
+            "the no-option document wrote a CreatorData element, so the empty and \
+             the absent state are not told apart"
+        );
+    }
+
     /// `SceneObjectSerializer.cs` 1907–1914, the item half of the same option.
     /// The part and the item carry the same bare creator id here, so both gain
     /// an element: a writer that reached only the part leaves one out.
@@ -2664,14 +2701,14 @@ mod tests {
             block["setup_error"]
         );
         let cases = block["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 5, "the fixture records {cases:?}");
+        assert_eq!(cases.len(), 6, "the fixture records {cases:?}");
         assert!(
             document["prim"]["added"].as_bool().unwrap(),
             "the pin did not place the prim the cases serialise"
         );
         // What the recording is about, bound to what the fixture says it placed.
         // The oracle's caller takes the first `SceneObjectGroup` out of
-        // `GetEntities()`, so without these two the five documents below are
+        // `GetEntities()`, so without these two the six documents below are
         // about an object nothing in the block names, and a scene that yielded
         // another group first would still match every case. `root_id` and
         // `part_count` come from the group the oracle serialised and `prim.id`
@@ -2728,6 +2765,7 @@ mod tests {
         let mut saw_wipe = false;
         let mut saw_wipe_false = false;
         let mut saw_home = false;
+        let mut saw_home_empty = false;
         // The documents the two present-value cases produced, compared for
         // identity after the loop: the pin never reads the value beside the key,
         // so `true` and `false` have to write the same bytes.
@@ -2767,6 +2805,7 @@ mod tests {
                 by_value.push((name, expected.to_owned()));
             }
             saw_home |= has_home;
+            saw_home_empty |= has_home && home.as_deref() == Some("");
 
             let case_handle = case["region_handle"].as_u64().unwrap();
             assert_eq!(
@@ -2908,6 +2947,17 @@ mod tests {
             );
         }
         assert!(saw_home, "no recorded case sets home");
+        // D200 states that every string form of this option is faithful here and
+        // that the null form alone diverges. The recording has to carry the empty
+        // string beside the non-empty one, or that sentence has no bytes behind
+        // it: a writer that collapsed an empty home onto the absent state would
+        // still match every case above, because the only case holding a home would
+        // be the non-empty one.
+        assert!(
+            saw_home_empty,
+            "no recorded case holds home present with the empty string, so D200's \
+             claim about `--home=` has no recording beside it"
+        );
     }
 
     /// The fixture field holding one part's recorded id for an element name.

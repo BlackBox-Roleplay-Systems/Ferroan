@@ -879,7 +879,9 @@ static class Program
     /// The object XML the pinned serializer writes for one group under the two
     /// option dictionaries <c>save oar --publish</c> and <c>-home</c> fill, plus
     /// the third state <c>save oar --publish-</c> leaves: <c>wipe-owners</c>
-    /// present with <c>false</c>. <c>ArchiveWriteRequest.Save</c> calls
+    /// present with <c>false</c>. A fourth case holds <c>home</c> present with the
+    /// empty string, which is what <c>save oar --home=</c> parses to and the form
+    /// D200 states this writer reproduces. <c>ArchiveWriteRequest.Save</c> calls
     /// <c>serializer.SerializeGroupToXml2(sceneObject, m_options)</c> at 624, and
     /// <c>SOPToXml2</c> reads <c>wipe-owners</c> at 1718–1727 and <c>home</c> at
     /// 1652–1658. Every one of the serializer's eight reads of the key is
@@ -900,7 +902,7 @@ static class Program
     /// count, as <c>root_id</c> and <c>part_count</c> — because the caller takes
     /// the first <c>SceneObjectGroup</c> out of <c>GetEntities()</c> and nothing
     /// else in the block names it. <c>PlacePrim</c> records the id of the group
-    /// it placed, so the two together say whether the five documents are about
+    /// it placed, so the two together say whether the six documents are about
     /// the prim the fixture says it placed; without them a scene that yielded
     /// another group first would still match every case.
     ///
@@ -967,11 +969,21 @@ static class Program
         // and the Rust comparison requires the two to be equal.
         var wipeFalse = new Dictionary<string, object> { ["wipe-owners"] = false };
         var home = new Dictionary<string, object> { ["home"] = HomeUrl };
+        // D200's claim, recorded beside it. The grammar case `home-empty` holds what
+        // the pin's own parse answers for `save oar --home=` — this key present with
+        // the empty string — and `ExternalRepresentationUtils.CalcCreatorData`
+        // 386–389 is `homeURL + ";" + name`, which concatenates an empty string as
+        // empty and so answers `;<name>`. D200 states that every string form is
+        // faithful here and that the null form alone diverges; this is the pin's
+        // document for the empty one, and the Rust comparison requires the writer to
+        // answer the same bytes.
+        var homeEmpty = new Dictionary<string, object> { ["home"] = "" };
         var both = new Dictionary<string, object> { ["wipe-owners"] = true, ["home"] = HomeUrl };
         cases.Add(SerialiseCase(prim, users, "plain", plain));
         cases.Add(SerialiseCase(prim, users, "publish", publish));
         cases.Add(SerialiseCase(prim, users, "wipe-owners-false", wipeFalse));
         cases.Add(SerialiseCase(prim, users, "home", home));
+        cases.Add(SerialiseCase(prim, users, "home-empty", homeEmpty));
         cases.Add(SerialiseCase(prim, users, "publish-and-home", both));
 
         try
