@@ -82,6 +82,23 @@ static class Parsers
         "NaN,0,0",
         "+1,+2,+3",
         "0x1,0,0",
+        // The padding matrix the float parsers' own recording needs: the
+        // Unicode white space `str::trim` takes and the pinned number
+        // parsers' ASCII set may differ on, and the NUL shapes the integer
+        // recording settled. Each case pads one component of the three.
+        "\u00851,0,0",
+        "1,\u00A00,0",
+        "1,2,\u20003",
+        "\u30001,0,0",
+        "1\u00A0,0,0",
+        "1,0,0\u0085",
+        "\t1,0,0",
+        "1 ,\t2 ,\r3",
+        "1\u0000,0,0",
+        "\u00001,0,0",
+        "1 \u0000,0,0",
+        "1\u0000 ,0,0",
+        "\u00011,0,0",
     };
 
     // The STORE form's numbers and boolean. `byte.Parse` and `UInt32.Parse`
@@ -167,6 +184,11 @@ static class Parsers
         "INF", "-INF", "NaN", "Infinity", "-Infinity", "inf",
         "+INF", "+Infinity", "-NaN", "NAN", "nan", "0x1",
         "1E+20", "-1E-08", "3.4028235E+38", "1e40", "0.1", "-0.5", "", " 1 ",
+        // The serializer's axis read, in the legal XML characters only: a
+        // document cannot carry NUL or the other controls to its float
+        // layer, so this group records the white space the two trim sets
+        // may disagree on and `decode`'s document path replays each one.
+        "\u00851", "1\u0085", "\u00A01", "1\u00A0", "\u20001", "1\u3000", "\t1", "1\r",
     };
 
     // Stored documents whose field holds a child element. The first, fifth and

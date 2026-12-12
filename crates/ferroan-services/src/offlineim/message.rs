@@ -274,7 +274,8 @@ fn parse_guid(text: &str) -> Option<Uuid> {
 /// `fixtures/offlineim/parsers.json` record it again for these two parsers.
 const PIN_WHITE: &[char] = &['\t', '\n', '\x0B', '\x0C', '\r', ' '];
 
-/// The integer parsers' padding, in the runtime's order: leading white, then a
+/// The number parsers' padding — the two integers and the two floats — in
+/// the runtime's order: leading white, then a
 /// trailing NUL block, then trailing white. The accepted tails are white then
 /// NUL in any count — `"5 \0"` and `"5\0\0"` parse to 5 — while a NUL before
 /// white refuses the whole parse — `"5\0 "` answers a `FormatException` — and a
@@ -282,7 +283,13 @@ const PIN_WHITE: &[char] = &['\t', '\n', '\x0B', '\x0C', '\r', ' '];
 /// same rule for `int.TryParse`
 /// (`crates/ferroan-services/src/inventory/pgsql.rs`); the thirty-eight padding
 /// cases this round's recording adds include every shape the two rules must
-/// agree on, and `numbers_match_the_pin` replays all sixty.
+/// agree on, and `numbers_match_the_pin` replays all sixty. The position and
+/// axis recordings state the same rule for the float parsers: `Vector3.Parse`
+/// refuses the Unicode white space `str::trim` takes, takes a trailing NUL and
+/// refuses a NUL before white exactly as `byte.Parse` does, and the
+/// serializer's axis read agrees case for case; thirteen position cases and
+/// eight axis cases record it, and `position_matches_the_pin` and
+/// `axis_text_matches_the_pin` replay them.
 fn number_trim(text: &str) -> &str {
     text.trim_start_matches(PIN_WHITE)
         .trim_end_matches('\0')
@@ -437,7 +444,7 @@ fn token(chars: &[char], start: usize, comma: usize) -> Option<String> {
 /// `Infinity,0,0` as a `FormatException`, so both spellings are refused here.
 /// `NaN` is one both take.
 fn parse_float(token: &str) -> Option<f32> {
-    let trimmed = token.trim();
+    let trimmed = number_trim(token);
     if trimmed.is_empty() {
         return None;
     }
@@ -470,7 +477,7 @@ fn parse_float(token: &str) -> Option<f32> {
 /// short form, so a token that is none of the readings above and still looks
 /// like one of them is refused here rather than left to it.
 fn parse_axis(token: &str) -> Option<f32> {
-    let trimmed = token.trim();
+    let trimmed = number_trim(token);
     if trimmed.is_empty() {
         return None;
     }

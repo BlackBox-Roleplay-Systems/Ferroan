@@ -937,6 +937,62 @@
       {
         "input": "0x1,0,0",
         "error": "FormatException"
+      },
+      {
+        "input": "\u00851,0,0",
+        "error": "FormatException"
+      },
+      {
+        "input": "1,\u00A00,0",
+        "error": "FormatException"
+      },
+      {
+        "input": "1,2,\u20003",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u30001,0,0",
+        "error": "FormatException"
+      },
+      {
+        "input": "1\u00A0,0,0",
+        "error": "FormatException"
+      },
+      {
+        "input": "1,0,0\u0085",
+        "error": "FormatException"
+      },
+      {
+        "input": "\t1,0,0",
+        "text": "\u003C1, 0, 0\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003E1\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "input": "1 ,\t2 ,\r3",
+        "text": "\u003C1, 2, 3\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003E1\u003C/X\u003E\u003CY\u003E2\u003C/Y\u003E\u003CZ\u003E3\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "input": "1\u0000,0,0",
+        "text": "\u003C1, 0, 0\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003E1\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "input": "\u00001,0,0",
+        "error": "FormatException"
+      },
+      {
+        "input": "1 \u0000,0,0",
+        "text": "\u003C1, 0, 0\u003E",
+        "xml": "\u003CPosition\u003E\u003CX\u003E1\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Position\u003E"
+      },
+      {
+        "input": "1\u0000 ,0,0",
+        "error": "FormatException"
+      },
+      {
+        "input": "\u00011,0,0",
+        "error": "FormatException"
       }
     ],
     "special": [
@@ -1035,6 +1091,38 @@
       },
       {
         "input": " 1 ",
+        "value": "1"
+      },
+      {
+        "input": "\u00851",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": "1\u0085",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": "\u00A01",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": "1\u00A0",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": "\u20001",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": "1\u3000",
+        "error": "InvalidOperationException"
+      },
+      {
+        "input": "\t1",
+        "value": "1"
+      },
+      {
+        "input": "1\r",
         "value": "1"
       }
     ],
