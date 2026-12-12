@@ -234,9 +234,9 @@ fn anim_recording() -> AnimRecording {
                 let mask = words
                     .next()
                     .unwrap_or_else(|| panic!("a grant line has no mask"));
-                section.grant_mask = mask
-                    .parse()
-                    .unwrap_or_else(|error| panic!("a grant mask is not a number: {mask}: {error}"));
+                section.grant_mask = mask.parse().unwrap_or_else(|error| {
+                    panic!("a grant mask is not a number: {mask}: {error}")
+                });
                 assert!(words.next().is_none(), "a grant line has extra words");
             }
             Some("anim-item") => {
@@ -368,10 +368,14 @@ fn anim_recording() -> AnimRecording {
         // order.
         match section.name.as_str() {
             "override" | "granted" => {
-                let states: Vec<&str> =
-                    section.overrides.iter().map(|(state, _)| state.as_str()).collect();
+                let states: Vec<&str> = section
+                    .overrides
+                    .iter()
+                    .map(|(state, _)| state.as_str())
+                    .collect();
                 assert_eq!(
-                    states, ["CROUCH", "WALK"],
+                    states,
+                    ["CROUCH", "WALK"],
                     "the {} section's override map is not the two final states",
                     section.name
                 );
@@ -388,10 +392,7 @@ fn anim_recording() -> AnimRecording {
             ),
         }
     }
-    AnimRecording {
-        script,
-        sections,
-    }
+    AnimRecording { script, sections }
 }
 
 /// The section the parse is filling: every line but `pin` belongs to the
@@ -501,7 +502,8 @@ fn assert_anim_says(what: &str, got: &[HostSay], recorded: &[Vec<u8>]) {
             "line {index} of the {what} section did not say on channel 0"
         );
         assert_eq!(
-            &say.message, want,
+            &say.message,
+            want,
             "line {index} of the {what} section: Ferroan says {:?}, the pin recorded {:?}",
             String::from_utf8_lossy(&say.message),
             String::from_utf8_lossy(want)
@@ -613,12 +615,7 @@ fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
 
 /// A gated call under the section's part and granter, with the given
 /// function and text arguments.
-fn gated_call(
-    func: i32,
-    part: Uuid,
-    item: Option<Uuid>,
-    texts: Vec<Vec<u8>>,
-) -> SceneCall {
+fn gated_call(func: i32, part: Uuid, item: Option<Uuid>, texts: Vec<Vec<u8>>) -> SceneCall {
     SceneCall {
         func,
         owner: SceneOwner::Part(part),
@@ -820,7 +817,10 @@ fn a_child_granter_answers_the_pins_silence() {
         .expect("the replay holds the granter");
     assert_eq!(
         state.animations,
-        vec![(section.anims[0].0, Uuid::nil()), (section.wave_asset, section.part)],
+        vec![
+            (section.anims[0].0, Uuid::nil()),
+            (section.wave_asset, section.part)
+        ],
         "the root granter's start did not play the wave under the part"
     );
 }
@@ -933,8 +933,15 @@ fn a_gone_part_a_null_item_and_a_zero_granter_answer_the_pins_silence() {
         .blocking_wait()
         .unwrap()
         .expect("the replay holds the granter");
-    assert_eq!(state.animations.len(), 1, "a refused call moved the animator");
-    assert!(state.overrides.is_empty(), "a refused call stored an override");
+    assert_eq!(
+        state.animations.len(),
+        1,
+        "a refused call moved the animator"
+    );
+    assert!(
+        state.overrides.is_empty(),
+        "a refused call stored an override"
+    );
 
     // The live grant beside the refusals still plays: the gone part's start
     // answered nothing, and this one answers the pin's add.
@@ -954,7 +961,10 @@ fn a_gone_part_a_null_item_and_a_zero_granter_answer_the_pins_silence() {
         .expect("the replay holds the granter");
     assert_eq!(
         state.animations,
-        vec![(trigger.anims[0].0, Uuid::nil()), (trigger.wave_asset, trigger.part)],
+        vec![
+            (trigger.anims[0].0, Uuid::nil()),
+            (trigger.wave_asset, trigger.part)
+        ],
         "the live grant's start did not play"
     );
 
@@ -964,7 +974,11 @@ fn a_gone_part_a_null_item_and_a_zero_granter_answer_the_pins_silence() {
     let frame = anim_frame(vec![anim_part(masked)]);
     login(&frame, masked.granter, pose_at(masked.granter_at));
     reuse(&frame, masked.granter);
-    assert_eq!(masked.grant_granter, Uuid::nil(), "the guard frame is not zero-granted");
+    assert_eq!(
+        masked.grant_granter,
+        Uuid::nil(),
+        "the guard frame is not zero-granted"
+    );
     assert_eq!(
         scene_call_answer(
             &frame,
@@ -1048,7 +1062,10 @@ fn the_name_orders_follow_the_pins_resolutions() {
         .expect("the replay holds the granter");
     assert_eq!(
         state.animations,
-        vec![(section.anims[0].0, Uuid::nil()), (decoy_asset, section.part)],
+        vec![
+            (section.anims[0].0, Uuid::nil()),
+            (decoy_asset, section.part)
+        ],
         "the start did not take the inventory's name before the built-in table's"
     );
 
@@ -1144,8 +1161,15 @@ fn a_scripted_start_reaches_the_viewer_as_an_avatar_animation_pack() {
         "the final pack holds {} entries, not the default and the wave",
         set.len()
     );
-    assert_eq!(set[0].animation, section.anims[0].0, "the pack lost the default");
-    assert_eq!(set[0].object_id, Uuid::nil(), "the default carries an object id");
+    assert_eq!(
+        set[0].animation, section.anims[0].0,
+        "the pack lost the default"
+    );
+    assert_eq!(
+        set[0].object_id,
+        Uuid::nil(),
+        "the default carries an object id"
+    );
     assert_eq!(
         set[1].animation, section.wave_asset,
         "the pack's scripted entry is not the wave"
@@ -1159,8 +1183,7 @@ fn a_scripted_start_reaches_the_viewer_as_an_avatar_animation_pack() {
 /// One UUID word of a recording line.
 fn anim_uuid<'a>(words: &mut impl Iterator<Item = &'a str>, what: &str) -> Uuid {
     let word = words.next().unwrap_or_else(|| panic!("{what} has no UUID"));
-    Uuid::parse_str(word)
-        .unwrap_or_else(|error| panic!("{what} carries no UUID: {word}: {error}"))
+    Uuid::parse_str(word).unwrap_or_else(|error| panic!("{what} carries no UUID: {word}: {error}"))
 }
 
 /// The three values of one position line, as the tool's `V` writes them

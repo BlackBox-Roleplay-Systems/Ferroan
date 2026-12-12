@@ -105,13 +105,15 @@ use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::animation::{Anim, AnimationOverrides, AnimationTransfer, animation_name, get_default_animation};
-use crate::descendents::try_parse_uuid;
+use crate::animation::{
+    Anim, AnimationOverrides, AnimationTransfer, animation_name, get_default_animation,
+};
 use crate::avatars::{AvatarFull, AvatarLook, AvatarPacket, block_rotation};
 use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
 use crate::culling::CullSettings;
+use crate::descendents::try_parse_uuid;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
 use crate::error::TerrainError;
 use crate::gltf;
@@ -5508,17 +5510,20 @@ fn answer(
         }
         #[cfg(test)]
         Request::AgentAnimations { agent, reply } => {
-            let state = scene.presences.get(&agent).map(|avatar| AgentAnimationState {
-                animations: avatar
-                    .body
-                    .animator()
-                    .animations()
-                    .arrays()
-                    .iter()
-                    .map(|anim| (anim.animation, anim.object_id))
-                    .collect(),
-                overrides: avatar.overrides.sorted_pairs(),
-            });
+            let state = scene
+                .presences
+                .get(&agent)
+                .map(|avatar| AgentAnimationState {
+                    animations: avatar
+                        .body
+                        .animator()
+                        .animations()
+                        .arrays()
+                        .iter()
+                        .map(|anim| (anim.animation, anim.object_id))
+                        .collect(),
+                    overrides: avatar.overrides.sorted_pairs(),
+                });
             let _ = reply.send(state);
         }
         Request::RezScript {
@@ -9908,7 +9913,9 @@ impl Scene {
             return SceneAnswer::Failed("llSetAnimationOverride arrived without its state".into());
         };
         let Some(anim) = call.args.texts.get(1) else {
-            return SceneAnswer::Failed("llSetAnimationOverride arrived without its animation".into());
+            return SceneAnswer::Failed(
+                "llSetAnimationOverride arrived without its animation".into(),
+            );
         };
         let state = String::from_utf8_lossy(state);
         let anim = String::from_utf8_lossy(anim);
@@ -9941,7 +9948,9 @@ impl Scene {
             return silent();
         }
         let Some(state) = call.args.texts.first() else {
-            return SceneAnswer::Failed("llResetAnimationOverride arrived without its state".into());
+            return SceneAnswer::Failed(
+                "llResetAnimationOverride arrived without its state".into(),
+            );
         };
         let state = String::from_utf8_lossy(state);
         let Some(avatar) = self.presences.get_mut(&granter) else {

@@ -2238,7 +2238,10 @@ mod tests {
     fn the_override_map_caps_at_its_bound_and_reads_out() {
         let mut overrides = AnimationOverrides::default();
         for n in 0..MAX_ANIMATION_OVERRIDES {
-            overrides.set_override(&format!("STATE{n:03}"), Uuid::from_u128((0x5000 + n) as u128));
+            overrides.set_override(
+                &format!("STATE{n:03}"),
+                Uuid::from_u128((0x5000 + n) as u128),
+            );
         }
         assert_eq!(
             overrides.sorted_pairs().len(),
