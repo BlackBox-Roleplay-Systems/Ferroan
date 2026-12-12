@@ -1576,6 +1576,124 @@ mod tests {
         assert_eq!(one.text().await.unwrap(), "0");
     }
 
+    /// `monitor report` through the console router, wired the way `main.rs`
+    /// wires it: the same [`register_monitor_report`] call for a region that
+    /// loaded no scene, a real `ferroan_log::Guard` from `install`, and the
+    /// command issued over HTTP. The pin registers the command
+    /// unconditionally (`MonitorModule.cs` 91–94 at Pin10 `7dbaf74dd6`), so
+    /// the scene-less region answers it with the zeros
+    /// [`StatusState::figures`] falls back to. Every printed name and value
+    /// below comes from the recording's `idle` case, not from Ferroan's own
+    /// output read back, so the registration, the closure, the help entry and
+    /// the scene-less fallback are all checked rather than transcribed.
+    #[tokio::test]
+    async fn the_monitor_report_command_answers_through_the_console_router() {
+        let settings = ferroan_log::Settings::remote_console(
+            "ferroan-region",
+            "console-test-user",
+            "console-test-pass",
+        );
+        let guard = ferroan_log::install(&settings).expect("the console log guard");
+        register_monitor_report(&guard, "Ferroan Test", None);
+        let router = guard.console_router().expect("the console router");
+        let listen = ferroan_log::listen(router)
+            .await
+            .expect("the console listener");
+        let client = reqwest::Client::new();
+        let base = format!("http://{}", listen.addr);
+
+        // The session opens with the help tree, and the registered entry is
+        // in it: the module, the command's own help text and the long help
+        // the pin's `AddCommand` call carries (`MonitorModule.cs` 91–94).
+        let start = client
+            .post(format!("{base}/StartSession/"))
+            .body("USER=console-test-user&PASS=console-test-pass")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(start.status(), reqwest::StatusCode::OK);
+        let start = start.text().await.unwrap();
+        assert!(start.contains(MONITOR_REPORT_HELP), "{start}");
+        assert!(start.contains("<Module>General</Module>"), "{start}");
+        assert!(
+            start.contains("<HelpText>monitor report</HelpText>"),
+            "{start}"
+        );
+        assert!(
+            start.contains(
+                "<LongHelp>Returns a variety of statistics about the current region and/or simulator</LongHelp>"
+            ),
+            "{start}"
+        );
+        let id = start
+            .split("<SessionID>")
+            .nth(1)
+            .and_then(|rest| rest.split("</SessionID>").next())
+            .expect("the session id");
+
+        // The command runs on the open session.
+        let run = client
+            .post(format!("{base}/SessionCommand/"))
+            .body(format!("ID={id}&COMMAND=monitor%20report"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(run.status(), reqwest::StatusCode::OK);
+        assert!(run.text().await.unwrap().contains("<Result>OK</Result>"));
+
+        // The served line is the whole report, and the report is the
+        // recording's `idle` case: the twenty-seven recorded monitors at
+        // their recorded friendly names and values, and the four the
+        // recording leaves out at the constant 0 with their recorded
+        // suffixes.
+        let recorded: Recorded =
+            serde_json::from_str(include_str!("../../../fixtures/monitor-stats/figures.json"))
+                .expect("the monitor-stats fixture");
+        assert_eq!(
+            recorded.pin, "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording is not at the pin"
+        );
+        let idle = recorded
+            .cases
+            .iter()
+            .find(|case| case.name == "idle")
+            .expect("the idle case");
+        let mut expected = String::new();
+        for monitor in MONITORS {
+            let (friendly, value) = match recorded
+                .volatile_friendly
+                .iter()
+                .find(|entry| entry.name == monitor.name)
+            {
+                Some(entry) => (entry.friendly_name.as_str(), format!("0{}", entry.format)),
+                None => {
+                    let entry = idle
+                        .monitors
+                        .iter()
+                        .find(|entry| entry.name == monitor.name)
+                        .unwrap_or_else(|| panic!("{} is not in the recording", monitor.name));
+                    (entry.friendly_name.as_str(), entry.friendly_value.clone())
+                }
+            };
+            expected.push_str(&format!(
+                "[MONITOR MODULE]: Ferroan Test reports {friendly} = {value}\n"
+            ));
+        }
+        let read = client
+            .post(format!("{base}/ReadResponses/{id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(read.status(), reqwest::StatusCode::OK);
+        let served = read.text().await.unwrap();
+        assert!(
+            served.contains(&format!(
+                "Level=\"Info\" Prompt=\"false\" Command=\"false\" Input=\"false\">{expected}</Line>"
+            )),
+            "the served line is not the report: {served}"
+        );
+    }
+
     #[test]
     fn captured_status_forms_match() {
         assert_eq!(
