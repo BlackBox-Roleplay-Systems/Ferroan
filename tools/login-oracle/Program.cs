@@ -584,7 +584,7 @@ static class Program
     /// <summary>
     /// The destination: a 512-by-256 region at (1000, 2000) metres, whose
     /// external endpoint is the literal address `Util.getEndPoint`
-    /// (Util.cs 1835-1851) parses without a lookup. The `no-endpoint` case
+    /// (Util.cs 1835-1883) parses without a lookup. The `no-endpoint` case
     /// registers no host name, so `ExternalEndPoint` answers null and
     /// `FillOutRegionData` (400) returns before it writes any field.
     /// </summary>
