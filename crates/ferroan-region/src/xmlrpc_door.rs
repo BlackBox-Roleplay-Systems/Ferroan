@@ -216,6 +216,7 @@ mod tests {
 
     use uuid::Uuid;
 
+    use crate::script_http::HttpConfig;
     use crate::xmlrpc::{XmlRpcConfig, XmlRpcOutcome, XmlRpcReply, XmlValue, parse_call};
 
     use super::*;
@@ -385,5 +386,93 @@ mod tests {
             "the answered inbound did not return as answered"
         );
         helper.join().unwrap();
+    }
+
+    /// The send's outbound pre-check (`OutboundAllowed`, `LSLSystemAPI.cs`
+    /// 15193-15202) over the world's HTTP module, and the module's own
+    /// destination filter (`XMLRPCModule.cs` 385-389) behind it: the two
+    /// gates answer the same destination differently, and only the pair is
+    /// the pin's observable. The pre-check admits a text `Uri.TryCreate`
+    /// does not read as absolute (15196) and an absolute scheme but http or
+    /// https (15197 — the body opens nothing else), then runs the filter;
+    /// the module's filter judges every absolute URI whatever its scheme, so
+    /// `ftp://127.0.0.1/x` passes the pre-check and is refused there,
+    /// answering the all-zeros key the body then carries with its three
+    /// seconds, while a relative text is filtered by neither gate and the
+    /// request goes out. The loopback blacklist is the pin's default
+    /// (`OutboundUrlFilter.cs` 145), so http and https to 127.0.0.1 are
+    /// refused at the pre-check itself and the module never runs. Dropping
+    /// the pre-check's scheme gate flips the ftp answer to a refusal — the
+    /// empty text and the one second instead of the zero key — and this is
+    /// the only test that catches it.
+    #[test]
+    fn the_send_precheck_admits_ftp_which_the_module_filter_refuses() {
+        let dns = Dns::default();
+        let module = Arc::new(XmlRpcModule::new(XmlRpcConfig::new(9100, 0), &dns).unwrap());
+        // The world's HTTP module the pre-check asks, over the same pin
+        // defaults the module's own filter carries (the pin builds both from
+        // one `[Network]` section: `HttpRequestModule.cs` 119,
+        // `XMLRPCModule.cs` 124).
+        let http = Arc::new(Mutex::new(
+            ScriptHttp::new(HttpConfig::pin_defaults(0), &dns).unwrap(),
+        ));
+        let door = XmlRpcDoor::new(
+            Arc::clone(&module),
+            Dns::default(),
+            |_| {
+                OutboundResult::Members(vec![(
+                    "StringValue".to_owned(),
+                    XmlValue::Text("ok".to_owned()),
+                )])
+            },
+            Some(http),
+        );
+        let item = Uuid::from_u128(0x4430_0042);
+
+        // 15196: a text `Uri.TryCreate(url, UriKind.Absolute)` does not read
+        // is admitted, and the module's filter does not judge it either —
+        // the pin's `&&` short-circuits and the request is sent.
+        assert!(
+            door.outbound_allowed("/relative/path"),
+            "the pre-check refused a relative text the body admits (15196)"
+        );
+        assert!(
+            door.outbound_allowed("q443:relative"),
+            "the pre-check refused a scheme-relative text the body admits (15196)"
+        );
+        let sent = door
+            .send(1, item, "meth", "/relative/path", 0, "x")
+            .unwrap();
+        assert_ne!(
+            sent,
+            Uuid::nil(),
+            "the module filtered a relative text the pin sends"
+        );
+
+        // 15197: an absolute scheme but http or https is admitted by the
+        // pre-check, and the module's filter — which judges every absolute
+        // URI — refuses it, so the final answer is the all-zeros key.
+        assert!(
+            door.outbound_allowed("ftp://127.0.0.1/x"),
+            "the pre-check refused a non-http scheme the body admits (15197)"
+        );
+        assert_eq!(
+            door.send(1, item, "meth", "ftp://127.0.0.1/x", 0, "x")
+                .unwrap(),
+            Uuid::nil(),
+            "the module's filter did not answer the ftp destination its zero key"
+        );
+
+        // The http and https path runs the filter at the pre-check: the
+        // pin's default blacklist covers 127.0.0.0/8, so loopback is refused
+        // there and the module never runs.
+        assert!(
+            !door.outbound_allowed("http://127.0.0.1/x"),
+            "the pre-check admitted loopback http the filter refuses"
+        );
+        assert!(
+            !door.outbound_allowed("https://127.0.0.1/x"),
+            "the pre-check admitted loopback https the filter refuses"
+        );
     }
 }
