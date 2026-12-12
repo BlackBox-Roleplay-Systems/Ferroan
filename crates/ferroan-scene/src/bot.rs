@@ -116,9 +116,11 @@ pub(crate) const OUTFIT_NAME_BYTES: usize = 255;
 /// list's parameter string, and the call it stands in for is not the same API
 /// — `ferroan-modules`' `draw::dotnet::to_lower` is the invariant culture's
 /// `TextInfo.ToLower`, this is `ToLowerInvariant` — so the rule is written out
-/// here rather than shared, and no dependency edge is added for it. The two
-/// agree on every character measured: U+0130 is the only code point in the
-/// range whose `char::to_lowercase` is not one code point, and neither call
+/// here rather than shared. That helper is also a private module of its own
+/// crate's `draw` and is not re-exported, so sharing it would mean making it
+/// public and adding a dependency edge from this crate for a ten-line function.
+/// The two agree on every character measured: U+0130 is the only code point in
+/// the range whose `char::to_lowercase` is not one code point, and neither call
 /// applies the final-sigma context `str::to_lowercase` does. Measured on .NET
 /// 10.0.114 against rustc 1.100.0 on 11 December 2026, and recorded by the
 /// oracle's `outfit-key` scenarios against the pinned `OutfitKey`.

@@ -88,12 +88,15 @@ constant and the formula's f32 result themselves.
 486–556, `RemoveBot` 558–574, `IsBot` 576–580, `GetBotOwner` 590–594,
 `GetBotName` 582–588, `OutfitKey` 323–327, `SaveOutfitToDatabase` 1594–1625 and
 `RemoveRegion` 229–250) over the Q631 doubles, and record what each decided. The
-four `outfit-key` literals are the pinned `OutfitKey`'s own answers — the digest
+six `outfit-key` literals are the pinned `OutfitKey`'s own answers — the digest
 is the OpenMetaverse build's `Utils.MD5String` over UTF-8 and `UUID.Parse` reads
-32 hex characters as those bytes in the canonical 8-4-4-4-12 order — beside four
-relations that tell the derivation apart from one that drops the owner, drops the
-name, skips the fold or hashes ASCII. The create scenarios hold the seat's
-identity, the stored record (bot id, owner, script item, scene, path-event list),
+32 hex characters as those bytes in the canonical 8-4-4-4-12 order — beside
+seven relations that tell the derivation apart from one that drops the owner,
+drops the name, skips the fold, hashes ASCII, expands U+0130 or applies the
+final sigma. The last two literals are the two characters that part the pin's
+`ToLowerInvariant` (326) from Rust's full special casing, and D220 records the
+measurement beside them. The create scenarios hold the seat's identity, the
+stored record (bot id, owner, script item, scene, path-event list),
 the sense flag, the appearance the resolution picked read back as the look's
 marker word, and the registration the `bot*` door gives the creating script; the
 appearance scenarios record which of the pin's four fallbacks ran
