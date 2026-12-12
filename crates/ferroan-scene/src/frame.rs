@@ -8879,8 +8879,20 @@ impl Scene {
             crate::keyframe::Call::Command(command) => {
                 if let Some(mut motion) = self.objects.part_keyframe(local_id) {
                     match command {
-                        // Start (527-551): the motion runs again.
-                        crate::keyframe::KFM_CMD_PLAY => motion.running = true,
+                        // Start (527-551): the motion runs again only when it
+                        // carries frames. The pin's `Start` takes
+                        // `m_keyframes != null && m_group != null &&
+                        // m_keyframes.Length > 0` (531) and its else branch
+                        // stops a frame-less motion (545-550), and
+                        // `new_motion` runs a new one only when it has frames;
+                        // a play on the empty-frame-list motion the part can
+                        // hold therefore leaves it stopped, not running.
+                        crate::keyframe::KFM_CMD_PLAY => {
+                            motion.running = motion
+                                .keyframes
+                                .as_ref()
+                                .is_some_and(|frames| !frames.is_empty());
+                        }
                         // Stop (572-591): the motion stops and re-anchors its
                         // base to where the part is.
                         crate::keyframe::KFM_CMD_STOP => {

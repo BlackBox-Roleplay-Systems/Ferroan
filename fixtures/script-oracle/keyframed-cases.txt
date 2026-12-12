@@ -15,6 +15,7 @@ cmd_play	llSetKeyframedMotion([<1,0,0>, <0,0,2,0>, 1.0, <2,0,0>, <0,0,1,0>, 2.5]
 cmd_stop	llSetKeyframedMotion([<1,0,0>, <0,0,2,0>, 1.0, <2,0,0>, <0,0,1,0>, 2.5], []); llSetKeyframedMotion([], [KFM_COMMAND, KFM_CMD_STOP]);
 empty_stops_and_clears	llSetKeyframedMotion([<1,0,0>, <0,0,2,0>, 1.0, <2,0,0>, <0,0,1,0>, 2.5], []); llSetKeyframedMotion([], []);
 empty_with_options	llSetKeyframedMotion([], [KFM_DATA, KFM_TRANSLATION]);
+play_after_empty	llSetKeyframedMotion([], [KFM_DATA, KFM_TRANSLATION]); llSetKeyframedMotion([], [KFM_COMMAND, KFM_CMD_PLAY]);
 frames_shorter_than_stride	llSetKeyframedMotion([<1,0,0>], [KFM_DATA, KFM_TRANSLATION]);
 frames_wrong_kinds	llSetKeyframedMotion([1.0, 2.0, 3.0, 4.0], [KFM_DATA, KFM_TRANSLATION]);
 second_replaces_first	llSetKeyframedMotion([<1,0,0>, <0,0,2,0>, 1.0, <2,0,0>, <0,0,1,0>, 2.5], []); llSetKeyframedMotion([<1,0,0>, 1.0, <2,0,0>, 2.5], [KFM_DATA, KFM_TRANSLATION]);

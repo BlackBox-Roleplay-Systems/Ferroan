@@ -12,11 +12,12 @@
 //   kinds, an unknown one and none; a truncated option pair; a command with
 //   no motion to act on and an unknown command; pause, play and stop, each
 //   armed by the case before it; the empty call that stops and clears; an
-//   empty frame list with options, which builds a motion of no frames; a
-//   frame list shorter than its stride; a frame list of the wrong kinds; a
-//   second motion replacing the first; and a pause followed by a stop.
+//   empty frame list with options, which builds a motion of no frames; a play
+//   on that frame-less motion, which Start's else branch (545-550) leaves
+//   stopped; a frame list shorter than its stride; a frame list of the wrong
+//   kinds; a second motion replacing the first; and a pause followed by a stop.
 // - physical: the same part with PrimFlags.Physics, the state
-//   ParentGroup.UsesPhysics reads (SceneObjectGroup.cs 510-514), over five of
+//   ParentGroup.UsesPhysics reads (SceneObjectGroup.cs 510-514), over four of
 //   the same cases. The pin's Phlox body consults no physics flag: the four
 //   UsesPhysics tests in LSLSystemAPI.cs are llSetScale (2042), two vehicle
 //   reads (2215, 11312) and llGetPhysicsMaterial's status (11467), and none
@@ -165,6 +166,13 @@ internal static partial class Program
         // and with no timer (527-551).
         Kf("empty_stops_and_clears", $"llSetKeyframedMotion({Both2}, {NoOptions}); llSetKeyframedMotion({NoOptions}, {NoOptions});", motion: false),
         Kf("empty_with_options", $"llSetKeyframedMotion({NoOptions}, {DataTranslation});"),
+        // A play command on that frame-less motion goes through the same
+        // Start: the command path calls existingMotion.Start() (2716) and
+        // Start runs a motion only when its keyframe array is non-empty
+        // (531), its else branch stopping a frame-less one (545-550). The
+        // part answers a stopped motion of no frames, which a play that set
+        // running without reading the array would record as running.
+        Kf("play_after_empty", $"llSetKeyframedMotion({NoOptions}, {DataTranslation}); llSetKeyframedMotion({NoOptions}, {CommandPlay});"),
         // The bad frame lists. A list shorter than its stride gives zero
         // frames; a list of the wrong kinds gives the getters' defaults — a
         // zero vector and a zero rotation (LSLList.cs 345-389) — while each

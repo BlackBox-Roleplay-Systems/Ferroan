@@ -151,6 +151,15 @@ default
         llSay(0, "empty_with_options");
     }
 }
+// == play_after_empty ==
+default
+{
+    state_entry()
+    {
+        llSetKeyframedMotion([], [KFM_DATA, KFM_TRANSLATION]); llSetKeyframedMotion([], [KFM_COMMAND, KFM_CMD_PLAY]);
+        llSay(0, "play_after_empty");
+    }
+}
 // == frames_shorter_than_stride ==
 default
 {

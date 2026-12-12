@@ -916,3 +916,181 @@ fn a_child_prim_carries_no_motion_and_leaves_the_root_alone() {
         "the child call moved the motion the root carries"
     );
 }
+
+/// One `llSetKeyframedMotion` scene call carrying only a command pair: an
+/// empty frame list and `[KFM_COMMAND, command]` as the options. That is the
+/// shape the pin's command cases run (2709-2721): the options loop reads the
+/// first pair, acts on the motion already on the part and returns without
+/// reading the frame list, and a call is the stop-and-clear one only when both
+/// lists are empty (2692-2699).
+fn keyframed_command_call(frame: &TerrainFrame, local: u32, command: i32) -> SceneAnswer {
+    let call = SceneCall {
+        func: ferroan_scripting::scene_ids::SCENE_SET_KEYFRAMED_MOTION,
+        owner: ferroan_scripting::SceneOwner::Local(local as u64),
+        args: ferroan_scripting::SceneArgs {
+            lists: vec![
+                vec![],
+                vec![
+                    // KFM_COMMAND (LSL_Constants.cs 966), then the command's
+                    // own number as its value.
+                    ferroan_scripting::ListValue::Int(0),
+                    ferroan_scripting::ListValue::Int(command),
+                ],
+            ],
+            ..Default::default()
+        },
+    };
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene { call, reply: tx })
+        .unwrap();
+    rx.recv_timeout(KEYFRAMED_WAIT).expect("the frame answered")
+}
+
+/// Move the root through the production edit path — the `apply_change` the
+/// frame's own prim-edit handler runs (frame.rs 8715, `ClientChangeObject`
+/// after its per-viewer decisions) — so the anchor a `STOP` re-reads is a pose
+/// the stored scene really holds and not one the test typed into it. The kind
+/// is `ObjectChangeType.Position | Rotation` (0x01 | 0x02, the two consts are
+/// private to `object_change` and the store's own edit test names the position
+/// kind by its literal too), the decision a full edit, and the scale untouched
+/// at the part's own.
+fn move_part(frame: &TerrainFrame, local: u32, position: [f32; 3], rotation: [f32; 4]) {
+    let decision = crate::object_change::EditDecision {
+        can_edit: true,
+        can_move: true,
+        can_entry: true,
+    };
+    let change = crate::object_change::Change {
+        kind: 0x01 | 0x02,
+        position,
+        rotation,
+        scale: [1.0, 1.0, 1.0],
+    };
+    assert!(
+        frame.objects.apply_change(local, change, decision).changed,
+        "the edit did not move the part to {position:?}"
+    );
+}
+
+/// The re-anchor a `STOP` alone makes, read through the frame's own state.
+/// The recording cannot carry it: the harness never moves the part, so
+/// `m_basePosition` and the part's position are equal on every case and the
+/// set's header records that equivalence as the gap it is
+/// ([docs/found/Q470.md](../../../../../docs/found/Q470.md)). This moves the
+/// part through the production edit path between the two commands and reads
+/// the motion back each time, so a port that made `Pause` re-anchor like
+/// `Stop` (580-581 against 593-607) — or made `Stop` leave the base where the
+/// build anchored it — fails: the pause would read the moved pose, and the
+/// stop would read a pose the part has since left. Two moves, one before each
+/// command, so the two commands never see the same pose and a port that
+/// swapped them cannot match either read.
+#[test]
+fn stop_reanchors_the_base_and_pause_does_not() {
+    let part_uuid = Uuid::from_u128(KEYFRAMED_ROOT_UUID);
+    let frame = keyframed_frame(vec![keyframed_part(part_uuid, 0, KEYFRAMED_ITEM_BASE)]);
+    let local = frame
+        .objects
+        .local_id_of_uuid(part_uuid)
+        .expect("the root is live");
+
+    // The pose the motion is built at, read and not assumed.
+    let seeded = frame.objects.view(local).expect("the view answers").part;
+    let pose0 = seeded.group_position;
+    let rotation0 = seeded.rotation;
+
+    // A one-frame motion: the base is the part's pose and it starts running.
+    assert_eq!(
+        keyframed_call(&frame, local),
+        SceneAnswer::Value(SceneValue::Void),
+        "the build call's answer"
+    );
+    let built = frame
+        .part_keyframe(local)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the build call left a motion");
+    assert_eq!(
+        built.base_position.map(f32::to_bits),
+        pose0.map(f32::to_bits),
+        "the motion was not anchored where the part is"
+    );
+    assert!(built.running, "the one-frame motion does not run");
+
+    // Move before the pause, so a pause that re-anchored would write a pose
+    // the build never anchored at.
+    let pose1 = [10.0, 20.0, 30.0];
+    let rotation1 = [0.0, 0.0, 0.382_683_43, 0.923_879_53];
+    move_part(&frame, local, pose1, rotation1);
+    let moved = frame.objects.view(local).expect("the view answers").part;
+    assert_eq!(
+        moved.group_position.map(f32::to_bits),
+        pose1.map(f32::to_bits),
+        "the edit did not place the part where the test moved it"
+    );
+    assert_eq!(
+        moved.rotation.map(f32::to_bits),
+        rotation1.map(f32::to_bits),
+        "the edit did not rotate the part where the test rotated it"
+    );
+
+    // Pause: stopped, and the base still where the build anchored it.
+    assert_eq!(
+        keyframed_command_call(&frame, local, crate::keyframe::KFM_CMD_PAUSE),
+        SceneAnswer::Value(SceneValue::Void),
+        "the pause call's answer"
+    );
+    let paused = frame
+        .part_keyframe(local)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the pause left the motion");
+    assert!(!paused.running, "a pause runs");
+    assert_eq!(
+        paused.base_position.map(f32::to_bits),
+        pose0.map(f32::to_bits),
+        "a pause re-anchored the base to where the part is"
+    );
+    assert_eq!(
+        paused.base_rotation.map(f32::to_bits),
+        rotation0.map(f32::to_bits),
+        "a pause re-anchored the rotation"
+    );
+
+    // Move again, so a stop that re-anchored to the pose the pause left would
+    // still read wrong.
+    let pose2 = [30.0, 40.0, 50.0];
+    let rotation2 = [0.0, 0.0, 0.707_106_78, 0.707_106_78];
+    move_part(&frame, local, pose2, rotation2);
+
+    // Stop: stopped, and the base re-anchored to where the part is now.
+    assert_eq!(
+        keyframed_command_call(&frame, local, crate::keyframe::KFM_CMD_STOP),
+        SceneAnswer::Value(SceneValue::Void),
+        "the stop call's answer"
+    );
+    let stopped = frame
+        .part_keyframe(local)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the stop left the motion");
+    let now = frame.objects.view(local).expect("the view answers").part;
+    assert!(!stopped.running, "a stop runs");
+    assert_eq!(
+        stopped.base_position.map(f32::to_bits),
+        now.group_position.map(f32::to_bits),
+        "a stop did not re-anchor the base to where the part is"
+    );
+    assert_eq!(
+        stopped.base_rotation.map(f32::to_bits),
+        now.rotation.map(f32::to_bits),
+        "a stop did not re-anchor the rotation"
+    );
+    assert_ne!(
+        stopped.base_position, pose0,
+        "the stop re-anchored to the pose the motion was built at"
+    );
+}

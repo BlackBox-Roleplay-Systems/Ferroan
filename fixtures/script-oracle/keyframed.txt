@@ -180,6 +180,16 @@ running false
 iterations 0
 frame-list 0
 keyframes 0
+case play_after_empty
+script 8fdcc0975451a6a009295890593abfd8d0bd51a30be4d9154a000d0f80f7269f
+said 0 706c61795f61667465725f656d707479
+motion set
+mode Forward
+data Translation
+running false
+iterations 0
+frame-list 0
+keyframes 0
 case frames_shorter_than_stride
 script 55e7defb29e736151fb9661063355b595ccf8ae38ec4241111f7b9b439524652
 said 0 6672616d65735f73686f727465725f7468616e5f737472696465
