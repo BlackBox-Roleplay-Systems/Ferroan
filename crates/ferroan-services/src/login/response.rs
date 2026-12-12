@@ -266,7 +266,7 @@ pub struct LibraryOwnerHash {
 /// `FillOutSeedCap` (415–418) read.
 ///
 /// `external_endpoint` is what the pin's `GridRegion.ExternalEndPoint`
-/// (IGridService.cs 473–476) answers: `Util.getEndPoint` (Util.cs 1835–1851)
+/// (IGridService.cs 473–476) answers: `Util.getEndPoint` (Util.cs 1835–1883)
 /// over the registered host name and the internal endpoint's port. A null or
 /// whitespace host name, a host name that is `IPAddress.Any` or
 /// `IPAddress.IPv6Any`, and a port the `IPEndPoint` constructor refuses all
@@ -275,8 +275,11 @@ pub struct LibraryOwnerHash {
 ///
 /// Ferroan is given the resolved endpoint. A registered literal address
 /// resolves without a lookup, and a host name that is not a literal address
-/// would need the DNS lookup the pin caches for 300 seconds (Util.cs 1841) and
-/// Ferroan's login path does not perform; `docs/found/Q36e.md` records that.
+/// would need the lookup at 1857, which the pin caches for 300 seconds — the
+/// read at 1840 with a 300000 ms timeout, the write at 1880 with 300 — and no
+/// Ferroan code performs. The reply assembly has no production caller yet, so
+/// the row that lands the native login service owes that policy;
+/// `docs/found/Q36e.md` records both.
 /// `server_uri` is `GridRegion.ServerURI` (IGridService.cs 150–178), the stored
 /// value or the generated `http://<host>[:<port>]/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
