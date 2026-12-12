@@ -159,6 +159,17 @@ internal static partial class Program
         UUID lastOwner,
         uint permissions)
     {
+        // The six bodies read `CurrentPermissions` and no other column
+        // (`OsslFullPerm`, LSLSystemAPI.cs 13949-13950), so the other four
+        // carry the opposite decision on every row: a port that read
+        // `BasePermissions`, `NextPermissions`, `EveryonePermissions` or
+        // `GroupPermissions` would answer the other way and this recording
+        // would not match it. The pin's own defaults are all five equal
+        // (TaskInventoryItem.cs 118-122) and nothing in the row's path reads
+        // them, so the recorded answers are the same either way — which is the
+        // point: the column is proved by the fixture and not assumed by the
+        // port. The Ferroan replay seeds the same four the same way.
+        uint unread = permissions == FullPerms ? CopyOnly : FullPerms;
         return new TaskInventoryItem
         {
             Name = name,
@@ -169,11 +180,11 @@ internal static partial class Program
             Description = description,
             OwnerID = owner,
             LastOwnerID = lastOwner,
-            BasePermissions = permissions,
+            BasePermissions = unread,
             CurrentPermissions = permissions,
-            NextPermissions = permissions,
-            EveryonePermissions = permissions,
-            GroupPermissions = permissions,
+            NextPermissions = unread,
+            EveryonePermissions = unread,
+            GroupPermissions = unread,
         };
     }
 

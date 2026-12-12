@@ -120,11 +120,22 @@ fn names_item(row: NamesRow) -> InventoryItem {
     item.description = row.description.to_owned();
     item.owner_id = row.owner;
     item.last_owner_id = row.last_owner;
-    item.base_permissions = row.permissions;
+    // The pin's six bodies read `CurrentPermissions` and no other column
+    // (`OsslFullPerm`, `LSLSystemAPI.cs` 13949-13950), and the oracle seeds
+    // the other four with the opposite decision (`Sets/InventoryNames.cs`
+    // `SeededRow`), so a handler that read one of them would answer the other
+    // way and the compare against the recording would fail. The four are set
+    // here exactly as the oracle sets them: the column is proved, not assumed.
+    let unread = if row.permissions == NAMES_FULL_PERMS {
+        NAMES_COPY_ONLY
+    } else {
+        NAMES_FULL_PERMS
+    };
+    item.base_permissions = unread;
     item.current_permissions = row.permissions;
-    item.next_permissions = row.permissions;
-    item.everyone_permissions = row.permissions;
-    item.group_permissions = row.permissions;
+    item.next_permissions = unread;
+    item.everyone_permissions = unread;
+    item.group_permissions = unread;
     item
 }
 
