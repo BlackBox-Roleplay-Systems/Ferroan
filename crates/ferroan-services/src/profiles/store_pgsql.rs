@@ -1070,10 +1070,21 @@ fn text_cell(row: &PgRow, column: &str) -> Result<Cell, StoreError> {
 /// that decode one are live here; `octet_length` counts bytes, which is what the
 /// bound is on, and `coalesce` covers a nullable column, where
 /// `octet_length(NULL)` is NULL rather than zero.
+///
+/// Every term is cast to `bigint` before the sum. `octet_length` answers
+/// PostgreSQL `integer`, so summing its terms without the cast is int4
+/// arithmetic, which raises `integer out of range` once the charged columns pass
+/// 2^31-1 bytes instead of answering; a row whose `text` columns reach that far —
+/// PostgreSQL caps a field at 1 GB and these reads charge six or seven of them —
+/// would then fail as an opaque `StoreError::Db` rather than the
+/// `profiles.row-bytes` refusal this bound documents and reports. The cast makes
+/// the sum and the comparison 64-bit, so every row either decodes or is refused
+/// with a limit id, and a row under the bound answers exactly what it answered
+/// before: the expression's result is the same `'1'` or `'0'` text either way.
 fn row_oversize_sql(columns: &[&str]) -> String {
     let lengths = columns
         .iter()
-        .map(|column| format!("coalesce(octet_length({column}), 0)"))
+        .map(|column| format!("coalesce(octet_length({column}), 0)::bigint"))
         .collect::<Vec<_>>()
         .join(" + ");
     format!("CASE WHEN {lengths} > {MAX_ROW_TEXT_BYTES} THEN '1' ELSE '0' END AS __oversize")
@@ -1095,4 +1106,28 @@ fn single_row_bound(row: &PgRow) -> Result<(), StoreError> {
         return Err(StoreError::RowBytes);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row_oversize_sql;
+
+    /// The oversize expression sums `bigint`, not `int4`. No server can drive the
+    /// case: reaching the overflow needs a row whose charged columns pass 2 GiB,
+    /// and PostgreSQL caps a field at 1 GB, so the assertion is on the SQL the
+    /// store builds. Removing one `::bigint` turns this red, and so does moving
+    /// `MAX_ROW_TEXT_BYTES`, which the literal in the expected string carries.
+    #[test]
+    fn the_oversize_expression_sums_bigint_not_int4() {
+        let sql = row_oversize_sql(&["description", "name", "simname"]);
+        assert_eq!(sql.matches("octet_length(").count(), 3);
+        assert_eq!(sql.matches("::bigint").count(), 3);
+        assert_eq!(
+            sql,
+            "CASE WHEN coalesce(octet_length(description), 0)::bigint + \
+             coalesce(octet_length(name), 0)::bigint + \
+             coalesce(octet_length(simname), 0)::bigint > 1048576 THEN '1' ELSE '0' END \
+             AS __oversize"
+        );
+    }
 }
