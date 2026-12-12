@@ -456,6 +456,61 @@ pub fn test_parcel_cover(owner: Uuid, flags: u32) -> ParcelMap {
     map
 }
 
+/// One band of parcels for [`test_parcel_bands`]: the integer-metre X range a
+/// parcel covers across every Y, and the `LandData` values its row carries.
+#[doc(hidden)]
+pub struct ParcelBand {
+    /// Inclusive lower bound in integer metres.
+    pub min_x: i32,
+    /// Exclusive upper bound in integer metres.
+    pub max_x: i32,
+    /// `LandData.OwnerID`.
+    pub owner: Uuid,
+    /// `LandData.GroupID`.
+    pub group: Uuid,
+    /// `LandData.Flags`.
+    pub flags: u32,
+    /// `LandData.Name`.
+    pub name: String,
+}
+
+/// A test fixture builder, not a region input: a region covered by bands of
+/// parcels, each covering `[min_x, max_x)` in integer metres across every Y,
+/// with nothing outside the bands — so a lookup past the last band answers no
+/// parcel, which is the branch `llScriptDanger`'s `parcel == null` reads
+/// (`LSLSystemAPI.cs` 11102-11103 at Pin10 `7dbaf74dd6`). The live parcel map
+/// comes from the parcel store at startup; this is what the region identity
+/// replay (Q459) builds its parcels from, the same shape [`test_parcel_cover`]
+/// is, and it is exported the same way for the same reason.
+#[doc(hidden)]
+pub fn test_parcel_bands(bands: &[ParcelBand]) -> ParcelMap {
+    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([256, 256]).expect("region");
+    let rows = map.cells.len() / map.width;
+    for (index, band) in bands.iter().enumerate() {
+        // The cell index the map stores is one past the parcel's position, and
+        // zero means no parcel (`at_cell` subtracts one and refuses zero).
+        let id = (index + 1) as u32;
+        let mut parcel = Parcel::estate_land(Uuid::nil(), 1);
+        parcel.local_id = id as i32;
+        parcel.owner = band.owner;
+        parcel.group = band.group;
+        parcel.flags = band.flags;
+        parcel.name = band.name.clone();
+        map.parcels.push(parcel);
+        let first = (band.min_x / 4).max(0) as usize;
+        let last = ((band.max_x - 1) / 4).clamp(0, map.width as i32 - 1) as usize;
+        for row in 0..rows {
+            for column in first..=last {
+                map.cells[row * map.width + column] = id;
+            }
+        }
+    }
+    map.set_estate(Some(Uuid::nil()), Vec::new(), false);
+    map
+}
+
 #[cfg(test)]
 impl ParcelMap {
     /// One parcel covering a 256 m region. `flags` replaces the estate defaults.

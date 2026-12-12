@@ -63,7 +63,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ferroan_physics::{StatsInputs, StatsReport, accumulate_frame, report_stats};
-use ferroan_scripting::{RegionInputs, RegionReport, ScriptThread, sim_stats_message};
+use ferroan_scripting::{
+    RegionInputs, RegionReport, ScriptThread, reported_viewer_stats, sim_stats_message,
+};
 
 use crate::avatars::AvatarPacket;
 use crate::terse::ViewerFeed;
@@ -150,6 +152,15 @@ pub(crate) struct StatsShared {
     /// `m_agentUpdates`.
     agent_updates: i32,
     live: LiveScene,
+    /// `lastReportedSimStats` — the array the last published beat left, the
+    /// forty-one viewer stats in [`StatsIndex`] order with the script
+    /// account's three slots filled (`SimStatsReporter.cs` 403 at Pin10
+    /// `7dbaf74dd6`). `None` before the first beat, which is the all-zero
+    /// `ViewerArraySize` entries the pin's field starts at, and what
+    /// `llGetSimStats` answers zeros from (`LSLSystemAPI.cs` 16966). The
+    /// publish closure writes it on the script thread, as the reporter's
+    /// timer writes the pin's.
+    last_reported: Option<[f32; ferroan_scripting::VIEWER_STAT_IDS.len()]>,
 }
 
 impl StatsShared {
@@ -165,7 +176,28 @@ impl StatsShared {
             last_update: now,
             agent_updates: 0,
             live: LiveScene::default(),
+            last_reported: None,
         }
+    }
+
+    /// The array the last published beat left, for `llGetSimStats` (Q459).
+    /// `None` before the first beat, which answers the zeros the pin's
+    /// untouched `lastReportedSimStats` answers.
+    pub fn last_reported(&self) -> Option<[f32; ferroan_scripting::VIEWER_STAT_IDS.len()]> {
+        self.last_reported
+    }
+
+    /// Installs the published array, for the scene-call replay test (Q459):
+    /// the frame's test-only `ReportedStats` request writes it the way the
+    /// publish closure writes the real one, so a replay can answer the codes
+    /// from an array the recording installed instead of waiting three seconds
+    /// for a beat the harness's inactive scene never publishes.
+    #[cfg(test)]
+    pub fn set_last_reported(
+        &mut self,
+        values: Option<[f32; ferroan_scripting::VIEWER_STAT_IDS.len()]>,
+    ) {
+        self.last_reported = values;
     }
 
     /// `AddFrameStats` for one frame at `now`. The physics contribution is
@@ -239,21 +271,32 @@ pub(crate) fn lock(shared: &Mutex<StatsShared>) -> std::sync::MutexGuard<'_, Sta
 /// Close one interval and hand it to the script thread, which writes the
 /// three script fields and sends the packet to each root viewer. The script
 /// time and events reset even with no viewer, as the reporter's do.
-pub(crate) fn publish(shared: &Mutex<StatsShared>, thread: &ScriptThread, now: Instant) {
+pub(crate) fn publish(shared: &Arc<Mutex<StatsShared>>, thread: &ScriptThread, now: Instant) {
     let interval = lock(shared).close(now);
     let region = interval.region();
     let feeds = interval.live.feeds;
-    let published = thread.report_interval(
-        interval.per_frame_factor,
-        interval.update_time_factor,
-        interval.report.last_reported_sim_fps,
-        move |wire| {
-            let message = sim_stats_message(&region, &wire);
-            for feed in feeds {
-                feed.send_avatar_packet(AvatarPacket::SimStats(Box::new(message.clone())));
-            }
-        },
-    );
+    let published = {
+        let stats = Arc::clone(shared);
+        thread.report_interval(
+            interval.per_frame_factor,
+            interval.update_time_factor,
+            interval.report.last_reported_sim_fps,
+            move |wire| {
+                // `lastReportedSimStats = newvalues`
+                // (`SimStatsReporter.cs` 403 at Pin10 `7dbaf74dd6`): the
+                // array `llGetSimStats` indexes on the next call
+                // (`LSLSystemAPI.cs` 16966), and the array the packet below
+                // is built from, so one write serves both. The pin publishes
+                // the array and then raises `OnSendStatsResult`; this runs on
+                // the script thread, the reporter's timer standing in for it.
+                lock(&stats).last_reported = Some(reported_viewer_stats(&region, &wire));
+                let message = sim_stats_message(&region, &wire);
+                for feed in feeds {
+                    feed.send_avatar_packet(AvatarPacket::SimStats(Box::new(message.clone())));
+                }
+            },
+        )
+    };
     if let Err(error) = published {
         log::error!("ferroan-scene: sim stats: {error}");
     }
@@ -295,7 +338,7 @@ impl Drop for Reporter {
 
 fn run(
     stopped: &Receiver<()>,
-    shared: &Mutex<StatsShared>,
+    shared: &Arc<Mutex<StatsShared>>,
     thread: &ScriptThread,
     interval: Duration,
 ) {
