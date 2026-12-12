@@ -40,6 +40,23 @@
 //! faulted or was killed would hand a `Fault` or `Killed` note instead of the
 //! says, so the comparison also proves no deprecated call stopped the script
 //! and `llSetPrimURL` threw nothing.
+//!
+//! The two tests beside the replay cover the rest of the environments that
+//! install the six names, the coverage `game_control.rs` carries beside its
+//! replay for Q481's seven. The default-script run takes the same source
+//! through `run_script_says`, the entry whose record keeps every say instead
+//! of the first, and compares all seventeen recorded lines: this environment
+//! installs the say pair (`populate_say`'s `register_say`), and the pure
+//! lane's `Outcome::Shout` speaks through the environment's own `ll.Say`
+//! (`say_on_debug_channel`), so the five DEBUG_CHANNEL shouts ride into the
+//! say list beside the script's twelve and the whole recording is compared
+//! in order. The quanta (scheduled) entries compile Luau and refuse an LSL
+//! asset, so that run takes the six calls in their Luau form with a `print`
+//! after each: the say functions stay out of that environment
+//! (`populate_print`), the shouts drop where no `ll.Say` is installed, and a
+//! name nil in either environment faults the first call that uses it, so the
+//! seventeen says or the six prints fail instead of the run silently
+//! shouting nothing.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -300,5 +317,104 @@ fn the_prim_url_run_matches_the_phlox_recording() {
         Some(0),
         "the pin's part particle system is not the initial empty bytes"
     );
+    worker.stop().unwrap();
+}
+
+/// The default-script run resolves the six names too, and says what the
+/// recording says there: the same source through `run_script_says`, the
+/// entry whose record keeps every `ll.Say` line instead of the first,
+/// against all seventeen recorded lines. The environment installs the say
+/// pair, and the pure lane's `Outcome::Shout` speaks through the
+/// environment's own `ll.Say` (`say_on_debug_channel`), so the five
+/// DEBUG_CHANNEL shouts ride into the say list beside the script's twelve
+/// and the whole recording is compared in order — a call that shouted
+/// nothing, in another order, or on another channel fails the compare. A
+/// name nil in this environment faults the first call that uses it — the run
+/// keeps the says made before the fault and hands the fault text
+/// (`HostScriptRun`), so the list stops at the call and the `None` assert
+/// below fails. The registration this exercises is `populate_say`'s generated
+/// `register_pure`, the one the region start's and the quanta entries reach.
+#[test]
+fn the_default_run_says_the_seventeen_lines() {
+    let recording = recording();
+    let source = include_str!("../../../fixtures/script-oracle/primurl.lsl");
+    assert_eq!(
+        recording.script.as_deref(),
+        Some(sha256_hex(source.as_bytes()).as_str()),
+        "the recording is not of primurl.lsl"
+    );
+    let mut worker = ScriptThread::start().unwrap();
+    let run = worker.run_script_says(source.as_bytes(), true).unwrap();
+    assert!(
+        run.fault.is_none(),
+        "the default run faulted before the script finished: {:?}",
+        run.fault
+    );
+    assert_eq!(
+        recording.says.len(),
+        17,
+        "the recording holds seventeen said lines, not {}",
+        recording.says.len()
+    );
+    assert_eq!(
+        run.says, recording.says,
+        "the default run's says are not the recording's"
+    );
+    worker.stop().unwrap();
+}
+
+/// The quanta (scheduled) environment resolves the six names on both of its
+/// entries: the one-shot `run_quanta` and the kept session
+/// `begin_script`/`resume_script` builds, both filled from the one
+/// `populate_print` install whose generated `register_pure` is the region
+/// start's and the default run's — the Q342 review's fault family, the names
+/// nil in the scheduled environment while `populate_say` carried them. The
+/// source is `primurl.lsl`'s six calls in their Luau form, the arguments the
+/// recorded source passes: these entries compile Luau and refuse an LSL
+/// asset (`ferroan_executor_run_quanta`'s header check), and the bodies read
+/// none of the arguments, as the pin's do. The `print` after each call is the
+/// observable because the say functions stay out of this environment
+/// (`populate_print` keeps them out — a quanta script has no chat to shout
+/// into), so `say_on_debug_channel` finds no `ll.Say` and the shouts drop,
+/// and a name nil in this environment faults the call that uses it, so the
+/// six lines fail instead of the script silently shouting nothing. This is
+/// the shape `game_control.rs`'s quanta test and thread.rs's
+/// scheduled-binding tests carry for the same gap.
+#[test]
+fn the_quanta_and_scheduled_runs_see_the_six() {
+    let source = br#"ll.MakeExplosion(1, 1.0, 1.0, 1.0, 1.0, "t", vector(1.0, 2.0, 3.0))
+print("after explosion")
+ll.MakeFountain(1, 1.0, 1.0, 1.0, 1.0, 0, "t", vector(1.0, 2.0, 3.0), 0.5)
+print("after fountain")
+ll.MakeSmoke(1, 1.0, 1.0, 1.0, 1.0, "t", vector(1.0, 2.0, 3.0))
+print("after smoke")
+ll.MakeFire(1, 1.0, 1.0, 1.0, 1.0, "t", vector(1.0, 2.0, 3.0))
+print("after fire")
+ll.SetPrimURL("http://example.invalid/")
+print("after primurl")
+ll.RefreshPrimURL()
+print("after refreshprimurl")
+"#;
+    let want = "after explosion\nafter fountain\nafter smoke\nafter fire\nafter primurl\nafter refreshprimurl";
+    let mut worker = ScriptThread::start().unwrap();
+    let run = worker.run_quanta(source, 0.001, 1.0).unwrap();
+    assert_eq!(
+        run.first_status, 0,
+        "the one-shot quanta run did not finish: {}",
+        run.printed
+    );
+    assert_eq!(run.printed, want, "the one-shot quanta run's prints");
+    let mut slice = worker.begin_script(1, source, 0.001, 1.0).unwrap();
+    let mut steps = 0;
+    while slice.status == 1 && steps < 16 {
+        slice = worker.resume_script(1).unwrap();
+        steps += 1;
+    }
+    assert_eq!(
+        slice.status, 0,
+        "the kept scheduled session did not finish: {}",
+        slice.printed
+    );
+    assert_eq!(slice.printed, want, "the kept scheduled session's prints");
     worker.stop().unwrap();
 }
