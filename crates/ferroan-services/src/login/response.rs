@@ -538,15 +538,28 @@ pub fn get_inventory_library(library: &Library) -> Vec<FolderHash> {
 
 /// `TraverseFolder` (286–296) from `node`: the direct children, then every
 /// child's subtree in the children's own order.
+///
+/// An explicit stack and not recursion. The pin's own `TraverseFolder` recurses
+/// one frame per level, and a library file can nest every folder under the
+/// previous one, so the depth equals the folder count. The loader bounds a
+/// library by bytes and not by a count — `library.file-bytes` 2 MiB per file
+/// and `library.total-bytes` 8 MiB over at most `library.files` 64 files, with
+/// no folder-count bound of its own (`docs/LIMITS.md`) — so a few hundred
+/// thousand folders fit inside the allowance and the depth is whatever the file
+/// says. Pushing the children in reverse and popping them answers the pin's
+/// order exactly: the first child and its whole subtree come before the second,
+/// which is what the recursive form's `for` loop does and what a depth-first
+/// pre-order walk does not.
 fn traverse(library: &Library, node: Uuid, out: &mut Vec<Uuid>) {
-    let children: Vec<Uuid> = library
-        .child_folders(node)
-        .iter()
-        .map(|folder| folder.id)
-        .collect();
-    out.extend(children.iter().copied());
-    for child in &children {
-        traverse(library, *child, out);
+    let mut stack = vec![node];
+    while let Some(current) = stack.pop() {
+        let children: Vec<Uuid> = library
+            .child_folders(current)
+            .iter()
+            .map(|folder| folder.id)
+            .collect();
+        out.extend(children.iter().copied());
+        stack.extend(children.iter().rev().copied());
     }
 }
 

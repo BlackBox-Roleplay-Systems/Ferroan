@@ -798,9 +798,9 @@ fn the_library_order_is_the_pins_traversal() {
 
 /// The loader cannot build a cycle, so the walk terminates.
 ///
-/// `get_inventory_library` recurses over `child_folders` with no depth cap and
-/// no visited set, and that is only safe because `Library::open` cannot produce
-/// a tree to recurse around. `read_folders` (library.rs 346) skips a folder
+/// `get_inventory_library` walks `child_folders` with no visited set, and that
+/// is only safe because `Library::open` cannot produce a tree to walk around.
+/// `read_folders` (library.rs 346) skips a folder
 /// section whose `parentFolderID` is not already in the tree, so the child link
 /// at 362 always points from a folder already stored to one stored after it,
 /// and parent indices strictly decrease along any chain. A self-parent fails
@@ -813,9 +813,11 @@ fn the_library_order_is_the_pins_traversal() {
 /// This drives those four shapes through `Library::open`, asserts each is
 /// dropped, that the two well-formed sections and the grandchild still load,
 /// and that the walk answers over the result. It is the evidence for the
-/// recursion's termination and not a bound: a depth cap or a visited set here
-/// would refuse nothing the loader can produce, and `docs/LIMITS.md` would
-/// carry an id that counts no breach.
+/// walk's termination and not a bound: a visited set here would refuse nothing
+/// the loader can produce, and `docs/LIMITS.md` would carry an id that counts no
+/// breach. Depth is a different question and is answered where it arises, in
+/// `traverse`'s own doc comment: the walk holds its pending nodes on the heap,
+/// so there is no stack to exhaust however deep the file nests.
 #[test]
 fn the_library_tree_cannot_cycle_so_the_walk_terminates() {
     const ROOT: &str = "00000112-000f-0000-0000-000100bba000";
@@ -911,6 +913,76 @@ fn the_library_tree_cannot_cycle_so_the_walk_terminates() {
             PLACED_DEEP.to_owned(),
         ],
         "the walk did not answer GetAllFolders' order over a tree the loader built"
+    );
+}
+
+/// The walk takes the first child's whole subtree before the second child, and
+/// that is the one property of `GetAllFolders`' order a single deep branch
+/// cannot show.
+///
+/// `TraverseFolder` (286–296) appends each child's own traversal after the
+/// direct children, so over ROOT → [FIRST, SECOND], FIRST → [FIRST_CHILD] and
+/// SECOND → [SECOND_CHILD] it answers ROOT, FIRST, SECOND, FIRST_CHILD,
+/// SECOND_CHILD. A walk that pushed its children in forward order, and so took
+/// the last one first, answers ROOT, FIRST, SECOND, SECOND_CHILD, FIRST_CHILD —
+/// the same first three and the last two swapped. No recorded tree shows the
+/// difference: the pin's own library and the cycle test's tree both hang their
+/// one deep folder under the first child, where the two walks agree, which is
+/// why the forward-push mutation survived every test until this one existed.
+#[test]
+fn the_walk_takes_the_first_childs_subtree_before_the_second() {
+    const ROOT: &str = "00000112-000f-0000-0000-000100bba000";
+    const FIRST: &str = "00000112-000f-0000-0000-000100bba0b1";
+    const SECOND: &str = "00000112-000f-0000-0000-000100bba0b2";
+    const FIRST_CHILD: &str = "00000112-000f-0000-0000-000100bba0b3";
+    const SECOND_CHILD: &str = "00000112-000f-0000-0000-000100bba0b4";
+    let dir = ferroan_testkit::TempDir::new("ferroan-login-sections-two-branches");
+    std::fs::write(
+        dir.path().join("Libraries.xml"),
+        "<Nini>\n  <Section Name=\"Branch Library\">\n    <Key Name=\"foldersFile\" Value=\"folders.xml\"/>\n  </Section>\n</Nini>\n",
+    )
+    .expect("write Libraries.xml");
+    let section = |name: &str, id: &str, parent: &str| {
+        format!(
+            "<Section Name=\"{name}\">\n\
+             <Key Name=\"folderID\" Value=\"{id}\"/>\n\
+             <Key Name=\"parentFolderID\" Value=\"{parent}\"/>\n\
+             <Key Name=\"name\" Value=\"{name}\"/>\n\
+             <Key Name=\"type\" Value=\"8\"/>\n\
+             <Key Name=\"version\" Value=\"1\"/>\n\
+             </Section>\n"
+        )
+    };
+    // Parents before children, which is the rule that places a folder at all;
+    // the root itself is the loader's own and no section names it.
+    let body = format!(
+        "<Nini>\n{}{}{}{}</Nini>\n",
+        section("First", FIRST, ROOT),
+        section("Second", SECOND, ROOT),
+        section("FirstChild", FIRST_CHILD, FIRST),
+        section("SecondChild", SECOND_CHILD, SECOND),
+    );
+    std::fs::write(dir.path().join("folders.xml"), body).expect("write folders.xml");
+
+    let library = Library::open(&dir.path().join("Libraries.xml"), "BranchLibrary")
+        .expect("the loader answers Ok over a tree of two branches");
+    assert_eq!(
+        library.root_id(),
+        uuid(ROOT),
+        "the root is the folder the loader seeds"
+    );
+    let hashes = get_inventory_library(&library);
+    let ids: Vec<String> = hashes.iter().map(|hash| hash.folder_id.clone()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            ROOT.to_owned(),
+            FIRST.to_owned(),
+            SECOND.to_owned(),
+            FIRST_CHILD.to_owned(),
+            SECOND_CHILD.to_owned(),
+        ],
+        "the walk did not take the first child's whole subtree before the second"
     );
 }
 
