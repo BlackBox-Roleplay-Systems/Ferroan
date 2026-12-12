@@ -1032,3 +1032,218 @@ fn indent(out: &mut String, depth: u32) {
 fn refuse(id: &'static str, limit: u64, observed: u64) {
     ferroan_diag::refuse(id, Kind::Hard, limit, observed, ROUTE);
 }
+
+#[cfg(test)]
+mod tests {
+    //! The file layer, which the fixture replay cannot reach.
+    //!
+    //! [`save_iar_to_file`] is the pin's file constructor — the `FileMode.Create`
+    //! at `InventoryArchiveWriteRequest`'s `savePath` overload and the gzip stream
+    //! the load reads through — and the only entry point in this row that writes
+    //! an `.iar` to disk. `the_iar_save_matches_the_pin10_fixture` compares the
+    //! tar stream `save_iar_command` hands back in memory, so it proves nothing
+    //! about the container, the file or the truncation the two pre-member failures
+    //! need. These two tests drive the file itself and read it back, and every
+    //! expectation is the fixture's: `tar_sha256` is the digest of the tar stream
+    //! the pin wrote inside its own container, and `file` is the name the pin left
+    //! behind.
+
+    use super::super::save_console::SaveIarCommand;
+    use super::super::save_replay::{argv, fixture, seed};
+    use super::super::testrig::MemoryInventory;
+    use super::*;
+    use flate2::read::GzDecoder;
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    /// A working directory of one test's own, removed when the test ends.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("ferroan-iar-save-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path)
+                .unwrap_or_else(|error| panic!("cannot create {}: {error}", path.display()));
+            Scratch(path)
+        }
+
+        fn path(&self, name: &str) -> std::path::PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn cases() -> Vec<serde_json::Value> {
+        fixture()["cases"]
+            .as_array()
+            .cloned()
+            .unwrap_or_else(|| panic!("the fixture lists no cases"))
+    }
+
+    /// The parsed command, the seeded tree and the user the command's own lookup
+    /// resolves, for one case.
+    fn prepared(
+        case: &serde_json::Value,
+        name: &str,
+    ) -> (SaveIarCommand, MemoryInventory, IarUser) {
+        let command = argv(case, name);
+        let args: Vec<&str> = command.iter().map(String::as_str).collect();
+        let SaveIarParse::Ready(command) = parse_save_iar(&args) else {
+            panic!("{name}: the fixture's command does not parse");
+        };
+        let (inventory, mut accounts) = seed(case, name);
+        let mut notices = Vec::new();
+        let user = get_user_info(
+            &command.first,
+            &command.last,
+            &command.password,
+            &mut accounts,
+            &mut notices,
+        )
+        .unwrap_or_else(|| panic!("{name}: the fixture's user does not resolve"));
+        (command, inventory, user)
+    }
+
+    fn digest(body: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(body);
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// Every case that saved an archive: the file `save_iar_to_file` writes,
+    /// gunzipped, is the tar stream the pin wrote, byte for byte, under the name
+    /// the pin left.
+    #[test]
+    fn the_file_form_writes_the_tar_stream_the_pin_recorded() {
+        let scratch = Scratch::new("stream");
+        let mut checked = 0;
+        for case in cases() {
+            let name = case["name"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a case has no name"))
+                .to_owned();
+            let context = name.clone();
+            // A case the pin recorded no round trip for wrote no archive to
+            // compare: the usage line, an unknown user, a wrong password, a path
+            // that resolved to nothing and a null root folder. The two last ones
+            // are the next test's.
+            if case
+                .get("round_trip")
+                .is_none_or(serde_json::Value::is_null)
+            {
+                continue;
+            }
+            let want = case["tar_sha256"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{context}: the case recorded no tar digest"))
+                .to_owned();
+            let (command, mut inventory, user) = prepared(&case, &name);
+            let path = scratch.path(&command.save_path);
+            assert_eq!(
+                case["file"].as_str(),
+                Some(command.save_path.as_str()),
+                "{context}: the port writes a different file than the pin left"
+            );
+            let report = save_iar_to_file(
+                &path,
+                &command.options,
+                &user,
+                &command.inv_path,
+                &mut inventory,
+            )
+            .unwrap_or_else(|error| panic!("{context}: the save failed with {error}"));
+            // `save_iar` is the request alone and reports no saved event — that is
+            // the command's. What proves the save ran is the member list, which
+            // starts with the control file as `Execute` 434–441 orders it, and the
+            // digest below.
+            assert!(
+                matches!(
+                    report.members.first().map(|member| member.kind),
+                    Some(MemberKind::Control)
+                ),
+                "{context}: the archive does not start with the control file"
+            );
+            let written = std::fs::read(&path)
+                .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+            let mut tar = Vec::new();
+            GzDecoder::new(written.as_slice())
+                .read_to_end(&mut tar)
+                .unwrap_or_else(|error| {
+                    panic!("{context}: the file is not a gzip container: {error}")
+                });
+            assert_eq!(
+                want,
+                digest(&tar),
+                "{context}: the file's tar stream differs from the pin's"
+            );
+            checked += 1;
+        }
+        assert!(
+            checked > 0,
+            "the fixture lists no case that saved an archive"
+        );
+    }
+
+    /// The two failures the pin reaches before its first member leave a
+    /// zero-length file behind: the constructor's `FileMode.Create` put it there
+    /// and a `GZipStream` that never saw a byte writes none of itself. flate2
+    /// writes its header on the first write and again when the encoder drops, so
+    /// without [`save_iar_to_file`]'s truncation those two files would carry
+    /// twenty bytes where the fixture recorded none.
+    #[test]
+    fn the_file_form_leaves_an_empty_file_for_the_two_pre_member_failures() {
+        let scratch = Scratch::new("empty");
+        let mut checked = Vec::new();
+        for name in ["missing-path", "no-root-folder"] {
+            let case = cases()
+                .into_iter()
+                .find(|case| case["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("the fixture lists no {name} case"));
+            let (command, mut inventory, user) = prepared(&case, name);
+            let path = scratch.path(&command.save_path);
+            assert_eq!(
+                case["file"].as_str(),
+                Some(command.save_path.as_str()),
+                "{name}: the port writes a different file than the pin left"
+            );
+            let error = save_iar_to_file(
+                &path,
+                &command.options,
+                &user,
+                &command.inv_path,
+                &mut inventory,
+            )
+            .err()
+            .unwrap_or_else(|| {
+                panic!("{name}: the save did not fail, so there is nothing to truncate")
+            });
+            assert!(
+                matches!(
+                    error,
+                    IarSaveError::PathNotFound { .. } | IarSaveError::NullRootFolder
+                ),
+                "{name}: the save failed with something else: {error}"
+            );
+            let written = std::fs::read(&path)
+                .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+            assert!(
+                written.is_empty(),
+                "{name}: the file carries {} bytes and the pin left none",
+                written.len()
+            );
+            checked.push(name);
+        }
+        assert_eq!(checked, ["missing-path", "no-root-folder"]);
+    }
+}
