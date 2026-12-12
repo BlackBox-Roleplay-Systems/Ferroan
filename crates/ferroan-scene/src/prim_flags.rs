@@ -215,7 +215,10 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
             });
             (false, physics, false)
         }
-        PrimFlagEdit::ScriptVolumeDetect { local_id, set_volume } => {
+        PrimFlagEdit::ScriptVolumeDetect {
+            local_id,
+            set_volume,
+        } => {
             // `ScriptSetVolumeDetect` (`SceneObjectPart.cs` 5957-5978): the
             // group's flags the pin reads are the root part's — `UsesPhysics`,
             // `IsTemporary` and `IsPhantom` read `RootPart.Flags`

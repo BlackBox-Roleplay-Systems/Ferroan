@@ -153,7 +153,11 @@ impl OsslInfoSection {
     fn terminated(&self) -> String {
         self.status
             .as_deref()
-            .and_then(|status| status.split_once("terminated=").map(|(_, text)| text.to_owned()))
+            .and_then(|status| {
+                status
+                    .split_once("terminated=")
+                    .map(|(_, text)| text.to_owned())
+            })
             .unwrap_or_else(|| panic!("the {} section's status records no termination", self.name))
     }
 }
@@ -205,13 +209,21 @@ fn ossl_info_recording() -> Vec<OsslInfoSection> {
                 sections.push(OsslInfoSection::new(name));
             }
             Some("script") => {
-                current_section(&mut sections).script =
-                    Some(words.next().unwrap_or_else(|| panic!("a script line has no hash")).to_owned());
+                current_section(&mut sections).script = Some(
+                    words
+                        .next()
+                        .unwrap_or_else(|| panic!("a script line has no hash"))
+                        .to_owned(),
+                );
                 assert!(words.next().is_none(), "a script line has extra words");
             }
             Some("asset") => {
-                current_section(&mut sections).asset =
-                    Some(words.next().unwrap_or_else(|| panic!("an asset line has no id")).to_owned());
+                current_section(&mut sections).asset = Some(
+                    words
+                        .next()
+                        .unwrap_or_else(|| panic!("an asset line has no id"))
+                        .to_owned(),
+                );
                 assert!(words.next().is_none(), "an asset line has extra words");
             }
             Some("said") => {
@@ -222,11 +234,18 @@ fn ossl_info_recording() -> Vec<OsslInfoSection> {
                     .expect("the said channel is a number");
                 let bytes = ossl_info_hex_decode(words.next().expect("a said line has no hex"));
                 assert!(words.next().is_none(), "a said line has extra words");
-                current_section(&mut sections).says.push(HostSay { channel, message: bytes });
+                current_section(&mut sections).says.push(HostSay {
+                    channel,
+                    message: bytes,
+                });
             }
             Some("flags") => {
-                let what = words.next().unwrap_or_else(|| panic!("a flags line has no part"));
-                let when = words.next().unwrap_or_else(|| panic!("a flags line has no before or after"));
+                let what = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a flags line has no part"));
+                let when = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a flags line has no before or after"));
                 let state = ossl_info_flag_state(&mut words);
                 let section = current_section(&mut sections);
                 match when {
@@ -236,8 +255,12 @@ fn ossl_info_recording() -> Vec<OsslInfoSection> {
                 }
             }
             Some("run-state") => {
-                current_section(&mut sections).run_state =
-                    Some(words.next().unwrap_or_else(|| panic!("a run-state line has no state")).to_owned());
+                current_section(&mut sections).run_state = Some(
+                    words
+                        .next()
+                        .unwrap_or_else(|| panic!("a run-state line has no state"))
+                        .to_owned(),
+                );
                 assert!(words.next().is_none(), "a run-state line has extra words");
             }
             Some("queue") => {
@@ -259,15 +282,25 @@ fn ossl_info_recording() -> Vec<OsslInfoSection> {
                 current_section(&mut sections).status = Some(rest);
             }
             Some("on-run-queue") => {
-                current_section(&mut sections).on_run_queue =
-                    Some(words.next().unwrap_or_else(|| panic!("an on-run-queue line has no value")).to_owned());
-                assert!(words.next().is_none(), "an on-run-queue line has extra words");
+                current_section(&mut sections).on_run_queue = Some(
+                    words
+                        .next()
+                        .unwrap_or_else(|| panic!("an on-run-queue line has no value"))
+                        .to_owned(),
+                );
+                assert!(
+                    words.next().is_none(),
+                    "an on-run-queue line has extra words"
+                );
             }
             _ => panic!("unknown line in ossl-info.txt: {line}"),
         }
     }
 
-    let names: Vec<&str> = sections.iter().map(|section| section.name.as_str()).collect();
+    let names: Vec<&str> = sections
+        .iter()
+        .map(|section| section.name.as_str())
+        .collect();
     assert_eq!(
         names, OSSL_INFO_SECTIONS,
         "the recording's sections are not the eighteen of the plan"
@@ -332,10 +365,7 @@ fn ossl_info_recording() -> Vec<OsslInfoSection> {
         }
         if ossl_info_wants_flags(&section.name) {
             assert!(
-                section
-                    .flags_before
-                    .iter()
-                    .any(|(what, _)| what == "root")
+                section.flags_before.iter().any(|(what, _)| what == "root")
                     && section.flags_after.iter().any(|(what, _)| what == "root"),
                 "the {} section does not record the root's flags around its run",
                 section.name
@@ -347,7 +377,10 @@ fn ossl_info_recording() -> Vec<OsslInfoSection> {
                 section.name
             );
         }
-        if matches!(section.name.as_str(), "volume-child" | "volume-child-rootvd") {
+        if matches!(
+            section.name.as_str(),
+            "volume-child" | "volume-child-rootvd"
+        ) {
             for entries in [&section.flags_before, &section.flags_after] {
                 assert!(
                     entries.iter().any(|(what, _)| what == "child"),
@@ -375,8 +408,12 @@ fn ossl_info_script(name: &str) -> &'static str {
         "disabled-ode" => {
             include_str!("../../../../../fixtures/script-oracle/ossl-info-gate-ode.lsl")
         }
-        "disabled-volume" | "volume-root-on" | "volume-child" | "volume-child-rootvd"
-        | "volume-attachment" | "volume-physical-root" => {
+        "disabled-volume"
+        | "volume-root-on"
+        | "volume-child"
+        | "volume-child-rootvd"
+        | "volume-attachment"
+        | "volume-physical-root" => {
             include_str!("../../../../../fixtures/script-oracle/ossl-info-volume-1.lsl")
         }
         "volume-root-off" | "volume-off-clears-phantom" => {
@@ -385,8 +422,12 @@ fn ossl_info_script(name: &str) -> &'static str {
         "volume-off-keeps-phantom" | "volume-zero" => {
             include_str!("../../../../../fixtures/script-oracle/ossl-info-volume-zero.lsl")
         }
-        "volume-two" => include_str!("../../../../../fixtures/script-oracle/ossl-info-volume-two.lsl"),
-        "volume-neg" => include_str!("../../../../../fixtures/script-oracle/ossl-info-volume-neg.lsl"),
+        "volume-two" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-info-volume-two.lsl")
+        }
+        "volume-neg" => {
+            include_str!("../../../../../fixtures/script-oracle/ossl-info-volume-neg.lsl")
+        }
         other => panic!("unknown section {other}"),
     }
 }
@@ -537,8 +578,7 @@ fn assert_says(what: &str, got: &[HostSay], recorded: &[HostSay]) {
     );
     for (index, (say, want)) in got.iter().zip(recorded).enumerate() {
         assert_eq!(
-            say.channel,
-            want.channel,
+            say.channel, want.channel,
             "the {what} section's line {index} is on channel {}, the pin recorded {}",
             say.channel, want.channel
         );
@@ -576,8 +616,7 @@ fn the_engine_sections_match_the_phlox_recording() {
                 Some(OSSL_INFO_ITEM),
             )])],
         );
-        let (outcome, notes) =
-            ossl_info_start(&frame, root, Uuid::nil(), ossl_info_script(name));
+        let (outcome, notes) = ossl_info_start(&frame, root, Uuid::nil(), ossl_info_script(name));
         let says = match &outcome {
             RegionScriptOutcome::Started {
                 ran_state_entry,
@@ -592,7 +631,11 @@ fn the_engine_sections_match_the_phlox_recording() {
             other => panic!("{name}: the section did not start: {other:?}"),
         };
         assert_says(name, &says, &section.says);
-        assert_says(&format!("{name} sink"), &ossl_info_says(&notes), &section.says);
+        assert_says(
+            &format!("{name} sink"),
+            &ossl_info_says(&notes),
+            &section.says,
+        );
         assert!(
             !notes
                 .iter()
@@ -687,11 +730,13 @@ fn the_disabled_sections_match_the_phlox_recording() {
         if let Some(before) = before {
             let after = ossl_info_flags(&frame, root);
             assert_eq!(
-                before, section.flag("root", true),
+                before,
+                section.flag("root", true),
                 "{name}: the part's flags before the run are not the recording's"
             );
             assert_eq!(
-                after, section.flag("root", false),
+                after,
+                section.flag("root", false),
                 "{name}: the killed script's write landed on the part"
             );
         }
@@ -737,8 +782,7 @@ fn the_volume_root_sections_match_the_phlox_recording() {
             section.flag("root", true),
             "{name}: the part's flags before the run are not the recording's"
         );
-        let (outcome, notes) =
-            ossl_info_start(&frame, root, Uuid::nil(), ossl_info_script(name));
+        let (outcome, notes) = ossl_info_start(&frame, root, Uuid::nil(), ossl_info_script(name));
         let says = match &outcome {
             RegionScriptOutcome::Started {
                 ran_state_entry,
@@ -753,7 +797,11 @@ fn the_volume_root_sections_match_the_phlox_recording() {
             other => panic!("{name}: the section did not start: {other:?}"),
         };
         assert_says(name, &says, &section.says);
-        assert_says(&format!("{name} sink"), &ossl_info_says(&notes), &section.says);
+        assert_says(
+            &format!("{name} sink"),
+            &ossl_info_says(&notes),
+            &section.says,
+        );
         let after = ossl_info_flags(&frame, root);
         assert_eq!(
             after,
@@ -782,12 +830,7 @@ fn the_volume_linkset_sections_match_the_phlox_recording() {
         let frame = ossl_info_frame(
             &ossl_info_ini(name),
             vec![ossl_info_group(vec![
-                ossl_info_part(
-                    root,
-                    Uuid::nil(),
-                    ossl_info_setup_flags(name, false),
-                    None,
-                ),
+                ossl_info_part(root, Uuid::nil(), ossl_info_setup_flags(name, false), None),
                 ossl_info_part(
                     child,
                     Uuid::nil(),
@@ -823,7 +866,11 @@ fn the_volume_linkset_sections_match_the_phlox_recording() {
             other => panic!("{name}: the section did not start: {other:?}"),
         };
         assert_says(name, &says, &section.says);
-        assert_says(&format!("{name} sink"), &ossl_info_says(&notes), &section.says);
+        assert_says(
+            &format!("{name} sink"),
+            &ossl_info_says(&notes),
+            &section.says,
+        );
         assert_eq!(
             ossl_info_flags(&frame, root),
             section.flag("root", false),
@@ -867,8 +914,12 @@ fn the_volume_attachment_section_matches_the_phlox_recording() {
         section.flag("root", true),
         "the attachment's flags before the run are not the recording's"
     );
-    let (outcome, notes) =
-        ossl_info_start(&frame, root, Uuid::nil(), ossl_info_script("volume-attachment"));
+    let (outcome, notes) = ossl_info_start(
+        &frame,
+        root,
+        Uuid::nil(),
+        ossl_info_script("volume-attachment"),
+    );
     match &outcome {
         RegionScriptOutcome::Started {
             ran_state_entry,
@@ -1011,9 +1062,7 @@ fn the_owner_uuid_grant_reads_the_calling_part() {
         }\n";
 
     let grant = |line: Uuid| {
-        format!(
-            "[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osGetPhysicsEngineType = {line}\n"
-        )
+        format!("[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osGetPhysicsEngineType = {line}\n")
     };
     let frame = |ini: String| {
         ossl_info_frame(
@@ -1043,8 +1092,7 @@ fn the_owner_uuid_grant_reads_the_calling_part() {
         says.len()
     );
     assert_eq!(
-        says[0].message,
-        b"type [Jolt]",
+        says[0].message, b"type [Jolt]",
         "the granted call did not answer the engine's type"
     );
 
@@ -1063,8 +1111,7 @@ fn the_owner_uuid_grant_reads_the_calling_part() {
         says.len()
     );
     assert_eq!(
-        says[0].message,
-        b"type []",
+        says[0].message, b"type []",
         "the refused call did not answer the empty string"
     );
 }

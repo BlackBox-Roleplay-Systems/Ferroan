@@ -82,8 +82,8 @@ use ferroan_diag::{
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
-    HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
-    console_physics, statistics_fps_factor, ENGINE_NAME, ENGINE_TYPE,
+    ENGINE_NAME, ENGINE_TYPE, HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply,
+    Refusal, StepView, console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
@@ -9693,7 +9693,9 @@ impl Scene {
         if let Err(error) = self.ossl.check() {
             return SceneAnswer::Failed(error.to_string().into());
         }
-        SceneAnswer::Value(SceneValue::Int(i32::from(ENGINE_TYPE == "OpenDynamicsEngine")))
+        SceneAnswer::Value(SceneValue::Int(i32::from(
+            ENGINE_TYPE == "OpenDynamicsEngine",
+        )))
     }
 
     /// `osVolumeDetect` (Q531): the pin's body at `LSLSystemAPI.cs`
@@ -9733,10 +9735,12 @@ impl Scene {
             // check cannot produce.
             return SceneAnswer::Failed("osVolumeDetect arrived without its integer".into());
         };
-        let effect = self.objects.apply_flag_edit(&crate::PrimFlagEdit::ScriptVolumeDetect {
-            local_id,
-            set_volume: detect != 0,
-        });
+        let effect = self
+            .objects
+            .apply_flag_edit(&crate::PrimFlagEdit::ScriptVolumeDetect {
+                local_id,
+                set_volume: detect != 0,
+            });
         self.offer_flag_effect(&effect);
         self.flush_storage_deletes();
         SceneAnswer::Value(SceneValue::Void)
