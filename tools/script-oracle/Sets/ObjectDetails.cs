@@ -13,11 +13,17 @@
 //   centre, the five mask readings, the two indices the default arm answers 0
 //   for, and the set the gate refuses.
 // - linkset: a root and a child, the script in the child, the child scaled,
-//   offset and turned unlike the root. The group's box and centre are the
-//   child's own answers too, both being group-level, and the recording carries
-//   the root's and the child's owner mask, so a read of the wrong part fails
-//   the compare — the pin's llGetObjectPermMask reads m_host's own five fields
-//   (LSLSystemAPI.cs 11618-11631), not the root's.
+//   offset and turned unlike the root, and the root turned by a turn of its
+//   own that the child's does not commute with. The group's box and centre are
+//   the child's own answers too, both being group-level, and the recording
+//   carries the root's and the child's owner mask, so a read of the wrong part
+//   fails the compare — the pin's llGetObjectPermMask reads m_host's own five
+//   fields (LSLSystemAPI.cs 11618-11631), not the root's. The child's
+//   OBJECT_POS and OBJECT_ROT are the two the root's turn moves, and the
+//   section carries one flag pair on top of them: Phantom on the root and
+//   TemporaryOnRez on the child, so llGetObjectDetails asked about the child
+//   answers 1 and 0 off the root's bits and a reader of the addressed part's
+//   own bits answers 0 and 1.
 // - avatar: a standing presence. Its details and its bounding box, the box
 //   being the pin's fixed one built from the appearance height
 //   (LSLSystemAPI.cs 11563-11570). A seated avatar's box is what it sits on
@@ -221,7 +227,11 @@ internal static partial class Program
     // The linkset section's cases. The script sits in the child, so the child's
     // key addresses it and the group's box and centre are the child's own
     // answers; the masks are the child's. The key is the constant and not
-    // `llGetKey()`, which the engine declares and does not implement.
+    // `llGetKey()`, which the engine declares and does not implement. The last
+    // two detail cases are the flag pair: both read the group's *root* bits
+    // while the script asks about the child, which carries one of the two and
+    // the root the other, so neither answer is 0 and the pair cannot be
+    // swapped, dropped or read off the addressed part.
     private static readonly (string Name, string Expr)[] LinksetCases =
     {
         ("bbox_group", "LD(llGetBoundingBox(" + ChildKey + "))"),
@@ -233,6 +243,10 @@ internal static partial class Program
             "details_prim_equivalence",
             "LD(llGetObjectDetails(" + ChildKey + ", [OBJECT_PRIM_EQUIVALENCE]))"),
         ("details_root", "LD(llGetObjectDetails(" + ChildKey + ", [OBJECT_ROOT]))"),
+        ("details_phantom", "LD(llGetObjectDetails(" + ChildKey + ", [OBJECT_PHANTOM]))"),
+        (
+            "details_temp_on_rez",
+            "LD(llGetObjectDetails(" + ChildKey + ", [OBJECT_TEMP_ON_REZ]))"),
         ("mask_base", "(string)llGetObjectPermMask(MASK_BASE)"),
         ("mask_owner", "(string)llGetObjectPermMask(MASK_OWNER)"),
         ("mask_next", "(string)llGetObjectPermMask(MASK_NEXT)"),
@@ -446,6 +460,21 @@ internal static partial class Program
             // product of the two, so a root turn equal to the child's would
             // record a value the other composition order answers too.
             root.RotationOffset = RootTurn;
+            // Two flags on two different parts, because OBJECT_PHANTOM and
+            // OBJECT_TEMP_ON_REZ read the *root's* bits and not the addressed
+            // part's: `SceneObjectGroup.IsPhantom` (498-501) and `IsTemporary`
+            // (523-526) are each `RootPart.Flags & …`. The root carries Phantom
+            // and the child carries TemporaryOnRez, so the child's two answers
+            // are 1 and 0, and a reader that took the addressed part's own bits
+            // — or one of the two constants for the other — answers 0 and 1.
+            // The object section's two lines are both 0, that prim carrying
+            // neither bit, and so would match a handler that answered 0 for
+            // both. AddFlag is the pin's own path (`SceneObjectPart.cs`
+            // 2158-2169), as the scale row's physical section uses it; for
+            // TemporaryOnRez it also calls ResetExpire (2153-2156), which sets
+            // a sixty-second expiry, and this section's run is inside it.
+            root.AddFlag(PrimFlags.Phantom);
+            child.AddFlag(PrimFlags.TemporaryOnRez);
             // Two different owner masks, so a read of the wrong part answers
             // different text and a write that landed on the wrong one shows.
             root.OwnerMask = OwnerMaskRoot;

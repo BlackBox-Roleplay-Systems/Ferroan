@@ -99,6 +99,19 @@ const DETAILS_CHILD_ROTATION: [f32; 4] = [0.5, 0.5, 0.5, 0.5];
 /// `OBJECT_ROT` would record a value that pins no order.
 const DETAILS_ROOT_ROTATION: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
 
+/// The two `PrimFlags` bits the linkset section sets, one on each part
+/// (ObjectDetails.cs): `PrimFlags.Phantom` on the root and
+/// `PrimFlags.TemporaryOnRez` on the child, the values `stored_scene.rs` 81
+/// and 86 carry with the pin's own names beside them. `OBJECT_PHANTOM` and
+/// `OBJECT_TEMP_ON_REZ` read the group's **root** bits — `IsPhantom`
+/// (`SceneObjectGroup.cs` 498-501) and `IsTemporary` (523-526), each
+/// `RootPart.Flags & …` — while the section's script asks about the child, so
+/// the two answers are 1 and 0 and a reader of the addressed part's own bits
+/// answers 0 and 1. The object section's prim carries neither and answers 0 and
+/// 0, which is why the pair has to be set here and not only there.
+const FLAG_PHANTOM: u32 = 0x0000_0400;
+const FLAG_TEMPORARY_ON_REZ: u32 = 0x2000_0000;
+
 /// `AvatarAt`, `AvatarHeight` and the SHAPE_MALE slot (ObjectDetails.cs). The
 /// height is not the pin's 1.8 fallback, so a Ferroan box built from the
 /// fallback is wrong by construction; the slot is non-zero, so the avatar's
@@ -583,7 +596,11 @@ fn details_solo(name: &str, scale: [f32; 3], item: u128) -> ObjectPart {
 }
 
 /// The linkset's two parts: the root first, as the group's own array holds
-/// it, the child turned and offset unlike it.
+/// it, the child turned and offset unlike it, and the two flag bits split
+/// across them — Phantom on the root, TemporaryOnRez on the child — which is
+/// what makes the section's `OBJECT_PHANTOM` and `OBJECT_TEMP_ON_REZ` answer 1
+/// and 0 off the root's bits instead of the 0 and 0 a prim carrying neither
+/// gives.
 fn details_linkset() -> Vec<ObjectPart> {
     let mut root = details_part(
         DETAILS_ROOT,
@@ -600,6 +617,7 @@ fn details_linkset() -> Vec<ObjectPart> {
     );
     root.link_num = 1;
     root.rotation = DETAILS_ROOT_ROTATION;
+    root.flags = FLAG_PHANTOM;
     let mut child = details_part(
         DETAILS_CHILD,
         "DetailsChild",
@@ -616,6 +634,7 @@ fn details_linkset() -> Vec<ObjectPart> {
     child.link_num = 2;
     child.offset = DETAILS_CHILD_OFFSET;
     child.rotation = DETAILS_CHILD_ROTATION;
+    child.flags = FLAG_TEMPORARY_ON_REZ;
     vec![root, child]
 }
 
@@ -778,7 +797,11 @@ fn the_object_section_matches_the_phlox_recording() {
 /// is the part itself — the child answers its own name, position, mask and
 /// key, while the group's box and centre are the group's. The recording's two
 /// masks are the replay's two compares, so an owner that resolved to the root,
-/// or a box built from the root alone, fails here.
+/// or a box built from the root alone, fails here. The child's `OBJECT_POS`
+/// and `OBJECT_ROT` are the two the root's own turn moves, and the section's
+/// flag pair — Phantom on the root, TemporaryOnRez on the child — is what makes
+/// `OBJECT_PHANTOM` and `OBJECT_TEMP_ON_REZ` answer 1 and 0 off the root's bits
+/// rather than the 0 and 0 of a prim carrying neither.
 #[test]
 fn the_linkset_section_matches_the_phlox_recording() {
     let recording = details_recording();
@@ -817,6 +840,22 @@ fn the_linkset_section_matches_the_phlox_recording() {
         mask_of(&frame, root_uuid, 1),
         MASK_LINKSET_ROOT,
         "the root does not carry its own owner mask"
+    );
+    // The two flag bits, one on each part, as the oracle sets them
+    // (ObjectDetails.cs). `OBJECT_PHANTOM` and `OBJECT_TEMP_ON_REZ` read the
+    // group's root bits and the script asks about the child, so the recording
+    // answers 1 and 0; a reader of the addressed part's own bits answers 0 and
+    // 1, and a handler that answered 0 for both matches the object section and
+    // nothing else.
+    assert_eq!(
+        flags_of(&frame, root_uuid) & (FLAG_PHANTOM | FLAG_TEMPORARY_ON_REZ),
+        FLAG_PHANTOM,
+        "the linkset root does not carry the Phantom bit the oracle set"
+    );
+    assert_eq!(
+        flags_of(&frame, child_uuid) & (FLAG_PHANTOM | FLAG_TEMPORARY_ON_REZ),
+        FLAG_TEMPORARY_ON_REZ,
+        "the linkset child does not carry the TemporaryOnRez bit the oracle set"
     );
 
     let (says, notes) = start_details_script(
@@ -979,6 +1018,25 @@ fn seat(frame: &TerrainFrame, agent: Uuid) {
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     login(frame, agent, pose_at(DETAILS_AVATAR_AT));
+}
+
+/// One part's raw `PrimFlags` through the frame's own stored scene, so the
+/// linkset section can assert the fixture carries the two bits the oracle set
+/// and on which part. The handler's own read goes through
+/// `StoredScene::root_is_phantom` and `root_is_temporary`, which resolve the
+/// group's root; this reads the part itself, and the two together are what
+/// make `OBJECT_PHANTOM` and `OBJECT_TEMP_ON_REZ` answer 1 and 0 and not 0 and
+/// 1 or 0 and 0.
+fn flags_of(frame: &TerrainFrame, uuid: Uuid) -> u32 {
+    let local = frame
+        .objects
+        .local_id_of_uuid(uuid)
+        .unwrap_or_else(|| panic!("no live part carries {uuid}"));
+    let part = frame
+        .objects
+        .script_part(local)
+        .unwrap_or_else(|| panic!("the part {uuid} is not live"));
+    part.flags
 }
 
 /// One part's mask through the frame's own stored scene: the read the pin's

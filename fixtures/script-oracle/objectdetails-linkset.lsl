@@ -74,6 +74,8 @@ default
         llSay(0, "details_rot " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000007777", [OBJECT_ROT])));
         llSay(0, "details_prim_equivalence " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000007777", [OBJECT_PRIM_EQUIVALENCE])));
         llSay(0, "details_root " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000007777", [OBJECT_ROOT])));
+        llSay(0, "details_phantom " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000007777", [OBJECT_PHANTOM])));
+        llSay(0, "details_temp_on_rez " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000007777", [OBJECT_TEMP_ON_REZ])));
         llSay(0, "mask_base " + (string)llGetObjectPermMask(MASK_BASE));
         llSay(0, "mask_owner " + (string)llGetObjectPermMask(MASK_OWNER));
         llSay(0, "mask_next " + (string)llGetObjectPermMask(MASK_NEXT));
