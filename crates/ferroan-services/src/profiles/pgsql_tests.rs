@@ -53,6 +53,7 @@
 
 use ferroan_db::Pool;
 use serde_json::{Value, json};
+use sqlx::Row;
 use tokio::sync::Mutex;
 
 use super::model::{
@@ -60,7 +61,10 @@ use super::model::{
     UserProfileProperties,
 };
 use super::store::{MAX_LIST_BYTES, MAX_LIST_ROWS, MAX_ROW_TEXT_BYTES, ProfilesStore, StoreError};
-use super::store_pgsql::{APP_DATA_UUID_PARAMETER_FAILURE, PREFERENCE_MISS_FAILURE};
+use super::store_pgsql::{
+    APP_DATA_UUID_PARAMETER_FAILURE, PREFERENCE_MISS_FAILURE, avatar_notes_sql,
+    avatar_properties_sql, classified_info_sql, pick_info_sql,
+};
 use super::tests::{bounds, refuse_count, uuid};
 
 /// The zero UUID, which is what a model's uuid fields initialise to and what a
@@ -2563,12 +2567,225 @@ async fn profiles_pgsql_single_row_bounds_refuse() {
          reported anything"
     );
 
+    // --------------------------------------------- the wire half of the bound
+    //
+    // The four refusals above prove the flag fires and reports. They cannot
+    // prove the projection beside it: a row past the bound is refused whether or
+    // not the server sent its charged cells, so the error, the answer and the
+    // counter all look the same with the `CASE WHEN` removed. A test built only
+    // on the refusal would therefore survive the defect the projection exists to
+    // remove — several gigabytes of `classifieds.description` crossing the wire
+    // into the driver's row buffer before `profiles.row-bytes` fires.
+    //
+    // What shows the difference is the statement itself, run over the rows just
+    // seeded: each read's own string, bound the way the read binds it. Over the
+    // bound every charged cell answers NULL, because the server stopped the bytes
+    // rather than the driver dropping them; under the bound every charged cell
+    // answers the text the row stores, so the projection disturbs nothing a read
+    // keeps.
+    let classified_charged = [
+        "category",
+        "name",
+        "description",
+        "simname",
+        "posglobal",
+        "parcelname",
+    ];
+    let (flag, cells) = statement_cells(
+        &raw,
+        &classified_info_sql(),
+        &[uuid(B_AD)],
+        &classified_charged,
+    )
+    .await;
+    assert_eq!(flag, "1", "the over-bound classified carries the flag");
+    assert_not_transferred("classifieds", &cells);
+    let (flag, cells) = statement_cells(
+        &raw,
+        &classified_info_sql(),
+        &[uuid(B_AD_OK)],
+        &classified_charged,
+    )
+    .await;
+    assert_eq!(flag, "0", "the control classified carries no flag");
+    assert_transferred("classifieds", &cells);
+    assert_eq!(
+        cell(&cells, "name").as_deref(),
+        Some("ordinary ad"),
+        "and the control's stored text is the text it answers"
+    );
+
+    let (flag, cells) = statement_cells(
+        &raw,
+        &avatar_notes_sql(),
+        &[uuid(B_CREATOR), uuid(B_NOTE)],
+        &["notes"],
+    )
+    .await;
+    assert_eq!(flag, "1", "the over-bound note carries the flag");
+    assert_not_transferred("usernotes", &cells);
+    let (flag, cells) = statement_cells(
+        &raw,
+        &avatar_notes_sql(),
+        &[uuid(B_CREATOR), uuid(B_NOTE_OK)],
+        &["notes"],
+    )
+    .await;
+    assert_eq!(flag, "0", "the control note carries no flag");
+    assert_transferred("usernotes", &cells);
+    assert_eq!(
+        cell(&cells, "notes").as_deref(),
+        Some("ordinary note"),
+        "and the control's stored text is the text it answers"
+    );
+
+    // The result column names, which is what a read asks the row by and what the
+    // projection's `AS` answers: the quoted `"user"` and the mixed-case
+    // `"profile…"` columns come back unquoted, as
+    // [`super::store_pgsql`]'s own decoders name them.
+    let pick_charged = [
+        "description",
+        "posglobal",
+        "name",
+        "user",
+        "originalname",
+        "simname",
+        "snapshotuuid",
+    ];
+    let (flag, cells) = statement_cells(
+        &raw,
+        &pick_info_sql(),
+        &[uuid(B_CREATOR), uuid(B_PICK)],
+        &pick_charged,
+    )
+    .await;
+    assert_eq!(flag, "1", "the over-bound pick carries the flag");
+    assert_not_transferred("userpicks", &cells);
+    let (flag, cells) = statement_cells(
+        &raw,
+        &pick_info_sql(),
+        &[uuid(B_CREATOR), uuid(B_PICK_OK)],
+        &pick_charged,
+    )
+    .await;
+    assert_eq!(flag, "0", "the control pick carries no flag");
+    assert_transferred("userpicks", &cells);
+    assert_eq!(
+        cell(&cells, "name").as_deref(),
+        Some("ordinary pick"),
+        "and the control's stored text is the text it answers"
+    );
+
+    let profile_charged = [
+        "profileURL",
+        "profileAboutText",
+        "profileFirstText",
+        "profileWantToText",
+        "profileSkillsText",
+        "profileLanguages",
+    ];
+    let (flag, cells) = statement_cells(
+        &raw,
+        &avatar_properties_sql(),
+        &[uuid(B_PROFILE)],
+        &profile_charged,
+    )
+    .await;
+    assert_eq!(flag, "1", "the over-bound profile carries the flag");
+    assert_not_transferred("userprofile", &cells);
+    let (flag, cells) = statement_cells(
+        &raw,
+        &avatar_properties_sql(),
+        &[uuid(B_PROFILE_OK)],
+        &profile_charged,
+    )
+    .await;
+    assert_eq!(flag, "0", "the control profile carries no flag");
+    assert_transferred("userprofile", &cells);
+    assert_eq!(
+        cell(&cells, "profileAboutText").as_deref(),
+        Some("ordinary about"),
+        "and the control's stored text is the text it answers"
+    );
+
     cleanup(&raw).await;
     assert_eq!(
         counts(&raw).await,
         before,
         "the shared server is left as found"
     );
+}
+
+/// Run one of the four single-row statements over one seeded row, bound the way
+/// its read binds it, and answer the `__oversize` flag beside every charged
+/// column's cell. A cell the server answered NULL for is `None`; a cell the
+/// projection passed through is its stored text.
+///
+/// The statement is the read's own — `classified_info_sql()` and its three
+/// siblings are what [`super::store_pgsql`]'s four reads run — so what this
+/// measures is the string the production path puts on the wire, not a copy of
+/// it.
+async fn statement_cells(
+    raw: &sqlx::postgres::PgPool,
+    sql: &str,
+    binds: &[uuid::Uuid],
+    charged: &[&str],
+) -> (String, Vec<(String, Option<String>)>) {
+    let mut query = sqlx::query(sql);
+    for value in binds {
+        query = query.bind(*value);
+    }
+    let row = query
+        .fetch_one(raw)
+        .await
+        .unwrap_or_else(|error| panic!("run a single-row statement: {error}\n{sql}"));
+    let flag: String = row
+        .try_get("__oversize")
+        .unwrap_or_else(|error| panic!("read __oversize: {error}"));
+    let cells = charged
+        .iter()
+        .map(|column| {
+            let value: Option<String> = row
+                .try_get(column)
+                .unwrap_or_else(|error| panic!("read {column}: {error}"));
+            ((*column).to_owned(), value)
+        })
+        .collect();
+    (flag, cells)
+}
+
+/// One charged cell's answer, by column name.
+fn cell(cells: &[(String, Option<String>)], column: &str) -> Option<String> {
+    cells
+        .iter()
+        .find(|(name, _)| name == column)
+        .map(|(_, value)| value.clone())
+        .unwrap_or_else(|| panic!("no charged cell named {column}"))
+}
+
+/// The over-bound half: every charged cell of the row is NULL, because the
+/// statement projected it under the bound and the server stopped its bytes.
+fn assert_not_transferred(table: &str, cells: &[(String, Option<String>)]) {
+    for (column, value) in cells {
+        assert!(
+            value.is_none(),
+            "{table}: {column} is projected under the bound, so the server answers \
+             NULL and the driver never buffers its bytes; it arrived carrying {} \
+             byte(s) of stored text",
+            value.as_ref().map_or(0, String::len)
+        );
+    }
+}
+
+/// The control half: every charged cell of a row under the bound is its stored
+/// text, so the projection nulls nothing a read keeps.
+fn assert_transferred(table: &str, cells: &[(String, Option<String>)]) {
+    for (column, value) in cells {
+        assert!(
+            value.is_some(),
+            "{table}: {column} of a row under the bound is transferred in full"
+        );
+    }
 }
 
 /// Seed `count` rows of one list table for one creator, in one statement.

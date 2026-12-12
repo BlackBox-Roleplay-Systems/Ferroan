@@ -133,7 +133,19 @@
 //! `usernotes.notes`, `userpicks.description`, `classifieds.description` and the
 //! five `userprofile` text columns — because PostgreSQL's `text` is unbounded
 //! where its `varchar(n)` is not, so the flag is live here where the MySQL
-//! plugin's declared widths made it dead. `docs/LIMITS.md` carries the split.
+//! plugin's declared widths made it dead.
+//!
+//! On those four the bound reaches the statement and not only the answer. Each
+//! names its charged column under a `CASE WHEN` that answers NULL while the
+//! row's own measured total is past the limit, beside the `__oversize` flag
+//! [`single_row_bound`] reads: the flag is computed server-side, but the driver
+//! has buffered the whole `DataRow` by the time it is checked, so without the
+//! projection a row carrying a gigabyte in `classifieds.description` puts that
+//! gigabyte on the wire before `profiles.row-bytes` fires. With it an over-bound
+//! row transfers no charged text at all. [`row_projection`] carries the reason,
+//! the `NOT NULL` evidence that makes the NULL unambiguous, and the five other
+//! stores in this crate that wrap their measured cells the same way.
+//! `docs/LIMITS.md` carries the split.
 
 use futures_util::TryStreamExt;
 use sqlx::Row;
@@ -282,24 +294,7 @@ pub(super) async fn get_pick_info(
     avatar_id: Uuid,
     pick_id: Uuid,
 ) -> Result<UserProfilePick, StoreError> {
-    // 372-389 materialise seven columns as owned text: the `text` description,
-    // the five `varchar(255)` columns and the `varchar(36)` snapshotuuid. The
-    // three `uuid` columns arrive as Guids, the two flags as `bool`s and
-    // `sortorder` as an `int`, so none of those six is charged.
-    let oversize = row_oversize_sql(&[
-        "description",
-        "posglobal",
-        "name",
-        "\"user\"",
-        "originalname",
-        "simname",
-        "snapshotuuid",
-    ]);
-    let sql = format!(
-        "SELECT description, pickuuid, creatoruuid, parceluuid, snapshotuuid, posglobal, \
-         toppick, enabled, name, \"user\", originalname, simname, sortorder, {oversize} \
-         FROM {USERPICKS} WHERE creatoruuid = $1 AND pickuuid = $2"
-    );
+    let sql = pick_info_sql();
     let Some(row) = sqlx::query(&sql)
         .bind(avatar_id)
         .bind(pick_id)
@@ -332,10 +327,7 @@ pub(super) async fn get_avatar_notes(
     pool: &PgPool,
     notes: &mut UserProfileNotes,
 ) -> Result<bool, StoreError> {
-    let oversize = row_oversize_sql(&["notes"]);
-    let sql = format!(
-        "SELECT notes, {oversize} FROM {USERNOTES} WHERE useruuid = $1 AND targetuuid = $2"
-    );
+    let sql = avatar_notes_sql();
     let Some(row) = sqlx::query(&sql)
         .bind(notes.user_id)
         .bind(notes.target_id)
@@ -370,23 +362,7 @@ pub(super) async fn get_avatar_properties(
     pool: &PgPool,
     props: &mut UserProfileProperties,
 ) -> Result<bool, StoreError> {
-    // 608-618 materialise six columns as owned text — the five `text` columns
-    // and the `varchar(255)` URL. The three `uuid` columns arrive as Guids and
-    // the two masks as `int`s, so none of those five is charged.
-    let oversize = row_oversize_sql(&[
-        "\"profileAboutText\"",
-        "\"profileFirstText\"",
-        "\"profileWantToText\"",
-        "\"profileSkillsText\"",
-        "\"profileLanguages\"",
-        "\"profileURL\"",
-    ]);
-    let sql = format!(
-        "SELECT \"profileURL\", \"profileImage\", \"profileAboutText\", \"profileFirstImage\", \
-         \"profileFirstText\", \"profilePartner\", \"profileWantToMask\", \"profileWantToText\", \
-         \"profileSkillsMask\", \"profileSkillsText\", \"profileLanguages\", {oversize} \
-         FROM {USERPROFILE} WHERE useruuid = $1"
-    );
+    let sql = avatar_properties_sql();
     let Some(row) = sqlx::query(&sql)
         .bind(props.user_id)
         .fetch_optional(pool)
@@ -425,23 +401,7 @@ pub(super) async fn get_classified_info(
     pool: &PgPool,
     ad: &mut UserClassifiedAdd,
 ) -> Result<bool, StoreError> {
-    // 264-277 materialise six columns as owned text: the `text` description and
-    // the five `varchar` columns. The three `uuid` columns arrive as Guids and
-    // the four `integer` columns as `int`s, so none of those seven is charged.
-    let oversize = row_oversize_sql(&[
-        "category",
-        "name",
-        "description",
-        "simname",
-        "posglobal",
-        "parcelname",
-    ]);
-    let sql = format!(
-        "SELECT creatoruuid, parceluuid, snapshotuuid, creationdate, expirationdate, \
-         parentestate, classifiedflags, category, priceforlisting, name, description, \
-         simname, posglobal, parcelname, {oversize} \
-         FROM {CLASSIFIEDS} WHERE classifieduuid = $1"
-    );
+    let sql = classified_info_sql();
     let Some(row) = sqlx::query(&sql)
         .bind(ad.classified_id)
         .fetch_optional(pool)
@@ -1071,12 +1031,12 @@ fn text_cell(row: &PgRow, column: &str) -> Result<Cell, StoreError> {
     })
 }
 
-/// The `__oversize` flag one single-row read's SELECT carries: `1` when the
-/// stored bytes of the columns it decodes into owned text are past
-/// `profiles.row-bytes`. PostgreSQL's `text` is unbounded, so the four reads
-/// that decode one are live here; `octet_length` counts bytes, which is what the
-/// bound is on, and `coalesce` covers a nullable column, where
-/// `octet_length(NULL)` is NULL rather than zero.
+/// The measured byte total one single-row read's charged columns carry: the
+/// stored bytes of every column the read decodes into owned text, summed.
+/// PostgreSQL's `text` is unbounded, so the four reads that decode one are live
+/// here; `octet_length` counts bytes, which is what the bound is on, and
+/// `coalesce` covers a nullable column, where `octet_length(NULL)` is NULL
+/// rather than zero.
 ///
 /// Every term is cast to `bigint` before the sum. `octet_length` answers
 /// PostgreSQL `integer`, so summing its terms without the cast is int4
@@ -1087,14 +1047,211 @@ fn text_cell(row: &PgRow, column: &str) -> Result<Cell, StoreError> {
 /// `profiles.row-bytes` refusal this bound documents and reports. The cast makes
 /// the sum and the comparison 64-bit, so every row either decodes or is refused
 /// with a limit id, and a row under the bound answers exactly what it answered
-/// before: the expression's result is the same `'1'` or `'0'` text either way.
-fn row_oversize_sql(columns: &[&str]) -> String {
-    let lengths = columns
+/// before: the flag's result is the same `'1'` or `'0'` text either way, and the
+/// projection's guard answers the same true.
+fn row_text_total(columns: &[&str]) -> String {
+    columns
         .iter()
         .map(|column| format!("coalesce(octet_length({column}), 0)::bigint"))
         .collect::<Vec<_>>()
-        .join(" + ");
-    format!("CASE WHEN {lengths} > {MAX_ROW_TEXT_BYTES} THEN '1' ELSE '0' END AS __oversize")
+        .join(" + ")
+}
+
+/// The `__oversize` flag one single-row read's SELECT carries: `1` when the
+/// stored bytes of the columns it decodes into owned text are past
+/// `profiles.row-bytes`. [`single_row_bound`] reads it before any column is
+/// decoded into an owned string.
+///
+/// The same [`row_text_total`] guards the projection the statement carries, so
+/// the flag that refuses a row and the columns that projection nulls are one
+/// measurement and cannot drift apart: a row is refused exactly when its charged
+/// columns are nulled, and an in-bound row is nulled nowhere.
+fn row_oversize_sql(columns: &[&str]) -> String {
+    format!(
+        "CASE WHEN {} > {MAX_ROW_TEXT_BYTES} THEN '1' ELSE '0' END AS __oversize",
+        row_text_total(columns)
+    )
+}
+
+/// One single-row read's SELECT list, in the order the read names its columns:
+/// every charged column wrapped in a `CASE WHEN` that answers NULL while the
+/// row's own measured total is past `profiles.row-bytes`, and the rest verbatim.
+///
+/// The flag alone bounds what a read *keeps*; this bounds what the statement
+/// *transfers*. `__oversize` is computed server-side, but the driver has already
+/// buffered the whole `DataRow` by the time [`single_row_bound`] reads it, and
+/// PostgreSQL's `text` is unbounded — so a row carrying a gigabyte in
+/// `classifieds.description` would put that gigabyte on the wire and in the
+/// driver's row buffer before the bound fired. A `CASE WHEN` that answers NULL
+/// for an over-bound cell stops the server sending it: an over-bound row then
+/// costs the driver no charged text at all, and an in-bound row costs exactly
+/// the bytes the bound allows. Guarding on the row's total and not on each
+/// column's own length is what makes the first half of that true — a row of six
+/// columns under the limit each and past it together would still transfer all
+/// six — and it is the shape the crate's other stores use for the same bound:
+/// `avatar/store.rs` 139, `friends/store.rs` 128, `mutelist/store.rs`,
+/// `inventory/store.rs` 979 and `groups/postgres.rs` 1414 each wrap their
+/// measured cells the same way.
+///
+/// A NULL the projection answers is unambiguous, because every charged column is
+/// `NOT NULL` in the pin's migration (`UserProfiles.migrations` 5-66: the six
+/// `classifieds`, `usernotes.notes`, the seven `userpicks` and the six
+/// `userprofile` columns these four reads charge), so an in-bound row answers
+/// the values the pin reads and an over-bound one is refused before any of them
+/// is decoded.
+fn row_projection(columns: &[&str], charged: &[&str]) -> String {
+    let total = row_text_total(charged);
+    columns
+        .iter()
+        .map(|column| {
+            if charged.contains(column) {
+                format!("CASE WHEN ({total}) <= {MAX_ROW_TEXT_BYTES} THEN {column} END AS {column}")
+            } else {
+                (*column).to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// One single-row read's whole statement: its projected SELECT list, the
+/// `__oversize` flag beside it, and the read's own `WHERE`.
+fn single_row_sql(table: &str, predicate: &str, columns: &[&str], charged: &[&str]) -> String {
+    format!(
+        "SELECT {}, {} FROM {table} WHERE {predicate}",
+        row_projection(columns, charged),
+        row_oversize_sql(charged)
+    )
+}
+
+// The four single-row reads that decode a `text` column, each one's statement
+// built here so the read and the bounds test that runs it name one string. The
+// charged set of each is exactly the columns its fill decodes into an owned
+// `String`; the `uuid`, `integer` and `boolean` columns arrive bounded by their
+// declared types and are charged on no backend.
+
+/// `GetClassifiedInfo`'s statement: the pin's `SELECT * FROM classifieds WHERE
+/// classifieduuid = :AdId` at 248-249, narrowed to the fourteen columns the fill
+/// at 264-277 reads, in the pin's order.
+///
+/// 264-277 materialise six columns as owned text: the `text` description and
+/// the five `varchar` columns. The three `uuid` columns arrive as Guids and the
+/// four `integer` columns as `int`s, so none of those seven is charged.
+pub(super) fn classified_info_sql() -> String {
+    single_row_sql(
+        CLASSIFIEDS,
+        "classifieduuid = $1",
+        &[
+            "creatoruuid",
+            "parceluuid",
+            "snapshotuuid",
+            "creationdate",
+            "expirationdate",
+            "parentestate",
+            "classifiedflags",
+            "category",
+            "priceforlisting",
+            "name",
+            "description",
+            "simname",
+            "posglobal",
+            "parcelname",
+        ],
+        &[
+            "category",
+            "name",
+            "description",
+            "simname",
+            "posglobal",
+            "parcelname",
+        ],
+    )
+}
+
+/// `GetPickInfo`'s statement: the pin's `SELECT * FROM userpicks WHERE
+/// creatoruuid = :CreatorId AND pickuuid = :PickId` at 352-354, narrowed to the
+/// thirteen columns the fill reads, in the pin's order.
+///
+/// 372-389 materialise seven columns as owned text: the `text` description, the
+/// five `varchar(255)` columns and the `varchar(36)` snapshotuuid. The three
+/// `uuid` columns arrive as Guids, the two flags as `bool`s and `sortorder` as
+/// an `int`, so none of those six is charged.
+pub(super) fn pick_info_sql() -> String {
+    single_row_sql(
+        USERPICKS,
+        "creatoruuid = $1 AND pickuuid = $2",
+        &[
+            "description",
+            "pickuuid",
+            "creatoruuid",
+            "parceluuid",
+            "snapshotuuid",
+            "posglobal",
+            "toppick",
+            "enabled",
+            "name",
+            "\"user\"",
+            "originalname",
+            "simname",
+            "sortorder",
+        ],
+        &[
+            "description",
+            "posglobal",
+            "name",
+            "\"user\"",
+            "originalname",
+            "simname",
+            "snapshotuuid",
+        ],
+    )
+}
+
+/// `GetAvatarNotes`' statement: the pin's `SELECT notes FROM usernotes WHERE
+/// useruuid = :Id AND targetuuid = :TargetId` at 496-498, which already names
+/// its one column. `notes` is `NOT NULL text`, the one column the fill decodes.
+pub(super) fn avatar_notes_sql() -> String {
+    single_row_sql(
+        USERNOTES,
+        "useruuid = $1 AND targetuuid = $2",
+        &["notes"],
+        &["notes"],
+    )
+}
+
+/// `GetAvatarProperties`' statement: the pin's `SELECT * FROM userprofile WHERE
+/// useruuid = :Id` at 589-590, narrowed to the eleven columns the fill at
+/// 608-618 reads, in the pin's order.
+///
+/// 608-618 materialise six columns as owned text — the five `text` columns and
+/// the `varchar(255)` URL. The three `uuid` columns arrive as Guids and the two
+/// masks as `int`s, so none of those five is charged.
+pub(super) fn avatar_properties_sql() -> String {
+    single_row_sql(
+        USERPROFILE,
+        "useruuid = $1",
+        &[
+            "\"profileURL\"",
+            "\"profileImage\"",
+            "\"profileAboutText\"",
+            "\"profileFirstImage\"",
+            "\"profileFirstText\"",
+            "\"profilePartner\"",
+            "\"profileWantToMask\"",
+            "\"profileWantToText\"",
+            "\"profileSkillsMask\"",
+            "\"profileSkillsText\"",
+            "\"profileLanguages\"",
+        ],
+        &[
+            "\"profileURL\"",
+            "\"profileAboutText\"",
+            "\"profileFirstText\"",
+            "\"profileWantToText\"",
+            "\"profileSkillsText\"",
+            "\"profileLanguages\"",
+        ],
+    )
 }
 
 /// Refuse a single-row read whose stored text is past `profiles.row-bytes`,
@@ -1117,7 +1274,10 @@ fn single_row_bound(row: &PgRow) -> Result<(), StoreError> {
 
 #[cfg(test)]
 mod tests {
-    use super::row_oversize_sql;
+    use super::{
+        avatar_notes_sql, avatar_properties_sql, classified_info_sql, pick_info_sql,
+        row_oversize_sql,
+    };
 
     /// The oversize expression sums `bigint`, not `int4`. No server can drive the
     /// case: reaching the overflow needs a row whose charged columns pass 2 GiB,
@@ -1136,5 +1296,103 @@ mod tests {
              coalesce(octet_length(simname), 0)::bigint > 1048576 THEN '1' ELSE '0' END \
              AS __oversize"
         );
+    }
+
+    /// Every charged column of all four single-row statements is projected under
+    /// the row's own measured total, and the flag rides beside it.
+    ///
+    /// The projection bounds the bytes the statement *transfers*, and no refusal
+    /// can show the difference: an over-bound row is refused whether or not its
+    /// charged cells arrived, so the statement text is the only place the two
+    /// differ. This needs no server.
+    /// `profiles_pgsql_single_row_bounds_refuse` runs these same four statements
+    /// against PostgreSQL and asserts that an over-bound row's charged cells
+    /// answer NULL and its control's answer their stored text.
+    ///
+    /// The charged sets are written out here and not read back from the four
+    /// builders, so that dropping a column from one of them turns this red: a
+    /// column listed outside its `CASE WHEN` transfers its bytes and is still
+    /// refused, which is the defect the projection exists to remove.
+    #[test]
+    fn the_four_single_row_statements_project_every_charged_column() {
+        let statements: [(&str, String, &[&str]); 4] = [
+            (
+                "classifieds",
+                classified_info_sql(),
+                &[
+                    "category",
+                    "name",
+                    "description",
+                    "simname",
+                    "posglobal",
+                    "parcelname",
+                ],
+            ),
+            (
+                "userpicks",
+                pick_info_sql(),
+                &[
+                    "description",
+                    "posglobal",
+                    "name",
+                    "\"user\"",
+                    "originalname",
+                    "simname",
+                    "snapshotuuid",
+                ],
+            ),
+            ("usernotes", avatar_notes_sql(), &["notes"]),
+            (
+                "userprofile",
+                avatar_properties_sql(),
+                &[
+                    "\"profileURL\"",
+                    "\"profileAboutText\"",
+                    "\"profileFirstText\"",
+                    "\"profileWantToText\"",
+                    "\"profileSkillsText\"",
+                    "\"profileLanguages\"",
+                ],
+            ),
+        ];
+
+        for (table, sql, charged) in statements {
+            // One guard per charged column — the flag's `CASE WHEN` carries no
+            // parenthesis, so the two cannot be counted together — and one flag.
+            assert_eq!(
+                sql.matches("CASE WHEN (").count(),
+                charged.len(),
+                "{table}: every charged column carries its own projection"
+            );
+            assert_eq!(
+                sql.matches("AS __oversize").count(),
+                1,
+                "{table}: the flag the refusal reads rides beside the projection"
+            );
+            for column in charged {
+                assert!(
+                    sql.contains(&format!("THEN {column} END AS {column}")),
+                    "{table}: {column} is projected under the bound and not listed bare"
+                );
+            }
+            // The guard sums the same charged columns the flag sums — one
+            // `octet_length` term per column, in one flag and in one guard per
+            // charged column — so a row is nulled exactly when it is refused,
+            // and the guard is over the row's total and not over one column's
+            // own length, which is what lets a row of several under-limit
+            // columns past the limit together transfer none of them.
+            let terms = (charged.len() + 1) * charged.len();
+            assert_eq!(
+                sql.matches("octet_length(").count(),
+                terms,
+                "{table}: the projection guards on the row's measured total"
+            );
+            assert_eq!(
+                sql.matches("::bigint").count(),
+                terms,
+                "{table}: every term of every sum is cast, so the sum answers past \
+                 2^31-1 charged bytes instead of raising"
+            );
+        }
     }
 }
