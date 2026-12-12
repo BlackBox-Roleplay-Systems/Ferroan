@@ -1021,7 +1021,16 @@ fn stop_reanchors_the_base_and_pause_does_not() {
     // Move before the pause, so a pause that re-anchored would write a pose
     // the build never anchored at.
     let pose1 = [10.0, 20.0, 30.0];
-    let rotation1 = [0.0, 0.0, 0.382_683_43, 0.923_879_53];
+    // A quarter turn about x, distinct from the identity the part is built at
+    // and from the second move's quarter turn about z. `FRAC_1_SQRT_2` is the
+    // constant rather than a literal, so neither the approximate-constant nor
+    // the excessive-precision lint fires on it.
+    let rotation1 = [
+        std::f32::consts::FRAC_1_SQRT_2,
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
     move_part(&frame, local, pose1, rotation1);
     let moved = frame.objects.view(local).expect("the view answers").part;
     assert_eq!(
@@ -1062,7 +1071,13 @@ fn stop_reanchors_the_base_and_pause_does_not() {
     // Move again, so a stop that re-anchored to the pose the pause left would
     // still read wrong.
     let pose2 = [30.0, 40.0, 50.0];
-    let rotation2 = [0.0, 0.0, 0.707_106_78, 0.707_106_78];
+    // A quarter turn about z, the other axis from the first move's.
+    let rotation2 = [
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
     move_part(&frame, local, pose2, rotation2);
 
     // Stop: stopped, and the base re-anchored to where the part is now.
