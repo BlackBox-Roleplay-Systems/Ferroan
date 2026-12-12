@@ -1620,20 +1620,43 @@ void ferroan_scene_key_refuse(uint64_t observed);
 
 // The text and integer readers are the pure path's own (`pure_string`,
 // `pure_int`): the same chunk cap and the same refusal shape. The key
-// reader takes the engine's key object as its text — `luaSL_checkuuid`
-// answers a UUID userdata's string, and the length it does not report is
-// the NUL-terminated text's own — and refuses a key past the cap on its
-// limit id before it raises.
-const uint8_t *scene_key(lua_State *L, int idx, size_t *len) {
+// reader writes the key's text into `out`, a buffer of at least
+// FERROAN_SCENE_KEY_BYTES + 1 bytes the caller owns for the length of the
+// call, and refuses a key past the cap on its limit id before it raises.
+//
+// The text is the engine's own rendering, through the key userdata's
+// `__tostring` (`lsl_tostring_uuid`, llsl.cpp 1087-1108, registered at
+// 1746). `luaSL_checkuuid` answers the key's stored string, and for a
+// compressed key that string is the sixteen raw UUID bytes and not text
+// (`push_uuid_common` keeps the flag and the stored string at llsl.cpp
+// 1194-1204, and `luaSL_pushuuidlstring` hands it the sixteen bytes with
+// compressed=true at 1231-1238), so a strlen over it stops at the first
+// zero byte and an id whose leading byte is zero reads as an empty key.
+// `lsl_tostring_uuid` formats those bytes the way a script's `(string)k` does
+// and hands an uncompressed key's own string back
+// unchanged, which is also what the pin's glue crosses: `SyscallShim.cs`
+// 9108-9113 pops the argument through `ConvToString` (53-58), an
+// `o.ToString()` on a UUID, before the C# body sees it.
+//
+// The bytes are copied out before the rendered value is popped, so the
+// block never points into a string the VM is free to collect: the render
+// pushes one value, and only an interned short string would outlive the
+// pop. The type check runs first, so a value that is not a key dies with
+// the engine's own message rather than as a conversion of it.
+void scene_key(lua_State *L, int idx, char *out, size_t *len) {
     bool compressed = false;
-    const char *text = luaSL_checkuuid(L, idx, &compressed);
-    size_t text_len = std::strlen(text);
+    luaSL_checkuuid(L, idx, &compressed);
+    size_t text_len = 0;
+    const char *text = luaL_tolstring(L, idx, &text_len);
     if (text_len > FERROAN_SCENE_KEY_BYTES) {
+        lua_pop(L, 1);
         ferroan_scene_key_refuse(text_len);
         luaL_error(L, "scene function: argument %d is not a usable key", idx);
     }
+    std::memcpy(out, text, text_len);
+    out[text_len] = '\0';
     *len = text_len;
-    return reinterpret_cast<const uint8_t *>(text);
+    lua_pop(L, 1);
 }
 
 float scene_float(lua_State *L, int idx) {
@@ -1670,6 +1693,59 @@ void scene_rotation(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
         args.rotations[slot][k] = quaternion[k];
     }
     args.rotation_count = slot + 1;
+}
+
+// The text, key and integer fillers (Q535): the three argument kinds the
+// inventory-name getters of P4.G19.1 carry. Q432c shipped the block, the Rust
+// decode and the vector, rotation and list fillers, and named the text and
+// integer readers as the pure path's own in the section header above; the two
+// bindings that row shipped (`llGetScale`, which takes nothing, and
+// `llSetScale`, a vector) carried none of the three, and `scene_rotation` and
+// `scene_list` still have no caller, so the fill waited for the first row that
+// needs one. A text and a key share the block's text slots — a key crosses as its
+// text, bounded by `script.scene-key-bytes` in the key reader above — so both
+// write the same two arrays and the same count, and the marker's `args` is
+// what says which of the two a call passes.
+//
+// The slot guards are the block's own shape as `scene_vector` and
+// `scene_rotation` carry it: the markers cap the kinds at the arrays, and the
+// guard is the shape's defense. The readers' refusals raise in their own
+// words — the pure path's for a text and an integer, the scene section's for a
+// key — and stop the script, as every reader here does.
+void scene_text(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
+    if (slot < 0 || slot >= 4) {
+        luaL_error(L, "scene function: text slot %d is past the block", slot);
+    }
+    size_t len = 0;
+    args.text[slot] = pure_string(L, idx, &len);
+    args.text_len[slot] = len;
+    args.text_count = slot + 1;
+}
+
+// A key argument fills a text slot the way a text argument does, but its
+// text is rendered by the reader above into `text_out`, the caller's own
+// buffer for this call, and the block points into that. The buffer is the
+// trampoline's and not the block's so that both sides of the boundary keep
+// the mirrored `FerroanSceneArgs` the same size: the block carries pointers
+// only, and the trampoline's frame outlives `scene_invoke`, which is the
+// only reader of the slot.
+void scene_key_arg(lua_State *L, int idx, FerroanSceneArgs &args, int slot, char *text_out) {
+    if (slot < 0 || slot >= 4) {
+        luaL_error(L, "scene function: key slot %d is past the block", slot);
+    }
+    size_t len = 0;
+    scene_key(L, idx, text_out, &len);
+    args.text[slot] = reinterpret_cast<const uint8_t *>(text_out);
+    args.text_len[slot] = len;
+    args.text_count = slot + 1;
+}
+
+void scene_int(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
+    if (slot < 0 || slot >= 4) {
+        luaL_error(L, "scene function: integer slot %d is past the block", slot);
+    }
+    args.ints[slot] = pure_int(L, idx);
+    args.int_count = slot + 1;
 }
 
 // The list reader walks the Lua list into the flat preorder the codec
@@ -3486,6 +3562,11 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
+    // The `os*` scene calls of Q535 (P4.G19.1), after the placeholders: the
+    // LSL compiler imports every `os*` name from `ossl` (D167), and D181 has
+    // the names registered in every environment, so a session with no part to
+    // answer from gets the entry's own refusal rather than a missing table.
+    register_scene(L, "ossl");
 }
 
 // Both builtin tables are process-global and their loaders are not
@@ -4344,6 +4425,11 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
+    // The `os*` scene calls of Q535 (P4.G19.1), after the placeholders: the
+    // LSL compiler imports every `os*` name from `ossl` (D167), and D181 has
+    // the names registered in every environment, so a session with no part to
+    // answer from gets the entry's own refusal rather than a missing table.
+    register_scene(L, "ossl");
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
@@ -7073,6 +7159,11 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
+    // The `os*` scene calls of Q535 (P4.G19.1), after the placeholders: the
+    // LSL compiler imports every `os*` name from `ossl` (D167), and D181 has
+    // the names registered in every environment, so a session with no part to
+    // answer from gets the entry's own refusal rather than a missing table.
+    register_scene(L, "ossl");
 }
 
 std::mutex &quanta_mutex() {

@@ -85,10 +85,15 @@ use ferroan_physics::{
     console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
-use ferroan_scripting::scene_ids::{SCENE_GET_SCALE, SCENE_SET_SCALE};
+use ferroan_scripting::scene_ids::{
+    SCENE_GET_SCALE, SCENE_OS_GET_INVENTORY_DESC, SCENE_OS_GET_INVENTORY_ITEM_KEY,
+    SCENE_OS_GET_INVENTORY_ITEM_KEYS, SCENE_OS_GET_INVENTORY_LAST_OWNER,
+    SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES, SCENE_SET_SCALE,
+};
 use ferroan_scripting::{
-    EngineLayout, EngineThrottles, ExecError, HostSay, OsslGate, RegionClock, RegionSink, RezError,
-    RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
+    EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, OsslGate, RegionClock,
+    RegionSink, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue,
+    ScriptThread, parse_openmetaverse_uuid,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -122,7 +127,7 @@ use crate::stored_scene::{LinkMember, MediaFacts, StoredScene};
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
 };
-use crate::{ObjectGroup, ObjectPart, PhysicsScaleLimits, PrimScaleLimits, walk};
+use crate::{InventoryItem, ObjectGroup, ObjectPart, PhysicsScaleLimits, PrimScaleLimits, walk};
 
 /// `Constants.MinSimulationHeight`.
 const MIN_HEIGHT: f32 = -100.0;
@@ -135,6 +140,107 @@ const EMERGENCY: [f32; 3] = [128.0, 128.0, 128.0];
 const REGION_SIZE: [u32; 2] = [256, 256];
 /// `TeleportFlags.IsFlying`.
 pub const TELEPORT_IS_FLYING: u32 = 1 << 13;
+
+// ── Q535: the six inventory-name getters' pin rules ────────────────────────
+//
+// `OsslFullPerm` (`LSLSystemAPI.cs` 13949-13950 at Pin10): Copy, Transfer and
+// Modify all set. The mask is the pin's `PermissionMask` (`Util.cs`: Transfer
+// `1 << 13`, Modify `1 << 14`, Copy `1 << 15`), the values `ferroan_types`
+// already carries, so the test is the pin's own and not a Ferroan reading of
+// it. Two of the six getters apply it — `osGetInventoryItemKey` and
+// `osGetInventoryItemKeys` — and `osGetInventoryNames` does not, which is the
+// pin's asymmetry and not a Ferroan simplification.
+const OSS_FULL_PERMS: u32 =
+    ferroan_types::PERM_COPY | ferroan_types::PERM_TRANSFER | ferroan_types::PERM_MODIFY;
+
+/// `INVENTORY_ALL`, the `-1` the two list getters test for
+/// (`LSLSystemAPI.cs` 14255 and 14264; the constant is
+/// `DefaultConstants.cs` 191-202, and `type == -1` admits every row).
+const INVENTORY_ALL: i32 = -1;
+
+fn ossl_full_perm(item: &InventoryItem) -> bool {
+    (item.current_permissions & OSS_FULL_PERMS) == OSS_FULL_PERMS
+}
+
+/// One uuid as the pin renders it into a script answer: `UUID.ToString()` is
+/// the lowercase hyphenated 36-character form, `UUID.Zero` spelling
+/// `00000000-0000-0000-0000-000000000000`. Measured against the pinned
+/// `UtopiaSkye.OpenMetaverse` 1.2.9 the server loads (`docs/REFERENCES.md`'s
+/// `libopenmetaverse` row, the NuGet the pin's `Directory.Build.props` 30-31
+/// names), whose spelling the uuid crate's `Display` matches.
+fn pin_uuid_text(id: Uuid) -> String {
+    id.to_string()
+}
+
+/// The zero key's text: what the pin answers when there is no such item, or
+/// the item is not full-permission (`LSLSystemAPI.cs` 14233 and 14239).
+fn zero_key_text() -> String {
+    pin_uuid_text(Uuid::nil())
+}
+
+/// The argument as an item id, through the pin's `UUID.TryParse`
+/// (`ferroan_scripting::parse_openmetaverse_uuid`, the port `ossl_gate.rs`
+/// carries and tests against that parser). An argument that is not UTF-8 text
+/// is no key: every spelling the pin's parser accepts is ASCII, so the
+/// refusal is the miss the pin answers — and `osGetInventoryName` answers the
+/// empty text for it, not a name lookup.
+fn inventory_key(text: &[u8]) -> Option<Uuid> {
+    std::str::from_utf8(text)
+        .ok()
+        .and_then(parse_openmetaverse_uuid)
+}
+
+/// `OsslItemByNameOrId` (`LSLSystemAPI.cs` 13951-13955): the empty text answers
+/// nothing, a text the pin's parser accepts is read as an item id alone, and
+/// one it refuses is read as an item name. The two are **not** tried in
+/// sequence — a text that parses finds nothing when no item carries that id,
+/// and does not fall back to the name — so an item whose name happens to spell
+/// a key is unreachable by name, and the recording carries that case.
+///
+/// The name lookup is the inventory's own: ordinal, case sensitive, over the
+/// enumeration order, answering the first match
+/// (`SceneObjectPartInventory.cs` 1158-1172, `StringComparison.Ordinal`).
+/// Ferroan compares the argument's bytes against the stored name's bytes,
+/// which is the same equality: UTF-8 is in one-to-one correspondence with the
+/// code points a .NET string holds, so equal strings have equal bytes and a
+/// byte equality cannot hold for unequal ones.
+fn inventory_item_by_name_or_id<'a>(
+    items: &'a [InventoryItem],
+    text: &[u8],
+) -> Option<&'a InventoryItem> {
+    if text.is_empty() {
+        return None;
+    }
+    match inventory_key(text) {
+        Some(id) => items.iter().find(|item| item.item_id == id),
+        None => items.iter().find(|item| item.name.as_bytes() == text),
+    }
+}
+
+/// `GetInventoryItem(name)` (`SceneObjectPartInventory.cs` 1158-1172) on its
+/// own: the name alone, never the id. `osGetInventoryItemKey` is the one
+/// getter of the six that reads by name only, with no empty-text guard of
+/// `OsslItemByNameOrId`'s, so an empty argument is an ordinary name lookup
+/// here and answers the empty text where `osGetInventoryDesc` answers nothing.
+fn inventory_item_by_name<'a>(
+    items: &'a [InventoryItem],
+    text: &[u8],
+) -> Option<&'a InventoryItem> {
+    items.iter().find(|item| item.name.as_bytes() == text)
+}
+
+/// One item id or name as a list element: the pin appends
+/// `item.ItemID.ToString()` and `item.Name` — both **strings** — into an
+/// `LSLList` (`LSLSystemAPI.cs` 14255 and 14264), so the answer's elements are
+/// text and not keys, and a script reading one gets the text the pin gives.
+fn list_text(text: String) -> ListValue {
+    ListValue::Text(text.into_bytes())
+}
+
+/// One item id as a list element, the pin's `ItemID.ToString()` spelling.
+fn list_key_text(id: Uuid) -> ListValue {
+    list_text(pin_uuid_text(id))
+}
 
 /// Queues one `ParcelProperties` element for an agent. The region passes
 /// `parcel-properties`, which is the name a limit readout shows.
@@ -8205,6 +8311,12 @@ impl Scene {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
+            SCENE_OS_GET_INVENTORY_LAST_OWNER => self.scene_inventory_last_owner(call),
+            SCENE_OS_GET_INVENTORY_ITEM_KEY => self.scene_inventory_item_key(call),
+            SCENE_OS_GET_INVENTORY_NAME => self.scene_inventory_name(call),
+            SCENE_OS_GET_INVENTORY_DESC => self.scene_inventory_desc(call),
+            SCENE_OS_GET_INVENTORY_ITEM_KEYS => self.scene_inventory_item_keys(call),
+            SCENE_OS_GET_INVENTORY_NAMES => self.scene_inventory_names(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -8286,6 +8398,181 @@ impl Scene {
         );
         self.offer_edit(&applied.offers);
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    // ── Q535: the six inventory getters on the script's own prim ───────────
+    //
+    // The pin's bodies are the contract, cited per handler. `m_host` is the
+    // part the script belongs to (`LSLSystemAPI.cs` 199) and its `Inventory`
+    // is that part's task inventory (P2.4a2, Q54), so all six read the rows of
+    // the part this scene call's owner names, in the order the stored scene
+    // keeps them — the order the pin's walk answers, `m_items.Values` over a
+    // plain `Dictionary<UUID, TaskInventoryItem>` with no comparer and no
+    // ordering of its own (`SceneObjectPartInventory.cs` 1921-1928,
+    // `TaskInventoryDictionary.cs` 45). A part no live row carries, or a hidden
+    // one, is the pin's null host, and each handler answers the empty result
+    // the pin's body answers for it: the zero key, the empty text, the empty
+    // list. The frame thread answers all of them (D39), and a script the
+    // region did not start on a part never reaches here — the entry refuses
+    // that with its own text.
+
+    /// The stored view of the part a scene call's owner names, for Q535's six
+    /// getters. `None` for a part no live row carries or a hidden one, which
+    /// is the pin's null host. The view holds the part's rows by `Arc`, so a
+    /// getter that reads one item does not copy the part's whole inventory.
+    fn scene_owner_part(&self, call: &SceneCall) -> Option<Arc<ObjectPart>> {
+        let local_id = self.scene_owner_local(&call.owner)?;
+        Some(self.objects.view(local_id)?.part)
+    }
+
+    /// `osGetInventoryLastOwner` (Q535): `OsslItemByNameOrId(m_host,
+    /// itemNameorid)` answered with the zero key when there is no such item,
+    /// and otherwise `item.LastOwnerID != UUID.Zero ? item.LastOwnerID :
+    /// item.OwnerID` (`LSLSystemAPI.cs` 14229-14234 at Pin10). The null host
+    /// answers the zero key too, the helper answering `null` for it
+    /// (13951-13953). No permission test: an item whose key
+    /// `osGetInventoryItemKey` refuses still answers its last owner here.
+    fn scene_inventory_last_owner(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(part) = self.scene_owner_part(call) else {
+            return SceneAnswer::Value(SceneValue::Key(zero_key_text().into_bytes()));
+        };
+        let Some(text) = call.args.texts.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its argument is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed(
+                "osGetInventoryLastOwner arrived without its argument".into(),
+            );
+        };
+        let Some(item) = inventory_item_by_name_or_id(&part.items, text) else {
+            return SceneAnswer::Value(SceneValue::Key(zero_key_text().into_bytes()));
+        };
+        // The pin's own fallback (14233): the last owner when there is one,
+        // the owner otherwise — and the zero key's text when both are nil,
+        // which is the same answer the no-item case gives.
+        let owner = if item.last_owner_id.is_nil() {
+            item.owner_id
+        } else {
+            item.last_owner_id
+        };
+        SceneAnswer::Value(SceneValue::Key(pin_uuid_text(owner).into_bytes()))
+    }
+
+    /// `osGetInventoryItemKey` (Q535): `m_host?.Inventory.GetInventoryItem(name)`
+    /// answered with the item's own id when `OsslFullPerm(item)` holds and the
+    /// zero key otherwise (`LSLSystemAPI.cs` 14236-14240). By name alone — the
+    /// one getter of the six that never reads its argument as an id — and
+    /// ordinal and case sensitive (`SceneObjectPartInventory.cs` 1158-1172).
+    fn scene_inventory_item_key(&self, call: &SceneCall) -> SceneAnswer {
+        let absent = SceneAnswer::Value(SceneValue::Key(zero_key_text().into_bytes()));
+        let Some(part) = self.scene_owner_part(call) else {
+            return absent;
+        };
+        let Some(text) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "osGetInventoryItemKey arrived without its argument".into(),
+            );
+        };
+        match inventory_item_by_name(&part.items, text) {
+            Some(item) if ossl_full_perm(item) => {
+                SceneAnswer::Value(SceneValue::Key(pin_uuid_text(item.item_id).into_bytes()))
+            }
+            // No item, or an item whose permissions are not all three: the
+            // zero key, as the pin answers (14239).
+            _ => absent,
+        }
+    }
+
+    /// `osGetInventoryName` (Q535): `UUID.TryParse(itemId, out id) ?
+    /// m_host?.Inventory.GetInventoryItem(id) : null` answered with
+    /// `item?.Name ?? string.Empty` (`LSLSystemAPI.cs` 14242-14246). The key
+    /// alone, with no name fallback: a string that does not parse answers the
+    /// empty text, and one that parses is read as an id alone, so an item whose
+    /// name spells a key is unreachable through this getter too.
+    fn scene_inventory_name(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(part) = self.scene_owner_part(call) else {
+            return SceneAnswer::Value(SceneValue::Text(Vec::new()));
+        };
+        let Some(text) = call.args.texts.first() else {
+            return SceneAnswer::Failed("osGetInventoryName arrived without its argument".into());
+        };
+        let name = inventory_key(text)
+            .and_then(|id| part.items.iter().find(|item| item.item_id == id))
+            .map(|item| item.name.clone())
+            .unwrap_or_default();
+        SceneAnswer::Value(SceneValue::Text(name.into_bytes()))
+    }
+
+    /// `osGetInventoryDesc` (Q535): `OsslItemByNameOrId(m_host,
+    /// itemNameorid)?.Description ?? string.Empty`
+    /// (`LSLSystemAPI.cs` 14248). The same name-or-key read as
+    /// `osGetInventoryLastOwner`, and no permission test: the answer is the
+    /// empty text for a null host, for a missing item and for an item that
+    /// carries no description.
+    fn scene_inventory_desc(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(part) = self.scene_owner_part(call) else {
+            return SceneAnswer::Value(SceneValue::Text(Vec::new()));
+        };
+        let Some(text) = call.args.texts.first() else {
+            return SceneAnswer::Failed("osGetInventoryDesc arrived without its argument".into());
+        };
+        let desc = inventory_item_by_name_or_id(&part.items, text)
+            .map(|item| item.description.clone())
+            .unwrap_or_default();
+        SceneAnswer::Value(SceneValue::Text(desc.into_bytes()))
+    }
+
+    /// `osGetInventoryItemKeys` (Q535): the empty list for a null host, and
+    /// otherwise every row of the part's own inventory where
+    /// `(item.Type == type || type == -1) && OsslFullPerm(item)`, appending the
+    /// row's item id (`LSLSystemAPI.cs` 14250-14257). The type the pin compares
+    /// is `TaskInventoryItem.Type`, which the pin fills from the
+    /// user-inventory item's `AssetType` (`SceneObjectGroup.Inventory.cs` 158)
+    /// and Ferroan's rows keep as `asset_type` — not `inv_type`, which is the
+    /// pin's separate `InvType` (`TaskInventoryItem.cs` 105-106); the recording
+    /// carries a row whose two differ, so the compare is proved and not
+    /// assumed. The order is the walk's, and the elements are the id's text as
+    /// strings, the spelling the pin appends.
+    fn scene_inventory_item_keys(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(part) = self.scene_owner_part(call) else {
+            return SceneAnswer::Value(SceneValue::List(Vec::new()));
+        };
+        let Some(wanted) = call.args.ints.first() else {
+            return SceneAnswer::Failed("osGetInventoryItemKeys arrived without its type".into());
+        };
+        let keys = part
+            .items
+            .iter()
+            .filter(|item| {
+                (item.asset_type == *wanted || *wanted == INVENTORY_ALL) && ossl_full_perm(item)
+            })
+            .map(|item| list_key_text(item.item_id))
+            .collect();
+        SceneAnswer::Value(SceneValue::List(keys))
+    }
+
+    /// `osGetInventoryNames` (Q535): the empty list for a null host, and
+    /// otherwise every row of the part's own inventory where
+    /// `item.Type == type || type == -1`, appending the row's name
+    /// (`LSLSystemAPI.cs` 14259-14266). No permission test — the asymmetry
+    /// with `osGetInventoryItemKeys` above is the pin's, and over one prim the
+    /// two answer different sets, which the recording carries. The script's own
+    /// item is a row of the same inventory, so the all-types answer carries it
+    /// where a typed one does not.
+    fn scene_inventory_names(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(part) = self.scene_owner_part(call) else {
+            return SceneAnswer::Value(SceneValue::List(Vec::new()));
+        };
+        let Some(wanted) = call.args.ints.first() else {
+            return SceneAnswer::Failed("osGetInventoryNames arrived without its type".into());
+        };
+        let names = part
+            .items
+            .iter()
+            .filter(|item| item.asset_type == *wanted || *wanted == INVENTORY_ALL)
+            .map(|item| list_text(item.name.clone()))
+            .collect();
+        SceneAnswer::Value(SceneValue::List(names))
     }
 
     /// The local id a scene call's owner names: a region-start session's
@@ -9870,6 +10157,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 mod tests {
     mod cache_states;
     mod health_damage;
+    mod inventory_names_replay;
     mod probes;
     mod scale_replay;
     mod stored_arrival;
