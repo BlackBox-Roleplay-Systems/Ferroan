@@ -11,7 +11,7 @@ Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` replies for `POST /offlineim`, 
 
 ## What the file holds
 
-88 steps over 30 principals: 72 `POST /offlineim` forms, 11 raw `REPLACE INTO` seeds, 3 counts, one `DeleteOld` and one default-cap block. 54 steps carry a row snapshot, each scoped to the one principal that step is about and each deduplicated against the previous snapshot in that scope, so a step records what changed rather than the whole table. The run uses a cap of 3, so the cap path is reached with few rows; `default_cap` records the pin's 25 separately, and the last block posts 26 forms for one recipient and compares every reply, the stored rows, the count and the reason.
+96 steps over 30 principals: 80 `POST /offlineim` forms, 11 raw `REPLACE INTO` seeds, 3 counts, one `DeleteOld` and one default-cap block. 54 steps carry a row snapshot, each scoped to the one principal that step is about and each deduplicated against the previous snapshot in that scope, so a step records what changed rather than the whole table. The run uses a cap of 3, so the cap path is reached with few rows; `default_cap` records the pin's 25 separately, and the last block posts 26 forms for one recipient and compares every reply, the stored rows, the count and the reason.
 
 The steps cover:
 

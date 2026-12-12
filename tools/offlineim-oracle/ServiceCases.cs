@@ -60,6 +60,23 @@ static class ServiceCases
     // existing parse-failure recipient must not gain: `Third` is counted twice
     // further down, so a row added there would move those counts.
     const string PaddedNum = "3b3b3b3b-3b3b-4b3b-8b3b-3b3b3b3b3b3b";
+    // One recipient per padding case at the end of the list below, and one
+    // sender for each of the two that pad `FromAgentID`. The first listener's
+    // `MaxOfflineIMs` is 3, so a case that succeeds and shares a recipient with
+    // another hides the next one behind `Number of offline IMs has maxed out` -
+    // which is the cap's refusal and not the parser's, and would record the
+    // wrong verdict for the case after it. All ten are outside `Principals` and
+    // recorded last, so no snapshot a later step depends on can move.
+    const string PadPosNbsp = "3c3c3c3c-3c3c-4c3c-8c3c-3c3c3c3c3c3c";
+    const string PadPosNul = "3d3d3d3d-3d3d-4d3d-8d3d-3d3d3d3d3d3d";
+    const string PadPosSpace = "3e3e3e3e-3e3e-4e3e-8e3e-3e3e3e3e3e3e";
+    const string PadGroupNbsp = "4a4a4a4a-4a4a-4a4a-8a4a-4a4a4a4a4a4a";
+    const string PadGroupNul = "4b4b4b4b-4b4b-4b4b-8b4b-4b4b4b4b4b4b";
+    const string PadGroupSpace = "4c4c4c4c-4c4c-4c4c-8c4c-4c4c4c4c4c4c";
+    const string PadAgentNbsp = "5a5a5a5a-5a5a-4a5a-8a5a-5a5a5a5a5a5a";
+    const string PadAgentNul = "5b5b5b5b-5b5b-4b5b-8b5b-5b5b5b5b5b5b";
+    const string PadAgentNbspSender = "5d5d5d5d-5d5d-4d5d-8d5d-5d5d5d5d5d5d";
+    const string PadAgentNulSender = "5e5e5e5e-5e5e-4e5e-8e5e-5e5e5e5e5e5e";
     // A store with no FromAgentID writes a nil sender, and the snapshot has to
     // name it or that row is invisible to a reader scoped by principal.
     const string Nil = "00000000-0000-0000-0000-000000000000";
@@ -468,6 +485,29 @@ static class ServiceCases
             // serves every service on one listener and answers an unmatched path
             // with its own 404, so neither is reproduced; the divergence is
             // recorded in fixtures/offlineim/README.md.
+
+            // The three parsers `OfflineIMDataUtils.GridInstantMessage` reaches
+            // that the port still pads with `str::trim`: `new Guid(string)` for
+            // the four identifier fields (IOfflineIMService.cs 59, 70, 87, 93),
+            // `bool.Parse` for `FromGroup` (67) and `Vector3.Parse` for
+            // `Position` (84). Each is recorded on the two spellings that decide
+            // its rule - U+00A0, which is Unicode white space a Rust `str::trim`
+            // takes and the pinned runtime's number rule does not, and U+0000,
+            // which is the other way round - against a space-padded control,
+            // because the question is which characters are padding and not
+            // whether padding fails. These steps come last and unwatched, on
+            // recipients of their own, for the reasons the constants above carry.
+            // Every non-ASCII code point is written as an escape: a literal
+            // U+00A0 in a source file is indistinguishable from an ordinary space
+            // once written.
+            Post("store nbsp-padded position", With(PadPosNbsp, "Position", "5\u00a0,6,7"));
+            Post("store nul-padded position", With(PadPosNul, "Position", "5\0,6,7"));
+            Post("store space-padded position", With(PadPosSpace, "Position", " 5 , 6 , 7 "));
+            Post("store nbsp-padded fromgroup", With(PadGroupNbsp, "FromGroup", "True\u00a0"));
+            Post("store nul-padded fromgroup", With(PadGroupNul, "FromGroup", "True\0"));
+            Post("store space-padded fromgroup", With(PadGroupSpace, "FromGroup", " True "));
+            Post("store nbsp-padded from agent id", With(PadAgentNbsp, "FromAgentID", PadAgentNbspSender + "\u00a0"));
+            Post("store nul-padded from agent id", With(PadAgentNul, "FromAgentID", PadAgentNulSender + "\0"));
         }
         finally
         {

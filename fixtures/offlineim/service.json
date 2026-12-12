@@ -1743,6 +1743,86 @@
       "scope": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
     },
     {
+      "op": "post",
+      "label": "store nbsp-padded position",
+      "path": "/offlineim",
+      "body": "METHOD=STORE\u0026ToAgentID=3c3c3c3c-3c3c-4c3c-8c3c-3c3c3c3c3c3c\u0026Position=5%C2%A0%2C6%2C7",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c524553554c543e46616c73653c2f524553554c543e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "op": "post",
+      "label": "store nul-padded position",
+      "path": "/offlineim",
+      "body": "METHOD=STORE\u0026ToAgentID=3d3d3d3d-3d3d-4d3d-8d3d-3d3d3d3d3d3d\u0026Position=5%00%2C6%2C7",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e547275653c2f524553554c543e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "op": "post",
+      "label": "store space-padded position",
+      "path": "/offlineim",
+      "body": "METHOD=STORE\u0026ToAgentID=3e3e3e3e-3e3e-4e3e-8e3e-3e3e3e3e3e3e\u0026Position=%205%20%2C%206%20%2C%207%20",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e547275653c2f524553554c543e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "op": "post",
+      "label": "store nbsp-padded fromgroup",
+      "path": "/offlineim",
+      "body": "METHOD=STORE\u0026ToAgentID=4a4a4a4a-4a4a-4a4a-8a4a-4a4a4a4a4a4a\u0026FromGroup=True%C2%A0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e547275653c2f524553554c543e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "op": "post",
+      "label": "store nul-padded fromgroup",
+      "path": "/offlineim",
+      "body": "METHOD=STORE\u0026ToAgentID=4b4b4b4b-4b4b-4b4b-8b4b-4b4b4b4b4b4b\u0026FromGroup=True%00",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e547275653c2f524553554c543e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "op": "post",
+      "label": "store space-padded fromgroup",
+      "path": "/offlineim",
+      "body": "METHOD=STORE\u0026ToAgentID=4c4c4c4c-4c4c-4c4c-8c4c-4c4c4c4c4c4c\u0026FromGroup=%20True%20",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e547275653c2f524553554c543e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "op": "post",
+      "label": "store nbsp-padded from agent id",
+      "path": "/offlineim",
+      "body": "METHOD=STORE\u0026ToAgentID=5a5a5a5a-5a5a-4a5a-8a5a-5a5a5a5a5a5a\u0026FromAgentID=5d5d5d5d-5d5d-4d5d-8d5d-5d5d5d5d5d5d%C2%A0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e547275653c2f524553554c543e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "op": "post",
+      "label": "store nul-padded from agent id",
+      "path": "/offlineim",
+      "body": "METHOD=STORE\u0026ToAgentID=5b5b5b5b-5b5b-4b5b-8b5b-5b5b5b5b5b5b\u0026FromAgentID=5e5e5e5e-5e5e-4e5e-8e5e-5e5e5e5e5e5e%00",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c524553554c543e46616c73653c2f524553554c543e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
       "op": "default-cap",
       "label": "the 25 stored messages and the 26th refusal",
       "principal": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",

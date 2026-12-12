@@ -296,7 +296,8 @@ fn parse_guid(text: &str) -> Option<Uuid> {
 /// characters. The recording adds two STORE forms for the two parsers this
 /// handler reaches — a U+00A0-padded `Dialog` and `EstateID`, each answered
 /// `<RESULT>False</RESULT>` — against a space-padded `Dialog`'s
-/// `<RESULT>True</RESULT>`.
+/// `<RESULT>True</RESULT>`. The float parser takes the same rule and the same
+/// capture now carries its three forms; see `number_trim` below.
 const PIN_WHITE: &[char] = &['\t', '\n', '\x0B', '\x0C', '\r', ' '];
 
 /// The number parsers' padding in the runtime's order: leading white, then a
@@ -338,7 +339,19 @@ fn parse_u32(text: &str) -> Result<u32, ParseFailure> {
 }
 
 fn parse_bool(text: &str) -> Result<bool, ParseFailure> {
-    match text.trim() {
+    // `bool.Parse` takes Unicode white space *and* a trailing NUL, and
+    // `str::trim` takes the white space but not the NUL, so a `FromGroup`
+    // padded with U+0000 was refused here where the pin stores it. Measured at
+    // the pin on 12 December 2026 and recorded rather than argued:
+    // `FromGroup=True%00`, `FromGroup=True%C2%A0` and `FromGroup=%20True%20`
+    // each answer `<RESULT>True</RESULT>`, against `store bad fromgroup`'s
+    // `<RESULT>False</RESULT>`. The NUL comes off after the white space and the
+    // white space again after it, the shape `docs/found/Q28c.md` records for
+    // `int.TryParse` and `short.TryParse`; a leading NUL is not measured for
+    // this parser and is refused here, as it is for the number parsers, and the
+    // set is wider than the number parsers' because U+00A0 is white space to
+    // `bool.Parse` and not to `byte.Parse`.
+    match text.trim().trim_end_matches('\0').trim() {
         "true" | "True" | "TRUE" => Ok(true),
         "false" | "False" | "FALSE" => Ok(false),
         _ => Err(ParseFailure::Bool),
@@ -367,7 +380,15 @@ fn parse_position(text: &str) -> Option<(f32, f32, f32)> {
 /// A value past the `f32` range becomes an infinity rather than an error, which
 /// is what the pin does with `"1e40"`.
 fn parse_float(text: &str) -> Option<f32> {
-    let text = text.trim();
+    // `Vector3.Parse` takes the pinned runtime's number padding and not
+    // `str::trim`'s: U+0009 through U+000D, U+0020 and a trailing NUL, and
+    // nothing else. Measured at the pin on 12 December 2026 and recorded rather
+    // than argued — `Position=5%C2%A0%2C6%2C7` answers `<RESULT>False</RESULT>`
+    // in the handler's failure shape, while `Position=5%00%2C6%2C7` and
+    // `Position=%205%20%2C%206%20%2C%207%20` each answer
+    // `<RESULT>True</RESULT>`. `number_trim` is that rule, already recorded for
+    // `byte.Parse` and `UInt32.Parse` by the same capture's two integer steps.
+    let text = number_trim(text);
     // The pinned parser takes the word `NaN` in any case and refuses
     // `Infinity` and `inf`.
     if text.eq_ignore_ascii_case("nan") {
