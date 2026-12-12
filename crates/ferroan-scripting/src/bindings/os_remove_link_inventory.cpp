@@ -5,7 +5,7 @@
 // integer and one string argument, no answer. The pin's body
 // (LSLSystemAPI.cs 12177-12185 at Pin10 7dbaf74dd6) runs the gate's master
 // switch first (OsslCheck, 11747: OsslGate.Check throws with the pin's text
-// when AllowOSFunctions is false, OsslGate.cs 115-120), resolves the link
+// when AllowOSFunctions is false, OsslGate.cs 115-119), resolves the link
 // number through OsslSingleLinkPart (12599-12605), takes the first item
 // whose name equals the argument and removes it by its own key; a gone part
 // or a missing name removes nothing. The frame thread answers and applies

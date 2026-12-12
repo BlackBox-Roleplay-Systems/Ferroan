@@ -7,7 +7,7 @@
 // (13951-13955): the link number resolves through OsslSingleLinkPart
 // (12599-12605), an argument that parses as a UUID selects the item by id
 // and any other non-empty argument selects the first item whose name equals
-// it (StringComparison.Ordinal, SceneObjectPartInventory.cs 1158-1171), and
+// it (StringComparison.Ordinal, SceneObjectPartInventory.cs 1158-1172), and
 // the found item's description answers — the empty string when the part is
 // gone, the argument is empty or nothing is found. The frame thread answers
 // this call (D39) through the handler in
@@ -18,7 +18,7 @@
 // text and integer readers are the pure path's, the same chunk cap and the
 // same refusal shape), bounded at script.chunk-bytes before the boundary
 // copies it. The signature is `VarType.Integer, VarType.String` named
-// `linkNumber`, `itemNameorid` (Defaults.cs 6633-6639, TableIndex 934).
+// `linkNumber`, `itemNameorid` (Defaults.cs 6632-6638, TableIndex 934).
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and

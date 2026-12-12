@@ -120,9 +120,17 @@ internal static partial class Program
     // ── The three scripts ─────────────────────────────────────────────────────
 
     /// <summary>
-    /// A key argument crossed as its text, the form the pin's own test writes
-    /// (OsslReadOnlyTests.cs 75, 82): an explicit cast of the dashed literal, so
-    /// both engines' compilers hand the body a key.
+    /// A key argument written as an LSL key literal, whose text the engine
+    /// parses as a compact UUID or keeps as an uncompressed key
+    /// (llsl.cpp 1231-1253). The pin's test passes a key as a variable and not
+    /// as a literal — `osGetLinkInventoryName(LINK_THIS, k)` at
+    /// OsslReadOnlyTests.cs 81, with `k` bound from a getter at 74 — and reads a
+    /// key answer against its dashed text by casting the comparison,
+    /// `(string)(k == "...")` at 75 and 82, so there is no literal in it to
+    /// copy. The table types the argument `VarType.Key` (Defaults.cs 6628) and
+    /// the shim pops it through `ConvToString`, an `o.ToString()` on the UUID
+    /// (SyscallShim.cs 53-58 and 9134), so the C# body receives the dashed text
+    /// either way.
     /// </summary>
     private static string Key(UUID id) => "(key)\"" + id + "\"";
 

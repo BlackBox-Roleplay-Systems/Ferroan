@@ -9100,7 +9100,7 @@ impl Scene {
     // (`Types/Defaults.cs` 6639-6645 and 6653-6659 at Pin10) and a UUID-shaped
     // string reports `TYPE_KEY` on the pin's side too (`LSLSystemAPI.cs`
     // 16127-16130). The engine reads a key back as its dashed text
-    // (`lsl_tostring_uuid`, llsl.cpp 1087-1107 at SLua a02d459a) and compares
+    // (`lsl_tostring_uuid`, llsl.cpp 1087-1108 at SLua a02d459a) and compares
     // one to a string by that text — the SVC-1770 case in
     // `Tailslide/tests/scripts/lsl_conformance2.lsl` 271 — so a script's
     // `k == "<uuid>"`, `(string)k` and `k == NULL_KEY` answer as they do on
@@ -9214,7 +9214,7 @@ impl Scene {
     }
 
     /// `TaskInventory.GetInventoryItem(ReadOnlySpan<char> name)`
-    /// (`SceneObjectPartInventory.cs` 1158-1170 at Pin10): the first item
+    /// (`SceneObjectPartInventory.cs` 1158-1172 at Pin10): the first item
     /// whose name equals the text, ordinal, over the dictionary's values — the
     /// stored order `ObjectPart::items` keeps.
     fn scene_item_by_name<'a>(
