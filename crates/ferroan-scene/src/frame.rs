@@ -16741,13 +16741,19 @@ mod tests {
 
     /// The sit fields a test sets on a seat. `blank_part` gives a part no row
     /// wrote a zero stand offset, shape type `prim` (0), no scripted-sit flag
-    /// and a solo linkset, and [`Seat::new`] leaves those alone.
+    /// and a solo linkset, and [`Seat::new`] leaves those alone. `stand_offset`
+    /// and `part_rotation` are the two `StandUp`'s non-zero-offset path reads
+    /// and no earlier test needed: `StandTarget` and the part's own
+    /// `RotationOffset`, which `sit_facts` carries as `stand_offset` and
+    /// `world_rotation` (`stored_scene.rs` 2065–2069, 2087).
     struct Seat {
         target: [f32; 3],
         rotation: [f32; 4],
         range: f32,
         shape: u8,
         scripted_sit_only: bool,
+        stand_offset: [f32; 3],
+        part_rotation: [f32; 4],
     }
 
     impl Seat {
@@ -16760,6 +16766,8 @@ mod tests {
                 range,
                 shape: 0,
                 scripted_sit_only: false,
+                stand_offset: [0.0; 3],
+                part_rotation: [0.0, 0.0, 0.0, 1.0],
             }
         }
     }
@@ -16787,6 +16795,8 @@ mod tests {
         part.sit_active_range = seat.range;
         part.physics_shape_type = seat.shape;
         part.scripted_sit_only = seat.scripted_sit_only;
+        part.stand_offset = seat.stand_offset;
+        part.rotation = seat.part_rotation;
         let linkset = LinksetPermissions::from_parts(&part, &[]);
         let update = StoredPrimUpdate::from_rez(&part, &linkset, local_id, false);
         let flags = crate::stored_scene::rezzed_update_flags(&part);
@@ -17408,6 +17418,102 @@ mod tests {
         assert_eq!(
             animations[0].animation,
             crate::animation::default_animation("STAND").expect("STAND")
+        );
+    }
+
+    /// `StandUp` (`ScenePresence.cs` 3368–3414) on the far side of the
+    /// `StandOffset` test: a part whose row wrote a stand target, so the stand
+    /// takes the part's own world position (3390) and the part's own world
+    /// rotation (3392) instead of the group's absolute position and the seat
+    /// offset the zero path steps along. The part is a root turned a half turn
+    /// about Z, so its world rotation is `(0, 0, 1, 0)`, `stand_yaw`'s
+    /// `W² + Z²` is 1 and its scale leaves that pair alone (3393–3405), and the
+    /// offset `<0.3, -0.2, 0.05>` comes back turned by it as
+    /// `<-0.3, 0.2, 0.05>`. The appearance carries a height, so 3408–3409 adds
+    /// half of 1.85 plus 0.1 to the Z, and 3414 adds the adjustment to the
+    /// part's world position `<100, 100, 20>` — not to the `<100.5, 100.25,
+    /// 21>` the seated pose held, which is what the zero path stands from and
+    /// the one thing the two paths cannot share. A stand that read the group's
+    /// position, that used the offset unturned, or that stepped 0.65 forward
+    /// lands on a different number, and the unturned case is `<100.3, 99.8,
+    /// 21.075>` — 0.6 m from the right answer in X and Y, so the rotation is
+    /// pinned and not merely present.
+    #[test]
+    fn a_stand_on_a_seat_with_a_stand_offset_uses_the_parts_world_position() {
+        let mut scene = bare_scene();
+        let part = sit_part(
+            &mut scene,
+            0x6290_00B7,
+            117,
+            [100.0, 100.0, 20.0],
+            &Seat {
+                stand_offset: [0.3, -0.2, 0.05],
+                part_rotation: [0.0, 0.0, 1.0, 0.0],
+                ..Seat::new([0.5, 0.25, 1.0], [0.0, 0.0, 0.0, 1.0], 2.0)
+            },
+        );
+        let npc = create_npc(
+            &mut scene,
+            npc_input(
+                Some(Uuid::from_u128(62926)),
+                "Sitter",
+                "Npc",
+                [100.5, 100.0, 21.0],
+            ),
+        )
+        .expect("the npc");
+        assert!(npc_sit(&mut scene, npc, part));
+
+        assert!(npc_stand(&mut scene, npc));
+
+        let avatar = scene.presences.get(&npc).expect("the presence");
+        assert!(avatar.body.sitting_on().is_none(), "the seat cleared");
+        assert!(scene.sit_occupancy.is_empty(), "3423: the occupancy goes");
+        close3(
+            "the standing pose",
+            avatar.pose.position,
+            [99.7, 100.2, 21.075],
+        );
+    }
+
+    /// `StandUp`'s other lift arm (3410–3411): an appearance with no height
+    /// adds the fixed 0.9 instead of half a height plus 0.1, and the part's
+    /// world rotation is the identity here, so `stand_yaw` leaves it alone and
+    /// the offset is used as written. The two arms differ by 0.125 on this
+    /// seat — 0.9 against 1.025 for the 1.85 the other test's NPC carries —
+    /// which is four orders of magnitude past `close3`'s 1e-5, so the arm is
+    /// told apart and not merely taken.
+    #[test]
+    fn a_stand_on_a_seat_with_no_appearance_height_lifts_by_the_fixed_amount() {
+        let mut scene = bare_scene();
+        let mut input = npc_input(
+            Some(Uuid::from_u128(62927)),
+            "Sitter",
+            "Npc",
+            [100.5, 100.0, 21.0],
+        );
+        input.appearance.height = 0.0;
+        let part = sit_part(
+            &mut scene,
+            0x6290_00B8,
+            118,
+            [100.0, 100.0, 20.0],
+            &Seat {
+                stand_offset: [0.3, -0.2, 0.05],
+                ..Seat::new([0.5, 0.25, 1.0], [0.0, 0.0, 0.0, 1.0], 2.0)
+            },
+        );
+        let npc = create_npc(&mut scene, input).expect("the npc");
+        assert!(npc_sit(&mut scene, npc, part));
+
+        assert!(npc_stand(&mut scene, npc));
+
+        let avatar = scene.presences.get(&npc).expect("the presence");
+        assert!(avatar.body.sitting_on().is_none(), "the seat cleared");
+        close3(
+            "the standing pose",
+            avatar.pose.position,
+            [100.3, 99.8, 20.95],
         );
     }
 
@@ -18219,6 +18325,8 @@ mod tests {
         part.sit_active_range = seat.range;
         part.physics_shape_type = seat.shape;
         part.scripted_sit_only = seat.scripted_sit_only;
+        part.stand_offset = seat.stand_offset;
+        part.rotation = seat.part_rotation;
         part
     }
 
