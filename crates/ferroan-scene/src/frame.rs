@@ -9104,7 +9104,9 @@ impl Scene {
     /// (`osslDefaultEnable.ini` 119-121, which expand to
     /// `ESTATE_MANAGER,ESTATE_OWNER` because `osslParcelOG` is empty at 63), so
     /// with no world every caller is refused and the recording holds that
-    /// refusal beside one the line allows.
+    /// refusal beside one the line allows. That refusal where the pin would
+    /// serve an estate manager or owner is the recorded decision D229, whose
+    /// found-note half is docs/found/Q546.md.
     fn scene_gated(
         &self,
         level: ThreatLevel,
