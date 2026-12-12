@@ -135,8 +135,8 @@ impl BitPack {
     /// `float *= int` does, and the `(int)` truncation is Rust's `as`,
     /// which saturates NaN to zero as .NET 9's cast does. The pin throws
     /// past 32 total bits; the call sites in `particles.rs` are fixed at
-    /// 8, 16 and 17-bit widths, so the shifts below stay in range and a
-    /// wider call site would panic on the shift rather than wrap.
+    /// 8 and 16-bit widths, so the shifts below stay in range and no call
+    /// site reaches the pin's throw.
     pub(crate) fn pack_fixed(
         &mut self,
         mut value: f32,
@@ -365,5 +365,19 @@ mod tests {
         let mut bits = BitPack::new();
         bits.pack_fixed(255.0, false, 8, 8);
         assert_eq!(bits.bytes(), &[0x00, 0xFF]);
+    }
+
+    #[test]
+    fn fixed_past_sixteen_bits_writes_the_pins_four_bytes() {
+        // BitPack.cs 208-247 gates the third and the fourth byte behind one
+        // `total_bits > 16` test — no `> 24` test exists in the pin — so a
+        // 17-to-24-bit width writes four bytes. 12 + 12 = 24 total bits,
+        // 1.0 * 4096 = 4096 = 0x00001000 little-endian. No call site in
+        // `particles.rs` reaches this width; the test pins the mirror's
+        // structure across the band a wrong `> 24` split would drop a byte
+        // in.
+        let mut bits = BitPack::new();
+        bits.pack_fixed(1.0, false, 12, 12);
+        assert_eq!(bits.bytes(), &[0x00, 0x10, 0x00, 0x00]);
     }
 }
