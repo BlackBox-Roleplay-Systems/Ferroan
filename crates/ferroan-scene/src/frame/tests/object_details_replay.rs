@@ -39,6 +39,7 @@
 //! `objectdetails.sha256` covers the recording.
 
 use super::*;
+use crate::client_flags::ViewerPermissions;
 use ferroan_scripting::{RegionNote, SceneArgs};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
@@ -1011,6 +1012,203 @@ fn the_gate_sections_match_the_phlox_recording() {
             "the {name} section's next-owner mask is not the one the pin left"
         );
     }
+}
+
+/// The permitted write's persistence half, which the recording cannot carry:
+/// the pin schedules no update on this path, the script's read-back and the
+/// frame's own field answer the same either way, and none of the seven
+/// sections looks at the persistence window. The set's counterpart — the
+/// pin's `m_host.ParentGroup?.InvalidateDeepEffectivePerms()`
+/// (`LSLSystemAPI.cs` 11650) — stamps the group into the window through
+/// `stamp_changed`, and without the stamp a restart loses the change. The
+/// sibling flag-edit test asserts the same mark for `apply_flag_edit`
+/// (`stored_scene.rs` 6027); this is the scene-call path's, run through the
+/// permitted section's own script, and the refused configuration's run is
+/// the contrast that proves the script's run is not what stamps: the write
+/// stamps, the refusal does not.
+#[test]
+fn the_permitted_set_stamps_the_persistence_window() {
+    let recording = details_recording();
+    let section = recording.section("gate_on_administrator");
+    let refused_section = recording.section("gate_off");
+    let cases = section_cases("gate");
+    let uuid = Uuid::from_u128(DETAILS_OBJECT);
+    let local_of = |frame: &TerrainFrame| {
+        frame
+            .objects
+            .local_id_of_uuid(uuid)
+            .unwrap_or_else(|| panic!("no live part carries {uuid}"))
+    };
+    let gate_frame = |allow: bool| {
+        details_gate_frame(
+            vec![details_part(
+                DETAILS_OBJECT,
+                "Prim",
+                [1.0, 1.0, 1.0],
+                (
+                    MASK_BASE,
+                    MASK_OWNER,
+                    MASK_GROUP,
+                    MASK_EVERYONE,
+                    MASK_GATE_BEFORE,
+                ),
+                Some(DETAILS_ITEM_GATE),
+            )],
+            allow,
+            true,
+        )
+    };
+
+    // The permitted run: the key on, the administrator rule on — the one
+    // configuration the recording's own text says writes.
+    let frame = gate_frame(true);
+    let local = local_of(&frame);
+    assert_eq!(
+        frame.objects.changed_ticks_for_test(local),
+        0,
+        "the frame stamps the group before any edit"
+    );
+    let (says, notes) = start_details_script(
+        &frame,
+        uuid,
+        DETAILS_ITEM_GATE,
+        section_script("gate_on_administrator"),
+    );
+    assert_says("gate stamp", &cases, &says, &section.says);
+    assert_says("gate stamp sink", &cases, &notes, &section.says);
+    // The one permitted write landed, as that section's own compares say…
+    let want = mask_after_the_set(&section.says, &cases);
+    assert_eq!(
+        mask_of(&frame, uuid, 4),
+        want,
+        "the permitted set did not land on the part"
+    );
+    // …and the group is stamped into the persistence window: a non-zero
+    // `timeLastChanged` is `stamp_changed`'s mark, which nothing else on
+    // this path writes.
+    assert_ne!(
+        frame.objects.changed_ticks_for_test(local),
+        0,
+        "the permitted set did not stamp the persistence window"
+    );
+
+    // The refused run: the same script with the key off answers the
+    // recording's own refusals and stamps nothing — the contrast that makes
+    // the assertion above the write's mark and not the run's.
+    let refused = gate_frame(false);
+    let refused_local = local_of(&refused);
+    let (says, notes) = start_details_script(
+        &refused,
+        uuid,
+        DETAILS_ITEM_GATE,
+        section_script("gate_off"),
+    );
+    assert_says("gate stamp refused", &cases, &says, &refused_section.says);
+    assert_says(
+        "gate stamp refused sink",
+        &cases,
+        &notes,
+        &refused_section.says,
+    );
+    assert_eq!(
+        refused.objects.changed_ticks_for_test(refused_local),
+        0,
+        "the refused set stamped the persistence window"
+    );
+}
+
+/// The permitted write's rebuild half, at the field the recording's set does
+/// not reach. The wire carries no mask field — `fill_prim` writes none and
+/// the compressed payload none — and the recorded set writes
+/// `NextOwnerMask`, which no fold reads (`client_flags.rs`'s `from_parts`
+/// folds the base, owner, group and everyone masks), so for that set the
+/// rebuilt block is observably the stale one and no compare can tell the two
+/// apart. The owner mask is different: `PartPermissions` keeps it and the
+/// fold's `effective_owner`, and the owner's next `block_for` answers the
+/// flags word from both — Bypass mode from `owner_mask` itself
+/// (`client_flags.rs`'s `module_flags`). Set field 1 through the stored
+/// scene's own write — the handler's counterpart, whose gate the four
+/// sections above pin — and both words must move: a write that skipped the
+/// rebuild leaves the owner's word behind, and one that rebuilt from the
+/// pre-set part leaves the Bypass word behind.
+#[test]
+fn the_owner_mask_set_rebuilds_the_block_the_viewer_folds() {
+    let uuid = Uuid::from_u128(DETAILS_OBJECT);
+    let owner = Uuid::from_u128(DETAILS_OWNER);
+    // A base mask whose effective bits survive the fold's clamp —
+    // `owner &= (base & PERM_ALL_EFFECTIVE) | PERM_MOVE`
+    // (`client_flags.rs` 138): the gate parts carry 0xFF, which would leave
+    // only MOVE for any owner mask and make the words blind to the field.
+    let frame = details_frame(vec![details_part(
+        DETAILS_OBJECT,
+        "Prim",
+        [1.0, 1.0, 1.0],
+        (
+            ferroan_types::PERM_ALL_EFFECTIVE,
+            ferroan_types::PERM_ALL,
+            ferroan_types::PERM_ALL,
+            ferroan_types::PERM_ALL,
+            ferroan_types::PERM_NONE,
+        ),
+        None,
+    )]);
+    let local = frame
+        .objects
+        .local_id_of_uuid(uuid)
+        .unwrap_or_else(|| panic!("no live part carries {uuid}"));
+    let bypass = ViewerPermissions {
+        agent: owner,
+        mode: PermissionMode::Bypass,
+        ..Default::default()
+    };
+    let view_before = frame.objects.view(local).expect("the part has no view");
+    let owner_before = view_before
+        .update
+        .as_ref()
+        .as_ref()
+        .expect("the part has no stored update block")
+        .block_for(owner)
+        .update_flags;
+    let bypass_before = view_before
+        .update
+        .as_ref()
+        .as_ref()
+        .expect("the part has no stored update block")
+        .block_for(bypass)
+        .update_flags;
+    assert!(
+        frame
+            .objects
+            .set_object_perm_mask(local, 1, ferroan_types::PERM_TRANSFER)
+            .is_some(),
+        "the stored scene refused the owner-mask write"
+    );
+    let view_after = frame
+        .objects
+        .view(local)
+        .expect("the part has no view after the set");
+    let owner_after = view_after
+        .update
+        .as_ref()
+        .as_ref()
+        .expect("the part has no stored update block after the set")
+        .block_for(owner)
+        .update_flags;
+    let bypass_after = view_after
+        .update
+        .as_ref()
+        .as_ref()
+        .expect("the part has no stored update block after the set")
+        .block_for(bypass)
+        .update_flags;
+    assert_ne!(
+        owner_before, owner_after,
+        "the owner's flags word did not move with the owner mask: the stored block was not rebuilt"
+    );
+    assert_ne!(
+        bypass_before, bypass_after,
+        "the Bypass word did not move with the owner mask: the rebuild kept the pre-set part"
+    );
 }
 
 /// The next-owner mask the recording's second gate case reads back: the text
