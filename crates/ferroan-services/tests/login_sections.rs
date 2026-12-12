@@ -744,14 +744,16 @@ fn every_recorded_case_replays() {
                 .unwrap_or_else(|| panic!("{case}: the recording has no {name}"));
             assert_eq!(got, want, "{case}: member {name}");
         }
-        // Whatever the slot holds, Ferroan's switch answers Y or N and never
-        // the fixed placeholder: the recording's own text is compared above,
-        // and this says the answer is a real one and not the placeholder.
-        let answer = sections.dst.value();
-        assert!(
-            answer == "Y" || answer == "N",
-            "{case}: the DST switch answered {answer}"
-        );
+        // Nothing here asserts that `sections.dst.value()` is "Y" or "N".
+        // `value` is `if self.flag { "Y" } else { "N" }` (response.rs 314–316),
+        // so such an assertion cannot fail whatever the switch does, and
+        // comparing it with `fixed_dst` cannot either, "fixed" being neither
+        // branch. The property is pinned where a mutation can reach it: for the
+        // two cases whose slot is the switch's own answer the loop above
+        // compares that answer against the recording's bytes, and
+        // `the_dst_rule_matches_the_recording` compares it against the pin's
+        // `dst_at` at all six instants for every recorded list. A `value` that
+        // stopped answering the two letters goes red in both.
     }
 }
 
