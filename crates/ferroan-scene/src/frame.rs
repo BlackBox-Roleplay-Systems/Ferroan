@@ -10021,10 +10021,15 @@ impl Scene {
             Self::DETAIL_DESC => ListValue::Text(part.description.as_bytes().to_vec()),
             Self::DETAIL_POS => ListValue::Vector(Self::world_position(root, part)),
             Self::DETAIL_ROT => ListValue::Rotation(Self::world_rotation(root, part)),
-            // `part.Velocity`. Ferroan stores the field and never updates it
-            // from physics — the scene holds no `Physics` handle on this path
-            // — so a rezzed or admitted part answers what its row carried,
-            // zero unless the object XML supplied one. docs/found/Q496.md.
+            // `part.Velocity`, and the pin's is a live read: with a physical
+            // `PhysicsActor` its getter overwrites `m_velocity` from
+            // `actor.Velocity` before returning it (`SceneObjectPart.cs`
+            // 1045-1071, the case at 11447). Ferroan has no physics handle on
+            // this path — the field is the stored row's `VelocityX`,
+            // `VelocityY` and `VelocityZ`, and nothing writes it after the
+            // load — so the code answers what was stored and never what moved.
+            // `docs/found/Q496.md` records the divergence and why this row's
+            // recording, `<0, 0, 0>` on both paths, cannot show it.
             Self::DETAIL_VELOCITY => ListValue::Vector(part.velocity),
             // The deeded-group spelling: a group-owned object answers the zero
             // key, as `owner_on_wire` does for the packet (11450-11452).
