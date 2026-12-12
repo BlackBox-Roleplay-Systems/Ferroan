@@ -11,12 +11,12 @@
 // show whether toppick holds the integer 0 or the text "0", which is the whole
 // of the SQLite pick defect: a stored 1 and a stored 0 both parse to false.
 //
-// `dump-postgres` is the same dump over Npgsql, the driver the pinned PGSQL
-// plugin opens, scoped to the ids the run owns: a uuid column arrives as a
-// boxed `System.Guid`, a `boolean` as a `System.Boolean`, an `integer` as a
-// `System.Int32` and a `varchar` or `text` as a `System.String`, and those
-// four are what decide the plugin's hard `(string)`, `(int)` and
-// `Convert.To*` casts there.
+// `dump` with `FERROAN_PROFILES_BACKEND=postgres` is the same dump over
+// Npgsql, the driver the pinned PGSQL plugin opens, scoped to the ids the
+// run owns: a uuid column arrives as a boxed `System.Guid`, a `boolean` as a
+// `System.Boolean`, an `integer` as a `System.Int32` and a `varchar` or
+// `text` as a `System.String`, and those four are what decide the plugin's
+// hard `(string)`, `(int)` and `Convert.To*` casts there.
 //
 // `conv` runs the conversions SQLiteUserProfilesData.cs performs on the values
 // it reads, so the Rust port is checked against .NET's grammar and not against
