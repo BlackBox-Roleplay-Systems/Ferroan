@@ -88,10 +88,13 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_RENDER_MATERIAL,
-    SCENE_GET_SCALE, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE,
-    SCENE_IS_LINK_GLTF_MATERIAL, SCENE_RENDER_MATERIAL, SCENE_SET_LINK_GLTF_OVERRIDES,
-    SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_WATER,
+    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LOCAL_POS, SCENE_GET_LOCAL_ROT,
+    SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_POS, SCENE_GET_RENDER_MATERIAL, SCENE_GET_ROOT_POSITION,
+    SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE, SCENE_GROUND, SCENE_GROUND_CONTOUR,
+    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL, SCENE_RENDER_MATERIAL,
+    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LOCAL_ROT,
+    SCENE_SET_POS, SCENE_SET_REGION_POS, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
+    SCENE_WATER,
 };
 use ferroan_scripting::{
     EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, OsslGate, RegionClock,
@@ -343,6 +346,65 @@ const EMERGENCY: [f32; 3] = [128.0, 128.0, 128.0];
 const REGION_SIZE: [u32; 2] = [256, 256];
 /// `TeleportFlags.IsFlying`.
 pub const TELEPORT_IS_FLYING: u32 = 1 << 13;
+
+/// The pin's `NormalizedRot` (`LSLSystemAPI.cs` 2029-2033 at Pin10): the
+/// rotation as a unit quaternion, each component divided by the length, and a
+/// zero or NaN length reads as no rotation. The length is the scalar
+/// `sqrt(X*X + Y*Y + Z*Z + W*W)` in that order, which the pin's OpenMetaverse
+/// 1.2.9 `Length()` reproduces bit for bit on the recorded rotations (the
+/// probe under `.scratch` compared the two over ten rotations with no
+/// mismatch); the components are divided, not multiplied by a reciprocal,
+/// which rounds the same way the pin's divide does.
+fn normalized_rot(rot: [f32; 4]) -> [f32; 4] {
+    let len = (rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3]).sqrt();
+    if len < 1e-6 || len.is_nan() {
+        [0.0, 0.0, 0.0, 1.0]
+    } else {
+        [rot[0] / len, rot[1] / len, rot[2] / len, rot[3] / len]
+    }
+}
+
+/// The pin's `Quaternion.Normalize` on the SSE4.1 path the harness runs
+/// (`OpenMetaverse.Types/Quaternion.cs` `Normalize`: `d = DotProduct(q, q);
+/// if (d > 1e-6) { d = Sqrt(d); q = Divide(q, d); }`, else the identity). The
+/// `RotationOffset` setter (`SceneObjectPart.cs` 1004-1006) runs it on every
+/// rotation it stores, so Q497's writes store the normalised rotation the
+/// setter would. It divides by the square root rather than multiplying by a
+/// reciprocal — the two round differently, and the probe measured the pin's
+/// SSE path against the divide form as equal and the multiply form as not.
+fn pin_normalize(rot: [f32; 4]) -> [f32; 4] {
+    let mag = rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3];
+    if mag > 1e-6 {
+        let d = mag.sqrt();
+        [rot[0] / d, rot[1] / d, rot[2] / d, rot[3] / d]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+/// `SetPrimLocalPos`'s cap (`LSLSystemAPI.cs` 7591-7592 at Pin10): a move
+/// longer than the limit stops at the limit along the same line,
+/// `target = (target - anchor) * (limit / dist) + anchor`, `dist` the
+/// `Vector3.Distance` to the anchor — `sqrt(dx*dx + dy*dy + dz*dz)` in that
+/// order (`OpenMetaverse.Types/Vector3.cs` `DistanceSquared`) — and the scale a
+/// component-wise multiply (`operator *(Vector3, float)`). A move within the
+/// limit is untouched.
+fn cap_move(target: [f32; 3], anchor: [f32; 3], limit: f32) -> [f32; 3] {
+    let dx = target[0] - anchor[0];
+    let dy = target[1] - anchor[1];
+    let dz = target[2] - anchor[2];
+    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+    if dist > limit {
+        let scale = limit / dist;
+        [
+            dx * scale + anchor[0],
+            dy * scale + anchor[1],
+            dz * scale + anchor[2],
+        ]
+    } else {
+        target
+    }
+}
 
 /// Queues one `ParcelProperties` element for an agent. The region passes
 /// `parcel-properties`, which is the name a limit readout shows.
@@ -9342,7 +9404,9 @@ impl Scene {
     /// handler; the write runs through the stored scene's own change path —
     /// `apply_change`, the one the viewer's `ClientChangeObject` rides — so
     /// the change reaches the viewers with this frame's offer, in frame
-    /// order (D39: the frame owns the scene state).
+    /// order (D39: the frame owns the scene state). `map` is the region's
+    /// heightmap, which the ground calls (Q457) and `llSetRegionPos` (Q497)
+    /// sample for their ground height; the other handlers do not read it.
     fn scene_call(&self, call: &SceneCall, map: Option<&Heightmap>) -> SceneAnswer {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
@@ -9360,6 +9424,16 @@ impl Scene {
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
             SCENE_GROUND_NORMAL => self.scene_ground_normal(call, map),
             SCENE_GROUND_CONTOUR => self.scene_ground_contour(call, map),
+            SCENE_GET_POS => self.scene_get_pos(call),
+            SCENE_GET_LOCAL_POS => self.scene_get_local_pos(call),
+            SCENE_GET_ROT => self.scene_get_rot(call),
+            SCENE_GET_LOCAL_ROT => self.scene_get_local_rot(call),
+            SCENE_GET_ROOT_POSITION => self.scene_get_root_position(call),
+            SCENE_GET_ROOT_ROTATION => self.scene_get_root_rotation(call),
+            SCENE_SET_POS => self.scene_set_pos(call),
+            SCENE_SET_ROT => self.scene_set_rot(call),
+            SCENE_SET_LOCAL_ROT => self.scene_set_local_rot(call),
+            SCENE_SET_REGION_POS => self.scene_set_region_pos(call, map),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -9573,6 +9647,440 @@ impl Scene {
             }
             other => other,
         }
+    }
+
+    // ── The Q497 position and rotation bindings ────────────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 1963-2033 and 2211-2254 at Pin10
+    // 7dbaf74dd6, and the part pose they read and write is the stored scene's
+    // own (`StoredScene::part_pose`). A gone or hidden part answers the pin's
+    // null host as every scene read and write does (Q432c): a read answers
+    // `<0, 0, 0>` or the identity, a write runs nothing. Two gaps the row's
+    // recording cannot carry are recorded in docs/found/Q497.md: the pin's
+    // `ScriptSleep(200)` after the three pose writes (an anti-abuse pause that
+    // changes no recorded value), and the attachment and past-the-edge branches
+    // — the wearer's pose and the synchronous grid lookup the frame does not
+    // carry, both belonging to rows outside this one.
+
+    /// `llGetPos` (Q497): `m_host == null ? Vector3.Zero :
+    /// SlCompatiblePosition(m_host)` (`LSLSystemAPI.cs` 1963).
+    /// SlCompatiblePosition (1971-1980) answers the part's `AbsolutePosition` —
+    /// a root's region position, a child's group position plus its offset
+    /// turned by the root's rotation — except for a child of an attachment,
+    /// which answers its offset turned by the wearer's rotation plus the
+    /// wearer's position. The gone and hidden parts answer the null host's
+    /// `<0, 0, 0>`; an attached group answers the null-wearer fallback
+    /// `AbsolutePosition` (docs/found/Q497.md).
+    fn scene_get_pos(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return zero;
+        };
+        SceneAnswer::Value(SceneValue::Vector(pose.world_position))
+    }
+
+    /// `llGetLocalPos` (Q497): `m_host == null ? Vector3.Zero :
+    /// PartLocalPos(m_host)` (`LSLSystemAPI.cs` 1983). PartLocalPos (7606-7611)
+    /// answers a root's region position — an attachment's, its `AttachedPos` —
+    /// and a child's `OffsetPosition`, the offset from the root. The same read
+    /// as PRIM_POS_LOCAL. The gone and hidden parts answer the null host's
+    /// `<0, 0, 0>`.
+    fn scene_get_local_pos(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return zero;
+        };
+        SceneAnswer::Value(SceneValue::Vector(pose.local_position))
+    }
+
+    /// `llGetRot` (Q497): `m_host == null ? Quaternion.Identity :
+    /// PartRegionRot(m_host)` (`LSLSystemAPI.cs` 1995). PartRegionRot
+    /// (7621-7635) answers the part's region rotation: on an attachment's root,
+    /// the wearer's rotation — the camera's in mouselook — and otherwise
+    /// `GetWorldRotation`, a child's the root's times its own. The same read as
+    /// PRIM_ROTATION. The gone and hidden parts answer the null host's
+    /// identity; an attached root answers the null-wearer fallback
+    /// `GroupRotation`, the root's own rotation (docs/found/Q497.md).
+    fn scene_get_rot(&self, call: &SceneCall) -> SceneAnswer {
+        let identity = SceneAnswer::Value(SceneValue::Rotation([0.0, 0.0, 0.0, 1.0]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return identity;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return identity;
+        };
+        SceneAnswer::Value(SceneValue::Rotation(pose.world_rotation))
+    }
+
+    /// `llGetLocalRot` (Q497): `m_host?.RotationOffset ?? Quaternion.Identity`
+    /// (`LSLSystemAPI.cs` 1996). The part's local rotation, a child's relative
+    /// to the root and a root's its own region rotation. The gone and hidden
+    /// parts answer the null host's identity.
+    fn scene_get_local_rot(&self, call: &SceneCall) -> SceneAnswer {
+        let identity = SceneAnswer::Value(SceneValue::Rotation([0.0, 0.0, 0.0, 1.0]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return identity;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return identity;
+        };
+        SceneAnswer::Value(SceneValue::Rotation(pose.local_rotation))
+    }
+
+    /// `llGetRootPosition` (Q497): `m_host?.ParentGroup?.AbsolutePosition ??
+    /// Vector3.Zero` (`LSLSystemAPI.cs` 1984). The group's region position —
+    /// the root's `GroupPosition` — whichever part the script belongs to. The
+    /// gone and hidden parts answer the null host's `<0, 0, 0>`.
+    fn scene_get_root_position(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return zero;
+        };
+        SceneAnswer::Value(SceneValue::Vector(pose.root_position))
+    }
+
+    /// `llGetRootRotation` (Q497): the root's `PartRegionRot`
+    /// (`LSLSystemAPI.cs` 1999-2001): on an attachment's root, the wearer's
+    /// rotation, and otherwise the root's `GetWorldRotation`, so it matches
+    /// `llGetRot` on the root. The gone and hidden parts answer the null host's
+    /// identity; the attached root's wearer branch is the gap `llGetRot`
+    /// records (docs/found/Q497.md).
+    fn scene_get_root_rotation(&self, call: &SceneCall) -> SceneAnswer {
+        let identity = SceneAnswer::Value(SceneValue::Rotation([0.0, 0.0, 0.0, 1.0]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return identity;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return identity;
+        };
+        SceneAnswer::Value(SceneValue::Rotation(pose.root_rotation))
+    }
+
+    /// `llSetPos` (Q497): the pin's body (`LSLSystemAPI.cs` 1988-1993) returns
+    /// on the null host, runs `SetPrimLocalPos` (7583-7601) and then
+    /// `ScriptSleep(200)`. SetPrimLocalPos is the helper PRIM_POSITION uses: an
+    /// unattached root takes a region position capped to 10 m from where it is,
+    /// an attachment's root its offset from the attach point capped to 3.5 m, a
+    /// child its offset from the root capped to 256 m (54 m on an attachment),
+    /// and a longer move stops at the cap along the same line. The root moves
+    /// the object through `UpdateGroupPosition`, whose `AbsolutePosition` setter
+    /// crosses an object whose position leaves the region; a child takes the
+    /// vector as its offset (`UpdateOffSet`). The frame applies it through the
+    /// stored scene's own change path (D39) and offers the viewers with this
+    /// frame's next offer.
+    ///
+    /// An object in transit takes no move (`SetPrimLocalPos` returns, 7586). A
+    /// move the cap leaves past the region edge is refused by the
+    /// `AbsolutePosition` setter's crossing, which this `&self` path does not
+    /// start — the object stays and the viewers get the snap-back, the gap
+    /// docs/found/Q497.md records; the row's recording keeps every move inside
+    /// the region. The attachment root's write target (`AttachedPos`, not the
+    /// group position) belongs to the attach rows (P2.13c); production holds no
+    /// attachments, the attach writer being test-only.
+    fn scene_set_pos(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return gone;
+        };
+        let Some([tx, ty, tz]) = call.args.vectors.first().copied() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its vector is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llSetPos arrived without its vector".into());
+        };
+        if self.objects.in_transit(local_id) {
+            return gone;
+        }
+        // The anchor and the cap (7588-7590): an unattached root moves from
+        // where it is at most 10 m, an attachment's root from the attach point
+        // at most 3.5 m, a child from the root at most 256 m (54 m on an
+        // attachment); a longer move stops at the cap along the same line.
+        let (anchor, limit) = if pose.is_root && !pose.attachment {
+            (pose.world_position, 10.0)
+        } else if pose.is_root {
+            ([0.0; 3], 3.5)
+        } else if pose.attachment {
+            ([0.0; 3], 54.0)
+        } else {
+            ([0.0; 3], 256.0)
+        };
+        let target = cap_move([tx, ty, tz], anchor, limit);
+        let applied = if pose.is_root {
+            // `UpdateGroupPosition`: the group position, the
+            // `AbsolutePosition` setter's crossing and the group terse update.
+            // The entry gate the viewer's group move rides (`CanObjectEntry`,
+            // `SceneObjectGroup.cs` 6118) does not apply to a script's own
+            // move — the pin calls `UpdateGroupPosition` directly (1990) — so
+            // the change carries it.
+            self.objects.apply_change(
+                local_id,
+                object_change::Change {
+                    kind: object_change::GROUP | object_change::POSITION,
+                    position: target,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [0.0; 3],
+                },
+                object_change::EditDecision {
+                    can_edit: true,
+                    can_move: false,
+                    can_entry: true,
+                },
+            )
+        } else {
+            // `UpdateOffSet`: the child's offset from the root.
+            self.objects.apply_change(
+                local_id,
+                object_change::Change {
+                    kind: object_change::POSITION,
+                    position: target,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [0.0; 3],
+                },
+                object_change::EditDecision {
+                    can_edit: true,
+                    can_move: false,
+                    can_entry: false,
+                },
+            )
+        };
+        self.offer_edit(&applied.offers);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetRot` (Q497): the pin's body (`LSLSystemAPI.cs` 2006-2018) returns
+    /// on the null host or a deleted group, leaves an object in transit alone,
+    /// normalises the rotation (`NormalizedRot`, 2029-2033) and then — SL: "If
+    /// the prim is not the root prim it is offset by the root's rotation" —
+    /// sets the root's rotation (`UpdateGroupRotationR`) or, on a child, the
+    /// root's rotation times the one given; `ScriptSleep(200)` follows either
+    /// way (docs/found/Q497.md). What the `RotationOffset` setter stores is the
+    /// normalised rotation (`pin_normalize`): a no-op on the root's
+    /// `NormalizedRot`, a real step on the child's product. The frame applies
+    /// it through the stored scene's own change path (D39).
+    fn scene_set_rot(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return gone;
+        };
+        let Some([x, y, z, w]) = call.args.rotations.first().copied() else {
+            return SceneAnswer::Failed("llSetRot arrived without its rotation".into());
+        };
+        if self.objects.in_transit(local_id) {
+            // 2010: an object in transit keeps its rotation; the sleep still
+            // follows, and the bridge carries no sleep.
+            return gone;
+        }
+        let rot = normalized_rot([x, y, z, w]);
+        let (kind, rotation) = if pose.is_root {
+            // `UpdateGroupRotationR`: the root's rotation, the children's local
+            // rotations unchanged (their world rotations follow the root).
+            (
+                object_change::GROUP | object_change::ROTATION,
+                pin_normalize(rot),
+            )
+        } else {
+            // The root's rotation times the one given, then the setter's
+            // normalise.
+            (
+                object_change::ROTATION,
+                pin_normalize(crate::obb::quat_mul(pose.root_rotation, rot)),
+            )
+        };
+        let applied = self.objects.apply_change(
+            local_id,
+            object_change::Change {
+                kind,
+                position: [0.0; 3],
+                rotation,
+                scale: [0.0; 3],
+            },
+            object_change::EditDecision {
+                can_edit: true,
+                can_move: false,
+                can_entry: false,
+            },
+        );
+        self.offer_edit(&applied.offers);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetLocalRot` (Q497): the pin's body (`LSLSystemAPI.cs` 2020-2025)
+    /// returns on the null host, sets the part's local rotation to the
+    /// normalised one (`NormalizedRot`) and `ScriptSleep(200)` follows
+    /// (docs/found/Q497.md). It carries no in-transit gate of its own —
+    /// `UpdateRotation` runs on any part — and on a child sets the
+    /// `RotationOffset` directly, where `llSetRot` offsets it by the root's; on
+    /// the root it is the same write `llSetRot` makes. The frame applies it
+    /// through the stored scene's own change path (D39).
+    fn scene_set_local_rot(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return gone;
+        };
+        let Some([x, y, z, w]) = call.args.rotations.first().copied() else {
+            return SceneAnswer::Failed("llSetLocalRot arrived without its rotation".into());
+        };
+        let rotation = pin_normalize(normalized_rot([x, y, z, w]));
+        let kind = if pose.is_root {
+            object_change::GROUP | object_change::ROTATION
+        } else {
+            object_change::ROTATION
+        };
+        let applied = self.objects.apply_change(
+            local_id,
+            object_change::Change {
+                kind,
+                position: [0.0; 3],
+                rotation,
+                scale: [0.0; 3],
+            },
+            object_change::EditDecision {
+                can_edit: true,
+                can_move: false,
+                can_entry: false,
+            },
+        );
+        self.offer_edit(&applied.offers);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetRegionPos` (Q497): the pin's body (`LSLSystemAPI.cs` 2211-2245)
+    /// answers FALSE, with the object left where it is, for a deleted group, one
+    /// in transit, an avatar attachment, a dynamic (physical) object, a position
+    /// more than 10 m outside the region or above 4096 m, a NaN component, an
+    /// object-entry refusal, a parcel refusal, and a position past the edge with
+    /// no region there (`RegionExistsAt`, 2248-2254); below ground the object
+    /// goes to ground level, and the call is FALSE if that is more than 0.1 m
+    /// up. Inside the region the object takes core's object-entry check and the
+    /// rez check when it changes parcel. The frame applies the move through the
+    /// stored scene's own change path (D39) and reads the ground from the
+    /// region's heightmap, as `World.GetGroundHeight` reads it.
+    ///
+    /// `RegionExistsAt` is a synchronous grid lookup
+    /// (`World.GridService?.GetRegionByPosition`), and the frame carries no grid
+    /// client and no neighbour table: a position past the edge answers FALSE with
+    /// the object left in place, the pin's own answer when no region sits there
+    /// (its test `PastTheEdgeWithNoRegionThereIsFalseAndDoesNotMove`). The
+    /// crossing into a region that does sit past the edge is the gap
+    /// docs/found/Q497.md records, and with it the `!inRegion` answer branch at
+    /// 2242, unreachable past that refusal.
+    fn scene_set_region_pos(&self, call: &SceneCall, map: Option<&Heightmap>) -> SceneAnswer {
+        let no = SceneAnswer::Value(SceneValue::Int(0));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return no;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return no;
+        };
+        let Some([px, py, pz]) = call.args.vectors.first().copied() else {
+            return SceneAnswer::Failed("llSetRegionPos arrived without its vector".into());
+        };
+        // 2213-2215: a deleted group (the gone part above), one in transit, an
+        // attachment or a dynamic object answers FALSE and does not move.
+        if self.objects.in_transit(local_id) || pose.attachment {
+            return no;
+        }
+        let Some(physical) = self.objects.root_uses_physics(local_id) else {
+            return no;
+        };
+        if physical {
+            return no;
+        }
+        // 2217-2222: more than 10 m outside the region, above 4096 m, or a NaN
+        // component answers FALSE and does not move.
+        let size_x = REGION_SIZE[0] as f32;
+        let size_y = REGION_SIZE[1] as f32;
+        if px < -10.0
+            || px > size_x + 10.0
+            || py < -10.0
+            || py > size_y + 10.0
+            || pz > 4096.0
+            || px.is_nan()
+            || py.is_nan()
+            || pz.is_nan()
+        {
+            return no;
+        }
+        // 2224-2227: inside the region or not, the ground under the clamped
+        // point, and below ground the object goes to ground level.
+        let in_region = px >= 0.0 && px < size_x && py >= 0.0 && py < size_y;
+        let ground = map
+            .map(|map| map.height_at(px.clamp(0.0, size_x - 0.01), py.clamp(0.0, size_y - 0.01)))
+            .unwrap_or(0.0);
+        let deep_below_ground = pz < ground - 0.1;
+        let z = if pz < ground { ground } else { pz };
+        let position = [px, py, z];
+        if in_region {
+            // 2229-2237: core's object-entry check, then the rez check when the
+            // move changes parcel.
+            if !self.can_object_entry(local_id, position) {
+                return no;
+            }
+            if let Some(parcels) = &self.parcels {
+                let here = parcels.at_metres(pose.root_position[0], pose.root_position[1]);
+                let there = parcels.at_metres(position[0], position[1]);
+                if let (Some(here), Some(there)) = (here, there)
+                    && here.id != there.id
+                    && !self.can_rez_at(pose.owner_id, position)
+                {
+                    return no;
+                }
+            }
+        } else {
+            // 2238-2240: past the edge, the grid must have a region there. The
+            // frame carries no grid lookup, so this is the pin's no-region
+            // answer (docs/found/Q497.md).
+            return no;
+        }
+        // 2242: `UpdateGroupPosition` — the group position, the entry gate the
+        // check above already ran, so the change carries it.
+        let applied = self.objects.apply_change(
+            local_id,
+            object_change::Change {
+                kind: object_change::GROUP | object_change::POSITION,
+                position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [0.0; 3],
+            },
+            object_change::EditDecision {
+                can_edit: true,
+                can_move: false,
+                can_entry: true,
+            },
+        );
+        self.offer_edit(&applied.offers);
+        // 2243-2245: below ground the move happened but the call is FALSE; the
+        // `!inRegion` branch is unreachable past the refusal above. Inside the
+        // region the answer is TRUE when the object came to rest within 0.1 m of
+        // the point, read from the position the move left.
+        if deep_below_ground {
+            return no;
+        }
+        let landed = self.objects.part_pose(local_id);
+        let rest = landed.map(|pose| pose.root_position).unwrap_or(position);
+        let dx = rest[0] - position[0];
+        let dy = rest[1] - position[1];
+        let dz = rest[2] - position[2];
+        let distance_squared = dx * dx + dy * dy + dz * dz;
+        SceneAnswer::Value(SceneValue::Int(i32::from(distance_squared <= 0.01)))
     }
 
     /// The local id a scene call's owner names: a region-start session's
