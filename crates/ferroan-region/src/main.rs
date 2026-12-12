@@ -833,12 +833,26 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         config.name.clone(),
         &config.monitoring,
         meters.clone(),
+        terrain.clone(),
     );
     let mut app = simulation
         .clone()
         .router()
         .merge(caps.router())
         .merge(region_router(status));
+    // `MonitorModule.AddRegion` registers `monitor report` on the scene
+    // (`MonitorModule.cs` 91–94 at Pin10 `7dbaf74dd6`); the remote console is
+    // this server's console, so the command goes there.
+    if let Some(frame) = terrain.clone() {
+        let region_name = config.name.clone();
+        log_guard.register_console_command(
+            &["monitor", "report"],
+            ferroan_region::status::MONITOR_REPORT_HELP,
+            move |_args| {
+                ferroan_region::status::monitor_report(&region_name, &frame.stats_snapshot())
+            },
+        );
+    }
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }

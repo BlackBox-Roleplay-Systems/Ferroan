@@ -21,6 +21,10 @@ ferroan-outbound = { path = "../ferroan-outbound" }
 ferroan-protocol = { path = "../ferroan-protocol" }
 ferroan-scene = { path = "../ferroan-scene" }
 ferroan-services = { path = "../ferroan-services" }
+# The viewer stat slots the monitor page and the managed stats read (Q700):
+# the same `StatsIndex` positions `ferroan-scene`'s reporter writes and
+# `SendSimStats` sends. The region already links the engine through the scene.
+ferroan-scripting = { path = "../ferroan-scripting" }
 ferroan-types = { path = "../ferroan-types" }
 tracing = "0.1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
@@ -38,5 +42,8 @@ workspace = true
 [dev-dependencies]
 ferroan-capture = { path = "../ferroan-capture" }
 ferroan-testkit = { path = "../ferroan-testkit" }
+# The monitor figures fixture's recorded types (Q700). `serde` is already in
+# the lock through `serde_json`; this adds no package to the graph.
+serde = { version = "1", features = ["derive"] }
 sha2 = "0.10.9"
 tokio = { version = "1", features = ["test-util"] }

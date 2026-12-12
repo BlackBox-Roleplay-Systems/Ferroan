@@ -74,13 +74,13 @@ pub const STATS_ID_ACTIVE_SCRIPTS: u32 = 15;
 pub const STATS_ID_SCRIPT_EPS: u32 = 31;
 
 /// `StatsIndex.ActiveScripts`, the viewer-array slot.
-pub const VIEWER_SLOT_ACTIVE_SCRIPTS: u32 = 19;
+pub const VIEWER_SLOT_ACTIVE_SCRIPTS: usize = 19;
 
 /// `StatsIndex.ScriptEps`.
-pub const VIEWER_SLOT_SCRIPT_EPS: u32 = 28;
+pub const VIEWER_SLOT_SCRIPT_EPS: usize = 28;
 
 /// `StatsIndex.ScriptMS`.
-pub const VIEWER_SLOT_SCRIPT_MS: u32 = 37;
+pub const VIEWER_SLOT_SCRIPT_MS: usize = 37;
 
 /// `StatsIndex.TimeDilation`.
 pub const VIEWER_SLOT_TIME_DILATION: usize = 0;
@@ -115,6 +115,33 @@ pub const VIEWER_SLOT_ACTIVE_PRIM: usize = 7;
 /// (`SimStatsReporter.cs` 383 at Pin10 `7dbaf74dd6`). `SendSimStats` writes
 /// that slot as kilobytes and every other stat raw.
 pub const VIEWER_SLOT_UNACKED_BYTES: usize = 15;
+
+/// The remaining viewer slots the region's monitors read (`SimStats.cs`
+/// 104–161 at Pin10 `7dbaf74dd6`). Ferroan's reporter writes none of them, so
+/// each stays 0 in the published array and in the packet, as
+/// `statsHeartBeat`'s zeroed `newvalues` does for a counter the phase does not
+/// measure (`SimStatsReporter.cs` 258, 376–392).
+pub const VIEWER_SLOT_FRAME_MS: usize = 8;
+/// `StatsIndex.NetMS`.
+pub const VIEWER_SLOT_NET_MS: usize = 9;
+/// `StatsIndex.PhysicsMS`.
+pub const VIEWER_SLOT_PHYSICS_MS: usize = 10;
+/// `StatsIndex.ImageMS`.
+pub const VIEWER_SLOT_IMAGE_MS: usize = 11;
+/// `StatsIndex.OtherMS`.
+pub const VIEWER_SLOT_OTHER_MS: usize = 12;
+/// `StatsIndex.InPacketsPerSecond`.
+pub const VIEWER_SLOT_IN_PACKETS_PER_SECOND: usize = 13;
+/// `StatsIndex.OutPacketsPerSecond`.
+pub const VIEWER_SLOT_OUT_PACKETS_PER_SECOND: usize = 14;
+/// `StatsIndex.AgentMS`.
+pub const VIEWER_SLOT_AGENT_MS: usize = 16;
+/// `StatsIndex.PendingDownloads`.
+pub const VIEWER_SLOT_PENDING_DOWNLOADS: usize = 17;
+/// `StatsIndex.PendingUploads`.
+pub const VIEWER_SLOT_PENDING_UPLOADS: usize = 18;
+/// `StatsIndex.SimSpareMs`.
+pub const VIEWER_SLOT_SIM_SPARE_MS: usize = 21;
 
 /// The divisor `SendSimStats` applies to the unacked-byte count: the viewer
 /// stat is in kilobytes, the reporter's array is in bytes.
@@ -314,6 +341,20 @@ impl RegionReport {
     }
 }
 
+/// The reporter's array with the three script fields written into it (Q700).
+///
+/// This is `LastReportedSimStats` after `statsHeartBeat` and the script
+/// account have both written, and before `SendSimStats` rescales the unacked
+/// slot: the floats the region's monitor page, managed stats and
+/// `monitor report` publish, and the same floats the packet carries.
+pub fn reported_values(region: &RegionReport, wire: &ScriptWire) -> [f32; VIEWER_STAT_IDS.len()] {
+    let mut values = region.viewer_stats;
+    values[VIEWER_SLOT_ACTIVE_SCRIPTS] = wire.active_scripts;
+    values[VIEWER_SLOT_SCRIPT_EPS] = wire.script_eps;
+    values[VIEWER_SLOT_SCRIPT_MS] = wire.script_ms;
+    values
+}
+
 /// The `SimStats` body `SendSimStats` writes, before the circuit stamps a sequence.
 ///
 /// Slot [`VIEWER_SLOT_UNACKED_BYTES`] goes out as kilobytes and the other forty
@@ -323,10 +364,7 @@ pub fn sim_stats_message(
     region: &RegionReport,
     wire: &ScriptWire,
 ) -> ferroan_protocol::msgs::SimStats {
-    let mut values = region.viewer_stats;
-    values[VIEWER_SLOT_ACTIVE_SCRIPTS as usize] = wire.active_scripts;
-    values[VIEWER_SLOT_SCRIPT_EPS as usize] = wire.script_eps;
-    values[VIEWER_SLOT_SCRIPT_MS as usize] = wire.script_ms;
+    let values = reported_values(region, wire);
     let stat = VIEWER_STAT_IDS
         .iter()
         .zip(values)
@@ -466,7 +504,11 @@ impl ScriptAccount {
 
 #[cfg(test)]
 mod tests {
-    use super::ScriptAccount;
+    use super::{
+        RegionReport, ScriptAccount, ScriptWire, UNACKED_BYTES_PER_KILOBYTE,
+        VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_SCRIPT_EPS, VIEWER_SLOT_SCRIPT_MS,
+        VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS, reported_values, sim_stats_message,
+    };
 
     #[test]
     fn two_sub_millisecond_frames_stay_at_zero_milliseconds() {
@@ -510,5 +552,68 @@ mod tests {
         let none = account.report(1.0, 1.0);
         assert_eq!(none.script_ms, 0.0);
         assert_eq!(none.script_eps, 2.0);
+    }
+
+    /// The array the region's status layer publishes is the reporter's with the
+    /// three script fields written into it, and the packet carries the same
+    /// floats (Q700).
+    ///
+    /// Every slot of the region's array is distinct, so a wrong slot, a dropped
+    /// write, or a packet built from `RegionReport.viewer_stats` instead of the
+    /// combined array changes the comparison. The unacked slot is the one place
+    /// the two differ: the array keeps bytes and the sender divides.
+    #[test]
+    fn the_published_array_carries_the_script_fields_and_the_packet_them_too() {
+        let viewer_stats: [f32; VIEWER_STAT_IDS.len()] =
+            std::array::from_fn(|slot| slot as f32 + 0.5);
+        let region = RegionReport {
+            region_x: 1000,
+            region_y: 1001,
+            region_flags: 4,
+            object_capacity: 22,
+            viewer_stats,
+        };
+        let wire = ScriptWire {
+            active_scripts: 11.0,
+            script_ms: 7.0,
+            script_eps: 5.0,
+        };
+        // The region's own values in those three slots are 19.5, 28.5 and
+        // 37.5, so a wire the array ignored cannot match.
+        assert_eq!(region.viewer_stats[VIEWER_SLOT_ACTIVE_SCRIPTS], 19.5);
+        assert_eq!(region.viewer_stats[VIEWER_SLOT_SCRIPT_EPS], 28.5);
+        assert_eq!(region.viewer_stats[VIEWER_SLOT_SCRIPT_MS], 37.5);
+
+        let values = reported_values(&region, &wire);
+        for slot in 0..VIEWER_STAT_IDS.len() {
+            let expected = match slot {
+                VIEWER_SLOT_ACTIVE_SCRIPTS => wire.active_scripts,
+                VIEWER_SLOT_SCRIPT_EPS => wire.script_eps,
+                VIEWER_SLOT_SCRIPT_MS => wire.script_ms,
+                _ => region.viewer_stats[slot],
+            };
+            assert_eq!(values[slot], expected, "slot {slot}");
+        }
+
+        let message = sim_stats_message(&region, &wire);
+        assert_eq!(message.stat.len(), VIEWER_STAT_IDS.len());
+        for (slot, stat) in message.stat.iter().enumerate() {
+            assert_eq!(stat.stat_id, VIEWER_STAT_IDS[slot], "slot {slot}");
+            let expected = if slot == VIEWER_SLOT_UNACKED_BYTES {
+                values[slot] / UNACKED_BYTES_PER_KILOBYTE
+            } else {
+                values[slot]
+            };
+            assert_eq!(
+                stat.stat_value, expected,
+                "slot {slot} (stat id {})",
+                stat.stat_id
+            );
+        }
+        // The array keeps the byte count the sender divides.
+        assert_eq!(
+            values[VIEWER_SLOT_UNACKED_BYTES],
+            VIEWER_SLOT_UNACKED_BYTES as f32 + 0.5
+        );
     }
 }

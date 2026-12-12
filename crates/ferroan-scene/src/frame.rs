@@ -135,6 +135,9 @@ use crate::terse::{
 };
 use crate::{ObjectGroup, ObjectPart, PhysicsScaleLimits, PrimScaleLimits, walk};
 
+// The figures the region's status layer publishes (Q700).
+pub use crate::sim_stats::StatsSnapshot;
+
 // The face and link selectors the Q505 render-material bindings answer with
 // (`LSL_Constants.cs`; `ALL_SIDES` and `LINK_SET` share the value -1, as in
 // the pin). The handlers cite them where the pin's bodies do.
@@ -2375,6 +2378,11 @@ pub struct TerrainFrame {
     buy_waiting: Arc<AtomicUsize>,
     /// Rez requests sent and not yet handed to the script thread.
     rez_waiting: Arc<AtomicUsize>,
+    /// The reporter's shared sums, the same [`Arc`] the frame thread holds and
+    /// the stats timer publishes into. The region's status layer reads the
+    /// last published figures and the last frame's scene counts through it
+    /// (Q700); the frame holds the lock only for one frame's sums.
+    stats: Arc<Mutex<StatsShared>>,
 }
 
 impl TerrainFrame {
@@ -2623,6 +2631,9 @@ impl TerrainFrame {
         // bridge the script thread installs (Q432c): a script's inline scene
         // call rides the channel the frame already answers.
         let bridge_tx = tx.clone();
+        // The status layer's handle on the reporter's sums (Q700), taken here
+        // before the scene moves to the frame thread so both hold one `Arc`.
+        let stats = Arc::clone(&scene.script_clock.stats);
         let thread = std::thread::Builder::new()
             .name("ferroan-scene".to_owned())
             .spawn(move || {
@@ -2667,6 +2678,7 @@ impl TerrainFrame {
             take_waiting,
             buy_waiting,
             rez_waiting: Arc::new(AtomicUsize::new(0)),
+            stats,
         })
     }
 
@@ -3049,6 +3061,18 @@ impl TerrainFrame {
         let (reply, answer) = pending();
         self.request(Request::StatsRegionFlags { flags, reply })?;
         Ok(answer)
+    }
+
+    /// The figures `/monitorstats/<region id>`, the managed stats and
+    /// `monitor report` publish (P5.79, Q700).
+    ///
+    /// This reads the reporter's own lock, not the frame's request queue: the
+    /// figures are plain numbers the timer thread and the frame already share,
+    /// and a status page must not wait for a frame. Before the first report
+    /// every viewer slot is 0 and the counts are the ones the first frame has
+    /// not set yet, which is what the pin publishes in the same window.
+    pub fn stats_snapshot(&self) -> StatsSnapshot {
+        crate::sim_stats::lock(&self.stats).snapshot()
     }
 
     /// Install the region's money module from the resolved `[Economy]`
@@ -7130,6 +7154,8 @@ impl Scene {
             object_capacity: self.parcel_region.object_capacity as u32,
             root_agents,
             child_agents,
+            // `SceneGraph.GetRootNPCCount`: every NPC record is a root.
+            npcs: i32::try_from(self.npcs.len()).unwrap_or(i32::MAX),
             total_prims: i32::try_from(self.objects.live_prim_count()).unwrap_or(i32::MAX),
             active_prims: i32::try_from(self.objects.physical_part_count()).unwrap_or(i32::MAX),
             feeds,

@@ -1,0 +1,86 @@
+[
+  {
+    "name": "idle",
+    "active": 0,
+    "events": 0,
+    "update_bits": "3f800000",
+    "frames": []
+  },
+  {
+    "name": "region-live",
+    "root_agents": 1,
+    "child_agents": 2,
+    "npcs": 3,
+    "total_objects": 5,
+    "physical_prims": 4,
+    "active": 2,
+    "agent_updates": 3,
+    "events": 2,
+    "unacked_bytes": 204800,
+    "dilation_bits": "3f000000",
+    "frames": [
+      {
+        "ticks": 2000000,
+        "frequency": 1000000000
+      },
+      {
+        "ticks": 1000000,
+        "frequency": 1000000000
+      }
+    ],
+    "update_bits": "3f800000"
+  },
+  {
+    "name": "counts",
+    "root_agents": 2,
+    "child_agents": 3,
+    "npcs": 4,
+    "total_objects": 12,
+    "physical_prims": 7,
+    "active": 11,
+    "agent_updates": 9,
+    "events": 5,
+    "dilation_bits": "3f400000",
+    "frames": [
+      {
+        "ticks": 12500000,
+        "frequency": 1000000000
+      }
+    ],
+    "update_bits": "3f800000"
+  },
+  {
+    "name": "distinct",
+    "root_agents": 2,
+    "child_agents": 3,
+    "npcs": 4,
+    "total_objects": 12,
+    "physical_prims": 7,
+    "active": 11,
+    "agent_updates": 9,
+    "events": 5,
+    "unacked_bytes": 204800,
+    "dilation_bits": "3f000000",
+    "physics_fps_bits": "3e800000",
+    "agent_ms": 3,
+    "physics_ms": 4,
+    "other_ms": 5,
+    "sleep_ms": 6,
+    "frame_ms_input": 7,
+    "frames": [
+      {
+        "ticks": 8000000,
+        "frequency": 1000000000
+      },
+      {
+        "ticks": 8000000,
+        "frequency": 1000000000
+      },
+      {
+        "ticks": 8000000,
+        "frequency": 1000000000
+      }
+    ],
+    "update_bits": "3f800000"
+  }
+]
