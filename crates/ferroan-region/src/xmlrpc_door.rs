@@ -212,7 +212,7 @@ impl RemoteDataDoor for XmlRpcDoor {
 mod tests {
     use std::sync::mpsc;
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use uuid::Uuid;
 
@@ -277,6 +277,9 @@ mod tests {
         );
         let call = parse_call(body.as_bytes()).unwrap();
         let (tx, rx) = mpsc::channel();
+        // The helper takes the module by move, so the wait below polls a second
+        // handle to the same module.
+        let queued = Arc::clone(&module);
         let helper = thread::spawn(move || {
             let outcome = module.handle_request(&call, &mut |milliseconds: i64| {
                 thread::sleep(Duration::from_millis(milliseconds.max(0) as u64));
@@ -289,10 +292,25 @@ mod tests {
             let _ = tx.send(answered);
         });
 
-        // The request is queued before the wait loop's first poll, and the
-        // helper's start is a spawn and a parse; the window is the settle the
-        // pin's own 100 ms pump gets over the same race.
-        thread::sleep(Duration::from_millis(200));
+        // Wait for the helper to have queued its request instead of settling a
+        // fixed window it has to outrun. `handle_request` pushes the request
+        // onto the module's pending queue before it enters the wait loop, and
+        // `has_requests` is the module's own accessor for that queue
+        // (`hasRequests`, the pin's 324-333), so it reads the state the drain
+        // below reads. A constant settle is a race a loaded host can lose: the
+        // drain would answer one kind and fail the exact count below, with the
+        // helper left blocked in the wait loop for its full nine seconds. The
+        // bound is generous against what the registration is — a channel
+        // lookup and a push — because what it waits for is a thread being
+        // scheduled, and it is the same ten seconds the reply below allows.
+        let registered = Instant::now();
+        while !queued.has_requests() {
+            assert!(
+                registered.elapsed() < Duration::from_secs(10),
+                "the helper did not register the inbound request within ten seconds"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
 
         let posts = door.drain();
         assert_eq!(
