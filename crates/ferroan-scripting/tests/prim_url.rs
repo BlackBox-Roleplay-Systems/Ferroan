@@ -22,11 +22,18 @@
 //! the part's initial empty bytes (`SceneObjectPart.cs` 391) — the row's "the
 //! particle system the bursts write" clause is this: none. Ferroan's match is
 //! structural and this test states it: the six bindings are pure (Q432b's
-//! lane, `bindings_gen.rs` 13-17), so none crosses to the frame and no
-//! Ferroan code path writes a particle system — the part's `particles` field
-//! (`objects.rs` 216) is untouched by this row. The replay runs the region
-//! start, which carries no part, so the particle observation has no Ferroan
-//! side to read here; the binding files cite the same pin lines.
+//! lane, `bindings_gen.rs` 13-17), so none crosses to the frame and no script
+//! call writes a particle system here. The part's `particles` field
+//! (`crates/ferroan-scene/src/objects.rs` 216) is filled only from storage —
+//! the `ParticleSystem` column of SQLite, MySQL and PostgreSQL (981, 1870 and
+//! 2613) and an XML2 or OAR import (`xml_read.rs` 383) — and it is what the
+//! object update already sends (`prim_update.rs` 510's `PSBlock`,
+//! `compressed_update.rs` 230 and 274), so the wire path the row's live clause
+//! names exists on Ferroan's side and stays at the loaded part's value because
+//! neither server writes one from these calls. This row touches none of those
+//! paths. The replay runs the region start, which carries no part, so the
+//! particle observation has no Ferroan side to read here; the binding files
+//! cite the same pin lines.
 //!
 //! The replay runs the same source through the region start — the production
 //! path for a loaded prim's scripts — and compares every line. A run that
@@ -280,9 +287,10 @@ fn the_prim_url_run_matches_the_phlox_recording() {
     // and after the run. The run wrote nothing — the four bursts are the
     // deprecated no-ops above — and the count is the part's initial empty
     // bytes (SceneObjectPart.cs 391, 826). Ferroan's match is structural:
-    // the six bindings are pure and never cross to the frame, so no Ferroan
-    // code path writes a particle system (the module doc above carries the
-    // reasoning, and the binding files cite the same pin lines).
+    // the six bindings are pure and never cross to the frame, so no script
+    // call writes a particle system here (the module doc above carries the
+    // reasoning and the field's own writers, and the binding files cite the
+    // same pin lines).
     assert_eq!(
         recording.particles_before, recording.particles_after,
         "the recording's particle system changed across the run"
