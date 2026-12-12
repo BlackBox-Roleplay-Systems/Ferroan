@@ -186,8 +186,11 @@ pub fn null_folder_block() -> FolderData {
 /// this file keeps its own rather than widen another crate's API. The
 /// region's copy is probe-confirmed on all nineteen spellings its fixture
 /// records, and the test below pins the two answers that differ from the
-/// strict `Uuid::parse_str`.
-fn try_parse_uuid(raw: &str) -> Option<Uuid> {
+/// strict `Uuid::parse_str`. Crate-visible since Q476: the scene-call
+/// handlers for `llGetAnimation` and `llGetAnimationList` parse the key text
+/// a script's call crossed with (`LSLSystemAPI.cs` 4654 and 4671 at Pin10,
+/// `UUID.TryParse`), and this is the pin's grammar in this crate already.
+pub(crate) fn try_parse_uuid(raw: &str) -> Option<Uuid> {
     let rest = raw.trim_start_matches(' ');
     let chars: Vec<char> = rest.chars().collect();
     if chars.len() < 32 {

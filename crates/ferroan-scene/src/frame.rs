@@ -87,10 +87,12 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
+    SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE,
     SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_RENDER_MATERIAL,
     SCENE_GET_SCALE, SCENE_IS_LINK_GLTF_MATERIAL, SCENE_RENDER_MATERIAL,
-    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_RENDER_MATERIAL,
-    SCENE_SET_SCALE,
+    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_LINK_GLTF_OVERRIDES,
+    SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE,
+    SCENE_START_ANIMATION, SCENE_STOP_ANIMATION,
 };
 use ferroan_scripting::{
     EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, OsslGate, RegionClock,
@@ -101,7 +103,8 @@ use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::animation::{Anim, AnimationTransfer};
+use crate::animation::{Anim, AnimationOverrides, AnimationTransfer, animation_name, get_default_animation};
+use crate::descendents::try_parse_uuid;
 use crate::avatars::{AvatarFull, AvatarLook, AvatarPacket, block_rotation};
 use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
@@ -412,6 +415,20 @@ const SOURCE_OBJECT: u8 = 2;
 const CHAT_SAY: u8 = 1;
 /// `ChatAudibleLevel.Fully`.
 const AUDIBLE_FULLY: u8 = 1;
+/// `SlConst.PERMISSION_TRIGGER_ANIMATION` (`SlConst.cs` 221 at Pin10): the bit
+/// `llStartAnimation` and `llStopAnimation` gate on (`LSLSystemAPI.cs`
+/// 4756 and 4772).
+const PERM_TRIGGER_ANIMATION: i32 = 16;
+/// `SlConst.PERMISSION_OVERRIDE_ANIMATIONS` (`SlConst.cs` 215 at Pin10): the
+/// bit the three override calls gate on (`LSLSystemAPI.cs` 4790, 4816 and
+/// 4857). The pin's second leg — the experience permission
+/// (`HasExperiencePermission`, 21829-21845) — has no Ferroan wiring, and a
+/// script that holds no experience never reaches it.
+const PERM_OVERRIDE_ANIMATIONS: i32 = 32768;
+/// `AssetType.Animation`: the asset type an inventory animation item carries,
+/// the check `InventoryAnimation` and `llSetAnimationOverride`'s inventory leg
+/// make (`LSLSystemAPI.cs` 4724 and 4832 at Pin10).
+const ASSET_TYPE_ANIMATION: i32 = 20;
 /// The refusal `BuySellModule.ObjectSaleInfo` sends when
 /// `CanSellObject` refuses (`BuySellModule.cs` 93). `SendAgentAlertMessage`
 /// adds the leading slash the pin adds for a non-modal alert.
@@ -1433,6 +1450,13 @@ enum Request {
         local_id: u32,
         reply: oneshot::Sender<Option<PartMaterialsState>>,
     },
+    /// One presence's animation state, for the scene-call replay test
+    /// (Q476). Test-only.
+    #[cfg(test)]
+    AgentAnimations {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<AgentAnimationState>>,
+    },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
     Stall {
@@ -1469,6 +1493,19 @@ pub(crate) struct PartMaterialsState {
     pub entries: Vec<(u8, Uuid)>,
     pub overrides: Option<Vec<(u8, String)>>,
     pub mat_ovrd: Option<Vec<u8>>,
+}
+
+/// One presence's animation state as the recording's state lines carry it
+/// (Q476): the animator's array entries — the animation and its object id,
+/// the sequence number excluded because it is time-based on both servers —
+/// and the presence's movement overrides, sorted by state name. Tests only:
+/// the scene-call replay reads them back through the frame after the script's
+/// calls landed.
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AgentAnimationState {
+    pub animations: Vec<(Uuid, Uuid)>,
+    pub overrides: Vec<(String, Uuid)>,
 }
 
 /// Posts with no answer. These share the bounded inbound queue.
@@ -1773,6 +1810,11 @@ impl AttachmentList {
 struct Avatar {
     pose: Presence,
     body: Body,
+    /// `ScenePresence.Overrides` (`ScenePresence.cs` 1187-1188 at Pin10,
+    /// created beside the animator): the movement-state overrides scripts set
+    /// (Q476, P4.G9.2). Runtime presence state like the animator's — the pin
+    /// never stores it — and it leaves with the presence.
+    overrides: AnimationOverrides,
     /// `ScenePresence`'s health, heal rate and invulnerability (Q572): 391–393,
     /// 598 and 1316. The heal tick reads it every frame and the door writes it.
     health: AvatarHealth,
@@ -4134,6 +4176,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One presence's animation state, read the way the recording's state
+    /// lines carry it (Q476). Tests only: the scene-call replay drives the
+    /// script through the real path and reads the presence's animations and
+    /// overrides back through the frame, on the frame thread, after the calls
+    /// the script made landed in frame order.
+    #[cfg(test)]
+    pub(crate) fn agent_animation_state(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<Option<AgentAnimationState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AgentAnimations { agent, reply })?;
+        Ok(answer)
+    }
+
     /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590)
     /// for one part: the frame stores the override on the group's root and
     /// the next hand-off forwards it to the worker, where the Jolt module's
@@ -5156,6 +5213,21 @@ fn answer(
                 });
             let _ = reply.send(materials);
         }
+        #[cfg(test)]
+        Request::AgentAnimations { agent, reply } => {
+            let state = scene.presences.get(&agent).map(|avatar| AgentAnimationState {
+                animations: avatar
+                    .body
+                    .animator()
+                    .animations()
+                    .arrays()
+                    .iter()
+                    .map(|anim| (anim.animation, anim.object_id))
+                    .collect(),
+                overrides: avatar.overrides.sorted_pairs(),
+            });
+            let _ = reply.send(state);
+        }
         Request::RezScript {
             id,
             source,
@@ -5343,6 +5415,7 @@ impl Avatar {
         Self {
             body,
             pose,
+            overrides: AnimationOverrides::default(),
             // 1243: the constructor's `HealRate = 0.5f`, with the frame's own
             // `FrameTime` as `Scene.FrameTime` (1047–1048).
             health: AvatarHealth::new(FRAME_TIME),
@@ -8968,7 +9041,7 @@ impl Scene {
     /// `apply_change`, the one the viewer's `ClientChangeObject` rides — so
     /// the change reaches the viewers with this frame's offer, in frame
     /// order (D39: the frame owns the scene state).
-    fn scene_call(&self, call: &SceneCall) -> SceneAnswer {
+    fn scene_call(&mut self, call: &SceneCall) -> SceneAnswer {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
@@ -8980,6 +9053,13 @@ impl Scene {
             SCENE_GET_MATERIAL_OVERRIDE => self.scene_get_material_override(call),
             SCENE_SET_LINK_RENDER_MATERIAL => self.scene_set_link_render_material(call),
             SCENE_GET_LINK_GLTF_OVERRIDES => self.scene_get_link_gltf_overrides(call),
+            SCENE_START_ANIMATION => self.scene_start_animation(call),
+            SCENE_STOP_ANIMATION => self.scene_stop_animation(call),
+            SCENE_GET_ANIMATION => self.scene_get_animation(call),
+            SCENE_GET_ANIMATION_LIST => self.scene_get_animation_list(call),
+            SCENE_GET_ANIMATION_OVERRIDE => self.scene_get_animation_override(call),
+            SCENE_SET_ANIMATION_OVERRIDE => self.scene_set_animation_override(call),
+            SCENE_RESET_ANIMATION_OVERRIDE => self.scene_reset_animation_override(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -9073,6 +9153,291 @@ impl Scene {
             SceneOwner::Part(uuid) => self.objects.local_id_of_uuid(*uuid),
             SceneOwner::Local(id) => u32::try_from(*id).ok(),
         }
+    }
+
+    // ── The Q476 animation bindings ───────────────────────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 4653-4686 (the two reads),
+    // 4697-4737 (the name resolutions), 4736-4782 (the start and stop paths),
+    // 4783-4806, 4807-4847 and 4848-4871 (the override trio) at Pin10
+    // 7dbaf74dd6, with the animator's scripted paths at
+    // `ScenePresenceAnimator.cs` 81-139 and the overrides at
+    // `MovementAnimationOverrides.cs`. A gone part, a missing item, a zero
+    // granter and a refused permission answer as the pin's null-host, null-
+    // item, zero-granter and refused branches do: the writes nothing and the
+    // reads the empty value. The pin's `ShoutError`/`ScriptShoutError` texts
+    // on DEBUG_CHANNEL, its `AnimationGranterAbsent` (3569-3579) permission
+    // clearing with the `run_time_permissions` post, and its
+    // `TriggerScenePresenceUpdated` (no subscriber exists in the pin's
+    // `Source/`) have no counterpart in the bridge, and docs/found/Q476.md
+    // records each. The pin's second override-permission leg — the experience
+    // permission (`HasExperiencePermission`, 21829-21845) — has no Ferroan
+    // wiring; a script that holds no experience never reaches it, so the
+    // recordings cannot tell the two apart.
+
+    /// `InventoryAnimation` (`LSLSystemAPI.cs` 4719-4727 at Pin10) and
+    /// `llSetAnimationOverride`'s inventory leg (`FindInventoryItem`,
+    /// 19519-19528): the part's own inventory animation — the item whose name
+    /// matches exactly and whose asset type is `AssetType.Animation` — by its
+    /// asset id. The pin walks its task inventory in the dictionary's own
+    /// order and takes the first match; the stored part keeps admission
+    /// order, and a replayed part holds one animation item. A gone or hidden
+    /// part holds none, as the pin's null-host walk answers none.
+    fn inventory_animation(&self, local_id: u32, name: &str) -> Option<Uuid> {
+        let part = self.objects.script_part(local_id)?;
+        part.items
+            .iter()
+            .find(|item| item.name == name && item.asset_type == ASSET_TYPE_ANIMATION)
+            .map(|item| item.asset_id)
+    }
+
+    /// The pin's `GetInventorySelf` preamble (Q476): the part the call's
+    /// owner names and the grant its script item carries, `None` for the
+    /// pin's null host, its null item (a rezzed drive's call names none) and
+    /// an item that is not the script's own.
+    fn scene_script_grant(&self, call: &SceneCall) -> Option<(u32, Uuid, i32)> {
+        let local_id = self.scene_owner_local(&call.owner)?;
+        let item_id = call.item?;
+        let (granter, mask) = self.objects.part_item_grant(local_id, item_id)?;
+        if granter.is_nil() {
+            return None;
+        }
+        Some((local_id, granter, mask))
+    }
+
+    /// `llStartAnimation` (`LSLSystemAPI.cs` 4736 and 4752-4766 at Pin10):
+    /// the script's own item's grant gates the call, the granter's presence
+    /// answers it, and the name resolves against the part's inventory first
+    /// and the built-in table second (`AnimationToStart`, 4697-4704) — never
+    /// a key the table does not hold. The pin resolves after the presence
+    /// check (4758-4759); both of Ferroan's failure branches are silent, so
+    /// the two orders are unobservable here. A child granter and a refused
+    /// permission answer the pin's silent branches; the pin's "Could not find
+    /// animation" shout has no counterpart (found notes).
+    fn scene_start_animation(&mut self, call: &SceneCall) -> SceneAnswer {
+        let silent = || SceneAnswer::Value(SceneValue::Void);
+        let Some((local_id, granter, mask)) = self.scene_script_grant(call) else {
+            return silent();
+        };
+        if mask & PERM_TRIGGER_ANIMATION == 0 {
+            return silent();
+        }
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llStartAnimation arrived without its name".into());
+        };
+        let name = String::from_utf8_lossy(name);
+        let Some(animation) = self
+            .inventory_animation(local_id, &name)
+            .or_else(|| get_default_animation(&name))
+        else {
+            return silent();
+        };
+        let object_id = self.objects.part_uuid(local_id).unwrap_or(Uuid::nil());
+        let Some(avatar) = self.presences.get_mut(&granter) else {
+            // The pin's AnimationGranterAbsent: no counterpart, silent.
+            return silent();
+        };
+        if avatar.body.is_child() {
+            return silent();
+        }
+        avatar.body.add_scripted_animation(animation, object_id);
+        silent()
+    }
+
+    /// `llStopAnimation` (`LSLSystemAPI.cs` 4738 and 4768-4782 at Pin10): the
+    /// same gates, and the stop form's own resolution — `AnimationToStop`
+    /// (4710-4717): a parseable key as given first, then the part's
+    /// inventory, then the built-in table — with no shout when nothing is
+    /// found. Removing an id the set does not hold, and removing the default,
+    /// are the pin's false branches: nothing changes.
+    fn scene_stop_animation(&mut self, call: &SceneCall) -> SceneAnswer {
+        let silent = || SceneAnswer::Value(SceneValue::Void);
+        let Some((local_id, granter, mask)) = self.scene_script_grant(call) else {
+            return silent();
+        };
+        if mask & PERM_TRIGGER_ANIMATION == 0 {
+            return silent();
+        }
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llStopAnimation arrived without its name".into());
+        };
+        let name = String::from_utf8_lossy(name);
+        let Some(animation) = try_parse_uuid(&name)
+            .or_else(|| self.inventory_animation(local_id, &name))
+            .or_else(|| get_default_animation(&name))
+        else {
+            return silent();
+        };
+        let Some(avatar) = self.presences.get_mut(&granter) else {
+            return silent();
+        };
+        if avatar.body.is_child() {
+            return silent();
+        }
+        avatar.body.remove_scripted_animation(animation);
+        silent()
+    }
+
+    /// `llGetAnimation` (`LSLSystemAPI.cs` 4653-4666 at Pin10): the movement
+    /// state name the avatar's animator reports — no host, no item and no
+    /// permission involved. An id that does not parse (the pin's
+    /// `UUID.TryParse` gate, 4654) and an avatar the region does not hold or
+    /// holds as a child answer ""; the answer is the animator's current
+    /// movement (`CurrentMovementAnimation`, `ScenePresenceAnimator.cs` 78 at
+    /// Pin10 — "STAND" for a presence that has not moved).
+    fn scene_get_animation(&self, call: &SceneCall) -> SceneAnswer {
+        let empty = || SceneAnswer::Value(SceneValue::Text(Vec::new()));
+        let Some(id) = call
+            .args
+            .texts
+            .first()
+            .and_then(|text| try_parse_uuid(&String::from_utf8_lossy(text)))
+        else {
+            return empty();
+        };
+        match self.presences.get(&id) {
+            Some(avatar) if !avatar.body.is_child() => SceneAnswer::Value(SceneValue::Text(
+                avatar.body.animator().current().name().as_bytes().to_vec(),
+            )),
+            _ => empty(),
+        }
+    }
+
+    /// `llGetAnimationList` (`LSLSystemAPI.cs` 4668-4686 at Pin10): every
+    /// animation the avatar's animator holds, the default first — the pin's
+    /// `GetAnimationArray` (`ScenePresenceAnimator.cs` 614-618), as text
+    /// entries: the pin's list holds each UUID's string (`anim.ToString()`),
+    /// and the recording's entry-type lines tell a text answer from a key
+    /// one. The same gates as `llGetAnimation`: no host, no item, no
+    /// permission.
+    fn scene_get_animation_list(&self, call: &SceneCall) -> SceneAnswer {
+        let empty = || SceneAnswer::Value(SceneValue::List(Vec::new()));
+        let Some(id) = call
+            .args
+            .texts
+            .first()
+            .and_then(|text| try_parse_uuid(&String::from_utf8_lossy(text)))
+        else {
+            return empty();
+        };
+        let Some(avatar) = self.presences.get(&id) else {
+            return empty();
+        };
+        if avatar.body.is_child() {
+            return empty();
+        }
+        let values = avatar
+            .body
+            .animator()
+            .animations()
+            .arrays()
+            .iter()
+            .map(|anim| ListValue::Text(anim.animation.hyphenated().to_string().into_bytes()))
+            .collect();
+        SceneAnswer::Value(SceneValue::List(values))
+    }
+
+    /// `llGetAnimationOverride` (`LSLSystemAPI.cs` 4783-4806 at Pin10): the
+    /// state's override animation — by the built-in table's name when the
+    /// table holds the id (4802-4804), by the UUID's own text otherwise. A
+    /// null item or a zero granter answers "" silently (4785-4788); a refused
+    /// permission answers "" where the pin shouts first (4790-4794); an
+    /// absent or child granter (4796-4797) and an unset state (4800-4801)
+    /// answer "".
+    fn scene_get_animation_override(&self, call: &SceneCall) -> SceneAnswer {
+        let empty = || SceneAnswer::Value(SceneValue::Text(Vec::new()));
+        let Some((_, granter, mask)) = self.scene_script_grant(call) else {
+            return empty();
+        };
+        if mask & PERM_OVERRIDE_ANIMATIONS == 0 {
+            // The pin's ShoutError (4793) then ""; the bridge carries none.
+            return empty();
+        }
+        let Some(avatar) = self.presences.get(&granter) else {
+            return empty();
+        };
+        if avatar.body.is_child() {
+            return empty();
+        }
+        let Some(state) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llGetAnimationOverride arrived without its state".into());
+        };
+        let state = String::from_utf8_lossy(state);
+        let animation = avatar.overrides.get_override(&state);
+        if animation.is_nil() {
+            return empty();
+        }
+        let text = animation_name(animation)
+            .map(str::to_owned)
+            .unwrap_or_else(|| animation.hyphenated().to_string());
+        SceneAnswer::Value(SceneValue::Text(text.into_bytes()))
+    }
+
+    /// `llSetAnimationOverride` (`LSLSystemAPI.cs` 4807-4847 at Pin10): the
+    /// same gates, then the animation resolves as a parseable UUID first (any
+    /// UUID, not only a built-in's, 4827), the built-in table second (4829)
+    /// and the part's inventory third (4832), and nothing found is the pin's
+    /// "not found" shout's branch (4837-4841) — silent here, storing nothing.
+    /// A refused permission stores nothing where the pin shouts first. The
+    /// pin checks the presence before it resolves (4823-4824); both of
+    /// Ferroan's failure branches are silent, so the orders are
+    /// unobservable here.
+    fn scene_set_animation_override(&mut self, call: &SceneCall) -> SceneAnswer {
+        let silent = || SceneAnswer::Value(SceneValue::Void);
+        let Some((local_id, granter, mask)) = self.scene_script_grant(call) else {
+            return silent();
+        };
+        if mask & PERM_OVERRIDE_ANIMATIONS == 0 {
+            return silent();
+        }
+        let Some(state) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llSetAnimationOverride arrived without its state".into());
+        };
+        let Some(anim) = call.args.texts.get(1) else {
+            return SceneAnswer::Failed("llSetAnimationOverride arrived without its animation".into());
+        };
+        let state = String::from_utf8_lossy(state);
+        let anim = String::from_utf8_lossy(anim);
+        let Some(animation) = try_parse_uuid(&anim)
+            .or_else(|| get_default_animation(&anim))
+            .or_else(|| self.inventory_animation(local_id, &anim))
+        else {
+            return silent();
+        };
+        let Some(avatar) = self.presences.get_mut(&granter) else {
+            return silent();
+        };
+        if avatar.body.is_child() {
+            return silent();
+        }
+        avatar.overrides.set_override(&state, animation);
+        silent()
+    }
+
+    /// `llResetAnimationOverride` (`LSLSystemAPI.cs` 4848-4871 at Pin10): the
+    /// same gates, then the clear — the named state, or every state for
+    /// "ALL" (`MovementAnimationOverrides.SetOverride` with the zero id,
+    /// 4867). A refused permission clears nothing where the pin shouts first.
+    fn scene_reset_animation_override(&mut self, call: &SceneCall) -> SceneAnswer {
+        let silent = || SceneAnswer::Value(SceneValue::Void);
+        let Some((_, granter, mask)) = self.scene_script_grant(call) else {
+            return silent();
+        };
+        if mask & PERM_OVERRIDE_ANIMATIONS == 0 {
+            return silent();
+        }
+        let Some(state) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llResetAnimationOverride arrived without its state".into());
+        };
+        let state = String::from_utf8_lossy(state);
+        let Some(avatar) = self.presences.get_mut(&granter) else {
+            return silent();
+        };
+        if avatar.body.is_child() {
+            return silent();
+        }
+        avatar.overrides.set_override(&state, Uuid::nil());
+        silent()
     }
 
     // ── The Q505 render-material and GLTF-override bindings ───────────────
@@ -24672,6 +25037,8 @@ mod tests {
             flags: 0,
             experience_id: Uuid::nil(),
             running: true,
+            perms_granter: Uuid::nil(),
+            perms_mask: 0,
         }
     }
     /// Move, rotate and scale one rezzed prim, and stamp a stored group's clock.
@@ -29226,6 +29593,8 @@ mod tests {
                 flags: row["flags"].as_u64().expect("flags") as u32,
                 experience_id: Uuid::nil(),
                 running: true,
+                perms_granter: Uuid::nil(),
+                perms_mask: 0,
             });
         }
         part.items = items;
@@ -29674,6 +30043,8 @@ mod tests {
         part.items = vec![crate::objects::InventoryItem {
             item_id: Uuid::from_u128(711_012),
             running: true,
+            perms_granter: Uuid::nil(),
+            perms_mask: 0,
             ..crate::xml::blank_item(0)
         }];
         let frame = TerrainFrame::with_object_settings(
@@ -29863,6 +30234,8 @@ mod tests {
             part.items = vec![crate::objects::InventoryItem {
                 item_id: Uuid::from_u128(711_033),
                 running: true,
+                perms_granter: Uuid::nil(),
+                perms_mask: 0,
                 owner_id: owner,
                 inv_type: 6,
                 asset_type: 6,
