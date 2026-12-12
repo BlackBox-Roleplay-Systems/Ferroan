@@ -76,7 +76,8 @@ use super::message::MESSAGE_BYTE_CAP;
 /// refused with `METHOD=DELETE` the only way back. Clamping the write cap to
 /// this one is the remedy and it is not taken here, because the pin serves that
 /// configuration and a clamp would refuse stores the pin stores; the
-/// interaction is recorded in the `offlineim.rows` row of LIMITS.md.
+/// interaction is recorded in the `offlineim.rows` row of LIMITS.md, and the
+/// choice between that clamp and raising the read bound is D224.
 ///
 /// The value is `ferroan_http::MAX_FIELDS` (4,096) and not a number of its own,
 /// and the coupling is written down in the `offlineim.rows` row of
