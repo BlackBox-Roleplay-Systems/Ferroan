@@ -789,11 +789,15 @@ fn parse_stop_key(text: &str) -> Option<Uuid> {
 /// Where a committed animation list rides: the runtime prim's own field, or
 /// a posed insert over the admitted entry the way `store_edit`'s stored
 /// branch (3016-3022) writes one. The update block carries no animation, so
-/// the block the part already holds rides along unrevised.
+/// the block the part already holds rides along unrevised — as the `Stored`
+/// variant's `base`, the part the insert revises, which only that branch
+/// reads. The box keeps the enum a pair of pointers: `ObjectPart` is wide
+/// and the runtime variant carries nothing.
 enum AnimTarget {
     Runtime,
     Stored {
         update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+        base: Box<ObjectPart>,
     },
 }
 
@@ -2987,7 +2991,7 @@ impl StoredScene {
         };
         let window = self.persist_sample();
         let mut runtime = self.runtime();
-        let Some((mut set, base, target)) = self.animation_part(&mut runtime, local_id) else {
+        let Some((mut set, target)) = self.animation_part(&mut runtime, local_id) else {
             return false;
         };
         if set.contains(id) {
@@ -3004,7 +3008,7 @@ impl StoredScene {
         }) {
             return false;
         }
-        self.commit_animations(&mut runtime, local_id, set, base, &target, root, window);
+        self.commit_animations(&mut runtime, local_id, set, target, root, window);
         true
     }
 
@@ -3030,7 +3034,7 @@ impl StoredScene {
         };
         let window = self.persist_sample();
         let mut runtime = self.runtime();
-        let Some((mut set, base, target)) = self.animation_part(&mut runtime, local_id) else {
+        let Some((mut set, target)) = self.animation_part(&mut runtime, local_id) else {
             return false;
         };
         if set.plays_nothing() {
@@ -3055,25 +3059,26 @@ impl StoredScene {
         if !set.remove(played) {
             return false;
         }
-        self.commit_animations(&mut runtime, local_id, set, base, &target, root, window);
+        self.commit_animations(&mut runtime, local_id, set, target, root, window);
         true
     }
 
     /// The set the pin's dictionaries hold for the part right now — the
     /// runtime overlay once a script touched it, else the set seeded from
-    /// the resolved part's materialized state — with the base part and the
-    /// write-back target. `None` when the part resolves to nothing, the
-    /// gone or hidden part the pin's null host is.
+    /// the resolved part's materialized state — with the write-back target,
+    /// which carries the base part the stored branch revises. `None` when
+    /// the part resolves to nothing, the gone or hidden part the pin's null
+    /// host is.
     fn animation_part(
         &self,
         runtime: &mut RuntimeObjects,
         local_id: u32,
-    ) -> Option<(AnimationSet, ObjectPart, AnimTarget)> {
+    ) -> Option<(AnimationSet, AnimTarget)> {
         if let Some(prim) = runtime.parts.get(&local_id) {
             let set = runtime.anims.get(&local_id).cloned().unwrap_or_else(|| {
                 AnimationSet::from_entries(prim.part.animations.as_deref().unwrap_or(&[]))
             });
-            return Some((set, prim.part.clone(), AnimTarget::Runtime));
+            return Some((set, AnimTarget::Runtime));
         }
         let &index = self.by_local_id.get(&local_id)?;
         let entry = self.parts.get(index)?;
@@ -3093,9 +3098,9 @@ impl StoredScene {
         };
         Some((
             set,
-            base,
             AnimTarget::Stored {
                 update: Arc::clone(posed.map(|posed| &posed.update).unwrap_or(&entry.update)),
+                base: Box::new(base),
             },
         ))
     }
@@ -3110,8 +3115,7 @@ impl StoredScene {
         runtime: &mut RuntimeObjects,
         local_id: u32,
         set: AnimationSet,
-        base: ObjectPart,
-        target: &AnimTarget,
+        target: AnimTarget,
         root: u32,
         window: (i64, i64, bool),
     ) {
@@ -3123,14 +3127,14 @@ impl StoredScene {
                     prim.part.animations = Some(entries);
                 }
             }
-            AnimTarget::Stored { update } => {
-                let mut part = base;
+            AnimTarget::Stored { update, base } => {
+                let mut part = *base;
                 part.animations = Some(entries);
                 runtime.posed.insert(
                     local_id,
                     PosedPart {
                         part: Arc::new(part),
-                        update: Arc::clone(update),
+                        update,
                     },
                 );
             }
@@ -8461,7 +8465,7 @@ mod animation_tests {
             scene.parts[index].snapshot.animations,
             Some(vec![anim(1, "walk")])
         );
-        assert!(scene.runtime().posed.get(&root_id).is_none());
+        assert!(!scene.runtime().posed.contains_key(&root_id));
     }
 
     #[test]
@@ -8612,6 +8616,6 @@ mod animation_tests {
         // are: a group removal drops the entry beside the rest of the
         // runtime state (local ids come from one region-wide allocator).
         assert!(scene.remove_group(root_id));
-        assert!(scene.runtime().anims.get(&root_id).is_none());
+        assert!(!scene.runtime().anims.contains_key(&root_id));
     }
 }
