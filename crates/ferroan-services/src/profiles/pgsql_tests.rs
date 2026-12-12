@@ -1598,6 +1598,12 @@ async fn write_parity(oracle: &str, raw: &sqlx::postgres::PgPool) {
 /// delete is observed landing. That is what separates this backend from SQLite's
 /// TB312, whose statement and bind disagree and whose row survives.
 async fn the_deletes(oracle: &str, raw: &sqlx::postgres::PgPool) {
+    // The cross-read's own doc: each phase cleans up first, so no phase meets a
+    // row another left. `write_parity` ends over the rows its Rust side wrote,
+    // and without this the plugin's write script below would run over them —
+    // idempotent while they are exactly the script's own rows, a shared-key
+    // refusal the moment one more classified row exists.
+    cleanup(raw).await;
     let plugin_answers = pin(oracle, "store", &script_body());
     let deletes = pin(oracle, "store", &delete_body());
     let plugin_dump = pin(oracle, "dump", &owned_body());
