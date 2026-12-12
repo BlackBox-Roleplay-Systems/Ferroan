@@ -6,7 +6,7 @@
 // (LSLSystemAPI.cs 9480-9483 at Pin10 7dbaf74dd6); its helper at 7254-7263
 // clamps each component into [0, 1] with `Math.Max` and `Math.Min`, hands the
 // part `SetFaceColorAlpha(face, colour, null)` (SceneObjectPart.cs
-// 3970-4027, which leaves a face's alpha alone while the alpha is null and
+// 3970-4025, which leaves a face's alpha alone while the alpha is null and
 // does nothing for a face that is neither inside [0, sides) nor ALL_SIDES),
 // and then calls `SendFullUpdateToAllClients`. The frame thread answers and
 // applies this call (D39): the handler in crates/ferroan-scene/src/frame.rs

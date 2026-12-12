@@ -8497,7 +8497,7 @@ impl Scene {
     /// stamps the persistence window as a viewer's texture edit does. The pin's
     /// `SetColor` then calls `SendFullUpdateToAllClients` (`LSLSystemAPI.cs`
     /// 7262) and its `SetAlpha` leaves the entry's dirty flags to
-    /// `UpdateTextureEntry` (`SceneObjectPart.cs` 5390-5414);
+    /// `UpdateTextureEntry` (`SceneObjectPart.cs` 5390-5413);
     /// [`crate::prim_appearance::update_texture`]'s effect says which update a
     /// changed entry produces, and the frame offers it here, so the viewers see
     /// the change with this frame's offer, in frame order (D39).

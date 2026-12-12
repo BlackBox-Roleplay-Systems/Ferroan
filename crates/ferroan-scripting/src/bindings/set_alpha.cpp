@@ -10,7 +10,7 @@
 // entry; for ALL_SIDES it creates and sets every face below the count and the
 // default texture's, then updates the entry. A face outside both is nothing.
 // Unlike llSetColor this body sends no full update of its own: the entry's
-// dirty flags are what `UpdateTextureEntry` (SceneObjectPart.cs 5390-5414)
+// dirty flags are what `UpdateTextureEntry` (SceneObjectPart.cs 5390-5413)
 // schedules. The frame thread answers and applies this call (D39); the handler
 // in crates/ferroan-scene/src/frame.rs runs those rules through the stored
 // scene's own texture write.

@@ -23,10 +23,44 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
 //     (GetNumberOfSides, GetPrimType, UpdateTextureEntry, UpdateShape,
-//      the Material setter)
+//      the Material setter, and Q499's SetFaceColorAlpha 3970-4025)
 //   Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs
 //     (UpdatePrimTexture, UpdatePrimShape, UpdateExtraParam, PrimClickAction,
 //      PrimMaterial)
@@ -36,6 +70,17 @@
 //     (HandleObjectShape, HandleObjectExtraParams, HandleObjectImage,
 //      HandleObjectClickAction, HandleObjectMaterial)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//     (Q499's ColorOf 9488-9513, GetAlpha 7306-7321, SetColor 7254-7263 and
+//      SetAlpha 7266-7299)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//     Q499 read LSLSystemAPI.cs and SceneObjectPart.cs at this second
+//     revision, the pin this row uses. Both files are byte-identical at
+//     the two, so the two readings are one reading:
+//       LSLSystemAPI.cs    ce9e43c791c4fede9d427156f26c87bc73c94d85
+//       SceneObjectPart.cs 58a7cbc5d4a0d086e633450d63a7d361e09877d4
+//     LSLSystemAPI.cs carries the InWorldz Halcyon BSD notice reproduced
+//     above, beside the OpenSimulator one this file has kept since Q210.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -457,7 +502,7 @@ fn compact_face0(entry: &TextureEntry) -> TextureEntry {
 // 7dbaf74dd6, the read `llGetColor` makes at 9485), `GetAlpha` (7306-7321, the
 // read `llGetAlpha` makes at 9520), `SetColor`'s
 // `SetFaceColorAlpha(face, colour, null)` (7254-7263 into
-// `SceneObjectPart.cs` 3970-4027, the write `llSetColor` makes at
+// `SceneObjectPart.cs` 3970-4025, the write `llSetColor` makes at
 // 9480-9483) and `SetAlpha` (7266-7299, the write `llSetAlpha` makes at
 // 9515-9518). The two link forms (`llSetLinkColor` 9634-9638,
 // `llSetLinkAlpha` 9628-9632) run the same two per part their link number
@@ -581,7 +626,7 @@ pub(crate) fn alpha_of(entry: &TextureEntry, sides: i32, face: i32) -> f32 {
 }
 
 /// `SetFaceColorAlpha(face, colour, null)` as `SetColor` calls it
-/// (`SceneObjectPart.cs` 3970-4027 at Pin10, reached from `LSLSystemAPI.cs`
+/// (`SceneObjectPart.cs` 3970-4025 at Pin10, reached from `LSLSystemAPI.cs`
 /// 7254-7263): the RGB of every face the argument names, each face's alpha
 /// left alone while the alpha is null. A face inside [0, sides) is created and
 /// written; ALL_SIDES writes every face that exists and the default texture's,
@@ -626,7 +671,7 @@ pub(crate) fn set_face_colour(entry: &mut TextureEntry, sides: i32, face: i32, c
 /// has one (the pin's null check; [`parsed_entry`] always answers an entry
 /// with a default); any other face writes nothing. Unlike `SetColor` this
 /// body sends no full update of its own — the entry's dirty flags are what
-/// `UpdateTextureEntry` (`SceneObjectPart.cs` 5390-5414) schedules.
+/// `UpdateTextureEntry` (`SceneObjectPart.cs` 5390-5413) schedules.
 pub(crate) fn set_face_alpha(entry: &mut TextureEntry, sides: i32, face: i32, alpha: f32) {
     let alpha = clamp_unit(alpha);
     if face >= 0 && face < sides {
