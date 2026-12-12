@@ -800,6 +800,10 @@ fn reply_text(value: &Field) -> String {
 mod tests {
     use super::*;
     use crate::config::RegionConfig;
+    // Only the refusing-store test names the store type; it is imported here
+    // rather than at the top of the file so a non-test build, which compiles
+    // this module out, does not see an unused import.
+    use ferroan_services::experience::ExperienceStore;
 
     fn remote_config(uri: &str) -> Config {
         Config::parse(&format!(
@@ -2054,5 +2058,155 @@ mod tests {
             "a document that parses to nothing is the same null"
         );
         task.abort();
+    }
+
+    /// The `ferroan_limit_hits_total` count for one limit id under the refuse
+    /// action, read from the registry [`ferroan_diag::refuse`] writes into and
+    /// [`ferroan_diag::metrics`] renders. Zero when the registry carries no
+    /// such row, which is its state before any call has crossed that bound.
+    ///
+    /// A caller compares two reads rather than asserting one value: the
+    /// registry is process-wide and every test in the binary shares it, so a
+    /// delta is the claim that survives a concurrent refusal, while an exact
+    /// count is not.
+    fn limit_refusals(limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        for line in ferroan_diag::metrics().lines() {
+            if let Some(count) = line.strip_prefix(&prefix) {
+                return count
+                    .trim()
+                    .parse()
+                    .unwrap_or_else(|error| panic!("the {limit} counter did not parse: {error}"));
+            }
+        }
+        0
+    }
+
+    /// The connector's one outside-input bound, the reply byte cap it hands
+    /// the HTTP client, and the limit id its refusal reports under. The doc on
+    /// [`ExperienceClientError::Http`] promises the report happens inside the
+    /// client before the connector sees the reply, and no other test in the
+    /// item answers a reply past the cap, so without this one neither the
+    /// bound nor `http.response-bytes` is pinned by a committed run.
+    ///
+    /// The body is not XML on purpose. The refusal is on the byte count, which
+    /// the client takes while it reads and before it parses, so a well-formed
+    /// oversized document would leave open which of the two refused it.
+    #[tokio::test]
+    async fn the_reply_bound_refuses_an_oversized_reply_under_its_limit_id() {
+        let (stub, port, task) = Stub::spawn().await;
+        let client = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
+            .await
+            .unwrap();
+        let agent = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
+
+        let before = limit_refusals("http.response-bytes");
+        stub.set_reply(&vec![b'x'; MAX_EXPERIENCE_REPLY + 1]);
+        let outcome = client.get_agent_experiences(agent).await;
+        let after = limit_refusals("http.response-bytes");
+
+        match outcome {
+            Err(ExperienceClientError::Http(HttpError::Limit { what, limit, got })) => {
+                assert_eq!(what, "reply", "the refusal names what crossed the cap");
+                assert_eq!(
+                    limit, MAX_EXPERIENCE_REPLY,
+                    "the cap that bound the read is the one this connector passes, \
+                     not the client's 50,000,000 default"
+                );
+                assert!(
+                    got > limit,
+                    "the observed size is past the cap: {got} against {limit}"
+                );
+            }
+            other => panic!("an oversized reply is refused, not answered: {other:?}"),
+        }
+        assert!(
+            after > before,
+            "the refusal reported itself under http.response-bytes: {before} before, \
+             {after} after"
+        );
+        task.abort();
+    }
+
+    /// The local-versus-remote difference both [`ExperienceClientError::Store`]'s
+    /// doc and the crate README state: C#'s local connector lets the store's
+    /// throw reach the caller, while the served service answers `Failure` over
+    /// HTTP and the remote connector folds that into `false`. The remote fold
+    /// is pinned by the write test above; nothing drove the local arm, so a
+    /// local read answering `Ok` over a failed store, or a remote arm answering
+    /// an error where the pin answers `false`, would have passed.
+    ///
+    /// The refusing store needs no MySQL server. The pin's Experience data
+    /// plugin is MySQL only and [`ExperienceStore`]'s backend check answers
+    /// `StoreError::Value("the Experience store is MySQL only")` for any other
+    /// pool, so every call refuses before any SQL runs — the seam
+    /// `crates/ferroan-services/tests/grid_estates_fuzz.rs` uses for its
+    /// Experience handler, and the reason this test is not env-gated the way
+    /// the round trip is.
+    #[tokio::test]
+    async fn the_local_connector_lets_a_store_failure_through_where_the_remote_folds_it() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q641-refusing-store");
+        let path = dir.path().join("refusing.db");
+        // A zero-byte file is an empty SQLite database. The store never
+        // reaches it: the refusal is on the backend, before any SQL.
+        std::fs::write(&path, []).unwrap();
+        let pool = ferroan_db::Pool::connect(
+            ferroan_db::Backend::Sqlite,
+            &format!("Data Source={};Version=3", path.display()),
+        )
+        .await
+        .unwrap();
+        let client = ExperienceClient {
+            source: Some(Source::Local(Local {
+                service: Arc::new(ExperienceService::new(ExperienceStore::new(pool))),
+            })),
+        };
+        assert!(
+            client.enabled(),
+            "a local connector over a loaded service is enabled, as the pin's is"
+        );
+
+        let agent = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
+        let experience = Uuid::parse_str("66666666-6666-4666-8666-666666666666").unwrap();
+
+        // The local read: the store's failure is the answer.
+        match client.fetch_experience_permissions(agent).await {
+            Err(ExperienceClientError::Store(error)) => assert!(
+                error.to_string().contains("MySQL only"),
+                "what refused is the store's own rule, not a transport: {error}"
+            ),
+            other => panic!("a local store failure is the error, not an answer: {other:?}"),
+        }
+        // The local write, the arm the README's sentence names.
+        assert!(
+            matches!(
+                client
+                    .update_experience_permissions(agent, experience, ExperiencePermission::Allowed)
+                    .await,
+                Err(ExperienceClientError::Store(_))
+            ),
+            "a local write lets its store failure through"
+        );
+
+        // The equivalent remote call folds the service's own failure document
+        // into `false` instead of answering an error.
+        let (stub, port, task) = Stub::spawn().await;
+        stub.set_reply(
+            b"<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Failure</result>\n</ServerResponse>",
+        );
+        let remote = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                remote
+                    .update_experience_permissions(agent, experience, ExperiencePermission::Allowed)
+                    .await,
+                Ok(false)
+            ),
+            "the remote connector folds the same failure into false"
+        );
+        task.abort();
+        drop(dir);
     }
 }
