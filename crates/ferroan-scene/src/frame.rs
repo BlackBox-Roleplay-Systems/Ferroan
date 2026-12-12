@@ -11408,6 +11408,7 @@ mod tests {
     mod cache_states;
     mod gltf_replay;
     mod health_damage;
+    mod ossl_info_replay;
     mod probes;
     mod scale_replay;
     mod stored_arrival;
