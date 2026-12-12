@@ -63,8 +63,9 @@ const TUPLE_SEPARATOR: char = '|';
 /// `OSPA_NAME_VALUE_SEPARATOR`.
 const NAME_VALUE_SEPARATOR: char = ' ';
 /// The null-reference message the pin's `ospa.StartsWith` throws for a null
-/// creator id.
-const NULL_REFERENCE: &str = "Object reference not set to an instance of an object.";
+/// creator id, and the one its `FindFoldersByPath` throws for a null root folder
+/// on the save path.
+pub(super) const NULL_REFERENCE: &str = "Object reference not set to an instance of an object.";
 /// The fixed parts of the pin's non-tuple warning (`OspResolver.cs` 129), which
 /// embeds the component and then the whole OSPA string. Splitting the text this
 /// way is what lets a warning be counted before it is formatted.
@@ -130,6 +131,14 @@ impl OspaNotices {
         self.spent = total;
         true
     }
+}
+
+/// `MakeOspa(firstName, lastName)`: the OSPA string the save writes into an
+/// item's `CreatorUUID` element. The two-argument overload the write request
+/// reaches; the one-argument overload that resolves an id to an account is
+/// [`resolve_ospa`]'s caller's business.
+pub(super) fn make_ospa(first: &str, last: &str) -> String {
+    format!("{PREFIX}{NAME_KEY}{PAIR_SEPARATOR}{first}{NAME_VALUE_SEPARATOR}{last}")
 }
 
 /// The byte length of the pin's non-tuple warning for these two texts: its

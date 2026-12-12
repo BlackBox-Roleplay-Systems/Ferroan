@@ -90,6 +90,18 @@ pub const IAR_CONTROL_BYTES: &str = "iar.control-bytes";
 pub const IAR_ITEM_BYTES: &str = "iar.item-bytes";
 /// The deferred-link buffer one IAR load retains.
 pub const IAR_LINK_BYTES: &str = "iar.link-bytes";
+/// The members one IAR save writes.
+pub const IAR_SAVE_MEMBERS: &str = "iar.save-members";
+/// One IAR save member path.
+pub const IAR_SAVE_PATH_BYTES: &str = "iar.save-path-bytes";
+/// One IAR save member body.
+pub const IAR_SAVE_MEMBER_BYTES: &str = "iar.save-member-bytes";
+/// The `archive.xml` control file one IAR save writes.
+pub const IAR_SAVE_CONTROL_BYTES: &str = "iar.save-control-bytes";
+/// The folder directory members one IAR save walk writes.
+pub const IAR_SAVE_FOLDERS: &str = "iar.save-folders";
+/// The item members one IAR save walk writes.
+pub const IAR_SAVE_ITEMS: &str = "iar.save-items";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";

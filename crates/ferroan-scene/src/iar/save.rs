@@ -1,0 +1,989 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/Avatar/Inventory/Archiver/InventoryArchiveWriteRequest.cs
+//     (Execute 350-497, SaveInvItem 168-264, SaveInvFolder 274-316,
+//      CreateArchiveFolderName 533-565, CreateArchiveItemName 547-580,
+//      CreateControlFile 587-623, SaveUsers 502-522 and its commented call
+//      463-464, the save-stream constructor 105-117)
+//   Source/OpenSim.Region.CoreModules/Avatar/Inventory/Archiver/InventoryArchiverModule.cs
+//     (HandleSaveInvConsoleCommand 433-497, ArchiveInventory 244-286,
+//      SaveInvConsoleCommandCompleted 500-525, DEFAULT_INV_BACKUP_FILENAME 59)
+//   Source/OpenSim.Framework.Serialization/External/UserInventoryItemSerializer.cs
+//     (Serialize 217-302)
+//   Source/OpenSim.Framework.Serialization/TarArchiveWriter.cs (WriteDir 56-63,
+//     WriteFile 70-97)
+//   Source/OpenSim.Framework.Serialization/ArchiveConstants.cs
+//     (CONTROL_FILE_PATH 40, INVENTORY_PATH 50, USERS_PATH 80,
+//      INVENTORY_NODE_NAME_COMPONENT_SEPARATOR 90)
+//   Source/OpenSim.Framework.Serialization/External/OspResolver.cs (MakeOspa 59-95)
+//   Source/OpenSim.Framework.Serialization/External/ExternalRepresentationUtils.cs
+//     (CalcCreatorData 391-394)
+//   Source/OpenSim.Framework/InventoryItemBase.cs (CreatorIdAsUuid 95-108)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! `save iar`: the inventory archive write of Q684 (row P5.68).
+//!
+//! [`save_iar_command`] runs the whole console command — the usage line, the
+//! `-home` warning, the user lookup and password check, [`save_iar`] and the
+//! saved event's log lines. [`save_iar`] is `InventoryArchiveWriteRequest.Execute`
+//! alone: it resolves the inventory path the way `Execute` 371–432 does, writes
+//! `archive.xml` first so a loader finds it as soon as it can, walks the folder
+//! tree writing one directory member per folder and one XML member per item, and
+//! closes the stream. [`save_iar_to_file`] wraps a file in the gzip container the
+//! pin's file constructor wraps it in.
+//!
+//! The version depends on one option: `--home` writes 1.2 and its absence 0.3
+//! (`CreateControlFile` 587–600). `--noassets` clears `SaveAssets`, which
+//! `assets_included` follows; the `assets/` members the gatherer would write are
+//! P5.68a's, and this row writes none either way. `SaveUsers` stays commented out
+//! at 463–464, so the archive carries no `userprofiles/` member and
+//! [`IarSaveReport`] never lists one.
+//!
+//! The option table is the handler's whole table, as the OAR save's is
+//! (`crates/ferroan-scene/src/oar/save_console.rs`): `parse_save_iar` fills every
+//! key the delegates fill and this row's writer reads `home`, `no_assets` and
+//! `verbose` alone. `skip_bad_assets`, `creators`, `exclude`, `exclude_folders`
+//! and `check_permissions` arrive parsed and unread; P5.68a (Q685) reads them,
+//! with the `--exclude` and `--excludefolders` skips at 170–186 and 278–291, the
+//! permission filter at 320–344, `--skipbadassets` and `--creators` in the item
+//! body, and the gatherer's members. `m_userUuids` (202) is not carried either:
+//! its only reader is the commented-out `SaveUsers`.
+//!
+//! The folder walk runs on an explicit stack, as the path analysis does, so a
+//! deep tree costs heap and not the Rust stack. The member count, one member
+//! path, one member body, the control file's text and the two walk counts are
+//! bounded before a header is written, under the six `iar.save-*` rows of
+//! `docs/LIMITS.md`; each carries the figure this crate's reader already
+//! enforces, so an archive Ferroan writes is one Ferroan reads back. The pin
+//! caps none of the six.
+//!
+//! The asset gatherer's three log lines are not this row's: `SaveInvItem`
+//! 232–253 logs one per item whose asset could not be fetched and `Execute`
+//! 468–477 logs the two summaries over the walk, and reproducing them needs the
+//! `AssetType` names, the gatherer's 170-entry skip table
+//! (`UuidGatherer.cs` 53–225) and an asset service to fail against. P5.68a (Q685)
+//! owns all three, as the row's "Filters and assets are P5.68a" says, and
+//! `save_replay.rs` names them as the one family this port does not write while
+//! requiring the count each recorded case's members imply.
+//!
+//! The gzip container is `flate2`'s, not .NET's `GZipStream`, so the compressed
+//! bytes are not the pin's. The tar stream inside is: `TarArchiveWriter`'s header
+//! fields are constants, and `the_iar_save_matches_the_pin10_fixture` compares
+//! the stream's own SHA-256 against the recorded one for every case that wrote an
+//! archive, as well as every member's path, type, size, body and digest.
+
+use std::fmt;
+use std::io::{self, Write};
+use std::path::Path;
+
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use uuid::Uuid;
+
+use ferroan_diag::{
+    IAR_SAVE_CONTROL_BYTES, IAR_SAVE_FOLDERS, IAR_SAVE_ITEMS, IAR_SAVE_MEMBER_BYTES,
+    IAR_SAVE_MEMBERS, IAR_SAVE_PATH_BYTES, Kind,
+};
+
+use super::ospa::{NULL_REFERENCE, make_ospa};
+use super::path::{
+    char_last_index_of, create_archive_folder_name, create_archive_item_name, find_folders_by_path,
+    find_item_by_path, truncate_at,
+};
+use super::save_console::IarSaveOptions;
+use super::save_console::{HOME_WARNING, SAVE_IAR_USAGE, SaveIarParse, parse_save_iar};
+use super::{
+    CONTROL_FILE_PATH, INVENTORY_PATH, IarAccounts, IarFolder, IarItem, IarSaveInventory, IarUser,
+    Notice, get_user_info,
+};
+use crate::oar::tar_writer::TarWriter;
+
+/// The control-file version `--home` writes (`CreateControlFile` 591–595).
+const HOME_MAJOR_VERSION: &str = "1";
+const HOME_MINOR_VERSION: &str = "2";
+/// The version a save without `--home` writes (596–600).
+const PLAIN_MAJOR_VERSION: &str = "0";
+const PLAIN_MINOR_VERSION: &str = "3";
+
+/// `Execute` 386's wildcard: a path component that is exactly this saves the
+/// folder's contents and not the folder.
+const STAR_WILDCARD: &str = "*";
+/// `InventoryFolderImpl.PATH_DELIMITER`.
+const PATH_DELIMITER: char = '/';
+
+/// The bounds, each the figure this crate's IAR reader already enforces. One row
+/// each in `docs/LIMITS.md`.
+const MAX_SAVE_MEMBERS: u64 = 262_144;
+const MAX_SAVE_PATH_BYTES: u64 = 1024;
+const MAX_SAVE_MEMBER_BYTES: u64 = 1_610_612_736;
+const MAX_SAVE_CONTROL_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_SAVE_FOLDERS: u64 = 65_536;
+const MAX_SAVE_ITEMS: u64 = 65_536;
+
+/// The route name the save's readouts carry, joining the load's `iar` ones.
+const ROUTE: &str = "iar";
+
+/// One member the save wrote, in the order it wrote them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IarSavedMember {
+    pub path: String,
+    pub kind: MemberKind,
+    pub body: Vec<u8>,
+}
+
+/// The tar type flag a member carries, which `WriteFile` derives from the path's
+/// last character rather than from what the member is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemberKind {
+    /// `archive.xml`, written first so a loader sees it first.
+    Control,
+    /// A folder's directory entry: the path ends in `/`, the flag is `5`, and
+    /// `WriteDir` gives it an empty body.
+    Directory,
+    /// An item's XML member.
+    Item,
+}
+
+/// The `OnInventoryArchiveSaved` event the console-level module fires.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveOutcome {
+    pub succeeded: bool,
+    /// `CountItems`, or 0 on the failed event.
+    pub save_count: i32,
+    /// `CountFiltered`, or 0 on the failed event. Nothing this row writes is
+    /// filtered, so this stays 0 until P5.68a adds the filters.
+    pub filter_count: i32,
+    /// The caught exception's message.
+    pub exception: Option<String>,
+}
+
+/// What one run produced.
+#[derive(Clone, Debug, Default)]
+pub struct IarSaveReport {
+    pub notices: Vec<Notice>,
+    /// `None` when no event can fire: the line did not parse, the user was not
+    /// found, or the request-level [`save_iar`] ran without a module.
+    pub outcome: Option<SaveOutcome>,
+    /// Every member written, in order. Empty when nothing was written.
+    pub members: Vec<IarSavedMember>,
+    /// The `archive.xml` text, which is the first member written.
+    pub control_file: String,
+    /// `CountItems`, the number the saved event reports.
+    pub items: i32,
+    /// The `OptionException` text when the line did not parse.
+    pub option_exception: Option<String>,
+}
+
+/// Why a save did not write an archive.
+#[derive(Debug)]
+pub enum IarSaveError {
+    /// The member count passed `iar.save-members`.
+    Members { observed: u64 },
+    /// A member path passed `iar.save-path-bytes`.
+    PathBytes { observed: u64 },
+    /// A member body passed `iar.save-member-bytes`.
+    MemberBytes { observed: u64 },
+    /// The `archive.xml` control file passed `iar.save-control-bytes`.
+    ControlBytes { observed: u64 },
+    /// The folder walk passed `iar.save-folders`.
+    Folders { observed: u64 },
+    /// The item walk passed `iar.save-items`.
+    Items { observed: u64 },
+    /// The inventory path named neither a folder nor an item, which is the pin's
+    /// `InventoryArchiverException` at 423–432.
+    PathNotFound { inv_path: String },
+    /// The user has no root folder at all, so the pin's path resolution
+    /// dereferences the null `rootFolder` it was handed and throws a
+    /// `NullReferenceException` the handler does not catch.
+    NullRootFolder,
+    /// The file or the stream failed.
+    Io(io::Error),
+}
+
+impl fmt::Display for IarSaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Members { observed } => {
+                write!(f, "iar limit {IAR_SAVE_MEMBERS}: {observed} members")
+            }
+            Self::PathBytes { observed } => {
+                write!(f, "iar limit {IAR_SAVE_PATH_BYTES}: {observed} path bytes")
+            }
+            Self::MemberBytes { observed } => {
+                write!(
+                    f,
+                    "iar limit {IAR_SAVE_MEMBER_BYTES}: {observed} body bytes"
+                )
+            }
+            Self::ControlBytes { observed } => write!(
+                f,
+                "iar limit {IAR_SAVE_CONTROL_BYTES}: {observed} control-file bytes"
+            ),
+            Self::Folders { observed } => {
+                write!(f, "iar limit {IAR_SAVE_FOLDERS}: {observed} folders")
+            }
+            Self::Items { observed } => {
+                write!(f, "iar limit {IAR_SAVE_ITEMS}: {observed} items")
+            }
+            Self::PathNotFound { inv_path } => {
+                write!(f, "Aborted save.  Could not find inventory path {inv_path}")
+            }
+            Self::NullRootFolder => write!(f, "{NULL_REFERENCE}"),
+            Self::Io(error) => write!(f, "save iar: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for IarSaveError {}
+
+impl From<io::Error> for IarSaveError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// `InventoryArchiveWriteRequest.Execute` over the stream the caller supplies:
+/// the path resolution, the control file, the folder walk and the item members.
+/// `out` is the stream the tar members are written to; the gzip container is the
+/// caller's, as it is the pin's (`InventoryArchiveWriteRequest` 105–117 wraps the
+/// file it is given, and the load reads through a `GZipStream`).
+pub fn save_iar<W: Write>(
+    out: W,
+    options: &IarSaveOptions,
+    user: &IarUser,
+    inv_path: &str,
+    inventory: &mut impl IarSaveInventory,
+) -> Result<IarSaveReport, IarSaveError> {
+    let mut notices = Vec::new();
+    let save_assets = !options.no_assets;
+
+    // 373–402: the root folder, the path's components, the trailing wildcard and
+    // the rebuilt path.
+    let root = inventory.get_root_folder(user.id);
+    let components: Vec<&str> = inv_path
+        .split(PATH_DELIMITER)
+        .filter(|component| !component.is_empty())
+        .collect();
+    let mut max_index = isize::try_from(components.len()).unwrap_or(isize::MAX) - 1;
+    let mut save_folder_contents_only = false;
+    if max_index >= 0 && components[max_index as usize] == STAR_WILDCARD {
+        save_folder_contents_only = true;
+        max_index -= 1;
+    } else if max_index == -1 {
+        save_folder_contents_only = true;
+    }
+    let mut built = String::new();
+    if max_index >= 0 {
+        for component in &components[..=max_index as usize] {
+            built.push_str(component);
+            built.push(PATH_DELIMITER);
+        }
+    }
+
+    // 406–432: the target folder, then the target item, then the refusal.
+    let mut search_path = String::new();
+    let target_folder: Option<IarFolder>;
+    let target_item: Option<IarItem>;
+    match root {
+        // 406–421 with a null root. A path that is only delimiters rebuilds to
+        // nothing, so 407 hands the null back as the folder and 421's item
+        // lookup dereferences it at `InventoryArchiveUtils.cs` 326; a real path
+        // reaches `FindFoldersByPath`, which reads `startFolder.Owner` at 200,
+        // or returns the null it was given at 176–179 and so lands on 326 all
+        // the same. Either way the pin throws a `NullReferenceException` out of
+        // the handler, which catches only `InventoryArchiverException`, after
+        // the "Saving archive" line and before any member is written. The
+        // constructor's `FileMode.Create` has already left an empty file behind.
+        // Ferroan reports the same failure as a structured error.
+        None => return Err(IarSaveError::NullRootFolder),
+        Some(folder_root) => {
+            if built.is_empty() {
+                target_folder = Some(folder_root);
+                target_item = None;
+            } else {
+                search_path = truncate_at(&built, char_last_index_of(&built, "/"));
+                let found = find_folders_by_path(inventory, folder_root.clone(), &search_path)
+                    .into_iter()
+                    .next();
+                // 420–421: the path may point to an item instead.
+                target_item = if found.is_none() {
+                    find_item_by_path(inventory, folder_root, &search_path)
+                } else {
+                    None
+                };
+                target_folder = found;
+            }
+        }
+    }
+    if target_folder.is_none() && target_item.is_none() {
+        return Err(IarSaveError::PathNotFound {
+            inv_path: search_path.clone(),
+        });
+    }
+
+    // 434–441: the writer, then the control file, which has to be first so a
+    // later loader sees it first.
+    notices.push(Notice::information(
+        "[INVENTORY ARCHIVER]: Adding control file to archive.",
+    ));
+    let control_file = create_control_file(save_assets, options.home.is_some(), &mut notices)?;
+    let mut writer = Writer {
+        tar: TarWriter::new(out),
+        inventory,
+        options,
+        notices,
+        written: Vec::new(),
+        folders: 0,
+        items: 0,
+    };
+    write_member(
+        &mut writer.tar,
+        &mut writer.written,
+        CONTROL_FILE_PATH,
+        MemberKind::Control,
+        control_file.as_bytes(),
+    )?;
+
+    // 443–461: the walk, or the single item the path named.
+    let shown = if search_path.is_empty() {
+        PATH_DELIMITER.to_string()
+    } else {
+        search_path.clone()
+    };
+    match (target_folder, target_item) {
+        (Some(folder), _) => {
+            writer.notices.push(Notice::debug(format!(
+                "[INVENTORY ARCHIVER]: Found folder {0} {1} at {2}",
+                folder.name, folder.id, shown
+            )));
+            walk(
+                &mut writer,
+                folder,
+                INVENTORY_PATH,
+                !save_folder_contents_only,
+            )?;
+        }
+        (None, Some(item)) => {
+            writer.notices.push(Notice::debug(format!(
+                "[INVENTORY ARCHIVER]: Found item {0} {1} at {2}",
+                item.name, item.id, shown
+            )));
+            write_item(&mut writer, &item, INVENTORY_PATH)?;
+        }
+        _ => unreachable!("the refusal above covers this"),
+    }
+
+    // 463–464: `SaveUsers()` stays commented out, so the archive carries no
+    // `userprofiles/` member and `m_userUuids` has no reader.
+
+    // 466–490: the assets. P5.68a (Q685) owns the gatherer, the `assets/`
+    // members and the three lines this block logs — the per-item
+    // `[INVENTORY ARCHIVER Warning]` from `SaveInvItem` 232–253 and the two
+    // `Debug` summaries here. The fixture records all three for every case that
+    // saves an item with assets on, and `crates/ferroan-scene/src/iar/
+    // save_replay.rs` names them as the one family this row does not reproduce;
+    // reproducing them needs the `AssetType` names, the gatherer's skip table and
+    // an asset service, none of which this row has. The only line the branch
+    // leaves is the one the `--noassets` half logs.
+    if !save_assets {
+        writer.notices.push(Notice::debug(
+            "[INVENTORY ARCHIVER]: Not saving assets since --noassets was specified",
+        ));
+    }
+
+    writer.tar.close()?;
+    let Writer {
+        notices,
+        written,
+        items,
+        ..
+    } = writer;
+    Ok(IarSaveReport {
+        notices,
+        outcome: None,
+        members: written,
+        control_file,
+        items: i32::try_from(items).unwrap_or(i32::MAX),
+        option_exception: None,
+    })
+}
+
+/// `HandleSaveInvConsoleCommand` through `ArchiveInventory`, `GetUserInfo` and
+/// `SaveInvConsoleCommandCompleted`: the whole `save iar` command, over the
+/// stream the caller supplies. The pin's file constructor is the caller's layer,
+/// as it is for the load (Q683).
+///
+/// A path that resolved to nothing fires the saved event and then throws, and
+/// this reports both: the failure line and the event in [`IarSaveReport`], with
+/// `Ok`. What escapes the handler without an event — the null-root dereference
+/// and Ferroan's own bound refusals — is the `Err`.
+pub fn save_iar_command<W: Write>(
+    args: &[&str],
+    out: W,
+    inventory: &mut impl IarSaveInventory,
+    accounts: &mut impl IarAccounts,
+) -> Result<IarSaveReport, IarSaveError> {
+    let mut notices = Vec::new();
+    let command = match parse_save_iar(args) {
+        SaveIarParse::Ready(command) => command,
+        SaveIarParse::Usage { .. } => {
+            notices.push(Notice::error(SAVE_IAR_USAGE));
+            return Ok(IarSaveReport {
+                notices,
+                ..Default::default()
+            });
+        }
+        SaveIarParse::Option { message } => {
+            // The pin lets the `OptionException` leave the handler.
+            return Ok(IarSaveReport {
+                notices,
+                option_exception: Some(message),
+                ..Default::default()
+            });
+        }
+    };
+    if command.options.home.is_some() {
+        notices.push(Notice::warning(HOME_WARNING));
+    }
+    notices.push(Notice::information(format!(
+        "[INVENTORY ARCHIVER]: Saving archive {0} using inventory path {1} for {2} {3}",
+        command.save_path, command.inv_path, command.first, command.last
+    )));
+    let Some(user) = get_user_info(
+        &command.first,
+        &command.last,
+        &command.password,
+        accounts,
+        &mut notices,
+    ) else {
+        // The handler's own path overload has no else branch, as the load's
+        // does not either: a failed lookup leaves no line of its own.
+        return Ok(IarSaveReport {
+            notices,
+            ..Default::default()
+        });
+    };
+    let report = match save_iar(out, &command.options, &user, &command.inv_path, inventory) {
+        Ok(report) => report,
+        // 423–432: the event fires before the throw, so the handler's failure
+        // line is logged and the exception's message is the event's.
+        Err(IarSaveError::PathNotFound { inv_path }) => {
+            let message = format!("Aborted save.  Could not find inventory path {inv_path}");
+            notices.push(Notice::error(format!(
+                "[INVENTORY ARCHIVER]: Archive save for {0} {1} failed - {2}",
+                user.first, user.last, message
+            )));
+            // 490–493: the handler's own catch logs the exception's message a
+            // second time, after the event has run.
+            notices.push(Notice::error(format!("[INVENTORY ARCHIVER]: {message}")));
+            return Ok(IarSaveReport {
+                notices,
+                outcome: Some(SaveOutcome {
+                    succeeded: false,
+                    save_count: 0,
+                    filter_count: 0,
+                    exception: Some(message),
+                }),
+                ..Default::default()
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    // The request's own lines sit between the handler's two: the "Saving archive"
+    // line is already in `notices` and the completion line goes on after them.
+    // They are appended rather than left in `report`, which a struct update would
+    // then replace wholesale.
+    let mut report = report;
+    notices.append(&mut report.notices);
+    let items = report.items;
+    let outcome = SaveOutcome {
+        succeeded: true,
+        save_count: items,
+        // Nothing this row writes is filtered, so the count stays 0 and the
+        // first of the two success lines is the one the handler logs.
+        filter_count: 0,
+        exception: None,
+    };
+    // `SaveInvConsoleCommandCompleted` 500–525: the stored account's names, as
+    // the load's completion lines carry them.
+    if outcome.filter_count == 0 {
+        notices.push(Notice::information(format!(
+            "[INVENTORY ARCHIVER]: Saved archive with {0} items for {1} {2}",
+            items, user.first, user.last
+        )));
+    } else {
+        notices.push(Notice::information(format!(
+            "[INVENTORY ARCHIVER]: Saved archive with {0} items for {1} {2}. Skipped {3} items due to exclude and/or perm switches",
+            items, user.first, user.last, outcome.filter_count
+        )));
+    }
+    Ok(IarSaveReport {
+        notices,
+        outcome: Some(outcome),
+        members: report.members,
+        control_file: report.control_file,
+        items: report.items,
+        option_exception: report.option_exception,
+    })
+}
+
+/// `save iar`'s file form: the path the pin's file constructor opens with
+/// `FileMode.Create`, wrapped in the gzip container the load reads through.
+///
+/// An existing file is truncated, as the pin's is: the overwrite check at
+/// `InventoryArchiverModule.cs` 248–249 is commented out.
+pub fn save_iar_to_file(
+    path: impl AsRef<Path>,
+    options: &IarSaveOptions,
+    user: &IarUser,
+    inv_path: &str,
+    inventory: &mut impl IarSaveInventory,
+) -> Result<IarSaveReport, IarSaveError> {
+    let mut file = std::fs::File::create(path)?;
+    let report = {
+        let mut encoder = GzEncoder::new(&mut file, Compression::default());
+        save_iar(&mut encoder, options, user, inv_path, inventory)
+    };
+    // `Execute`'s catch closes the save stream and rethrows, so the container is
+    // finished even when no member was written. A `GZipStream` that never saw a
+    // byte writes none of itself, though: the fixture's `missing-path` and
+    // `no-root-folder` cases each leave a zero-length file behind, and it is the
+    // constructor's `FileMode.Create` that put it there. flate2 writes its header
+    // on the first write and again when the encoder is dropped, so those two
+    // errors — the only ones the pin reaches before its first member — are the
+    // two whose file goes back to empty. Any other error leaves whatever the
+    // container had reached, which is what the pin's close leaves too. The tar
+    // itself is never closed on a failure path: `m_archiveWriter` is not, and its
+    // two end blocks are missing from what the pin leaves behind.
+    if matches!(
+        &report,
+        Err(IarSaveError::PathNotFound { .. } | IarSaveError::NullRootFolder)
+    ) {
+        file.set_len(0)?;
+    }
+    report
+}
+
+/// The seven values the walk's three functions all need, bundled: the stream the
+/// members go to, the inventory they are read from, the options that choose the
+/// elements, the log and the member list both fill, and the two counters the
+/// bounds charge against. `SaveInvFolder` and `SaveInvItem` reach the same seven
+/// through the request's own fields.
+struct Writer<'a, W: Write, I: IarSaveInventory> {
+    tar: TarWriter<W>,
+    inventory: &'a mut I,
+    options: &'a IarSaveOptions,
+    notices: Vec<Notice>,
+    written: Vec<IarSavedMember>,
+    folders: u64,
+    items: u64,
+}
+
+/// One folder's directory member and its contents: the child folders first, each
+/// in full, then the folder's own items, as `SaveInvFolder` 296–315 orders them.
+///
+/// The recursion runs on an explicit stack, so a deep tree costs heap and not the
+/// Rust stack. Every level is charged against `iar.save-folders` before its
+/// member is written, which is also what bounds the stack's depth.
+fn walk<W: Write, I: IarSaveInventory>(
+    writer: &mut Writer<'_, W, I>,
+    start: IarFolder,
+    start_path: &str,
+    save_start_itself: bool,
+) -> Result<(), IarSaveError> {
+    let mut stack: Vec<Level> = Vec::new();
+    let mut level = open_level(writer, start, start_path, save_start_itself)?;
+    loop {
+        if level.folder_next < level.children.len() {
+            let child = level.children[level.folder_next].clone();
+            level.folder_next += 1;
+            // 305–308: the child is handed this level's *extended* path and adds
+            // its own directory name to it, so the walk never appends twice.
+            let path = level.path.clone();
+            stack.push(level);
+            level = open_level(writer, child, &path, true)?;
+            continue;
+        }
+        while level.item_next < level.items.len() {
+            let item = level.items[level.item_next].clone();
+            level.item_next += 1;
+            write_item(writer, &item, &level.path)?;
+        }
+        match stack.pop() {
+            Some(parent) => level = parent,
+            None => return Ok(()),
+        }
+    }
+}
+
+/// One level of [`walk`]: the folder whose contents were read, the member path
+/// its children and items go under, and how far the two lists were walked.
+struct Level {
+    path: String,
+    children: Vec<IarFolder>,
+    items: Vec<IarItem>,
+    folder_next: usize,
+    item_next: usize,
+}
+
+/// `SaveInvFolder`'s own half for one folder: the count charge, the directory
+/// member when the folder itself is saved, and its contents read.
+fn open_level<W: Write, I: IarSaveInventory>(
+    writer: &mut Writer<'_, W, I>,
+    folder: IarFolder,
+    path: &str,
+    save_itself: bool,
+) -> Result<Level, IarSaveError> {
+    if writer.options.verbose {
+        // 293–294: the line the walk logs for every folder it reaches, whether or
+        // not the folder itself becomes a member.
+        writer.notices.push(Notice::information(format!(
+            "[INVENTORY ARCHIVER]: Saving folder {0}",
+            folder.name
+        )));
+    }
+    writer.folders += 1;
+    if writer.folders > MAX_SAVE_FOLDERS {
+        refuse(IAR_SAVE_FOLDERS, MAX_SAVE_FOLDERS, writer.folders);
+        return Err(IarSaveError::Folders {
+            observed: writer.folders,
+        });
+    }
+    let mut level_path = path.to_owned();
+    if save_itself {
+        level_path.push_str(&create_archive_folder_name(&folder.name, folder.id));
+        write_member(
+            &mut writer.tar,
+            &mut writer.written,
+            &level_path,
+            MemberKind::Directory,
+            &[],
+        )?;
+    }
+    let content = writer.inventory.get_folder_content(folder.owner, folder.id);
+    Ok(Level {
+        path: level_path,
+        children: content.folders,
+        items: content.items,
+        folder_next: 0,
+        item_next: 0,
+    })
+}
+
+/// `SaveInvItem` 256–263 minus the two checks P5.68a owns: the verbose line, the
+/// member name, the serialized body and the item count.
+fn write_item<W: Write, I: IarSaveInventory>(
+    writer: &mut Writer<'_, W, I>,
+    item: &IarItem,
+    path: &str,
+) -> Result<(), IarSaveError> {
+    if writer.options.verbose {
+        // 256–258: the line the walk logs for every item it saves.
+        writer.notices.push(Notice::information(format!(
+            "[INVENTORY ARCHIVER]: Saving item {0} {1} (asset UUID {2})",
+            item.id, item.name, item.asset_id
+        )));
+    }
+    writer.items += 1;
+    if writer.items > MAX_SAVE_ITEMS {
+        refuse(IAR_SAVE_ITEMS, MAX_SAVE_ITEMS, writer.items);
+        return Err(IarSaveError::Items {
+            observed: writer.items,
+        });
+    }
+    let body = serialize_item(item, writer.options, writer.inventory)?;
+    let name = create_archive_item_name(&item.name, item.id);
+    let member_path = format!("{path}{name}");
+    write_member(
+        &mut writer.tar,
+        &mut writer.written,
+        &member_path,
+        MemberKind::Item,
+        body.as_bytes(),
+    )?;
+    Ok(())
+}
+
+/// One member: the three bounds before the header, then the header and body.
+fn write_member<W: Write>(
+    tar: &mut TarWriter<W>,
+    written: &mut Vec<IarSavedMember>,
+    path: &str,
+    kind: MemberKind,
+    body: &[u8],
+) -> Result<(), IarSaveError> {
+    let count = written.len() as u64 + 1;
+    if count > MAX_SAVE_MEMBERS {
+        refuse(IAR_SAVE_MEMBERS, MAX_SAVE_MEMBERS, count);
+        return Err(IarSaveError::Members { observed: count });
+    }
+    let bytes = path.len() as u64;
+    if bytes > MAX_SAVE_PATH_BYTES {
+        refuse(IAR_SAVE_PATH_BYTES, MAX_SAVE_PATH_BYTES, bytes);
+        return Err(IarSaveError::PathBytes { observed: bytes });
+    }
+    let observed = body.len() as u64;
+    if observed > MAX_SAVE_MEMBER_BYTES {
+        refuse(IAR_SAVE_MEMBER_BYTES, MAX_SAVE_MEMBER_BYTES, observed);
+        return Err(IarSaveError::MemberBytes { observed });
+    }
+    // `WriteDir` appends the `/` a directory path needs and writes an empty
+    // member; `WriteFile` alone would give the same bytes, because
+    // `CreateArchiveFolderName` already ends the path in `/`.
+    if kind == MemberKind::Directory {
+        tar.write_dir(path)?;
+    } else {
+        tar.write_file(path, body)?;
+    }
+    written.push(IarSavedMember {
+        path: path.to_owned(),
+        kind,
+        body: body.to_vec(),
+    });
+    Ok(())
+}
+
+/// `CreateControlFile` 587–623: the two version attributes and
+/// `assets_included`, written by an `XmlTextWriter` over a `StringWriter` with
+/// `Formatting.Indented`. The declaration says `utf-16` because that is the
+/// encoding `XmlTextWriter` names for a `StringWriter`, while the bytes the tar
+/// member carries are UTF-8 (`TarArchiveWriter.WriteFile` 70–73).
+pub(super) fn create_control_file(
+    save_assets: bool,
+    home: bool,
+    notices: &mut Vec<Notice>,
+) -> Result<String, IarSaveError> {
+    let (major, minor) = if home {
+        (HOME_MAJOR_VERSION, HOME_MINOR_VERSION)
+    } else {
+        (PLAIN_MAJOR_VERSION, PLAIN_MINOR_VERSION)
+    };
+    // 602: the version the control file is about to carry, logged before the
+    // writer exists.
+    notices.push(Notice::information(format!(
+        "[INVENTORY ARCHIVER]: Creating version {major}.{minor} IAR"
+    )));
+    let mut out = String::new();
+    xml_start(&mut out)?;
+    // `<archive` at the document's own level, so no indent.
+    let head = format!("<archive major_version=\"{major}\" minor_version=\"{minor}\">\n");
+    room(&out, 0, head.len() as u64)?;
+    out.push_str(&head);
+    xml_element(&mut out, 1, "assets_included", cs_bool(save_assets))?;
+    room(&out, 0, "</archive>".len() as u64)?;
+    out.push_str("</archive>");
+    Ok(out)
+}
+
+/// `UserInventoryItemSerializer.Serialize` 217–302: the nineteen fixed elements
+/// in the writer's order, then the creator tail the options choose.
+///
+/// `GroupPermissions` and `ExperienceID` are not elements: the writer never names
+/// them, so a column the deserializer reads is a column the save does not write.
+/// `CreatorUUID` is the OSPA the creator's account resolves to, and a creator
+/// with no account resolves to nothing at all, which is what the pin writes.
+fn serialize_item(
+    item: &IarItem,
+    options: &IarSaveOptions,
+    inventory: &mut impl IarSaveInventory,
+) -> Result<String, IarSaveError> {
+    let creator = creator_id_as_uuid(item);
+    let mut out = String::new();
+    xml_start(&mut out)?;
+    room(&out, 0, "<InventoryItem>\n".len() as u64)?;
+    out.push_str("<InventoryItem>\n");
+    xml_element(&mut out, 1, "Name", &item.name)?;
+    xml_element(&mut out, 1, "ID", &item.id.to_string())?;
+    xml_element(&mut out, 1, "InvType", &item.inv_type.to_string())?;
+    // `WriteString(null)` between the start and end elements leaves the writer
+    // to close it on its own: the fixture's `unknown-creator` case records
+    // `<CreatorUUID />`, not an empty pair of tags.
+    match ospa_for(creator, inventory) {
+        Some(ospa) => xml_element(&mut out, 1, "CreatorUUID", &ospa)?,
+        None => xml_empty(&mut out, 1, "CreatorUUID")?,
+    }
+    xml_element(&mut out, 1, "CreationDate", &item.creation_date.to_string())?;
+    xml_element(&mut out, 1, "Owner", &item.owner.to_string())?;
+    xml_element(&mut out, 1, "Description", &item.description)?;
+    xml_element(&mut out, 1, "AssetType", &item.asset_type.to_string())?;
+    xml_element(&mut out, 1, "AssetID", &item.asset_id.to_string())?;
+    xml_element(&mut out, 1, "SaleType", &item.sale_type.to_string())?;
+    xml_element(&mut out, 1, "SalePrice", &item.sale_price.to_string())?;
+    // The five `uint` fields print the unsigned decimal, which is what TB305
+    // records the pin's own readers then refuse above Int32.MaxValue.
+    xml_element(
+        &mut out,
+        1,
+        "BasePermissions",
+        &item.base_permissions.to_string(),
+    )?;
+    xml_element(
+        &mut out,
+        1,
+        "CurrentPermissions",
+        &item.current_permissions.to_string(),
+    )?;
+    xml_element(
+        &mut out,
+        1,
+        "EveryOnePermissions",
+        &item.everyone_permissions.to_string(),
+    )?;
+    xml_element(
+        &mut out,
+        1,
+        "NextPermissions",
+        &item.next_permissions.to_string(),
+    )?;
+    xml_element(&mut out, 1, "Flags", &item.flags.to_string())?;
+    xml_element(&mut out, 1, "GroupID", &item.group_id.to_string())?;
+    xml_element(&mut out, 1, "GroupOwned", cs_bool(item.group_owned))?;
+    creator_tail(&mut out, item, creator, options, inventory)?;
+    room(&out, 0, "</InventoryItem>".len() as u64)?;
+    out.push_str("</InventoryItem>");
+    Ok(out)
+}
+
+/// `Serialize` 280–294: the `--creators` branch is P5.68a's, and the `--home`
+/// branch this row writes. Neither runs without its option, so an archive saved
+/// with the default options carries neither element.
+fn creator_tail(
+    out: &mut String,
+    item: &IarItem,
+    creator: Uuid,
+    options: &IarSaveOptions,
+    inventory: &mut impl IarSaveInventory,
+) -> Result<(), IarSaveError> {
+    let Some(home) = options.home.as_deref() else {
+        return Ok(());
+    };
+    if let Some(account) = inventory.get_account(creator) {
+        let name = format!("{} {}", account.first, account.last);
+        // `CalcCreatorData(homeURL, uuid, name)` is `homeURL + "/" + uuid + ";" +
+        // name`, the three-argument overload the serializer reaches.
+        let data = format!("{home}/{creator};{name}");
+        xml_element(out, 1, "CreatorData", &data)?;
+    }
+    match item.creator_id.as_deref() {
+        Some(id) => xml_element(out, 1, "CreatorID", id)?,
+        // `WriteElementString` over a null value writes the element with no
+        // content, which is the `<name />` form the writer's indented formatting
+        // gives an empty element.
+        None => xml_empty(out, 1, "CreatorID")?,
+    }
+    Ok(())
+}
+
+/// `OspResolver.MakeOspa(userId, userService)` 59–79: the account's OSPA when
+/// the account exists, and nothing when it does not.
+fn ospa_for(creator: Uuid, inventory: &mut impl IarSaveInventory) -> Option<String> {
+    match inventory.get_account(creator) {
+        Some(account) => Some(make_ospa(&account.first, &account.last)),
+        None => None,
+    }
+}
+
+/// `InventoryItemBase.CreatorIdAsUuid` 95–108: the creator string parsed as the
+/// pin's `UUID.TryParse`, and the zero id when it does not parse or is absent.
+fn creator_id_as_uuid(item: &IarItem) -> Uuid {
+    match item.creator_id.as_deref() {
+        None => Uuid::nil(),
+        Some(id) => crate::omv_uuid(id),
+    }
+}
+
+/// `WriteStartDocument`: the declaration and its line feed.
+fn xml_start(out: &mut String) -> Result<(), IarSaveError> {
+    const DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"utf-16\"?>\n";
+    room(out, 0, DECLARATION.len() as u64)?;
+    out.push_str(DECLARATION);
+    Ok(())
+}
+
+/// `WriteElementString(name, text)` at `depth`: the escaped text between the
+/// tags, on one indented line.
+fn xml_element(out: &mut String, depth: u32, name: &str, text: &str) -> Result<(), IarSaveError> {
+    let escaped = escape_text(text);
+    // `<`, the name, `>`, the text, `</`, the name, `>` and the line feed.
+    room(out, depth, 2 * name.len() as u64 + escaped.len() as u64 + 6)?;
+    indent(out, depth);
+    out.push_str(&format!("<{name}>{escaped}</{name}>\n"));
+    Ok(())
+}
+
+/// `WriteElementString(name, null)`: the element with no content.
+fn xml_empty(out: &mut String, depth: u32, name: &str) -> Result<(), IarSaveError> {
+    // `<`, the name, ` />` and the line feed.
+    room(out, depth, name.len() as u64 + 5)?;
+    indent(out, depth);
+    out.push_str(&format!("<{name} />\n"));
+    Ok(())
+}
+
+/// A C# `bool` as `XmlTextWriter` writes it: `ToString` on a `Boolean` capitalises,
+/// where Rust's `Display` for `bool` does not.
+fn cs_bool(value: bool) -> &'static str {
+    if value { "True" } else { "False" }
+}
+
+/// The text `XmlTextWriter` escapes in element content: `&`, `<` and `>`.
+fn escape_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// The room check every append goes through, counting the indent the append adds
+/// beside its own text. `iar.save-control-bytes` bounds the control file and the
+/// item body alike, because both are written as one member body.
+fn room(out: &str, depth: u32, added: u64) -> Result<(), IarSaveError> {
+    let observed = out.len() as u64 + u64::from(depth) * 2 + added;
+    if observed > MAX_SAVE_CONTROL_BYTES {
+        refuse(IAR_SAVE_CONTROL_BYTES, MAX_SAVE_CONTROL_BYTES, observed);
+        return Err(IarSaveError::ControlBytes { observed });
+    }
+    Ok(())
+}
+
+fn indent(out: &mut String, depth: u32) {
+    for _ in 0..depth {
+        out.push_str("  ");
+    }
+}
+
+fn refuse(id: &'static str, limit: u64, observed: u64) {
+    ferroan_diag::refuse(id, Kind::Hard, limit, observed, ROUTE);
+}
