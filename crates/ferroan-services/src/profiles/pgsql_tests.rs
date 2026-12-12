@@ -59,7 +59,7 @@ use super::model::{
     UserAppData, UserClassifiedAdd, UserPreferences, UserProfileNotes, UserProfilePick,
     UserProfileProperties,
 };
-use super::store::{MAX_ROW_TEXT_BYTES, ProfilesStore, StoreError};
+use super::store::{MAX_LIST_BYTES, MAX_LIST_ROWS, MAX_ROW_TEXT_BYTES, ProfilesStore, StoreError};
 use super::store_pgsql::{APP_DATA_UUID_PARAMETER_FAILURE, PREFERENCE_MISS_FAILURE};
 use super::tests::{bounds, refuse_count, uuid};
 
@@ -173,6 +173,25 @@ const B_PICK_OK: &str = "534c0000-0000-4000-8000-0000000000b7";
 const B_PROFILE: &str = "534c0000-0000-4000-8000-0000000000b8";
 const B_PROFILE_OK: &str = "534c0000-0000-4000-8000-0000000000b9";
 
+/// The list-bounds phase's eight creators: one per bound per table, so no case
+/// meets a row another seeded and the cleanup takes all eight with the family.
+const LB_ROWS: &str = "534c0000-0000-4000-8000-0000000000c1";
+const LB_ROWS_OVER: &str = "534c0000-0000-4000-8000-0000000000c2";
+const LB_BYTES: &str = "534c0000-0000-4000-8000-0000000000c3";
+const LB_BYTES_OVER: &str = "534c0000-0000-4000-8000-0000000000c4";
+const LB_PICKS: &str = "534c0000-0000-4000-8000-0000000000c5";
+const LB_PICKS_OVER: &str = "534c0000-0000-4000-8000-0000000000c6";
+const LB_PICK_BYTES: &str = "534c0000-0000-4000-8000-0000000000c7";
+const LB_PICK_BYTES_OVER: &str = "534c0000-0000-4000-8000-0000000000c8";
+
+/// Where each list-bounds case's row uuids start. The twelve hex digits of the
+/// last group are `lpad(to_hex(base + n), 12, '0')`, and every base is far above
+/// the `b1`-`c8` the constants above occupy, so no generated uuid collides with a
+/// hand-written one in either family.
+fn lb_base(case: usize) -> i64 {
+    1_048_576 * (case as i64 + 1)
+}
+
 /// PostgreSQL's `text` is unbounded where its `varchar(n)` is not, so
 /// `profiles.row-bytes` is reachable one row at a time on this backend and only
 /// here: the four reads that decode a `text` column are the ones it reaches.
@@ -180,6 +199,17 @@ const B_PROFILE_OK: &str = "534c0000-0000-4000-8000-0000000000b9";
 /// `store.rs` — a seed sized from the constant it checks cannot see the constant
 /// move, which is how the SQLite byte bound's mutation stayed green.
 const DOCUMENTED_MAX_ROW_TEXT_BYTES: usize = 1024 * 1024;
+
+/// The two list bounds as `docs/LIMITS.md` publishes them, written out rather
+/// than taken from `store.rs`, for the reason the row-bytes constant above gives:
+/// a seed sized from the constant it checks cannot see the constant move.
+const DOCUMENTED_MAX_LIST_ROWS: usize = 4096;
+const DOCUMENTED_MAX_LIST_BYTES: usize = 1024 * 1024;
+
+/// The characters a canonical `Uuid` renders to, which is what the list reads
+/// charge beside the name. Both list reads charge this and no more, so on this
+/// backend a row's byte charge is 291 and the byte bound is reached by count.
+const UUID_TEXT_LEN: usize = 36;
 
 /// One lock across the two PostgreSQL tests, because they share one server.
 ///
@@ -2524,6 +2554,213 @@ async fn profiles_pgsql_single_row_bounds_refuse() {
          reported anything"
     );
 
+    cleanup(&raw).await;
+    assert_eq!(
+        counts(&raw).await,
+        before,
+        "the shared server is left as found"
+    );
+}
+
+/// Seed `count` rows of one list table for one creator, in one statement.
+///
+/// The table has fifteen and thirteen `NOT NULL` columns, so 4,097 rows inserted
+/// one at a time would be slower than the read under test. The row uuid is built
+/// from `base + n` rather than chosen by hand for the same reason, and `base`
+/// keeps each case's uuids clear of every hand-written id in either family.
+async fn seed_list(
+    raw: &sqlx::postgres::PgPool,
+    table: &str,
+    creator: &str,
+    base: i64,
+    count: i64,
+    name: &str,
+) {
+    let base = base.to_string();
+    let count = count.to_string();
+    let sql = match table {
+        "classifieds" => {
+            "INSERT INTO classifieds (classifieduuid, creatoruuid, \
+             creationdate, expirationdate, category, name, description, parceluuid, \
+             parentestate, snapshotuuid, simname, posglobal, parcelname, \
+             classifiedflags, priceforlisting) \
+             SELECT ('534c0000-0000-4000-8000-' || lpad(to_hex($1::bigint + n), 12, '0'))::uuid, \
+             $2::uuid, 1700000000, 1700604800, '3', $3, 'd', $4::uuid, 0, $5::uuid, \
+             'seedsim', '<0,0,0>', 'Unknown', 0, 0 \
+             FROM generate_series(1, $6::bigint) AS n"
+        }
+        "userpicks" => {
+            "INSERT INTO userpicks (pickuuid, creatoruuid, toppick, \
+             parceluuid, name, description, snapshotuuid, \"user\", originalname, \
+             simname, posglobal, sortorder, enabled) \
+             SELECT ('534c0000-0000-4000-8000-' || lpad(to_hex($1::bigint + n), 12, '0'))::uuid, \
+             $2::uuid, true, $4::uuid, $3, 'd', $5, 'seedsim', 'orig', 'seedsim', \
+             '<0,0,0>', 1, true \
+             FROM generate_series(1, $6::bigint) AS n"
+        }
+        other => panic!("no list table {other}"),
+    };
+    seed(
+        raw,
+        sql,
+        &[
+            base.as_str(),
+            creator,
+            name,
+            PARCEL,
+            SNAPSHOT,
+            count.as_str(),
+        ],
+    )
+    .await;
+}
+
+/// The row count one list read answers, or the refusal it raised.
+async fn list_case(
+    store: &ProfilesStore,
+    table: &str,
+    raw: &sqlx::postgres::PgPool,
+    case: usize,
+    creator: &str,
+    count: usize,
+    name: &str,
+) -> Result<usize, StoreError> {
+    seed_list(raw, table, creator, lb_base(case), count as i64, name).await;
+    let id = uuid(creator);
+    match table {
+        "classifieds" => store
+            .get_classified_records(id)
+            .await
+            .map(|rows| rows.len()),
+        "userpicks" => store.get_avatar_picks(id).await.map(|rows| rows.len()),
+        other => panic!("no list table {other}"),
+    }
+}
+
+/// The two list reads' bounds on this backend, which no committed case reached.
+///
+/// `get_classified_records` and `get_avatar_picks` each open a fresh
+/// `LIMIT MAX_LIST_ROWS + 1` and charge the shared `ListGuard` per row, and every
+/// other test in this file seeds a handful of rows, so dropping `guard.row()?`,
+/// dropping the byte charge, or dropping the `+ 1` from the limit would have
+/// survived the whole suite. The guard is shared code and the SQLite bounds tests
+/// exercise it; what is measured here is that this backend's two reads reach it,
+/// and that each refusal reports its limit exactly once.
+///
+/// PostgreSQL's `varchar(255)` is what makes the byte bound a different shape from
+/// SQLite's. There one row's name can be a megabyte long, so the SQLite test lands
+/// the bound with a single row; here no row carries more than 255 bytes of name
+/// plus 36 of canonical uuid text, so the bound is reached by count instead, and
+/// the threshold below is computed from the documented bound rather than written
+/// out, because a hand-written 3,603 would survive the bound moving.
+#[tokio::test]
+async fn profiles_pgsql_list_bounds_refuse() {
+    let url = std::env::var("FERROAN_POSTGRES_URL").unwrap_or_default();
+    let gated = std::env::var("FERROAN_PROFILES_POSTGRES_CROSS")
+        .ok()
+        .as_deref()
+        == Some("1");
+    if url.is_empty() {
+        assert!(
+            !gated,
+            "FERROAN_PROFILES_POSTGRES_CROSS=1 but FERROAN_POSTGRES_URL is unset or empty"
+        );
+        eprintln!(
+            "FERROAN_POSTGRES_URL is unset; the PostgreSQL profiles list-bounds test \
+             was not run. `cargo xtask profiles cross postgres` is what sets it."
+        );
+        return;
+    }
+
+    let _server = SERVER.lock().await;
+    let _guard = bounds().await;
+    let raw = raw_pool().await;
+    cleanup(&raw).await;
+    assert_no_foreign_rows(&raw).await;
+    let before = counts(&raw).await;
+
+    assert_eq!(
+        MAX_LIST_ROWS, DOCUMENTED_MAX_LIST_ROWS,
+        "docs/LIMITS.md records {DOCUMENTED_MAX_LIST_ROWS} rows for profiles.rows"
+    );
+    assert_eq!(
+        MAX_LIST_BYTES, DOCUMENTED_MAX_LIST_BYTES,
+        "docs/LIMITS.md records {DOCUMENTED_MAX_LIST_BYTES} bytes for profiles.row-bytes"
+    );
+
+    let store = open_store().await;
+    let short = "ad";
+    let long = "x".repeat(255);
+    let per_row = UUID_TEXT_LEN + long.len();
+    let at_bytes = DOCUMENTED_MAX_LIST_BYTES / per_row;
+    assert!(
+        at_bytes > 0 && at_bytes * per_row <= DOCUMENTED_MAX_LIST_BYTES,
+        "the byte bound admits {at_bytes} rows of {per_row} bytes"
+    );
+
+    // The row bound, on both reads: everything up to the bound is kept, and the
+    // row past it is refused and reports `profiles.rows` once.
+    for (table, creator, over, case) in [
+        ("classifieds", LB_ROWS, LB_ROWS_OVER, 0),
+        ("userpicks", LB_PICKS, LB_PICKS_OVER, 4),
+    ] {
+        let kept = list_case(
+            &store,
+            table,
+            &raw,
+            case,
+            creator,
+            DOCUMENTED_MAX_LIST_ROWS,
+            short,
+        )
+        .await
+        .expect("a list at the row bound is kept");
+        assert_eq!(kept, DOCUMENTED_MAX_LIST_ROWS, "{table} at the row bound");
+
+        let refusals = refuse_count(ferroan_diag::PROFILES_ROWS);
+        let error = list_case(
+            &store,
+            table,
+            &raw,
+            case + 1,
+            over,
+            DOCUMENTED_MAX_LIST_ROWS + 1,
+            short,
+        )
+        .await
+        .expect_err("one row past the bound must be refused");
+        assert!(matches!(error, StoreError::Rows), "{table}: {error:?}");
+        assert_eq!(
+            refuse_count(ferroan_diag::PROFILES_ROWS) - refusals,
+            1,
+            "{table}: the row bound reported itself once through ferroan-diag"
+        );
+    }
+
+    // The byte bound, on both reads: the rows that fit are kept whole, and the
+    // first one that does not is refused and reports `profiles.row-bytes` once.
+    for (table, creator, over, case) in [
+        ("classifieds", LB_BYTES, LB_BYTES_OVER, 2),
+        ("userpicks", LB_PICK_BYTES, LB_PICK_BYTES_OVER, 6),
+    ] {
+        let kept = list_case(&store, table, &raw, case, creator, at_bytes, &long)
+            .await
+            .expect("a list whose bytes land on the bound is kept");
+        assert_eq!(kept, at_bytes, "{table} at the byte bound");
+
+        let refusals = refuse_count(ferroan_diag::PROFILES_ROW_BYTES);
+        let error = list_case(&store, table, &raw, case + 1, over, at_bytes + 1, &long)
+            .await
+            .expect_err("one row past the byte bound must be refused");
+        assert!(matches!(error, StoreError::RowBytes), "{table}: {error:?}");
+        assert_eq!(
+            refuse_count(ferroan_diag::PROFILES_ROW_BYTES) - refusals,
+            1,
+            "{table}: the byte bound reported itself once through ferroan-diag"
+        );
+    }
+
+    store.close().await;
     cleanup(&raw).await;
     assert_eq!(
         counts(&raw).await,
