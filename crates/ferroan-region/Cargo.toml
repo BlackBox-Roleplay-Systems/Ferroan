@@ -21,10 +21,6 @@ ferroan-outbound = { path = "../ferroan-outbound" }
 ferroan-protocol = { path = "../ferroan-protocol" }
 ferroan-scene = { path = "../ferroan-scene" }
 ferroan-services = { path = "../ferroan-services" }
-# The viewer stat slots the monitor page and the managed stats read (Q700):
-# the same `StatsIndex` positions `ferroan-scene`'s reporter writes and
-# `SendSimStats` sends. The region already links the engine through the scene.
-ferroan-scripting = { path = "../ferroan-scripting" }
 ferroan-types = { path = "../ferroan-types" }
 tracing = "0.1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

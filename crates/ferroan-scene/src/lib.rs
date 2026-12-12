@@ -197,7 +197,24 @@ pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings};
 // the engine stays linked through the scene alone (P4.17, D123). The frame's
 // rez path carries the routing types too: the script-start refusal names the
 // owning object and reads the region's engine layout (D125, Q294).
-pub use ferroan_scripting::{EngineLayout, HostSay, RegionNote, RegionSink, RezRouting};
+//
+// The viewer stat slots and the published array cross the same way (Q700).
+// The scene owns the reporter that writes them and the packet that carries
+// them, and the region's monitor page, managed stats and `monitor report`
+// read the same numbers through the scene's snapshot, so a second
+// production dependency here would link the engine into the region binary a
+// second time. `crates/ferroan-scripting/tests/script_thread.rs` asserts
+// that only the scene and `tools/script-link` carry one.
+pub use ferroan_scripting::{
+    EngineLayout, HostSay, RegionNote, RegionSink, RezRouting, VIEWER_SLOT_ACTIVE_PRIM,
+    VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_AGENT_MS, VIEWER_SLOT_AGENT_UPDATES,
+    VIEWER_SLOT_AGENTS, VIEWER_SLOT_CHILD_AGENTS, VIEWER_SLOT_FRAME_MS, VIEWER_SLOT_IMAGE_MS,
+    VIEWER_SLOT_IN_PACKETS_PER_SECOND, VIEWER_SLOT_NET_MS, VIEWER_SLOT_OTHER_MS,
+    VIEWER_SLOT_OUT_PACKETS_PER_SECOND, VIEWER_SLOT_PENDING_DOWNLOADS, VIEWER_SLOT_PENDING_UPLOADS,
+    VIEWER_SLOT_PHYSICS_FPS, VIEWER_SLOT_PHYSICS_MS, VIEWER_SLOT_SCRIPT_EPS, VIEWER_SLOT_SIM_FPS,
+    VIEWER_SLOT_SIM_SPARE_MS, VIEWER_SLOT_TIME_DILATION, VIEWER_SLOT_TOTAL_PRIM,
+    VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS,
+};
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
