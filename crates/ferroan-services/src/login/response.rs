@@ -766,11 +766,14 @@ pub fn daylight_savings(dst_zone: &str, instant: DateTime<Utc>) -> DstAnswer {
                     // The pin logs the `string[]` itself (307), which .NET
                     // formats as the type's name and not as its entries;
                     // `docs/found/Q36e.md` records that, and this names the
-                    // entries the warning was meant to carry.
-                    let entries: Vec<&str> = dst_zone.split(';').collect();
+                    // entries the warning was meant to carry. Splitting the
+                    // configured text on `';'` and rejoining it on the same
+                    // separator is the identity — for every input, the empty
+                    // one included — so the text goes straight to the warning
+                    // and this path allocates nothing of its own.
                     tracing::warn!(
                         "[LLOGIN RESPONSE]: No valid timezone found for DST in {}, falling back to system time.",
-                        entries.join(";")
+                        dst_zone
                     );
                     system_answer(instant, true)
                 }
