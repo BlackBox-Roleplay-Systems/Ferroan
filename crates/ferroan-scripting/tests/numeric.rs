@@ -40,6 +40,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -292,8 +293,11 @@ fn recorded_say(recording: &BTreeMap<String, Section>, name: &str) -> HostSay {
     values.says[index].clone()
 }
 
-fn gate(ini: &str) -> OsslGate {
-    OsslGate::new(&Config::parse(ini).expect("the [OSSL] text parses")).expect("the gate reads")
+fn gate(ini: &str) -> Arc<OsslGate> {
+    Arc::new(
+        OsslGate::new(&Config::parse(ini).expect("the [OSSL] text parses"))
+            .expect("the gate reads"),
+    )
 }
 
 /// The routing a region-start test hands the script thread: no stored
@@ -737,7 +741,7 @@ fn the_named_gate_key_stops_os_max() {
 
     let mut worker = ScriptThread::start().unwrap();
     worker
-        .set_ossl_gate(&gate("[OSSL]\nAllow_osGetRezzingObject = false\n"))
+        .set_ossl_gate(gate("[OSSL]\nAllow_osGetRezzingObject = false\n"))
         .unwrap();
     let item = Uuid::from_u128(0x3450_0011);
     let (result, notes) = start(&worker, item.as_u128(), asset, source.as_bytes());
@@ -776,7 +780,7 @@ fn the_master_switch_stops_os_perlin_noise() {
 
     let mut worker = ScriptThread::start().unwrap();
     worker
-        .set_ossl_gate(&gate("[OSSL]\nAllowOSFunctions = false\n"))
+        .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = false\n"))
         .unwrap();
     let item = Uuid::from_u128(0x3450_0012);
     let (result, notes) = start(&worker, item.as_u128(), asset, source.as_bytes());
@@ -818,7 +822,7 @@ fn the_wrong_gate_key_does_not_stop_os_max() {
 
     let mut worker = ScriptThread::start().unwrap();
     worker
-        .set_ossl_gate(&gate("[OSSL]\nAllow_osMax = false\n"))
+        .set_ossl_gate(gate("[OSSL]\nAllow_osMax = false\n"))
         .unwrap();
     let (result, notes) = start(&worker, 0x3450_0013, Uuid::nil(), source.as_bytes());
     result.unwrap();
@@ -880,7 +884,7 @@ fn the_master_switch_does_not_stop_the_ungated_names() {
 
     let mut worker = ScriptThread::start().unwrap();
     worker
-        .set_ossl_gate(&gate("[OSSL]\nAllowOSFunctions = false\n"))
+        .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = false\n"))
         .unwrap();
     let (result, notes) = start(&worker, 0x3450_0016, Uuid::nil(), source.as_bytes());
     result.unwrap();

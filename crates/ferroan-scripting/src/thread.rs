@@ -143,6 +143,7 @@ use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
 use crate::scene::{SceneBridge, SceneOwner, drive_context};
 use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
+use crate::throttles::EngineThrottles;
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
@@ -616,16 +617,28 @@ enum Command {
         publish: Box<dyn FnOnce(ScriptWire) + Send>,
     },
     /// The OSSL gate for the scripts this thread runs from now on (Q418,
-    /// Q345): `denial` is the master switch, `None` on and `Some` the gate's
-    /// denial text, and `named` the verdicts for the names whose bodies pass a
-    /// key of their own to the pin's gate — Q345's `osMax`, which
+    /// Q345, Q348): `denial` is the master switch, `None` on and `Some` the
+    /// gate's denial text, `named` the verdicts for the names whose bodies
+    /// pass a key of their own to the pin's gate — Q345's `osMax`, which
     /// `LSLSystemAPI.cs` 12406-12410 gates on `osGetRezzingObject` (TB288).
     /// Each entry is the name the shim asks about and the gate's denial text
-    /// for it; a name the gate allows is left out. The reply is whether the
-    /// shim took both.
+    /// for it; a name the gate allows is left out. Since Q348 the command
+    /// also carries the gate itself: the bound `os*` bodies (`osFormatString`,
+    /// P4.F1.13b) run the whole [`OsslGate::check_call`], master switch and
+    /// per-function test, against it. The reply is whether the shim took
+    /// both.
     Ossl {
         denial: Option<String>,
         named: Vec<(String, String)>,
+        gate: Option<Arc<OsslGate>>,
+        reply: Sender<bool>,
+    },
+    /// The engine's two anti-abuse switches for the scripts this thread runs
+    /// from now on (Q348): `[InWorldz.Phlox] FormatStringThrottle` and
+    /// `ChatThrottle`. The reply is whether the thread took them; nothing in
+    /// the command can fail.
+    Throttles {
+        throttles: EngineThrottles,
         reply: Sender<bool>,
     },
     /// The pair `llGetRegionFPS` and `llGetRegionTimeDilation` return.
@@ -2504,7 +2517,9 @@ impl ScriptThread {
     /// bound yet kills the script with the gate's exact text, the pin's
     /// `TerminateWithError` stop, through the same path as any other kill.
     /// While it is true, that call answers as Phlox answers a function it does
-    /// not implement.
+    /// not implement. Since Q348 the command carries the gate itself as
+    /// well: the bound `os*` bodies run the whole [`OsslGate::check_call`],
+    /// master switch and per-function test, against it.
     ///
     /// A name whose own body passes a key to the pin's gate is checked here
     /// too, through [`NAMED_GATE_KEYS`], and its verdict goes across beside
@@ -2526,7 +2541,7 @@ impl ScriptThread {
     /// with the pin's text where the pin would allow it. [`NoWorld`] is the
     /// same stub Q418 shipped for every other `os*` name; `docs/found/Q345.md`
     /// records the gap and the row that closes it.
-    pub fn set_ossl_gate(&self, gate: &OsslGate) -> Result<(), ScheduleError> {
+    pub fn set_ossl_gate(&self, gate: Arc<OsslGate>) -> Result<(), ScheduleError> {
         let denial = match gate.check() {
             Ok(()) => None,
             Err(OsslError::Denied { message }) => Some(message),
@@ -2556,6 +2571,7 @@ impl ScriptThread {
             Command::Ossl {
                 denial,
                 named,
+                gate: Some(Arc::clone(&gate)),
                 reply,
             },
             Slot::Command,
@@ -2569,6 +2585,29 @@ impl ScriptThread {
             Ok(false) => Err(ScheduleError::Engine(
                 "the OSSL gate's denial text or a named verdict is longer than the shim takes"
                     .to_owned(),
+            )),
+            Err(_) => Err(ScheduleError::Closed),
+        }
+    }
+
+    /// Puts the engine's two anti-abuse switches in front of the scripts on
+    /// this thread from now on (Q348): the `iwFormatString` throttle and the
+    /// chat pause, as the pin's `PhloxEngine.Initialise` reads them
+    /// (`PhloxEngine.cs` 304, 310). A thread that never gets them runs both
+    /// on, the pin's defaults (`PhloxEngine.cs` 185, 203-204). Commands run
+    /// in order, so a script started after this returns sees them. The
+    /// region frame calls this beside [`Self::set_ossl_gate`].
+    pub fn set_engine_throttles(&self, throttles: EngineThrottles) -> Result<(), ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        match self.send_reserved(Command::Throttles { throttles, reply }, Slot::Command) {
+            Ok(()) => {}
+            Err(ExecError::Backlog) => return Err(ScheduleError::Backlog),
+            Err(_) => return Err(ScheduleError::Closed),
+        }
+        match rx.recv() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ScheduleError::Engine(
+                "the engine throttles did not reach the script thread".to_owned(),
             )),
             Err(_) => Err(ScheduleError::Closed),
         }
@@ -3452,9 +3491,11 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             Command::Ossl {
                 denial,
                 named,
+                gate,
                 reply,
             } => {
                 note(&ran);
+                executor::set_ossl_gate_state(gate);
                 let verdicts: Vec<(&str, &str)> = named
                     .iter()
                     .map(|(name, text)| (name.as_str(), text.as_str()))
@@ -3462,6 +3503,14 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 let verdicts = executor::set_ossl_named_verdicts(&verdicts);
                 let denial = executor::set_ossl_denial(denial.as_deref());
                 let _ = reply.send(verdicts && denial);
+            }
+            Command::Throttles { throttles, reply } => {
+                note(&ran);
+                executor::set_engine_throttles(
+                    throttles.format_string_throttle,
+                    throttles.chat_throttle,
+                );
+                let _ = reply.send(true);
             }
             Command::SceneBridge { bridge, reply } => {
                 note(&ran);
