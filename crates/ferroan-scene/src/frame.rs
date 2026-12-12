@@ -13805,7 +13805,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             after = frames(&frame);
         }
-        assert!(after > before, "the frame never ticked: {before} -> {after}");
+        assert!(
+            after > before,
+            "the frame never ticked: {before} -> {after}"
+        );
         let calls = door.calls.lock().unwrap();
         assert!(
             !calls.iter().any(|call| call == "drain"),
