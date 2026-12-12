@@ -1167,16 +1167,26 @@ fn parse_uuid(text: &str) -> Option<Uuid> {
     Uuid::parse_str(text.trim()).ok()
 }
 
+/// OpenMetaverse `UUID.TryParse`'s success half: the parsed id when the
+/// text is the dashed or compact hex the parser accepts, with ASCII space
+/// padding, and `None` when it is not. A tab, braces and `urn:uuid:` fail.
+/// Q536's link inventory row turns on the distinction: the name-or-id
+/// argument of `osGetLinkInventoryDesc` is looked up by id only when the
+/// pin's `UUID.TryParse` succeeds and by name when it does not
+/// (`LSLSystemAPI.cs` 13951-13955 at Pin10), so a parse that collapses to
+/// nil cannot serve it — a garbage argument must still answer by name.
+pub fn omv_uuid_try(text: &str) -> Option<Uuid> {
+    let text = text.trim_matches(' ');
+    if matches!(text.len(), 32 | 36) {
+        return Uuid::parse_str(text).ok();
+    }
+    None
+}
+
 /// OpenMetaverse `UUID.TryParse`: dashed or compact hex, with ASCII space
 /// padding. A tab, braces and `urn:uuid:` fail, and the result is nil.
 pub fn omv_uuid(text: &str) -> Uuid {
-    let text = text.trim_matches(' ');
-    if matches!(text.len(), 32 | 36)
-        && let Ok(id) = Uuid::parse_str(text)
-    {
-        return id;
-    }
-    Uuid::nil()
+    omv_uuid_try(text).unwrap_or_else(Uuid::nil)
 }
 
 fn required_f32(row: &SqliteRow, name: &str) -> Result<f32, ()> {
