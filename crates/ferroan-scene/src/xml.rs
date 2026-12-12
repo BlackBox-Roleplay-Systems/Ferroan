@@ -2629,6 +2629,23 @@ mod tests {
                         block["seeded_name"].as_str().unwrap(),
                         "{name}: the module did not answer the seeded name"
                     );
+                    // The comparison above measures the recording against a
+                    // literal the harness writes beside it, so the two move
+                    // together when the harness changes: a fixture regenerated
+                    // after `AddCreatorUser` failed to load, with the constant
+                    // recorded as the seeded name changed to the miss answer,
+                    // passes it and passes every document below. The miss text
+                    // is not the harness's own — `unseen_name` pins it to what
+                    // the pin answered for an id the module has never seen — so
+                    // requiring the seeded creator's answer to differ from it is
+                    // a second, independent statement that the seed took.
+                    assert_ne!(
+                        answered,
+                        unknown_creator_name(creator),
+                        "{name}: the module answered its miss form for the seeded \
+                         creator, so the seed did not load and this case compares \
+                         a miss"
+                    );
                     Box::new(Named(vec![(creator, answered.to_owned())]))
                 }
                 None => {
