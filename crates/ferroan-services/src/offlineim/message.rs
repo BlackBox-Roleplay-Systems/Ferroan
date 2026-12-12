@@ -339,18 +339,27 @@ fn parse_u32(text: &str) -> Result<u32, ParseFailure> {
 }
 
 fn parse_bool(text: &str) -> Result<bool, ParseFailure> {
-    // `bool.Parse` takes Unicode white space *and* a trailing NUL, and
-    // `str::trim` takes the white space but not the NUL, so a `FromGroup`
-    // padded with U+0000 was refused here where the pin stores it. Measured at
-    // the pin on 12 December 2026 and recorded rather than argued:
-    // `FromGroup=True%00`, `FromGroup=True%C2%A0` and `FromGroup=%20True%20`
-    // each answer `<RESULT>True</RESULT>`, against `store bad fromgroup`'s
-    // `<RESULT>False</RESULT>`. The NUL comes off after the white space and the
-    // white space again after it, the shape `docs/found/Q28c.md` records for
-    // `int.TryParse` and `short.TryParse`; a leading NUL is not measured for
-    // this parser and is refused here, as it is for the number parsers, and the
-    // set is wider than the number parsers' because U+00A0 is white space to
-    // `bool.Parse` and not to `byte.Parse`.
+    // `bool.Parse` takes Unicode white space *and* NUL from both ends, in any
+    // interleaving, and `str::trim` takes the white space but not the NUL, so a
+    // `FromGroup` padded with U+0000 was refused here where the pin stores it.
+    // Measured at the pin on 12 December 2026 and recorded in
+    // `fixtures/offlineim/service.json` rather than argued: `FromGroup=True%00`,
+    // `FromGroup=True%C2%A0`, `FromGroup=%20True%20`, `FromGroup=%00True` and
+    // `FromGroup=%00false` each answer `<RESULT>True</RESULT>`, against
+    // `store bad fromgroup`'s `<RESULT>False</RESULT>`. The interior control is
+    // what fixes the rule at the ends and not everywhere: `FromGroup=Tr%00ue`
+    // answers `<RESULT>False</RESULT>`, so a rule that stripped NUL at any
+    // position would pass every other step in the fixture and is not the pin's.
+    //
+    // The NUL is not borrowed from the number parsers, and the self-review at
+    // `3b605a75c` was right that borrowing it left the one shape nobody had
+    // measured. `docs/found/Q28c.md` 13 records 72 runs of `int.TryParse` and
+    // `short.TryParse` over which a leading or interior NUL is never skipped,
+    // and 26 tabulates `"\u{0}21"` and `"\u{0}\u{0}21"` among the refusals;
+    // `bool.Parse` answers the first of those two shapes with `True`. The white
+    // set is `str::trim`'s and was so before this round: U+00A0 is measured for
+    // this parser and the rest of Unicode white space is not, and the number
+    // parsers take a narrower set still, the six ASCII characters `PIN_WHITE`.
     //
     // The comparison is case-insensitive and not six exact spellings: .NET's
     // boolean converters compare with `OrdinalIgnoreCase`, so a `FromGroup` of
@@ -368,7 +377,7 @@ fn parse_bool(text: &str) -> Result<bool, ParseFailure> {
     // is .NET's own folding of code points outside that single-character
     // uppercasing rule; none can reach these two spellings through it, and the
     // port refuses rather than guesses there.
-    let text = text.trim().trim_end_matches('\0').trim();
+    let text = text.trim_matches(|c: char| c == '\0' || c.is_whitespace());
     if text.eq_ignore_ascii_case("true") {
         return Ok(true);
     }

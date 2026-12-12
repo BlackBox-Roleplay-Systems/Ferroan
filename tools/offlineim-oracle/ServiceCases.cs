@@ -60,14 +60,14 @@ static class ServiceCases
     // existing parse-failure recipient must not gain: `Third` is counted twice
     // further down, so a row added there would move those counts.
     const string PaddedNum = "3b3b3b3b-3b3b-4b3b-8b3b-3b3b3b3b3b3b";
-    // One recipient per padding case at the end of the list below, one per
-    // `FromGroup` spelling case, and one sender for each of the two that pad
-    // `FromAgentID`. The first listener's `MaxOfflineIMs` is 3, so a case that
-    // succeeds and shares a recipient with another hides the next one behind
-    // `Number of offline IMs has maxed out` - which is the cap's refusal and not
-    // the parser's, and would record the wrong verdict for the case after it.
-    // All twelve are outside `Principals` and recorded last, so no snapshot a
-    // later step depends on can move.
+    // One recipient per case at the end of the list below, and one sender for
+    // each of the two that pad `FromAgentID`. The first listener's
+    // `MaxOfflineIMs` is 3, so a case that succeeds and shares a recipient with
+    // another hides the next one behind `Number of offline IMs has maxed out` -
+    // which is the cap's refusal and not the parser's, and would record the
+    // wrong verdict for the case after it. All fifteen identifiers below are
+    // outside `Principals` and recorded last, so no snapshot a later step
+    // depends on can move.
     const string PadPosNbsp = "3c3c3c3c-3c3c-4c3c-8c3c-3c3c3c3c3c3c";
     const string PadPosNul = "3d3d3d3d-3d3d-4d3d-8d3d-3d3d3d3d3d3d";
     const string PadPosSpace = "3e3e3e3e-3e3e-4e3e-8e3e-3e3e3e3e3e3e";
@@ -79,6 +79,12 @@ static class ServiceCases
     // recipient would put the second behind the cap's refusal.
     const string CaseGroupMixed = "4f4f4f4f-4f4f-4f4f-8f4f-4f4f4f4f4f4f";
     const string CaseGroupLongS = "5f5f5f5f-5f5f-4f5f-8f5f-5f5f5f5f5f5f";
+    const string CaseGroupNulPrefix = "6a6a6a6a-6a6a-4a6a-8a6a-6a6a6a6a6a6a";
+    // Two more for the leading-NUL rule the first of those exposed: one that the
+    // same spelling must answer for `false`, and one interior control that a rule
+    // stripping NUL everywhere would pass and the pin does not.
+    const string CaseGroupNulFalse = "6b6b6b6b-6b6b-4b6b-8b6b-6b6b6b6b6b6b";
+    const string CaseGroupNulInterior = "6c6c6c6c-6c6c-4c6c-8c6c-6c6c6c6c6c6c";
     const string PadAgentNbsp = "5a5a5a5a-5a5a-4a5a-8a5a-5a5a5a5a5a5a";
     const string PadAgentNul = "5b5b5b5b-5b5b-4b5b-8b5b-5b5b5b5b5b5b";
     const string PadAgentNbspSender = "5d5d5d5d-5d5d-4d5d-8d5d-5d5d5d5d5d5d";
@@ -513,13 +519,20 @@ static class ServiceCases
             Post("store nul-padded fromgroup", With(PadGroupNul, "FromGroup", "True\0"));
             Post("store space-padded fromgroup", With(PadGroupSpace, "FromGroup", " True "));
             // The case question: .NET's boolean converters compare with
-            // OrdinalIgnoreCase, and the port matches six exact spellings. The
+            // OrdinalIgnoreCase, and the port matched six exact spellings. The
             // second case asks how far that reach goes - whether a non-ASCII
-                    // letter that uppercases to an ASCII one is read as it - because the
-            // port's fix folds ASCII only and would otherwise be argued rather
-            // than measured. Both are recorded, each on a recipient of its own.
+            // letter that uppercases to an ASCII one is read as it - because
+            // the port's answer folds ASCII only and would otherwise be argued
+            // rather than measured. Each case is on a recipient of its own.
             Post("store mixed-case fromgroup", With(CaseGroupMixed, "FromGroup", "tRuE"));
             Post("store long-s fromgroup", With(CaseGroupLongS, "FromGroup", "tru\u017f"));
+            // The leading NUL is the one padding shape `bool.Parse` has no capture
+            // for: the number parsers' leading-NUL refusal is measured and committed
+            // in `tools/inventory-oracle`'s parse operation, but `bool.Parse` takes
+            // U+00A0 where they do not, so the shape cannot be borrowed from them.
+            Post("store nul-prefixed fromgroup", With(CaseGroupNulPrefix, "FromGroup", "\0True"));
+            Post("store nul-prefixed false fromgroup", With(CaseGroupNulFalse, "FromGroup", "\0false"));
+            Post("store interior-nul fromgroup", With(CaseGroupNulInterior, "FromGroup", "Tr\0ue"));
             Post("store nbsp-padded from agent id", With(PadAgentNbsp, "FromAgentID", PadAgentNbspSender + "\u00a0"));
             Post("store nul-padded from agent id", With(PadAgentNul, "FromAgentID", PadAgentNulSender + "\0"));
         }
