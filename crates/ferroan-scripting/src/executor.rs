@@ -8268,6 +8268,115 @@ seen = 1
         );
     }
 
+    /// The success path's bridge: records the func id of every call and
+    /// answers void, the kind both particle markers name (`result=void`).
+    /// The recording keeps the arena test honest about which call it
+    /// counted — a run that died before the binding proved nothing — and
+    /// an answer of another kind would fault the run instead of answering
+    /// it, as the arm's kind check refuses it.
+    struct VoidBridge {
+        calls: Arc<std::sync::Mutex<Vec<i32>>>,
+    }
+
+    impl SceneBridge for VoidBridge {
+        fn call(&self, call: SceneCall) -> SceneAnswer {
+            self.calls
+                .lock()
+                .expect("the test's mutex is not poisoned")
+                .push(call.func);
+            SceneAnswer::Value(SceneValue::Void)
+        }
+    }
+
+    /// The success path of the list bindings returns the arena registry to
+    /// its baseline — the other half of D181's closing guard, the refusal
+    /// tests above proving the drain half: the trampoline registers the
+    /// arena, the walk fills it, the bridge answers, and the binding's
+    /// `scene_arena_drop` frees it before the return. Without the drop
+    /// every answered `llParticleSystem` and `llLinkParticleSystem` leaks
+    /// its arena for the life of the script thread, and nothing else in
+    /// the suite reads the registry after a successful call. Each binding
+    /// is proved in its own run, and the count reads back before the next
+    /// run starts: a call's entry `scene_arenas_drain` clears whatever the
+    /// registry holds, so one run carrying both calls would hide the first
+    /// call's leak behind the second's clear. The mutations that prove
+    /// each half are removing that binding's `scene_arena_drop`.
+    #[test]
+    fn a_successful_particle_call_drops_its_arena() {
+        let baseline = scene_arenas_in_flight();
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let bridge: Arc<dyn SceneBridge> = Arc::new(VoidBridge {
+            calls: Arc::clone(&calls),
+        });
+
+        // The say after the call is the window detector, as the refusal
+        // tests' say before theirs is: it proves the script ran past the
+        // scene call, so the count read back below is the post-success-
+        // path count and not the count of a run that died inside the call.
+        let source = b"default {\n\
+                         state_entry() {\n\
+                             llSay(0, \"before\");\n\
+                             llParticleSystem([1, 2]);\n\
+                             llSay(0, \"after\");\n\
+                         }\n\
+                     }";
+        {
+            let _context =
+                crate::scene::drive_context(Some(&bridge), Some(SceneOwner::Part(Uuid::nil())))
+                    .expect("the bridge and the owner are both present");
+            let run = run_script_says(source, true, crate::RegionClock::default()).unwrap();
+            assert!(
+                run.fault.is_none(),
+                "the answered call stopped the run: {:?}",
+                run.fault
+            );
+            assert_eq!(run.says.len(), 2, "the run lost a say");
+            assert_eq!(run.says[0].message, b"before");
+            assert_eq!(run.says[1].message, b"after");
+            assert_eq!(
+                scene_arenas_in_flight(),
+                baseline,
+                "the answered llParticleSystem left its arena registered"
+            );
+        }
+
+        let source = b"default {\n\
+                         state_entry() {\n\
+                             llSay(0, \"before\");\n\
+                             llLinkParticleSystem(2, [1, 2]);\n\
+                             llSay(0, \"after\");\n\
+                         }\n\
+                     }";
+        {
+            let _context =
+                crate::scene::drive_context(Some(&bridge), Some(SceneOwner::Part(Uuid::nil())))
+                    .expect("the bridge and the owner are both present");
+            let run = run_script_says(source, true, crate::RegionClock::default()).unwrap();
+            assert!(
+                run.fault.is_none(),
+                "the answered call stopped the run: {:?}",
+                run.fault
+            );
+            assert_eq!(run.says.len(), 2, "the run lost a say");
+            assert_eq!(run.says[0].message, b"before");
+            assert_eq!(run.says[1].message, b"after");
+            assert_eq!(
+                scene_arenas_in_flight(),
+                baseline,
+                "the answered llLinkParticleSystem left its arena registered"
+            );
+        }
+
+        assert_eq!(
+            *calls.lock().expect("the test's mutex is not poisoned"),
+            vec![
+                crate::scene_ids::SCENE_PARTICLE_SYSTEM,
+                crate::scene_ids::SCENE_LINK_PARTICLE_SYSTEM,
+            ],
+            "the bridge did not answer the two particle writes in order"
+        );
+    }
+
     /// The hash family's refused push holds no string (P4.F1.9's review
     /// fix): a std::string alive at a push the VM refuses is skipped by the
     /// VM's longjmp and its copy leaks — the review's finding, whose scenario
