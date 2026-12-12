@@ -1,0 +1,1140 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q476's animation recording against the pin:
+//! `fixtures/script-oracle/animation.txt`, written by `tools/script-oracle`
+//! from a real Phlox engine on the Tranquillity pin, replayed here on the
+//! Ferroan frame through the region-start path — the entry the production
+//! region start runs and the entry the bridge's part owner serves (D39: the
+//! frame owns the scene state, and the script thread blocks for the answer
+//! while this frame thread answers its own request loop).
+//!
+//! The recording holds six sections, one per grant state of the script's own
+//! inventory item: fresh, mask-no-granter, noted, trigger, override and
+//! granted. The same script runs under all six, so the sections' answers
+//! tell the six grant states apart by name — the granter-zero check before
+//! the mask check (a mask-only implementation plays in mask-no-granter), the
+//! trigger bit before the override trio (a bit-confused implementation runs
+//! the trio in trigger and refuses it in override), the name resolutions in
+//! both orders, and the presence gates. Every channel-0 say is the pin's
+//! exact text, so an answer off by a case, a hyphen or a table row fails the
+//! compare byte for byte; the DEBUG_CHANNEL shouts the pin makes where
+//! Ferroan's bridge carries none are recorded as `error` lines and held here
+//! as each section's expected count, as the gltf replay's are.
+//!
+//! The recording's `anim` lines carry the presence's animator entries — the
+//! ids and object ids the script's calls left, the default first — and the
+//! `ovr` lines the override map it left; the replay reads both back through
+//! the frame's own test-only request and compares. The script's last act is
+//! a start of the inventory animation, so the two granted sections hold an
+//! entry whose object id is the part's, and the silent four hold the default
+//! alone, whose object id is the zero UUID.
+//!
+//! The rules the recording cannot carry are tested beside the replay: the
+//! child granter's silence and the root's answer once the flag drops, the
+//! gone part, the rezzed drive's null item and an item the part does not
+//! hold, the zero granter under the trigger bit, and the end-to-end viewer
+//! proof — a script-started animation riding the region's real
+//! `AvatarAnimation` pack path with the part as its object id.
+
+use super::*;
+use ferroan_scripting::{RegionNote, SceneArgs};
+
+/// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
+const ANIM_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The longest the replay waits for the frame's say note or a direct call's
+/// answer. The start answer itself is the region start's own wait; the note
+/// rides the same channel.
+const ANIM_WAIT: Duration = Duration::from_secs(30);
+
+/// The script item's id in the replay's stored part. The recording carries
+/// none: the pin's rez posts a random item id (the tool's `RezScriptInto`),
+/// and nothing in the answers depends on it — the grant hangs off it, and
+/// the replay writes the section's recorded grant onto the row under this
+/// id, so the compare runs under the state the pin ran.
+const ANIM_SCRIPT_ITEM: u128 = 0x476_0011;
+
+/// The inventory animation's item id in the stored part — the replay's own,
+/// distinct from the asset id the recording carries.
+const ANIM_WAVE_ITEM: u128 = 0x476_0021;
+
+/// `AssetType.LSLText` — the pin's `GetInventorySelf` takes the script's own
+/// item only on `item.Type == 10` (`LSLSystemAPI.cs` 544 at Pin10), and the
+/// frame's grant lookup mirrors it, so the stored row carries the column a
+/// real rez writes.
+const ANIM_ASSET_TYPE_LSL: i32 = 10;
+
+/// `AssetType.Animation` and `InventoryType.Animation` — the wave item's two
+/// type columns as the pin's own rig writes them
+/// (`AnimationAttachRulesTests.cs` 47-56 at Pin10).
+const ANIM_ASSET_TYPE_ANIMATION: i32 = 20;
+const ANIM_INV_TYPE_ANIMATION: i32 = 19;
+
+/// An owner no stored part carries: the pin's null host.
+const ANIM_GONE_OWNER: u128 = 0x476_0099;
+/// An item the stored part does not hold: the pin's null item.
+const ANIM_UNKNOWN_ITEM: u128 = 0x476_0077;
+/// The decoy collision's item and asset ids: an inventory animation named
+/// like a built-in, which only the resolution-order test below holds.
+const ANIM_DECOY_ITEM: u128 = 0x476_0022;
+const ANIM_DECOY_ASSET: u128 = 0x476_0004;
+
+/// The section names, in recording order.
+const ANIM_SECTIONS: [&str; 6] = [
+    "fresh",
+    "mask-no-granter",
+    "noted",
+    "trigger",
+    "override",
+    "granted",
+];
+
+/// The channel-0 say counts each section's run must hold: the script's
+/// eleven fixed says (the two reads, the two key-form reads, the eight
+/// override reads and done), six dump headers, and one line per list entry.
+/// The silent four's six lists all hold the default alone — twenty-three;
+/// the two granted sections' hold the started animations too (list1 two,
+/// list2 four) — twenty-seven. The recorder asserts the same counts at
+/// record time; these pin the recording's own shape here.
+const ANIM_SAYS: [usize; 6] = [23, 23, 23, 27, 23, 27];
+
+/// The DEBUG_CHANNEL shout counts each section's run must hold: the override
+/// trio's refusals — eight gets, eight sets and two resets — wherever the
+/// gate refuses them (the noted section's eighteen), the two starts'
+/// "Could not find animation" where the gate passed but the name resolved to
+/// nothing (the trigger section's twenty), and the set's not-found refusal
+/// where the trio runs but the name resolves to nothing (the override and
+/// granted sections' one each). Ferroan's bridge carries no shout — the
+/// found notes record each text — so these are the recording's counts held
+/// as the expectation, never a Ferroan output compared against.
+const ANIM_ERRORS: [usize; 6] = [0, 0, 18, 20, 1, 3];
+
+/// One recorded section: the ties the run's answers hang off, the says and
+/// shouts in order, the animator entries and overrides the run left, and the
+/// queue. The part's owner and position and the section's script hash are
+/// checked in the parse and not kept: the hash tie is the line's own compare,
+/// and neither the owner nor the position enters an answer.
+struct AnimSection {
+    name: String,
+    part: Uuid,
+    granter: Uuid,
+    granter_at: [f32; 3],
+    grant_granter: Uuid,
+    grant_mask: i32,
+    wave_asset: Uuid,
+    wave_name: String,
+    says: Vec<Vec<u8>>,
+    errors: Vec<Vec<u8>>,
+    anims: Vec<(Uuid, Uuid)>,
+    overrides: Vec<(String, Uuid)>,
+    queue: Option<usize>,
+}
+
+/// The recording and its script input, every tie checked: the digest over
+/// the recording, the pin, the engine, the script hash per section, and the
+/// shape — six sections in the order the oracle runs them, each with its
+/// say and shout counts, an empty queue, and the animator and override
+/// states the script's last acts leave.
+struct AnimRecording {
+    script: &'static str,
+    sections: Vec<AnimSection>,
+}
+
+impl AnimRecording {
+    fn section(&self, name: &str) -> &AnimSection {
+        self.sections
+            .iter()
+            .find(|section| section.name == name)
+            .unwrap_or_else(|| panic!("the recording holds no {name} section"))
+    }
+}
+
+fn anim_recording() -> AnimRecording {
+    let text = include_str!("../../../../../fixtures/script-oracle/animation.txt");
+    let digest = include_str!("../../../../../fixtures/script-oracle/animation.sha256");
+    assert_eq!(
+        anim_sha256(text.as_bytes()),
+        digest.trim(),
+        "the digest does not cover the recording"
+    );
+    let script = include_str!("../../../../../fixtures/script-oracle/animation.lsl");
+    let script_hash = anim_sha256(script.as_bytes());
+
+    let mut sections: Vec<AnimSection> = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split(' ');
+        match words.next() {
+            Some("pin") => {
+                assert_eq!(
+                    words.next(),
+                    Some(ANIM_PIN),
+                    "animation.txt is not the recording at the pin"
+                );
+                assert!(words.next().is_none(), "a pin line has extra words");
+            }
+            Some("section") => {
+                let name = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a section line has no name"));
+                assert!(words.next().is_none(), "a section line has extra words");
+                sections.push(AnimSection {
+                    name: name.to_owned(),
+                    part: Uuid::nil(),
+                    granter: Uuid::nil(),
+                    granter_at: [0.0; 3],
+                    grant_granter: Uuid::nil(),
+                    grant_mask: 0,
+                    wave_asset: Uuid::nil(),
+                    wave_name: String::new(),
+                    says: Vec::new(),
+                    errors: Vec::new(),
+                    anims: Vec::new(),
+                    overrides: Vec::new(),
+                    queue: None,
+                });
+            }
+            Some("engine") => {
+                assert_eq!(
+                    words.next(),
+                    Some("InWorldz.Phlox"),
+                    "animation.txt was not recorded on the pinned Phlox engine"
+                );
+                assert!(words.next().is_none(), "an engine line has extra words");
+            }
+            Some("script") => {
+                let hash = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a script line has no hash"));
+                assert_eq!(
+                    hash, script_hash,
+                    "an animation.txt section is not the recording of animation.lsl"
+                );
+                assert!(words.next().is_none(), "a script line has extra words");
+            }
+            Some("part") => {
+                let section = current_anim_section(&mut sections);
+                section.part = anim_uuid(&mut words, "a part line");
+                assert_eq!(words.next(), Some("owner"), "a part line has no owner");
+                anim_uuid(&mut words, "a part line");
+                assert_eq!(words.next(), Some("at"), "a part line has no position");
+                anim_triple(&mut words, "a part line");
+            }
+            Some("granter") => {
+                let section = current_anim_section(&mut sections);
+                section.granter = anim_uuid(&mut words, "a granter line");
+                assert_eq!(words.next(), Some("at"), "a granter line has no position");
+                section.granter_at = anim_triple(&mut words, "a granter line");
+            }
+            Some("grant") => {
+                let section = current_anim_section(&mut sections);
+                section.grant_granter = anim_uuid(&mut words, "a grant line");
+                let mask = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a grant line has no mask"));
+                section.grant_mask = mask
+                    .parse()
+                    .unwrap_or_else(|error| panic!("a grant mask is not a number: {mask}: {error}"));
+                assert!(words.next().is_none(), "a grant line has extra words");
+            }
+            Some("anim-item") => {
+                let section = current_anim_section(&mut sections);
+                section.wave_asset = anim_uuid(&mut words, "an anim-item line");
+                let name = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an anim-item line has no name"));
+                section.wave_name = name.to_owned();
+                assert!(words.next().is_none(), "an anim-item line has extra words");
+            }
+            Some("said") => {
+                let channel: i32 = words
+                    .next()
+                    .expect("a said line has no channel")
+                    .parse()
+                    .expect("the said channel is a number");
+                let bytes = anim_hex_decode(words.next().expect("a said line has no hex"));
+                assert!(words.next().is_none(), "a said line has extra words");
+                assert_eq!(channel, 0, "the recording holds a say on channel {channel}");
+                current_anim_section(&mut sections).says.push(bytes);
+            }
+            Some("error") => {
+                let bytes = anim_hex_decode(words.next().expect("an error line has no hex"));
+                assert!(words.next().is_none(), "an error line has extra words");
+                current_anim_section(&mut sections).errors.push(bytes);
+            }
+            Some("anim") => {
+                let section = current_anim_section(&mut sections);
+                let animation = anim_uuid(&mut words, "an anim line");
+                let object = anim_uuid(&mut words, "an anim line");
+                assert!(words.next().is_none(), "an anim line has extra words");
+                section.anims.push((animation, object));
+            }
+            Some("ovr") => {
+                let section = current_anim_section(&mut sections);
+                let state = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an ovr line has no state"));
+                let animation = anim_uuid(&mut words, "an ovr line");
+                assert!(words.next().is_none(), "an ovr line has extra words");
+                section.overrides.push((state.to_owned(), animation));
+            }
+            Some("queue") => {
+                let count: usize = words
+                    .next()
+                    .expect("a queue line has no count")
+                    .parse()
+                    .expect("the queue count is a number");
+                assert!(words.next().is_none(), "a queue line has extra words");
+                current_anim_section(&mut sections).queue = Some(count);
+            }
+            _ => panic!("unknown line in animation.txt: {line}"),
+        }
+    }
+
+    assert_eq!(
+        sections.len(),
+        ANIM_SECTIONS.len(),
+        "the recording holds {} sections",
+        sections.len()
+    );
+    let names: Vec<&str> = sections.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names, ANIM_SECTIONS,
+        "the recording's sections are not the six grant states"
+    );
+    for (index, section) in sections.iter().enumerate() {
+        assert_eq!(
+            section.says.len(),
+            ANIM_SAYS[index],
+            "the {} section recorded {} says, not {}",
+            section.name,
+            section.says.len(),
+            ANIM_SAYS[index]
+        );
+        assert_eq!(
+            section.errors.len(),
+            ANIM_ERRORS[index],
+            "the {} section recorded {} shouts, not {}",
+            section.name,
+            section.errors.len(),
+            ANIM_ERRORS[index]
+        );
+        assert_eq!(
+            section.queue,
+            Some(0),
+            "the {} section left events in the queue",
+            section.name
+        );
+        // The animator entries: the default alone in the silent four, and
+        // the default plus the script's animation — the part as its object
+        // id, the wave's asset as its id — in the two granted sections. The
+        // sequence numbers are time-based on both servers and recorded
+        // nowhere, on either side.
+        let granted = matches!(section.name.as_str(), "trigger" | "granted");
+        if granted {
+            assert_eq!(
+                section.anims.len(),
+                2,
+                "the {} section holds {} animator entries, not two",
+                section.name,
+                section.anims.len()
+            );
+            assert_eq!(
+                section.anims[1],
+                (section.wave_asset, section.part),
+                "the {} section's scripted entry is not the wave under the part",
+                section.name
+            );
+        } else {
+            assert_eq!(
+                section.anims.len(),
+                1,
+                "the {} section holds {} animator entries, not the default alone",
+                section.name,
+                section.anims.len()
+            );
+        }
+        assert_eq!(
+            section.anims[0].1,
+            Uuid::nil(),
+            "the {} section's default entry carries an object id",
+            section.name
+        );
+        // The override map: nothing in the four sections whose gate refuses
+        // the trio, and the two states the script sets after the ALL reset
+        // in the two it runs — CROUCH then WALK, the recording's sorted
+        // order.
+        match section.name.as_str() {
+            "override" | "granted" => {
+                let states: Vec<&str> =
+                    section.overrides.iter().map(|(state, _)| state.as_str()).collect();
+                assert_eq!(
+                    states, ["CROUCH", "WALK"],
+                    "the {} section's override map is not the two final states",
+                    section.name
+                );
+                assert!(
+                    section.overrides.iter().all(|(_, id)| !id.is_nil()),
+                    "the {} section holds a nil override",
+                    section.name
+                );
+            }
+            _ => assert!(
+                section.overrides.is_empty(),
+                "the {} section holds overrides its gate refuses",
+                section.name
+            ),
+        }
+    }
+    AnimRecording {
+        script,
+        sections,
+    }
+}
+
+/// The section the parse is filling: every line but `pin` belongs to the
+/// section above it, and a line before any section fails the test.
+fn current_anim_section(sections: &mut [AnimSection]) -> &mut AnimSection {
+    sections
+        .last_mut()
+        .expect("an animation.txt line before any section")
+}
+
+/// One stored part for the replay: the recorded part under the recorded
+/// uuid, holding the script item under the replay's own id with the
+/// section's recorded grant, and the inventory animation under the recorded
+/// asset and name.
+fn anim_part(section: &AnimSection) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = section.part;
+    let mut script = crate::xml::blank_item(1);
+    script.item_id = Uuid::from_u128(ANIM_SCRIPT_ITEM);
+    script.inv_type = INV_TYPE_LSL;
+    script.asset_type = ANIM_ASSET_TYPE_LSL;
+    script.running = true;
+    script.perms_granter = section.grant_granter;
+    script.perms_mask = section.grant_mask;
+    part.items.push(script);
+    let mut wave = crate::xml::blank_item(1);
+    wave.item_id = Uuid::from_u128(ANIM_WAVE_ITEM);
+    wave.asset_id = section.wave_asset;
+    wave.name = section.wave_name.clone();
+    wave.inv_type = ANIM_INV_TYPE_ANIMATION;
+    wave.asset_type = ANIM_ASSET_TYPE_ANIMATION;
+    part.items.push(wave);
+    part
+}
+
+/// A frame holding one group with the given parts, as the scale replay's.
+fn anim_frame(parts: Vec<ObjectPart>) -> TerrainFrame {
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts,
+        }]),
+        None,
+    )
+    .unwrap()
+}
+
+/// The region start of the section's script through the frame: the answer's
+/// says and the sink's notes, as the scale replay's start.
+fn start_anim_script(
+    frame: &TerrainFrame,
+    part: Uuid,
+    source: &str,
+) -> (Vec<HostSay>, Vec<HostSay>) {
+    let item = RegionScriptItem {
+        item_id: Uuid::from_u128(ANIM_SCRIPT_ITEM),
+        part_id: part,
+        asset_id: Uuid::nil(),
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(item, source.as_bytes(), true, sink, shipped_layout())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let says = match outcome {
+        RegionScriptOutcome::Started {
+            says,
+            ran_state_entry,
+            finished,
+            ..
+        } => {
+            assert!(ran_state_entry, "state_entry did not run");
+            assert!(finished, "the region start did not finish");
+            says
+        }
+        other => panic!("the section did not start: {other:?}"),
+    };
+    let notes = match rx.recv_timeout(ANIM_WAIT) {
+        Ok(RegionNote::Says(says)) => says,
+        Ok(other) => panic!("the sink got {other:?}"),
+        Err(error) => panic!("no say note arrived: {error}"),
+    };
+    (says, notes)
+}
+
+/// Every said line against the recording, byte for byte, by position: the
+/// answer, the channel and the order are all the pin's. The recording's
+/// lines are self-describing (the script's own tags), so the index names a
+/// failure well enough to read.
+fn assert_anim_says(what: &str, got: &[HostSay], recorded: &[Vec<u8>]) {
+    assert_eq!(
+        got.len(),
+        recorded.len(),
+        "the {what} section said {} lines, the pin recorded {}",
+        got.len(),
+        recorded.len()
+    );
+    for (index, (say, want)) in got.iter().zip(recorded).enumerate() {
+        assert_eq!(
+            say.channel, 0,
+            "line {index} of the {what} section did not say on channel 0"
+        );
+        assert_eq!(
+            &say.message, want,
+            "line {index} of the {what} section: Ferroan says {:?}, the pin recorded {:?}",
+            String::from_utf8_lossy(&say.message),
+            String::from_utf8_lossy(want)
+        );
+    }
+}
+
+/// One section's whole replay: the part under the recorded grant, the
+/// granter logged in and at rest, the script run through the region-start
+/// path, the says and the sink's notes against the recording, and the
+/// animator entries and overrides the run left read back through the frame.
+fn run_anim_section(recording: &AnimRecording, name: &str) {
+    let section = recording.section(name);
+    let frame = anim_frame(vec![anim_part(section)]);
+    login(&frame, section.granter, pose_at(section.granter_at));
+    reuse(&frame, section.granter);
+    let (says, notes) = start_anim_script(&frame, section.part, recording.script);
+    assert_anim_says(name, &says, &section.says);
+    assert_anim_says(&format!("{name} sink"), &notes, &section.says);
+    let state = frame
+        .agent_animation_state(section.granter)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .unwrap_or_else(|| panic!("the replay holds no presence for {}", section.granter));
+    assert_eq!(
+        state.animations, section.anims,
+        "the {} section left a different animator state",
+        name
+    );
+    assert_eq!(
+        state.overrides, section.overrides,
+        "the {} section left a different override map",
+        name
+    );
+}
+
+/// The fresh section: a new item — the zero granter and the empty mask.
+/// Every gated call is the pin's silent branch and the two reads answer
+/// with no grant at all, so an implementation that checked the mask alone,
+/// or that ran the trio's refusal text as a say, fails here.
+#[test]
+fn the_fresh_section_matches_the_phlox_recording() {
+    let recording = anim_recording();
+    run_anim_section(&recording, "fresh");
+}
+
+/// The mask-no-granter section: the trigger bit under the zero granter. The
+/// granter-zero check comes first at the pin (4755, 4787, 4814, 4855), so
+/// nothing plays and the override trio stays silent — a mask-only
+/// implementation runs the trio here and fails.
+#[test]
+fn the_mask_no_granter_section_matches_the_phlox_recording() {
+    let recording = anim_recording();
+    run_anim_section(&recording, "mask-no-granter");
+}
+
+/// The noted section: the granter present and the empty mask. The start and
+/// stop stay silent on the missing bit; the override trio is the pin's
+/// refusal — eighteen shouts the bridge carries none of, and eighteen empty
+/// answers it must give — and every list stays the default.
+#[test]
+fn the_noted_section_matches_the_phlox_recording() {
+    let recording = anim_recording();
+    run_anim_section(&recording, "noted");
+}
+
+/// The trigger section: the trigger bit alone. The start and stop run their
+/// whole course — built-ins by name and by UUID text, the two not-found
+/// starts, the inventory animation by name, the duplicate start, the stops
+/// of the two built-ins, the wave and the default, and the three answers
+/// nothing — and the override trio is refused.
+#[test]
+fn the_trigger_section_matches_the_phlox_recording() {
+    let recording = anim_recording();
+    run_anim_section(&recording, "trigger");
+}
+
+/// The override section: the override bit alone. The start and stop are
+/// silent, so every list stays the default; the override trio runs — set by
+/// built-in name in both cases (lower case in, the table's name out), by a
+/// UUID text the table does not hold, by the inventory animation's name, by
+/// the not-found refusal storing nothing, the state reset, and the ALL reset
+/// clearing every state.
+#[test]
+fn the_override_section_matches_the_phlox_recording() {
+    let recording = anim_recording();
+    run_anim_section(&recording, "override");
+}
+
+/// The granted section: both bits. Everything runs, and the final map holds
+/// the two states the script sets after the ALL reset.
+#[test]
+fn the_granted_section_matches_the_phlox_recording() {
+    let recording = anim_recording();
+    run_anim_section(&recording, "granted");
+}
+
+/// One scene call on the frame's request channel — the bridge's own shape —
+/// and the answer the frame's loop gave, as the scale replay's.
+fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene { call, reply: tx })
+        .expect("the frame is running");
+    rx.recv_timeout(ANIM_WAIT)
+        .expect("the frame did not answer")
+}
+
+/// A gated call under the trigger section's part and granter, with the
+/// given function and text arguments.
+fn gated_call(
+    func: i32,
+    part: Uuid,
+    item: Option<Uuid>,
+    texts: Vec<Vec<u8>>,
+) -> SceneCall {
+    SceneCall {
+        func,
+        owner: SceneOwner::Part(part),
+        item,
+        args: SceneArgs {
+            texts,
+            ..SceneArgs::default()
+        },
+    }
+}
+
+/// The child granter (D181's presence gate, the pin's `IsChildAgent` checks
+/// at 4758, 4774, 4796 and 4823): every gated call answers the pin's silent
+/// branch and the reads answer "", and the animator state stands still —
+/// while the same start on the same part answers the root once the flag
+/// drops, so a handler that skipped the child check (or refused for some
+/// other reason) fails here.
+#[test]
+fn a_child_granter_answers_the_pins_silence() {
+    let recording = anim_recording();
+    let section = recording.section("trigger");
+    let frame = anim_frame(vec![anim_part(section)]);
+    login(&frame, section.granter, pose_at(section.granter_at));
+    reuse(&frame, section.granter);
+    let item = Uuid::from_u128(ANIM_SCRIPT_ITEM);
+    let wave = section.wave_name.as_bytes().to_vec();
+    // The reads' argument is the key's text as the binding renders it — the
+    // hyphenated lowercase the engine's compressed form renders to and the
+    // script's constant already is.
+    let granter_text = section.granter.hyphenated().to_string().into_bytes();
+    frame.set_child(section.granter, true).unwrap();
+    wait_frames(&frame, 2);
+
+    let answers = [
+        scene_call_answer(
+            &frame,
+            gated_call(SCENE_START_ANIMATION, section.part, Some(item), vec![wave.clone()]),
+        ),
+        scene_call_answer(
+            &frame,
+            gated_call(SCENE_STOP_ANIMATION, section.part, Some(item), vec![wave.clone()]),
+        ),
+        scene_call_answer(
+            &frame,
+            gated_call(
+                SCENE_GET_ANIMATION_OVERRIDE,
+                section.part,
+                Some(item),
+                vec![b"SIT".to_vec()],
+            ),
+        ),
+        scene_call_answer(
+            &frame,
+            gated_call(
+                SCENE_SET_ANIMATION_OVERRIDE,
+                section.part,
+                Some(item),
+                vec![b"SIT".to_vec(), wave.clone()],
+            ),
+        ),
+        scene_call_answer(
+            &frame,
+            gated_call(
+                SCENE_RESET_ANIMATION_OVERRIDE,
+                section.part,
+                Some(item),
+                vec![b"SIT".to_vec()],
+            ),
+        ),
+    ];
+    for (index, answer) in answers.iter().enumerate() {
+        let want = if index == 2 {
+            SceneAnswer::Value(SceneValue::Text(Vec::new()))
+        } else {
+            SceneAnswer::Value(SceneValue::Void)
+        };
+        assert_eq!(
+            *answer, want,
+            "the child granter's gated call {index} is not the pin's silence"
+        );
+    }
+    // The two reads gate on the presence's child flag too: "" and the empty
+    // list, not the movement name and the default.
+    assert_eq!(
+        scene_call_answer(
+            &frame,
+            gated_call(
+                SCENE_GET_ANIMATION,
+                section.part,
+                Some(item),
+                vec![granter_text.clone()],
+            ),
+        ),
+        SceneAnswer::Value(SceneValue::Text(Vec::new())),
+        "the child granter's llGetAnimation is not empty"
+    );
+    assert_eq!(
+        scene_call_answer(
+            &frame,
+            gated_call(
+                SCENE_GET_ANIMATION_LIST,
+                section.part,
+                Some(item),
+                vec![granter_text],
+            ),
+        ),
+        SceneAnswer::Value(SceneValue::List(Vec::new())),
+        "the child granter's llGetAnimationList is not empty"
+    );
+    let state = frame
+        .agent_animation_state(section.granter)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the replay holds the granter");
+    assert_eq!(
+        state.animations.len(),
+        1,
+        "the child granter's animator moved: {:?}",
+        state.animations
+    );
+    assert!(state.overrides.is_empty(), "the child granter gained an override");
+
+    // The same part and item under the root granter: the start plays, with
+    // the part as the entry's object id. The refusal above was the child
+    // flag and nothing else.
+    frame.set_child(section.granter, false).unwrap();
+    wait_frames(&frame, 2);
+    assert_eq!(
+        scene_call_answer(
+            &frame,
+            gated_call(SCENE_START_ANIMATION, section.part, Some(item), vec![wave]),
+        ),
+        SceneAnswer::Value(SceneValue::Void),
+        "the root granter's start did not answer"
+    );
+    let state = frame
+        .agent_animation_state(section.granter)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the replay holds the granter");
+    assert_eq!(
+        state.animations,
+        vec![(section.anims[0].0, Uuid::nil()), (section.wave_asset, section.part)],
+        "the root granter's start did not play the wave under the part"
+    );
+}
+
+/// The pin's null-host, null-item and zero-granter branches (D181), which no
+/// recording can carry: a scene call whose owner names no live part, whose
+/// item the part does not hold, or whose granter is the zero UUID answers
+/// what the pin's null host, null item and granter-zero branches answer —
+/// the writes nothing and the reads the empty value — while a live part's
+/// own grant still plays beside them. The mask-no-granter frame's zero
+/// granter under the trigger bit is the granter-zero check's own kill: a
+/// mask-only implementation plays there.
+#[test]
+fn a_gone_part_a_null_item_and_a_zero_granter_answer_the_pins_silence() {
+    let recording = anim_recording();
+    let trigger = recording.section("trigger");
+    let frame = anim_frame(vec![anim_part(trigger)]);
+    login(&frame, trigger.granter, pose_at(trigger.granter_at));
+    reuse(&frame, trigger.granter);
+    let item = Uuid::from_u128(ANIM_SCRIPT_ITEM);
+    let unknown = Uuid::from_u128(ANIM_UNKNOWN_ITEM);
+    let gone = Uuid::from_u128(ANIM_GONE_OWNER);
+    let wave = trigger.wave_name.as_bytes().to_vec();
+    let sit = b"SIT".to_vec();
+
+    // Every refusal shape against the gated calls: the gone part in both
+    // owner shapes, the rezzed drive's null item, and an item the part does
+    // not hold. Each answers what the pin's null host, null item and
+    // granter-zero branches answer: the writes nothing, the reads "".
+    let mut refusals: Vec<SceneCall> = vec![
+        gated_call(SCENE_START_ANIMATION, gone, Some(item), vec![wave.clone()]),
+        gated_call(SCENE_STOP_ANIMATION, gone, Some(item), vec![wave.clone()]),
+        gated_call(
+            SCENE_GET_ANIMATION_OVERRIDE,
+            gone,
+            Some(item),
+            vec![sit.clone()],
+        ),
+        gated_call(
+            SCENE_SET_ANIMATION_OVERRIDE,
+            gone,
+            Some(item),
+            vec![sit.clone(), wave.clone()],
+        ),
+        gated_call(
+            SCENE_RESET_ANIMATION_OVERRIDE,
+            gone,
+            Some(item),
+            vec![sit.clone()],
+        ),
+        // The other owner shape: a local id no live part carries.
+        SceneCall {
+            func: SCENE_START_ANIMATION,
+            owner: SceneOwner::Local(4242),
+            item: None,
+            args: SceneArgs {
+                texts: vec![wave.clone()],
+                ..SceneArgs::default()
+            },
+        },
+        // The rezzed drive's null item and an item the part does not hold.
+        gated_call(SCENE_STOP_ANIMATION, trigger.part, None, vec![wave.clone()]),
+        gated_call(
+            SCENE_STOP_ANIMATION,
+            trigger.part,
+            Some(unknown),
+            vec![wave.clone()],
+        ),
+        gated_call(
+            SCENE_RESET_ANIMATION_OVERRIDE,
+            trigger.part,
+            None,
+            vec![sit.clone()],
+        ),
+        gated_call(
+            SCENE_RESET_ANIMATION_OVERRIDE,
+            trigger.part,
+            Some(unknown),
+            vec![sit.clone()],
+        ),
+    ];
+    // The gone local id's override read, the last refusal — the other
+    // owner shape's resolution answers the null item's "" as well.
+    refusals.push(SceneCall {
+        func: SCENE_GET_ANIMATION_OVERRIDE,
+        owner: SceneOwner::Local(4243),
+        item: Some(item),
+        args: SceneArgs {
+            texts: vec![sit.clone()],
+            ..SceneArgs::default()
+        },
+    });
+    for call in &refusals {
+        let want = if call.func == SCENE_GET_ANIMATION_OVERRIDE {
+            SceneAnswer::Value(SceneValue::Text(Vec::new()))
+        } else {
+            SceneAnswer::Value(SceneValue::Void)
+        };
+        assert_eq!(
+            scene_call_answer(&frame, call.clone()),
+            want,
+            "the refused call {} is not the pin's silence",
+            call.func
+        );
+    }
+    // The state stands still through every refusal.
+    let state = frame
+        .agent_animation_state(trigger.granter)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the replay holds the granter");
+    assert_eq!(state.animations.len(), 1, "a refused call moved the animator");
+    assert!(state.overrides.is_empty(), "a refused call stored an override");
+
+    // The live grant beside the refusals still plays: the gone part's start
+    // answered nothing, and this one answers the pin's add.
+    assert_eq!(
+        scene_call_answer(
+            &frame,
+            gated_call(SCENE_START_ANIMATION, trigger.part, Some(item), vec![wave]),
+        ),
+        SceneAnswer::Value(SceneValue::Void),
+        "the live grant's start did not answer"
+    );
+    let state = frame
+        .agent_animation_state(trigger.granter)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the replay holds the granter");
+    assert_eq!(
+        state.animations,
+        vec![(trigger.anims[0].0, Uuid::nil()), (trigger.wave_asset, trigger.part)],
+        "the live grant's start did not play"
+    );
+
+    // The zero granter under the trigger bit: the granter-zero check comes
+    // first at the pin, so the mask alone plays nothing.
+    let masked = recording.section("mask-no-granter");
+    let frame = anim_frame(vec![anim_part(masked)]);
+    login(&frame, masked.granter, pose_at(masked.granter_at));
+    reuse(&frame, masked.granter);
+    assert_eq!(masked.grant_granter, Uuid::nil(), "the guard frame is not zero-granted");
+    assert_eq!(
+        scene_call_answer(
+            &frame,
+            gated_call(
+                SCENE_START_ANIMATION,
+                masked.part,
+                Some(Uuid::from_u128(ANIM_SCRIPT_ITEM)),
+                vec![masked.wave_name.as_bytes().to_vec()],
+            ),
+        ),
+        SceneAnswer::Value(SceneValue::Void),
+        "the zero granter under the trigger bit played"
+    );
+    let state = frame
+        .agent_animation_state(masked.granter)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the replay holds the granter");
+    assert_eq!(
+        state.animations.len(),
+        1,
+        "the zero granter's animator moved under the trigger bit alone"
+    );
+}
+
+/// The two resolution orders, which the recording cannot carry: no recorded
+/// name is both an inventory name and a built-in's, so a start whose resolver
+/// took the table before the inventory — or an override set that took the
+/// inventory before the table — would answer every recorded case the same.
+/// This holds a second inventory animation named like a built-in (`DANCE1`,
+/// the decoy's own asset): the start's order is the inventory first
+/// (`AnimationToStart`, `LSLSystemAPI.cs` 4699-4701), so the decoy's asset
+/// plays under the part's UUID where a table-first resolver would play the
+/// built-in's id; the override set's order is the table before the inventory
+/// (4829 before 4832), so the built-in's id stores where an inventory-first
+/// resolver would store the decoy's; and the stop's inventory arm (4713)
+/// takes the decoy out again, which a table-only stopper leaves playing.
+#[test]
+fn the_name_orders_follow_the_pins_resolutions() {
+    let recording = anim_recording();
+    // The granted section's part and grant: both bits, so the start and the
+    // override set both pass their gates and the orders below are the only
+    // thing the answers turn on.
+    let section = recording.section("granted");
+    let mut part = anim_part(section);
+    let mut decoy = crate::xml::blank_item(1);
+    decoy.item_id = Uuid::from_u128(ANIM_DECOY_ITEM);
+    decoy.asset_id = Uuid::from_u128(ANIM_DECOY_ASSET);
+    decoy.name = "DANCE1".to_owned();
+    decoy.inv_type = ANIM_INV_TYPE_ANIMATION;
+    decoy.asset_type = ANIM_ASSET_TYPE_ANIMATION;
+    part.items.push(decoy);
+    let frame = anim_frame(vec![part]);
+    login(&frame, section.granter, pose_at(section.granter_at));
+    reuse(&frame, section.granter);
+    let item = Uuid::from_u128(ANIM_SCRIPT_ITEM);
+    let decoy_asset = Uuid::from_u128(ANIM_DECOY_ASSET);
+
+    // The start: the inventory's own arm first, so the decoy plays. The
+    // built-in's id is not needed to kill the swap — the decoy's asset is
+    // what a table-first resolver would not answer here.
+    assert_eq!(
+        scene_call_answer(
+            &frame,
+            gated_call(
+                SCENE_START_ANIMATION,
+                section.part,
+                Some(item),
+                vec![b"DANCE1".to_vec()],
+            ),
+        ),
+        SceneAnswer::Value(SceneValue::Void),
+        "the decoy start did not answer"
+    );
+    let state = frame
+        .agent_animation_state(section.granter)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the replay holds the granter");
+    assert_eq!(
+        state.animations,
+        vec![(section.anims[0].0, Uuid::nil()), (decoy_asset, section.part)],
+        "the start did not take the inventory's name before the built-in table's"
+    );
+
+    // The override set: the table before the inventory, so the built-in's id
+    // stores — a non-nil id that is not the decoy's.
+    assert_eq!(
+        scene_call_answer(
+            &frame,
+            gated_call(
+                SCENE_SET_ANIMATION_OVERRIDE,
+                section.part,
+                Some(item),
+                vec![b"SIT".to_vec(), b"DANCE1".to_vec()],
+            ),
+        ),
+        SceneAnswer::Value(SceneValue::Void),
+        "the decoy set did not answer"
+    );
+    let state = frame
+        .agent_animation_state(section.granter)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the replay holds the granter");
+    assert_eq!(state.overrides.len(), 1, "the set stored no override");
+    let stored = &state.overrides[0];
+    assert_eq!(stored.0, "SIT", "the set stored the wrong state");
+    assert_ne!(
+        stored.1, decoy_asset,
+        "the set took the inventory's name before the built-in table's"
+    );
+    assert_ne!(stored.1, Uuid::nil(), "the set stored nothing");
+
+    // The stop: the inventory's arm takes the decoy out, and the default
+    // stands alone again.
+    assert_eq!(
+        scene_call_answer(
+            &frame,
+            gated_call(
+                SCENE_STOP_ANIMATION,
+                section.part,
+                Some(item),
+                vec![b"DANCE1".to_vec()],
+            ),
+        ),
+        SceneAnswer::Value(SceneValue::Void),
+        "the decoy stop did not answer"
+    );
+    let state = frame
+        .agent_animation_state(section.granter)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the replay holds the granter");
+    assert_eq!(
+        state.animations,
+        vec![(section.anims[0].0, Uuid::nil())],
+        "the stop did not take the decoy out through the inventory's arm"
+    );
+}
+
+/// The end-to-end viewer proof (the row's live half, on one server): a
+/// script-started animation rides the region's real `AvatarAnimation` path —
+/// the pack an attached viewer receives carries the default and the
+/// scripted entry, the part as the scripted entry's object id, exactly as
+/// the pin adds script animations with `m_host.UUID`
+/// (`LSLSystemAPI.cs` 4764 at Pin10). The sequence numbers are time-based
+/// on both servers and are not compared.
+#[test]
+fn a_scripted_start_reaches_the_viewer_as_an_avatar_animation_pack() {
+    let recording = anim_recording();
+    let section = recording.section("trigger");
+    let frame = anim_frame(vec![anim_part(section)]);
+    let (_, feed, _) = attach(&frame, section.granter);
+    login(&frame, section.granter, pose_at(section.granter_at));
+    reuse(&frame, section.granter);
+    wait_frames(&frame, 3);
+    // The arrival's own packs, so what follows is the script's alone.
+    let _ = feed.take_avatar_packets(usize::MAX);
+
+    let (says, _notes) = start_anim_script(&frame, section.part, recording.script);
+    assert_anim_says("the pack run", &says, &section.says);
+    // Every change's pack flushes on the ticks after the run; three ticks
+    // bound them all in before the read.
+    wait_frames(&frame, 3);
+    let packs = next_animations(&feed);
+    assert!(!packs.is_empty(), "no animation pack arrived");
+    let (agent, set) = packs.last().expect("the packs are not empty");
+    assert_eq!(*agent, section.granter, "a pack named another agent");
+    assert_eq!(
+        set.len(),
+        2,
+        "the final pack holds {} entries, not the default and the wave",
+        set.len()
+    );
+    assert_eq!(set[0].animation, section.anims[0].0, "the pack lost the default");
+    assert_eq!(set[0].object_id, Uuid::nil(), "the default carries an object id");
+    assert_eq!(
+        set[1].animation, section.wave_asset,
+        "the pack's scripted entry is not the wave"
+    );
+    assert_eq!(
+        set[1].object_id, section.part,
+        "the scripted entry's object id is not the part the pin added it under"
+    );
+}
+
+/// One UUID word of a recording line.
+fn anim_uuid<'a>(words: &mut impl Iterator<Item = &'a str>, what: &str) -> Uuid {
+    let word = words.next().unwrap_or_else(|| panic!("{what} has no UUID"));
+    Uuid::parse_str(word)
+        .unwrap_or_else(|error| panic!("{what} carries no UUID: {word}: {error}"))
+}
+
+/// The three values of one position line, as the tool's `V` writes them
+/// (the .NET round-trip text, invariant), every one parsing back to the
+/// float it names.
+fn anim_triple<'a>(words: &mut impl Iterator<Item = &'a str>, what: &str) -> [f32; 3] {
+    let mut value = [0f32; 3];
+    for (index, slot) in value.iter_mut().enumerate() {
+        let word = words
+            .next()
+            .unwrap_or_else(|| panic!("{what} has no value {index}"));
+        *slot = word
+            .parse()
+            .unwrap_or_else(|error| panic!("{what} value is not a number: {word}: {error}"));
+    }
+    assert!(words.next().is_none(), "{what} has extra words");
+    value
+}
+
+fn anim_hex_decode(text: &str) -> Vec<u8> {
+    assert!(
+        text.len().is_multiple_of(2),
+        "the hex in the recording has a half byte"
+    );
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+fn anim_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}

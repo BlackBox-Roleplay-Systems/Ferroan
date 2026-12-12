@@ -9307,9 +9307,10 @@ impl Scene {
     /// animation the avatar's animator holds, the default first — the pin's
     /// `GetAnimationArray` (`ScenePresenceAnimator.cs` 614-618), as text
     /// entries: the pin's list holds each UUID's string (`anim.ToString()`),
-    /// and the recording's entry-type lines tell a text answer from a key
-    /// one. The same gates as `llGetAnimation`: no host, no item, no
-    /// permission.
+    /// and the engine sniffs those texts to the pin's `TYPE_KEY` at the
+    /// script's own `llGetListEntryType` call (Q476's
+    /// `ll-entry-type-sniff` patch), so the recording's t4 lines match. The
+    /// same gates as `llGetAnimation`: no host, no item, no permission.
     fn scene_get_animation_list(&self, call: &SceneCall) -> SceneAnswer {
         let empty = || SceneAnswer::Value(SceneValue::List(Vec::new()));
         let Some(id) = call
@@ -11414,6 +11415,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 
 #[cfg(test)]
 mod tests {
+    mod animation_replay;
     mod cache_states;
     mod gltf_replay;
     mod health_damage;

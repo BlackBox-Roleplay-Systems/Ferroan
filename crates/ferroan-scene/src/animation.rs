@@ -2227,4 +2227,50 @@ mod tests {
         assert_eq!(animator.animations().arrays().len(), 255);
         assert_eq!(animator.sequence.next(), 256);
     }
+
+    /// The override map's own bound (Q476): the pin's dictionary is uncapped
+    /// and a script may set an override per call, so Ferroan keeps at most
+    /// [`MAX_ANIMATION_OVERRIDES`] entries per presence and refuses a set
+    /// past the count with a readout — while a replacement of a state the map
+    /// already holds is never refused, the named zero-id removal and the
+    /// `"ALL"` reset work at any count, and a refused set stores nothing.
+    #[test]
+    fn the_override_map_caps_at_its_bound_and_reads_out() {
+        let mut overrides = AnimationOverrides::default();
+        for n in 0..MAX_ANIMATION_OVERRIDES {
+            overrides.set_override(&format!("STATE{n:03}"), Uuid::from_u128((0x5000 + n) as u128));
+        }
+        assert_eq!(
+            overrides.sorted_pairs().len(),
+            MAX_ANIMATION_OVERRIDES,
+            "the map did not fill to its bound"
+        );
+        // A replacement of a held state is never refused, past the bound or
+        // not: the entry takes the new id and the count stands.
+        overrides.set_override("STATE000", Uuid::from_u128(0x7777));
+        assert_eq!(overrides.get_override("STATE000"), Uuid::from_u128(0x7777));
+        assert_eq!(overrides.sorted_pairs().len(), MAX_ANIMATION_OVERRIDES);
+        // The next new state is refused: the readout, and nothing stored.
+        overrides.set_override("TOO-MANY", Uuid::from_u128(0x9999));
+        assert_eq!(
+            overrides.get_override("TOO-MANY"),
+            Uuid::nil(),
+            "the refused set stored an entry"
+        );
+        assert_eq!(overrides.sorted_pairs().len(), MAX_ANIMATION_OVERRIDES);
+        assert!(
+            ferroan_diag::metrics().contains("region.animation-overrides"),
+            "the refused set left no readout"
+        );
+        // The named removal and the ALL reset work at any count.
+        overrides.set_override("STATE001", Uuid::nil());
+        assert_eq!(overrides.get_override("STATE001"), Uuid::nil());
+        assert_eq!(overrides.get_override("STATE000"), Uuid::from_u128(0x7777));
+        assert_eq!(overrides.sorted_pairs().len(), MAX_ANIMATION_OVERRIDES - 1);
+        overrides.set_override("ALL", Uuid::nil());
+        assert!(
+            overrides.sorted_pairs().is_empty(),
+            "the ALL reset left entries behind"
+        );
+    }
 }
