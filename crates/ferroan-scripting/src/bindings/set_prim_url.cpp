@@ -18,7 +18,7 @@
 // most the call site's `nresults` and clears the rest (lvmexecute.cpp
 // 1223-1252) — the pushed integer is never read. The body reads no argument:
 // the pin's body ignores the url, as Q481's argument-ignoring bodies do
-// (executor.cpp 3330-3334).
+// (executor.cpp 3392-3396).
 //
 // YEngine's copy deprecates with a different text and a sleep (LSL_Api.cs
 // 14481-14484, 16114); Phlox is the reference (D124), so that difference is

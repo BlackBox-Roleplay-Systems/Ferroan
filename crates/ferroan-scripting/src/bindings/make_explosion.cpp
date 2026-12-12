@@ -10,11 +10,11 @@
 // exactly that line (HalcyonChecksTests.cs 208). The body reads none of the
 // seven arguments, so this binding marshals none either: the engine declares
 // the signature (builtins.txt 309) and the LSL compiler coerces the arguments
-// to it, as Q481's argument-ignoring bodies do (executor.cpp 3330-3334). The
+// to it, as Q481's argument-ignoring bodies do (executor.cpp 3392-3396). The
 // call reads and writes no scene state, so it is not a scene call (D181):
 // the shout rides this environment's own `ll.Say`, and the 15 ms chat pause
 // ScriptShoutError adds is not modelled, as the say throttle is not
-// (executor.cpp 3341-3343). YEngine's copy deprecates with a different text
+// (executor.cpp 3403-3405). YEngine's copy deprecates with a different text
 // and a 100 ms sleep (LSL_Api.cs 3417-3421, 16114); Phlox is the reference
 // (D124), so that difference is recorded, not the pass rule.
 //
