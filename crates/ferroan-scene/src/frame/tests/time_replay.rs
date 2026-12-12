@@ -97,11 +97,43 @@ const WALL_CASES: [(&str, i64); 10] = [
 /// probe's, in Unix nanos.
 const GETTERS_NANOS: i64 = 1_772_964_000_250_000_000;
 
-/// The getters section's answers at that instant — the probe's exact text:
-/// the timestamp with six truncated fractional digits and the literals, the
-/// date, the GMT clock in the script's own exact spelling (36000.25 =
-/// 9216064 × 2^-8, the fraction kept where the wall clock truncates), the
-/// Unix seconds, and the fresh run time on the frozen base.
+/// The getters section's answers at that instant. The recording holds no
+/// values for these four — its section carries the tool's five `true` verdicts
+/// and nothing else, because the pin has no seam to record them through:
+/// `WallclockUtcNow` (`LSLSystemAPI.cs` 1886) feeds `llGetWallclock` alone and
+/// the other four read `DateTime.UtcNow` themselves (1883, 1884, 1913, 1914),
+/// so any text the tool wrote would be one host's clock at one instant. Each
+/// literal below is therefore derived from the pin's own line at the injected
+/// instant, and the line is named beside it so the derivation can be checked
+/// without a probe:
+///
+/// - `GETTERS_TS` — `llGetTimestamp()` is `DateTime.UtcNow.ToString(
+///   "yyyy-MM-ddTHH:mm:ss.ffffffZ")` (1884): the instant's date and time, `T`,
+///   `hh:mm:ss`, six fractional digits and the literal `Z`. The injected
+///   instant's fraction is 250000000 ns, so `.250000` — six digits, and the
+///   truncation is what `wallclock.rs`'s
+///   `the_six_fractional_digits_truncate_not_round` holds rather than rounds.
+/// - `GETTERS_DATE` — `llGetDate()` is `…ToString("yyyy-MM-dd")` (1883): the
+///   same instant's first ten characters.
+/// - `GETTERS_GMT` — `llGetGMTclock()` is `(float)DateTime.UtcNow.TimeOfDay
+///   .TotalSeconds` (1913): 10 h is 36000 s, plus the quarter second, so
+///   36000.25 with **no** truncate — the fraction the wall clock drops. The
+///   script says it through its own `F()` (`fixtures/script-oracle/time.lsl`),
+///   which normalises the value into [1, 2) and prints its mantissa over
+///   `p(e-23)`: 36000.25 sits at e = 15 and spells 9216064 × 2^-8, so the
+///   literal `+9216064p-8` is that value and not a rounding of it.
+/// - `GETTERS_UNIX` — `llGetUnixTime()` is `(int)DateTimeOffset.UtcNow
+///   .ToUnixTimeSeconds()` (1914): the instant's own whole seconds,
+///   1772964000, the nanos above without their quarter.
+/// - `GETTERS_ENTRY` — not a getter: the frozen start's fresh run time, which
+///   is exactly 0 because the pin builds a state with the clock's reading
+///   (`RuntimeState.cs` 403).
+///
+/// The probe measured the two things those lines do not spell — that the
+/// sixth fractional digit truncates rather than rounds, and the GMT fraction's
+/// bits — and `docs/found/Q510.md` records what it printed; the recording's
+/// verdict lines are what the tool asserted at the pin, and the replay
+/// re-checks the shape and the order they name below.
 const GETTERS_TS: &str = "live-ts 2026-03-08T10:00:00.250000Z";
 const GETTERS_DATE: &str = "live-date 2026-03-08";
 const GETTERS_GMT: &str = "live-gmt +9216064p-8";
@@ -791,6 +823,79 @@ fn the_wallclock_sections_match_the_phlox_recording() {
         Some(recording.section("wallclock-both").says.clone()),
         "the both-keys section is not the Pacific section's"
     );
+}
+
+/// The pin's key order at the edge none of the five recorded shapes reaches:
+/// `GetWallclockTimeZone` present but **empty** in `[InWorldz.Phlox]`, beside
+/// a real id in `[YEngine]`. The pin tests `own.Contains(key)` and then takes
+/// *that* section's value (`LSLSystemAPI.cs` 1895-1910), so the id it resolves
+/// is `""`, `WallclockZone.Resolve` answers null for a blank id without a
+/// warning (`WallclockZone.cs` 27-30) and the wall clock reads UTC — the second
+/// section is never consulted. Ferroan's chain rests on the same edge:
+/// `ferroan-config`'s `get` answers `Some("")` for a present-empty value
+/// (`crates/ferroan-config/src/parse.rs` 175-183), so the `or_else` at
+/// `frame.rs` 2571-2576 does not fall through and `lookup_zone` takes the
+/// `Empty` arm. A resolver that skipped an empty first key would answer the
+/// Pacific table here.
+///
+/// The expected table is the recording's own UTC section rather than a literal:
+/// the shape is Ferroan's extension of the pin's order, and the values it has
+/// to land on are the ones the pin recorded for no zone at all. The first
+/// assert is what keeps that table from passing on any zone — the two differ.
+#[test]
+fn an_empty_phlox_key_does_not_fall_through_to_yengine() {
+    let recording = time_recording();
+    let utc = recording.section("wallclock-utc");
+    let pacific = recording.section("wallclock-pacific");
+    assert_ne!(
+        utc.says, pacific.says,
+        "the UTC and Pacific tables are alike, so this test cannot tell a fall-through"
+    );
+
+    let frame = time_frame(Some(""), Some("America/Los_Angeles"));
+    let thread = time_thread(&frame);
+    let item = Uuid::from_u128(TIME_ITEM);
+    thread.set_region_clock(Some(TIME_BASE_MS)).unwrap();
+    let (says, rx) = start_time_script(&frame);
+    let start = split_start_says(&says);
+    assert_eq!(start.len(), 1, "the start said more than the entry");
+    assert_eq!(
+        start[0],
+        b"entry +0".to_vec(),
+        "the empty-key start's entry is not the frozen start's 0"
+    );
+    recv_start_note(&rx, &says, "the empty-key start");
+
+    let mut base = TIME_BASE_MS;
+    for (case, &(case_name, nanos)) in WALL_CASES.iter().enumerate() {
+        frame.set_wallclock_override(Some(nanos));
+        base += 1000;
+        thread.set_region_clock(Some(base)).unwrap();
+        thread
+            .post_listen(
+                item,
+                TIME_CHANNEL,
+                TIME_DRIVER,
+                TIME_DRIVER_KEY,
+                case_name.as_bytes(),
+            )
+            .unwrap();
+        pump(&thread, item, base);
+        let said = recv_say(&rx, &format!("empty-key {case_name}"));
+        let want = utc.says.get(case).unwrap_or_else(|| {
+            panic!(
+                "the wallclock-utc section holds {} says, not ten",
+                utc.says.len()
+            )
+        });
+        assert_eq!(
+            said.message,
+            *want,
+            "case {case_name}: Ferroan says {:?}, the pin's UTC recording holds {:?}",
+            String::from_utf8_lossy(&said.message),
+            String::from_utf8_lossy(want)
+        );
+    }
 }
 
 /// The getters section: the four seam-less getters at the injected instant

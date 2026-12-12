@@ -27,11 +27,32 @@
 //! reads exactly and a live region reads the thread's own clock.
 //!
 //! The map is bounded by the session bounds it mirrors: a mark goes in
-//! where a session is admitted and comes out where the session comes out —
-//! the fault and kill paths, the derez, and the thread's stop — so it holds
-//! no more entries than the thread holds sessions, and those are what
-//! `script.region-held` and `script.rezzed` bound (docs/LIMITS.md). The
-//! map carries no bound of its own and adds no limit id.
+//! where a session is admitted and comes out where the session comes out,
+//! so it holds no more entries than the thread holds sessions, and those
+//! are what `script.region-held` and `script.rezzed` bound
+//! (docs/LIMITS.md). The map carries no bound of its own and adds no
+//! limit id.
+//!
+//! The retiring paths, named, because the claim above is only as good as
+//! the list and "the derez" is not on it. A held (`SessionId::Item`) mark
+//! is published at the region start's admission (`thread.rs` 3355) and
+//! retired on every path that drops the session: the start's lane fault
+//! (3412) and its first-drive fault (3478), a held drive's lane fault
+//! (1482) and fault or kill (1520), a timer restart's fault (1664), and
+//! `Command::Stop`, which clears the whole map so a frame still holding
+//! the runtime after the thread ended reads no stale session (3276). The
+//! three in the held-drive helpers each sit beside the `started.remove`
+//! that drops the session, and the two in the start handler retire a mark
+//! published before the session was kept (3457's insert comes after them),
+//! so there is no path that drops a held session and leaves its mark.
+//!
+//! A rezzed (`SessionId::Rez`) mark's whole life is the rez run that
+//! publishes it: it goes in before the `state_entry` drive (3815) and comes
+//! out when that drive returns, whatever it returned (3824), so a rezzed
+//! script is never in the map while it is held. `Command::Derez` removes
+//! the id from the rezzed set and nothing else (3853-3856), which is why it
+//! retires no mark — there is none left to retire, and a region that rezzes
+//! and derez's a thousand scripts leaves the map as empty as it started.
 
 use std::collections::HashMap;
 use std::sync::Arc;
