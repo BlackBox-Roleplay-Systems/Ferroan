@@ -5675,7 +5675,7 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     session.record.url_events.erase(session.record.url_events.begin());
                     continue;
                 }
-            if (event == Luau::LSLEvent::StateExit || event == Luau::LSLEvent::StateEntry ||
+            } else if (event == Luau::LSLEvent::StateExit || event == Luau::LSLEvent::StateEntry ||
                 event == Luau::LSLEvent::Dataserver) {
                 const uint64_t bit = Luau::lslEventBit(event);
                 if ((script->getEventHandlers() & bit) == 0) {
