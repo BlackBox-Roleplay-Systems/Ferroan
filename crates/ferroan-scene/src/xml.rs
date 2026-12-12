@@ -2022,4 +2022,55 @@ mod tests {
             "{xml}"
         );
     }
+
+    /// The name cap against the probe's measured bytes, every name the
+    /// serialized-name-path probe ran (`tools/object-animation-oracle`, the
+    /// transcript [docs/found/Q477.md](../../../docs/found/Q477.md)
+    /// quotes): 70 ASCII characters cut to 63 at the cap, 40 CJK to 21 of
+    /// them, 40 ASCII plus 10 CJK to 40 plus 7, 40 é to 31, the empty name
+    /// to the serializer's own 0 byte — and the brace names verbatim, the
+    /// pin's active path running no format step (the string+format overload
+    /// is commented out at Pin10, and the probe source-checks that it stays
+    /// so). A cap that miscounts by one, that cuts a character in half, or
+    /// that formats the name fails here on the bytes the pin wrote.
+    #[test]
+    fn the_name_cap_writes_the_probed_pin_bytes() {
+        fn rep(unit: &[u8], times: usize) -> Vec<u8> {
+            let mut out = Vec::new();
+            for _ in 0..times {
+                out.extend_from_slice(unit);
+            }
+            out
+        }
+        let id = Uuid::from_u128(0x4770_00a1);
+        let cases: Vec<(&str, String, Vec<u8>, u8)> = vec![
+            ("ascii70", "a".repeat(70), rep(&[0x61], 63), 63),
+            ("cjk40", "中".repeat(40), rep(&[0xE4, 0xB8, 0xAD], 21), 63),
+            (
+                "mixed",
+                format!("{}{}", "a".repeat(40), "中".repeat(10)),
+                [&rep(&[0x61], 40)[..], &rep(&[0xE4, 0xB8, 0xAD], 7)[..]].concat(),
+                61,
+            ),
+            ("eacute40", "é".repeat(40), rep(&[0xC3, 0xA9], 31), 62),
+            ("brace-word", "{walk}".to_owned(), b"{walk}".to_vec(), 6),
+            ("bracepair", "{{a}}".to_owned(), b"{{a}}".to_vec(), 5),
+            ("empty-name", String::new(), Vec::new(), 0),
+        ];
+        for (label, name, want_name, len) in &cases {
+            let anim = crate::payloads::ObjectAnimation {
+                id,
+                name: name.clone(),
+                sequence: 0,
+            };
+            // The blob the pin's serializer writes for this one entry: the
+            // u16 count, the id, the name's length byte and its bytes — the
+            // `len = str.Length - 1` step dropping the NUL the cap reserves.
+            let mut want = vec![1, 0];
+            want.extend_from_slice(id.as_bytes());
+            want.push(*len);
+            want.extend_from_slice(want_name);
+            assert_eq!(super::animation_bytes(&[anim]), want, "the {label} name");
+        }
+    }
 }
