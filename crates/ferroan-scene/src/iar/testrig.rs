@@ -88,6 +88,17 @@ pub(super) struct MemoryInventory {
     folders: Vec<IarFolder>,
     items: Vec<IarItem>,
     accounts: Vec<IarUser>,
+    /// `parent` to the rows of `folders` naming it, in storage order.
+    ///
+    /// The production service answers `GetFolderContent` with a query on the
+    /// parent column and not by reading every folder the inventory holds, and
+    /// the scan this replaces was O(folders) per open: the save's walk opens
+    /// one folder per node, so a tree of 65,536 children of one root cost 4.3e9
+    /// comparisons and 46.64 seconds of one debug test, where the map answers
+    /// it in a second. The rows come back in the same storage order, which is
+    /// what the fixture's member order and the load's round trip both depend
+    /// on, and `docs/found/Q684.md` carries the measurement.
+    by_parent: HashMap<Uuid, Vec<usize>>,
 }
 
 impl MemoryInventory {
@@ -96,6 +107,7 @@ impl MemoryInventory {
             folders: Vec::new(),
             items: Vec::new(),
             accounts: Vec::new(),
+            by_parent: HashMap::new(),
         }
     }
 
@@ -103,6 +115,10 @@ impl MemoryInventory {
     /// the column directly; the pin's oracle seeds through `AddFolder`, which
     /// accepts every fixed-id folder the fixture uses.
     pub fn seed_folder(&mut self, folder: IarFolder) {
+        self.by_parent
+            .entry(folder.parent)
+            .or_default()
+            .push(self.folders.len());
         self.folders.push(folder);
     }
 
@@ -193,11 +209,10 @@ impl IarInventory for MemoryInventory {
         // answers them too.
         IarContent {
             folders: self
-                .folders
-                .iter()
-                .filter(|child| child.parent == folder)
-                .cloned()
-                .collect(),
+                .by_parent
+                .get(&folder)
+                .map(|rows| rows.iter().map(|row| self.folders[*row].clone()).collect())
+                .unwrap_or_default(),
             items: self
                 .items
                 .iter()
@@ -234,6 +249,10 @@ impl IarInventory for MemoryInventory {
                 }
             }
         }
+        self.by_parent
+            .entry(folder.parent)
+            .or_default()
+            .push(self.folders.len());
         self.folders.push(folder.clone());
         true
     }

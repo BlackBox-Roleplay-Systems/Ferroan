@@ -102,6 +102,8 @@ pub const IAR_SAVE_CONTROL_BYTES: &str = "iar.save-control-bytes";
 pub const IAR_SAVE_FOLDERS: &str = "iar.save-folders";
 /// The item members one IAR save walk writes.
 pub const IAR_SAVE_ITEMS: &str = "iar.save-items";
+/// The member bodies one IAR save's report retains.
+pub const IAR_SAVE_RETAINED_BYTES: &str = "iar.save-retained-bytes";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";

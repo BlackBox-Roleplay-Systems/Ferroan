@@ -77,11 +77,14 @@
 //!
 //! The folder walk runs on an explicit stack, as the path analysis does, so a
 //! deep tree costs heap and not the Rust stack. The member count, one member
-//! path, one member body, the control file's text and the two walk counts are
-//! bounded before a header is written, under the six `iar.save-*` rows of
-//! `docs/LIMITS.md`; each carries the figure this crate's reader already
-//! enforces, so an archive Ferroan writes is one Ferroan reads back. The pin
-//! caps none of the six.
+//! path, one member body, the control file's text, the two walk counts and the
+//! aggregate the report retains are bounded before a header is written, under the
+//! seven `iar.save-*` rows of `docs/LIMITS.md`; the first six carry the figure
+//! this crate's reader already enforces, so an archive Ferroan writes is one
+//! Ferroan reads back, and the seventh — `iar.save-retained-bytes` — bounds what
+//! the report keeps, which the pin does not keep at all. The pin caps none of
+//! them. Two of the six cannot fire, because the walk caps and the control-file
+//! cap bound the product before they are reached; the constant's comment says so.
 //!
 //! The asset gatherer's three log lines are not this row's: `SaveInvItem`
 //! 233–253 logs one per item whose asset could not be fetched and `Execute`
@@ -108,7 +111,7 @@ use uuid::Uuid;
 
 use ferroan_diag::{
     IAR_SAVE_CONTROL_BYTES, IAR_SAVE_FOLDERS, IAR_SAVE_ITEMS, IAR_SAVE_MEMBER_BYTES,
-    IAR_SAVE_MEMBERS, IAR_SAVE_PATH_BYTES, Kind,
+    IAR_SAVE_MEMBERS, IAR_SAVE_PATH_BYTES, IAR_SAVE_RETAINED_BYTES, Kind,
 };
 
 use super::ospa::{NULL_REFERENCE, make_ospa};
@@ -137,14 +140,30 @@ const STAR_WILDCARD: &str = "*";
 /// `InventoryFolderImpl.PATH_DELIMITER`.
 const PATH_DELIMITER: char = '/';
 
-/// The bounds, each the figure this crate's IAR reader already enforces. One row
-/// each in `docs/LIMITS.md`.
+/// The first six bounds, each the figure this crate's IAR reader already enforces.
+/// One row each in `docs/LIMITS.md`. Two of the six cannot fire, and `docs/found/
+/// Q684.md` records them as belt-and-braces rather than load-bearing: the walk
+/// caps the folders and the items at 65,536 each, so the member count stops at
+/// 131,073 against `MAX_SAVE_MEMBERS`, and every body this file builds is charged
+/// against `MAX_SAVE_CONTROL_BYTES` before `write_member` sees it, so no member
+/// body reaches `MAX_SAVE_MEMBER_BYTES`. They keep the family's figures rather
+/// than the reachable ones, so an archive this crate writes is one it reads back.
 const MAX_SAVE_MEMBERS: u64 = 262_144;
 const MAX_SAVE_PATH_BYTES: u64 = 1024;
 const MAX_SAVE_MEMBER_BYTES: u64 = 1_610_612_736;
 const MAX_SAVE_CONTROL_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SAVE_FOLDERS: u64 = 65_536;
 const MAX_SAVE_ITEMS: u64 = 65_536;
+
+/// The seventh bound, and the only one that is not a figure the reader enforces:
+/// what [`IarSaveReport`] retains. The pin writes every member straight to its tar
+/// stream and keeps nothing, while Ferroan's report hands its caller each member's
+/// body, so the aggregate is a per-body cap times a count cap and neither bounds
+/// the product. 64 MiB is the figure `iar.link-bytes` puts on one load's retention;
+/// it is above the largest archive the fixture's own members imply — 65,536 items
+/// at the largest recorded body, 980 bytes, is 61.25 MiB — and it refuses the
+/// 512 GiB that 65,536 items at the 8 MiB control cap would retain.
+const MAX_SAVE_RETAINED_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The route name the save's readouts carry, joining the load's `iar` ones.
 const ROUTE: &str = "iar";
@@ -215,6 +234,8 @@ pub enum IarSaveError {
     Folders { observed: u64 },
     /// The item walk passed `iar.save-items`.
     Items { observed: u64 },
+    /// The bodies the report retains passed `iar.save-retained-bytes`.
+    RetainedBytes { observed: u64 },
     /// The inventory path named neither a folder nor an item, which is the pin's
     /// `InventoryArchiverException` at 423–432.
     PathNotFound { inv_path: String },
@@ -251,6 +272,10 @@ impl fmt::Display for IarSaveError {
             Self::Items { observed } => {
                 write!(f, "iar limit {IAR_SAVE_ITEMS}: {observed} items")
             }
+            Self::RetainedBytes { observed } => write!(
+                f,
+                "iar limit {IAR_SAVE_RETAINED_BYTES}: {observed} retained body bytes"
+            ),
             Self::PathNotFound { inv_path } => {
                 write!(f, "Aborted save.  Could not find inventory path {inv_path}")
             }
@@ -312,9 +337,9 @@ pub fn save_iar<W: Write>(
     let target_item: Option<IarItem>;
     match root {
         // 406–421 with a null root. A path that is only delimiters rebuilds to
-        // nothing, so 407 hands the null back as the folder and 421's item
+        // nothing, so 408 hands the null back as the folder and 421's item
         // lookup dereferences it at `InventoryArchiveUtils.cs` 326; a real path
-        // reaches `FindFoldersByPath`, which reads `startFolder.Owner` at 200,
+        // reaches `FindFoldersByPath`, which reads `startFolder.Owner` at 201,
         // or returns the null it was given at 177–180 and so lands on 326 all
         // the same. Either way the pin throws a `NullReferenceException` out of
         // the handler, which catches only `InventoryArchiverException`, after
@@ -363,10 +388,10 @@ pub fn save_iar<W: Write>(
         written: Vec::new(),
         folders: 0,
         items: 0,
+        retained: 0,
     };
     write_member(
-        &mut writer.tar,
-        &mut writer.written,
+        &mut writer,
         CONTROL_FILE_PATH,
         MemberKind::Control,
         control_file.as_bytes(),
@@ -594,11 +619,16 @@ pub fn save_iar_to_file(
     report
 }
 
-/// The seven values the walk's three functions all need, bundled: the stream the
+/// The eight values the walk's three functions all need, bundled: the stream the
 /// members go to, the inventory they are read from, the options that choose the
-/// elements, the log and the member list both fill, and the two counters the
-/// bounds charge against. `SaveInvFolder` and `SaveInvItem` reach the same seven
+/// elements, the log and the member list both fill, and the three counters the
+/// bounds charge against. `SaveInvFolder` and `SaveInvItem` reach the same eight
 /// through the request's own fields.
+///
+/// `retained` is the running total of the bodies `written` holds, charged from
+/// each member as it is pushed. Summing `written` instead would be O(n²) over the
+/// walk, and the total is what `iar.save-retained-bytes` bounds: the report keeps
+/// every body for the life of the save, which the pin does not do at all.
 struct Writer<'a, W: Write, I: IarSaveInventory> {
     tar: TarWriter<W>,
     inventory: &'a mut I,
@@ -607,6 +637,7 @@ struct Writer<'a, W: Write, I: IarSaveInventory> {
     written: Vec<IarSavedMember>,
     folders: u64,
     items: u64,
+    retained: u64,
 }
 
 /// One folder's directory member and its contents: the child folders first, each
@@ -683,13 +714,7 @@ fn open_level<W: Write, I: IarSaveInventory>(
     if save_itself {
         room_for_name(path, &folder.name)?;
         level_path.push_str(&create_archive_folder_name(&folder.name, folder.id));
-        write_member(
-            &mut writer.tar,
-            &mut writer.written,
-            &level_path,
-            MemberKind::Directory,
-            &[],
-        )?;
+        write_member(writer, &level_path, MemberKind::Directory, &[])?;
     }
     let content = writer.inventory.get_folder_content(folder.owner, folder.id);
     Ok(Level {
@@ -730,13 +755,7 @@ fn write_item<W: Write, I: IarSaveInventory>(
     room_for_name(path, &item.name)?;
     let name = create_archive_item_name(&item.name, item.id);
     let member_path = format!("{path}{name}");
-    write_member(
-        &mut writer.tar,
-        &mut writer.written,
-        &member_path,
-        MemberKind::Item,
-        body.as_bytes(),
-    )?;
+    write_member(writer, &member_path, MemberKind::Item, body.as_bytes())?;
     Ok(())
 }
 
@@ -757,15 +776,20 @@ fn room_for_name(parent: &str, name: &str) -> Result<(), IarSaveError> {
     Ok(())
 }
 
-/// One member: the three bounds before the header, then the header and body.
-fn write_member<W: Write>(
-    tar: &mut TarWriter<W>,
-    written: &mut Vec<IarSavedMember>,
+/// One member: the four bounds before the header, then the header and body.
+///
+/// The fourth is the aggregate. A per-body cap and a count cap do not bound the
+/// product, and [`IarSaveReport`] keeps every body the write produced while the
+/// pin keeps none, so `iar.save-retained-bytes` charges what the report retains
+/// from each member as it goes. It is charged after the per-member caps, so a body
+/// that breaks both still reports the one the walk reached first.
+fn write_member<W: Write, I: IarSaveInventory>(
+    writer: &mut Writer<'_, W, I>,
     path: &str,
     kind: MemberKind,
     body: &[u8],
 ) -> Result<(), IarSaveError> {
-    let count = written.len() as u64 + 1;
+    let count = writer.written.len() as u64 + 1;
     if count > MAX_SAVE_MEMBERS {
         refuse(IAR_SAVE_MEMBERS, MAX_SAVE_MEMBERS, count);
         return Err(IarSaveError::Members { observed: count });
@@ -780,15 +804,21 @@ fn write_member<W: Write>(
         refuse(IAR_SAVE_MEMBER_BYTES, MAX_SAVE_MEMBER_BYTES, observed);
         return Err(IarSaveError::MemberBytes { observed });
     }
+    let retained = writer.retained + observed;
+    if retained > MAX_SAVE_RETAINED_BYTES {
+        refuse(IAR_SAVE_RETAINED_BYTES, MAX_SAVE_RETAINED_BYTES, retained);
+        return Err(IarSaveError::RetainedBytes { observed: retained });
+    }
     // `WriteDir` appends the `/` a directory path needs and writes an empty
     // member; `WriteFile` alone would give the same bytes, because
     // `CreateArchiveFolderName` already ends the path in `/`.
     if kind == MemberKind::Directory {
-        tar.write_dir(path)?;
+        writer.tar.write_dir(path)?;
     } else {
-        tar.write_file(path, body)?;
+        writer.tar.write_file(path, body)?;
     }
-    written.push(IarSavedMember {
+    writer.retained = retained;
+    writer.written.push(IarSavedMember {
         path: path.to_owned(),
         kind,
         body: body.to_vec(),
@@ -1048,13 +1078,87 @@ mod tests {
     //! the pin wrote inside its own container, and `file` is the name the pin left
     //! behind.
 
+    use super::super::IarSaveInventory;
     use super::super::save_console::SaveIarCommand;
     use super::super::save_replay::{argv, fixture, seed};
-    use super::super::testrig::MemoryInventory;
+    use super::super::testrig::{LIMIT_TEST, MemoryInventory, limit_hits};
     use super::*;
     use flate2::read::GzDecoder;
     use sha2::{Digest, Sha256};
     use std::io::Read;
+
+    /// The limit counter is process-global and the load's and ospa's tests trip
+    /// the same helper, so every bound test here holds the one guard `testrig`
+    /// exports and reads the counter before and after.
+    fn hits(id: &str) -> u64 {
+        limit_hits(id, "refuse")
+    }
+
+    fn test_user() -> IarUser {
+        IarUser {
+            id: Uuid::new_v4(),
+            first: "Percy".to_string(),
+            last: "Shelley".to_string(),
+        }
+    }
+
+    /// The parentless folder `get_root_folder` answers, as the load's tests build
+    /// it: `-1` is `FOLDER_TYPE_NONE`, the type a user's own root carries.
+    fn root_of(user: &IarUser) -> IarFolder {
+        IarFolder {
+            id: user.id,
+            name: "My Inventory".to_string(),
+            owner: user.id,
+            folder_type: -1,
+            parent: Uuid::nil(),
+            version: 1,
+        }
+    }
+
+    /// A distinct id for a distinct seeded node, so the bound tests below can seed
+    /// tens of thousands without repeating one.
+    fn slot_of(seed: u32) -> Uuid {
+        let mut bytes = [0u8; 16];
+        bytes[..4].copy_from_slice(&seed.to_be_bytes());
+        Uuid::from_bytes(bytes)
+    }
+
+    fn child_of(name: String, seed: u32, parent: Uuid, owner: Uuid) -> IarFolder {
+        IarFolder {
+            id: slot_of(seed),
+            name,
+            owner,
+            folder_type: -1,
+            parent,
+            version: 1,
+        }
+    }
+
+    fn item_of(name: String, seed: u32, folder: Uuid, owner: Uuid, description: String) -> IarItem {
+        IarItem {
+            id: slot_of(seed),
+            folder,
+            owner,
+            name,
+            description,
+            asset_id: slot_of(seed),
+            ..IarItem::blank(0)
+        }
+    }
+
+    /// A save of the root's contents, which is the path `inventory/` names: the
+    /// pin's `Execute` 406–408 takes the root itself and 395's wildcard leaves
+    /// `save_folder_contents_only` true, so the walk opens the root and writes its
+    /// children. This is the shape every bound test below uses, because it is the
+    /// one that walks.
+    fn save_root(
+        user: &IarUser,
+        inventory: &mut impl IarSaveInventory,
+    ) -> (Result<IarSaveReport, IarSaveError>, Vec<u8>) {
+        let mut out = Vec::new();
+        let result = save_iar(&mut out, &IarSaveOptions::default(), user, "/", inventory);
+        (result, out)
+    }
 
     /// A working directory of one test's own, removed when the test ends.
     struct Scratch(std::path::PathBuf);
@@ -1245,5 +1349,232 @@ mod tests {
             checked.push(name);
         }
         assert_eq!(checked, ["missing-path", "no-root-folder"]);
+    }
+
+    // The bounds a save can be driven past, each through `save_iar` and each read
+    // back through `ferroan_diag`'s counter, so a mutation that drops a bound or
+    // raises it past the test's input turns the test red.
+    //
+    // Two of the seven have no test because no input reaches them. `iar.save-members`
+    // sits at 262,144 above the 131,073 the two walk caps allow — one control file
+    // plus 65,536 folders plus 65,536 items — and `iar.save-member-bytes` sits at
+    // 1536 MiB above every body `iar.save-control-bytes` lets through, since
+    // `write_item` charges the serialized body against it before `write_member` sees
+    // it and a directory member is empty. `docs/found/Q684.md` records the arithmetic
+    // and both `docs/LIMITS.md` rows record it in the row.
+    //
+    // `docs/found/Q684.md` entry 10 claimed none of the six could be tested and gave
+    // "seeding 65,537 items or a 1.5 GiB body per cap" as the reason. The first half
+    // of that is wrong — 65,537 items is a 13 MB seed list and one open of the root
+    // reads them — and the entry is corrected there.
+
+    /// `iar.save-path-bytes`: a folder whose own name cannot fit beside the path its
+    /// parent already holds. `open_level` charges [`room_for_name`] before
+    /// `create_archive_folder_name` builds the escaped name, so the refusal reports
+    /// 1035 — the ten bytes of `inventory/` and the 1025 of the name — and not the
+    /// joined member path, which would carry the separator, the 36-character id and
+    /// the extension on top of both.
+    #[test]
+    fn the_path_cap_refuses_a_node_name_that_cannot_fit() {
+        let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let user = test_user();
+        let mut inventory = MemoryInventory::new();
+        inventory.seed_folder(root_of(&user));
+        inventory.seed_folder(child_of("x".repeat(1025), 2, user.id, user.id));
+        let before = hits(IAR_SAVE_PATH_BYTES);
+        let (result, _) = save_root(&user, &mut inventory);
+        let error = result
+            .err()
+            .unwrap_or_else(|| panic!("the save wrote an archive past the path cap"));
+        assert!(
+            matches!(error, IarSaveError::PathBytes { observed: 1035 }),
+            "the save failed with something else: {error}"
+        );
+        assert_eq!(
+            hits(IAR_SAVE_PATH_BYTES),
+            before + 1,
+            "the refusal left no readout under its id"
+        );
+    }
+
+    /// `iar.save-control-bytes`: one item's description past 8 MiB. The item body is
+    /// written as one member, so the cap bounds the control file and every body
+    /// alike, and this is the one that fires — the member cap is 1536 MiB and the
+    /// retained cap is 64 MiB, so a 9 MB description is refused here and not by
+    /// either of the two above it, which is the order [`write_item`] documents.
+    #[test]
+    fn the_control_cap_refuses_a_description_past_eight_mebibytes() {
+        let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let user = test_user();
+        let mut inventory = MemoryInventory::new();
+        inventory.seed_folder(root_of(&user));
+        inventory.seed_item(item_of(
+            "fat".to_owned(),
+            2,
+            user.id,
+            user.id,
+            "a".repeat(9_000_000),
+        ));
+        let before = hits(IAR_SAVE_CONTROL_BYTES);
+        let (result, _) = save_root(&user, &mut inventory);
+        let error = result
+            .err()
+            .unwrap_or_else(|| panic!("the save wrote a body past the control cap"));
+        assert!(
+            matches!(error, IarSaveError::ControlBytes { observed } if observed > 8 * 1024 * 1024),
+            "the save failed with something else: {error}"
+        );
+        assert_eq!(
+            hits(IAR_SAVE_CONTROL_BYTES),
+            before + 1,
+            "the refusal left no readout under its id"
+        );
+    }
+
+    /// `iar.save-retained-bytes`, and the only bound here that measures an aggregate
+    /// rather than one value. Nine items whose bodies are each just under
+    /// `iar.save-control-bytes`: eight of them fit, because 8 × 7.5 MB is under the
+    /// 64 MiB one save may retain, and the ninth passes it.
+    ///
+    /// The second run's descriptions are one byte longer than the first's, so each of
+    /// the nine bodies grows by one and `escape_text` copies them verbatim. The
+    /// figure the second refuses at is therefore nine more than the first's, which is
+    /// what proves the charge is the running total of all nine bodies rather than the
+    /// count, the largest body or the last one — and that the refusal came at the
+    /// ninth and not earlier, since a cap that tripped at any other index would
+    /// report a different difference.
+    #[test]
+    fn the_retained_cap_refuses_the_aggregate_the_other_caps_allow() {
+        let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let user = test_user();
+        let fat = |length: usize, count: u32| {
+            let mut inventory = MemoryInventory::new();
+            inventory.seed_folder(root_of(&user));
+            for seed in 1..=count {
+                inventory.seed_item(item_of(
+                    format!("item-{seed}"),
+                    seed,
+                    user.id,
+                    user.id,
+                    "a".repeat(length),
+                ));
+            }
+            inventory
+        };
+        let eight = {
+            let mut inventory = fat(7_500_000, 8);
+            let (result, out) = save_root(&user, &mut inventory);
+            result.unwrap_or_else(|error| panic!("eight bodies fit under the cap: {error}"));
+            out
+        };
+        let refused = |length: usize| {
+            let mut inventory = fat(length, 9);
+            let before = hits(IAR_SAVE_RETAINED_BYTES);
+            let (result, out) = save_root(&user, &mut inventory);
+            let observed = match result {
+                Err(IarSaveError::RetainedBytes { observed }) => observed,
+                other => panic!(
+                    "the save of nine {length}-byte descriptions did not refuse at the retained cap: {other:?}"
+                ),
+            };
+            assert_eq!(
+                hits(IAR_SAVE_RETAINED_BYTES),
+                before + 1,
+                "the refusal left no readout under its id"
+            );
+            (observed, out)
+        };
+        let (first, first_out) = refused(7_500_000);
+        let (second, _) = refused(7_500_001);
+        assert!(
+            first > MAX_SAVE_RETAINED_BYTES,
+            "the refusal reports {first} bytes retained against a cap of {MAX_SAVE_RETAINED_BYTES}"
+        );
+        assert_eq!(
+            second - first,
+            9,
+            "the two refusals differ by one byte per body and not by nine bodies"
+        );
+        // The refused stream is a prefix of the successful one, which is what
+        // `iar.save-retained-bytes`'s row claims: the charge comes before the
+        // member is written, so the eight bodies and the control file are in the
+        // archive and the ninth is not. The successful stream is the longer of the
+        // two by `TarWriter::close`'s two zero blocks, which only a save that
+        // reaches its end writes, so the lengths differ and the prefix does not.
+        assert!(
+            !first_out.is_empty() && eight.starts_with(&first_out),
+            "the refused stream is not a prefix of the successful one"
+        );
+    }
+
+    /// `iar.save-items`: 65,537 items in the one folder the walk opens. `open_level`
+    /// reads the root's contents once and `write_item` counts each item as it writes
+    /// it, so the scan is O(items) once and not once per item: this seeds the whole
+    /// 13 MB list and writes 65,536 member bodies before the 65,537th refuses.
+    #[test]
+    fn the_item_cap_refuses_the_sixty_five_thousand_and_seventh_item() {
+        let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let user = test_user();
+        let mut inventory = MemoryInventory::new();
+        inventory.seed_folder(root_of(&user));
+        for seed in 1..=65_537u32 {
+            inventory.seed_item(item_of(
+                format!("item-{seed}"),
+                seed,
+                user.id,
+                user.id,
+                String::new(),
+            ));
+        }
+        let before = hits(IAR_SAVE_ITEMS);
+        let (result, _) = save_root(&user, &mut inventory);
+        let error = result
+            .err()
+            .unwrap_or_else(|| panic!("the save wrote 65,537 items past the cap"));
+        assert!(
+            matches!(error, IarSaveError::Items { observed: 65_537 }),
+            "the save failed with something else: {error}"
+        );
+        assert_eq!(
+            hits(IAR_SAVE_ITEMS),
+            before + 1,
+            "the refusal left no readout under its id"
+        );
+    }
+
+    /// `iar.save-folders`: the walk opens the root and then every folder it reaches,
+    /// and `open_level` counts each open against 65,536. The root is the first folder
+    /// counted, so 65,536 children of it refuse at 65,537.
+    ///
+    /// This is the slowest test in the crate, and the cost is the seed list rather
+    /// than the walk: 65,536 directory members are written and every one of them is
+    /// a member the report keeps. `MemoryInventory` answers `get_folder_content`
+    /// from a parent index, as the production service does, which keeps the walk
+    /// itself linear; against the scan this replaced — every folder the rig holds,
+    /// read once per open — the same test cost 46.64 seconds of debug run and 4.3e9
+    /// comparisons, and `docs/found/Q684.md` carries both readings.
+    #[test]
+    fn the_folder_cap_refuses_the_sixty_five_thousand_and_seventh_folder() {
+        let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let user = test_user();
+        let mut inventory = MemoryInventory::new();
+        inventory.seed_folder(root_of(&user));
+        for seed in 1..=65_536u32 {
+            inventory.seed_folder(child_of(format!("child-{seed}"), seed, user.id, user.id));
+        }
+        let before = hits(IAR_SAVE_FOLDERS);
+        let (result, _) = save_root(&user, &mut inventory);
+        let error = result
+            .err()
+            .unwrap_or_else(|| panic!("the save walked 65,537 folders past the cap"));
+        assert!(
+            matches!(error, IarSaveError::Folders { observed: 65_537 }),
+            "the save failed with something else: {error}"
+        );
+        assert_eq!(
+            hits(IAR_SAVE_FOLDERS),
+            before + 1,
+            "the refusal left no readout under its id"
+        );
     }
 }
