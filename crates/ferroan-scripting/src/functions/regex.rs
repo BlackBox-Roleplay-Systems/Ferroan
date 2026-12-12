@@ -1916,49 +1916,84 @@ mod tests {
     // ── The text conversion ───────────────────────────────────────────────
 
     /// A byte the LSL boundary could not decode reads as one lone surrogate
-    /// unit and becomes exactly one U+FFFD in the text the engine matches —
-    /// the count the engine indexes by and the count `units` gave stay the
-    /// same, which a lossy UTF-8 read would not (docs/found/Q347.md).
+    /// unit, and the call still reports one capture at the index the pin
+    /// reports. This is the half of the answer the reference decides.
     ///
-    /// **The asserted bytes are Ferroan's own conversion, and the pin does not
-    /// produce them.** The pin's `osMatchString` pushes `g.Value`, a .NET
-    /// string (`LSLSystemAPI.cs` 12392-12393), and that expression measured on
-    /// .NET 10.0.15 preserves the unit: over the subject `a` U+D800 `b` the
-    /// pattern `a.b` matches, `Group.Value` is U+0061 U+D800 U+0062 and
-    /// `Index` is 0. `String::from_utf16_lossy` at 475 collapses the unit to
-    /// one U+FFFD instead, so this test pins the port's divergence and not the
-    /// reference's answer. D217 records it, why the refresh is not taken
-    /// (`ferroan_regex::captures` takes `pattern: &str, subject: &str`, and a
-    /// Rust `&str` cannot hold an unpaired unit) and what is still unmeasured,
-    /// which is the byte-level consequence at the engine boundary.
+    /// Measured on .NET 10.0.15 by running the pin's own expression, the
+    /// `ScriptRegex.Create(pattern).Match(src, start)` at `LSLSystemAPI.cs`
+    /// 12389 and the `result.Add(g.Value); result.Add(g.Index)` walk at
+    /// 12392-12393: over the subject `a` U+D800 `b` the pattern `a.b` matches,
+    /// and `Group.Value` has length 3 while `Index` is 0. The pattern carries
+    /// no numbered group, so one successful group is the whole list, and the
+    /// pin pushes its value before its index. Those three - that the match
+    /// happens, that the list holds that one group's value and index, and that
+    /// the index is 0 - are what both sides answer, and they are asserted
+    /// here. The *value* of the capture is not among them: the pin's holds the
+    /// unit and Ferroan's does not, which is the divergence the test below
+    /// characterizes and D217 books.
     ///
-    /// No recording can settle the bytes either. The pin's `llChar` — the only
-    /// mechanism `fixtures/script-oracle/regex-answers.lsl` has for spelling a
-    /// character — runs `char.ConvertFromUtf32` (`LSLSystemAPI.cs`
-    /// 16027-16034), which refuses every surrogate code point: 0xD800, 0xDBFF,
-    /// 0xDC00 and 0xDFFF each answer `string.Empty`, while 0xE000 and 0x200B
-    /// answer one character and 0x1F600 answers a surrogate pair. The one
-    /// route that does carry a lone surrogate into an LSL string, Q360's
-    /// `\ud800` JSON escape, kills the script (`RunJsonDies` requires
-    /// `RunStateOf == "Killed"`). And both recording paths encode with
-    /// `Encoding.UTF8.GetBytes` (`tools/script-oracle/Program.cs` 346, 351,
-    /// 391 and 394), which writes `61 EF BF BD 62` for the three-unit string
-    /// and throws under a strict encoder, so a recording answers U+FFFD for
-    /// either reading and can never show the three-byte form.
-    ///
-    /// What this test decides is therefore the count and not the bytes. It
-    /// goes red if the conversion stops being one unit in and one U+FFFD out,
-    /// in either direction: a lossy read that splits the three bytes into two
-    /// replacements stops `a.b` matching, and a row that switched to the pin's
-    /// value would keep the count and the index while changing the bytes,
-    /// which the expectation catches and a count-only assertion would not.
+    /// `units` is asserted first because the index is only meaningful against
+    /// the count it gives: a lossy UTF-8 read would decode the three bytes as
+    /// one replacement and index by one (docs/found/Q347.md).
     #[test]
-    fn a_lone_surrogate_reads_as_one_replacement_character() {
+    fn a_lone_surrogate_match_is_reported_at_the_pins_index() {
         // The three-byte form `strings::bytes` writes for a lone surrogate.
         let src = b"a\xED\xA0\x80b";
         assert_eq!(units(src), vec![0x61, 0xD800, 0x62]);
-        let call = os_match_string(src, b"a.b", 0);
-        let captured = list(call);
+        let captured = list(os_match_string(src, b"a.b", 0));
+        assert_eq!(
+            captured.len(),
+            2,
+            "one successful group is its value and its index, and a.b has none numbered"
+        );
+        assert!(
+            matches!(captured[0], RegexListEntry::Str(_)),
+            "the pin pushes g.Value before g.Index"
+        );
+        assert_eq!(
+            captured[1],
+            index(0),
+            "the pin's Match reports Index 0 here"
+        );
+    }
+
+    /// **Characterization, not conformance.** This test guards the divergence
+    /// D217 books; it does not claim the reference's answer, and its expected
+    /// bytes are Ferroan's own conversion.
+    ///
+    /// `String::from_utf16_lossy` at 475 collapses the lone unit to one
+    /// U+FFFD, where the pin's `g.Value` preserves it as U+0061 U+D800 U+0062.
+    /// D217 records that, why the refresh is not taken (`ferroan_regex::captures`
+    /// takes `pattern: &str, subject: &str`, and a Rust `&str` cannot hold an
+    /// unpaired unit), and what is still unmeasured - the byte-level
+    /// consequence at the engine boundary.
+    ///
+    /// No recording can verify these bytes in either direction, by three
+    /// measurements. The pin's `llChar`, the only mechanism
+    /// `fixtures/script-oracle/regex-answers.lsl` has for spelling a character,
+    /// runs `char.ConvertFromUtf32` (`LSLSystemAPI.cs` 16027-16034), which
+    /// refuses every surrogate code point: 0xD800, 0xDBFF, 0xDC00 and 0xDFFF
+    /// each answer `string.Empty`, while 0xE000 and 0x200B answer one character
+    /// and 0x1F600 answers a surrogate pair. The one route that does carry a
+    /// lone surrogate into an LSL string, Q360's `\ud800` JSON escape, kills
+    /// the script (`RunJsonDies` requires `RunStateOf == "Killed"`). And both
+    /// recording paths encode with `Encoding.UTF8.GetBytes`
+    /// (`tools/script-oracle/Program.cs` 346, 351, 391 and 394), which writes
+    /// `61 EF BF BD 62` for the three-unit string and throws under a strict
+    /// encoder, so a recording answers U+FFFD for either reading and can never
+    /// show the three-byte form.
+    ///
+    /// So what this test decides is that the row keeps answering what D217 says
+    /// it answers. It goes red in both directions: a lossy read that splits the
+    /// three bytes into two replacements stops `a.b` matching and empties the
+    /// list, and a row that moved to the pin's value would keep the count and
+    /// the index the test above holds while changing the bytes - which is the
+    /// change D217 would have to record, not one this test should absorb
+    /// silently.
+    #[test]
+    fn a_lone_surrogate_capture_characterizes_the_d217_divergence() {
+        let src = b"a\xED\xA0\x80b";
+        let captured = list(os_match_string(src, b"a.b", 0));
         // Ferroan's own conversion and not a pin capture: see the doc above.
         assert_eq!(
             captured,
