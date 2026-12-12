@@ -1194,8 +1194,12 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
         );
         // The review's table carries one more row the fixtures never covered:
         // the key with no newline after the end marker, which the pin signs.
-        // The scan asks nothing of the text after the block, so it reads this
-        // one too.
+        // The scan does ask something of the text behind an end marker - it
+        // must end the input, hold exactly one further UTF-16 code unit
+        // whatever it is, or be followed by whitespace - and this block
+        // satisfies the rule's first arm because its end marker ends the
+        // input; `the_marker_rules_and_the_encrypted_count_are_the_runtime_s`
+        // pins the rule's other cases.
         let no_trailing = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----");
         assert!(
             import_private(no_trailing.as_bytes()).is_some(),
