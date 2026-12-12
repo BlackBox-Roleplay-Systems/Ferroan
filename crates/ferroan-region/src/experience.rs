@@ -996,11 +996,26 @@ mod tests {
     /// [`fixtures/experience/whitespace.json`](../../../fixtures/experience/whitespace.json),
     /// which the capture above cannot reach: a reply carries one padding
     /// character at a time, while the record carries all thirty-two.
+    ///
+    /// The two cases the id rule's length test turns on are `permissions
+    /// compact id` and `permissions braced id`, and they are the only ones
+    /// whose id is not a dashed 36. The pin's `UUID.TryParse` takes a compact
+    /// 32-digit body and a dashed 36, skips U+0020 at either end, and refuses
+    /// both wrapped shapes `Uuid::parse_str` takes — `{...}` at 38 and
+    /// `urn:uuid:` at 45 — so the first records a pair answered and the
+    /// second records none. Together with the dashed cases they pin the gate
+    /// in both directions: a rule that dropped the 32 alternative answers
+    /// nothing where the capture records a pair, and a rule that dropped the
+    /// test altogether lets `parse_str`'s own acceptance decide and answers a
+    /// pair where the capture records none. The thirteen spellings behind both
+    /// answers, measured against the `OpenMetaverse.Types` assembly the oracle
+    /// builds from the pin and not read off the capture, are recorded in
+    /// `docs/found/Q641.md`.
     #[tokio::test]
     async fn the_hand_made_replies_pin_the_three_parse_rules() {
         let fixture = replies_fixture();
         let cases = fixture["cases"].as_array().expect("the cases");
-        assert_eq!(cases.len(), 30, "the recorded case count");
+        assert_eq!(cases.len(), 32, "the recorded case count");
         let (stub, port, task) = Stub::spawn().await;
         let client = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
             .await

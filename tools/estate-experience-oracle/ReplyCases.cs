@@ -157,6 +157,27 @@ static class ReplyCases
                 Document(("uuid_0", " " + First + " "), ("perm_0", "True")),
                 () => connector.FetchExperiencePermissions(Uuid(AgentA)));
 
+            // The two shapes the scan's length test turns on, and the only two
+            // in this file that are not a dashed 36. The pin was measured over
+            // thirteen spellings of `UUID.TryParse` directly against the
+            // `OpenMetaverse.Types` assembly this oracle builds from the pin
+            // (`.scratch/parse-probe/src8`, log `.scratch/fix1r2-probe8-ext.log`):
+            // it takes a compact 32-digit body and a dashed 36, skips U+0020 at
+            // either end, and refuses a 31 or a 33 body, a leading tab and an
+            // interior space — and refuses both wrapped shapes Rust's own
+            // `Uuid::parse_str` takes, `{...}` at 38 and `urn:uuid:` at 45,
+            // throwing `FormatException` in `UUID.Parse` for each. No case
+            // above carries either, so neither half of `omv_try_parse_id`'s
+            // gate was recorded: dropping the 32 alternative, or the test
+            // altogether, left this file green while Ferroan answered an id
+            // the pin does not take.
+            Case("permissions compact id", "getpermissions", AgentInput(AgentA),
+                Document(("uuid_0", Compact(First)), ("perm_0", "True")),
+                () => connector.FetchExperiencePermissions(Uuid(AgentA)));
+            Case("permissions braced id", "getpermissions", AgentInput(AgentA),
+                Document(("uuid_0", "{" + First + "}"), ("perm_0", "True")),
+                () => connector.FetchExperiencePermissions(Uuid(AgentA)));
+
             // The second pair of the same reply proves the scan continues past
             // a skipped id rather than stopping at it.
             Case("permissions skip then take", "getpermissions", AgentInput(AgentA),
