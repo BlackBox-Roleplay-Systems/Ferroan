@@ -413,9 +413,11 @@ static class Program
     /// and `daylight_savings`, which the DST switch (279-315) answers from
     /// `DateTime.Now`. The switch's own rule is recorded at the fixed
     /// instants below instead, because a Y or N depends on the day the
-    /// recording ran. `daylight_savings` is fixed in every case but one: the
-    /// `"none"` arm consults neither a zone nor the clock, so `dst-none`
-    /// leaves the member for the pin's real switch to write.
+    /// recording ran. `daylight_savings` is fixed in every case but two: the
+    /// `"none"` arm consults neither a zone nor the clock, and
+    /// `"Nowhere/Nothing;Asia/Tokyo"` selects a zone that has not observed
+    /// daylight time since 1951, so `dst-none` and `dst-list` leave the member
+    /// for the pin's real switch to write.
     /// </summary>
     const int FixedSecondsSinceEpoch = 1796000000;
 
@@ -466,10 +468,11 @@ static class Program
         /// member with <see cref="FixedDaylightSavings"/>. Every case whose
         /// `DSTZone` reads the clock has to, because the switch answers Y or N
         /// from `DateTime.Now` (285, 308, 312) and `verify` re-derives the
-        /// bytes on another day. A case whose arm consults no clock leaves the
-        /// member alone, so the pin's real switch produces the recorded text
-        /// and the recording is evidence for that arm and not a transcription
-        /// of it: `dst-none` is that case.
+        /// bytes on another day. A case whose arm answers the same text
+        /// whatever the clock reads leaves the member alone, so the pin's real
+        /// switch produces the recorded text and the recording is evidence for
+        /// that arm and not a transcription of it: `dst-none` and `dst-list`
+        /// are those two cases.
         /// </summary>
         public bool FixDaylightSavings = true;
         public Vector3 LookAt = new Vector3(0.75f, -0.25f, 12.5f);
@@ -482,12 +485,17 @@ static class Program
     /// wrong implementation that always fills a section, or never fills one,
     /// cannot match; the DST rows carry the switch's rule and share the
     /// `bare` reply, whose `daylight_savings` member the recording fixes. The
-    /// tenth is the one case whose `daylight_savings` member the recording does
-    /// not fix: its `DSTZone` is `"none"`, whose arm (281–283) answers N
-    /// without consulting a zone or the clock, so the pin's real switch writes
-    /// the bytes and the recording captures that arm instead of transcribing
-    /// it. The other six values' arms read `DateTime.Now` and cannot be
-    /// captured in a file `verify` re-derives on another day.
+    /// last two are the cases whose `daylight_savings` member the recording
+    /// does not fix, because their arms answer the same text whatever the
+    /// clock reads: `dst-none` configures `"none"`, whose arm (281–283)
+    /// consults neither a zone nor the clock, and `dst-list` configures
+    /// `"Nowhere/Nothing;Asia/Tokyo"`, whose first entry resolves nowhere and
+    /// whose second is a zone that has not observed daylight time since 1951.
+    /// Those two files carry the pin's real switch through the split at 289,
+    /// the `continue` at 299, the `break` at 301 and the read at 312, so the
+    /// selection rule is captured and not only transcribed. The other six
+    /// values' arms answer Y or N from `DateTime.Now` and cannot be captured
+    /// in a file `verify` re-derives on another day.
     /// </summary>
     static List<(string Name, SectionInput Input)> CaseInputs() =>
     [
@@ -511,6 +519,11 @@ static class Program
             HomeLookAt = new Vector3(16777216f, float.MaxValue, 1e9f),
         }),
         ("dst-none", new SectionInput { DstZone = "none", FixDaylightSavings = false }),
+        ("dst-list", new SectionInput
+        {
+            DstZone = "Nowhere/Nothing;Asia/Tokyo",
+            FixDaylightSavings = false,
+        }),
     ];
 
     /// <summary>
@@ -721,8 +734,10 @@ static class Program
     /// This is a transcription of the switch's control flow and not a capture
     /// of it: the arm order, the split, the first-resolved break and the
     /// fallback are re-implemented here, and the two zone reads go to the
-    /// pinned `TimeZoneInfo`. The `"none"` arm is the one exception, captured
-    /// through the real class in `reply-sections-dst-none.xml`, and
+    /// pinned `TimeZoneInfo`. Two arms are captured through the real class
+    /// instead — `"none"` in `reply-sections-dst-none.xml`, and the list arm's
+    /// selection in `reply-sections-dst-list.xml`, whose first entry resolves
+    /// nowhere and whose second is a zone with no daylight time — and
     /// `request-sections.json`'s `dst` note names the split.
     /// </summary>
     static DstDecision Decide(string dstZone)
@@ -780,12 +795,14 @@ static class Program
                 "serialized as BaseHttpServer serializes it. Two members read the wall clock: " +
                 "seconds_since_epoch (525), which every file fixes as reply-success.xml already fixes " +
                 "it, and daylight_savings, which the DST switch (279-315) answers from DateTime.Now. " +
-                "Every case fixes the second one except dst-none, whose DSTZone is \"none\" and whose " +
-                "arm (281-283) consults neither a zone nor the clock, so that one file carries the " +
-                "pin's own answer and the switch's none arm is captured through the real class rather " +
-                "than transcribed beside it. The rule the other values take is recorded under \"dst\" " +
-                "at the fixed instants instead, and what \"dst\" transcribes rather than captures is " +
-                "named in its own note. The " +
+                "Every case fixes the second one except dst-none and dst-list: the first's DSTZone is " +
+                "\"none\" and its arm (281-283) consults neither a zone nor the clock, and the second's " +
+                "is \"Nowhere/Nothing;Asia/Tokyo\", whose first entry resolves nowhere and whose second " +
+                "has not observed daylight time since 1951, so those two files carry the pin's own " +
+                "answer and the split at 289, the skip at 299 and the first-resolved selection at 301 " +
+                "are captured through the real class rather than transcribed beside it. The rule the " +
+                "other values take is recorded under \"dst\" at the fixed instants instead, and what " +
+                "\"dst\" transcribes rather than captures is named in its own note. The " +
                 "friend list is empty, so buddy-list is the empty array ConvertFriendListItem (777-794) " +
                 "answers for none; the key sets and both serializers are P1.13f (Q36f). The viewer-address " +
                 "selector is not passed, following D65: the reply carries the address the region registered.");
@@ -828,16 +845,19 @@ static class Program
                 "Id, \"null\" when none resolved. dst_at answers IsDaylightSavingTime for the winning " +
                 "zone at each fixed instant; the local arm and the fallback are the host's own zone " +
                 "and carry no recording. " +
-                "WHAT THIS BLOCK IS: a transcription of the switch's control flow, with one capture. " +
+                "WHAT THIS BLOCK IS: a transcription of the switch's control flow, with two captures. " +
                 "Decide re-implements the arm order (279-287), the split on ';' (289), the break at " +
                 "the first entry that resolves (295 and 301) and the none-resolved warning and " +
                 "fallback (304-309); it calls the pinned TimeZoneInfo for FindSystemTimeZoneById " +
                 "(295) and IsDaylightSavingTime (285, 308, 312), so those two are the pin's own and " +
-                "not a re-implementation. The one arm captured through the real class is \"none\": " +
-                "reply-sections-dst-none.xml carries the N the constructor wrote, unfixed. A " +
-                "misreading of the arm order, of the split or of the break therefore lands the same " +
-                "on both sides for the six values whose arms read the clock, and only that captured " +
-                "file tells the none arm apart; docs/found/Q36e.md records the same split.");
+                "not a re-implementation. Two arms are captured through the real class instead, both " +
+                "unfixed: reply-sections-dst-none.xml carries the N the constructor wrote for \"none\", " +
+                "and reply-sections-dst-list.xml carries the N it wrote for \"Nowhere/Nothing;Asia/Tokyo\", " +
+                "which runs the split, the continue past the entry that throws and the break on the one " +
+                "that resolves before the read at 312. A misreading of the arm order, of the split or " +
+                "of the break therefore lands the same on both sides for the six values whose arms read " +
+                "the clock, and the two captured files are what tell the none arm and the list arm's " +
+                "selection apart; docs/found/Q36e.md records the same split.");
             json.WriteStartArray("instants");
             foreach (var (text, _) in DstInstants)
                 json.WriteStringValue(text);

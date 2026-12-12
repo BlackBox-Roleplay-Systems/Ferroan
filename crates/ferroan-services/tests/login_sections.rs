@@ -19,15 +19,19 @@
 //!
 //! Two members read the wall clock. `seconds_since_epoch` is fixed in every
 //! file and is not a section this item assembles. `login-flags[0].daylight_savings`
-//! is fixed in every case but one: the `dst-none` case's `DSTZone` is `"none"`,
-//! whose arm (281–283) consults neither a zone nor the clock, so that one file
-//! carries the answer the pin's real constructor wrote and the none arm is
-//! captured rather than transcribed. The other values' arms read `DateTime.Now`
-//! and cannot be captured in a file `verify` re-derives on another day, so the
-//! switch is compared against the rule the oracle recorded at six fixed instants
-//! instead, and this file names the one zone id the pin resolves and
-//! `chrono-tz` does not. `the_none_arm_is_captured_not_transcribed` is the test
-//! that keeps the two apart.
+//! is fixed in nine of the eleven cases: the two that leave it alone configure
+//! arms answering the same text whatever the clock reads, `"none"`, whose arm
+//! (281–283) consults neither a zone nor the clock, and
+//! `"Nowhere/Nothing;Asia/Tokyo"`, whose first entry resolves nowhere and whose
+//! second has not observed daylight time since 1951. Those two files carry the
+//! answer the pin's real constructor wrote, so the split, the skip and the
+//! first-resolved selection are captured and not only transcribed. The other
+//! values' arms read `DateTime.Now` and cannot be captured in a file `verify`
+//! re-derives on another day, so the switch is compared against the rule the
+//! oracle recorded at six fixed instants instead, and this file names the one
+//! zone id the pin resolves and `chrono-tz` does not.
+//! `the_captured_dst_arms_are_not_transcriptions` is the test that keeps the
+//! two apart.
 //!
 //! The reply's key sets and both serializers are P1.13f (Q36f), so the
 //! comparison is member by member and not byte for byte; `login_wire.rs`
@@ -661,7 +665,7 @@ fn every_recorded_case_replays() {
     let (_dir, library) = recorded_library();
     let absent = Library::absent();
     let cases = json["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), 10, "the recording carries ten cases");
+    assert_eq!(cases.len(), 11, "the recording carries eleven cases");
 
     for record in cases {
         let case = record["case"].as_str().expect("a case name");
@@ -679,9 +683,9 @@ fn every_recorded_case_replays() {
         };
 
         // The slot the recording carries for `login-flags[0].daylight_savings`:
-        // the placeholder for every case whose arm reads the clock, and the
-        // switch's own answer for the one whose arm reads neither a zone nor
-        // the clock. `the_none_arm_is_captured_not_transcribed` checks that
+        // the placeholder for every case whose arm answers a different text at
+        // different hours, and the switch's own answer for the two whose arms
+        // do not. `the_captured_dst_arms_are_not_transcriptions` checks that
         // split from the recording's own side.
         let fixed = record["daylight_savings_fixed"]
             .as_bool()
@@ -760,6 +764,124 @@ fn the_library_order_is_the_pins_traversal() {
         }
     );
     assert_eq!(hashes[2].version, 3, "the second child's own version");
+}
+
+/// The loader cannot build a cycle, so the walk terminates.
+///
+/// `get_inventory_library` recurses over `child_folders` with no depth cap and
+/// no visited set, and that is only safe because `Library::open` cannot produce
+/// a tree to recurse around. `read_folders` (library.rs 346) skips a folder
+/// section whose `parentFolderID` is not already in the tree, so the child link
+/// at 362 always points from a folder already stored to one stored after it,
+/// and parent indices strictly decrease along any chain. A self-parent fails
+/// the same test — its own id is not in the tree when its section is read — and
+/// a two-folder cycle loses both folders, because whichever is read first finds
+/// its parent absent and the second then finds the first absent too. A folder
+/// whose parent is declared later is dropped as well, even when that parent is
+/// placed, which is the order rule doing the work.
+///
+/// This drives those four shapes through `Library::open`, asserts each is
+/// dropped, that the two well-formed sections and the grandchild still load,
+/// and that the walk answers over the result. It is the evidence for the
+/// recursion's termination and not a bound: a depth cap or a visited set here
+/// would refuse nothing the loader can produce, and `docs/LIMITS.md` would
+/// carry an id that counts no breach.
+#[test]
+fn the_library_tree_cannot_cycle_so_the_walk_terminates() {
+    const ROOT: &str = "00000112-000f-0000-0000-000100bba000";
+    const PLACED_PARENT: &str = "00000112-000f-0000-0000-000100bba0a5";
+    const PLACED_SIBLING: &str = "00000112-000f-0000-0000-000100bba0a1";
+    const PLACED_DEEP: &str = "00000112-000f-0000-0000-000100bba0a7";
+    const DROPPED: [&str; 4] = [
+        "00000112-000f-0000-0000-000100bba0a2", // a folder that is its own parent
+        "00000112-000f-0000-0000-000100bba0a3", // a two-folder cycle, read first
+        "00000112-000f-0000-0000-000100bba0a4", // the same cycle, read second
+        "00000112-000f-0000-0000-000100bba0a6", // a parent declared after it
+    ];
+    let dir = ferroan_testkit::TempDir::new("ferroan-login-sections-cycle");
+    std::fs::write(
+        dir.path().join("Libraries.xml"),
+        "<Nini>\n  <Section Name=\"Cycle Library\">\n    <Key Name=\"foldersFile\" Value=\"folders.xml\"/>\n  </Section>\n</Nini>\n",
+    )
+    .expect("write Libraries.xml");
+    let section = |name: &str, id: &str, parent: &str| {
+        format!(
+            "<Section Name=\"{name}\">\n\
+             <Key Name=\"folderID\" Value=\"{id}\"/>\n\
+             <Key Name=\"parentFolderID\" Value=\"{parent}\"/>\n\
+             <Key Name=\"name\" Value=\"{name}\"/>\n\
+             <Key Name=\"type\" Value=\"8\"/>\n\
+             <Key Name=\"version\" Value=\"1\"/>\n\
+             </Section>\n"
+        )
+    };
+    let body = format!(
+        "<Nini>\n{}{}{}{}{}{}{}{}</Nini>\n",
+        section("SelfParent", DROPPED[0], DROPPED[0]),
+        section("CycleFirst", DROPPED[1], DROPPED[2]),
+        section("CycleSecond", DROPPED[2], DROPPED[1]),
+        section("Late", DROPPED[3], PLACED_PARENT),
+        section("LateParent", PLACED_PARENT, ROOT),
+        section("WellFormed", PLACED_SIBLING, ROOT),
+        section("Deep", PLACED_DEEP, PLACED_PARENT),
+        "",
+    );
+    std::fs::write(dir.path().join("folders.xml"), body).expect("write folders.xml");
+
+    let library = Library::open(&dir.path().join("Libraries.xml"), "CycleLibrary")
+        .expect("the loader answers Ok and drops the shapes it cannot place");
+    let root = uuid(ROOT);
+    assert_eq!(
+        library.root_id(),
+        root,
+        "the root is the first folder the loader stores"
+    );
+    for id in DROPPED {
+        assert!(
+            library.folder(uuid(id)).is_none(),
+            "the loader placed {id}, whose parent was not in the tree when it was read"
+        );
+    }
+    for id in [PLACED_PARENT, PLACED_SIBLING, PLACED_DEEP] {
+        assert!(
+            library.folder(uuid(id)).is_some(),
+            "the loader dropped {id}, which its rule places"
+        );
+    }
+    // The root's two children in file order, and the grandchild under the first.
+    let children = library.child_folders(root);
+    let child_ids: Vec<Uuid> = children.iter().map(|folder| folder.id).collect();
+    assert_eq!(
+        child_ids,
+        vec![uuid(PLACED_PARENT), uuid(PLACED_SIBLING)],
+        "the root's children are not the two the loader placed under it"
+    );
+    assert_eq!(
+        library
+            .child_folders(uuid(PLACED_PARENT))
+            .iter()
+            .map(|folder| folder.id)
+            .collect::<Vec<_>>(),
+        vec![uuid(PLACED_DEEP)],
+        "the grandchild is not under the folder it names"
+    );
+
+    // And the walk over that tree terminates with the root, the two children
+    // and the grandchild, in `GetAllFolders`' order: the root, then every
+    // direct child, then each child's subtree after them all, so the
+    // grandchild comes last and not between its parent and its sibling.
+    let hashes = get_inventory_library(&library);
+    let ids: Vec<String> = hashes.iter().map(|hash| hash.folder_id.clone()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            ROOT.to_owned(),
+            PLACED_PARENT.to_owned(),
+            PLACED_SIBLING.to_owned(),
+            PLACED_DEEP.to_owned(),
+        ],
+        "the walk did not answer GetAllFolders' order over a tree the loader built"
+    );
 }
 
 fn push_pre_order(library: &Library, id: Uuid, out: &mut Vec<String>) {
@@ -1154,30 +1276,39 @@ fn the_dst_rule_matches_the_recording() {
     assert!(daylight_savings(" America/Los_Angeles", instant(&instants[0])).fell_back);
 }
 
-/// The one DST arm the recording captures rather than transcribes.
+/// The DST arms the recording captures rather than transcribes.
 ///
-/// Every case but one overwrites `login-flags[0].daylight_savings` with the
-/// placeholder, because the switch answers Y or N from `DateTime.Now` (285,
-/// 308, 312) and `cargo xtask login verify` re-derives the bytes on another
-/// day. The `"none"` arm (281–283) consults neither a zone nor the clock, so
-/// `dst-none` leaves the member for the pin's real constructor to write and its
-/// file carries the `N` that constructor wrote. That makes it the one piece of
-/// DST evidence that does not rest on the oracle's own transcription of the
-/// switch: `request-sections.json`'s `dst` block re-implements the arm order
-/// (279–287), the split on ';' (289), the break at the first entry that
-/// resolves (295 and 301) and the none-resolved fallback (304–309), so a
-/// Ferroan that misread any of those four would agree with the recording and
-/// still be wrong, and this file is what tells the none arm apart.
+/// Nine of the eleven cases overwrite `login-flags[0].daylight_savings` with
+/// the placeholder, because the switch answers Y or N from `DateTime.Now`
+/// (285, 308, 312) and `cargo xtask login verify` re-derives the bytes on
+/// another day. Two arms answer the same text whatever the clock reads, and
+/// those two leave the member for the pin's real constructor to write:
+/// `dst-none` configures `"none"`, whose arm (281–283) consults neither a zone
+/// nor the clock, and `dst-list` configures `"Nowhere/Nothing;Asia/Tokyo"`,
+/// whose first entry resolves nowhere so the pin `continue`s past it (297–300)
+/// and whose second is a zone that has not observed daylight time since 1951.
 ///
-/// Three assertions carry that, and each fails on a different wrong answer.
-/// The recorded text is compared to what Ferroan's switch answers, so an arm
-/// that answered `Y` fails. `fell_back` is the one a fall-through cannot avoid:
-/// the list arm sets it true whenever no entry resolves and the none arm never
-/// sets it, on every host whatever the host's zone answers. `zone` is the one a
-/// fall-through to a resolvable host zone also fails, and the none arm leaves
-/// it empty.
+/// Those two files are the only DST evidence that does not rest on the oracle's
+/// own transcription of the switch. `request-sections.json`'s `dst` block
+/// re-implements the arm order (279–287), the split on ';' (289), the break at
+/// the first entry that resolves (295 and 301) and the none-resolved fallback
+/// (304–309), so a Ferroan that misread any of those four would agree with the
+/// recording and still be wrong; `dst-list` runs the split, the skip and the
+/// selection through the real class, and `dst-none` runs the first arm through
+/// it.
+///
+/// Three assertions carry that per case, and each fails on a different wrong
+/// answer. The recorded text is compared to what Ferroan's switch answers at
+/// all six instants, so an arm that answered `Y` fails. `fell_back` is the one
+/// a fall-through cannot avoid: the list arm sets it true whenever nothing
+/// resolved and neither captured arm sets it, on every host whatever the host's
+/// zone answers, so it kills an arm that stopped at the unresolved entry and
+/// the one that matched no arm at all. `zone` is the one a fall-through to a
+/// resolvable host zone also fails, and for `dst-list` it is the selection: the
+/// only entry that resolves is Tokyo, so an answer naming anything else named
+/// the host's zone instead.
 #[test]
-fn the_none_arm_is_captured_not_transcribed() {
+fn the_captured_dst_arms_are_not_transcriptions() {
     let json = recording("request-sections.json");
     let captured: Vec<String> = json["fixed_members"]["daylight_savings_captured"]
         .as_array()
@@ -1185,10 +1316,14 @@ fn the_none_arm_is_captured_not_transcribed() {
         .iter()
         .map(|value| value.as_str().expect("a case name").to_owned())
         .collect();
-    assert_eq!(captured, ["dst-none".to_owned()], "exactly one case captures the switch");
+    assert_eq!(
+        captured,
+        ["dst-none".to_owned(), "dst-list".to_owned()],
+        "the recording captures exactly these two arms"
+    );
 
     let cases = json["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), 10, "the recording carries ten cases");
+    assert_eq!(cases.len(), 11, "the recording carries eleven cases");
     let mut unfixed: Vec<String> = Vec::new();
     for record in cases {
         let case = record["case"].as_str().expect("a case name");
@@ -1203,34 +1338,6 @@ fn the_none_arm_is_captured_not_transcribed() {
         unfixed, captured,
         "the case list and the captured list disagree"
     );
-    let none = cases
-        .iter()
-        .find(|record| record["case"].as_str() == Some("dst-none"))
-        .expect("the dst-none case");
-    assert_eq!(
-        none["dst_zone"].as_str().expect("dst_zone"),
-        "none",
-        "the capturing case is not the arm that reads no clock"
-    );
-
-    // The bytes the pin's constructor wrote, with the member left unfixed.
-    let members = recorded_members("dst-none");
-    let flags = first_struct(
-        members
-            .get("login-flags")
-            .expect("the recording carries login-flags"),
-    );
-    let recorded = flags
-        .member("daylight_savings")
-        .and_then(|value| match value {
-            XmlValue::Text(text) => Some(text.clone()),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("dst-none carries no text daylight_savings"));
-    assert_eq!(
-        recorded, "N",
-        "the pin's none arm wrote something other than N (282)"
-    );
 
     let instants: Vec<String> = json["dst"]["instants"]
         .as_array()
@@ -1239,18 +1346,57 @@ fn the_none_arm_is_captured_not_transcribed() {
         .map(|value| value.as_str().expect("an instant").to_owned())
         .collect();
     assert_eq!(instants.len(), 6, "the recording carries six instants");
-    for at in &instants {
-        let answer = daylight_savings("none", instant(at));
+
+    for (case, zone, winner) in [
+        ("dst-none", "none", None),
+        ("dst-list", "Nowhere/Nothing;Asia/Tokyo", Some("Asia/Tokyo")),
+    ] {
+        let record = cases
+            .iter()
+            .find(|record| record["case"].as_str() == Some(case))
+            .unwrap_or_else(|| panic!("the recording has no {case}"));
         assert_eq!(
-            answer.value(),
-            recorded.as_str(),
-            "Ferroan and the pin answer the none arm differently at {at}"
+            record["dst_zone"].as_str().expect("dst_zone"),
+            zone,
+            "{case}: the configured value is not the one described"
         );
-        assert_eq!(answer.zone, None, "the none arm at {at} names a zone");
-        assert!(
-            !answer.fell_back,
-            "the none arm at {at} fell through to the list"
+
+        // The bytes the pin's constructor wrote, with the member left unfixed.
+        let members = recorded_members(case);
+        let flags = first_struct(
+            members
+                .get("login-flags")
+                .expect("the recording carries login-flags"),
         );
+        let recorded = flags
+            .member("daylight_savings")
+            .and_then(|value| match value {
+                XmlValue::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{case} carries no text daylight_savings"));
+        assert_eq!(
+            recorded, "N",
+            "{case}: the pin's switch wrote something other than N"
+        );
+
+        for at in &instants {
+            let answer = daylight_savings(zone, instant(at));
+            assert_eq!(
+                answer.value(),
+                recorded.as_str(),
+                "{case}: Ferroan and the pin answer differently at {at}"
+            );
+            assert_eq!(
+                answer.zone.as_deref(),
+                winner,
+                "{case}: the arm named the wrong zone at {at}"
+            );
+            assert!(
+                !answer.fell_back,
+                "{case}: the arm fell back at {at} instead of answering the zone it selected"
+            );
+        }
     }
 }
 

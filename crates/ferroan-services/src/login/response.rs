@@ -55,14 +55,18 @@
 //!
 //! Every value is compared with the recordings `cargo xtask login generate`
 //! writes from the pin's real `LLLoginResponse` through the same constructor:
-//! `fixtures/login/reply-sections-<case>.xml` for the ten cases and
+//! `fixtures/login/reply-sections-<case>.xml` for the eleven cases and
 //! `fixtures/login/request-sections.json` for their inputs, the members that
-//! read the wall clock, and the DST rule at fixed instants. Nine of the ten fix
-//! `login-flags[0].daylight_savings`, because the switch answers it from
+//! read the wall clock, and the DST rule at fixed instants. Nine of the eleven
+//! fix `login-flags[0].daylight_savings`, because the switch answers it from
 //! `DateTime.Now` (285, 308, 312) and the recording is re-derived on another
-//! day; the tenth configures `"none"`, whose arm (281–283) consults neither a
-//! zone nor the clock, so that file carries the `N` the constructor wrote and
-//! the arm is captured rather than transcribed.
+//! day; the two that do not configure arms answering the same text whatever the
+//! clock reads — `"none"`, whose arm (281–283) consults neither a zone nor the
+//! clock, and `"Nowhere/Nothing;Asia/Tokyo"`, whose first entry resolves
+//! nowhere and whose second has not observed daylight time since 1951 — so
+//! those files carry the `N` the constructor wrote, and the split at 289, the
+//! skip at 299 and the first-resolved selection at 301 are captured through the
+//! real class rather than transcribed beside it.
 //! `crates/ferroan-services/tests/login_sections.rs` replays them. None of the
 //! comparisons is a Ferroan round trip.
 
