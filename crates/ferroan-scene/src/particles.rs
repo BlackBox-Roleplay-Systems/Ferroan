@@ -492,15 +492,17 @@ pub(crate) fn particle_system_bytes(rules: &[ListValue], host_uuid: Uuid) -> Vec
 /// The rule-id coercion (LSLSystemAPI.cs 9976-9977): an int element is
 /// itself; anything else goes through `int.TryParse(ToString())`, whose
 /// failure is -1, an id the switch names nothing for. A float answers its
-/// plain rendering — `2.0f` renders "2" and parses — so an integer-valued
-/// float is a rule id and `2.5` is not. The pin would throw a null
-/// reference on a null element's `ToString()`; LSL lists carry no nulls, and
-/// this port answers -1 for the null, list, vector and rotation renderings,
-/// none of which parse as an integer.
+/// [`float_to_csharp`] rendering — `2.0f` renders "2" and parses — so an
+/// integer-valued float is a rule id and `2.5` is not; the rendering's
+/// scientific form (a position past the switch) answers -1 as the pin's
+/// `int.TryParse` does. The pin would throw a null reference on a null
+/// element's `ToString()`; LSL lists carry no nulls, and this port answers
+/// -1 for the null, list, vector and rotation renderings, none of which
+/// parse as an integer.
 fn rule_id(value: &ListValue) -> i32 {
     match value {
         ListValue::Int(int) => *int,
-        ListValue::Float(float) => csharp_int_parse(&float.to_string()).unwrap_or(-1),
+        ListValue::Float(float) => csharp_int_parse(&float_to_csharp(*float)).unwrap_or(-1),
         ListValue::Text(bytes) | ListValue::Key(bytes) => {
             csharp_int_parse(&String::from_utf8_lossy(bytes)).unwrap_or(-1)
         }
@@ -696,20 +698,93 @@ fn cast_to_int(text: &str) -> i32 {
     }
 }
 
+/// A float element's C# `float.ToString()` rendering. Rust's `Display`
+/// answers the same shortest-round-trip digits — the .NET 10 probe the unit
+/// cases below carry matched them on every value — but never switches to
+/// scientific notation, and the pin's rendering does: at the leading
+/// digit's position, scientific when the position is 9 or above or -5 or
+/// below (`1e8` stays "100000000" and `1e9` answers "1E+09"; `0.0001`
+/// stays "0.0001" and `1e-5` answers "1E-05"), the exponent signed and at
+/// least two digits, and `NaN`, `Infinity`, `-Infinity` and `-0` spelled as
+/// C# spells them. Without the switch a float in `[1e31, 1e32)` answers a
+/// 32-digit decimal string that [`uuid_try_parse`] takes for the bare
+/// compact UUID — where the pin's "1E+31" fails `UUID.TryParse` and the
+/// texture answers `UUID.Zero` and the target the host fallback
+/// (LSLSystemAPI.cs 10033, 10055-10060). The finding was the first-pass
+/// review's on this file; the probe's values are the unit cases.
+fn float_to_csharp(value: f32) -> String {
+    if value.is_nan() {
+        return "NaN".to_owned();
+    }
+    if value.is_infinite() {
+        return if value.is_sign_negative() {
+            "-Infinity".to_owned()
+        } else {
+            "Infinity".to_owned()
+        };
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() {
+            "-0".to_owned()
+        } else {
+            "0".to_owned()
+        };
+    }
+    // The plain shortest-round-trip decimal, split into the whole and
+    // fraction parts and the leading digit's position: at or above 1 the
+    // whole part carries no leading zero and the position is its length
+    // minus one; below 1 the fraction's leading zeros push the first
+    // significant digit left of the point.
+    let plain = value.to_string();
+    let negative = plain.starts_with('-');
+    let body = if negative { &plain[1..] } else { &plain };
+    let (whole, fraction) = body.split_once('.').unwrap_or((body, ""));
+    let (digits, position): (String, i32) = if whole.starts_with('0') {
+        let zeros = fraction.bytes().take_while(|&byte| byte == b'0').count();
+        (fraction[zeros..].to_owned(), -((zeros as i32) + 1))
+    } else {
+        (format!("{whole}{fraction}"), whole.len() as i32 - 1)
+    };
+    if !(position >= 9 || position <= -5) {
+        return plain;
+    }
+    // C#'s scientific form: the first digit, the rest without the magnitude
+    // zeros, then the signed exponent of at least two digits.
+    let mantissa = digits.trim_end_matches('0');
+    let mut out = String::new();
+    if negative {
+        out.push('-');
+    }
+    out.push_str(&mantissa[..1]);
+    if mantissa.len() > 1 {
+        out.push('.');
+        out.push_str(&mantissa[1..]);
+    }
+    out.push('E');
+    if position < 0 {
+        out.push('-');
+        out.push_str(&format!("{:02}", -position));
+    } else {
+        out.push('+');
+        out.push_str(&format!("{:02}", position));
+    }
+    out
+}
+
 /// The element's `ToString()` for the two rules that render it
 /// (`SRC_TEXTURE`'s `KeyOrName` and `SRC_TARGET_KEY`'s `UUID.TryParse`).
-/// The float rendering follows the pin closely enough that every parse the
-/// two can make agrees; the vector and rotation renderings only ever reach
-/// parsers that refuse them; the list and null renderings answer empty,
-/// which those parsers also refuse (the pin would throw on a null element's
-/// `ToString()`; LSL lists carry no nulls).
+/// The float rendering is [`float_to_csharp`], C#'s own; the vector and
+/// rotation renderings only ever reach parsers that refuse them; the list
+/// and null renderings answer empty, which those parsers also refuse (the
+/// pin would throw on a null element's `ToString()`; LSL lists carry no
+/// nulls).
 fn to_csharp_string(value: &ListValue) -> String {
     match value {
         ListValue::Text(bytes) | ListValue::Key(bytes) => {
             String::from_utf8_lossy(bytes).into_owned()
         }
         ListValue::Int(int) => int.to_string(),
-        ListValue::Float(float) => float.to_string(),
+        ListValue::Float(float) => float_to_csharp(*float),
         ListValue::Vector(components) => {
             format!("<{}, {}, {}>", components[0], components[1], components[2])
         }
@@ -886,6 +961,11 @@ mod tests {
         assert_eq!(rule_id(&text("abc")), -1);
         assert_eq!(rule_id(&ListValue::Vector([1.0, 2.0, 3.0])), -1);
         assert_eq!(rule_id(&ListValue::Null), -1);
+        // Past the rendering's switch the float answers C#'s scientific
+        // form, which `int.TryParse` refuses as it does the pin's: 1e9
+        // renders "1E+09" and 1e-5 "1E-05".
+        assert_eq!(rule_id(&ListValue::Float(f32::from_bits(0x4e6e6b28))), -1);
+        assert_eq!(rule_id(&ListValue::Float(f32::from_bits(0x3727c5ac))), -1);
     }
 
     #[test]
@@ -1005,6 +1085,69 @@ mod tests {
         assert_eq!(key_or_name(dashed), parsed);
     }
 
+    /// The float rendering is C#'s `float.ToString()`, every value the .NET
+    /// 10 probe carried as (bits, rendering) pairs: the plain forms below
+    /// the switch, the scientific forms at and past it in both directions,
+    /// the signed exponent of at least two digits, and the sign, zero, NaN
+    /// and the two infinities as C# spells them. Rust's `Display` answers
+    /// the plain forms and never the scientific ones, so without the
+    /// switch the `[1e31, 1e32)` rows are the 32-digit decimal strings
+    /// `uuid_try_parse` takes for the bare compact UUID.
+    #[test]
+    fn the_float_rendering_follows_the_csharp_tostring() {
+        let cases: [(u32, &str); 42] = [
+            (0x49742400, "1000000"),
+            (0x497423f0, "999999"),
+            (0x4b18967f, "9999999"),
+            (0x4b189680, "10000000"),
+            (0x4b3c614e, "12345678"),
+            (0x4b64e1c0, "15000000"),
+            (0x4cbebc20, "100000000"),
+            (0x4e6e6b28, "1E+09"),
+            (0x5037f707, "1.2345679E+10"),
+            (0x58635fa9, "1E+15"),
+            (0x60ad78ec, "1E+20"),
+            (0x7149f2ca, "1E+30"),
+            (0x72fc6f7c, "1E+31"),
+            (0x733d539d, "1.5E+31"),
+            (0x749c31c8, "9.9E+31"),
+            (0x749dc5ae, "1E+32"),
+            (0x7f7fc99e, "3.4E+38"),
+            (0x7f7fffff, "3.4028235E+38"),
+            (0x3dcccccd, "0.1"),
+            (0x3fc00000, "1.5"),
+            (0x40000000, "2"),
+            (0x40200000, "2.5"),
+            (0x4996b43e, "1234567.8"),
+            (0x4b800000, "16777216"),
+            (0x38d1b717, "0.0001"),
+            (0x3727c5ac, "1E-05"),
+            (0x377ba882, "1.5E-05"),
+            (0x358637bd, "1E-06"),
+            (0x33d6bf95, "1E-07"),
+            (0xff7fffff, "-3.4028235E+38"),
+            (0xcb189680, "-10000000"),
+            (0xf2fc6f7c, "-1E+31"),
+            (0x80000000, "-0"),
+            (0xffc00000, "NaN"),
+            (0x7f800000, "Infinity"),
+            (0x00000001, "1E-45"),
+            (0x00000000, "0"),
+            (0x006ce3ee, "1E-38"),
+            (0x00800000, "1.1754944E-38"),
+            (0xff800000, "-Infinity"),
+            (0x4e932c06, "1.234568E+09"),
+            (0x38d1b1b9, "9.999E-05"),
+        ];
+        for (bits, want) in cases {
+            assert_eq!(
+                float_to_csharp(f32::from_bits(bits)),
+                want,
+                "the rendering of {bits:08x}"
+            );
+        }
+    }
+
     /// The rules that write packed fields, end to end through the blob: the
     /// distinctive values the recording carries, at the offsets the layout
     /// names.
@@ -1099,5 +1242,30 @@ mod tests {
             .map(|&index| expected.as_bytes()[index])
             .collect();
         assert_eq!(&blob[36..52], packed_key.as_slice());
+    }
+
+    /// The key rules refuse the scientific rendering end to end: the pin's
+    /// `KeyOrName("1E+31")` and `UUID.TryParse("1E+31")` (10033,
+    /// 10055-10060) both fail, so the texture answers the zero key and the
+    /// target the host fallback — where a plain `Display` rendering of the
+    /// same float (1e31, bits 72fc6f7c) is the 32-digit string the bare
+    /// compact UUID form accepts, which is the divergence the review found.
+    #[test]
+    fn the_key_rules_refuse_the_scientific_rendering() {
+        let rules = vec![
+            ListValue::Int(PSYS_SRC_TEXTURE),
+            ListValue::Float(f32::from_bits(0x72fc6f7c)),
+            ListValue::Int(PSYS_SRC_TARGET_KEY),
+            ListValue::Float(f32::from_bits(0x72fc6f7c)),
+        ];
+        let blob = particle_system_bytes(&rules, host());
+        // The texture: the zero key, all sixteen bytes.
+        assert_eq!(&blob[36..52], &[0u8; 16]);
+        // The target: the failed parse answers the host UUID.
+        let packed_host: Vec<u8> = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
+            .iter()
+            .map(|&index| host().as_bytes()[index])
+            .collect();
+        assert_eq!(&blob[52..68], packed_host.as_slice());
     }
 }
