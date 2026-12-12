@@ -409,8 +409,14 @@ mod tests {
         // case records; and the option never given is `None`. The writer reads
         // the presence and not the value, so the last two orders both still wipe.
         assert_eq!(ready(&["save", "oar", "--publish"]).wipe_owners, Some(true));
-        assert_eq!(ready(&["save", "oar", "--publish+"]).wipe_owners, Some(true));
-        assert_eq!(ready(&["save", "oar", "--publish-"]).wipe_owners, Some(false));
+        assert_eq!(
+            ready(&["save", "oar", "--publish+"]).wipe_owners,
+            Some(true)
+        );
+        assert_eq!(
+            ready(&["save", "oar", "--publish-"]).wipe_owners,
+            Some(false)
+        );
         assert_eq!(
             ready(&["save", "oar", "--publish", "--publish-"]).wipe_owners,
             Some(false)
@@ -485,7 +491,10 @@ mod tests {
         // `publish`'s `-` form is not "off" in the document the way the other two
         // flags' are: the key stays present with `false` and the writer still
         // zeroes the owners, because the pin reads that key's presence alone.
-        assert_eq!(ready(&["save", "oar", "--publish-"]).wipe_owners, Some(false));
+        assert_eq!(
+            ready(&["save", "oar", "--publish-"]).wipe_owners,
+            Some(false)
+        );
         // The recording's value options: `+` passes the whole argument as the
         // value, and `-` passes none, which the pin's dictionary holds as null
         // and this parser as `None`.

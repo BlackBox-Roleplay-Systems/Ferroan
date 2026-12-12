@@ -313,6 +313,17 @@ pub fn to_xml2_in_region_with(
     write_group(group, false, region_handle, &Write { options, names })
 }
 
+/// The original-format xml of a group that stands in a region. The pin's
+/// serializer writes each part's `RegionHandle` (SceneObjectSerializer.cs
+/// 1672), and `AttachToScene` stamps it from the scene's `RegionInfo`
+/// (SceneObjectGroup.cs 2381) — the copy branch's asset carries the handle
+/// of the region the group stands in. [`to_original_xml`] is the no-scene
+/// form: the zero handle, as the store-loaded parts and the crossing XML2
+/// of a group out of any region carry.
+pub fn to_original_xml_in_region(group: &ObjectGroup, region_handle: u64) -> String {
+    write_group(group, true, region_handle, &PLAIN)
+}
+
 fn write_group(
     group: &ObjectGroup,
     original: bool,
@@ -522,7 +533,11 @@ fn write_color(out: &mut Out, color: u32) {
 /// never the value beside it, so the question asked here is the key's presence
 /// and not what `save oar --publish-` left in it.
 fn wipe_owner(options: &ObjectXmlOptions, id: Uuid) -> Uuid {
-    if options.wipes_owners() { Uuid::nil() } else { id }
+    if options.wipes_owners() {
+        Uuid::nil()
+    } else {
+        id
+    }
 }
 
 /// `SOPToXml2` 1652–1658 and `WriteTaskInventory` 1907–1914: the part's or the
@@ -2367,8 +2382,7 @@ mod tests {
         // One document for the two present forms, byte for byte: nothing else in
         // the writer reads the value.
         assert_eq!(
-            off,
-            on,
+            off, on,
             "--publish- wrote a different document than --publish"
         );
         assert_ne!(off, absent, "a present false wiped nothing at all");
@@ -2887,12 +2901,10 @@ mod tests {
         );
         for pair in by_value.windows(2) {
             assert_eq!(
-                pair[0].1,
-                pair[1].1,
+                pair[0].1, pair[1].1,
                 "{} and {} differ, so the value beside wipe-owners reached its \
                  document; every one of the pin's eleven reads is a ContainsKey",
-                pair[0].0,
-                pair[1].0
+                pair[0].0, pair[1].0
             );
         }
         assert!(saw_home, "no recorded case sets home");
