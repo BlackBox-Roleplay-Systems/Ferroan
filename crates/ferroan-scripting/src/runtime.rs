@@ -389,4 +389,340 @@ mod tests {
             "the unfrozen reading is {live} ms, not the thread's own"
         );
     }
+
+    /// The measurement oracle's committed recording —
+    /// `fixtures/time-row/measurements.txt`, written by `tools/time-oracle`
+    /// at the pin its header names — matched against every literal the Time
+    /// row's tests hold: each `wall`, `truncate`, `runtime` and `order`
+    /// line is re-driven through the production answers and compared with
+    /// the recording's own values, and the file's SHA-256 against the
+    /// digest committed beside it, so neither side moves without the other
+    /// failing. The test lives in this module because the carried-runtime
+    /// line needs `lock_marks`, private here; `time_replay.rs` ties the
+    /// getters line's four literals beside its own constants. The `winid`
+    /// and `culture` sections are evidence for the deviations the crate
+    /// README and this row's found doc name, and no literal cites them.
+    #[test]
+    fn the_time_row_measurements_match_every_literal() {
+        use crate::{
+            WallNow, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds,
+            wallclock_seconds,
+        };
+        use chrono::Timelike;
+        use sha2::Digest;
+        use std::path::Path;
+
+        let text = include_str!("../../../fixtures/time-row/measurements.txt");
+
+        // The digest: the file moved only together with its digest.
+        let digest = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/time-row/measurements.sha256"),
+        )
+        .expect("the measurement's digest");
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(text.as_bytes());
+        let computed: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            digest,
+            format!("{computed}\n"),
+            "the measurement moved without its digest"
+        );
+
+        // The sections: comment lines describe, and `# section <name>`
+        // opens one.
+        let mut sections: Vec<(&str, Vec<&str>)> = Vec::new();
+        for line in text.lines() {
+            if let Some(name) = line.strip_prefix("# section ") {
+                sections.push((name, Vec::new()));
+            } else if line.starts_with('#') || line.trim().is_empty() {
+                continue;
+            } else {
+                sections
+                    .last_mut()
+                    .expect("a section header precedes every line")
+                    .1
+                    .push(line);
+            }
+        }
+        let section = |name: &str| -> Vec<&str> {
+            sections
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("the measurement holds no {name} section"))
+                .1
+                .clone()
+        };
+        fn value<'a>(line: &'a str, key: &str) -> &'a str {
+            for word in line.split(' ') {
+                if let Some(rest) = word.strip_prefix(key)
+                    && let Some(found) = rest.strip_prefix('=')
+                {
+                    return found;
+                }
+            }
+            panic!("the line holds no {key}=: {line}");
+        }
+        fn words(line: &str) -> Vec<&str> {
+            line.split(' ').filter(|word| !word.is_empty()).collect()
+        }
+        fn bits(hex: &str) -> u32 {
+            u32::from_str_radix(hex, 16).unwrap_or_else(|e| panic!("bad bits {hex}: {e}"))
+        }
+        fn floats(spelling: &str) -> f32 {
+            spelling
+                .parse()
+                .unwrap_or_else(|e| panic!("bad float {spelling}: {e}"))
+        }
+        fn instant(spelling: &str) -> WallNow {
+            let parsed = chrono::DateTime::parse_from_rfc3339(spelling)
+                .unwrap_or_else(|e| panic!("the measurement's instant {spelling}: {e}"));
+            let utc = parsed.with_timezone(&chrono::Utc);
+            WallNow {
+                secs: utc.timestamp(),
+                nanos: utc.nanosecond(),
+            }
+        }
+
+        let la = match lookup_zone("America/Los_Angeles") {
+            ZoneLookup::Known(zone) => zone,
+            other => panic!("the IANA id did not resolve: {other:?}"),
+        };
+
+        // The wall section: the ten seam instants, the GMT bit case and
+        // the getters section's injected instant, each re-derived.
+        let wall = section("wall");
+        assert_eq!(wall.len(), 12, "the wall section's line count moved");
+        for line in wall {
+            if let Some(rest) = line.strip_prefix("getters ") {
+                let now = instant(value(rest, "ts"));
+                assert_eq!(
+                    timestamp_text(now),
+                    value(rest, "ts"),
+                    "the timestamp at {line}"
+                );
+                assert_eq!(date_text(now), value(rest, "date"), "the date at {line}");
+                assert_eq!(
+                    gmt_seconds(now).to_bits(),
+                    bits(value(rest, "gmtbits")),
+                    "the GMT clock at {line}"
+                );
+                assert_eq!(
+                    floats(value(rest, "gmt")).to_bits(),
+                    bits(value(rest, "gmtbits")),
+                    "the GMT value's own bits at {line}"
+                );
+                assert_eq!(
+                    unix_seconds(now),
+                    value(rest, "unix")
+                        .parse::<i32>()
+                        .expect("the Unix seconds"),
+                    "the Unix seconds at {line}"
+                );
+                continue;
+            }
+            let line_words = words(line);
+            if line_words[0] == "gmt" && line_words[1] == "ms" {
+                let now = instant(line_words[2]);
+                assert_eq!(
+                    gmt_seconds(now).to_bits(),
+                    bits(value(line, "bits")),
+                    "the GMT ms case at {line}"
+                );
+                assert_eq!(
+                    floats(value(line, "val")).to_bits(),
+                    bits(value(line, "bits")),
+                    "the GMT ms value's own bits at {line}"
+                );
+                continue;
+            }
+            let now = instant(line_words[0]);
+            assert_eq!(
+                wallclock_seconds(now, Some(&la)).to_bits(),
+                floats(value(line, "la")).to_bits(),
+                "the Pacific wall clock at {line}"
+            );
+            assert_eq!(
+                wallclock_seconds(now, None).to_bits(),
+                floats(value(line, "utc")).to_bits(),
+                "the UTC wall clock at {line}"
+            );
+            assert_eq!(
+                gmt_seconds(now).to_bits(),
+                floats(value(line, "gmt")).to_bits(),
+                "the GMT clock at {line}"
+            );
+            assert_eq!(
+                unix_seconds(now),
+                value(line, "unix")
+                    .parse::<i32>()
+                    .expect("the Unix seconds"),
+                "the Unix seconds at {line}"
+            );
+            assert_eq!(
+                timestamp_text(now),
+                value(line, "ts"),
+                "the timestamp at {line}"
+            );
+            assert_eq!(date_text(now), value(line, "date"), "the date at {line}");
+        }
+
+        // The truncate section: the four tick instants through the text
+        // and the GMT clock, and the wall clock's own truncation at the
+        // same four, paired by their tick count.
+        let truncate = section("truncate");
+        let tick_lines: Vec<&str> = truncate
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with("ticks="))
+            .collect();
+        let wall_lines: Vec<&str> = truncate
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with("wall "))
+            .collect();
+        assert_eq!(
+            tick_lines.len(),
+            4,
+            "the truncate section's tick lines moved"
+        );
+        assert_eq!(
+            wall_lines.len(),
+            4,
+            "the truncate section's wall lines moved"
+        );
+        for (tick_line, wall_line) in tick_lines.iter().zip(&wall_lines) {
+            assert_eq!(
+                value(wall_line, "ticks"),
+                value(tick_line, "ticks"),
+                "the wall line is not paired with the tick line"
+            );
+            let now = instant(value(tick_line, "seven"));
+            assert_eq!(
+                timestamp_text(now),
+                value(tick_line, "six"),
+                "the six digits at {tick_line}"
+            );
+            assert_eq!(
+                gmt_seconds(now).to_bits(),
+                bits(value(tick_line, "gmtbits")),
+                "the GMT bits at {tick_line}"
+            );
+            assert_eq!(
+                floats(value(tick_line, "gmt")).to_bits(),
+                bits(value(tick_line, "gmtbits")),
+                "the GMT value's own bits at {tick_line}"
+            );
+            let last = words(wall_line).pop().expect("the wall value");
+            assert_eq!(
+                wallclock_seconds(now, Some(&la)).to_bits(),
+                floats(last).to_bits(),
+                "the wall clock at {tick_line}"
+            );
+        }
+
+        // The runtime section: every line re-driven through the shared
+        // state the frame answers from, at the recording's own start.
+        let id = SessionId::Item(Uuid::nil());
+        let runtime_lines = section("runtime");
+        for line in &runtime_lines {
+            let line_words = words(line);
+            let arrow = line_words
+                .iter()
+                .position(|word| *word == "->")
+                .expect("the arrow");
+            let want = bits(value(line, "bits"));
+            assert_eq!(
+                floats(line_words[arrow + 1]).to_bits(),
+                want,
+                "the line's own R spelling at {line}"
+            );
+            if let Some(rest) = line.strip_prefix("runtime other=") {
+                let carried = floats(words(rest).first().copied().expect("the carried value"));
+                let now: u64 = value(rest, "now").parse().expect("the reading");
+                let runtime = frozen_runtime(1_000_000);
+                runtime.mark(id, 1_000_000);
+                {
+                    let mut marks = runtime.lock_marks();
+                    marks.get_mut(&id).expect("the mark").other_s = carried;
+                }
+                runtime.clock.freeze(Some(now));
+                let got = runtime.runtime_s(id).expect("the mark is held");
+                assert_eq!(got.to_bits(), want, "the carried-runtime line at {line}");
+                continue;
+            }
+            let now: u64 = value(line, "now").parse().expect("the reading");
+            let runtime = frozen_runtime(1_000_000);
+            runtime.mark(id, 1_000_000);
+            runtime.clock.freeze(Some(now));
+            let got = runtime.runtime_s(id).expect("the mark is held");
+            assert_eq!(got.to_bits(), want, "the runtime line at {line}");
+        }
+
+        // The order section: the two conversion orders agree at every line
+        // — the equivalent mutant this row's found doc names — the f32
+        // order equals the runtime section's own answer for the same span,
+        // and the wrapped span is re-driven through the shared state.
+        for line in section("order") {
+            let line_words = words(line);
+            let what = line_words[0];
+            assert_eq!(
+                value(line, "same"),
+                "True",
+                "the two orders diverge at {line}"
+            );
+            let hexes: Vec<u32> = line_words
+                .iter()
+                .filter_map(|word| word.strip_prefix("bits="))
+                .map(bits)
+                .collect();
+            assert_eq!(hexes.len(), 2, "the order line's two bit fields at {line}");
+            assert_eq!(hexes[0], hexes[1], "the two orders' bits at {line}");
+            let f32_word = line_words
+                .iter()
+                .find(|word| word.starts_with("f32order="))
+                .copied()
+                .expect("the f32 field");
+            assert_eq!(
+                floats(f32_word.strip_prefix("f32order=").expect("the f32 value")).to_bits(),
+                hexes[0],
+                "the f32 spelling's own bits at {line}"
+            );
+            let delta: u64 = value(line, "delta").parse().expect("the delta");
+            let now = delta.wrapping_add(1_000_000);
+            if what == "wrap" {
+                let runtime = frozen_runtime(2_000_000);
+                runtime.mark(id, 1_000_000);
+                runtime.clock.freeze(Some(now));
+                let got = runtime.runtime_s(id).expect("the mark is held");
+                assert_eq!(got.to_bits(), hexes[0], "the wrapped span at {line}");
+                continue;
+            }
+            let prefix = if what == "other=100.25" {
+                "runtime other="
+            } else {
+                "runtime now="
+            };
+            let found = runtime_lines
+                .iter()
+                .find(|line| {
+                    line.starts_with(prefix)
+                        && value(line, "now").parse::<u64>().expect("the reading") == now
+                })
+                .unwrap_or_else(|| {
+                    panic!("the runtime section holds no {prefix}line at now={now}")
+                });
+            assert_eq!(
+                value(found, "bits"),
+                line_words[3]
+                    .strip_prefix("bits=")
+                    .expect("the first bits field"),
+                "the f32 order's bits differ from the runtime section's at {line}"
+            );
+        }
+    }
 }

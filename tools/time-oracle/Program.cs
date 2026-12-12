@@ -129,11 +129,14 @@ culture.Add(
     + $"enus ts={d.ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ", CultureInfo.CurrentCulture)}");
 
 // probe.cs item 8: the GMT float's bits at the millisecond instant the
-// replay's fraction case holds (70245.75).
-float g = (float)(
-    new DateTime(2026, 7, 15, 19, 30, 45, 750, DateTimeKind.Utc).TimeOfDay.TotalSeconds);
+// replay's fraction case holds (70245.75). The line carries its instant
+// so the recording test can re-drive it; probe.cs printed the bits and
+// the value with the instant only in the source.
+var gmtMs = new DateTimeOffset(
+    new DateTime(2026, 7, 15, 19, 30, 45, 750, DateTimeKind.Utc), TimeSpan.Zero);
+float g = (float)gmtMs.UtcDateTime.TimeOfDay.TotalSeconds;
 wall.Add(
-    $"gmt ms bits={BitConverter.SingleToInt32Bits(g):x8} "
+    $"gmt ms {gmtMs:O} bits={BitConverter.SingleToInt32Bits(g):x8} "
     + $"val={g.ToString("R", CultureInfo.InvariantCulture)}");
 
 // Not one of the probe's ten: the getters section's injected instant
@@ -187,11 +190,13 @@ foreach (ulong now in new ulong[] { 1_000_000, 1_002_500, 1_000_750, 1_090_061, 
 }
 {
     // The carried-runtime case, the shape a state restore takes
-    // (SerializedRuntimeState.cs 353-354).
+    // (SerializedRuntimeState.cs 353-354). The line carries its reading so
+    // the recording test can re-drive it; probe.cs printed the value and
+    // the bits with the reading only in the source.
     float other = 100.25f;
     float t = other + ((1_002_500ul - start) / 1000.0f);
     runtime.Add(
-        $"runtime other=100.25 -> {t.ToString("R", CultureInfo.InvariantCulture)} "
+        $"runtime other=100.25 now=1002500 -> {t.ToString("R", CultureInfo.InvariantCulture)} "
         + $"bits={BitConverter.SingleToInt32Bits(t):x8}");
 }
 

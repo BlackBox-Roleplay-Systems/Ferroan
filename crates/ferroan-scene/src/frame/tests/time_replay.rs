@@ -1177,3 +1177,64 @@ fn a_rezzed_script_reads_the_pins_fresh_run_time() {
         "the first rez's mark came back"
     );
 }
+
+/// The four getters literals are the measurement oracle's `getters` line,
+/// read from the committed fixture beside the derivation above: the pin's
+/// recording carries verdicts for these four and no values, so the
+/// literal side of the tie is `fixtures/time-row/measurements.txt`
+/// (`tools/time-oracle`, at the pin its header names) — the pin's lines are
+/// the authority the derivation above names, and the measurement is what
+/// the .NET runtime answers at the same instant. The GMT literal is the
+/// script's own `F()` spelling of the measured value: the mantissa over
+/// two to the exponent, exact, and equal to the measurement's bits.
+/// (`GETTERS_ENTRY` is not in the tie: it is the frozen start's fresh run
+/// time, derived from `RuntimeState.cs` 403, and the oracle measures no
+/// run time of its own.) The measurement's other sections are tied in
+/// `the_time_row_measurements_match_every_literal`, in `ferroan-scripting`.
+#[test]
+fn the_getters_literals_match_the_committed_measurement() {
+    let text = include_str!("../../../../../fixtures/time-row/measurements.txt");
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("getters "))
+        .expect("the measurement holds no getters line");
+    let field = |key: &str| -> &str {
+        for word in line.split(' ') {
+            if let Some(rest) = word.strip_prefix(key)
+                && let Some(found) = rest.strip_prefix('=')
+            {
+                return found;
+            }
+        }
+        panic!("the getters line holds no {key}=: {line}");
+    };
+    assert_eq!(GETTERS_TS, format!("live-ts {}", field("ts")));
+    assert_eq!(GETTERS_DATE, format!("live-date {}", field("date")));
+    assert_eq!(GETTERS_UNIX, format!("live-unix {}", field("unix")));
+    let gmtbits = u32::from_str_radix(field("gmtbits"), 16).expect("the GMT bits");
+    let measured: f32 = field("gmt").parse().expect("the GMT value");
+    assert_eq!(
+        measured.to_bits(),
+        gmtbits,
+        "the measurement's GMT value and bits disagree"
+    );
+    let spelled = GETTERS_GMT.strip_prefix("live-gmt ").expect("the F() line");
+    let (significand, exponent) = spelled.split_once('p').expect("the p");
+    let significand: u64 = significand
+        .strip_prefix('+')
+        .expect("the sign")
+        .parse()
+        .expect("the mantissa");
+    let exponent: i32 = exponent.parse().expect("the exponent");
+    let factor = 2f32.powi(exponent.abs());
+    let spelled_value = if exponent >= 0 {
+        significand as f32 * factor
+    } else {
+        significand as f32 / factor
+    };
+    assert_eq!(
+        spelled_value.to_bits(),
+        gmtbits,
+        "the script's F() spelling is not the measured GMT clock"
+    );
+}

@@ -42,8 +42,34 @@ Regenerate from this repository:
 dotnet run --project tools/time-oracle -- fixtures/time-row/measurements.txt
 ```
 
-The literals that cite the recording, each named beside its derivation in
-the code: `the_answers_match_the_probe_at_every_instant`,
+and rewrite the digest beside the file — `measurements.sha256` holds the
+SHA-256 of `measurements.txt` alone, hex plus newline, in the shape the
+script-oracle sets' own digests take:
+
+```
+sha256sum fixtures/time-row/measurements.txt
+```
+
+Two tests tie this file to the literals mechanically.
+`the_time_row_measurements_match_every_literal` (in
+`crates/ferroan-scripting/src/runtime.rs`'s test module — the
+carried-runtime line needs that module's private `lock_marks`) re-drives
+every `wall`, `truncate`, `runtime` and `order` line through the
+production answers and compares each with the line's own values, and
+compares the file's SHA-256 with `measurements.sha256`.
+`the_getters_literals_match_the_committed_measurement` (in
+`crates/ferroan-scene/src/frame/tests/time_replay.rs`) ties the four
+seam-less getters' literals at the injected instant to the `getters` line,
+the GMT literal through the script's own `F()` spelling. The `winid` and
+`culture` sections are evidence no literal cites and no test reads:
+`winid` is the measurement behind the crate README's first recorded
+deviation — the pin's `FindSystemTimeZoneById` resolves a Windows zone id
+on .NET where chrono-tz carries the IANA database alone — and `culture`
+is the measurement that the two format strings carry no
+culture-sensitive character under either culture.
+
+The literals the recording backs, each named beside its derivation in the
+code: `the_answers_match_the_probe_at_every_instant`,
 `the_gmt_clock_keeps_the_pins_float_bits`,
 `the_six_fractional_digits_truncate_not_round`, `the_texts_match_the_probe`
 and `the_spring_forward_jump_is_recorded_not_smoothed` in
@@ -51,7 +77,9 @@ and `the_spring_forward_jump_is_recorded_not_smoothed` in
 `the_runtime_arithmetic_is_the_pins_float_arithmetic`,
 `a_carried_runtime_adds_to_the_live_span` and
 `a_backwards_clock_wraps_like_the_pins_unchecked_subtraction` in
-`crates/ferroan-scripting/src/runtime.rs`; and `time_replay.rs`'s four
-seam-less getters' literals at the injected instant
-(`crates/ferroan-scene/src/frame/tests/time_replay.rs`). A runtime or pin
-move re-records here and re-points the literals' derivations beside them.
+`crates/ferroan-scripting/src/runtime.rs`; and the four seam-less getters'
+literals at the injected instant in
+`crates/ferroan-scene/src/frame/tests/time_replay.rs`. A move of this file
+without the literals fails the two tests above; a runtime or pin move
+re-records here, rewrites the digest, and re-points the literals'
+derivations beside them.
