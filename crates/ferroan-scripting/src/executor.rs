@@ -7335,11 +7335,17 @@ seen = 1
 
     /// The same cut in the JSON boundary's own writer. `write_json_err` copies
     /// into the same `ERR_BYTES` buffer with the same raw byte count, and four
-    /// of its nineteen call sites carry a variable message rather than a fixed
-    /// text - two `error.to_string()` and two `throw.to_string()`, the latter a
-    /// script's own - so the same split is reachable here. The review named only
-    /// `write_err`; this is the twin a scan of the file for the pattern found,
-    /// and it is fixed by the same walk for the same reason.
+    /// of its nineteen call sites are non-literal - two `error.to_string()`,
+    /// two `throw.to_string()` - but none is variable in length: the four
+    /// render two types, both in `crate::json`, a `TranscodeError`, a unit
+    /// struct with one fixed message, and a `JsonThrow`, whose two variants
+    /// are the runtime's exact wording and differ only in a four-digit hex
+    /// field. The widest rendering is 82 bytes against the buffer's 511 text
+    /// bytes, so the cut is unreachable here and no limit id is owed for it,
+    /// as `write_json_err`'s own comment states and the measurement test below
+    /// proves; this test pins the writer rather than a reachable flow. The
+    /// review named only `write_err`; this is the twin a scan of the file for
+    /// the pattern found, and it is fixed by the same walk for the same reason.
     #[test]
     fn write_json_err_cuts_at_a_character_boundary() {
         let long = "\u{e9}".repeat(400);
