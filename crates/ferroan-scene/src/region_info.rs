@@ -1326,8 +1326,7 @@ mod tests {
         };
         let model = RegionInfoModel::new("Stored", "Basic", 40, 15_000, Some(&settings), None);
         assert_eq!(
-            model.settings.loaded_creation_datetime,
-            STORED_STAMP_SECONDS,
+            model.settings.loaded_creation_datetime, STORED_STAMP_SECONDS,
             "the stored stamp does not reach the model through from_stored"
         );
         assert_eq!(
