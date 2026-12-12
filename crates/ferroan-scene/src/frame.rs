@@ -6582,6 +6582,13 @@ fn pump_remote_data(scene: &mut Scene) {
         // The pin's pump returns on the null module (XmlRequest.cs 60-64).
         return;
     };
+    if !door.enabled() {
+        // The pin's world answers null for a disabled module — it registers
+        // one only when enabled (`XMLRPCModule.cs` 142-153) — and the pump
+        // returns on the null before the drain (`XmlRequest.cs` 60-64), so a
+        // disabled door is never drained and nothing is posted for it.
+        return;
+    }
     let Some(thread) = scene.script_clock.thread.as_ref() else {
         return;
     };
@@ -9185,14 +9192,16 @@ impl Scene {
 
     /// `llSendRemoteData` (Q443): the pin's body at `LSLSystemAPI.cs`
     /// 15511-15534. The module absent answers the all-zeros key text and the
-    /// trampoline's three-second sleep (15515-15517). The pin's outbound
-    /// pre-check (15521-15522, `OutboundAllowed` 15193-15202) runs next: a
-    /// destination the world's HTTP filter refuses answers the empty text —
-    /// the pin's `return string.Empty` (15522) — with no module call and no
-    /// three-second sleep; the trampoline's one-second sleep (15200) and the
-    /// host's YEngine-form shout (15199) are the refusal's rest. With no
-    /// HTTP module installed the door answers yes, as the pin's world does
-    /// with none registered (15195) — every Ferroan region today. Otherwise
+    /// trampoline's three-second sleep (15515-15517); the disabled module
+    /// takes the same path, the pin registering one only when enabled
+    /// (`XMLRPCModule.cs` 142-153), so the pre-check never runs for it. The
+    /// pin's outbound pre-check (15521-15522, `OutboundAllowed` 15193-15202)
+    /// runs next: a destination the world's HTTP filter refuses answers the
+    /// empty text — the pin's `return string.Empty` (15522) — with no module
+    /// call and no three-second sleep; the trampoline's one-second sleep
+    /// (15200) and the host's YEngine-form shout (15199) are the refusal's
+    /// rest. With no HTTP module installed the door answers yes, as the pin's
+    /// world does with none registered (15195) — every Ferroan region today. Otherwise
     /// the send runs through the door — inline, as the module's contract
     /// states — and the answer is the request id's text, the all-zeros text
     /// included when the module's own filter refused the destination
@@ -9210,6 +9219,14 @@ impl Scene {
             // trampoline sleeps the three seconds.
             return SceneAnswer::Value(SceneValue::Key(Uuid::nil().to_string().into_bytes()));
         };
+        if !door.enabled() {
+            // The pin's second gate is the open's alone in text, but the pin's
+            // world never registers a disabled module (`XMLRPCModule.cs`
+            // 142-153), so its bodies and pump meet null for one and take the
+            // absent path on every path: the all-zeros key text with the
+            // three seconds (15517), and the pre-check at 15521 never runs.
+            return SceneAnswer::Value(SceneValue::Key(Uuid::nil().to_string().into_bytes()));
+        }
         let (Some(channel), Some(dest), Some(sdata)) = (
             call.args.texts.first(),
             call.args.texts.get(1),
@@ -9252,17 +9269,26 @@ impl Scene {
 
     /// `llRemoteDataReply` (Q443): the pin's body at `LSLSystemAPI.cs`
     /// 15535-15549. The module absent answers nothing and the trampoline
-    /// sleeps (15540-15541, 15548). Otherwise the reply runs through the
-    /// door: a key the module's constructor does not accept answers the pin's
-    /// catch — the warning here, the sleep in the trampoline (15544-15547) —
-    /// and the not-found warning is the module's own, already logged where it
-    /// is raised (`XMLRPCModule.cs` 306). A module bound refusal answers the
+    /// sleeps (15540-15541, 15548); the disabled module takes the same path
+    /// (the pin registers one only when enabled, `XMLRPCModule.cs`
+    /// 142-153). Otherwise the reply runs through the door: a key the
+    /// module's constructor does not accept answers the pin's catch — the
+    /// warning here, the sleep in the trampoline (15544-15547) — and the
+    /// not-found warning is the module's own, already logged where it is
+    /// raised (`XMLRPCModule.cs` 306). A module bound refusal answers the
     /// refusal, which stops the script.
     fn scene_remote_data_reply(&self, call: &SceneCall) -> SceneAnswer {
         let void = SceneAnswer::Value(SceneValue::Void);
         let Some(door) = self.remote_data.as_ref() else {
             return void;
         };
+        if !door.enabled() {
+            // The disabled module is the null one: the pin registers one only
+            // when enabled (`XMLRPCModule.cs` 142-153), so its world answers
+            // null here too — the call at 15541 never runs and the sleep at
+            // 15548 does, the trampoline's three seconds.
+            return void;
+        }
         let (Some(channel), Some(message_id), Some(sdata)) = (
             call.args.texts.first(),
             call.args.texts.get(1),
@@ -9297,16 +9323,24 @@ impl Scene {
 
     /// `llCloseRemoteDataChannel` (Q443): the pin's body at
     /// `LSLSystemAPI.cs` 15550-15564. The module absent answers nothing and
-    /// the trampoline sleeps (15555-15556, 15563). Otherwise the door parses
-    /// the key the way the module's constructor does: text it does not accept
-    /// answers the pin's catch — the warning here, the sleep in the
-    /// trampoline (15559-15562) — and an unknown channel removes nothing, as
-    /// the module answers (`XMLRPCModule.cs` 317-321).
+    /// the trampoline sleeps (15555-15556, 15563); the disabled module takes
+    /// the same path (the pin registers one only when enabled,
+    /// `XMLRPCModule.cs` 142-153). Otherwise the door parses the key the way
+    /// the module's constructor does: text it does not accept answers the
+    /// pin's catch — the warning here, the sleep in the trampoline
+    /// (15559-15562) — and an unknown channel removes nothing, as the module
+    /// answers (`XMLRPCModule.cs` 317-321).
     fn scene_close_remote_data_channel(&self, call: &SceneCall) -> SceneAnswer {
         let void = SceneAnswer::Value(SceneValue::Void);
         let Some(door) = self.remote_data.as_ref() else {
             return void;
         };
+        if !door.enabled() {
+            // The disabled module is the null one (`XMLRPCModule.cs`
+            // 142-153): the parse and call at 15556-15557 never run and the
+            // sleep at 15563 does, the trampoline's one second.
+            return void;
+        }
         let Some(channel) = call.args.texts.first() else {
             return SceneAnswer::Failed("llCloseRemoteDataChannel arrived without its key".into());
         };
@@ -12856,11 +12890,15 @@ mod tests {
     /// The door stub the refusal tests install: every method answers the
     /// result the test sets and records the call as it received it, so a
     /// test proves the handler passed the script's own arguments to the
-    /// door. The drain stays empty — none of these tests posts.
+    /// door. The drain records itself and stays empty — none of these tests
+    /// posts, and the record is how the pump test proves the gate runs
+    /// before the drain.
     struct RefusingDoor {
-        /// The `enabled()` answer. The pin's second gate (15490) treats a
-        /// disabled module as the absent one, so false runs that branch
-        /// and the module is never asked to open a channel.
+        /// The `enabled()` answer. The pin's world never registers a disabled
+        /// module (`XMLRPCModule.cs` 142-153), so its bodies and pump meet
+        /// null for one and run the absent path on every path; false runs the
+        /// frame's disabled gate on each handler and the pump, and the module
+        /// is never asked to run.
         enabled_result: bool,
         open_result: Result<Uuid, DoorError>,
         send_result: Result<Uuid, DoorError>,
@@ -12926,6 +12964,11 @@ mod tests {
         }
 
         fn drain(&self) -> Vec<(Uuid, RemoteDataPost)> {
+            // The record is how the pump test proves the frame's disabled
+            // gate runs before the drain: the pin's pump returns on the null
+            // module (`XmlRequest.cs` 60-64), and the pin's world answers
+            // null for a disabled one (`XMLRPCModule.cs` 142-153).
+            self.calls.lock().unwrap().push("drain".into());
             Vec::new()
         }
     }
@@ -13398,6 +13441,212 @@ mod tests {
         assert!(
             calls.is_empty(),
             "the disabled door was asked to run a module call: {calls:?}"
+        );
+    }
+
+    /// The pin's `llSendRemoteData` null-module path (15516-15517) is the
+    /// disabled door's path too: the pin registers a module only when enabled
+    /// (`XMLRPCModule.cs` 142-153), so its world answers null for one and the
+    /// body returns the all-zeros key text with its three seconds — before the
+    /// outbound pre-check at 15521 ever runs. The stub arms the pre-check's
+    /// refusal and a live send id, so a missing gate leaks the pre-check's
+    /// one-second park and YEngine-form shout into the drive; the pin never
+    /// does either for a disabled module. The drive holds the absent path's
+    /// three seconds and the entry say alone, and the door's record is empty:
+    /// neither the pre-check nor the module ran.
+    #[test]
+    fn a_disabled_door_answers_the_send_with_the_absent_module_s_answer_and_no_call() {
+        let door = Arc::new(RefusingDoor {
+            enabled_result: false,
+            open_result: Ok(Uuid::nil()),
+            send_result: Ok(Uuid::from_u128(44399)),
+            reply_result: Ok(ReplyOutcome::NotFound),
+            close_result: Ok(()),
+            allowed_result: false,
+            calls: Mutex::new(Vec::new()),
+        });
+        let (frame, item) = remote_data_door_frame();
+        frame
+            .set_remote_data_door(Some(Arc::clone(&door) as Arc<dyn RemoteDataDoor>))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let source = b"default {\n    state_entry() {\n        llSay(0, \"entered\");\n        llSendRemoteData(\"meth\", \"http://example.invalid/x\", 5, \"hello\");\n    }\n}\n";
+        let started = frame
+            .start_region_script(item, source, true, Box::new(|_| {}), shipped_layout())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(
+            matches!(
+                started,
+                RegionScriptOutcome::Started {
+                    sleep,
+                    ref says,
+                    ..
+                } if sleep == 3.0
+                    && says
+                        == &vec![HostSay {
+                            channel: 0,
+                            message: b"entered".to_vec(),
+                        }]
+            ),
+            "the disabled door did not answer the send on the absent path: {started:?}"
+        );
+        let calls = door.calls.lock().unwrap();
+        assert!(
+            calls.is_empty(),
+            "the disabled door was asked to run the send path: {calls:?}"
+        );
+    }
+
+    /// The pin's `llRemoteDataReply` null-module path (15540-15541, 15548):
+    /// the module call sits behind the null check and the `ScriptSleep(3000)`
+    /// runs on every path, so a disabled module — which the pin's world
+    /// answers null for, registering one only when enabled
+    /// (`XMLRPCModule.cs` 142-153) — skips the call and parks three seconds.
+    /// The stub arms a bound refusal that stops the script when the module
+    /// runs, so a missing gate kills the drive; the disabled door answers the
+    /// absent path's void and the trampoline's three seconds, and the door's
+    /// record is empty.
+    #[test]
+    fn a_disabled_door_answers_the_reply_without_the_call_and_with_the_absent_module_s_sleep() {
+        let door = Arc::new(RefusingDoor {
+            enabled_result: false,
+            open_result: Ok(Uuid::nil()),
+            send_result: Ok(Uuid::nil()),
+            reply_result: Err(DoorError::Bound),
+            close_result: Ok(()),
+            allowed_result: true,
+            calls: Mutex::new(Vec::new()),
+        });
+        let (frame, item) = remote_data_door_frame();
+        frame
+            .set_remote_data_door(Some(Arc::clone(&door) as Arc<dyn RemoteDataDoor>))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let source = b"default {\n    state_entry() {\n        llSay(0, \"entered\");\n        llRemoteDataReply(\"not-a-uuid\", \"also-not-a-uuid\", \"data\", 7);\n    }\n}\n";
+        let started = frame
+            .start_region_script(item, source, true, Box::new(|_| {}), shipped_layout())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(
+            matches!(
+                started,
+                RegionScriptOutcome::Started {
+                    sleep,
+                    ref says,
+                    ..
+                } if sleep == 3.0
+                    && says
+                        == &vec![HostSay {
+                            channel: 0,
+                            message: b"entered".to_vec(),
+                        }]
+            ),
+            "the disabled door did not answer the reply on the absent path: {started:?}"
+        );
+        let calls = door.calls.lock().unwrap();
+        assert!(
+            calls.is_empty(),
+            "the disabled door was asked to run the reply: {calls:?}"
+        );
+    }
+
+    /// The pin's `llCloseRemoteDataChannel` null-module path (15555-15557,
+    /// 15563): the parse and the call sit behind the null check and the
+    /// `ScriptSleep(1000)` runs on every path, so a disabled module — null in
+    /// the pin's world (`XMLRPCModule.cs` 142-153) — skips both and parks one
+    /// second. The stub arms a bound refusal that stops the script when the
+    /// module runs, so a missing gate kills the drive; the disabled door
+    /// answers the absent path's void and the trampoline's one second, and
+    /// the door's record is empty.
+    #[test]
+    fn a_disabled_door_answers_the_close_without_the_call_and_with_the_absent_module_s_sleep() {
+        let door = Arc::new(RefusingDoor {
+            enabled_result: false,
+            open_result: Ok(Uuid::nil()),
+            send_result: Ok(Uuid::nil()),
+            reply_result: Ok(ReplyOutcome::NotFound),
+            close_result: Err(DoorError::Bound),
+            allowed_result: true,
+            calls: Mutex::new(Vec::new()),
+        });
+        let (frame, item) = remote_data_door_frame();
+        frame
+            .set_remote_data_door(Some(Arc::clone(&door) as Arc<dyn RemoteDataDoor>))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let source = b"default {\n    state_entry() {\n        llSay(0, \"entered\");\n        llCloseRemoteDataChannel(\"not-a-uuid\");\n    }\n}\n";
+        let started = frame
+            .start_region_script(item, source, true, Box::new(|_| {}), shipped_layout())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(
+            matches!(
+                started,
+                RegionScriptOutcome::Started {
+                    sleep,
+                    ref says,
+                    ..
+                } if sleep == 1.0
+                    && says
+                        == &vec![HostSay {
+                            channel: 0,
+                            message: b"entered".to_vec(),
+                        }]
+            ),
+            "the disabled door did not answer the close on the absent path: {started:?}"
+        );
+        let calls = door.calls.lock().unwrap();
+        assert!(
+            calls.is_empty(),
+            "the disabled door was asked to run the close: {calls:?}"
+        );
+    }
+
+    /// The pin's pump returns on the null module before it drains anything
+    /// (`XmlRequest.cs` 60-64), and the pin's world answers null for a
+    /// disabled module — it registers one only when enabled
+    /// (`XMLRPCModule.cs` 142-153) — so the frame's pump must not ask a
+    /// disabled door to drain. The stub records every drain the pump runs;
+    /// the wait is for the frame's own counter to advance, so the absence is
+    /// measured across real ticks rather than assumed.
+    #[test]
+    fn a_disabled_door_is_never_drained_by_the_frame_pump() {
+        let door = Arc::new(RefusingDoor {
+            enabled_result: false,
+            open_result: Ok(Uuid::nil()),
+            send_result: Ok(Uuid::nil()),
+            reply_result: Ok(ReplyOutcome::NotFound),
+            close_result: Ok(()),
+            allowed_result: true,
+            calls: Mutex::new(Vec::new()),
+        });
+        let frame = TerrainFrame::start_without_map().unwrap();
+        frame
+            .set_remote_data_door(Some(Arc::clone(&door) as Arc<dyn RemoteDataDoor>))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let before = frames(&frame);
+        let mut after = before;
+        for _ in 0..20 {
+            if after > before {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            after = frames(&frame);
+        }
+        assert!(after > before, "the frame never ticked: {before} -> {after}");
+        let calls = door.calls.lock().unwrap();
+        assert!(
+            !calls.iter().any(|call| call == "drain"),
+            "the pump drained the disabled door: {calls:?}"
         );
     }
 

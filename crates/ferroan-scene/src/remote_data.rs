@@ -71,9 +71,13 @@ pub enum ReplyOutcome {
 /// on the script thread.
 pub trait RemoteDataDoor: Send + Sync {
     /// `IsEnabled` (189-192): the port is set. The pin's open body checks it
-    /// after the null check (`LSLSystemAPI.cs` 15490); the other bodies
-    /// check no port — a registered module is an enabled one
-    /// (`XMLRPCModule.cs` 142-153) — and this trait keeps that split.
+    /// after the null check (`LSLSystemAPI.cs` 15490); the other bodies check
+    /// no port because the pin's world never registers a disabled module
+    /// (`XMLRPCModule.cs` 142-153) — their null checks (15517, 15541, 15556)
+    /// and the pump's (`XmlRequest.cs` 60-64) meet null for one and take the
+    /// absent path. The frame keeps that invariant for a door it is given: a
+    /// disabled door answers the absent path on every handler, and the pump
+    /// never drains it.
     fn enabled(&self) -> bool;
 
     /// `OpenXMLRPCChannel(m_localID, m_itemID, UUID.Zero)` (212-245): open
