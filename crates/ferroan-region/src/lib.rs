@@ -8,12 +8,14 @@
 pub mod alias;
 pub mod appearance_save;
 pub mod avatar;
+pub mod buy_drive;
 pub mod caps_policy;
 pub mod child_drive;
 pub mod children;
 pub mod config;
 pub mod email;
 pub mod fetch_caps;
+pub mod give_drive;
 pub mod grid;
 pub mod groups;
 pub mod instant_message;
