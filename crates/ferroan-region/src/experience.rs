@@ -2082,6 +2082,17 @@ mod tests {
         0
     }
 
+    /// The documented reply bound as an independent value: the 1 MiB the
+    /// `http.response-bytes` row of docs/LIMITS.md describes for this
+    /// connector's replies. The test below sizes the
+    /// offending reply and expects the reported limit from this constant and
+    /// not from `MAX_EXPERIENCE_REPLY` on purpose: when both sides derive
+    /// from the constant, moving the constant moves them together and the
+    /// test stays green, pinning only that the connector's cap binds and not
+    /// the documented value. The constant-move mutants (the driver's `m14`
+    /// and `m15`) are the runs that prove the difference.
+    const DOCUMENTED_REPLY_CAP: usize = 1024 * 1024;
+
     /// The connector's one outside-input bound, the reply byte cap it hands
     /// the HTTP client, and the limit id its refusal reports under. The doc on
     /// [`ExperienceClientError::Http`] promises the report happens inside the
@@ -2101,7 +2112,7 @@ mod tests {
         let agent = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
 
         let before = limit_refusals("http.response-bytes");
-        stub.set_reply(&vec![b'x'; MAX_EXPERIENCE_REPLY + 1]);
+        stub.set_reply(&vec![b'x'; DOCUMENTED_REPLY_CAP + 1]);
         let outcome = client.get_agent_experiences(agent).await;
         let after = limit_refusals("http.response-bytes");
 
@@ -2109,9 +2120,9 @@ mod tests {
             Err(ExperienceClientError::Http(HttpError::Limit { what, limit, got })) => {
                 assert_eq!(what, "reply", "the refusal names what crossed the cap");
                 assert_eq!(
-                    limit, MAX_EXPERIENCE_REPLY,
-                    "the cap that bound the read is the one this connector passes, \
-                     not the client's 50,000,000 default"
+                    limit, DOCUMENTED_REPLY_CAP,
+                    "the cap that bound the read is the connector's documented \
+                     1 MiB, not a moved constant nor the client's 50,000,000 default"
                 );
                 assert!(
                     got > limit,
