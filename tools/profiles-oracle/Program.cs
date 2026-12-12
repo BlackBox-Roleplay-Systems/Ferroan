@@ -44,21 +44,22 @@ if (args.Length == 1 && args[0] == "dump")
     if (dumpAdo.Length == 0)
     {
         Console.Error.WriteLine(
-            "dump requires FERROAN_PROFILES_ADO; set FERROAN_PROFILES_BACKEND to sqlite or postgres");
+            "dump requires FERROAN_PROFILES_ADO; set FERROAN_PROFILES_BACKEND to sqlite, mysql or postgres");
         return 2;
     }
 
     try
     {
         // The SQLite dump reads one database file the run owns and takes no body;
-        // the PostgreSQL dump runs on the shared server and scopes itself to the
-        // ids the run owns, so its body carries them.
+        // the MySQL and PostgreSQL dumps run on the shared servers and scope
+        // themselves to the ids the run owns, so their bodies carry them.
         JsonNode dumped = dumpBackend switch
         {
             "sqlite" => StoreProbe.Dump(dumpAdo),
+            "mysql" => StoreProbe.DumpMysql(dumpAdo, StoreProbe.ReadOwnedIds(ReadProbeBody())),
             "postgres" => StoreProbe.DumpPostgres(dumpAdo, StoreProbe.ReadOwnedIds(ReadProbeBody())),
             _ => throw new InvalidOperationException(
-                "dump reads the sqlite or postgres tables; set FERROAN_PROFILES_BACKEND to sqlite or postgres"),
+                "dump reads the sqlite, mysql or postgres tables; set FERROAN_PROFILES_BACKEND to sqlite, mysql or postgres"),
         };
         Write(dumped);
     }
@@ -89,10 +90,32 @@ if (args.Length == 1 && args[0] == "conv")
     return 0;
 }
 
+if (args.Length == 1 && args[0] == "mysql-fill")
+{
+    string fillAdo = Environment.GetEnvironmentVariable("FERROAN_PROFILES_ADO") ?? "";
+    if (fillAdo.Length == 0)
+    {
+        Console.Error.WriteLine("mysql-fill requires FERROAN_PROFILES_ADO");
+        return 2;
+    }
+
+    try
+    {
+        Write(StoreProbe.FillProbe(fillAdo, StoreProbe.ReadId(ReadProbeBody())));
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+
+    return 0;
+}
+
 if (args.Length != 1 || args[0] is not ("get" or "store"))
 {
     Console.Error.WriteLine(
-        "usage: ProfilesOracle get|store|dump|conv|members, or service|service-mysql|service-postgres generate|verify <pin> <port> <fixture>");
+        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members, or service|service-mysql|service-postgres generate|verify <pin> <port> <fixture>");
     return 2;
 }
 

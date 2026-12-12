@@ -971,9 +971,16 @@ pub fn inventory_cross_mysql() -> ExitCode {
     )
 }
 
-/// Rust writes the six `UserProfiles` tables and the pinned SQLite plugin reads
-/// them, then the plugin writes and the Rust store reads, both through
-/// `System.Data.SQLite` rather than through sqlx.
+/// Rust writes the six `UserProfiles` tables and the pinned plugin reads them,
+/// then the plugin writes and the Rust store reads. The SQLite leg runs both
+/// directions through `System.Data.SQLite` rather than through sqlx, on one
+/// file the run owns. The MySQL leg runs on the shared MySQL server the other
+/// database cross-reads use, through `MySqlConnector`, with the run's rows
+/// scoped to the ids it owns; its filter also runs the list bounds' refusal
+/// test, so the row and running-total refusals have an automated leg on that
+/// backend,
+/// and the profiles module's mutex serialises the pair inside the one cargo
+/// test process. No HTTP and no live harness.
 ///
 /// The PostgreSQL leg runs the same pair in both directions over the local
 /// schema-server container's `ferroan` database, through Npgsql — the driver the
@@ -982,9 +989,6 @@ pub fn inventory_cross_mysql() -> ExitCode {
 /// schema, which `cargo xtask schema servers` loads from
 /// `fixtures/db/postgres/schema.sql`; the plugin's own constructor migrates an
 /// empty database to the same version.
-///
-/// MySQL is P1.11b. This names it rather than running a cross-read the store
-/// does not have yet.
 pub fn profiles_cross(backend: &str) -> ExitCode {
     match backend {
         "sqlite" => run_plugin_cross(
@@ -993,20 +997,20 @@ pub fn profiles_cross(backend: &str) -> ExitCode {
             "FERROAN_PROFILES_CROSS",
             false,
         ),
+        "mysql" => run_plugin_cross(
+            &PROFILES_CROSS,
+            "profiles_mysql",
+            "FERROAN_PROFILES_MYSQL_CROSS",
+            true,
+        ),
         "postgres" => run_plugin_cross(
             &PROFILES_CROSS,
             "profiles_pgsql_cross_read",
             "FERROAN_PROFILES_POSTGRES_CROSS",
             true,
         ),
-        "mysql" => {
-            eprintln!(
-                "profiles: mysql is P1.11b; `cargo xtask profiles cross sqlite` and `cross postgres` are the two that exist"
-            );
-            ExitCode::FAILURE
-        }
         other => {
-            eprintln!("profiles: unknown backend {other}; expected sqlite or postgres");
+            eprintln!("profiles: unknown backend {other}; expected sqlite, mysql or postgres");
             ExitCode::FAILURE
         }
     }
