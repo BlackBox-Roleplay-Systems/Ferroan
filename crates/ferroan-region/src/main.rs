@@ -3367,6 +3367,170 @@ mod tests {
         assert_ne!(installed, 0x1400_0006, "not the fresh-default word");
     }
 
+    /// One frame holding one part with the two running LSL items the identity
+    /// test starts: `45901` before the install and `45903` after it, so the
+    /// second start is a fresh item and not a re-start of the held one.
+    fn identity_frame() -> Arc<TerrainFrame> {
+        let item = |id: u128| ferroan_scene::InventoryItem {
+            item_id: Uuid::from_u128(id),
+            parent_part_id: Uuid::nil(),
+            asset_id: Uuid::from_u128(id),
+            parent_id: Uuid::nil(),
+            inv_type: ferroan_scene::INV_TYPE_LSL,
+            asset_type: 7,
+            name: "script".to_owned(),
+            description: String::new(),
+            creation_date: 0,
+            creator_id: Uuid::nil().to_string(),
+            xml_creator_data: None,
+            owner_id: Uuid::nil(),
+            last_owner_id: Uuid::nil(),
+            group_id: Uuid::nil(),
+            next_permissions: 0,
+            current_permissions: 0,
+            base_permissions: 0,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+            experience_id: Uuid::nil(),
+            running: true,
+        };
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(45900);
+        part.owner_id = Uuid::from_u128(45900);
+        part.items.push(item(45901));
+        part.items.push(item(45903));
+        Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        )
+    }
+
+    /// What one running item's region start says: `llGetSimulatorHostname` on
+    /// channel 0 and `llGetRegionName` on channel 1. This is the path a live
+    /// region runs — the frame's `StartRegionScript` handler, the script
+    /// thread's region-start command and the scene bridge — and not a call
+    /// into either handler.
+    async fn identity_answers(frame: &TerrainFrame, item: u128, source: &[u8]) -> [Vec<u8>; 2] {
+        let outcome = frame
+            .start_region_script(
+                ferroan_scene::RegionScriptItem {
+                    item_id: Uuid::from_u128(item),
+                    part_id: Uuid::from_u128(45900),
+                    asset_id: Uuid::from_u128(item),
+                },
+                source,
+                true,
+                Box::new(|_| {}),
+                ferroan_scene::EngineLayout::from_region("InWorldz.Phlox", true, true),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let says = match outcome {
+            ferroan_scene::RegionScriptOutcome::Started { says, .. } => says,
+            other => panic!("the region start did not run: {other:?}"),
+        };
+        assert_eq!(
+            says.len(),
+            2,
+            "the script said {} lines, not two",
+            says.len()
+        );
+        assert_eq!(says[0].channel, 0, "the host name is not on channel 0");
+        assert_eq!(says[1].channel, 1, "the region name is not on channel 1");
+        [says[0].message.clone(), says[1].message.clone()]
+    }
+
+    /// The two text answers this row installs are the config's own values, read
+    /// back through the real script path. `install_region_values` sends
+    /// `RegionConfig.external_host` to `set_simulator_hostname` (263) and
+    /// `region_info_model_for` fills `RegionInfoModel.sim_name` from
+    /// `RegionConfig.name`, and no other test in the row drives either one:
+    /// the replay in `ferroan-scene` installs both straight onto the frame, so
+    /// a wrong field, an empty string or a dropped install here would leave
+    /// every other test green while a live region answered the empty text for
+    /// `llGetSimulatorHostname` forever. The two config values differ, so a
+    /// swap between them reads wrong too.
+    #[tokio::test]
+    async fn the_installed_identity_is_what_the_scripts_answer() {
+        let server = ferroan_config::Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+             ConnectionString=\"Data Source=q459-identity.db;Version=3\"\n",
+        )
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Identity]\nRegionUUID=22222222-2222-2222-2222-222222222222\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=192.0.2.11\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            config.name, "Ferroan Identity",
+            "the region section names the region, as `config.rs` 355-362 reads it"
+        );
+        assert_eq!(config.external_host, "192.0.2.11");
+        assert_ne!(
+            config.name, config.external_host,
+            "the two answers must differ or a swap reads right"
+        );
+
+        let source = b"default { state_entry() { llSay(0, \"host \" + llGetSimulatorHostname()); llSay(1, \"name \" + llGetRegionName()); } }";
+        let frame = identity_frame();
+
+        // Nothing is installed yet, so both answers are the frame's own empty
+        // text — the pin's `?? string.Empty` form, and the only absent case
+        // that reaches the frame: the section name and `ExternalHostName` are
+        // both required (`config.rs` 360-362, 476), so a region ini missing
+        // one fails to parse rather than arriving here empty.
+        let before = identity_answers(&frame, 45901, source).await;
+        assert_eq!(
+            before[0], b"host ",
+            "a frame nothing was installed on already answers a host name"
+        );
+        assert_eq!(
+            before[1], b"name ",
+            "a frame nothing was installed on already answers a region name"
+        );
+
+        install_region_values(&frame, &config, None, None).await;
+        frame
+            .set_region_info_model(region_info_model_for(&config, None, None))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let after = identity_answers(&frame, 45903, source).await;
+        assert_eq!(
+            after[0],
+            format!("host {}", config.external_host).into_bytes(),
+            "llGetSimulatorHostname answers the config's own host name, not the internal address and not the empty text"
+        );
+        assert_eq!(
+            after[1],
+            format!("name {}", config.name).into_bytes(),
+            "llGetRegionName answers the config's own section name"
+        );
+        assert_ne!(after[0], before[0], "the install changed the host answer");
+        assert_ne!(after[1], before[1], "the install changed the name answer");
+    }
+
     /// The region process applies the document stored in a C#-written settings
     /// file. The scalars are the Pin9 `RegionLoaded` fixture's sample case.
     #[tokio::test]
