@@ -316,7 +316,7 @@ pub struct BotSession {
     /// grow the map without bound. Ferroan reproduces that rather than bounding
     /// it, because a Ferroan-only cap would refuse a create the pin admits and
     /// dropping the record on the NPC door would change what `IsBot` answers;
-    /// `docs/found/Q631.md` and TB332 record it.
+    /// `docs/found/Q631.md` and TB342 record it.
     bots: HashMap<Uuid, BotRecord>,
     /// The two outfit maps (145–151).
     outfits: OutfitStore,

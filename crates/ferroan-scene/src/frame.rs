@@ -17167,7 +17167,7 @@ mod tests {
         assert!(take.try_recv().is_err(), "no take job queued");
     }
 
-    /// Q631 and TB332: a bot deleted through the NPC door keeps its record, as
+    /// Q631 and TB342: a bot deleted through the NPC door keeps its record, as
     /// it does at the pin, where `NPCModule.DeleteNPC` (417–449) removes from
     /// `m_avatars` alone and `m_bots` has only the two removals at 570
     /// (`RemoveBot`) and 244 (`RemoveRegion`). So `IsBot` (576–580) still answers
@@ -17176,7 +17176,7 @@ mod tests {
     /// 162–166 stops counting the presence. This test is what stops a later row
     /// retiring the record here by accident: retiring it would answer false for
     /// a deleted bot, which is a script result the pin answers true. The growth
-    /// is the pin's own and TB332 carries it upstream.
+    /// is the pin's own and TB342 carries it upstream.
     #[test]
     fn a_bot_deleted_through_the_npc_door_keeps_its_record() {
         let mut scene = bare_scene();
