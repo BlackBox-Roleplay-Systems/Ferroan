@@ -1107,13 +1107,17 @@ fn the_frame_answers_the_four_calls_through_the_bridge() {
         SceneAnswer::Value(SceneValue::Text(recorded[prefix.len()..].to_vec())),
         "osLoadedCreationTime is not the pin's long time"
     );
-    match scene_call_answer(&frame, SCENE_GET_PST_WALLCLOCK) {
-        SceneAnswer::Value(SceneValue::Float(seconds)) => assert!(
-            (0.0..86_400.0).contains(&seconds),
-            "osGetPSTWallclock answered {seconds}, outside the day"
-        ),
-        other => panic!("osGetPSTWallclock did not answer a float: {other:?}"),
-    }
+    // The clock source, not merely a number inside the day: the two instants
+    // bracket the call and the reading must be the rule at one of them.
+    let before = unix_now();
+    let live = scene_call_answer(&frame, SCENE_GET_PST_WALLCLOCK);
+    let after = unix_now();
+    assert_live_reading_is_the_pacific_rule(
+        live_float(live, "osGetPSTWallclock"),
+        before,
+        after,
+        "osGetPSTWallclock",
+    );
 
     // The shipped stance: the three stamps are refused and the clock answers.
     let shipped = creation_frame(CREATION_SHIPPED_INI);
@@ -1198,15 +1202,97 @@ fn the_wallclock_cases_match_the_pins_conversion() {
     assert_eq!(recording.case("2027-spring-at").seconds, 10_800.0);
 }
 
+/// A reading of the time of day's own day, in seconds: what the wall clock
+/// wraps at, and the span `wallclock_gap` measures round.
+const CREATION_DAY: f32 = 86_400.0;
+
+/// The host clock's Unix seconds, truncated the way a timestamp is.
+/// `ferroan-scene` does not depend on chrono, so the replay reads the same
+/// clock through `SystemTime`, which `frame.rs` already imports and `use
+/// super::*` brings here.
+fn unix_now() -> i64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_else(|error| panic!("the host clock is before the epoch: {error}"));
+    i64::try_from(since.as_secs())
+        .unwrap_or_else(|error| panic!("the host clock's seconds do not fit an i64: {error}"))
+}
+
+/// The scene answer's float, or the panic naming what answered something else.
+fn live_float(answer: SceneAnswer, what: &str) -> f32 {
+    match answer {
+        SceneAnswer::Value(SceneValue::Float(seconds)) => seconds,
+        other => panic!("{what} did not answer a float: {other:?}"),
+    }
+}
+
+/// The circular distance between two readings of the time of day, in seconds:
+/// the shorter way round the midnight the wall clock wraps at.
+fn wallclock_gap(a: f32, b: f32) -> f32 {
+    let d = (a - b).abs();
+    d.min(CREATION_DAY - d)
+}
+
+/// The live reading is the Pacific rule at the host clock, and not the host
+/// clock.
+///
+/// [`ferroan_scripting::pst_wallclock_at`] is pinned bit for bit against the
+/// recording's twenty-five cases by `the_wallclock_cases_match_the_pins_conversion`,
+/// and those numbers come from the pin's zone database and not from Ferroan's
+/// rule, so requiring the production handler's reading to be the rule at an
+/// instant this test captured ties the handler's clock source to the pin. "A
+/// number inside the day" — all the range assertion proved — is answered by
+/// every clock source there is: raw UTC, the host's local time, a bare second
+/// count. A `pst_wallclock_now` reading any of them fails here.
+///
+/// Every instant between the two captures is tried rather than only the ends,
+/// because a daylight transition inside the span moves the rule by an hour and
+/// a span ending on one would otherwise redden a correct run. The slack is the
+/// reading's own sub-second fraction, which `pst_wallclock_at` cannot carry,
+/// plus room for an `f32` rounding.
+///
+/// **What this does not prove.** On a host whose local zone *is* Pacific the
+/// zone's conversion and the host's own time of day are the same number, so a
+/// `pst_wallclock_now` that read the local clock would answer correctly there
+/// and no reading tells the two apart; the pin's own `wallclock-live-not-local`
+/// verdict (`tools/script-oracle/Sets/Creation.cs` 446-447) has the same hole.
+/// This host's zone is `US/Eastern`, where the two differ by three or four
+/// hours and that mutation goes red.
+fn assert_live_reading_is_the_pacific_rule(reading: f32, before: i64, after: i64, what: &str) {
+    assert!(
+        (0.0..CREATION_DAY).contains(&reading),
+        "{what} answered {reading}, outside the day"
+    );
+    let low = before.min(after);
+    let high = before.max(after);
+    for instant in low..=high {
+        if wallclock_gap(reading, ferroan_scripting::pst_wallclock_at(instant)) <= 2.0 {
+            return;
+        }
+    }
+    panic!(
+        "{what} answered {reading}, which is the Pacific rule at no instant between {low} and {high}: \
+         the rule answers {} at the first and {} at the second, and the host's own clock or a bare UTC \
+         second count would answer something else",
+        ferroan_scripting::pst_wallclock_at(low),
+        ferroan_scripting::pst_wallclock_at(high)
+    );
+}
+
 /// The live half's end-to-end: `osGetPSTWallclock` reaches neither the gate
 /// nor a helper that does (`LSLSystemAPI.cs` 14144-14148), so on the very
 /// frame configuration that refuses the three stamps in `default` it answers.
 /// A binding that gated it, or gated it at the wrong level, is stopped here and
 /// says nothing.
 ///
-/// The reading itself is compared nowhere: it is the host clock's, and the
-/// recording holds the pin's three verdicts beside it, which this test asserts
-/// the pin did record as true.
+/// The reading cannot be compared to a recorded number, because it is the host
+/// clock's and the recording is the pin's; the pin's three verdicts sit beside
+/// it and this test asserts the pin did record all three as true. What the
+/// reading *is* compared against is the rule: `assert_live_reading_is_the_pacific_rule`
+/// requires it to be `pst_wallclock_at` at an instant captured around the run,
+/// and that function is itself pinned bit for bit against the recording's
+/// twenty-five cases, so a handler reading the host's own clock or a bare UTC
+/// second count fails here and not only in the unit tests.
 #[test]
 fn the_wallclock_is_ungated_where_the_stamps_are_refused() {
     let recording = creation_recording();
@@ -1221,7 +1307,11 @@ fn the_wallclock_is_ungated_where_the_stamps_are_refused() {
     let frame = creation_frame(CREATION_SHIPPED_INI);
     install_settings(&frame, CREATION_STAMP_SECONDS, CREATION_STAMP_ID);
     let source = include_str!("../../../../../fixtures/script-oracle/creation-wall.lsl");
+    // The two instants bracket the whole region start, so the travel the
+    // assertion allows is the run's own duration and not a guess at it.
+    let before = unix_now();
     let (outcome, notes) = start_creation(&frame, CREATION_WALL_ASSET, source);
+    let after = unix_now();
     assert!(
         !notes
             .iter()
@@ -1254,9 +1344,14 @@ fn the_wallclock_is_ungated_where_the_stamps_are_refused() {
         .trim()
         .parse()
         .unwrap_or_else(|error| panic!("the wall-clock reading [{text}] is not a number: {error}"));
-    assert!(
-        (0.0..86_400.0).contains(&value),
-        "the wall-clock reading {value} is outside the day"
+    // The reading is the Pacific rule at the host clock, not the host clock:
+    // this is the end-to-end half of the clock source's proof, the script's own
+    // `pst ` line having come through the bridge and the gate's refusal path.
+    assert_live_reading_is_the_pacific_rule(
+        value,
+        before,
+        after,
+        "the wall-clock section's pst line",
     );
     assert_eq!(section.state.as_deref(), Some("Waiting"));
     assert_eq!(section.queue, Some(0));
