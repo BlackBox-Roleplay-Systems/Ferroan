@@ -866,7 +866,7 @@ async fn a_doubled_content_encoding_inflates_where_the_pins_comparison_refuses()
 /// `Util.TrimEndSlash` (`Util.cs` 2818–2825) drops the last `/` when the string
 /// is longer than one character. So `/currency.php/` reaches `processPHP` there.
 /// Ferroan registers the two paths `AddRegion` names and nothing else
-/// (`currency.rs`'s `routes`, over `money.rs` 466–467) and axum 0.8.9 does not
+/// (`currency.rs`'s `routes`, over `money.rs` 515–516) and axum 0.8.9 does not
 /// normalize a trailing slash, so the same post matches no route: the currency
 /// transport is never reached and the router answers 404 with an empty body
 /// rather than the dispatch's own 404. No known viewer sends the slash and the
