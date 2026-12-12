@@ -4,7 +4,7 @@ Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` replies for the nine read and t
 
 | File | What it is |
 | --- | --- |
-| [service.json](service.json) | 216 exchanges — 84 read steps and 132 write and readback steps, 63,700 reply bytes — on a copy of [os_groups_Store.db](../db/sqlite/os_groups_Store.db) version 2 and [GridUserStore.db](../db/sqlite/GridUserStore.db) |
+| [service.json](service.json) | 216 exchanges — 84 read steps and 132 write and readback steps, 63,701 reply bytes — on a copy of [os_groups_Store.db](../db/sqlite/os_groups_Store.db) version 2 and [GridUserStore.db](../db/sqlite/GridUserStore.db) |
 | [seed.json](seed.json) | The rows both sides write before the first request: 6 groups, 7 roles, 10 memberships, 16 role memberships, 2 principals, 3 notices, 2 bans and 3 grid users |
 
 The seed is written through each side's own production write path — the pinned `IGroupsData` and `IGridUserData` plugins on one side, `GroupsStore` and `GridUserStore` on the other — so the two agree because [Q33a's cross-read](../../xtask/README.md) proved those agree, not because both were hand-fed the same numbers. Both files are committed and the oracle writes temporary copies: the fixture databases are never seeded in place, and it removes them when it returns or throws. The two database files are the ones [fixtures/db/sqlite](../db/sqlite/README.md) describes.

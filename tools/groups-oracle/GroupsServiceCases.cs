@@ -691,12 +691,20 @@ static class GroupsServiceCases
             + "&AgentID=" + Officer + "&GroupID=" + East + "&RoleID=" + Land, true),
         ("agentrole owner adds officer to mentor", "METHOD=AGENTROLE&OP=ADD&RequestingAgentID=" + Owner
             + "&AgentID=" + Officer + "&GroupID=" + East + "&RoleID=" + Mentor, true),
-        // The limited holder assigns the role they hold, and refuses the one
-        // they do not: `CanAssign`'s AssignMemberLimited arm.
+        // The limited holder assigns the role they hold, the allow half of
+        // `CanAssign`'s AssignMemberLimited arm, and is refused a role they do
+        // not hold, its `Holds(roleID)` half: the Officer's powers carry
+        // AssignMemberLimited (128) and no AssignMember (256), and beside
+        // Everyone it holds Land, Ejectors and Mentor but not Public. The
+        // permission gate (GroupsService.cs 638) answers before the
+        // membership gate (645), and the target is the member Newbie, who
+        // does not yet hold Public: a port that dropped the `Holds` half
+        // would pass both gates, store the row and answer true, where this
+        // case records the pin's refusal over the unchanged dump.
         ("agentrole limited assigns held role", "METHOD=AGENTROLE&OP=ADD&RequestingAgentID=" + Officer
             + "&AgentID=" + Newbie + "&GroupID=" + East + "&RoleID=" + Mentor, true),
-        ("agentrole limited refuses unheld role", "METHOD=AGENTROLE&OP=ADD&RequestingAgentID=" + Officer
-            + "&AgentID=" + Newbie + "&GroupID=" + East + "&RoleID=" + Land, true),
+        ("agentrole limited refuses role it does not hold", "METHOD=AGENTROLE&OP=ADD&RequestingAgentID=" + Officer
+            + "&AgentID=" + Newbie + "&GroupID=" + East + "&RoleID=" + Public, true),
         ("agentrole delete self no power", "METHOD=AGENTROLE&OP=DELETE&RequestingAgentID=" + Officer
             + "&AgentID=" + Officer + "&GroupID=" + East + "&RoleID=" + Land, true),
         ("agentrole delete everyone refused", "METHOD=AGENTROLE&OP=DELETE&RequestingAgentID=" + Officer
