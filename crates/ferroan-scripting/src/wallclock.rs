@@ -33,9 +33,12 @@
 //! as the pin's unknown id — UTC with the warning — in Ferroan.
 //!
 //! The floats follow .NET's arithmetic step for step, against the values
-//! the Q510 probe measured on this host (`.NET 10.0.114`, 12 December
-//! 2026): `TimeOfDay.TotalSeconds` is the day's ticks over 10^7 as a
-//! double before the `f32` cast, and the truncation is on that double.
+//! the committed Q510 recording carries — `fixtures/time-row/
+//! measurements.txt`, written by `tools/time-oracle` on the .NET 10
+//! runtime its header names, in the committed form of the first round's
+//! scratch probes: `TimeOfDay.TotalSeconds` is the day's ticks over 10^7
+//! as a double before the `f32` cast, and the truncation is on that
+//! double.
 
 use chrono::DateTime;
 use chrono::Timelike;
@@ -217,10 +220,12 @@ mod tests {
         }
     }
 
-    /// The probe's instants, as the .NET 10.0.114 run of 12 December 2026
-    /// answered them (`.scratch/probe-time/probe.cs`): the wall clock in
-    /// Los Angeles across both 2026 daylight changes, the UTC reading, the
-    /// GMT clock, the Unix seconds, the date and the timestamp text.
+    /// The probe's instants, as the committed recording answers them
+    /// (`fixtures/time-row/measurements.txt`, `wall` section — the
+    /// first round's probe.cs, committed as `tools/time-oracle`): the
+    /// wall clock in Los Angeles across both 2026 daylight changes, the
+    /// UTC reading, the GMT clock, the Unix seconds, the date and the
+    /// timestamp text.
     #[test]
     fn the_answers_match_the_probe_at_every_instant() {
         let la = match lookup_zone("America/Los_Angeles") {
@@ -332,10 +337,11 @@ mod tests {
     }
 
     /// The six fractional digits truncate; they do not round. Every instant
-    /// probe.cs measured carried zeros past the millisecond, so a rounding
-    /// port answered the same text there and nothing in the row told the two
-    /// apart. Probe 2 (`.scratch/probe-time2/probe2.cs`, its `log.txt`,
-    /// 12 December 2026) measures the case that does: a seventh tick digit of
+    /// the first probe measured carried zeros past the millisecond, so a
+    /// rounding port answered the same text there and nothing in the row
+    /// told the two apart. The recording's `truncate` section — the second
+    /// probe, committed as `tools/time-oracle` — measures the case that
+    /// does: a seventh tick digit of
     /// 7 gives `.123456`, and `.9999999` gives `.999999` with no carry into
     /// the next second. The same run's GMT column is the other half — at
     /// `.9999999` the pin's `(float)TimeOfDay.TotalSeconds` rounds to 70246.0,

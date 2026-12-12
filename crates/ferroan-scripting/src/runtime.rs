@@ -271,11 +271,13 @@ mod tests {
         runtime
     }
 
-    /// The pin's `TotalRuntime` float arithmetic, against the .NET 10
-    /// values the Q510 probe measured on this host
-    /// (`.scratch/probe-time/probe.cs`, 12 December 2026): each `now`
-    /// against the same `start` of 1_000_000, the bits the probe's
-    /// `BitConverter.SingleToInt32Bits` printed.
+    /// The pin's `TotalRuntime` float arithmetic, against the values the
+    /// committed recording carries (`fixtures/time-row/measurements.txt`,
+    /// `runtime` section — the first round's probe.cs, committed as
+    /// `tools/time-oracle`; the pin's own engine answers the same spans
+    /// as `fixtures/script-oracle/time.txt`'s `engine-read` lines): each
+    /// `now` against the same `start` of 1_000_000, the bits the
+    /// recording's `BitConverter.SingleToInt32Bits` printed.
     #[test]
     fn the_runtime_arithmetic_is_the_pins_float_arithmetic() {
         let runtime = frozen_runtime(1_000_000);
@@ -302,8 +304,9 @@ mod tests {
     }
 
     /// A mark whose run time was carried in (the pin's restore shape,
-    /// `SerializedRuntimeState.cs` 353) adds to the live span: the probe
-    /// measured `100.25 + 2.5 = 102.75` at bits `42cd8000`.
+    /// `SerializedRuntimeState.cs` 353) adds to the live span: the
+    /// recording's `runtime` section measures
+    /// `100.25 + 2.5 = 102.75` at bits `42cd8000`.
     #[test]
     fn a_carried_runtime_adds_to_the_live_span() {
         let runtime = frozen_runtime(1_000_000);

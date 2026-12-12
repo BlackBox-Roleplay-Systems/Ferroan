@@ -14,8 +14,9 @@
 //   exact F text, and every read is cross-checked against the engine's own
 //   RuntimeState.TotalRuntime at the same step (the engine-read lines), so
 //   the recording carries the pin's float arithmetic bit for bit — the
-//   values the Q510 probe measured on this host
-//   (.scratch/probe-time, 12 December 2026, kept as evidence).
+//   values the Q510 probe measured on this host, the probe committed as
+//   `tools/time-oracle` and its recording under
+//   `fixtures/time-row/measurements.txt`.
 // - wallclock-pacific: GetWallclockTimeZone = America/Los_Angeles, and the
 //   pin's WallclockUtcNow seam (LSLSystemAPI.cs 1886) set per case to the
 //   probe's ten instants: the spring-forward jump 7199 -> 10800 across
@@ -231,7 +232,8 @@ internal static partial class Program
     // what the step proves. The expected values are the pin's own formula —
     // `OtherRuntime + ((now - start) / 1000.0f)` (RuntimeState.cs 296-301)
     // over the step's elapsed milliseconds — which is the conversion the
-    // probe ran on this host (.NET 10.0.114): the 2500 ms step at bits
+    // recording ran on this host (tools/time-oracle; the runtime its
+    // header names): the 2500 ms step at bits
     // 40200000, 750 at 3f400000, the 90061 ms span at 42b41f3b, the
     // 16779717 ms span at 4683176f and the 17779717 ms span at 468ae76f.
     // The elapsed is carried from the last reset ("x" and "g" start it
@@ -532,7 +534,8 @@ internal static partial class Program
     /// The float's bits, which is how this set compares two answers: `==` on
     /// two floats would call a signed zero and its opposite equal and would
     /// let a one-ulp answer pass, and the pin's own readings are compared by
-    /// bits — the Q510 probe printed `BitConverter.SingleToInt32Bits` for
+    /// bits — the Q510 probe (`tools/time-oracle`) printed
+    /// `BitConverter.SingleToInt32Bits` for
     /// every value it measured, and `runtime.rs`'s test holds those patterns.
     /// </summary>
     private static int FloatBits(float value) => BitConverter.SingleToInt32Bits(value);

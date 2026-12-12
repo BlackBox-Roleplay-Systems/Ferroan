@@ -19,7 +19,9 @@
 //! shared clock's frozen cell — the cell `ScriptThread::set_region_clock`
 //! writes, which the frame's answers read — the wall cases on the frame's
 //! two zone keys and the verification cell, and the getters on the injected
-//! instant 2026-03-08T10:00:00.250Z against the probe's exact answers.
+//! instant 2026-03-08T10:00:00.250Z against the probe's exact answers — the
+//! probe is committed: `tools/time-oracle`, its recording
+//! `fixtures/time-row/measurements.txt`.
 //!
 //! Every said line is compared byte for byte: an answer one ulp off, a zone
 //! read in the wrong offset, a truncation taken where the pin keeps the
@@ -112,7 +114,9 @@ const GETTERS_NANOS: i64 = 1_772_964_000_250_000_000;
 /// so any text the tool wrote would be one host's clock at one instant. Each
 /// literal below is therefore derived from the pin's own line at the injected
 /// instant, and the line is named beside it so the derivation can be checked
-/// without a probe:
+/// against the pin's line alone; the committed recording's `wall` section
+/// measures all four at the same instant on its `getters` line beside the
+/// derivation:
 ///
 /// - `GETTERS_TS` — `llGetTimestamp()` is `DateTime.UtcNow.ToString(
 ///   "yyyy-MM-ddTHH:mm:ss.ffffffZ")` (1884): the instant's date and time, `T`,
@@ -138,7 +142,10 @@ const GETTERS_NANOS: i64 = 1_772_964_000_250_000_000;
 ///
 /// The probe measured the two things those lines do not spell — that the
 /// sixth fractional digit truncates rather than rounds, and the GMT fraction's
-/// bits — and `docs/found/Q510.md` records what it printed; the recording's
+/// bits — and it is committed (`tools/time-oracle`): the recording's
+/// `truncate` section carries the truncation and its `getters` line the GMT
+/// fraction at this instant (36000.25 at bits `470ca040`), and
+/// `docs/found/Q510.md` records the round; the recording's
 /// verdict lines are what the tool asserted at the pin, and the replay
 /// re-checks the shape and the order they name below.
 const GETTERS_TS: &str = "live-ts 2026-03-08T10:00:00.250000Z";
