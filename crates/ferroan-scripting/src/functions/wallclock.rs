@@ -87,11 +87,14 @@ const SECONDS_PER_DAY: i64 = 86_400;
 /// does not have rather than rolling it into the next one.
 fn nth_sunday(year: i32, month: u32, n: u32) -> Option<NaiveDate> {
     let first = NaiveDate::from_ymd_opt(year, month, 1)?;
-    let ahead = u32::try_from(
-        (Weekday::Sun.num_days_from_sunday() - first.weekday().num_days_from_sunday())
-            .rem_euclid(7),
-    )
-    .ok()?;
+    // `Weekday::num_days_from_sunday` answers `u32`, and the difference of two of
+    // them is negative for every weekday but Sunday, so subtracting in `u32`
+    // overflows: a debug build panics and a release build wraps to a date up to
+    // six days out. The subtraction is therefore done in `i64`, and `rem_euclid`
+    // brings the result back into 0..7.
+    let days = i64::from(Weekday::Sun.num_days_from_sunday())
+        - i64::from(first.weekday().num_days_from_sunday());
+    let ahead = u32::try_from(days.rem_euclid(7)).ok()?;
     NaiveDate::from_ymd_opt(year, month, 1 + ahead + 7 * (n - 1))
 }
 
@@ -103,7 +106,7 @@ fn nth_sunday(year: i32, month: u32, n: u32) -> Option<NaiveDate> {
 fn pacific_offset_seconds(utc: NaiveDateTime) -> i32 {
     let year = utc.year();
     let (Some(spring), Some(fall)) = (nth_sunday(year, 3, 2), nth_sunday(year, 11, 1)) else {
-        // An year chrono cannot build a March or a November in. Unreachable
+        // A year chrono cannot build a March or a November in. Unreachable
         // for an instant `DateTime<Utc>` holds, and the standard offset is the
         // answer for every instant outside the daylight window anyway.
         return PST_SECONDS;
@@ -164,8 +167,9 @@ mod tests {
     use super::{PDT_SECONDS, PST_SECONDS, pacific_offset_seconds, pst_wallclock_at};
     use chrono::NaiveDate;
 
-    /// One instant as a UTC `NaiveDateTime`, from its year, month, day and
-    /// hour UTC.
+    /// One instant as a UTC `NaiveDateTime`, from its year, month, day, hour and
+    /// minute UTC. The seconds are **zero**: an instant one second before the
+    /// one named here adds to [`epoch`]'s answer rather than passing a second.
     fn at(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> chrono::NaiveDateTime {
         NaiveDate::from_ymd_opt(year, month, day)
             .unwrap()
@@ -173,7 +177,7 @@ mod tests {
             .unwrap()
     }
 
-    /// The same instant as Unix seconds.
+    /// The same instant as Unix seconds, seconds field zero as above.
     fn epoch(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
         at(year, month, day, hour, minute).and_utc().timestamp()
     }
@@ -232,9 +236,10 @@ mod tests {
     fn the_wallclock_reads_the_instants_the_recording_carries() {
         // 2026-01-15T18:00:00Z is 10:00 PST.
         assert_eq!(pst_wallclock_at(epoch(2026, 1, 15, 18, 0)), 36_000.0);
-        // Midnight exactly, and the second before it.
+        // Midnight exactly, and the second before it — 06:59:59 UTC, so the
+        // minutes-only helper's answer with a second added.
         assert_eq!(pst_wallclock_at(epoch(2026, 6, 1, 7, 0)), 0.0);
-        assert_eq!(pst_wallclock_at(epoch(2026, 6, 1, 6, 59)), 86_399.0);
+        assert_eq!(pst_wallclock_at(epoch(2026, 6, 1, 6, 59) + 59), 86_399.0);
         // The spring switch: 01:59:59 PST, then 03:00:00 PDT — the hour that
         // does not exist.
         assert_eq!(pst_wallclock_at(epoch(2026, 3, 8, 9, 59) + 59), 7_199.0);
