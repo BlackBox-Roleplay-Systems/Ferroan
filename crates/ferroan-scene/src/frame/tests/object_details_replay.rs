@@ -29,8 +29,9 @@
 //! The rules the recording cannot carry are tested beside the replay: the gone
 //! part's null-host answers on all five functions, the gate's refusals in the
 //! pin's order, the per-part mask read a linkset child answers, the group's
-//! root read by the three identity codes when the child diverges from it, and
-//! the two keys the pin refuses outright.
+//! root read by the three identity codes when the child diverges from it, the
+//! .NET whitespace set the parameter parser trims, and the two keys the pin
+//! refuses outright.
 //!
 //! `objectdetails.lsl` and its three siblings are the sections' scripts and
 //! `objectdetails-cases.txt` the section, name and expression of every case;
@@ -1492,6 +1493,53 @@ fn the_identity_codes_answer_the_groups_root_when_the_child_diverges() {
         ])),
         "the identity codes did not answer the group's root and the part's creator"
     );
+}
+
+/// The pin converts a text parameter with `Convert.ToInt32`
+/// (`LSLSystemAPI.cs` 11440, 11496), whose leading and trailing whitespace
+/// set is U+0009 through U+000D and U+0020 — measured against the
+/// toolchain's .NET 10.0.114: U+000B is taken, where Rust's
+/// `is_ascii_whitespace` drops it, and U+0085, U+00A0 and U+2000 are
+/// refused. A parameter outside the set is skipped without an answer, the
+/// list coming back shorter as the pin's `catch` does (`docs/found/Q496.md`
+///'s fifth bullet).
+#[test]
+fn the_detail_parameter_trims_the_pins_whitespace_set() {
+    let object_uuid = Uuid::from_u128(DETAILS_OBJECT);
+    let key = object_uuid.to_string();
+    let mut part = details_solo("Prim", DETAILS_SCALE, DETAILS_ITEM_OBJECT);
+    part.description = "Trim probe".to_owned();
+    let frame = details_frame(vec![part]);
+    let desc = || ListValue::Text(b"Trim probe".to_vec());
+    for (parameter, want) in [
+        ("\u{000B}2", vec![desc()]),
+        ("2\u{000B}", vec![desc()]),
+        ("\u{000B}\u{000B}2", vec![desc()]),
+        ("\u{0009} 2\u{000A}\u{000C}\u{000D}", vec![desc()]),
+        ("  +2  ", vec![desc()]),
+        ("\u{0085}2", Vec::new()),
+        ("\u{00A0}2", Vec::new()),
+        ("2.0", Vec::new()),
+        ("", Vec::new()),
+    ] {
+        let answer = scene_call_answer(
+            &frame,
+            SceneCall {
+                func: SCENE_GET_OBJECT_DETAILS,
+                owner: SceneOwner::Part(object_uuid),
+                args: SceneArgs {
+                    texts: vec![key.clone().into_bytes()],
+                    lists: vec![vec![ListValue::Text(parameter.as_bytes().to_vec())]],
+                    ..SceneArgs::default()
+                },
+            },
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::List(want)),
+            "the parameter {parameter:?} is not the pin's Convert.ToInt32 rule"
+        );
+    }
 }
 
 fn hex_decode(text: &str) -> Vec<u8> {

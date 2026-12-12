@@ -9707,7 +9707,11 @@ impl Scene {
     /// prefix. Anything else throws and the parameter is skipped; so does a
     /// value past the 32-bit range (`OverflowException`).
     fn parse_detail_int(text: &str) -> Option<i32> {
-        let text = text.trim_matches(|c: char| c.is_ascii_whitespace());
+        // `Convert.ToInt32(string)`'s whitespace set, measured against the
+        // toolchain's .NET 10.0.114: U+0009 through U+000D and U+0020. Rust's
+        // `is_ascii_whitespace` drops U+000B, which the pin takes, and both
+        // refuse U+0085, U+00A0 and the Unicode spaces (`docs/found/Q496.md`).
+        let text = text.trim_matches(|c: char| matches!(c, '\t'..='\r' | ' '));
         let (sign, digits) = match text.strip_prefix('-') {
             Some(rest) => (-1i64, rest),
             None => (1i64, text.strip_prefix('+').unwrap_or(text)),
