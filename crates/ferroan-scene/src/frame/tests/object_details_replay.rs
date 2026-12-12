@@ -28,8 +28,9 @@
 //!
 //! The rules the recording cannot carry are tested beside the replay: the gone
 //! part's null-host answers on all five functions, the gate's refusals in the
-//! pin's order, the per-part mask read a linkset child answers, and the two
-//! keys the pin refuses outright.
+//! pin's order, the per-part mask read a linkset child answers, the group's
+//! root read by the three identity codes when the child diverges from it, and
+//! the two keys the pin refuses outright.
 //!
 //! `objectdetails.lsl` and its three siblings are the sections' scripts and
 //! `objectdetails-cases.txt` the section, name and expression of every case;
@@ -1420,6 +1421,77 @@ fn a_child_part_answers_its_own_masks_not_the_roots() {
             "an index past the block did not answer 0"
         );
     }
+}
+
+/// The pin's object path reads the group's identity for three codes and the
+/// addressed part's for the fourth beside them: `OBJECT_OWNER` (code 6) is
+/// `(grp.GroupID != UUID.Zero && grp.OwnerID == grp.GroupID) ? UUID.Zero :
+/// grp.OwnerID` (`LSLSystemAPI.cs` 11448-11450), `OBJECT_GROUP` (7) is
+/// `grp.GroupID` (11451) and `OBJECT_LAST_OWNER_ID` (27) is `grp.LastOwnerID`
+/// (11482) — and the group's three properties are the root part's own fields
+/// (`SceneObjectGroup.cs` 688, 2048 and 2062, each `m_rootPart.X`) — while
+/// `OBJECT_CREATOR` (8) is `part.CreatorID` (11452). Every fixture's child
+/// carries its root's identity, so the recording cannot tell the two apart;
+/// this builds the state the stored rows can carry and no fixture reaches —
+/// the root deeded, the child diverged on all three — and pins the pin's
+/// choice on all four codes: the root's three, the part's one.
+#[test]
+fn the_identity_codes_answer_the_groups_root_when_the_child_diverges() {
+    let child_uuid = Uuid::from_u128(DETAILS_CHILD);
+    let deeded = Uuid::from_u128(0x4960_0de0);
+    let root_last = Uuid::from_u128(0x4960_0da7);
+    let child_owner = Uuid::from_u128(0x4960_c0de);
+    let child_group = Uuid::from_u128(0x4960_face);
+    let child_last = Uuid::from_u128(0x4960_feed);
+    let child_creator = "00000000-0000-0000-0000-00000000c0de";
+    let child_key = child_uuid.to_string();
+    // The fixture diverges on every code it pins, so the compare is not
+    // vacuous: none of the child's three equals the root's, and its creator
+    // is not the text every fixture part carries.
+    assert_ne!(child_owner, deeded);
+    assert_ne!(child_group, deeded);
+    assert_ne!(child_last, root_last);
+    assert_ne!(child_creator, DETAILS_OWNER_TEXT);
+    let mut parts = details_linkset();
+    parts[0].owner_id = deeded;
+    parts[0].group_id = deeded;
+    parts[0].last_owner_id = root_last;
+    parts[1].owner_id = child_owner;
+    parts[1].group_id = child_group;
+    parts[1].last_owner_id = child_last;
+    parts[1].creator_id = child_creator.to_owned();
+    let frame = details_frame(parts);
+
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_GET_OBJECT_DETAILS,
+            owner: SceneOwner::Part(child_uuid),
+            args: SceneArgs {
+                texts: vec![child_key.into_bytes()],
+                lists: vec![vec![
+                    ListValue::Int(6),
+                    ListValue::Int(7),
+                    ListValue::Int(8),
+                    ListValue::Int(27),
+                ]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::List(vec![
+            // The deeded root answers the zero key, not the child's owner.
+            ListValue::Text(Uuid::nil().to_string().into_bytes()),
+            ListValue::Text(deeded.to_string().into_bytes()),
+            // The creator is the addressed part's own, and its text is the key
+            // the pin's `part.CreatorID.ToString()` answers.
+            ListValue::Text(child_creator.as_bytes().to_vec()),
+            ListValue::Text(root_last.to_string().into_bytes()),
+        ])),
+        "the identity codes did not answer the group's root and the part's creator"
+    );
 }
 
 fn hex_decode(text: &str) -> Vec<u8> {

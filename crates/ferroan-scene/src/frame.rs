@@ -10031,16 +10031,24 @@ impl Scene {
             // `docs/found/Q496.md` records the divergence and why this row's
             // recording, `<0, 0, 0>` on both paths, cannot show it.
             Self::DETAIL_VELOCITY => ListValue::Vector(part.velocity),
-            // The deeded-group spelling: a group-owned object answers the zero
-            // key, as `owner_on_wire` does for the packet (11450-11452).
+            // The deeded-group spelling, read off the group: the pin's
+            // `OBJECT_OWNER` is `(grp.GroupID != UUID.Zero && grp.OwnerID ==
+            // grp.GroupID) ? UUID.Zero : grp.OwnerID` (11448-11450), and the
+            // group's properties are the root part's own fields
+            // (`SceneObjectGroup.cs` 2062 and 688), so a child diverged from
+            // its root answers the root's owner and the root's deededness —
+            // the state the stored rows can carry, no fixture reaches and the
+            // test beside the replay pins. `OBJECT_GROUP` (11451) reads
+            // `grp.GroupID` the same way; `owner_on_wire`'s part-read is the
+            // packet path's own spelling, not this path's.
             Self::DETAIL_OWNER => {
-                if !part.group_id.is_nil() && part.owner_id == part.group_id {
+                if !root.group_id.is_nil() && root.owner_id == root.group_id {
                     text(Uuid::nil())
                 } else {
-                    text(part.owner_id)
+                    text(root.owner_id)
                 }
             }
-            Self::DETAIL_GROUP => text(part.group_id),
+            Self::DETAIL_GROUP => text(root.group_id),
             // `part.CreatorID`, the `CreatorIdentification` head.
             Self::DETAIL_CREATOR => text(crate::object_properties::creator_uuid(&part.creator_id)),
             Self::DETAIL_TOTAL_SCRIPT_COUNT => ListValue::Int(Self::lsl_script_count(parts)),
@@ -10090,7 +10098,9 @@ impl Scene {
             Self::DETAIL_RENDER_WEIGHT => ListValue::Int(0),
             Self::DETAIL_HOVER_HEIGHT => ListValue::Float(0.0),
             Self::DETAIL_BODY_SHAPE_TYPE => ListValue::Float(-1.0),
-            Self::DETAIL_LAST_OWNER_ID => text(part.last_owner_id),
+            // `grp.LastOwnerID`, the root part's own (11482,
+            // `SceneObjectGroup.cs` 2048), not the addressed part's.
+            Self::DETAIL_LAST_OWNER_ID => text(root.last_owner_id),
             Self::DETAIL_CLICK_ACTION => ListValue::Int(part.click_action as i32),
             // The four codes Q772 owns fall here, as does every code the pin
             // does not know: the default arm answers `OBJECT_UNKNOWN_DETAIL`
