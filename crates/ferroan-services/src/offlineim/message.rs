@@ -757,6 +757,27 @@ const FIELDS: [&str; 13] = [
 
 const POSITION_AXES: [&str; 3] = ["X", "Y", "Z"];
 
+/// The element depth after one end tag closes it.
+///
+/// `decode` counts `depth` from the events the reader hands it and decrements it
+/// on every `EndElement`. The reader keeps its own element stack and refuses a
+/// closing tag it cannot match, so on every document `xml` 1.4.0 parses this
+/// never sees a zero: measured over fourteen unmatched-end shapes — a second
+/// root close, a close tag after the root closed, a leading close tag, a mismatched
+/// inner close, an unclosed root and a close tag inside an open `Position` — each
+/// was refused with a `Syntax` error before any `EndElement` arrived. That is an
+/// invariant of a third-party crate, and this module states no part of it.
+///
+/// The checked subtraction is what makes the invariant this module's own: a
+/// reader that ever handed an end tag with no open element to close is refused
+/// as a document here — the same verdict the pinned `Deserialize` gives one —
+/// instead of wrapping `depth` to `usize::MAX` in a release build, where every
+/// later `depth >= open` skip test and `depth == 2`/`depth == 3` arm would
+/// answer against a garbage counter for the rest of the loop.
+fn close_depth(depth: usize) -> Result<usize, DecodeFailure> {
+    depth.checked_sub(1).ok_or(DecodeFailure::Document)
+}
+
 /// `XmlSerializer(typeof(GridInstantMessage)).Deserialize`.
 ///
 /// At depth two the first unqualified occurrence of each field is the one read
@@ -939,7 +960,7 @@ pub(crate) fn decode(text: &str) -> Result<StoredMessage, DecodeFailure> {
                 if let Some(open) = skip
                     && depth >= open
                 {
-                    depth -= 1;
+                    depth = close_depth(depth)?;
                     if depth < open {
                         skip = None;
                     }
@@ -961,7 +982,7 @@ pub(crate) fn decode(text: &str) -> Result<StoredMessage, DecodeFailure> {
                     }
                     field = None;
                 }
-                depth -= 1;
+                depth = close_depth(depth)?;
             }
             XmlEvent::CData(value) | XmlEvent::Characters(value) | XmlEvent::Whitespace(value)
                 if field.is_some() || axis.is_some() =>
@@ -1011,8 +1032,8 @@ fn assign(index: usize, text: &str, message: &mut StoredMessage) -> Result<(), D
 #[cfg(test)]
 mod tests {
     use super::{
-        DecodeFailure, EncodeFailure, StoredMessage, decode, encode, hex_bytes, hex_string,
-        parse_bool, parse_byte, parse_guid, parse_position, parse_u32, position_text,
+        DecodeFailure, EncodeFailure, StoredMessage, close_depth, decode, encode, hex_bytes,
+        hex_string, parse_bool, parse_byte, parse_guid, parse_position, parse_u32, position_text,
         push_position,
     };
     use crate::offlineim::uuid_text;
@@ -1482,12 +1503,16 @@ mod tests {
     /// events the reader hands it and decrements it on every `EndElement`, so one
     /// arriving at depth zero would take `depth` past zero: a panic under the
     /// overflow checks and a wrap without them, which would then answer `Ok` for
-    /// a document the pin throws on. What stops that is the reader, which keeps
-    /// its own element stack and refuses a closing tag it cannot match — and that
-    /// is nowhere written down in this module, so these nine shapes hold it. The
-    /// third is the case the self-review named, a second `</GridInstantMessage>`
-    /// after the root has closed; the seventh puts the same close tag inside an
-    /// open `Position`. Every one is refused as a document, and none reaches the
+    /// a document the pin throws on. The reader is what stops it today — it keeps
+    /// its own element stack and refuses a closing tag it cannot match — and
+    /// [`close_depth`] is what stops it if the reader ever changes: both
+    /// decrements run through the checked subtraction, so an end tag at depth
+    /// zero is refused as a document here rather than wrapping the counter the
+    /// rest of the loop reads. These nine shapes hold the reader's half of that,
+    /// and the pin's verdict on each is the refusal they assert. The third is the
+    /// case the self-review named, a second `</GridInstantMessage>` after the
+    /// root has closed; the seventh puts the same close tag inside an open
+    /// `Position`. Every one is refused as a document, and none reaches the
     /// decrement at depth zero.
     #[test]
     fn an_unbalanced_end_tag_is_refused_rather_than_a_depth_underflow() {
@@ -1508,5 +1533,21 @@ mod tests {
                 "{text:?} was not refused as a document"
             );
         }
+    }
+
+    /// The guard both of `decode`'s end-tag decrements run through. This is an
+    /// internal invariant, not a recorded value: the reader never hands `decode`
+    /// a zero today, so no document shape reaches the branch, and the test calls
+    /// the helper directly because that is the one place the underflow is
+    /// observable. The verdict it feeds is the reference one — an unmatched end
+    /// tag is a document the pinned `Deserialize` throws on, which the nine
+    /// shapes above assert — and the guard's job is to answer that verdict
+    /// instead of wrapping. Reverting `close_depth` to `depth - 1` fails this
+    /// test under the overflow checks and answers `usize::MAX` without them.
+    #[test]
+    fn closing_at_depth_zero_is_refused_rather_than_wrapping() {
+        assert_eq!(close_depth(0), Err(DecodeFailure::Document));
+        assert_eq!(close_depth(1), Ok(0));
+        assert_eq!(close_depth(2), Ok(1));
     }
 }
