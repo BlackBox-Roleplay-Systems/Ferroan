@@ -782,6 +782,136 @@ async fn a_gzip_body_answers_the_same_bytes() {
     }
 }
 
+/// A departure pin, not a parity claim, and the header half of the two
+/// deferrals [D219](../../../docs/DECISIONS.md) records. A client that posts
+/// `Content-Encoding` twice reaches the pin's own parser as two `AddHeader`
+/// events — `OSHttpServer/HttpRequestParser.cs`'s `OnHeader` fires once per
+/// header line (166, invoked at 406) and `HttpClientContext.cs` 182 forwards
+/// each — and `OSHttpServer/HttpRequest.cs`'s `AddHeader` does
+/// `m_headers.Add(name, value)` in its default branch (404–405), `content-encoding`
+/// having no case of its own among the nine `case` labels at 314–381, the two
+/// after them commented out at 392–403. A `NameValueCollection`
+/// holding both values joins them in its indexer — measured on .NET 10.0.15 at
+/// `gzip,gzip`, the bytes `67 7a 69 70 2c 67 7a 69 70` — so 1295's
+/// `== "gzip"` does not match, no `GZipStream` is constructed, and the
+/// compressed body reaches the deserializer as XML, throws inside the `try` at
+/// 1313–1327 and answers 404 at 1336–1341. `is_gzip` in `currency.rs` reads the
+/// first value of each of the two headers the pin reads and matches `gzip`
+/// exactly, so the same post inflates and answers. The four cases below are what
+/// tells "the first value" apart from every other rule that would also answer
+/// here: two `gzip` values inflate, a first value that is not `gzip` does not,
+/// and a single already-joined line does not — so a rule that read every value,
+/// joined them, or matched any of them turns one of these red.
+#[tokio::test]
+async fn a_doubled_content_encoding_inflates_where_the_pins_comparison_refuses() {
+    let (base, _server) = serve(true).await;
+    let http = client();
+    let case = cases()
+        .into_iter()
+        .find(|entry| entry.name == "quote-int")
+        .expect("the fixture records the quote");
+    let request = unescape(&case.value("request").expect("the request"));
+    let expected = unescape(&case.value("xml").expect("the xml"));
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(request.as_bytes()).expect("write");
+    let compressed = encoder.finish().expect("finish");
+    for (what, values, status) in [
+        ("two gzip values", vec!["gzip", "gzip"], StatusCode::OK),
+        (
+            "gzip then identity",
+            vec!["gzip", "identity"],
+            StatusCode::OK,
+        ),
+        (
+            "identity then gzip",
+            vec!["identity", "gzip"],
+            StatusCode::NOT_FOUND,
+        ),
+        ("one joined line", vec!["gzip, gzip"], StatusCode::NOT_FOUND),
+    ] {
+        let mut headers = reqwest::header::HeaderMap::new();
+        for value in &values {
+            headers.append("content-encoding", value.parse().expect("a header value"));
+        }
+        let response = http
+            .post(format!("{base}{CURRENCY_PATH}"))
+            .headers(headers)
+            .body(compressed.clone())
+            .send()
+            .await
+            .expect("the post");
+        assert_eq!(
+            response.status(),
+            status,
+            "{what}: Ferroan reads the first value, and the pin's joined one does not match 1295"
+        );
+        let bytes = response.bytes().await.expect("the body");
+        if status == StatusCode::OK {
+            assert_eq!(
+                std::str::from_utf8(&bytes).expect("utf-8"),
+                expected,
+                "{what}"
+            );
+        } else {
+            assert!(bytes.is_empty(), "{what} answered {} bytes", bytes.len());
+        }
+    }
+}
+
+/// A departure pin, not a parity claim, and the routing half of the two
+/// deferrals [D218](../../../docs/DECISIONS.md) records. The pin looks a simple
+/// handler up by the path with one trailing slash removed:
+/// `BaseHttpServer.cs` 704 is `string path = Util.TrimEndSlash(request.UriPath)`
+/// and 706 is the `TryGetSimpleStreamHandler` call beside it, and
+/// `Util.TrimEndSlash` (`Util.cs` 2818–2825) drops the last `/` when the string
+/// is longer than one character. So `/currency.php/` reaches `processPHP` there.
+/// Ferroan registers the two paths `AddRegion` names and nothing else
+/// (`currency.rs`'s `routes`, over `money.rs` 466–467) and axum 0.8.9 does not
+/// normalize a trailing slash, so the same post matches no route: the currency
+/// transport is never reached and the router answers 404 with an empty body
+/// rather than the dispatch's own 404. No known viewer sends the slash and the
+/// two slashed routes are not added; this test turns red when either the exact
+/// routes or the absence of the slashed ones changes.
+#[tokio::test]
+async fn a_trailing_slash_matches_no_route_where_the_pin_trims_it() {
+    let (base, _server) = serve(true).await;
+    let http = client();
+    let case = cases()
+        .into_iter()
+        .find(|entry| entry.name == "quote-int")
+        .expect("the fixture records the quote");
+    let request = unescape(&case.value("request").expect("the request"));
+    let expected = unescape(&case.value("xml").expect("the xml"));
+    // The exact path answers the recorded bytes, so a 404 below is the slash
+    // and not the body.
+    let response = http
+        .post(format!("{base}{CURRENCY_PATH}"))
+        .body(request.clone())
+        .send()
+        .await
+        .expect("the post");
+    assert_eq!(response.status(), StatusCode::OK, "the registered path");
+    assert_eq!(
+        std::str::from_utf8(&response.bytes().await.expect("the body")).expect("utf-8"),
+        expected
+    );
+    for path in [format!("{CURRENCY_PATH}/"), format!("{LAND_TOOL_PATH}/")] {
+        let response = http
+            .post(format!("{base}{path}"))
+            .body(request.clone())
+            .send()
+            .await
+            .expect("the post");
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "{path}: 704 trims the slash and 706 reaches the handler, and Ferroan's routes are exact"
+        );
+        let bytes = response.bytes().await.expect("the body");
+        assert!(bytes.is_empty(), "{path} answered {} bytes", bytes.len());
+    }
+}
+
 /// `AddRegion`'s `if (m_enabled)` guard (132): a region whose `[Economy]`
 /// section names another module registers neither path, so a post to one is not
 /// a currency reply.
