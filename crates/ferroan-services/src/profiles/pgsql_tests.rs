@@ -2383,7 +2383,7 @@ fn rows_of(dump: &Value, table: &str) -> usize {
 /// The bound this backend reaches and the MySQL plugin's declared widths made
 /// unreachable: PostgreSQL's `text` is unbounded, so a single row can carry more
 /// than `profiles.row-bytes` allows and the four reads that decode a `text`
-/// column refuse it before a byte of it is copied. Each of the four is driven, and
+/// column refuse it before Ferroan decodes it into owned text. Each of the four is driven, and
 /// each has a control row of ordinary size that still reads, so removing a bound
 /// or adding one to a column that is not charged fails here. The refusals are
 /// counted as well as returned, because a bound that refused without reporting
