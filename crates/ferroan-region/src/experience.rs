@@ -404,7 +404,9 @@ impl Remote {
     /// `GridUserService`, a section this connector never reads: the identical
     /// line sits in `MuteListServicesConnector.cs` 73, which reads
     /// `[MuteListService]` (TB330). Ferroan's startup error names the section
-    /// it reads.
+    /// it reads. The `check_uri` below goes further than the pin's
+    /// `Initialise`, which carries a malformed URI through and throws on each
+    /// call instead; that divergence is recorded under D215.
     fn from_config(config: &Config) -> Result<Self, RegionConfigError> {
         if !config
             .section_names()
