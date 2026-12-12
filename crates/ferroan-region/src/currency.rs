@@ -58,7 +58,8 @@
 //! under `xmlrpc.body-bytes`, the same bound and the same id the sibling
 //! XML-RPC surface uses, and answers 413 where the pin would have answered
 //! whatever the document parsed to. The other outcomes are the pin's, with the
-//! divergences [D194](../../../docs/DECISIONS.md) records: an `<i4>` the pin's
+//! divergences [D194](../../../docs/DECISIONS.md), [D218](../../../docs/DECISIONS.md)
+//! and [D219](../../../docs/DECISIONS.md) record: an `<i4>` the pin's
 //! deserializer refuses at a position the shared parser reads no number from,
 //! or reads no members from at all, answers a quote here rather than the pin's
 //! 404, and the refusal's comment below carries the measurements:
@@ -72,6 +73,16 @@
 //!   fault or with either 404;
 //! - a handler's reply is 200, `text/xml`, `Access-Control-Allow-Origin: *`
 //!   and `KeepAlive = false` (1395, 1419–1421).
+//!
+//! Two further divergences are in the shape of the request rather than in its
+//! numbers, and both are deferrals rather than fixes: a path carrying a trailing
+//! slash matches no route here, because axum does not normalize it, while the pin
+//! trims it at 704 and reaches `processPHP` ([D218](../../../docs/DECISIONS.md)); and
+//! a `Content-Encoding` posted twice inflates here, because `is_gzip` reads the
+//! first value, while the pin's own parser adds one value per header line and 1295's
+//! exact comparison refuses the joined one
+//! ([D219](../../../docs/DECISIONS.md)). Each is pinned by a named departure in
+//! `tests/currency_endpoints.rs`.
 //!
 //! The pin's 400 branch (1301–1311) fires only when constructing the
 //! `GZipStream` throws, which for a request whose body stream exists it does
