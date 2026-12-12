@@ -49,6 +49,13 @@ const TIME_ITEM: u128 = 0x510_0011;
 /// exactly 0 and every step is an offset from the base.
 const TIME_BASE_MS: u64 = 5_000;
 
+/// The two local ids the rez-entry test rezzes under, in this row's numbering.
+/// A rez's id is the part's local id the pin's `TriggerRezScript` posts, and
+/// the second run is what shows the map not accumulating: the first id is
+/// still gone after the second run returns.
+const TIME_REZ_FIRST: u64 = 510_002;
+const TIME_REZ_SECOND: u64 = 510_003;
+
 /// The drive's channel, name and key, as the timer replay's are.
 const TIME_CHANNEL: i32 = 7;
 const TIME_DRIVER: &[u8] = b"tester";
@@ -1074,5 +1081,92 @@ fn a_session_with_no_run_time_mark_is_refused() {
     assert!(
         thread.session_state(item).unwrap().is_none(),
         "the refused session is still held"
+    );
+}
+
+/// The rez entry's mark, which the region-start path above never reaches. A
+/// rezzed script's `state_entry` runs under `SessionId::Rez`, and the pin's
+/// rezzed script gets a fresh `RuntimeState` before that run
+/// (`RuntimeState.cs` 403), so its first `llGetTime` is exactly 0, its
+/// get-and-reset answers 0 and leaves 0, and a reset after it leaves 0 again.
+///
+/// Both halves of the thread's pair are asserted, because each is new
+/// production wiring and neither is reachable from any other test in the row:
+/// the run below is *answered* rather than refused, which is what the `mark`
+/// at `thread.rs` 3815 buys, and the map holds nothing for either id once the
+/// runs return, which is what the `forget` at 3824 buys. The second is also
+/// the reason the derez retires nothing — a rezzed script is out of the map
+/// before it could ever be derezzed — and the second run under the next id is
+/// what shows the map not accumulating one entry per rez.
+#[test]
+fn a_rezzed_script_reads_the_pins_fresh_run_time() {
+    let frame = time_frame(None, None);
+    let thread = time_thread(&frame);
+    // The frozen clock, as every other section runs: the mark goes in at the
+    // frozen reading, so the span the handlers measure is exactly zero and
+    // the answer is the pin's fresh-script 0 rather than a small float.
+    thread.set_region_clock(Some(TIME_BASE_MS)).unwrap();
+    let part = frame
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(TIME_ROOT_UUID))
+        .expect("the frame holds the replay's part");
+    let routing = RezRouting {
+        object: u64::from(part),
+        flags: 0,
+        layout: shipped_layout(),
+    };
+    // One say and nothing before it: the rez path keeps the run's first chat
+    // as its answer (`ChatSink::FirstSay`, and the scale row's rez test
+    // carries the same rule), so a line said before the three calls would put
+    // the run-time figures past the compare. The values are cast to integers,
+    // exact for zeros, so the line carries no float text of the engine's own.
+    let source = b"default\n\
+        {\n\
+            state_entry()\n\
+            {\n\
+                float read = llGetTime();\n\
+                float took = llGetAndResetTime();\n\
+                llResetTime();\n\
+                float again = llGetTime();\n\
+                llSay(0, \"rez \" + (string)((integer)(read * 1000.0)) + \" \" + (string)((integer)(took * 1000.0)) + \" \" + (string)((integer)(again * 1000.0)));\n\
+            }\n\
+        }\n";
+
+    for (id, want) in [
+        (TIME_REZ_FIRST, b"rez 0 0 0".to_vec()),
+        (TIME_REZ_SECOND, b"rez 0 0 0".to_vec()),
+    ] {
+        let say = match frame
+            .rez_script(id, source, true, routing.clone())
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+        {
+            Ok(say) => say,
+            Err(error) => panic!("the rezzed script's run-time calls were refused: {error:?}"),
+        };
+        assert_eq!(say.channel, 0, "the rezzed script did not say on channel 0");
+        assert_eq!(
+            &say.message, &want,
+            "the rezzed script's run time is not the pin's fresh 0"
+        );
+        // Retired with the run, whatever the run returned: nothing is left for
+        // a derez to retire, and the next rez starts from an empty map.
+        assert!(
+            thread
+                .shared_runtime()
+                .runtime_s(SessionId::Rez(id))
+                .is_none(),
+            "the rezzed script's mark outlived its run"
+        );
+    }
+    // Neither id is held, and the first is still gone after the second run —
+    // the map holds one entry per *live* session, not one per rez.
+    assert!(
+        thread
+            .shared_runtime()
+            .runtime_s(SessionId::Rez(TIME_REZ_FIRST))
+            .is_none(),
+        "the first rez's mark came back"
     );
 }
