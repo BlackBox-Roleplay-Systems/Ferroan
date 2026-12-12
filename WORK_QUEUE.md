@@ -552,7 +552,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q289 | P4.28a2: Conformance: integers and base64 | DONE (#547) |
 | Q290 | P4.28a3: Conformance: require and Ares | DONE (#559) |
 | Q291 | P4.28a4: Conformance: events, timers and prims | READY after Q288 |
-| Q292 | P4.28a5: Conformance: memory | READY after Q288 and Q238 |
+| Q292 | P4.28a5: Conformance: memory | DONE (#694) |
 | Q293 | P4.28b: `slua`'s own conformance file | READY after Q231 |
 | Q294 | P4.29: Refuse a script only YEngine can compile | DONE (#525) |
 | Q295 | P4.S1: replaced by P4.F1.1–P4.F1.10 | BLOCKED (replaced) |
@@ -655,7 +655,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q454 | P4.G7.2: Ban and pass lists | BLOCKED (waits on P5.4 (Q651) and P5.4c (Q653)); then READY after Q232, Q256 and Q432 |
 | Q455 | P4.G7.3: Eject, estate access and parcel sale | BLOCKED (waits on P5.9 (Q658), P5.10 (Q659), P5.14 (Q617), P5.15 (Q618), P5.16a (Q619) and P5.16b (Q620)); then READY after Q232, Q256, Q432, Q273 and Q270 |
 | Q456 | P4.G7.4: Return objects | BLOCKED (waits on P5.8 (Q657)); then READY after Q232, Q256 and Q432 |
-| Q457 | P4.G7.5: Ground and water | READY after Q232, Q256, Q432, Q14, Q56 and Q79 |
+| Q457 | P4.G7.5: Ground and water | DONE (#699) |
 | Q457b | P4.G7.5b: Edge of world | BLOCKED: needs a frame-thread grid-service path (no row yet) |
 | Q458 | P4.G7.6: Ground textures and terrain edits | BLOCKED (waits on P5.18a (Q621), P5.18d (Q623) and P5.18k (Q624)); then READY after Q232, Q256 and Q432 |
 | Q459 | P4.G7.7: Region identity and flags | READY after Q232, Q256, Q432, Q56, Q60 and Q254 |
@@ -770,7 +770,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q568 | P4.36: XML-RPC remote-data module | DONE (#620) |
 | Q569 | P5.80: Environment module | SPLIT into Q569a to Q569g (P5.80 closes on those DONE; P5.13b owns the AdvEnv refresh branch, which stays outstanding) |
 | Q569a | P5.80a: the sky and water frames | DONE (#622) |
-| Q569b | P5.80b: the environment cell, the day cycle and the sun and moon geometry | READY after Q226 and Q569a |
+| Q569b | P5.80b: the environment cell, the day cycle and the sun and moon geometry | DONE (#679) |
 | Q569c | P5.80c: the module's gates, the stored row, the lookup and the getters | READY after Q226 and Q569b |
 | Q569d | P5.80d: the capability word and the light-share push | READY after Q569b and Q569c |
 | Q569e | P5.80e: the 2.5 s viewer-time delivery and the parcel-entry refresh | READY after Q569b, Q569c and Q569d |
@@ -790,7 +790,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q574 | P3.87: Avatar speed overrides | DONE (#663) |
 | Q575 | P3.88: Float on water | DONE (#602) |
 | Q600 | P5.48: Linkset write, read, password and the byte account | DONE (#641) |
-| Q601 | P5.49: Linkset find, list, delete and reset | READY after Q322, Q325 and Q600 |
+| Q601 | P5.49: Linkset find, list, delete and reset | DONE (#689) |
 | Q602 | P5.61: Draw-command parameters | READY after Q333 |
 | Q603 | P5.61a: Vector JPEG 2000 and the font | READY after Q602 |
 | Q604 | P5.60: Dynamic-texture asset on the face | READY after Q603 |
@@ -798,7 +798,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q606 | P5.60b: Blend onto the existing face texture | READY after Q604 |
 | Q607 | P5.62: Dynamic-texture reuse, expiry and string size | READY after Q603 |
 | Q608 | P5.70: Prim media get and the version string | DONE (#657) |
-| Q609 | P5.70a: Prim media update, permissions and whitelist | READY after Q608 |
+| Q609 | P5.70a: Prim media update, permissions and whitelist | DONE (#697) |
 | Q610 | P5.72: Triggered sound and the viewer sound trigger | READY |
 | Q611 | P5.72a: Collision sounds | READY after Q119 and Q610 |
 | Q612 | P5.73: Loop sound and gain change | READY after Q610 |
@@ -815,7 +815,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q622 | P5.18b: Viewer water | READY after Q621 |
 | Q623 | P5.18d: Texture commit | READY after Q621 |
 | Q624 | P5.18k: Terrain point brush | READY after Q217, Q382 and Q621 |
-| Q625 | P5.32: Give one item, recipient here | READY |
+| Q625 | P5.32: Give one item, recipient here | DONE (#700) |
 | Q626 | P5.33: Give a folder | READY after Q625 |
 | Q627 | P5.40: NPC module enablement, the cap, and a presence with no viewer circuit | DONE (#640) |
 | Q628 | P5.41: Create and delete an NPC | DONE (#662) |
