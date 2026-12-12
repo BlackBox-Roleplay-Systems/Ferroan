@@ -381,7 +381,14 @@ pub fn parse_uuid_strict(text: &str) -> Result<Uuid, ()> {
 /// 800, 803, 1172, 1175, 1179 and 1209 build `SelectedRoleID`, `FounderID`,
 /// `InsigniaID`, `OwnerRoleID` and `AttachmentItemID` with it. A text it
 /// refuses throws, and the connector's `Dispatch` catches that and answers the
-/// failure document.
+/// failure document. `GroupsExtendedData.cs` 148, 156, 164 and 176 build
+/// PUTGROUP's record ids with `UUID.Parse`, and the pin's own assembly answers
+/// `Parse` with this same acceptance: probed on the pin's
+/// `UtopiaSkye.OpenMetaverse.Types` 1.2.9 (`lib/net10.0`) under runtime
+/// 10.0.15 over thirty-eight spellings, `Parse`, `TryParse` and the
+/// constructor side by side, `Parse` answered as the constructor does on
+/// every one and `TryParse` as the strict one does (`docs/found/Q33e.md`
+/// carries the run).
 ///
 /// The constructor skips any number of leading U+0020 spaces, then reads the
 /// first 36 characters as a dashed id or the first 32 as compact hex and

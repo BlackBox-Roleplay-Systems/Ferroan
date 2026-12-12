@@ -920,11 +920,17 @@ fn result_str(text: &str) -> FieldMap {
 
 /// `GroupsDataUtils.GroupRecord(Dictionary<string, object>)` (133-193): the
 /// request-side parse `HandleAddOrUpdateGroup` runs at 257. Every id is
-/// `UUID.Parse` — the strict one, not the constructor the other handlers use —
-/// and the five integer fields are `Int32.Parse`, so a request whose text does
-/// not parse answers the failure document even where the value it carries is
-/// one PUTGROUP never reads: `MemberCount`, `RoleCount`, `FounderUUI` and
-/// `ServiceLocation` are parsed and discarded like the rest.
+/// `UUID.Parse` (148, 156, 164 and 176), and the pin's own assembly answers
+/// `Parse` with the constructor's acceptance — a leading id with any tail
+/// constructs, the tail ignored, measured over thirty-eight spellings beside
+/// `TryParse` on `UtopiaSkye.OpenMetaverse.Types` 1.2.9 in
+/// `docs/found/Q33e.md` — so these ids take [`parse_id`]'s acceptance too;
+/// the flags are `bool.Parse` (140, 167, 173, 184) and the fee and the two
+/// counts `Int32.Parse` (170, 187, 190), so a request whose id, flag or
+/// number does not parse answers the failure document even where the value it
+/// carries is one PUTGROUP never reads: `MemberCount`, `RoleCount`,
+/// `OwnerRoleID`, `FounderUUI` and `ServiceLocation` join the rest as fields
+/// the handler parses or reads and discards.
 struct GroupRequest {
     allow_publish: bool,
     charter: String,
@@ -974,19 +980,19 @@ fn group_request(request: &FieldMap) -> Result<GroupRequest, Thrown> {
         parsed.charter = form_text(field);
     }
     if let Some(field) = present(request, "FounderID") {
-        parsed.founder_id = strict_uuid(field)?;
+        parsed.founder_id = parse_id(&form_text(field))?;
     }
     if let Some(field) = present(request, "FounderUUI") {
         parsed.founder_uui = form_text(field);
     }
     if let Some(field) = present(request, "GroupID") {
-        parsed.group_id = strict_uuid(field)?;
+        parsed.group_id = parse_id(&form_text(field))?;
     }
     if let Some(field) = present(request, "GroupName") {
         parsed.group_name = form_text(field);
     }
     if let Some(field) = present(request, "InsigniaID") {
-        parsed.group_picture = strict_uuid(field)?;
+        parsed.group_picture = parse_id(&form_text(field))?;
     }
     if let Some(field) = present(request, "MaturePublish") {
         parsed.mature_publish = csharp_bool(field)?;
@@ -998,7 +1004,7 @@ fn group_request(request: &FieldMap) -> Result<GroupRequest, Thrown> {
         parsed.open_enrollment = csharp_bool(field)?;
     }
     if let Some(field) = present(request, "OwnerRoleID") {
-        parsed.owner_role_id = strict_uuid(field)?;
+        parsed.owner_role_id = parse_id(&form_text(field))?;
     }
     if let Some(field) = present(request, "ServiceLocation") {
         parsed.service_location = form_text(field);
@@ -1013,16 +1019,6 @@ fn group_request(request: &FieldMap) -> Result<GroupRequest, Thrown> {
         parsed.role_count = csharp_i32(field)?;
     }
     Ok(parsed)
-}
-
-/// `UUID.Parse(request[key].ToString())` (148, 156, 164 and 176): the strict
-/// acceptance [`super::model::parse_uuid_strict`] carries, which refuses what
-/// [`parse_id`]'s constructor accepts.
-fn strict_uuid(field: &Field) -> Result<Uuid, Thrown> {
-    super::model::parse_uuid_strict(&form_text(field)).map_err(|_| {
-        tracing::debug!("[GROUPS HANDLER]: an id in the request is not a UUID");
-        Thrown
-    })
 }
 
 /// `bool.Parse(request[key].ToString())` (140, 167, 173, 184, 764 and 834):
@@ -1105,6 +1101,11 @@ fn form_text(field: &Field) -> String {
 /// `…00000000000ax`, `…00000000000a%0A` and the Hypergrid UUI form
 /// `…00000000000a;http://grid/;Name` all reach the record, and
 /// `fixtures/groups/service.json` records each one against the pin.
+/// `group_request`'s four record ids come here too: the pin reads them with
+/// `UUID.Parse` (`GroupsExtendedData.cs` 148, 156, 164 and 176), and the pin's
+/// own assembly answers `Parse` with this acceptance — thirty-eight spellings
+/// probed side by side with `TryParse`, every tail included, in
+/// `docs/found/Q33e.md`.
 fn parse_id(text: &str) -> Result<Uuid, Thrown> {
     super::model::omv_uuid_ctor(text).map_err(|_| {
         tracing::debug!("[GROUPS HANDLER]: an id in the request is not a UUID");
