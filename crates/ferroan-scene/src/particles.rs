@@ -416,11 +416,20 @@ impl ParticleSystem {
             pack.pack_bits_from_uint(part_size);
             self.pack_legacy_data(&mut pack, part_data_flags);
             if has_glow {
-                // The pin's raw glow bytes: a float product truncated to a
-                // byte, which saturates a negative or NaN glow to zero as
-                // .NET 9's cast does.
-                pack.pack_byte((self.part_start_glow * 255.0) as u8);
-                pack.pack_byte((self.part_end_glow * 255.0) as u8);
+                // The pin's raw glow bytes: an unchecked C# `(byte)` cast of
+                // the float product (ParticleSystem.cs 364-365), which the
+                // .NET 10 probe — 33 values across the truncation, the wraps
+                // past 255, the negative wraps, NaN, both infinities and the
+                // products past int32's range — answers as the saturating
+                // float-to-i32 cast (NaN to zero, the infinities to the
+                // bounds, past-range clamped) and then the low byte. Rust's
+                // `as i32` is that saturating cast and `as u8` the low byte,
+                // so the pair reproduces the pin's answer exactly; a bare
+                // `as u8` saturates instead of wrapping and diverged on 15
+                // of the probe's 33 values, and an `as i64` detour diverged
+                // on 2 more, at the products past int32's range.
+                pack.pack_byte(((self.part_start_glow * 255.0) as i32) as u8);
+                pack.pack_byte(((self.part_end_glow * 255.0) as i32) as u8);
             }
             if has_blend {
                 pack.pack_byte(self.blend_func_source);
@@ -873,7 +882,10 @@ mod tests {
         assert_eq!(&blob[72..76], &20u32.to_le_bytes());
         // PartDataFlags carries the glow bit.
         assert_eq!(&blob[76..80], &(DATA_GLOW).to_le_bytes());
-        assert_eq!(blob[94], (0.5f32 * 255.0) as u8);
+        // The glow byte is the probe's answer for the in-range product:
+        // 0.5 * 255 is 127.5 and truncates to 127 under every candidate's
+        // semantics — the literal, not a recomputed cast, is the assertion.
+        assert_eq!(blob[94], 127);
         assert_eq!(blob[95], 0);
     }
 
@@ -906,6 +918,40 @@ mod tests {
         assert_eq!(blob[95], 255);
         assert_eq!(blob[96], 7);
         assert_eq!(blob[97], 1);
+    }
+
+    /// The raw glow bytes follow C#'s unchecked `(byte)` cast of the float
+    /// product, not Rust's saturating float cast: the .NET 10 probe's
+    /// answers at the in-range truncation, the wraps past 255, the negative
+    /// wraps, both infinities, NaN and the products past int32's range,
+    /// each row through the rule loop the way a script's list carries it.
+    /// The rows are the probe's and the expected bytes its `cs=` column
+    /// measured; the recording's glow (0.75 and 0.25 in `particles-full`)
+    /// truncates identically under every candidate, so no recording moves.
+    #[test]
+    fn the_glow_bytes_wrap_as_the_csharp_cast_does() {
+        // (start glow, end glow, the start byte, the end byte)
+        let cases: [(f32, f32, u8, u8); 10] = [
+            (0.5, 1.0, 127, 255),
+            (1.004, 0.0, 0, 0),
+            (1.5, 0.0, 126, 0),
+            (2.0, 0.0, 254, 0),
+            (300.0, 0.0, 212, 0),
+            (1e15, 0.0, 255, 0),
+            (f32::INFINITY, 0.0, 255, 0),
+            (-1.0, 1.0, 1, 255),
+            (-f32::INFINITY, 1.0, 0, 255),
+            (f32::NAN, 1.0, 0, 255),
+        ];
+        for (start, end, want_start, want_end) in cases {
+            let mut system = ParticleSystem::sl_default_values();
+            system.apply_rule(PSYS_PART_START_GLOW, &ListValue::Float(start), host());
+            system.apply_rule(PSYS_PART_END_GLOW, &ListValue::Float(end), host());
+            let blob = system.get_bytes();
+            assert_eq!(blob.len(), 96, "the glow-only layout for glow {start}");
+            assert_eq!(blob[94], want_start, "the start glow byte for glow {start}");
+            assert_eq!(blob[95], want_end, "the end glow byte for glow {end}");
+        }
     }
 
     /// The driver: the rules applied in pairs, the CRC at 1, a trailing odd
