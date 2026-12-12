@@ -8211,8 +8211,8 @@ impl Scene {
         }
     }
 
-    /// One scene call a script made inline (Q432c): the frame's handler for
-    /// the id the binding names. The pin's body is the contract, cited per
+    /// One scene call a script made inline (Q432c, Q499): the frame's handler
+    /// for the id the binding names. The pin's body is the contract, cited per
     /// handler; the write runs through the stored scene's own change path —
     /// `apply_change`, the one the viewer's `ClientChangeObject` rides — so
     /// the change reaches the viewers with this frame's offer, in frame

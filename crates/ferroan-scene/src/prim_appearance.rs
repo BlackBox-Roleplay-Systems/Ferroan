@@ -501,9 +501,14 @@ fn effective_alpha(entry: &TextureEntry, index: usize) -> f32 {
 /// One face's RGBA written back through the entry's own setters, so a face the
 /// wire leaves out is created (`CreateFace`) and the attribute bit is set only
 /// where the value differs from the inherited one, as `TextureEntryFace.RGBA`
-/// does. An index at or past `MAX_FACES` is [`TextureEntry::apply_face`]'s
-/// refused limit, which reports through `texture.faces`; every caller here
-/// bounds the index by the part's own side count, which is at most nine.
+/// does. [`TextureEntry::apply_face`] refuses an index at or past `MAX_FACES`,
+/// and reports that refusal through `texture.faces` before it answers the
+/// `Err`, so the `let _` below keeps the readout and drops only the value. No
+/// caller here reaches the refusal: every one bounds the index by the part's
+/// own side count, and [`number_of_sides`] answers at most nine. Were a bound
+/// to lose that, the write would take no face and leave the diagnostic behind —
+/// which the recording's read-backs compare — rather than panic on a shape the
+/// part itself carries and a script can ask for.
 fn write_face_rgba(entry: &mut TextureEntry, index: usize, rgba: (f32, f32, f32, f32)) {
     let _ = entry.apply_face(
         index,
