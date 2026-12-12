@@ -7778,6 +7778,18 @@ impl Scene {
         if let Some(avatar) = self.presences.get_mut(&agent) {
             avatar.body.stand_up();
             avatar.pose.position = position;
+            // 3364–3365: `standRotation *= m_bodyRot; m_bodyRot = standRotation;`
+            // — the body rotation turns by the stand rotation, and the pin
+            // writes the private field here rather than the `Rotation` property,
+            // so the usability guard at 958–968 and the `PhysicsActor.Orientation`
+            // sync at 970–980 do not run. [`Body::turn_to`] is the same two
+            // fields with no guard, and Ferroan's stand-in holds no actor, so it
+            // is the whole of the write. The value is the one the adjustment
+            // above pulls its yaw from, and it is what the standing block carries:
+            // `CreateAvatarUpdateBlock` reads `data.Rotation`, which is
+            // `m_bodyRot` (`ScenePresence.cs` 951–955, 7509), with X and Y zeroed
+            // for an avatar that neither flies nor sits (7511–7515).
+            avatar.body.turn_to(stand_rotation, &mut avatar.pose);
         }
         // 3420–3428: the occupancy goes, and the standing block goes to every
         // presence. `m_requestedSitTargetID = 0` (3422) is already so: the sit
@@ -17922,6 +17934,82 @@ mod tests {
             animations[0].animation,
             crate::animation::default_animation("STAND").expect("STAND")
         );
+    }
+
+    /// 3364–3365: `standRotation *= m_bodyRot; m_bodyRot = standRotation;` — the
+    /// body rotation a stand leaves is the seat group's root rotation **over**
+    /// the one the sit left, not the one the sit left. The seat here is a root
+    /// turned a quarter turn about Z and its sit target's orientation is the
+    /// identity, so the recorded sit leaves the body rotation at the identity
+    /// (3899–3907: a root keeps the seat's rotation) and the stand's product is
+    /// the quarter turn, `Z` and `W` each `1/sqrt(2)`.
+    ///
+    /// It is observable on the wire, which is why it is worth a test of its own:
+    /// `CreateAvatarUpdateBlock` reads `data.Rotation`, which is `m_bodyRot`
+    /// (`ScenePresence.cs` 951–955, 7509), and zeroes X and Y for an avatar that
+    /// neither flies nor sits (7511–7515) — a standing one is neither — so the
+    /// pair that reaches the viewer is `(0.70710677, 0.70710677)` against the
+    /// identity's `(0.0, 1.0)`. A stand that wrote nothing back carries the
+    /// identity in both the pose and the block, and one that wrote the yaw it
+    /// pulls out of the same value (`stand_yaw`, the normalised `0, 0, Z, W`
+    /// pair at 3373–3385) carries `(0.0, 1.0)` for `W` where the pin's own
+    /// `m_bodyRot` keeps `1/sqrt(2)`. The premise is asserted before the stand,
+    /// so the product cannot be mistaken for a re-write of the same value.
+    #[test]
+    fn a_stand_turns_the_body_rotation_by_the_seats_root_rotation() {
+        let mut scene = bare_scene();
+        let part = sit_part(
+            &mut scene,
+            0x6290_00B7,
+            117,
+            [100.0, 100.0, 20.0],
+            &Seat {
+                part_rotation: QUARTER_TURN_Z,
+                ..Seat::new([0.5, 0.25, 1.0], [0.0, 0.0, 0.0, 1.0], 2.0)
+            },
+        );
+        let npc = create_npc(
+            &mut scene,
+            npc_input(
+                Some(Uuid::from_u128(62926)),
+                "Sitter",
+                "Npc",
+                [100.5, 100.0, 21.0],
+            ),
+        )
+        .expect("the npc");
+        let viewer = Uuid::from_u128(62927);
+        let (feed, _open) = open_viewer_god_flags(&mut scene, viewer, true, 1 << 7, false);
+        assert!(npc_sit(&mut scene, npc, part));
+        let _sit_block = feed.take_avatar_packets(usize::MAX);
+        let seated = scene.presences.get(&npc).expect("the presence");
+        // 3899–3907: a root keeps the seat's orientation, and this seat's is the
+        // identity, so the stand below has a product to differ from.
+        close4(
+            "the seated rotation",
+            seated.pose.rotation,
+            [0.0, 0.0, 0.0, 1.0],
+        );
+
+        assert!(npc_stand(&mut scene, npc));
+
+        let avatar = scene.presences.get(&npc).expect("the presence");
+        assert!(avatar.body.sitting_on().is_none(), "the seat cleared");
+        assert!(scene.sit_occupancy.is_empty(), "3423: the occupancy goes");
+        close4(
+            "the standing pose rotation",
+            avatar.pose.rotation,
+            QUARTER_TURN_Z,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let full = packets.iter().find_map(|packet| match packet {
+            AvatarPacket::Full(full) => Some(full),
+            _ => None,
+        });
+        let Some(full) = full else {
+            panic!("3426: the standing block went to no viewer");
+        };
+        close4("the standing block rotation", full.rotation, QUARTER_TURN_Z);
     }
 
     /// `StandUp` (`ScenePresence.cs` 3368–3414) on the far side of the
