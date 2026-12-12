@@ -443,10 +443,24 @@ fn a_block_measures_its_own_bytes() {
     assert_eq!(block_bytes(&block), 28 + NAME_FIELD);
 }
 
-/// The capacity a block has to fit in, with and without the Size block
-/// (LLClientView.cs 2155 and 2178-2179).
+/// The Size block's reserve is per entry, not per datagram (LLClientView.cs
+/// 2155, 2178-2179 and 2213-2216): the pin arms a datagram at `MAXPAYLOAD`
+/// less its header and takes four off it for every entry as that entry is
+/// written, so the room the k-th block is checked against falls by four per
+/// entry — 1165 for the first, 1129 for the tenth — and a cut re-arms the
+/// carried entry's own four with the new datagram. The assertion this test
+/// used to carry froze the once-per-datagram reading of 2178-2179, and the
+/// recording's own `split-per-entry-reserve` case sits inside the window it
+/// left open: ten 113-byte blocks where the pin cuts after nine.
 #[test]
 fn the_capacity_leaves_room_for_the_size_block() {
+    let armed = MAX_PAYLOAD - REPLY_HEADER;
+    // The arm itself carries no reserve (2155); the first entry's four comes
+    // off as the first block is written (2178-2179).
+    assert_eq!(armed, 1169);
+    assert_eq!(armed - SIZE_OVERHEAD, 1165);
+    assert_eq!(armed - 10 * SIZE_OVERHEAD, 1129);
+    // The re-arm after a cut charges the carried entry's own four.
     assert_eq!(
         capacity_for(REPLY_HEADER, false),
         MAX_PAYLOAD - REPLY_HEADER
@@ -457,6 +471,68 @@ fn the_capacity_leaves_room_for_the_size_block() {
     );
     // A position past the bound cannot wrap: the comparison then simply fails.
     assert_eq!(capacity_for(MAX_PAYLOAD + 100, false), 0);
+}
+
+/// The two windows the per-entry reserve opens, recorded: the pin charges
+/// every entry its own four Size bytes, so ten 84-character names (113-byte
+/// blocks with their terminators) cut after nine and four 253-character names
+/// (282-byte blocks) cut after three, while a once-per-datagram reserve fits
+/// both batches into a single datagram — the first of them even past
+/// `MAXPAYLOAD`, 1202 bytes for ten blocks' sizes and names. The cut points
+/// below are the pin's, read off the recording's own datagrams, not computed
+/// here.
+#[test]
+fn the_size_reserve_cuts_where_the_pin_cuts_it() {
+    let recorded = fixture("blocks.json");
+    for (id, pin_counts) in [
+        ("split-per-entry-reserve", vec![9usize, 1]),
+        ("split-four-long", vec![3, 1]),
+    ] {
+        let entry = recorded["packets"]
+            .as_array()
+            .expect("packets")
+            .iter()
+            .find(|entry| entry["id"].as_str() == Some(id))
+            .unwrap_or_else(|| panic!("a {id} case"));
+        // The pin's own cut, decoded from the datagrams it sent.
+        let sent: Vec<usize> = entry["datagrams"]
+            .as_array()
+            .expect("datagrams")
+            .iter()
+            .map(|datagram| {
+                let bytes = unhex(datagram["hex"].as_str().expect("hex"));
+                MapBlockReply::decode(&bytes[10..])
+                    .expect("a reply")
+                    .data
+                    .len()
+            })
+            .collect();
+        assert_eq!(
+            sent, pin_counts,
+            "{id}: the pin's cut is not what the review names"
+        );
+        let blocks: Vec<(map_block_reply::Data, map_block_reply::Size)> = entry["blocks"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{id} has no blocks"))
+            .iter()
+            .map(block)
+            .collect();
+        let made = reply(AGENT, 0, blocks);
+        assert_eq!(
+            made.len(),
+            sent.len(),
+            "{id}: Ferroan cut {} datagrams, the pin cut {}",
+            made.len(),
+            sent.len()
+        );
+        for (index, (ours, theirs)) in made.iter().zip(&sent).enumerate() {
+            assert_eq!(
+                ours.data.len(),
+                *theirs,
+                "{id} datagram {index} carries a different block count"
+            );
+        }
+    }
 }
 
 // -------------------------------------------------------------- name field ----

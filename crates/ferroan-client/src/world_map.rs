@@ -110,8 +110,9 @@ const MAX_PAYLOAD: usize = 1200;
 /// 2147-2152): the 10-byte LLUDP header, the agent id, the flag and the block
 /// count. `pos` starts here.
 const REPLY_HEADER: usize = 31;
-/// What `SendMapBlock` takes off the capacity once for the Size block
-/// (LLClientView.cs 2178-2179), its own comment reading "2 shorts per entry".
+/// What `SendMapBlock` takes off the capacity for every entry while the Size
+/// block is on (LLClientView.cs 2178-2179), the pin's own comment reading
+/// "2 shorts per entry": per entry, not once per datagram.
 const SIZE_OVERHEAD: usize = 4;
 /// Wake permits held. One stands in for `m_mapBlockRequestEvent`'s set state,
 /// so a request that arrives while a pass runs is not lost.
@@ -395,10 +396,12 @@ pub async fn replies_for(
 /// (LLClientView.cs 2121-2141), so one size above 256 writes every block's pair
 /// and no size writes the Size block at all (2222-2239). Then each block is
 /// written in turn and the running position compared with the payload capacity
-/// (2155-2220): a batch that would pass `MAXPAYLOAD` less its header, and less
-/// four more when the Size block is written, is cut there, and the block that
-/// crossed the line starts the next datagram. A viewer asking for ten
-/// long-named regions therefore gets several replies, not one.
+/// (2155-2220): a datagram arms at `MAXPAYLOAD` less its header, and while the
+/// Size block is on every entry written takes its own four Size bytes off that
+/// arm (2178-2179), so the block that crossed the room left by its own entry's
+/// reserve is cut and starts the next datagram, whose arm re-charges the
+/// carried entry's four (2213-2216). A viewer asking for ten long-named
+/// regions therefore gets several replies, not one.
 fn reply(
     agent: Uuid,
     flags: u32,
@@ -411,10 +414,16 @@ fn reply(
     let mut data: Vec<map_block_reply::Data> = Vec::new();
     let mut size: Vec<map_block_reply::Size> = Vec::new();
     let mut pos = REPLY_HEADER;
-    let mut capacity = capacity_for(pos, need_sizes);
+    // The pin arms a datagram at `MAXPAYLOAD - pos` and takes nothing off it
+    // yet (2155): the Size block's reserve is per entry, charged as each block
+    // is written (2178-2179), so the arm carries no four of its own.
+    let mut capacity = MAX_PAYLOAD.saturating_sub(pos);
     for (block, extent) in blocks {
         let last = pos;
         pos += block_bytes(&block);
+        if need_sizes {
+            capacity = capacity.saturating_sub(SIZE_OVERHEAD);
+        }
         if pos < capacity {
             data.push(block);
             size.push(extent);
@@ -460,7 +469,12 @@ fn message(
     }
 }
 
-/// The room left for the next block (LLClientView.cs 2155 and 2213-2216).
+/// The capacity a cut datagram re-arms at (LLClientView.cs 2213-2216):
+/// `MAXPAYLOAD` less the carried entry's new position, less the carried
+/// entry's own four Size bytes when the batch asked for them. The first
+/// datagram arms without that four — the pin charges the entry's reserve as
+/// it writes the block (2155 and 2178-2179) — so this is the re-arm, not
+/// the arm.
 fn capacity_for(pos: usize, need_sizes: bool) -> usize {
     let room = MAX_PAYLOAD.saturating_sub(pos);
     if need_sizes {

@@ -245,15 +245,26 @@ packets.Add(Send(Agent, "flags-masked", 0x10002,
 packets.Add(Send(Agent, "high-loc", 0,
     [Square(65280, 65280, 256, 256, 13, Zero, "Corner")]));
 
-// The payload cut. MAXPAYLOAD is 1200 (LLUDPServer.cs 239) and the capacity a
-// block has to fit in is that less the 31-byte header, less four more when the
-// Size block is written (LLClientView.cs 2155 and 2178-2179). A batch of ten
-// long-named regions passes it, so one SendMapBlock call becomes several
-// datagrams and the block that crossed starts the next one (2184-2219).
+// The payload cut. MAXPAYLOAD is 1200 (LLUDPServer.cs 239) and a datagram
+// arms at that less the 31-byte header; while the Size block is on, every
+// entry written takes its own four off the arm as it is written
+// (LLClientView.cs 2155 and 2178-2179), and a cut re-arms the carried entry's
+// four with the new datagram (2213-2216). A batch of ten long-named regions
+// passes it, so one SendMapBlock call becomes several datagrams and the block
+// that crossed starts the next one (2184-2219).
 packets.Add(Send(Agent, "split-long-names", 0, Batch(10, 200, -1)));
 // The same cut with the Size block on: every datagram writes the sizes of the
-// blocks it carries, and the capacity is four bytes lower.
+// blocks it carries, and every entry takes its own four off the capacity.
 packets.Add(Send(Agent, "split-with-sizes", 0, Batch(10, 200, 9)));
+// The per-entry reserve's own window: ten 84-character names, 113-byte blocks
+// with their terminators, and the Size block on. The pin cuts after nine,
+// 31 + 113k < 1169 - 4k failing at k = 10; a reserve taken once per datagram
+// fits all ten into one, 1202 bytes past MAXPAYLOAD.
+packets.Add(Send(Agent, "split-per-entry-reserve", 0, Batch(10, 84, 0)));
+// The second window: four 253-character names, 282-byte blocks, and the Size
+// block on. The pin cuts after three, 1159 not below 1153 at the fourth; a
+// once-per-datagram reserve fits all four.
+packets.Add(Send(Agent, "split-four-long", 0, Batch(4, 253, 0)));
 // A name at the field's bound, 255 bytes with its terminator (2167-2170), in a
 // batch that cuts.
 packets.Add(Send(Agent, "split-name-bound", 0, Batch(10, 255, -1)));

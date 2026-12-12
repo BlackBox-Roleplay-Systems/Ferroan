@@ -84,7 +84,7 @@ field the copy reads cannot be mistaken for a field the port invented.
   leaves the port at 0 and the row reads. A port may ignore those keys; it may
   not ignore the two above.
 
-`packets` — 24 `SendMapBlock` calls, each with the blocks it was given and the
+`packets` — 26 `SendMapBlock` calls, each with the blocks it was given and the
 datagrams that came back. `one-block` through `high-loc` cover the field order,
 the batch bound of ten (WorldMapModule.cs 1095-1099, so 9, 10 and 11 straddle
 it), the flag masking at 1084 and a cell at the top of the `u16` range. The
@@ -109,15 +109,20 @@ short enough that none of the three bounds has a capture, so:
 | `astral-fits` | 125 × U+00C9 + 🦊 + ` tail` | 254 bytes + terminator | a pair needs four bytes and 3029 reserves three, so at 250 it fits whole and the tail is not reached |
 | `astral-cut` | 126 × U+00C9 + 🦊 + ` tail` | 252 bytes + terminator | at 252 it does not fit, 3029 breaks, and the pair is dropped rather than written as a half |
 
-The last four are the payload cut. `LLUDPServer.MAXPAYLOAD` is 1200
-(LLUDPServer.cs 239) and the room a block has is that less the 31-byte header,
-less four more when the Size block is written (LLClientView.cs 2155 and
-2178-2179), so a batch of ten long-named regions crosses it:
+The last six are the payload cut and its controls. `LLUDPServer.MAXPAYLOAD` is
+1200 (LLUDPServer.cs 239): a datagram arms at that less the 31-byte header
+(LLClientView.cs 2155), and while the Size block is on every entry written
+takes its own four off that arm as it is written (2178-2179, the pin's own
+comment "2 shorts per entry"), so a batch of ten long-named regions crosses
+it, and a cut re-arms the carried entry's four with the next datagram
+(2213-2216):
 
 | case | blocks | datagrams | what it proves |
 | --- | --- | --- | --- |
 | `split-long-names` | 10 × 200-character names | 948, 719, 719 | four blocks, then three, then three; the block that crossed starts the next datagram |
-| `split-with-sizes` | the same with one region above 256 | 964, 731, 731 | every datagram writes the sizes of the blocks it carries, and the room is four bytes lower |
+| `split-with-sizes` | the same with one region above 256 | 964, 731, 731 | every datagram writes the sizes of the blocks it carries, and every entry takes its own four off the room |
+| `split-per-entry-reserve` | 10 × 84-character names — 113-byte blocks with their terminators — one region above 256 | 1085, 149 | the per-entry reserve's own window: the pin cuts after nine, the tenth block at 1161 against a room of 1129, where a reserve taken once per datagram fits all ten into one 1202-byte datagram, two bytes past MAXPAYLOAD |
+| `split-four-long` | 4 × 253-character names — 282-byte blocks — one region above 256 | 890, 318 | the second window: the pin cuts after three, the fourth at 1159 against 1153, where the once-per-datagram reserve fits all four |
 | `split-name-bound` | 10 × 255-character names | 1164, 881, 881 | the cut at the name field's own limit |
 | `mixed-sizes` | 10 short names, the last region 1024 × 512 | 442 | one size above 256 turns the Size block on for the whole batch, including the blocks before it, with no cut |
 
