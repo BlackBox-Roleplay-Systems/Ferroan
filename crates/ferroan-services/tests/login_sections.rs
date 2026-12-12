@@ -388,13 +388,13 @@ fn assemble_case(record: &Value, library: Option<&Library>) -> ReplySections {
 fn assemble_case_with(record: &Value, library: Option<&Library>, urls: [&str; 7]) -> ReplySections {
     // The three scalars below are the values every recorded case passes, and
     // they are the same three values `SetDefaultValues` leaves, which is why
-    // only `assemble_case_over` can tell the assignments at 820, 828 and 829
+    // only `assemble_case_over` can tell the assignments at 839, 847 and 848
     // from the defaults they leave behind.
     assemble_case_over(record, library, urls, "last", "0", 60)
 }
 
 /// The same case with the three scalars `assemble` copies from the inputs at
-/// 820 (`startLocation`), 828 (`classifiedFee`) and 829 (`maxAgentGroups`)
+/// 839 (`startLocation`), 847 (`classifiedFee`) and 848 (`maxAgentGroups`)
 /// taken from the caller rather than from the recording.
 fn assemble_case_over(
     record: &Value,
@@ -746,7 +746,7 @@ fn every_recorded_case_replays() {
             assert_eq!(got, want, "{case}: member {name}");
         }
         // Nothing here asserts that `sections.dst.value()` is "Y" or "N".
-        // `value` is `if self.flag { "Y" } else { "N" }` (response.rs 314–316),
+        // `value` is `if self.flag { "Y" } else { "N" }` (response.rs 317–319),
         // so such an assertion cannot fail whatever the switch does, and
         // comparing it with `fixed_dst` cannot either, "fixed" being neither
         // branch. The property is pinned where a mutation can reach it: for the
@@ -1531,7 +1531,7 @@ fn the_default_texts_are_the_pins() {
     // parameterless constructor built. Comparing it with the recording anchors
     // the constant against the pin's own bytes, and against nothing else: a
     // typo in the literal was green against every test in this file before this
-    // line existed, because `assemble` overwrites the field at 835 and no test
+    // line existed, because `assemble` overwrites the field at 838 and no test
     // reads the constant.
     assert_eq!(
         recorded.get("message"),
@@ -1597,7 +1597,7 @@ fn the_defaults_the_recording_does_not_carry() {
     assert_eq!(sections.ever_logged_in, "Y");
     // `classified_fee` and `max_agent_groups` are not asserted here either, for
     // the same reason and measured the same way: this case passes "0" and 60 and
-    // the defaults are "0" and 60, so dropping either assignment (828, 829)
+    // the defaults are "0" and 60, so dropping either assignment (847, 848)
     // leaves the section carrying the very text the recording carries. Both are
     // anchored against the pin's bytes by `every_recorded_case_replays` and read
     // from the caller by `the_three_scalars_are_the_inputs_and_not_the_defaults`.
@@ -1630,7 +1630,7 @@ fn the_defaults_the_recording_does_not_carry() {
     // 258's `Message = message;` is a third replacement of that kind and gets
     // no `assert_ne!` here, because the case recordings already carry the
     // answer: every one passes the caller's text and not the default, so an
-    // `assemble` that dropped the assignment at 835 leaves
+    // `assemble` that dropped the assignment at 838 leaves
     // `DEFAULT_WELCOME_MESSAGE` in the section and `every_recorded_case_replays`
     // fails on the `message` member. Measured, not argued — dropping the
     // assignment goes red in that one test and no other. The literal itself is
@@ -1683,13 +1683,13 @@ fn the_seven_urls_are_the_inputs_the_caller_passed() {
 }
 
 /// The three scalars every recorded case passes at the very value
-/// `SetDefaultValues` leaves: `startLocation` "last" (893) against the input's
-/// "last", `classifiedFee` "0" (924) and `maxAgentGroups` 60 (925). `assemble`
-/// copies all three from the inputs (820, 828, 829), and no recording can show
+/// `SetDefaultValues` leaves: `startLocation` "last" (912) against the input's
+/// "last", `classifiedFee` "0" (943) and `maxAgentGroups` 60 (944). `assemble`
+/// copies all three from the inputs (839, 847, 848), and no recording can show
 /// that it does — drop any one of the three assignments and the section still
 /// carries the text the recording carries, so the reply is byte-identical for
-/// every recorded input. That is measured rather than argued: dropping 820, 828
-/// and 829 one at a time each leaves every test in this file green, which
+/// every recorded input. That is measured rather than argued: dropping 839, 847
+/// and 848 one at a time each leaves every test in this file green, which
 /// [docs/found/Q36e.md](../../../docs/found/Q36e.md) records. Distinct inputs
 /// through the same path are the only thing that tells the three apart, and they
 /// are what this drives.
