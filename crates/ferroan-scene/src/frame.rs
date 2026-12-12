@@ -12858,6 +12858,10 @@ mod tests {
     /// test proves the handler passed the script's own arguments to the
     /// door. The drain stays empty — none of these tests posts.
     struct RefusingDoor {
+        /// The `enabled()` answer. The pin's second gate (15490) treats a
+        /// disabled module as the absent one, so false runs that branch
+        /// and the module is never asked to open a channel.
+        enabled_result: bool,
         open_result: Result<Uuid, DoorError>,
         send_result: Result<Uuid, DoorError>,
         reply_result: Result<ReplyOutcome, DoorError>,
@@ -12871,7 +12875,7 @@ mod tests {
 
     impl RemoteDataDoor for RefusingDoor {
         fn enabled(&self) -> bool {
-            true
+            self.enabled_result
         }
 
         fn outbound_allowed(&self, dest: &str) -> bool {
@@ -12967,6 +12971,7 @@ mod tests {
     #[test]
     fn a_remote_data_reply_with_a_key_the_door_refuses_parks_on_the_pin_s_sleep() {
         let door = Arc::new(RefusingDoor {
+            enabled_result: true,
             open_result: Ok(Uuid::nil()),
             send_result: Ok(Uuid::nil()),
             reply_result: Err(DoorError::BadKey),
@@ -13019,6 +13024,7 @@ mod tests {
     #[test]
     fn a_remote_data_close_with_a_key_the_door_refuses_parks_on_the_pin_s_sleep() {
         let door = Arc::new(RefusingDoor {
+            enabled_result: true,
             open_result: Ok(Uuid::nil()),
             send_result: Ok(Uuid::nil()),
             reply_result: Ok(ReplyOutcome::NotFound),
@@ -13070,6 +13076,7 @@ mod tests {
     fn a_remote_data_reply_refused_by_a_module_bound_stops_the_script() {
         let frame = TerrainFrame::start_without_map().unwrap();
         let door = Arc::new(RefusingDoor {
+            enabled_result: true,
             open_result: Ok(Uuid::nil()),
             send_result: Ok(Uuid::nil()),
             reply_result: Err(DoorError::Bound),
@@ -13104,6 +13111,7 @@ mod tests {
     fn a_remote_data_close_refused_by_a_module_bound_stops_the_script() {
         let frame = TerrainFrame::start_without_map().unwrap();
         let door = Arc::new(RefusingDoor {
+            enabled_result: true,
             open_result: Ok(Uuid::nil()),
             send_result: Ok(Uuid::nil()),
             reply_result: Ok(ReplyOutcome::NotFound),
@@ -13140,6 +13148,7 @@ mod tests {
     #[test]
     fn a_remote_data_send_refused_by_a_module_bound_stops_the_script() {
         let door = Arc::new(RefusingDoor {
+            enabled_result: true,
             open_result: Ok(Uuid::nil()),
             send_result: Err(DoorError::Bound),
             reply_result: Ok(ReplyOutcome::NotFound),
@@ -13213,6 +13222,7 @@ mod tests {
     #[test]
     fn a_remote_data_send_refused_by_the_precheck_never_reaches_the_module() {
         let door = Arc::new(RefusingDoor {
+            enabled_result: true,
             open_result: Ok(Uuid::nil()),
             send_result: Ok(Uuid::nil()),
             reply_result: Ok(ReplyOutcome::NotFound),
@@ -13283,6 +13293,7 @@ mod tests {
     #[test]
     fn an_open_the_door_refuses_answers_the_catch_and_posts_no_event() {
         let door = Arc::new(RefusingDoor {
+            enabled_result: true,
             open_result: Err(DoorError::Bound),
             send_result: Ok(Uuid::nil()),
             reply_result: Ok(ReplyOutcome::NotFound),
@@ -13333,6 +13344,60 @@ mod tests {
                     && call.ends_with(&format!(" {}", Uuid::nil()))
             }),
             "the door did not receive the calling script's item: {calls:?}"
+        );
+    }
+
+    /// The pin's second gate (15490): a disabled module is answered as the
+    /// absent one, so the body returns and the call's sleep signal is 0 rather
+    /// than 1 — the script does not park. The gate runs before the module
+    /// call, so the door is never asked to open a channel and nothing is
+    /// posted: the drive's says hold the entry say alone, which is also the
+    /// proof that no event went out. Deleting the gate parks the script one
+    /// second and records an `open` on the door, and this is the only test
+    /// that catches either.
+    #[test]
+    fn a_disabled_door_answers_the_open_without_the_sleep_and_without_the_call() {
+        let door = Arc::new(RefusingDoor {
+            enabled_result: false,
+            open_result: Ok(Uuid::nil()),
+            send_result: Ok(Uuid::nil()),
+            reply_result: Ok(ReplyOutcome::NotFound),
+            close_result: Ok(()),
+            allowed_result: true,
+            calls: Mutex::new(Vec::new()),
+        });
+        let (frame, item) = remote_data_door_frame();
+        frame
+            .set_remote_data_door(Some(Arc::clone(&door) as Arc<dyn RemoteDataDoor>))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let source = b"default {\n    state_entry() {\n        llSay(0, \"entered\");\n        llOpenRemoteDataChannel();\n    }\n    remote_data(integer event_type, key channel, key message_id, string sender, integer idata, string sdata) {\n        llSay(0, \"event\");\n    }\n}\n";
+        let started = frame
+            .start_region_script(item, source, true, Box::new(|_| {}), shipped_layout())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(
+            matches!(
+                started,
+                RegionScriptOutcome::Started {
+                    sleep,
+                    ref says,
+                    ..
+                } if sleep == 0.0
+                    && says
+                        == &vec![HostSay {
+                            channel: 0,
+                            message: b"entered".to_vec(),
+                        }]
+            ),
+            "the disabled door did not answer the open without the sleep: {started:?}"
+        );
+        let calls = door.calls.lock().unwrap();
+        assert!(
+            calls.is_empty(),
+            "the disabled door was asked to run a module call: {calls:?}"
         );
     }
 
