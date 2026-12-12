@@ -95,6 +95,8 @@ pub const IAR_LINK_BYTES: &str = "iar.link-bytes";
 pub const IAR_FETCH_BYTES: &str = "iar.fetch-bytes";
 /// The folders one client-update walk collects from the inventory service.
 pub const IAR_WALK_FOLDERS: &str = "iar.walk-folders";
+/// The items one client-update walk collects from the inventory service.
+pub const IAR_WALK_ITEMS: &str = "iar.walk-items";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";

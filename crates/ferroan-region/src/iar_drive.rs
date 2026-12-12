@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ferroan_client::CapsRegistry;
-use ferroan_diag::{IAR_WALK_FOLDERS, Kind, refuse};
+use ferroan_diag::{IAR_WALK_FOLDERS, IAR_WALK_ITEMS, Kind, refuse};
 use ferroan_scene::TerrainFrame;
 use ferroan_scene::iar::{
     FolderContents, IarFolderContents, LoadedNode, NodeKind, PushFolder, PushItem, folder_packets,
@@ -153,7 +153,9 @@ async fn push_folder_node(
             return false;
         }
     };
-    let mut tree = match fetch_tree(inventory, agent, node.id, MAX_WALK_FOLDERS).await {
+    let mut tree = match fetch_tree(inventory, agent, node.id, MAX_WALK_FOLDERS, MAX_WALK_ITEMS)
+        .await
+    {
         Ok(tree) => tree,
         Err(FetchTreeError::Service(error)) => {
             tracing::warn!(
@@ -167,6 +169,15 @@ async fn push_folder_node(
             // fails as the service failure does, without a partial walk.
             tracing::warn!(
                 "ferroan-region: the walk of loaded folder {id} of {agent} passed the folder ceiling and was not posted",
+                id = node.id
+            );
+            return false;
+        }
+        Err(FetchTreeError::TooManyItems) => {
+            // `refuse` has already reported `iar.walk-items`; the push
+            // fails as the folder ceiling's does, without a partial walk.
+            tracing::warn!(
+                "ferroan-region: the walk of loaded folder {id} of {agent} passed the item ceiling and was not posted",
                 id = node.id
             );
             return false;
@@ -189,14 +200,18 @@ async fn push_folder_node(
 /// collections up front because the walk is synchronous and the service is
 /// not. The packets do not depend on the read order, and the fetch covers
 /// exactly the folders the walk visits: every subfolder it discovers is one
-/// it fetches.
+/// it fetches. Both counts are bounded — the folder count and the item total
+/// the collected collections name — because the packets the walk builds from
+/// them accumulate in one `Vec` before the frame delivers them.
 async fn fetch_tree(
     inventory: &InventoryClient,
     agent: Uuid,
     root: Uuid,
     max_folders: usize,
+    max_items: usize,
 ) -> Result<WalkTree, FetchTreeError> {
     let mut contents: HashMap<Uuid, FolderContents> = HashMap::new();
+    let mut items = 0usize;
     let mut pending = vec![root];
     while let Some(folder) = pending.pop() {
         if contents.contains_key(&folder) {
@@ -213,7 +228,9 @@ async fn fetch_tree(
             return Err(FetchTreeError::Service(InventoryError::Reply));
         };
         pending.extend(collection.folders.iter().map(|sub| sub.id));
-        contents.insert(folder, folder_contents(&collection));
+        let mapped = folder_contents(&collection);
+        items = items.saturating_add(mapped.items.len());
+        contents.insert(folder, mapped);
         if contents.len() > max_folders {
             // The service is outside input: a chain of new folder ids could
             // go on forever, and the drive reads the whole tree before the
@@ -228,6 +245,22 @@ async fn fetch_tree(
             );
             return Err(FetchTreeError::TooManyFolders);
         }
+        if items > max_items {
+            // The item half of the same accumulation: this read's rows are
+            // bounded per reply by `inventory.reply`'s bytes and nowhere by
+            // a row count, and a walk collects up to `max_folders` replies,
+            // so the packet `Vec` the walk would build is unbounded without
+            // this ceiling. Past it the push fails as the folder ceiling's
+            // does, after the id reports once.
+            refuse(
+                IAR_WALK_ITEMS,
+                Kind::Hard,
+                max_items as u64,
+                items as u64,
+                "iar",
+            );
+            return Err(FetchTreeError::TooManyItems);
+        }
     }
     Ok(WalkTree { contents })
 }
@@ -238,6 +271,12 @@ async fn fetch_tree(
 /// `docs/LIMITS.md` (`iar.walk-folders`).
 const MAX_WALK_FOLDERS: usize = 65_536;
 
+/// The largest item count one walk collects: the same value as
+/// `iar.load-items`, the most items a single IAR load can place, so a walk
+/// of a legitimately loaded tree never reaches it. One row in
+/// `docs/LIMITS.md` (`iar.walk-items`).
+const MAX_WALK_ITEMS: usize = 65_536;
+
 /// Why a walk's collection fetch stopped.
 #[derive(Debug)]
 enum FetchTreeError {
@@ -245,6 +284,8 @@ enum FetchTreeError {
     Service(InventoryError),
     /// The service named more folders than the ceiling allows.
     TooManyFolders,
+    /// The collected collections named more items than the ceiling allows.
+    TooManyItems,
 }
 
 impl From<InventoryError> for FetchTreeError {
@@ -997,7 +1038,8 @@ mod tests {
     /// The collection ceiling: a service naming more folders than the
     /// ceiling allows fails the folder's push instead of fetching without
     /// end. The test injects a small ceiling; the drive's own call passes
-    /// [`MAX_WALK_FOLDERS`].
+    /// [`MAX_WALK_FOLDERS`] and [`MAX_WALK_ITEMS`], and the item half's
+    /// production wiring is pinned on the real path below.
     #[tokio::test]
     async fn a_service_naming_past_the_folder_ceiling_fails_the_walk() {
         // A chain of ten folders, each naming the next.
@@ -1047,18 +1089,305 @@ mod tests {
         let client = client(&base);
         let root = Uuid::from_u128(0x684_0000);
 
-        let tree = fetch_tree(&client, agent(), root, 2).await;
+        let tree = fetch_tree(&client, agent(), root, 2, MAX_WALK_ITEMS).await;
         assert!(
             matches!(tree, Err(FetchTreeError::TooManyFolders)),
             "a chain past the ceiling fails the walk instead of fetching it whole: {tree:?}"
         );
 
-        let tree = fetch_tree(&client, agent(), root, 99).await.unwrap();
+        let tree = fetch_tree(&client, agent(), root, 99, MAX_WALK_ITEMS)
+            .await
+            .unwrap();
         assert_eq!(
             tree.contents.len(),
             10,
             "under the ceiling the whole chain is collected"
         );
+    }
+
+    /// Serializes the two walk-ceiling tests' metrics reads: the refusal
+    /// counter is process-global, and each test asserts its own refusal's
+    /// delta, the way the inventory row-cap test guards its readout. An
+    /// async mutex, because the refusal it guards happens across awaits.
+    static WALK_ITEMS_METRICS: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+    /// The refusal counter for one limit id, read out of the metrics render.
+    fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// One served item for the walk-ceiling tests: the fields the read-back
+    /// maps, with distinct ids per slot.
+    fn walk_item(slot: u128) -> InvItem {
+        InvItem {
+            id: Uuid::from_u128(0x687_0000_0000 + slot),
+            asset_id: asset(slot),
+            folder: Uuid::nil(),
+            name: format!("WalkItem{slot}"),
+            description: String::new(),
+            asset_type: 1,
+            inv_type: 1,
+            current_permissions: 0x1000_0000 + slot as u32,
+            next_permissions: 0x2000_0000 + slot as u32,
+            everyone_permissions: 0x3000_0000 + slot as u32,
+            base_permissions: 0x4000_0000 + slot as u32,
+            group_permissions: 0x5000_0000 + slot as u32,
+            flags: 0x0020_0000 + slot as u32,
+            creator_id: Uuid::from_u128(0x683_9000 + slot).to_string(),
+            creator_data: String::new(),
+            owner: agent(),
+            group_id: Uuid::nil(),
+            group_owned: false,
+            sale_price: 0,
+            sale_type: 0,
+            creation_date: 1_700_000_000,
+        }
+    }
+
+    /// The item ceiling: a service whose collections name more items than
+    /// the ceiling allows fails the walk instead of building packets without
+    /// end. The test injects a small ceiling; the drive's own call passes
+    /// [`MAX_WALK_ITEMS`], which the real-path test below pins on the wire.
+    #[tokio::test]
+    async fn a_service_naming_past_the_item_ceiling_fails_the_walk() {
+        let _guard = WALK_ITEMS_METRICS.lock().await;
+        let count = || refuse_count(&ferroan_diag::metrics(), IAR_WALK_ITEMS);
+
+        // A chain of five folders, one item each.
+        let mut served = HashMap::new();
+        for step in 0..5u128 {
+            let id = Uuid::from_u128(0x686_0000 + step);
+            let parent = if step == 0 {
+                Uuid::nil()
+            } else {
+                Uuid::from_u128(0x686_0000 + step - 1)
+            };
+            let subfolders: Vec<InvFolder> = if step + 1 < 5 {
+                vec![InvFolder {
+                    id: Uuid::from_u128(0x686_0000 + step + 1),
+                    parent_id: id,
+                    name: format!("Chain{}", step + 1),
+                    type_code: -1,
+                    version: 0,
+                    owner: agent(),
+                }]
+            } else {
+                Vec::new()
+            };
+            served.insert(
+                id,
+                Served {
+                    folder: InvFolder {
+                        id,
+                        parent_id: parent,
+                        name: format!("Chain{step}"),
+                        type_code: -1,
+                        version: 0,
+                        owner: agent(),
+                    },
+                    items: vec![walk_item(step)],
+                    subfolders,
+                },
+            );
+        }
+        let mock = Arc::new(MockInventory {
+            served,
+            loose: None,
+            calls: Mutex::new(Vec::new()),
+            count: AtomicUsize::new(0),
+        });
+        let base = serve_mock(mock).await;
+        let client = client(&base);
+        let root = Uuid::from_u128(0x686_0000);
+
+        let before = count();
+        let tree = fetch_tree(&client, agent(), root, usize::MAX, 2).await;
+        assert!(
+            matches!(tree, Err(FetchTreeError::TooManyItems)),
+            "a walk past the item ceiling fails instead of collecting it whole: {tree:?}"
+        );
+        assert_eq!(
+            count(),
+            before + 1,
+            "the refusal reports `iar.walk-items` once"
+        );
+
+        let tree = fetch_tree(&client, agent(), root, usize::MAX, 99)
+            .await
+            .unwrap();
+        assert_eq!(
+            tree.contents.len(),
+            5,
+            "under the ceiling the whole chain is collected"
+        );
+    }
+
+    /// The production ceilings on the real path: the drive's own call passes
+    /// [`MAX_WALK_FOLDERS`] and [`MAX_WALK_ITEMS`], and a walk whose
+    /// collections name 66,000 items — under every per-reply bound, the 66
+    /// folders each well under `inventory.reply`'s 8 MiB — fails the push
+    /// the way the injected-ceiling test shows: no packets post, the refusal
+    /// reports once under `iar.walk-items`, and the drive stops before the
+    /// node after it, as a failed read does.
+    #[tokio::test]
+    async fn the_production_item_ceiling_refuses_the_walk_on_the_real_path() {
+        let _guard = WALK_ITEMS_METRICS.lock().await;
+        let count = || refuse_count(&ferroan_diag::metrics(), IAR_WALK_ITEMS);
+
+        // The root names 66 subfolders of 1,000 items each: 66,000 items,
+        // past the production 65,536 and under the folder ceiling.
+        let mut served = HashMap::new();
+        let subs: Vec<InvFolder> = (0..66u128)
+            .map(|step| InvFolder {
+                id: Uuid::from_u128(0x688_0000 + step),
+                parent_id: root(),
+                name: format!("Sub{step}"),
+                type_code: -1,
+                version: 0,
+                owner: agent(),
+            })
+            .collect();
+        served.insert(
+            root(),
+            Served {
+                folder: InvFolder {
+                    id: root(),
+                    parent_id: Uuid::nil(),
+                    name: "My Inventory".to_owned(),
+                    type_code: -1,
+                    version: 1,
+                    owner: agent(),
+                },
+                items: Vec::new(),
+                subfolders: subs,
+            },
+        );
+        for step in 0..66u128 {
+            let id = Uuid::from_u128(0x688_0000 + step);
+            served.insert(
+                id,
+                Served {
+                    folder: InvFolder {
+                        id,
+                        parent_id: root(),
+                        name: format!("Sub{step}"),
+                        type_code: -1,
+                        version: 0,
+                        owner: agent(),
+                    },
+                    items: (0..1000u128)
+                        .map(|slot| walk_item(step * 1000 + slot))
+                        .collect(),
+                    subfolders: Vec::new(),
+                },
+            );
+        }
+        // The node after the folder answers an item, so a drive that carried
+        // on would queue its event and the assertions below would see it.
+        let mut loose = walk_item(999_999);
+        loose.id = loose_item();
+        let mock = MockInventory {
+            served,
+            loose: Some(loose),
+            calls: Mutex::new(Vec::new()),
+            count: AtomicUsize::new(0),
+        };
+        let (harness, base) = harness_with(mock, true).await;
+        let inventory = client(&base);
+        let before = count();
+        update_client_with_loaded_nodes(
+            &harness.frame,
+            &harness.caps,
+            &inventory,
+            agent(),
+            &[
+                LoadedNode {
+                    id: root(),
+                    kind: NodeKind::Folder,
+                    name: "My Inventory".to_owned(),
+                },
+                LoadedNode {
+                    id: loose_item(),
+                    kind: NodeKind::Item,
+                    name: "LooseItem".to_owned(),
+                },
+            ],
+        )
+        .await;
+        harness.frame.frames().unwrap().wait().await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        let mut received = bulk_packets(&harness.feed);
+        while received.is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            received = bulk_packets(&harness.feed);
+        }
+        assert!(
+            received.is_empty(),
+            "the refused walk posted {} packets",
+            received.len()
+        );
+        assert!(
+            harness.caps.queued_events(agent()).unwrap().is_empty(),
+            "the queue holds the item after the refused folder"
+        );
+        let calls = harness.mock.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.starts_with("GETMULTIPLEFOLDERSCONTENT")),
+            "the walk was never read: {calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|call| call.starts_with("GETITEM")),
+            "the node after the refused folder was read: {calls:?}"
+        );
+        assert_eq!(
+            count(),
+            before + 1,
+            "the refusal reports `iar.walk-items` once on the production path"
+        );
+    }
+
+    /// The walk ceilings are the load caps' values: the LIMITS rows for
+    /// `iar.walk-folders` and `iar.walk-items` each name the most one IAR
+    /// load can place, and the production call in `push_folder_node` passes
+    /// these two constants. Reading the rows out of `docs/LIMITS.md` fails
+    /// an edit that moves a constant off the row the refusal reports, in
+    /// either direction.
+    #[test]
+    fn the_walk_ceiling_constants_match_their_rows() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/LIMITS.md");
+        let text =
+            std::fs::read_to_string(path).unwrap_or_else(|error| panic!("read {path}: {error}"));
+        for (id, constant) in [
+            ("iar.walk-folders", MAX_WALK_FOLDERS),
+            ("iar.walk-items", MAX_WALK_ITEMS),
+        ] {
+            let row = text
+                .lines()
+                .find(|line| line.starts_with(&format!("| `{id}`")))
+                .unwrap_or_else(|| panic!("docs/LIMITS.md has no {id} row"));
+            let value = row
+                .split('|')
+                .nth(2)
+                .unwrap_or_default()
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .replace(',', "");
+            let parsed = value.parse::<usize>().unwrap_or_else(|error| {
+                panic!("the {id} row's value {value:?} is not a number: {error}")
+            });
+            assert_eq!(
+                parsed, constant,
+                "the {id} row and the drive's constant disagree"
+            );
+        }
     }
 
     /// A collection that names a folder already read: the pin's native
