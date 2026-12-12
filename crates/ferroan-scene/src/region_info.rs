@@ -1291,6 +1291,75 @@ mod tests {
         assert_eq!(packet.region_info.sim_name, b"Bare\0");
     }
 
+    /// The stamp and id the pin's `stamps` section installs, the same two
+    /// figures `creation_replay.rs` carries as `CREATION_STAMP_SECONDS` and
+    /// `CREATION_STAMP_ID` from `Creation.cs`: 2026-01-01T13:05:09Z.
+    const STORED_STAMP_SECONDS: i32 = 1_767_272_709;
+    const STORED_STAMP_ID: &str = "00000000-0000-0000-0000-000005460546";
+
+    /// The stored row's stamp and id reach the three creation calls through
+    /// [`RegionInfoSettings::from_stored`], and a region with no row keeps the
+    /// epoch and the empty string.
+    ///
+    /// This is the half of the row's oracle the replay cannot carry. Its
+    /// `install_settings` writes the two fields on the model directly, so
+    /// deleting either copy in `from_stored` leaves every other test in the
+    /// workspace green while `osLoadedCreationDate`, `osLoadedCreationTime` and
+    /// `osLoadedCreationID` answer the epoch and the empty id on a region
+    /// loaded from MySQL or PostgreSQL — and both copies and both accessors are
+    /// this row's own, added by the commit that bound the four calls.
+    ///
+    /// The figures are literals and not `dotnet_long_date`'s own output, so the
+    /// assertion is not the implementation restated: `creation_replay.rs` 1002
+    /// and 1103 pin "Thursday, January 1, 2026" for this stamp and 1053 pins
+    /// the epoch's, and 1005 and 1056 pin the two times as a prefix, a
+    /// designator and one separator character between them. That separator is
+    /// U+202F, which `local_time.rs` 166 spells as `DESIGNATOR_SEP` and 1166
+    /// pins the byte for; a byte string literal cannot carry a unicode escape,
+    /// so the two times are compared as `&[u8]` against a `str`'s bytes.
+    #[test]
+    fn the_stored_row_carries_the_stamps_and_no_row_keeps_the_epoch() {
+        let settings = RegionSettings {
+            loaded_creation_datetime: STORED_STAMP_SECONDS,
+            loaded_creation_id: STORED_STAMP_ID.to_owned(),
+            ..settings_fixture()
+        };
+        let model = RegionInfoModel::new("Stored", "Basic", 40, 15_000, Some(&settings), None);
+        assert_eq!(
+            model.settings.loaded_creation_datetime,
+            STORED_STAMP_SECONDS,
+            "the stored stamp does not reach the model through from_stored"
+        );
+        assert_eq!(
+            model.settings.loaded_creation_id, STORED_STAMP_ID,
+            "the stored id does not reach the model through from_stored"
+        );
+        assert_eq!(
+            model.settings.loaded_creation_date(),
+            "Thursday, January 1, 2026".as_bytes(),
+            "osLoadedCreationDate is not the stored stamp's long date"
+        );
+        assert_eq!(
+            model.settings.loaded_creation_time(),
+            "1:05:09\u{202F}PM".as_bytes(),
+            "osLoadedCreationTime is not the stored stamp's long time"
+        );
+        // The row's other half, and the reading the pin gives a region with no
+        // stamp: the epoch in both renderings and the empty id, which is what
+        // the replay's 1970 case reads through the script.
+        let bare = RegionInfoModel::new("Bare", "Basic", 40, 15_000, None, None);
+        assert_eq!(bare.settings.loaded_creation_datetime, 0);
+        assert!(bare.settings.loaded_creation_id.is_empty());
+        assert_eq!(
+            bare.settings.loaded_creation_date(),
+            "Thursday, January 1, 1970".as_bytes()
+        );
+        assert_eq!(
+            bare.settings.loaded_creation_time(),
+            "12:00:00\u{202F}AM".as_bytes()
+        );
+    }
+
     fn settings_fixture() -> RegionSettings {
         use uuid::Uuid;
         RegionSettings {
