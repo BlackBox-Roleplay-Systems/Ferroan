@@ -128,3 +128,36 @@ fn the_slua_mode_functions_answer_the_same_values() {
     assert_eq!(message, "slua-ok", "the SLua-mode answers differ");
     worker.stop().unwrap();
 }
+
+/// The one call shape that proves the `DumpList2String` registration wins:
+/// the pin's body takes a null separator as `""` (`separator ??
+/// string.Empty`, 16439-16447) and the shim's replacement applies that
+/// rule, while the engine's own binding refuses the nil separator at its
+/// `luaL_checktype` on the second argument (lll.cpp 391-402). On a non-nil
+/// string separator the two bodies join the same element casts
+/// (docs/found/Q359.md records the reading), so without the registration
+/// this pcall fails and the script says the error line; with it, the join
+/// is the pin's empty separator's. The recording carries no nil-separator
+/// case — the LSL script's argument is a string literal throughout — so
+/// this SLua-mode test is the proof, not the fixture.
+#[test]
+fn the_replacement_answers_what_the_engine_raises_on() {
+    const SLUA: &[u8] = b"local ok, r = pcall(ll.DumpList2String, {\"a\", \"b\"}, nil)\n\
+        if ok and r == \"ab\" then\n\
+            ll.Say(0, \"nil-sep-ok\")\n\
+        else\n\
+            ll.Say(0, \"nil-sep-bad \" .. tostring(r))\n\
+        end";
+    let mut worker = ScriptThread::start().unwrap();
+    let (said, _) = worker
+        .run_script(SLUA, false)
+        .expect("the nil-separator script ran");
+    assert_eq!(said.channel, 0);
+    let message = String::from_utf8(said.message).unwrap();
+    assert_eq!(
+        message,
+        "nil-sep-ok",
+        "the nil separator did not take the pin's empty-string rule"
+    );
+    worker.stop().unwrap();
+}
