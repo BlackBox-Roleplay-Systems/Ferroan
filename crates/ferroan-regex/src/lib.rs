@@ -59,9 +59,9 @@ mod tree;
 use parse::Parser;
 
 pub use r#match::{
-    Capture, MatchBound, MatchClock, MatchError, PreparedMatch, captures,
-    captures_timeout, first_match_timeout, is_match_bounded, is_match_timeout,
-    match_count, prepare_match, prepare_match_with,
+    Capture, MatchBound, MatchClock, MatchError, PreparedMatch, captures, captures_timeout,
+    first_match_timeout, is_match_bounded, is_match_timeout, match_count, prepare_match,
+    prepare_match_with,
 };
 pub use parse::escape;
 pub use replace::{replace, replace_timeout};
