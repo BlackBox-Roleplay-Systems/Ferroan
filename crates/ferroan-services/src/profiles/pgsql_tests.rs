@@ -1492,6 +1492,7 @@ async fn profiles_pgsql_cross_read() {
     let before = counts(&raw).await;
 
     write_parity(&oracle, &raw).await;
+    the_profile_updates_land(&oracle, &raw).await;
     the_deletes(&oracle, &raw).await;
     direction_one(&oracle, &raw).await;
     direction_two(&oracle, &raw).await;
@@ -1595,6 +1596,163 @@ async fn write_parity(oracle: &str, raw: &sqlx::postgres::PgPool) {
         Some(0),
         "the two profile UPDATEs stored nothing, as they answer true over"
     );
+}
+
+/// The two profile UPDATEs over a row that is there.
+///
+/// `UpdateAvatarProperties` (709-724) stores `profileURL`, `profileImage`,
+/// `profileAboutText`, `profileFirstImage` and `profileFirstText`, and
+/// `UpdateAvatarInterests` (752-767) stores `profileWantToMask`,
+/// `profileWantToText`, `profileSkillsMask`, `profileSkillsText` and
+/// `profileLanguages`, both `UPDATE userprofile SET … WHERE "useruuid"=:uuid`.
+/// Every other phase runs them over an empty `userprofile` table — the row is
+/// created afterwards by `GetAvatarProperties`' miss path, and `write_parity`
+/// asserts the table is still empty after the script — so both answer true over
+/// no row and ten of the eleven columns the read answers have no evidence behind
+/// them: a write that stored the wrong column, or none at all, would answer true
+/// and dump an empty table exactly as these do.
+///
+/// This phase seeds the row with values neither write will keep, runs each side's
+/// two writes over it, asserts the ten cells Npgsql's dump shows are the ones the
+/// write was given with the CLR type beside them, and compares the two sides'
+/// dumps cell for cell. It is the shape `the_stored_email_lower_cased` uses for
+/// `usersettings`: the plugin writes and is dumped, then the cleanup and the
+/// re-seed make this store's write meet the same state, and the two dumps are
+/// compared.
+async fn the_profile_updates_land(oracle: &str, raw: &sqlx::postgres::PgPool) {
+    let body = json!({ "properties": properties_json(), "interests": interests_json() });
+
+    // The plugin writes over the seeded row, and Npgsql dumps what it left.
+    cleanup(raw).await;
+    seed_profile_for_the_updates(raw, C).await;
+    let plugin = pin(oracle, "store", &body);
+    assert_eq!(
+        plugin["properties_updated"],
+        json!(true),
+        "the properties write over a row that is there answers true"
+    );
+    assert_eq!(
+        plugin["interests_updated"],
+        json!(true),
+        "and so does the interests write over the row the first one left"
+    );
+    assert_eq!(plugin["result"], json!(""), "and neither writes a message");
+    let dump = pin(oracle, "dump", &owned_body());
+    assert_profile_updates_landed(&dump, "the plugin's");
+
+    // This store writes the same row from the same seeded state and Npgsql dumps
+    // both, and the cleanup and the re-seed between them are what make the two
+    // dumps comparable.
+    cleanup(raw).await;
+    seed_profile_for_the_updates(raw, C).await;
+    let store = open_store().await;
+    let rust = profile_updates(&store).await;
+    store.close().await;
+    assert_eq!(
+        rust,
+        json!({ "properties_updated": true, "interests_updated": true }),
+        "and this store answers the same two trues over the same seeded row"
+    );
+    let rust_dump = pin(oracle, "dump", &owned_body());
+    assert_profile_updates_landed(&rust_dump, "the rust write");
+    assert_same_dump(&rust_dump, &dump, "the two profile UPDATEs");
+
+    cleanup(raw).await;
+}
+
+/// The two profile UPDATEs alone, in the order `Store.Write` runs them.
+async fn profile_updates(store: &ProfilesStore) -> Value {
+    let properties_updated = store.update_avatar_properties(&properties()).await.unwrap();
+    let interests_updated = store.update_avatar_interests(&interests()).await.unwrap();
+    json!({
+        "properties_updated": properties_updated,
+        "interests_updated": interests_updated,
+    })
+}
+
+/// One `userprofile` row whose ten written columns each hold a value the writes
+/// will not. [`seed_profile`] does not serve here: its fixed values are the ones
+/// `properties_json()` and `interests_json()` carry, so a dump taken after the
+/// writes could not tell a write that landed from one that stored nothing.
+/// `profileImage` and `profileFirstImage` are seeded swapped against the write's
+/// pair for the same reason, and `profilePartner` — the one column neither write
+/// names — keeps a value the dump can show standing.
+async fn seed_profile_for_the_updates(raw: &sqlx::postgres::PgPool, user: &str) {
+    seed(
+        raw,
+        "INSERT INTO userprofile (useruuid, \"profilePartner\", \"profileAllowPublish\",          \"profileMaturePublish\", \"profileURL\", \"profileWantToMask\", \"profileWantToText\",          \"profileSkillsMask\", \"profileSkillsText\", \"profileLanguages\", \"profileImage\",          \"profileAboutText\", \"profileFirstImage\", \"profileFirstText\") \
+         VALUES ($1::uuid, $2::uuid, false, false, $3, 11, $4, 13, $5, $6, $7::uuid, $8, \
+         $9::uuid, $10)",
+        &[
+            user,
+            ZERO_UUID,
+            "http://seeded.invalid",
+            "seeded want",
+            "seeded skills",
+            "xx",
+            SNAPSHOT,
+            "seeded about",
+            IMAGE,
+            "seeded first life",
+        ],
+    )
+    .await;
+}
+
+/// The ten cells the two UPDATEs store, each asserted against the value the write
+/// was given and not against the seed it overwrote, with the CLR type beside the
+/// two the plugin's hard casts decide.
+fn assert_profile_updates_landed(dump: &Value, who: &str) {
+    let row = dump_row(dump, "userprofile", "useruuid", C);
+    for (column, expected) in [
+        ("profileURL", "http://example.invalid"),
+        ("profileImage", IMAGE),
+        ("profileAboutText", "about"),
+        ("profileFirstImage", SNAPSHOT),
+        ("profileFirstText", "first life"),
+        ("profileWantToMask", "7"),
+        ("profileWantToText", "want"),
+        ("profileSkillsMask", "3"),
+        ("profileSkillsText", "skills"),
+        ("profileLanguages", "en"),
+    ] {
+        assert_eq!(
+            cell_rendered(&row[column]),
+            expected,
+            "{who}: {column} holds what the write was given, not the seeded value"
+        );
+    }
+    assert_eq!(
+        cell_rendered(&row["profilePartner"]),
+        ZERO_UUID,
+        "{who}: profilePartner is the one column neither UPDATE names, so the \
+         seeded value stands"
+    );
+    assert_eq!(
+        cell_clr(dump, "userprofile", "useruuid", C, "profileWantToMask"),
+        "System.Int32",
+        "{who}: the masks arrive as Int32, which the read's casts at 615 and 617 take"
+    );
+    assert_eq!(
+        cell_clr(dump, "userprofile", "useruuid", C, "profileImage"),
+        "System.Guid",
+        "{who}: the uuid columns arrive as Guids, which DBGuid.FromDB takes"
+    );
+}
+
+/// A dumped cell as the text it renders to, whatever class the driver
+/// materialised it as: a JSON string is itself, an object carries its `$text`,
+/// and a number or a boolean is its own spelling.
+fn cell_rendered(cell: &Value) -> String {
+    match cell {
+        Value::String(text) => text.clone(),
+        Value::Object(object) => object
+            .get("$text")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| panic!("the dumped cell carries no $text: {cell}")),
+        other => other.to_string(),
+    }
 }
 
 /// Both deletes name a row the script never wrote, so each answers true over no
