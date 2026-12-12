@@ -15,7 +15,7 @@
 // argument through `ConvToString`, 53-58), so the shim renders the engine's
 // key to that text and the frame parses it with the pin's own `UUID.TryParse`
 // (`ferroan_scripting::parse_openmetaverse_uuid`, the port `ossl_gate.rs`
-// 768-809 carries and tests). The task inventory is the script's own prim's
+// 768-814 carries and tests). The task inventory is the script's own prim's
 // (P2.4a2). The frame thread answers this call (D39).
 //
 // A fragment of the shim's one translation unit, not a standalone source: the

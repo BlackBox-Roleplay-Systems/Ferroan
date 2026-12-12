@@ -376,7 +376,7 @@ fn pin_uuid_text(id: Uuid) -> String {
 }
 
 /// The zero key's text: what the pin answers when there is no such item, or
-/// the item is not full-permission (`LSLSystemAPI.cs` 14233 and 14239).
+/// the item is not full-permission (`LSLSystemAPI.cs` 14232 and 14239).
 fn zero_key_text() -> String {
     pin_uuid_text(Uuid::nil())
 }

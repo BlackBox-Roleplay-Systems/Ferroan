@@ -489,10 +489,13 @@ const NAMES_GONE: u128 = 0xdead;
 /// The pin's null-host rule (D181) for all six, which no recording can carry:
 /// a scene call whose part is gone answers what the pin's null host answers —
 /// the zero key for the two key getters, the empty text for the two text
-/// getters and the empty list for the two list getters
-/// (`LSLSystemAPI.cs` 14233, 14239, 14245, 14248, 14251 and 14260). The
-/// harness cannot drive it: a part derezzed before its script rezzes never runs
-/// the script at all. The frame-level proof is the call itself, on the frame's
+/// getters and the empty list for the two list getters. The line each one
+/// answers from is `LSLSystemAPI.cs` 14232 (`item == null`, reached because
+/// `OsslItemByNameOrId` answers null for a null part at 13953), 14239, 14245,
+/// 14248, 14253 and 14262 — the last two the explicit
+/// `if (m_host == null) return ret;` of the two list getters. The harness
+/// cannot drive it: a part derezzed before its script rezzes never runs the
+/// script at all. The frame-level proof is the call itself, on the frame's
 /// request channel, with an owner no stored part carries — and with the live
 /// prim's own rows untouched beside it, so a handler that answered from the
 /// wrong part fails here too.
