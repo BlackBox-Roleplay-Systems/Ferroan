@@ -4617,6 +4617,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.lane_parked, "the lane call did not park the script");
@@ -4707,6 +4708,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         // Wait until a worker is inside the body, so the stop below waits for
@@ -4806,6 +4808,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     true,
                     collect(),
                     test_routing(),
+                    None,
                 )
                 .unwrap();
         }
@@ -4884,6 +4887,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         // A refused answer faults the session instead of resuming the handler,
@@ -5052,6 +5056,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         let until = Instant::now() + NOTE_WAIT;
@@ -5135,6 +5140,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         let says = collect_says(&notes, 3);
@@ -5217,6 +5223,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.lane_parked, "the lane call did not park the script");
@@ -5343,6 +5350,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         let says = collect_says(&notes, 4);
@@ -5425,6 +5433,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         // The published cap, not the constant under test: the same shape as the
@@ -5535,6 +5544,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         // The published cap, not the constant under test, as the count cap's
@@ -5656,6 +5666,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         // The published cap, not the constant under test, as the other two
@@ -5758,6 +5769,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         let mut expected = vec![say(0, b"done")];
@@ -5809,6 +5821,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     true,
                     sink,
                     test_routing(),
+                    None,
                 )
                 .expect_err("a call with no registered body must fault the session");
             match &error {
@@ -5950,6 +5963,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     true,
                     sink,
                     test_routing(),
+                    None,
                 )
                 .expect("the parked start opens");
         }
