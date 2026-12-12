@@ -182,8 +182,8 @@
 //!
 //! `groups service-generate` and `groups service-verify` run the pinned
 //! `GroupsServicePostHandler` behind a loopback listener and record or check
-//! the 218 `POST /groups` steps — the nine reads and the 134 write and
-//! readback steps, 130 of them carrying the dump of the eight
+//! the 220 `POST /groups` steps — the nine reads and the 136 write and
+//! readback steps, 132 of them carrying the dump of the eight
 //! `os_groups_Store` tables the step left — and the three `GETMEMBERSHIP`
 //! bodies `fixtures/group-memberships` holds. Neither starts the live harness.
 //!

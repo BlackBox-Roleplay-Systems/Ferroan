@@ -482,11 +482,9 @@ fn normalize_stamp_element(
 /// run's own reply and store the way the oracle's `DiscoverRandoms` does: the
 /// reply's `GroupID` and `OwnerRoleID` elements and the one role of the new
 /// group that is neither. A refused add answers no record and discovers
-/// nothing.
+/// nothing. Every successful add discovers its own three; a second group's
+/// ids carry the numeric suffix the same way, as the oracle's comment names.
 async fn discover_randoms(pool: &Pool, text: &str, state: &mut RunState) {
-    if !state.randoms.is_empty() {
-        return;
-    }
     let Some(group_id) = element(text, "GroupID") else {
         return;
     };
@@ -584,8 +582,8 @@ async fn sqlite_groups_http_matches_pin10() {
     let replayed = replay(&http, &pool, FIXTURE).await;
     // A fixture whose steps silently stopped matching would still pass, and a
     // floor left at the read half's count would pass a regenerated file that
-    // dropped the write half with it. The fixture holds 218 steps at this tip,
-    // 84 reads and 134 write and readback steps, so the floor sits just under
+    // dropped the write half with it. The fixture holds 220 steps at this tip,
+    // 84 reads and 136 write and readback steps, so the floor sits just under
     // the whole: a regeneration that loses the writes goes red here, and one
     // that grows the file cannot lower it.
     assert!(replayed >= 200, "only {replayed} steps replayed");

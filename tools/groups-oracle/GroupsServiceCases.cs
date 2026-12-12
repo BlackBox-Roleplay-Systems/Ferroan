@@ -651,6 +651,18 @@ static class GroupsServiceCases
         ("putgroup update enrollment only", "METHOD=PUTGROUP&OP=UPDATE&RequestingAgentID=" + PlainMember
             + "&GroupID=" + East + "&Charter=hacked&ShownInList=True&InsigniaID=" + InsigniaTwo
             + "&MembershipFee=999&OpenEnrollment=True&AllowPublish=False&MaturePublish=False", true),
+        // The record's field defaults (GroupData.cs 37-38, 43; the parse
+        // overwrites a flag only when the key is present, GroupsExtendedData.cs
+        // 140, 167, 173): an ADD and an UPDATE that carry no flag key store
+        // the C# defaults — the three flags 1, ShowInList 0 — and the record
+        // read back on the success path answers them. The second group the ADD
+        // draws is discovered as `<group2>` and friends.
+        ("putgroup add defaults", "METHOD=PUTGROUP&OP=ADD&RequestingAgentID=" + Owner
+            + "&GroupName=Defaults%20Group&Charter=No%20flag%20keys&InsigniaID=" + Insignia
+            + "&MembershipFee=0&FounderID=" + Owner, true),
+        ("putgroup update defaults", "METHOD=PUTGROUP&OP=UPDATE&RequestingAgentID=" + Owner
+            + "&GroupID=" + East + "&Charter=East%20charter%20v3&InsigniaID=" + Insignia
+            + "&MembershipFee=500", true),
         // REMOVEAGENTFROMGROUP (367-387): the self leave, the owner's eject of
         // a member in no role but Everyone's peer, and the refusal the
         // power-less ejector earns.
@@ -1192,11 +1204,12 @@ static class GroupsServiceCases
     /// of the new group that is neither — and every occurrence becomes the
     /// placeholder, so the recorded reply and dump carry neither run's
     /// randomness. A refused add answers no record and discovers nothing.
+    /// Every successful add discovers its own three; a second group's ids
+    /// carry the numeric suffix the same way (`<group2>`, `<owner-role2>`,
+    /// `<officers2>`), which no recorded body names.
     /// </summary>
     static void DiscoverRandoms(string ado, string replyText, RunState state)
     {
-        if (state.Randoms.Count > 0)
-            return;
         string groupId = Element(replyText, "GroupID");
         string ownerRoleId = Element(replyText, "OwnerRoleID");
         if (groupId.Length == 0 || ownerRoleId.Length == 0)
