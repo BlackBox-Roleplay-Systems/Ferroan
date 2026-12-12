@@ -94,7 +94,7 @@ default
         llSay(0, "details_click_action " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000001111", [OBJECT_CLICK_ACTION])));
         llSay(0, "details_unknown_code " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000001111", [9999])));
         llSay(0, "details_order " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000001111", [OBJECT_CREATOR, OBJECT_NAME, OBJECT_DESC])));
-        llSay(0, "details_coercion " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000001111", [1.0, "2", <1,2,3>, 4.5, 100000000000.0, OBJECT_NAME])));
+        llSay(0, "details_coercion " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000001111", [1.0, "2", <1,2,3>, 4.5, 1.5, 100000000000.0, OBJECT_NAME])));
         llSay(0, "details_missing_key " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000009999", [OBJECT_NAME])));
         llSay(0, "details_unparseable_key " + LD(llGetObjectDetails((key)"not-a-key", [OBJECT_NAME])));
         llSay(0, "details_zero_key " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000000000", [OBJECT_NAME])));

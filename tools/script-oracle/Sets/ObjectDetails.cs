@@ -189,14 +189,17 @@ internal static partial class Program
             "LD(llGetObjectDetails(" + ObjectKey + ", [OBJECT_CREATOR, OBJECT_NAME, OBJECT_DESC]))"),
         // Convert.ToInt32 (LSLSystemAPI.cs 11440): a float rounds to even, a
         // text parses, a vector and an out-of-range float both throw and are
-        // skipped without an answer, so six parameters answer four. 1.0 and
+        // skipped without an answer, so seven parameters answer five. 1.0 and
         // OBJECT_NAME are both code 1, "2" is OBJECT_DESC and 4.5 rounds to 4,
-        // OBJECT_ROT.
+        // OBJECT_ROT. The two fractions each rule out one wrong rule: half-up
+        // would answer 5 for 4.5, and a truncating cast would answer 1 for
+        // 1.5 — .NET's Convert.ToInt32 answers 2 — so the recording pins the
+        // rounding from both sides and not only from the tie.
         (
             "details_coercion",
             "LD(llGetObjectDetails("
                 + ObjectKey
-                + ", [1.0, \"2\", <1,2,3>, 4.5, 100000000000.0, OBJECT_NAME]))"),
+                + ", [1.0, \"2\", <1,2,3>, 4.5, 1.5, 100000000000.0, OBJECT_NAME]))"),
         // The keys that answer the empty list.
         ("details_missing_key", "LD(llGetObjectDetails(" + MissingKey + ", [OBJECT_NAME]))"),
         (
