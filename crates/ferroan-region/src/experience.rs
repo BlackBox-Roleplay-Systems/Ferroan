@@ -2167,6 +2167,12 @@ mod tests {
         )
         .await
         .unwrap();
+        // The rule for a pool handed to a store: the closer is taken before
+        // the store takes the pool, and the pool is closed through it at the
+        // end — dropping the pool is not enough, the file can stay open after
+        // the drop (docs/TESTING.md), and this pool's connect is eager, so
+        // the SQLite file is open from here until the close.
+        let closer = pool.closer();
         let client = ExperienceClient {
             source: Some(Source::Local(Local {
                 service: Arc::new(ExperienceService::new(ExperienceStore::new(pool))),
@@ -2218,6 +2224,11 @@ mod tests {
             "the remote connector folds the same failure into false"
         );
         task.abort();
-        drop(dir);
+        // Close the pool before the folder goes: a file still open makes the
+        // guard's removal warn on stderr instead of failing, which a passing
+        // test's captured output hides and the folder leaks. The assert turns
+        // a leftover into the failure, with its path.
+        closer.close().await;
+        dir.assert_removed();
     }
 }
