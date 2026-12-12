@@ -202,13 +202,20 @@ static class ReplyCases
 
             // The two padding characters the XML 1.0 `Char` production allows and
             // a trim might be tempted to fold: U+200B ZERO WIDTH SPACE and U+FEFF
-            // ZERO WIDTH NO-BREAK SPACE, both legal in [#x20-#xD7FF] and
-            // [#xE000-#xFFFD] and so both reaching 83, where `bool.Parse` throws
-            // `FormatException` because `char.IsWhiteSpace` calls either False
-            // (`fixtures/experience/whitespace.json` records the answer). The
-            // case is the end-to-end half of that record: the reader accepts the
-            // document, the connector throws, and the throw is the pin's and not
-            // the harness's, which `threw_type` keeps separate.
+            // ZERO WIDTH NO-BREAK SPACE. Each is inside one of the production's
+            // two BMP character ranges and outside the other, and the ranges are
+            // easy to miscompare, so the bounds are written out: U+200B is 8203,
+            // inside [#x20-#xD7FF] (32..55295); U+FEFF is 65279, inside
+            // [#xE000-#xFFFD] (57344..65533), below that range's upper bound by
+            // 254. The production's remaining characters are #x9, #xA, #xD and
+            // the supplementary planes, and the two it stops short of near here
+            // are U+FFFE and U+FFFF. Both characters are therefore legal document
+            // characters, the reader accepts them, and each reaches 83, where
+            // `bool.Parse` throws `FormatException` because `char.IsWhiteSpace`
+            // calls either False (`fixtures/experience/whitespace.json` records
+            // the answer). The case is the end-to-end half of that record: the
+            // reader accepts the document, the connector throws, and the throw is
+            // the pin's and not the harness's, which `threw_type` keeps separate.
             Case("permissions zero width bool", "getpermissions", AgentInput(AgentA),
                 Document(("uuid_0", First), ("perm_0", Control(0x200b) + "True" + Control(0x200b))),
                 () => connector.FetchExperiencePermissions(Uuid(AgentA)));
