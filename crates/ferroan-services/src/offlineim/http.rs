@@ -231,10 +231,15 @@ fn bool_text(value: bool) -> String {
 /// `a3596616c1`). `UUID.TryParse` carries that test in both of its branches
 /// (878 and 1008), and it is the parser the SQLite cell reader runs, which is
 /// why `store::try_parse_cell` refuses what this accepts. Two readings of one
-/// principal therefore differ, and `fixtures/offlineim/service.json` records
-/// each: `get principal with a trailing tail` and
-/// `get plain principal with a trailing tail` are the constructor's, and
-/// `the_store_reads_the_identifier_grammar_the_pin_records` is `TryParse`'s.
+/// principal therefore differ, and each is recorded: the constructor's are the
+/// two steps `get principal with a trailing tail` and
+/// `get plain principal with a trailing tail` in
+/// `fixtures/offlineim/service.json`, and the store side's is
+/// `row_cells_match_the_capture`, which replays the 35 verdicts
+/// `fixtures/offlineim/row-cells.json` captured from both pinned readers — 22
+/// SQLite, 7 MySQL storable and 6 the MySQL column refuses — while
+/// `cross_row_cells` replays the same capture against the plugins on the live
+/// backends.
 ///
 /// A failure is the `FormatException` the handler's catch answers with the
 /// failure result.
