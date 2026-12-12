@@ -9773,7 +9773,7 @@ impl Scene {
                 // f64 carries the f32 exactly, so the range test is the one
                 // .NET's makes; NaN and both infinities fall out of it.
                 let rounded = f64::from(*value).round_ties_even();
-                if !(rounded >= -2147483648.0 && rounded <= 2147483647.0) {
+                if !(-2147483648.0..=2147483647.0).contains(&rounded) {
                     return None;
                 }
                 Some(rounded as i32)
@@ -10116,13 +10116,11 @@ impl Scene {
         // bytes where the pin answers `00000000-…`; the recording's
         // `details_owner` is the first case that tells the two apart.
         let text = |value: Uuid| ListValue::Text(value.to_string().into_bytes());
-        let visual = self.presence_look(agent).and_then(|look| {
+        let visual = self.presence_look(agent).map(|look| {
             let params = &look.visual_params;
-            Some(
-                params
-                    .get(Self::VP_SHAPE_MALE)
-                    .is_some_and(|slot| *slot != 0),
-            )
+            params
+                .get(Self::VP_SHAPE_MALE)
+                .is_some_and(|slot| *slot != 0)
         });
         let attachments: Vec<ObjectPart> = self
             .attachments_of(agent)

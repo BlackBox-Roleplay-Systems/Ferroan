@@ -1041,7 +1041,7 @@ fn a_gone_part_answers_the_pins_null_host_on_all_five() {
             &frame,
             SceneCall {
                 func: SCENE_GET_GEOMETRIC_CENTER,
-                owner: owner.clone(),
+                owner,
                 args: SceneArgs::default(),
             },
         );
@@ -1055,7 +1055,7 @@ fn a_gone_part_answers_the_pins_null_host_on_all_five() {
             &frame,
             SceneCall {
                 func: SCENE_GET_OBJECT_DETAILS,
-                owner: owner.clone(),
+                owner,
                 args: SceneArgs {
                     texts: vec![unknown_key.clone()],
                     lists: vec![vec![ListValue::Int(1)]],
@@ -1073,7 +1073,7 @@ fn a_gone_part_answers_the_pins_null_host_on_all_five() {
             &frame,
             SceneCall {
                 func: SCENE_GET_OBJECT_PERM_MASK,
-                owner: owner.clone(),
+                owner,
                 args: SceneArgs {
                     ints: vec![1],
                     ..SceneArgs::default()
