@@ -205,6 +205,26 @@ internal static partial class Program
         ("perlin_sixteen_octaves", "F(osPerlinNoise2D(0.5,0.5,16,0.5))"),
         ("perlin_thirty_two_octaves", "F(osPerlinNoise2D(0.5,0.5,32,0.5))"),
         ("perlin_at_the_cap", "F(osPerlinNoise2D(0.5,0.5,1024,0.5))"),
+        // The boundary cells of the noise chain (Q345, first-pass review).
+        // `SmoothedNoise1`'s ±1 is double arithmetic on the widened cell
+        // (TerrainUtil.cs 78-84) and `Noise`'s `(int)` casts saturate the
+        // result (71-76), while `InterpolatedNoise`'s own `integer_X + 1`
+        // (101-102) is the int sum that wraps. A cell at either end of the
+        // int range tells the two rules apart: at x = y = 1.0 the cell
+        // reaches 2147483647 at octave 31, where `x * 2^31` saturates, and at
+        // 33 octaves octave 32's saturated coordinate leaves a "fractional"
+        // part of 2147483649 that `Interpolate` carries through twice, so one
+        // differing neighbour cell answers of order 10^9 apart. x = -1.0 walks
+        // the same path at `int.MinValue`, reached exactly at octave 31 and
+        // saturated at 32, whose -1 neighbour the pin saturates back to it.
+        // At 32 octaves with persistence 0.5 the boundary octave's amplitude
+        // is 2^-31 and the two rules still agree in the float, so the
+        // unit-amplitude case at 32 octaves puts that octave's amplitude at 1
+        // with both fractions exactly 1, where its term is the smoothed cell
+        // `SmoothedNoise1(int.MinValue, int.MinValue)` itself.
+        ("perlin_boundary_upper", "F(osPerlinNoise2D(1.0,1.0,33,0.5))"),
+        ("perlin_boundary_lower", "F(osPerlinNoise2D(-1.0,1.0,33,0.5))"),
+        ("perlin_boundary_unit_amplitude", "F(osPerlinNoise2D(1.0,1.0,32,1.0))"),
         // osUnixTimeToTimestamp (12568-12570, Util.cs 185-186 and 1170-1172)
         ("timestamp_epoch", "osUnixTimeToTimestamp(0)"),
         ("timestamp_neg_one", "osUnixTimeToTimestamp(-1)"),

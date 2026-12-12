@@ -143,6 +143,9 @@ default
         llSay(0, "perlin_sixteen_octaves " + F(osPerlinNoise2D(0.5,0.5,16,0.5)));
         llSay(0, "perlin_thirty_two_octaves " + F(osPerlinNoise2D(0.5,0.5,32,0.5)));
         llSay(0, "perlin_at_the_cap " + F(osPerlinNoise2D(0.5,0.5,1024,0.5)));
+        llSay(0, "perlin_boundary_upper " + F(osPerlinNoise2D(1.0,1.0,33,0.5)));
+        llSay(0, "perlin_boundary_lower " + F(osPerlinNoise2D(-1.0,1.0,33,0.5)));
+        llSay(0, "perlin_boundary_unit_amplitude " + F(osPerlinNoise2D(1.0,1.0,32,1.0)));
         llSay(0, "timestamp_epoch " + osUnixTimeToTimestamp(0));
         llSay(0, "timestamp_neg_one " + osUnixTimeToTimestamp(-1));
         llSay(0, "timestamp_day " + osUnixTimeToTimestamp(86400));
