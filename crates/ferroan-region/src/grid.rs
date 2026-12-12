@@ -1925,7 +1925,11 @@ mod tests {
     /// `regionMapTexture` and `urn:uuid:` `parcelMapTexture` rows are the other
     /// half and do not throw: `UUID.TryParse` (388, 391) leaves the image at
     /// zero, so a reader that took either spelling would copy an id the pin
-    /// never read into the block's map-image field.
+    /// never read into the block's map-image field. `tailed-uuid` is the
+    /// constructor's other face and the one row that tells it apart from
+    /// `TryParse`: a valid id followed by a tail is constructed, the tail
+    /// ignored and the region read back as the leading id, where `TryParse`'s
+    /// whole-text acceptance would refuse the same cell and empty the range.
     #[test]
     fn a_recorded_key_set_reads_the_row_the_pin_read() {
         let fixture: serde_json::Value =
@@ -1976,7 +1980,7 @@ mod tests {
             );
             read += 1;
         }
-        assert!(read >= 21, "only {read} key sets read");
+        assert!(read >= 22, "only {read} key sets read");
         assert_eq!(refused, 10, "the key sets the constructor throws on");
     }
 

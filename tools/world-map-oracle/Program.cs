@@ -156,6 +156,13 @@ rows.Add(RowFromPairs(module, "bad-owner", With("owner_uuid", "not-a-uuid"),
 // same reply: it copies an image id the pin left at zero, and it reads a row the
 // pin threw on and emptied the range for. Each spelling is recorded against the
 // key that reads it, so both directions are pinned.
+//
+// The two readers disagree on the other side too, and that is the one a recording
+// has to carry rather than assume: a text carrying a valid id followed by a tail
+// is constructed by `new UUID(string)`, which reads the leading id and ignores
+// the rest, and refused by `UUID.TryParse`, whose acceptance is the whole text.
+// `tailed-uuid` records the constructor's side of that on the key it reads, so
+// the port's choice of reader is pinned by the pin and not by a reading of it.
 rows.Add(RowFromPairs(module, "braced-texture",
     With("regionMapTexture", "{11111111-2222-3333-4444-555555555555}"),
     "UUID.TryParse (388) refuses a braced id and leaves TerrainImage at zero; the row still reads."));
@@ -168,6 +175,9 @@ rows.Add(RowFromPairs(module, "braced-uuid",
 rows.Add(RowFromPairs(module, "braced-owner",
     With("owner_uuid", "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}"),
     "new UUID(ToString()) (397) refuses a braced owner_uuid and throws the same way."));
+rows.Add(RowFromPairs(module, "tailed-uuid",
+    With("uuid", "11111111-2222-3333-4444-555555555555x"),
+    "new UUID(string) (329) reads the leading id and ignores the tail, so the row reads; UUID.TryParse would refuse this same cell."));
 rows.Add(RowFromPairs(module, "lenient-serverHttpPort", With("serverHttpPort", "abc"),
     "UInt32.TryParse (377-383) leaves the port at 0 instead of throwing."));
 rows.Add(RowFromPairs(module, "no-name", Remove("regionName"),
