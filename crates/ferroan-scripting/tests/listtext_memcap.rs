@@ -96,7 +96,10 @@ fn assert_window(slua: &[u8], verdict: &str, what: &str) {
         .expect("the memory-cap script ran");
     let after = resident_kb();
     worker.stop().unwrap();
-    assert_eq!(said.channel, 0, "the memory-cap script did not say on channel 0");
+    assert_eq!(
+        said.channel, 0,
+        "the memory-cap script did not say on channel 0"
+    );
     let message = String::from_utf8(said.message).unwrap();
     assert_eq!(message, verdict, "the {what} run's verdict differs");
     let growth = after.saturating_sub(before);

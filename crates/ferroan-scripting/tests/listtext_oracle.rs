@@ -155,8 +155,7 @@ fn the_replacement_answers_what_the_engine_raises_on() {
     assert_eq!(said.channel, 0);
     let message = String::from_utf8(said.message).unwrap();
     assert_eq!(
-        message,
-        "nil-sep-ok",
+        message, "nil-sep-ok",
         "the nil separator did not take the pin's empty-string rule"
     );
     worker.stop().unwrap();
