@@ -2424,7 +2424,7 @@ impl ScriptThread {
     /// and reported under `script.remote-data-post-bytes`. The kind must be
     /// one of the three the pin posts — 1 the channel opened, 2 an inbound
     /// request, 3 an outbound answer (`LSLSystemAPI.cs` 15497,
-    /// `XmlRequest.cs` 67 and 91); any other value is a caller fault and is
+    /// `XmlRequest.cs` 78 and 100); any other value is a caller fault and is
     /// refused without a readout, the shape of the not-held refusal.
     pub fn post_remote_data(&self, item: Uuid, post: RemoteDataPost) -> Result<(), ScheduleError> {
         if !matches!(post.kind, 1..=3) {

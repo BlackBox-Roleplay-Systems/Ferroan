@@ -15,7 +15,7 @@
 //! and the module's two outcomes — the answered first inbound and the
 //! closed-channel fault of the second — are compared against the lines the
 //! pin's own module answered. The channel and the message id are the module's
-//! generated UUIDs (XMLRPCModule.cs 538, 237-238): the recording carries
+//! generated UUIDs (XMLRPCModule.cs 537, 236): the recording carries
 //! their shape only, and the replay reads the channel off the script's own
 //! channel-7 say the way the C# tool does, posts the inbound request with it,
 //! and checks the shape itself.
@@ -918,7 +918,7 @@ fn the_send_answer_rides_the_pump_as_a_type_three_event() {
 /// Pin10), and the posts carry the channel and the message id as text — the
 /// open event's zero key (`LSLSystemAPI.cs` 15502-15503's
 /// `UUID.Zero.ToString()`) and the send answer's request id
-/// (`XMLRPCModule.cs` 538). The handler's own code then runs on keys:
+/// (`XMLRPCModule.cs` 537). The handler's own code then runs on keys:
 /// `message_id == gSent` answers 1 on the send answer, `message_id ==
 /// NULL_KEY` answers 1 on the open event, `(string)message_id` formats back
 /// to the hyphenated text, and `if (message_id)` tests the key's truth (the

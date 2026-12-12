@@ -4449,7 +4449,7 @@ struct HeadEvent {
     // The `remote_data` event's values (Q443): the type, the channel and
     // message-id texts, the data's integer and text. The sender argument the
     // pin passes on all three kinds is the empty string, which the pusher
-    // pushes itself (XmlRequest.cs 72, 94; LSLSystemAPI.cs 15497).
+    // pushes itself (XmlRequest.cs 81, 103; LSLSystemAPI.cs 15497).
     int32_t rd_type = 0;
     const uint8_t *rd_channel = nullptr;
     size_t rd_channel_len = 0;
@@ -4474,7 +4474,7 @@ void push_listen_args(lua_State *handler, void *ctx) {
 // The `remote_data()` handler's six arguments (integer type, key channel,
 // key message id, string sender, integer data, string data), pushed from the
 // head the drive was handed (Q443). The order and the types are the pin's:
-// `XmlRequest.cs` 65-75 and 89-97 build the three kinds' arguments in this
+// `XmlRequest.cs` 76-84 and 98-106 build the three kinds' arguments in this
 // order, the engine's event table declares the handler
 // `remote_data(integer event_type, key channel, key message_id, string
 // sender, integer idata, string sdata)` (`builtins.txt` 1644 at SLua
@@ -4482,8 +4482,8 @@ void push_listen_args(lua_State *handler, void *ctx) {
 // (`SupportedEventList.cs` 251-256 at Pin10,
 // `{Integer, Key, Key, String, Integer, String}`). The pin's posts carry the
 // channel and the message id as text (`channelID.ToString()`,
-// `UUID.Zero.ToString()`; the module's own texts, `XMLRPCModule.cs` 237-238
-// and 538), and the engine converts each to its declared key: the
+// `UUID.Zero.ToString()`; the module's own texts, `XMLRPCModule.cs` 236
+// and 537), and the engine converts each to its declared key: the
 // string-to-key cast is `luaSL_pushuuidlstring` (llsl.cpp 410-412), which
 // interns a valid UUID's text as the engine's compact key — the same push
 // the scene key answers ride. The handler's own code then behaves as the
@@ -4495,7 +4495,7 @@ void push_listen_args(lua_State *handler, void *ctx) {
 // answers 0 to the standard `message_id == gSent` pattern — a key against
 // userdata is never equal — and stops the script on `if (message_id)`. The
 // sender is the empty string on every kind, as all three posts pass it
-// (`XmlRequest.cs` 72, 94; `LSLSystemAPI.cs` 15502). The bounds are the caps
+// (`XmlRequest.cs` 81, 103; `LSLSystemAPI.cs` 15502). The bounds are the caps
 // ferroan_executor_region_continue refuses a longer event at.
 void push_remote_data_args(lua_State *handler, void *ctx) {
     const HeadEvent *head = static_cast<const HeadEvent *>(ctx);

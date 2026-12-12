@@ -195,7 +195,7 @@ impl RemoteDataDoor for XmlRpcDoor {
                 RemoteDataPost {
                     kind: 3,
                     // The raw channel text the send carried: the method name
-                    // when it is not a UUID (`XmlRequest.cs` 92,
+                    // when it is not a UUID (`XmlRequest.cs` 101,
                     // `XMLRPCModule.cs` 706-711).
                     channel: srd.channel.into_bytes(),
                     message_id: srd.id.to_string().into_bytes(),

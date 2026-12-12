@@ -58,8 +58,8 @@ extern "C" {
 
 /* Caps on a posted remote_data event's key and data bytes (Q443). Ferroan's
  * own bounds, as the listen caps above: the pin's pump passes the channel,
- * the message id and the data as strings with no cap (XmlRequest.cs 68-71,
- * 92-95), and the send's failure text is the transport's exception message
+ * the message id and the data as strings with no cap (XmlRequest.cs 79-83,
+ * 101-105), and the send's failure text is the transport's exception message
  * whole (XMLRPCModule.cs 783-788). The numbers reuse the bounds the module
  * already charges: 64 the scene-call key cap (script.scene-key-bytes) and
  * 8,192 the module's own member-value cap (xmlrpc.value-bytes). The Rust side
