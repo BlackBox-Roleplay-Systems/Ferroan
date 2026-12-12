@@ -1379,6 +1379,19 @@ static class Cases
             });
         }
 
+        // 18. home-null: a bare `-` suffix hands the value-storing delegate null
+        // and leaves the key in the dictionary, which is a different answer from
+        // never giving the option. `ContainsKey("home")` is the pin's test at all
+        // three of its readers — the handler's warning at 471, `CreateControlFile`
+        // 591 and `Serialize` 282 — so the warning logs, the control file is
+        // version 1.2, and the creator tail at 289 concatenates the null URL as
+        // the empty string `CalcCreatorData`'s `homeURL + "/" + uuid + ";" + name`
+        // leaves.
+        {
+            int c = n++;
+            cases.Add(TreeCase(c, "home-null", ["--home-", "Percy", "Shelley", "/", Pw, "homenull.iar"]));
+        }
+
         return cases;
     }
 
@@ -1423,6 +1436,12 @@ static class Cases
         ("verbose-minus", ["save", "iar", "--verbose-", "Percy", "Shelley", "/", Pw]),
         ("bundle-unknown-second", ["save", "iar", "-vq", "Percy", "Shelley", "/", Pw]),
         ("bundle-value-pending", ["save", "iar", "Percy", "Shelley", "/", Pw, "-vh"]),
+        // The one value option whose key the handler's three readers all test with
+        // `ContainsKey`, in both spellings of a bare `-` suffix: the key stays
+        // present with a null value, which `home-minus` above does not reach
+        // because `--home` consumes the following token as its value.
+        ("home-dash", ["save", "iar", "--home-", "Percy", "Shelley", "/", Pw]),
+        ("home-dash-short", ["save", "iar", "-h-", "Percy", "Shelley", "/", Pw]),
     ];
 
     static List<AccountSpec> Accounts(int c, UUID source, UUID target) =>

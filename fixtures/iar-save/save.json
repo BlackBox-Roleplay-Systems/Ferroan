@@ -4499,6 +4499,411 @@
       "tar_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "members": [],
       "round_trip": null
+    },
+    {
+      "name": "home-null",
+      "command": [
+        "save",
+        "iar",
+        "--home-",
+        "Percy",
+        "Shelley",
+        "/",
+        "pw-save",
+        "homenull.iar"
+      ],
+      "source": "00000000-0000-4000-8000-000000110000",
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000110000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw-save"
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000110001",
+            "first": "Bea",
+            "last": "Bo",
+            "password": "pw-save"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000110000",
+            "owner": "00000000-0000-4000-8000-000000110000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-000000110001",
+            "owner": "00000000-0000-4000-8000-000000110000",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000110000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-000000110002",
+            "owner": "00000000-0000-4000-8000-000000110000",
+            "name": "My Outfits",
+            "type": 48,
+            "parent": "00000000-0000-4000-8001-000000110000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-000000110009",
+            "owner": "00000000-0000-4000-8000-000000110001",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ],
+        "items": [
+          {
+            "id": "33333333-4444-4555-8666-000000110000",
+            "folder": "00000000-0000-4000-8001-000000110001",
+            "owner": "00000000-0000-4000-8000-000000110000",
+            "name": "Sword",
+            "description": "the Sword desc",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000110000",
+            "asset_type": 1,
+            "sale_type": 1,
+            "sale_price": 100,
+            "base_permissions": 439041101,
+            "current_permissions": 1584364171,
+            "everyone_permissions": 252645135,
+            "next_permissions": 2779054080,
+            "group_permissions": 0,
+            "group_id": "44444444-4444-4444-8444-0000001100c8",
+            "group_owned": false,
+            "flags": 3735928544,
+            "creation_date": 1700000000,
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000110000",
+            "creator_data": ""
+          },
+          {
+            "id": "33333333-4444-4555-8666-000000110001",
+            "folder": "00000000-0000-4000-8001-000000110000",
+            "owner": "00000000-0000-4000-8000-000000110000",
+            "name": "Note",
+            "description": "the Note desc",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000110001",
+            "asset_type": 1,
+            "sale_type": 2,
+            "sale_price": 101,
+            "base_permissions": 439041101,
+            "current_permissions": 1584364171,
+            "everyone_permissions": 252645135,
+            "next_permissions": 2779054080,
+            "group_permissions": 0,
+            "group_id": "44444444-4444-4444-8444-0000001100c9",
+            "group_owned": false,
+            "flags": 3735928545,
+            "creation_date": 1700000000,
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000110000",
+            "creator_data": ""
+          },
+          {
+            "id": "33333333-4444-4555-8666-000000110002",
+            "folder": "00000000-0000-4000-8001-000000110002",
+            "owner": "00000000-0000-4000-8000-000000110000",
+            "name": "Outfit",
+            "description": "the Outfit desc",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000110002",
+            "asset_type": 1,
+            "sale_type": 3,
+            "sale_price": 102,
+            "base_permissions": 439041101,
+            "current_permissions": 1584364171,
+            "everyone_permissions": 252645135,
+            "next_permissions": 2779054080,
+            "group_permissions": 0,
+            "group_id": "44444444-4444-4444-8444-0000001100ca",
+            "group_owned": true,
+            "flags": 3735928546,
+            "creation_date": 1700000000,
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000110000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "thrown": null,
+      "logs": [
+        {
+          "level": "Warning",
+          "message": "[INVENTORY ARCHIVER]: Please be aware that inventory archives with creator information are not compatible with OpenSim 0.7.0.2 and earlier.  Do not use the -home option if you want to produce a compatible IAR"
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Saving archive homenull.iar using inventory path / for Percy Shelley"
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Adding control file to archive."
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Creating version 1.2 IAR"
+        },
+        {
+          "level": "Debug",
+          "message": "[INVENTORY ARCHIVER]: Found folder My Inventory 00000000-0000-4000-8001-000000110000 at /"
+        },
+        {
+          "level": "Error",
+          "message": "[INVENTORY ARCHIVER Warning]: item 33333333-4444-4555-8666-000000110000 \u0027Sword\u0027, type Sound, in \u0027inventory/Loot\u0027, contains 1 references to  missing or damaged assets"
+        },
+        {
+          "level": "Error",
+          "message": "[INVENTORY ARCHIVER Warning]: item 33333333-4444-4555-8666-000000110002 \u0027Outfit\u0027, type Sound, in \u0027inventory/My Outfits\u0027, contains 1 references to  missing or damaged assets"
+        },
+        {
+          "level": "Error",
+          "message": "[INVENTORY ARCHIVER Warning]: item 33333333-4444-4555-8666-000000110001 \u0027Note\u0027, type Sound, in \u0027inventory/\u0027, contains 1 references to  missing or damaged assets"
+        },
+        {
+          "level": "Debug",
+          "message": "[INVENTORY ARCHIVER]: The items to save reference 3 possible assets"
+        },
+        {
+          "level": "Debug",
+          "message": "[INVENTORY ARCHIVER]: 3 of these have problems or are not assets and will be ignored"
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Saved archive with 3 items for Percy Shelley"
+        }
+      ],
+      "event": {
+        "succeeded": true,
+        "save_count": 3,
+        "filter_count": 0,
+        "exception": null,
+        "exception_type": null
+      },
+      "file": "homenull.iar",
+      "gzip_sha256": "9f02bd9b4e0a2eeedc7d7b3f72d954c78121fda8aa6b5782f51580ce1cf22b31",
+      "tar_sha256": "8e01ea53e2489e26b10800c837c0b0ff29d15a30c55d4e9f8a6da1802cb98aa9",
+      "members": [
+        {
+          "path": "archive.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 138,
+          "body": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00221\u0022 minor_version=\u00222\u0022\u003E\n  \u003Cassets_included\u003ETrue\u003C/assets_included\u003E\n\u003C/archive\u003E",
+          "sha256": "0fcf9becdb6c51a5dcd3952c5a6645a55334a64d4ed5cb796a49ab449b0a559c"
+        },
+        {
+          "path": "inventory/Loot__00000000-0000-4000-8001-000000110001/",
+          "kind": "TYPE_DIRECTORY",
+          "size": 0,
+          "body": "",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "path": "inventory/Loot__00000000-0000-4000-8001-000000110001/Sword__33333333-4444-4555-8666-000000110000.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 959,
+          "body": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003CInventoryItem\u003E\n  \u003CName\u003ESword\u003C/Name\u003E\n  \u003CID\u003E33333333-4444-4555-8666-000000110000\u003C/ID\u003E\n  \u003CInvType\u003E1\u003C/InvType\u003E\n  \u003CCreatorUUID\u003Eospa:n=Percy Shelley\u003C/CreatorUUID\u003E\n  \u003CCreationDate\u003E1700000000\u003C/CreationDate\u003E\n  \u003COwner\u003E00000000-0000-4000-8000-000000110000\u003C/Owner\u003E\n  \u003CDescription\u003Ethe Sword desc\u003C/Description\u003E\n  \u003CAssetType\u003E1\u003C/AssetType\u003E\n  \u003CAssetID\u003E44444444-4444-4444-8444-000000110000\u003C/AssetID\u003E\n  \u003CSaleType\u003E1\u003C/SaleType\u003E\n  \u003CSalePrice\u003E100\u003C/SalePrice\u003E\n  \u003CBasePermissions\u003E439041101\u003C/BasePermissions\u003E\n  \u003CCurrentPermissions\u003E1584364171\u003C/CurrentPermissions\u003E\n  \u003CEveryOnePermissions\u003E252645135\u003C/EveryOnePermissions\u003E\n  \u003CNextPermissions\u003E2779054080\u003C/NextPermissions\u003E\n  \u003CFlags\u003E3735928544\u003C/Flags\u003E\n  \u003CGroupID\u003E44444444-4444-4444-8444-0000001100c8\u003C/GroupID\u003E\n  \u003CGroupOwned\u003EFalse\u003C/GroupOwned\u003E\n  \u003CCreatorData\u003E/00000000-0000-4000-8000-000000110000;Percy Shelley\u003C/CreatorData\u003E\n  \u003CCreatorID\u003E00000000-0000-4000-8000-000000110000\u003C/CreatorID\u003E\n\u003C/InventoryItem\u003E",
+          "sha256": "933ec195a8bc46cc377104957d1d22c25039df23133e67588f7a098b9648a742"
+        },
+        {
+          "path": "inventory/My Outfits__00000000-0000-4000-8001-000000110002/",
+          "kind": "TYPE_DIRECTORY",
+          "size": 0,
+          "body": "",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "path": "inventory/My Outfits__00000000-0000-4000-8001-000000110002/Outfit__33333333-4444-4555-8666-000000110002.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 960,
+          "body": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003CInventoryItem\u003E\n  \u003CName\u003EOutfit\u003C/Name\u003E\n  \u003CID\u003E33333333-4444-4555-8666-000000110002\u003C/ID\u003E\n  \u003CInvType\u003E1\u003C/InvType\u003E\n  \u003CCreatorUUID\u003Eospa:n=Percy Shelley\u003C/CreatorUUID\u003E\n  \u003CCreationDate\u003E1700000000\u003C/CreationDate\u003E\n  \u003COwner\u003E00000000-0000-4000-8000-000000110000\u003C/Owner\u003E\n  \u003CDescription\u003Ethe Outfit desc\u003C/Description\u003E\n  \u003CAssetType\u003E1\u003C/AssetType\u003E\n  \u003CAssetID\u003E44444444-4444-4444-8444-000000110002\u003C/AssetID\u003E\n  \u003CSaleType\u003E3\u003C/SaleType\u003E\n  \u003CSalePrice\u003E102\u003C/SalePrice\u003E\n  \u003CBasePermissions\u003E439041101\u003C/BasePermissions\u003E\n  \u003CCurrentPermissions\u003E1584364171\u003C/CurrentPermissions\u003E\n  \u003CEveryOnePermissions\u003E252645135\u003C/EveryOnePermissions\u003E\n  \u003CNextPermissions\u003E2779054080\u003C/NextPermissions\u003E\n  \u003CFlags\u003E3735928546\u003C/Flags\u003E\n  \u003CGroupID\u003E44444444-4444-4444-8444-0000001100ca\u003C/GroupID\u003E\n  \u003CGroupOwned\u003ETrue\u003C/GroupOwned\u003E\n  \u003CCreatorData\u003E/00000000-0000-4000-8000-000000110000;Percy Shelley\u003C/CreatorData\u003E\n  \u003CCreatorID\u003E00000000-0000-4000-8000-000000110000\u003C/CreatorID\u003E\n\u003C/InventoryItem\u003E",
+          "sha256": "63fe2c1f38cc146b1c3375f30f18d974ffc2cb69af0928a7399ac43006ca14ca"
+        },
+        {
+          "path": "inventory/Note__33333333-4444-4555-8666-000000110001.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 957,
+          "body": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003CInventoryItem\u003E\n  \u003CName\u003ENote\u003C/Name\u003E\n  \u003CID\u003E33333333-4444-4555-8666-000000110001\u003C/ID\u003E\n  \u003CInvType\u003E1\u003C/InvType\u003E\n  \u003CCreatorUUID\u003Eospa:n=Percy Shelley\u003C/CreatorUUID\u003E\n  \u003CCreationDate\u003E1700000000\u003C/CreationDate\u003E\n  \u003COwner\u003E00000000-0000-4000-8000-000000110000\u003C/Owner\u003E\n  \u003CDescription\u003Ethe Note desc\u003C/Description\u003E\n  \u003CAssetType\u003E1\u003C/AssetType\u003E\n  \u003CAssetID\u003E44444444-4444-4444-8444-000000110001\u003C/AssetID\u003E\n  \u003CSaleType\u003E2\u003C/SaleType\u003E\n  \u003CSalePrice\u003E101\u003C/SalePrice\u003E\n  \u003CBasePermissions\u003E439041101\u003C/BasePermissions\u003E\n  \u003CCurrentPermissions\u003E1584364171\u003C/CurrentPermissions\u003E\n  \u003CEveryOnePermissions\u003E252645135\u003C/EveryOnePermissions\u003E\n  \u003CNextPermissions\u003E2779054080\u003C/NextPermissions\u003E\n  \u003CFlags\u003E3735928545\u003C/Flags\u003E\n  \u003CGroupID\u003E44444444-4444-4444-8444-0000001100c9\u003C/GroupID\u003E\n  \u003CGroupOwned\u003EFalse\u003C/GroupOwned\u003E\n  \u003CCreatorData\u003E/00000000-0000-4000-8000-000000110000;Percy Shelley\u003C/CreatorData\u003E\n  \u003CCreatorID\u003E00000000-0000-4000-8000-000000110000\u003C/CreatorID\u003E\n\u003C/InventoryItem\u003E",
+          "sha256": "6d174eb116c5629a10f302d12580322e8d791c611e1c9cb7dc5883f2c9b09c86"
+        }
+      ],
+      "round_trip": {
+        "command": [
+          "load",
+          "iar",
+          "Bea",
+          "Bo",
+          "",
+          "pw-save",
+          "homenull.iar"
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive homenull.iar to inventory path  for Bea Bo"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 1.2"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__00000000-0000-4000-8001-000000110001/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element NextPermissions "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element Flags "
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder My Outfits__00000000-0000-4000-8001-000000110002/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element NextPermissions "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element Flags "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element NextPermissions "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element Flags "
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 3 items from archive  for Bea Bo"
+          }
+        ],
+        "event": {
+          "succeeded": true,
+          "load_count": 3,
+          "exception": null,
+          "exception_type": null
+        },
+        "thrown": null,
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000110009",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "00000000-0000-4000-8001-000000110009",
+            "name": "Note",
+            "description": "the Note desc",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000110001",
+            "asset_type": 1,
+            "sale_type": 2,
+            "sale_price": 101,
+            "base_permissions": 439041101,
+            "current_permissions": 1584364171,
+            "everyone_permissions": 252645135,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "44444444-4444-4444-8444-0000001100c9",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": 1700000000,
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000110000",
+            "creator_data": "/00000000-0000-4000-8000-000000110000;Percy Shelley"
+          },
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:2\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000110009",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:3\u003E",
+            "folder": "\u003Cuuid:2\u003E",
+            "name": "Sword",
+            "description": "the Sword desc",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000110000",
+            "asset_type": 1,
+            "sale_type": 1,
+            "sale_price": 100,
+            "base_permissions": 439041101,
+            "current_permissions": 1584364171,
+            "everyone_permissions": 252645135,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "44444444-4444-4444-8444-0000001100c8",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": 1700000000,
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000110000",
+            "creator_data": "/00000000-0000-4000-8000-000000110000;Percy Shelley"
+          },
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:4\u003E",
+            "name": "My Outfits",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000110009",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:5\u003E",
+            "folder": "\u003Cuuid:4\u003E",
+            "name": "Outfit",
+            "description": "the Outfit desc",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000110002",
+            "asset_type": 1,
+            "sale_type": 3,
+            "sale_price": 102,
+            "base_permissions": 439041101,
+            "current_permissions": 1584364171,
+            "everyone_permissions": 252645135,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "44444444-4444-4444-8444-0000001100ca",
+            "group_owned": true,
+            "flags": 0,
+            "creation_date": 1700000000,
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000110000",
+            "creator_data": "/00000000-0000-4000-8000-000000110000;Percy Shelley"
+          }
+        ]
+      }
     }
   ],
   "grammar": [
@@ -6972,6 +7377,180 @@
       "logs": [],
       "event": null,
       "written": null
+    },
+    {
+      "name": "home-dash",
+      "command": [
+        "save",
+        "iar",
+        "--home-",
+        "Percy",
+        "Shelley",
+        "/",
+        "pw-save"
+      ],
+      "parse": {
+        "exception": null,
+        "positional": [
+          "save",
+          "iar",
+          "Percy",
+          "Shelley",
+          "/",
+          "pw-save"
+        ],
+        "main_params_count": 6,
+        "options": {
+          "home": null
+        },
+        "first": "Percy",
+        "last": "Shelley",
+        "inv_path": "/",
+        "pass": "pw-save",
+        "save_path": null
+      },
+      "thrown": null,
+      "logs": [
+        {
+          "level": "Warning",
+          "message": "[INVENTORY ARCHIVER]: Please be aware that inventory archives with creator information are not compatible with OpenSim 0.7.0.2 and earlier.  Do not use the -home option if you want to produce a compatible IAR"
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Saving archive user-inventory.iar using inventory path / for Percy Shelley"
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Adding control file to archive."
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Creating version 1.2 IAR"
+        },
+        {
+          "level": "Debug",
+          "message": "[INVENTORY ARCHIVER]: Found folder My Inventory 00000000-0000-4000-8001-000000640000 at /"
+        },
+        {
+          "level": "Error",
+          "message": "[INVENTORY ARCHIVER Warning]: item 33333333-4444-4555-8666-000000640000 \u0027Sword\u0027, type Sound, in \u0027inventory/Loot\u0027, contains 1 references to  missing or damaged assets"
+        },
+        {
+          "level": "Error",
+          "message": "[INVENTORY ARCHIVER Warning]: item 33333333-4444-4555-8666-000000640002 \u0027Outfit\u0027, type Sound, in \u0027inventory/My Outfits\u0027, contains 1 references to  missing or damaged assets"
+        },
+        {
+          "level": "Error",
+          "message": "[INVENTORY ARCHIVER Warning]: item 33333333-4444-4555-8666-000000640001 \u0027Note\u0027, type Sound, in \u0027inventory/\u0027, contains 1 references to  missing or damaged assets"
+        },
+        {
+          "level": "Debug",
+          "message": "[INVENTORY ARCHIVER]: The items to save reference 3 possible assets"
+        },
+        {
+          "level": "Debug",
+          "message": "[INVENTORY ARCHIVER]: 3 of these have problems or are not assets and will be ignored"
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Saved archive with 3 items for Percy Shelley"
+        }
+      ],
+      "event": {
+        "succeeded": true,
+        "save_count": 3,
+        "filter_count": 0,
+        "exception": null,
+        "exception_type": null
+      },
+      "written": "user-inventory.iar"
+    },
+    {
+      "name": "home-dash-short",
+      "command": [
+        "save",
+        "iar",
+        "-h-",
+        "Percy",
+        "Shelley",
+        "/",
+        "pw-save"
+      ],
+      "parse": {
+        "exception": null,
+        "positional": [
+          "save",
+          "iar",
+          "Percy",
+          "Shelley",
+          "/",
+          "pw-save"
+        ],
+        "main_params_count": 6,
+        "options": {
+          "home": null
+        },
+        "first": "Percy",
+        "last": "Shelley",
+        "inv_path": "/",
+        "pass": "pw-save",
+        "save_path": null
+      },
+      "thrown": null,
+      "logs": [
+        {
+          "level": "Warning",
+          "message": "[INVENTORY ARCHIVER]: Please be aware that inventory archives with creator information are not compatible with OpenSim 0.7.0.2 and earlier.  Do not use the -home option if you want to produce a compatible IAR"
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Saving archive user-inventory.iar using inventory path / for Percy Shelley"
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Adding control file to archive."
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Creating version 1.2 IAR"
+        },
+        {
+          "level": "Debug",
+          "message": "[INVENTORY ARCHIVER]: Found folder My Inventory 00000000-0000-4000-8001-000000640000 at /"
+        },
+        {
+          "level": "Error",
+          "message": "[INVENTORY ARCHIVER Warning]: item 33333333-4444-4555-8666-000000640000 \u0027Sword\u0027, type Sound, in \u0027inventory/Loot\u0027, contains 1 references to  missing or damaged assets"
+        },
+        {
+          "level": "Error",
+          "message": "[INVENTORY ARCHIVER Warning]: item 33333333-4444-4555-8666-000000640002 \u0027Outfit\u0027, type Sound, in \u0027inventory/My Outfits\u0027, contains 1 references to  missing or damaged assets"
+        },
+        {
+          "level": "Error",
+          "message": "[INVENTORY ARCHIVER Warning]: item 33333333-4444-4555-8666-000000640001 \u0027Note\u0027, type Sound, in \u0027inventory/\u0027, contains 1 references to  missing or damaged assets"
+        },
+        {
+          "level": "Debug",
+          "message": "[INVENTORY ARCHIVER]: The items to save reference 3 possible assets"
+        },
+        {
+          "level": "Debug",
+          "message": "[INVENTORY ARCHIVER]: 3 of these have problems or are not assets and will be ignored"
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Saved archive with 3 items for Percy Shelley"
+        }
+      ],
+      "event": {
+        "succeeded": true,
+        "save_count": 3,
+        "filter_count": 0,
+        "exception": null,
+        "exception_type": null
+      },
+      "written": "user-inventory.iar"
     }
   ]
 }

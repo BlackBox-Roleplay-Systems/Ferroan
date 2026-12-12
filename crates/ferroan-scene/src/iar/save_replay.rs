@@ -360,25 +360,35 @@ fn compare_options(
 
     let mut remaining: Vec<&str> = keys.clone();
 
-    // `home` and `checkPermissions`: the value the line gave, or nothing at all.
-    for (key, want, got) in [
-        ("home", options.home.as_deref(), object.get("home")),
-        (
-            "checkPermissions",
-            options.check_permissions.as_deref(),
-            object.get("checkPermissions"),
-        ),
-    ] {
-        drop_key(&mut remaining, key);
-        match (want, got) {
-            (None, None) => {}
-            (Some(want), Some(Value::String(text))) => {
-                assert_eq!(text, want, "{context}: {key} differs")
-            }
-            (None, other) => panic!("{context}: {key} is recorded as {other:?}"),
-            (Some(_), None) => panic!("{context}: {key} was not recorded"),
-            (Some(_), Some(other)) => panic!("{context}: {key} is recorded as {other:?}"),
+    // `home`: the pin asks two questions of it — `ContainsKey("home")` at 471,
+    // `CreateControlFile` 591 and `Serialize` 282, and `(string)options["home"]`
+    // at 289 — so the comparison has three answers: no key, the key with a null
+    // value, and the key with a string. `home-dash` and `home-dash-short` record
+    // the middle one, and `home-null` records what the save then writes.
+    drop_key(&mut remaining, "home");
+    match (options.home.as_ref(), object.get("home")) {
+        (None, None) => {}
+        (Some(None), Some(Value::Null)) => {}
+        (Some(Some(want)), Some(Value::String(text))) => {
+            assert_eq!(text, want, "{context}: home differs")
         }
+        (want, other) => {
+            panic!("{context}: home is recorded as {other:?} and the port holds {want:?}")
+        }
+    }
+    // `checkPermissions`: the value the line gave, or nothing at all.
+    drop_key(&mut remaining, "checkPermissions");
+    match (
+        options.check_permissions.as_deref(),
+        object.get("checkPermissions"),
+    ) {
+        (None, None) => {}
+        (Some(want), Some(Value::String(text))) => {
+            assert_eq!(text, want, "{context}: checkPermissions differs")
+        }
+        (None, other) => panic!("{context}: checkPermissions is recorded as {other:?}"),
+        (Some(_), None) => panic!("{context}: checkPermissions was not recorded"),
+        (Some(_), Some(other)) => panic!("{context}: checkPermissions is recorded as {other:?}"),
     }
     // `exclude` and `excludefolders`: one entry per option, in order.
     for (key, want) in [

@@ -96,15 +96,23 @@ struct Pending {
 
 /// The dictionary `HandleSaveInvConsoleCommand` builds when the save starts.
 ///
-/// `home` and `check_permissions` are `None` when the option was not given and
-/// `Some` of the value when it was, including an empty one. The two `v != null`
-/// delegates store a bool, so `no_assets` and `skip_bad_assets` are false both
-/// when the option was not given and when a form hands their delegate null.
+/// The pin's readers ask two different questions of `home` — whether the key is
+/// in the dictionary at 471, `CreateControlFile` 591 and `Serialize` 282, and
+/// what its value is at 289 — and a bare `-` suffix answers the first without
+/// answering the second, so [`IarSaveOptions::home`] carries both. The two
+/// `v != null` delegates store a bool, so `no_assets` and `skip_bad_assets` are
+/// false both when the option was not given and when a form hands their delegate
+/// null. `check_permissions` stays a single `Option`: P5.68a owns it, and no
+/// reader this row has asks the key's question, though the same suffix does
+/// leave its key present with a null value.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IarSaveOptions {
-    /// `options["home"]`, from `-h` or `--home`. This row reads it: the control
-    /// file is version 1.2 with it and 0.3 without.
-    pub home: Option<String>,
+    /// `options["home"]`, from `-h` or `--home`. The outer `Some` is the pin's
+    /// `ContainsKey("home")` and the inner one the value its delegate stored,
+    /// which a bare `-` suffix hands it as null and leaves in the dictionary all
+    /// the same. This row reads both: the handler's warning at 471 and
+    /// `CreateControlFile` 591 test the key, and `Serialize` 289 casts the value.
+    pub home: Option<Option<String>>,
     /// `options["verbose"]`'s presence, from `-v` or `--verbose`. This row reads
     /// it for the walk's two lines.
     pub verbose: bool,
@@ -288,7 +296,11 @@ fn set_present(options: &mut IarSaveOptions, name: &str, present: bool) {
 
 fn apply(options: &mut IarSaveOptions, value: SaveValue, raw: Option<&str>) {
     match value {
-        SaveValue::Home => options.home = raw.map(str::to_owned),
+        // The key goes in whatever the delegate was handed, null included: 441
+        // stores `v`, and NDesk hands a `-`-suffixed token null, so the pin's
+        // `ContainsKey("home")` is true for `--home-` and `CreateControlFile`
+        // 591 writes version 1.2. The fixture's `home-dash` records it.
+        SaveValue::Home => options.home = Some(raw.map(str::to_owned)),
         SaveValue::Exclude => {
             if let Some(raw) = raw {
                 options.exclude.push(raw.to_owned());

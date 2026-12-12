@@ -352,6 +352,8 @@ pub fn save_iar<W: Write>(
     notices.push(Notice::information(
         "[INVENTORY ARCHIVER]: Adding control file to archive.",
     ));
+    // 591 tests the same key, so the outer `Some` is `ContainsKey("home")` and a
+    // bare `--home-` writes version 1.2 as well as `--home=<url>` does.
     let control_file = create_control_file(save_assets, options.home.is_some(), &mut notices)?;
     let mut writer = Writer {
         tar: TarWriter::new(out),
@@ -468,6 +470,8 @@ pub fn save_iar_command<W: Write>(
             });
         }
     };
+    // 471: `options.ContainsKey("home")`. The outer `Some` is the key, so a bare
+    // `--home-` warns too — its delegate was handed null and the key stayed in.
     if command.options.home.is_some() {
         notices.push(Notice::warning(HOME_WARNING));
     }
@@ -677,6 +681,7 @@ fn open_level<W: Write, I: IarSaveInventory>(
     }
     let mut level_path = path.to_owned();
     if save_itself {
+        room_for_name(path, &folder.name)?;
         level_path.push_str(&create_archive_folder_name(&folder.name, folder.id));
         write_member(
             &mut writer.tar,
@@ -718,6 +723,11 @@ fn write_item<W: Write, I: IarSaveInventory>(
         });
     }
     let body = serialize_item(item, writer.options, writer.inventory)?;
+    // After the body, so an item that breaks both caps still reports the control
+    // file's, which is the order [`write_member`] would have refused them in;
+    // before the name, so the escape's two `replace` copies and the joined path
+    // are never built for a name that cannot fit the budget.
+    room_for_name(path, &item.name)?;
     let name = create_archive_item_name(&item.name, item.id);
     let member_path = format!("{path}{name}");
     write_member(
@@ -727,6 +737,23 @@ fn write_item<W: Write, I: IarSaveInventory>(
         MemberKind::Item,
         body.as_bytes(),
     )?;
+    Ok(())
+}
+
+/// `iar.save-path-bytes` charged before the member name is built.
+///
+/// [`write_member`] charges the joined path, which is always at least this long:
+/// `escape_archive_path` never shortens a name, and the separator, the id and the
+/// extension only add. So a node whose own name cannot fit the budget beside its
+/// parent's path is refused here, before those copies exist, with the same id and
+/// the same error [`write_member`] would have returned — the pre-charge spares an
+/// allocation, it changes no answer.
+fn room_for_name(parent: &str, name: &str) -> Result<(), IarSaveError> {
+    let observed = parent.len() as u64 + name.len() as u64;
+    if observed > MAX_SAVE_PATH_BYTES {
+        refuse(IAR_SAVE_PATH_BYTES, MAX_SAVE_PATH_BYTES, observed);
+        return Err(IarSaveError::PathBytes { observed });
+    }
     Ok(())
 }
 
@@ -880,13 +907,20 @@ fn creator_tail(
     options: &IarSaveOptions,
     inventory: &mut impl IarSaveInventory,
 ) -> Result<(), IarSaveError> {
-    let Some(home) = options.home.as_deref() else {
+    // 282: `options.ContainsKey("home")`, which the outer `Some` answers. A bare
+    // `-` suffix hands the delegate null and leaves the key in, so `--home-`
+    // reaches this branch with no URL at all; the fixture's `home-null` records
+    // the two elements it then writes.
+    let Some(home) = options.home.as_ref() else {
         return Ok(());
     };
     if let Some(account) = inventory.get_account(creator) {
         let name = format!("{} {}", account.first, account.last);
         // `CalcCreatorData(homeURL, uuid, name)` is `homeURL + "/" + uuid + ";" +
-        // name`, the three-argument overload the serializer reaches.
+        // name`, the three-argument overload the serializer reaches, and C#
+        // concatenates a null string as the empty string — so a null home URL
+        // writes `/uuid;name` and the element begins with the separator.
+        let home = home.as_deref().unwrap_or_default();
         let data = format!("{home}/{creator};{name}");
         xml_element(out, 1, "CreatorData", &data)?;
     }
@@ -928,10 +962,21 @@ fn xml_start(out: &mut String) -> Result<(), IarSaveError> {
 
 /// `WriteElementString(name, text)` at `depth`: the escaped text between the
 /// tags, on one indented line.
+///
+/// `iar.save-control-bytes` is charged twice, and the first charge comes before
+/// the escape copy exists. Escaping replaces one byte with five at most and never
+/// shortens, so `text.len()` is a lower bound on what the element adds: an
+/// element that would carry the member past the cap is refused before
+/// [`escape_text`] copies an inventory string of any length, and the second
+/// charge is the exact one from the escaped length. `save oar`'s `element`
+/// counts the length it is given for the same reason, and its `check_room`
+/// doc says the element is "refused before it is built".
 fn xml_element(out: &mut String, depth: u32, name: &str, text: &str) -> Result<(), IarSaveError> {
-    let escaped = escape_text(text);
     // `<`, the name, `>`, the text, `</`, the name, `>` and the line feed.
-    room(out, depth, 2 * name.len() as u64 + escaped.len() as u64 + 6)?;
+    let overhead = 2 * name.len() as u64 + 6;
+    room(out, depth, overhead + text.len() as u64)?;
+    let escaped = escape_text(text);
+    room(out, depth, overhead + escaped.len() as u64)?;
     indent(out, depth);
     out.push_str(&format!("<{name}>{escaped}</{name}>\n"));
     Ok(())
