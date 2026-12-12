@@ -671,6 +671,15 @@ static class Program
     /// traversal shape - every direct child first, then each child's subtree
     /// (LibraryService.cs 273-296) - and not a plain pre-order, so the
     /// recording tells the two apart.
+    ///
+    /// What the capture does not do is run *this* tree through the pin.
+    /// `LibraryService` needs the asset and folder layers the stub replaces,
+    /// which is why the stub exists, so these four folders are the stub's own
+    /// and their order is the captured rule applied to them rather than a
+    /// recording of the pin answering for them. The capture is
+    /// `tools/library-oracle/Program.cs` 18-19 and 184-188: line 188 calls
+    /// `service.GetAllFolders()` and the recording carries the whole tree in
+    /// the pin's order behind an order-sensitive digest.
     /// </summary>
     sealed class StubLibrary : ILibraryService
     {
