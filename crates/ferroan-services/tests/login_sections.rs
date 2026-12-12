@@ -46,11 +46,12 @@ use ferroan_llsd::xml::{self, Element};
 use ferroan_services::inventory::{FolderBase, ItemBase};
 use ferroan_services::library::Library;
 use ferroan_services::login::response::{
-    CLASSIFIED_CATEGORIES, DEFAULT_LOOK_AT, DEFAULT_REGION_X, DEFAULT_REGION_Y, Destination,
-    FolderHash, HomeRegion, LIBRARY_OWNER_ID, LIBRARY_ROOT_FOLDER_ID, ReplyInputs, ReplySections,
-    RootHash, Vector3, assemble, caps_seed_path, daylight_savings, fill_out_active_gestures,
-    fill_out_home_data, fill_out_seed_cap, format_look_at, get_inventory_library,
-    get_inventory_skeleton, get_library_owner, library_root, zone_resolves,
+    CLASSIFIED_CATEGORIES, DEFAULT_LOOK_AT, DEFAULT_REGION_X, DEFAULT_REGION_Y,
+    DEFAULT_WELCOME_MESSAGE, Destination, FolderHash, HomeRegion, LIBRARY_OWNER_ID,
+    LIBRARY_ROOT_FOLDER_ID, ReplyInputs, ReplySections, RootHash, Vector3, assemble,
+    caps_seed_path, daylight_savings, fill_out_active_gestures, fill_out_home_data,
+    fill_out_seed_cap, format_look_at, get_inventory_library, get_inventory_skeleton,
+    get_library_owner, library_root, zone_resolves,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -1504,8 +1505,8 @@ fn the_captured_dst_arms_are_not_transcriptions() {
 
 /// The defaults `reply-success.xml` records: Q36a's fixture builds the reply
 /// through the parameterless constructor, so its `look_at` and `home` are the
-/// literals `SetDefaultValues` leaves at 456 and 439–455, and its
-/// `daylight_savings` is the `DST = "N"` at 422.
+/// literals `SetDefaultValues` leaves at 456 and 439–455, its `message` is the
+/// literal at 437, and its `daylight_savings` is the `DST = "N"` at 422.
 #[test]
 fn the_default_texts_are_the_pins() {
     let recorded = recorded_default_reply();
@@ -1522,6 +1523,20 @@ fn the_default_texts_are_the_pins() {
             Vector3::ZERO
         ))),
         "the default home is the fallback handle and the zero UserInfo"
+    );
+    // The welcome message is the one default no section recording carries. Every
+    // case passes the caller's `"Welcome Fixture"` (the oracle's 541) and the
+    // pin's `Message = message;` at 258 replaces the default on every login,
+    // so `DEFAULT_WELCOME_MESSAGE` surfaces only in this reply, which the
+    // parameterless constructor built. Comparing it with the recording anchors
+    // the constant against the pin's own bytes, and against nothing else: a
+    // typo in the literal was green against every test in this file before this
+    // line existed, because `assemble` overwrites the field at 835 and no test
+    // reads the constant.
+    assert_eq!(
+        recorded.get("message"),
+        Some(&text(DEFAULT_WELCOME_MESSAGE)),
+        "the default welcome message is the pin's literal at 437"
     );
     let flags = first_struct(
         recorded
@@ -1612,6 +1627,15 @@ fn the_defaults_the_recording_does_not_carry() {
         sections.home,
         fill_out_home_data(None, Vector3::ZERO, Vector3::ZERO)
     );
+    // 258's `Message = message;` is a third replacement of that kind and gets
+    // no `assert_ne!` here, because the case recordings already carry the
+    // answer: every one passes the caller's text and not the default, so an
+    // `assemble` that dropped the assignment at 835 leaves
+    // `DEFAULT_WELCOME_MESSAGE` in the section and `every_recorded_case_replays`
+    // fails on the `message` member. Measured, not argued — dropping the
+    // assignment goes red in that one test and no other. The literal itself is
+    // anchored in `the_default_texts_are_the_pins`, which is the only reply that
+    // carries it.
     // The three random uuids (471–473) are replaced by the arguments (254–256),
     // so none of them is the zero the defaults answer.
     assert_ne!(sections.agent_id, Uuid::nil());
