@@ -12577,6 +12577,24 @@ mod tests {
         }
     }
 
+    /// Wait for the frame loop to run one more tick. The loop ticks every
+    /// `frame_wait` (91 ms at `FRAME_TIME`), and the deadline is the same five
+    /// seconds the physics waits use, so a loaded host slows this test rather
+    /// than failing it.
+    fn wait_for_frames(frame: &TerrainFrame, at_least: u64) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if frames(frame) >= at_least {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the frame never reached {at_least} ticks"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn the_frame_steps_follow_the_substep_fixture() {
         let counts = substep_counts();
@@ -16474,6 +16492,78 @@ mod tests {
         );
         assert!(frame.delete_npc(npc).unwrap().blocking_wait().unwrap());
         assert!(!frame.delete_npc(npc).unwrap().blocking_wait().unwrap());
+    }
+
+    /// Q700 first-pass review: the managed `NPCs` stat publishes the scene's
+    /// NPC count, and the only production source of that figure is
+    /// `live_stats`' `self.npcs.len()` (`crates/ferroan-scene/src/frame.rs`
+    /// 6866), which `note_script_frame` writes into the reporter's shared sums
+    /// every frame (6440, `set_live` at `sim_stats.rs` 261) and
+    /// `TerrainFrame::stats_snapshot` reads out (2993–2995). Nothing else
+    /// exercises the leg: the region's recording tests build a `StatsSnapshot`
+    /// by hand (`crates/ferroan-region/src/status.rs` 1192) and
+    /// `the_published_array_is_the_packet_the_viewer_receives` sets `npcs: 4`
+    /// directly (`sim_stats.rs` 557), so a wrong collection or a stale record
+    /// would publish a number the pin's `SceneGraph.GetRootNPCCount`
+    /// (`MonitorModule.cs` 408, over the root list `SceneGraph.cs` 832–854
+    /// walks and 869–872 returns) never returns, with every test in the
+    /// workspace green. One viewer is arrived beside the NPCs on purpose: the
+    /// pin's `Scene.GetRootNPCCount` returns the root-agent count
+    /// (`Scene.cs` 5708–5711, [TB308](../../../docs/TRANQUILLITY_BUGS.md)), so
+    /// a figure that read the roots or the presences instead of the NPC
+    /// records would match in a scene holding nothing else. It arrives rather
+    /// than only logging in because `is_child` is `child || !actor`
+    /// (`motion.rs` 469–471): a login holds its actor until the arrival
+    /// samples it, so an unarrived viewer is a child agent and joins neither
+    /// count. Two NPCs through the real create path, one frame past them, the
+    /// snapshot reads two; one deleted, another frame, one.
+    #[test]
+    fn the_published_npc_count_is_the_scene_s_npc_records() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let viewer = Uuid::from_u128(62879);
+        frame
+            .arrive(viewer, pose_at([128.0, 128.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let first = Uuid::from_u128(62880);
+        let second = Uuid::from_u128(62881);
+        assert_eq!(
+            frame
+                .create_npc(npc_input(
+                    Some(first),
+                    "Snapshot",
+                    "Npc",
+                    [130.0, 172.0, 25.0]
+                ))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Some(first)
+        );
+        assert_eq!(
+            frame
+                .create_npc(npc_input(
+                    Some(second),
+                    "Snapshot",
+                    "Npc",
+                    [132.0, 172.0, 25.0]
+                ))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Some(second)
+        );
+        // The count read is answered after the creates, and the tick that
+        // carries the count past it runs `note_script_frame` with them in the
+        // scene, so the snapshot below is the figure the frame left.
+        let before = frames(&frame);
+        wait_for_frames(&frame, before + 1);
+        assert_eq!(frame.stats_snapshot().npcs, 2, "the published NPC count");
+        assert!(frame.delete_npc(first).unwrap().blocking_wait().unwrap());
+        let before = frames(&frame);
+        wait_for_frames(&frame, before + 1);
+        assert_eq!(frame.stats_snapshot().npcs, 1, "the deleted NPC leaves it");
     }
 
     /// Q628: a disabled module has no create path — `AddRegion` registered no
