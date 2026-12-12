@@ -1211,6 +1211,132 @@ fn the_owner_mask_set_rebuilds_the_block_the_viewer_folds() {
     );
 }
 
+/// The set from a linkset child, the one configuration every set the
+/// recording carries and every older test in the module leaves out: the
+/// pin writes `m_host`, the calling part (`LSLSystemAPI.cs` 11633-11651,
+/// the switch over the five fields writes `m_host.X` and nothing else), so
+/// a child's set moves the child's own mask, leaves the root's alone,
+/// rebuilds the changed part's stored block and — Ferroan's counterpart to
+/// the group's `InvalidateDeepEffectivePerms()` at 11650 — stamps the
+/// group's root. The stamp is what pins the root-first order `ids[0]` and
+/// `split_first()` read: a child-first order would stamp the child, and a
+/// write aimed at the first part would move the root's mask instead.
+#[test]
+fn the_set_from_a_linkset_child_moves_the_child_and_stamps_the_root() {
+    let root_uuid = Uuid::from_u128(DETAILS_ROOT);
+    let child_uuid = Uuid::from_u128(DETAILS_CHILD);
+    let owner = Uuid::from_u128(DETAILS_OWNER);
+    // The recording's linkset on a frame whose key is on and whose rule
+    // names both parts' owner — the gate is open, so the null host and the
+    // rule are not what answers this set.
+    let frame = details_gate_frame(details_linkset(), true, true);
+    let root_local = frame
+        .objects
+        .local_id_of_uuid(root_uuid)
+        .unwrap_or_else(|| panic!("no live part carries {root_uuid}"));
+    let child_local = frame
+        .objects
+        .local_id_of_uuid(child_uuid)
+        .unwrap_or_else(|| panic!("no live part carries {child_uuid}"));
+    let bypass = ViewerPermissions {
+        agent: owner,
+        mode: PermissionMode::Bypass,
+        ..Default::default()
+    };
+
+    // Before: the child carries the oracle's owner mask, and the group is
+    // unstamped — the fresh frame's own state, asserted so the after is the
+    // set's doing and not the build's. The tick helper resolves any part to
+    // its group's root before reading (`stored_scene.rs` 2704-2708), so one
+    // read is the group's stamp either part is asked about.
+    assert_eq!(mask_of(&frame, child_uuid, 1), MASK_LINKSET_CHILD);
+    assert_eq!(
+        frame.objects.changed_ticks_for_test(root_local),
+        0,
+        "the fresh frame already stamps its root"
+    );
+
+    // The child's stored block before the set, read through the Bypass
+    // viewer — the one mode that folds the part's own owner mask directly
+    // (`client_flags.rs` 214-215). The owner viewer's Enforce word is folded
+    // off the linkset's effective owner, which `from_parts` derives from the
+    // ROOT's mask (118-155), so a child's own mask never enters it and no
+    // set from a child can move it — the solo rebuild test moves both words
+    // because there the part is its own group's root, and the Bypass word is
+    // what proves the rebuild here.
+    let view_before = frame
+        .objects
+        .view(child_local)
+        .expect("the child has no view");
+    let bypass_before = view_before
+        .update
+        .as_ref()
+        .as_ref()
+        .expect("the child has no stored update block")
+        .block_for(bypass)
+        .update_flags;
+
+    // The set, addressed at the child through the frame's request channel —
+    // the bridge's own shape, with the owner a child's script carries.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_OBJECT_PERM_MASK,
+            owner: SceneOwner::Part(child_uuid),
+            args: SceneArgs {
+                ints: vec![1, ferroan_types::PERM_COPY as i32],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the child's set did not answer as the pin's void"
+    );
+
+    // The child's own mask moved and the root's did not: the write lands on
+    // the calling part, as the pin's `m_host` does.
+    assert_eq!(
+        mask_of(&frame, child_uuid, 1),
+        ferroan_types::PERM_COPY,
+        "the child's set did not write the child's owner mask"
+    );
+    assert_eq!(
+        mask_of(&frame, root_uuid, 1),
+        MASK_LINKSET_ROOT,
+        "the set wrote the root's owner mask instead of the child's"
+    );
+
+    // The child's stored block was rebuilt: the Bypass word moved with the
+    // child's own mask.
+    let view_after = frame
+        .objects
+        .view(child_local)
+        .expect("the child has no view after the set");
+    let bypass_after = view_after
+        .update
+        .as_ref()
+        .as_ref()
+        .expect("the child has no stored update block after the set")
+        .block_for(bypass)
+        .update_flags;
+    assert_ne!(
+        bypass_before, bypass_after,
+        "the child's Bypass word did not move with the owner mask: the child's stored block was not rebuilt"
+    );
+
+    // The stamp named the group's root. Through the root-resolving helper
+    // this is the group's stamp either part is asked about, and a stamp
+    // that named the addressed child instead — the wrong end of the
+    // `ids[0]` order — would leave it at zero, which is what this pins.
+    assert_ne!(
+        frame.objects.changed_ticks_for_test(root_local),
+        0,
+        "the set did not stamp the group's root"
+    );
+}
+
 /// The next-owner mask the recording's second gate case reads back: the text
 /// after `set_then_read `, which is `(string)llGetObjectPermMask(MASK_NEXT)`
 /// and nothing else.
