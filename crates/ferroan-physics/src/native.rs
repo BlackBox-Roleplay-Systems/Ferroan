@@ -11858,6 +11858,11 @@ unsafe fn open_world(
     let settings = JPH_PhysicsSystemSettings {
         maxBodies: max_bodies,
         numBodyMutexes: 0,
+        // The config's `MaxBodyPairs` and `MaxContactConstraints` are not
+        // consumed here yet: C# Pin10 passes them through (0 meaning the
+        // engine's automatic size), while this derives both from the body
+        // count. Follow-up, not behaviour this change alters (D157's
+        // amendment); the reader now carries the keys either way.
         maxBodyPairs: pair_cap(max_bodies),
         maxContactConstraints: pair_cap(max_bodies).min(16_384),
         _padding: 0,
@@ -11895,6 +11900,12 @@ unsafe fn open_world(
         settings.numPositionSteps = config.position_iterations as u32;
     }
     settings.speculativeContactDistance = config.speculative_contact_distance;
+    // C# picks `SleepVelocityThresholdSet ? SleepVelocityThreshold :
+    // DefaultSleepVelocityThresholdAt(physicsRate)` (JoltConfig.cs 519 at
+    // Pin10). This applies the field unconditionally: the same value at rates
+    // of 45 Hz and up, and `open_world` takes no physics rate, so the
+    // rate-dependent default is unreachable here until the rate is wired into
+    // world creation. Follow-up (D157's amendment).
     settings.pointVelocitySleepThreshold = config.sleep_velocity_threshold;
     oxijolt_sys::JPH_PhysicsSystem_SetPhysicsSettings(system, &mut settings);
     let bodies = JPH_PhysicsSystem_GetBodyInterface(system);
