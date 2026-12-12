@@ -75,16 +75,25 @@ default
         llSay(0, "details_velocity " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_VELOCITY])));
         llSay(0, "details_owner " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_OWNER])));
         llSay(0, "details_group " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_GROUP])));
+        llSay(0, "details_creator " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_CREATOR])));
+        llSay(0, "details_total_script_count " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_TOTAL_SCRIPT_COUNT])));
         llSay(0, "details_prim_equivalence " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_PRIM_EQUIVALENCE])));
+        llSay(0, "details_server_cost " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_SERVER_COST])));
         llSay(0, "details_streaming_cost " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_STREAMING_COST])));
+        llSay(0, "details_physics_cost " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_PHYSICS_COST])));
+        llSay(0, "details_character_time " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_CHARACTER_TIME])));
         llSay(0, "details_root " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_ROOT])));
         llSay(0, "details_attached_point " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_ATTACHED_POINT])));
         llSay(0, "details_pathfinding_type " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_PATHFINDING_TYPE])));
         llSay(0, "details_physics " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_PHYSICS])));
+        llSay(0, "details_phantom " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_PHANTOM])));
+        llSay(0, "details_temp_on_rez " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_TEMP_ON_REZ])));
         llSay(0, "details_render_weight " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_RENDER_WEIGHT])));
         llSay(0, "details_hover_height " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_HOVER_HEIGHT])));
         llSay(0, "details_body_shape_type " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_BODY_SHAPE_TYPE])));
+        llSay(0, "details_last_owner_id " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_LAST_OWNER_ID])));
         llSay(0, "details_click_action " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [OBJECT_CLICK_ACTION])));
+        llSay(0, "details_unknown_code " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000005555", [9999])));
         llSay(0, "gcenter " + V(llGetGeometricCenter()));
     }
 }

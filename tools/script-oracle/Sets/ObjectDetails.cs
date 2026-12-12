@@ -252,7 +252,16 @@ internal static partial class Program
         ("mask_next", "(string)llGetObjectPermMask(MASK_NEXT)"),
     };
 
-    // The avatar section's cases, on the presence seated above.
+    // The avatar section's cases, on the presence seated above. Every
+    // matchable code the pin's `AvatarDetails` answers, and the default arm's
+    // own: the first recording asked seventeen, and the eight the review
+    // round added are arms no case pinned — the zero key for creator and last
+    // owner where the object path answers the part's and the root's, the
+    // costs and the two flag bits at 0 where the object path answers the
+    // part's physics cost and the group's bits, and the total the
+    // attachments' (none seated, so zero). The refused keys stay in the
+    // object section alone: the guard at 11422 runs before the path split, so
+    // its three cases there pin it for every caller.
     private static readonly (string Name, string Expr)[] AvatarCases =
     {
         ("bbox_avatar", "LD(llGetBoundingBox(" + AvatarKey + "))"),
@@ -263,12 +272,23 @@ internal static partial class Program
         ("details_velocity", "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_VELOCITY]))"),
         ("details_owner", "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_OWNER]))"),
         ("details_group", "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_GROUP]))"),
+        ("details_creator", "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_CREATOR]))"),
+        (
+            "details_total_script_count",
+            "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_TOTAL_SCRIPT_COUNT]))"),
         (
             "details_prim_equivalence",
             "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_PRIM_EQUIVALENCE]))"),
+        ("details_server_cost", "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_SERVER_COST]))"),
         (
             "details_streaming_cost",
             "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_STREAMING_COST]))"),
+        (
+            "details_physics_cost",
+            "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_PHYSICS_COST]))"),
+        (
+            "details_character_time",
+            "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_CHARACTER_TIME]))"),
         ("details_root", "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_ROOT]))"),
         (
             "details_attached_point",
@@ -277,6 +297,10 @@ internal static partial class Program
             "details_pathfinding_type",
             "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_PATHFINDING_TYPE]))"),
         ("details_physics", "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_PHYSICS]))"),
+        ("details_phantom", "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_PHANTOM]))"),
+        (
+            "details_temp_on_rez",
+            "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_TEMP_ON_REZ]))"),
         (
             "details_render_weight",
             "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_RENDER_WEIGHT]))"),
@@ -286,7 +310,11 @@ internal static partial class Program
         (
             "details_body_shape_type",
             "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_BODY_SHAPE_TYPE]))"),
+        (
+            "details_last_owner_id",
+            "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_LAST_OWNER_ID]))"),
         ("details_click_action", "LD(llGetObjectDetails(" + AvatarKey + ", [OBJECT_CLICK_ACTION]))"),
+        ("details_unknown_code", "LD(llGetObjectDetails(" + AvatarKey + ", [9999]))"),
         ("gcenter", "V(llGetGeometricCenter())"),
     };
 
