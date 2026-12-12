@@ -2009,11 +2009,18 @@ impl StoredScene {
     /// part does here: LINK_SET takes every part in link order,
     /// LINK_ALL_OTHERS every part but the host's own, LINK_ALL_CHILDREN every
     /// part but the root's, LINK_THIS the host's own, 0 and LINK_ROOT the
-    /// root's, and a positive number the part [`Self::link_num_part`] finds
-    /// while it is at most the group's part count — so a number past the count
-    /// selects nothing. The set selectors keep the pin's `OrderBy(p =>
-    /// p.LinkNum)`, a stable sort over the group's own order, and the root is
-    /// the group's first part as the store keeps it.
+    /// root's, and any other number the part [`Self::link_num_part`] finds —
+    /// but only under the pin's own guard, which the `default` branch of
+    /// `GetLinkParts` puts in front of that call (`LSLSystemAPI.cs` 7072-7077
+    /// at Pin10): `linknumber > 1 && linknumber <= group.PrimCount`. So a
+    /// number past the group's part count selects nothing however the parts'
+    /// stored link numbers run, and so does a negative number that is not one
+    /// of the four selectors above; without the guard
+    /// [`Self::link_num_part`]'s own fallback scan would answer a part whose
+    /// stored `LinkNum` is past the count, which the pin never reaches. The
+    /// set selectors keep the pin's `OrderBy(p => p.LinkNum)`, a stable sort
+    /// over the group's own order, and the root is the group's first part as
+    /// the store keeps it.
     pub(crate) fn link_parts(&self, host: u32, link: i32) -> Option<Vec<u32>> {
         if self.hidden(host) {
             return None;
@@ -2031,6 +2038,12 @@ impl StoredScene {
         numbered.sort_by_key(|(link_num, _)| *link_num);
         let ordered: Vec<u32> = numbered.iter().map(|(_, local_id)| *local_id).collect();
         let root = order.first().copied()?;
+        // `group.PrimCount` is `m_parts.Count`, the group's whole part list
+        // (`SceneObjectGroup.cs` 620-624 at Pin10), so the guard counts the
+        // group and not `numbered`: a part the scene no longer resolves is
+        // left out of the scan above but still makes the group as long as the
+        // pin holds it.
+        let count = i32::try_from(order.len()).unwrap_or(i32::MAX);
         match link {
             // LINK_SET, LINK_ALL_OTHERS and LINK_ALL_CHILDREN.
             LINK_SET | LINK_ALL_OTHERS | LINK_ALL_CHILDREN => {
@@ -2048,12 +2061,20 @@ impl StoredScene {
                 })
             }
             LINK_THIS => Some(vec![host]),
-            // 0 and LINK_ROOT: the root, and `GetLinkNumPart` answers the root
-            // for a number under 2 as well.
+            // 0 and LINK_ROOT: the root. `GetLinkNumPart` answers the root for
+            // a number under 2 as well (`SceneObjectGroup.cs` 4194-4199), but
+            // the guard below means a number under 2 that is not one of the
+            // four selectors never reaches it.
             0 | LINK_ROOT => Some(vec![root]),
-            other => self
-                .link_num_part(&numbered, root, other)
-                .map(|local_id| vec![local_id]),
+            other => {
+                // The pin's `default` branch, `LSLSystemAPI.cs` 7072-7077.
+                if other > 1 && other <= count {
+                    self.link_num_part(&numbered, root, other)
+                        .map(|local_id| vec![local_id])
+                } else {
+                    None
+                }
+            }
         }
     }
 
@@ -2061,7 +2082,11 @@ impl StoredScene {
     /// Pin10 7dbaf74dd6): a number under 2 is the root, and a negative one
     /// selects nothing; otherwise the part at that index when its `LinkNum`
     /// matches it, and failing that the first part whose `LinkNum` it is.
-    /// `numbered` is the group in link order and `root` its first part.
+    /// `numbered` is the group in link order and `root` its first part. The
+    /// caller's guard admits only a number over 1 and at most the group's part
+    /// count, so the `link < 2` half is the port's own contract rather than a
+    /// path [`Self::link_parts`] takes; the last-resort scan is kept whole
+    /// because the pin runs it unconditionally once the index test fails.
     fn link_num_part(&self, numbered: &[(i32, u32)], root: u32, link: i32) -> Option<u32> {
         if link < 2 {
             return (link >= 0).then_some(root);
@@ -4694,6 +4719,86 @@ mod appearance_tests {
         let root_id = scene.groups[0].parts[0].local_id;
         let child_id = scene.groups[0].parts[1].local_id;
         (scene, root_id, child_id)
+    }
+
+    /// A group admitted from storage with the given `LinkNum`s, in storage
+    /// order, and the local ids in that same order.
+    fn numbered_linkset(link_nums: &[i32]) -> (StoredScene, Vec<u32>) {
+        let mut parts: Vec<crate::ObjectPart> = Vec::new();
+        for (index, link_num) in link_nums.iter().enumerate() {
+            let mut part = crate::xml::blank_part();
+            part.uuid = uuid::Uuid::from_u128(100 + u128::try_from(index).unwrap_or(0));
+            part.link_num = *link_num;
+            parts.push(part);
+        }
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts,
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let ids: Vec<u32> = scene.groups[0]
+            .parts
+            .iter()
+            .map(|part| part.local_id)
+            .collect();
+        (scene, ids)
+    }
+
+    /// `GetLinkParts`' `default` branch guards its `GetLinkNumPart` call with
+    /// `linknumber > 1 && linknumber <= group.PrimCount` (`LSLSystemAPI.cs`
+    /// 7072-7077 at Pin10), so a number past the group's part count selects
+    /// nothing even when a part carries that stored number — the fallback scan
+    /// inside `GetLinkNumPart` (`SceneObjectGroup.cs` 4209-4213) is never
+    /// reached for it. Without the guard in [`StoredScene::link_parts`] the
+    /// scan answers that part, and a script writes to a prim the pin does not
+    /// address.
+    #[test]
+    fn a_link_number_past_the_part_count_selects_nothing() {
+        // Two parts, the child's stored link number past the count.
+        let (scene, ids) = numbered_linkset(&[1, 5]);
+        assert_eq!(
+            scene.link_parts(ids[0], 5),
+            None,
+            "5 is past a two-part group, however that part is numbered"
+        );
+        assert_eq!(
+            scene.link_parts(ids[0], 2),
+            None,
+            "no part carries link number 2"
+        );
+
+        // The guard does not close the path: three parts numbered 1, 2 and 3,
+        // and 3 is the part at that index.
+        let (scene, ids) = numbered_linkset(&[1, 2, 3]);
+        assert_eq!(scene.link_parts(ids[0], 3), Some(vec![ids[2]]));
+
+        // A number inside the count whose index does not carry it still reaches
+        // the pin's fallback scan, which finds the part by its link number.
+        let (scene, ids) = numbered_linkset(&[1, 1, 2]);
+        assert_eq!(
+            scene.link_parts(ids[0], 2),
+            Some(vec![ids[2]]),
+            "the index test fails and the scan answers"
+        );
+
+        // 0 and LINK_ROOT are the root, and a negative number that is not one
+        // of the four selectors is nothing.
+        let (scene, ids) = numbered_linkset(&[1, 2]);
+        assert_eq!(scene.link_parts(ids[0], 0), Some(vec![ids[0]]));
+        assert_eq!(scene.link_parts(ids[0], 1), Some(vec![ids[0]]));
+        assert_eq!(scene.link_parts(ids[0], -5), None);
     }
 
     #[test]
