@@ -56,7 +56,7 @@
 //!   and whose flags are cleared by the coordinate refusal at 324 rather than
 //!   by the `indx == 0` return at 124, and `probe|!!`, which is valid with
 //!   `HasRegionName` and `IsLocalGrid` (flags 160) and would be cleared at 131
-//!   instead. docs/TRANQUILLITY_BUGS.md, TB324.
+//!   instead. docs/TRANQUILLITY_BUGS.md, TB343.
 //! * `tmpSlice.IndexOfAny(forbidonname) > 0` compares against zero, so a
 //!   forbidden character in the *first* position of a region name is allowed
 //!   (line 296): `.name` and `,name` are region names.

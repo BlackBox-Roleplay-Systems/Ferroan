@@ -488,7 +488,7 @@ static class ServiceMode
         // Two of them end in the schema separator (`http://` and `probe://`),
         // which is where `osUTF8Slice.IndexOf(byte[])` misses its own match:
         // the loop runs `i < m_len - otherlen` and not `<=`, so a separator at
-        // the very end of the text is never compared (TB324). Those two cannot
+        // the very end of the text is never compared (TB343). Those two cannot
         // tell the miss from a correct scan, because the guard at 131 answers
         // the same cleared flags either way; `://` and `probe|!!` below do.
         //
