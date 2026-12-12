@@ -657,7 +657,7 @@ pub fn fill_out_active_gestures(gestures: Option<&[ItemBase]>) -> Vec<GestureHas
 /// resolves (291–302), so the default and every other recorded value answer the
 /// same zone on both;
 /// `crates/ferroan-services/tests/login_sections.rs` names the one entry that
-/// diverges.
+/// diverges, and D222 records the divergence as a decision.
 fn resolve_zone(name: &str) -> Option<Tz> {
     Tz::from_str(name).ok()
 }
