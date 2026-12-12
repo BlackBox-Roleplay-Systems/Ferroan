@@ -23,7 +23,7 @@
 //! compares it against the wire CRC the frame's own `revise_steps` advanced
 //! (the fixture pins a fixed baseline so the delta is exact).
 //!
-//! Seventeen sections, one per part state or function cluster, each with its
+//! Eighteen sections, one per part state or function cluster, each with its
 //! own script (`TEXT_SCRIPTS` ties every section name to its file, and the
 //! recording's `script` line ties the file to the said lines). The compare
 //! per section: every recorded part's before and after state, every said
@@ -159,6 +159,10 @@ const TEXT_SCRIPTS: &[(&str, &str)] = &[
         "host_linkset",
         include_str!("../../../../../fixtures/script-oracle/host-linkset.lsl"),
     ),
+    (
+        "link_numbers",
+        include_str!("../../../../../fixtures/script-oracle/link-numbers.lsl"),
+    ),
 ];
 
 /// One recorded part dump line: the fields the replay reads back, keyed by
@@ -194,7 +198,7 @@ struct TextSection {
     queue: Option<usize>,
 }
 
-/// The recording and its seventeen script files, every tie checked: the
+/// The recording and its eighteen script files, every tie checked: the
 /// digest over the recording, the pin, the engine, the section order against
 /// the script table, and the script hash per section.
 fn text_recording() -> Vec<TextSection> {
@@ -877,6 +881,19 @@ fn the_link_particles_section_matches_the_phlox_recording() {
 #[test]
 fn the_host_linkset_section_matches_the_phlox_recording() {
     replay_linkset("host_linkset");
+}
+
+/// The link_numbers section: the numeric link selectors — the child picked
+/// by its positive link number 2 (the readbacks around the sit-flags write
+/// and the particle write that lands on the child alone), the four negative
+/// selectors as literals with the pin's own SlConst.cs 134-138 values (the
+/// child's written word and the root's fresh word differ, so a transposed
+/// OTHERS/CHILDREN pair reads back swapped words), and the number past the
+/// last prim and the unknown negative each answering 0 with the unknown
+/// negative's particle write landing nowhere.
+#[test]
+fn the_link_numbers_section_matches_the_phlox_recording() {
+    replay_linkset("link_numbers");
 }
 
 // ── The viewer side ──────────────────────────────────────────────────────────

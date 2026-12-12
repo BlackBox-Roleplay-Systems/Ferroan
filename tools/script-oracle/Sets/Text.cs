@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // text.txt: Q506 (P4.G12.9 — text, sit and touch text, click action and
-// particles) recording: seventeen sections, one per part state or function
+// particles) recording: eighteen sections, one per part state or function
 // cluster, each a harness run that rezzes one LSL script into a part (or a
 // linkset child), pumps it to a stop, and records what the script said and
 // what every part of the group holds.
@@ -85,6 +85,16 @@
 //   child (m_host), the root stays at its fresh state, and the child's dump
 //   carries four — the three the functions schedule (text, touch, click; sit
 //   schedules nothing) and the engine's script-load one.
+// - link_numbers: the numeric link selectors with the script in the child —
+//   the child picked by its positive link number (two readbacks around a
+//   sit-flags write and a particle write whose blob lands on the child
+//   alone), the four negative selectors as literals (the pin's own
+//   SlConst.cs 134-138 values; the child's write before the readbacks
+//   leaves the root's fresh word and the child's written word different,
+//   so a transposed OTHERS/CHILDREN pair reads back swapped words), a
+//   number past the last prim and an unknown negative (each answering 0,
+//   the unknown negative's particle write landing nowhere — the child keeps
+//   the positive write's blob, the dropped one's value proving it).
 //
 // The said lines are the script's own markers — and, in the sitflags
 // sections, the readbacks' values as truncated integers, exact for these
@@ -128,6 +138,7 @@ internal static partial class Program
                 ("sitflags-linkset.lsl", SitFlagsLinksetScript),
                 ("link-particles.lsl", LinkParticlesScript),
                 ("host-linkset.lsl", HostLinksetScript),
+                ("link-numbers.lsl", LinkNumbersScript),
             };
     }
 
@@ -421,12 +432,52 @@ internal static partial class Program
         "llSetClickAction(CLICK_ACTION_BUY);",
         "llSay(0, \"host_click\");");
 
+    // The numeric link selectors, with the script in the child (root 1,
+    // child 2). The child is picked by its positive link number: a
+    // readback of its fresh word, a sit-flags write (6: allow-unsit and
+    // scripted-only, the two stored-adjacent bits the dump carries) and a
+    // readback of the written word, then a particle write whose blob lands
+    // on the child alone. The four negative selectors ride as literals —
+    // the pin's SlConst.cs 134-138 values, -1 LINK_SET, -2
+    // LINK_ALL_OTHERS, -3 LINK_ALL_CHILDREN and -4 LINK_THIS — read back
+    // after the child's write, so the root's fresh word and the child's
+    // written word differ and a transposed OTHERS/CHILDREN pair reads back
+    // swapped words (the SET and OTHERS literals answer the root's word
+    // either way here, the script's own prim being last in SET's selection
+    // and absent from OTHERS'; the pair's own transposition the write
+    // sections carry — sitflags_linkset's SET write and link_particles'
+    // CRC deltas). A number past the last prim (3 in this two-part linkset)
+    // and an unknown negative (-99) each answer 0, and the unknown
+    // negative's particle write lands nowhere: the child keeps the 12.0
+    // blob the positive write stored. The two max ages sit below the pin's
+    // 30.0 clamp (10013's LimitFloat, the particles_limits section's
+    // "max age 100 to 30"), so the dropped write's 7.0 would answer a
+    // different blob byte than the kept 12.0 were it to land — a 33.0 and
+    // a 44.0 would both clamp to 30 and prove nothing. The sit-flags
+    // readbacks are the row's only in-script observable; the particle
+    // writes ride the dumps and the CRC deltas (the positive write's
+    // schedule on the child, nothing from the unknown negative).
+    private static string LinkNumbersScript => LslScript(
+        "llSay(0, \"get_child_by_2 \" + (string)(llGetLinkSitFlags(2)));",
+        "llSetLinkSitFlags(2, 6);",
+        "llSay(0, \"get_child_after_2 \" + (string)(llGetLinkSitFlags(2)));",
+        "llSay(0, \"get_set_by_minus1 \" + (string)(llGetLinkSitFlags(-1)));",
+        "llSay(0, \"get_others_by_minus2 \" + (string)(llGetLinkSitFlags(-2)));",
+        "llSay(0, \"get_children_by_minus3 \" + (string)(llGetLinkSitFlags(-3)));",
+        "llSay(0, \"get_this_by_minus4 \" + (string)(llGetLinkSitFlags(-4)));",
+        "llSay(0, \"get_none_by_3 \" + (string)(llGetLinkSitFlags(3)));",
+        "llSay(0, \"get_none_by_minus99 \" + (string)(llGetLinkSitFlags(-99)));",
+        "llLinkParticleSystem(2, [PSYS_PART_MAX_AGE, 12.0]);",
+        "llSay(0, \"particles_by_2\");",
+        "llLinkParticleSystem(-99, [PSYS_PART_MAX_AGE, 7.0]);",
+        "llSay(0, \"particles_by_minus99\");");
+
     // ── The run ───────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// The seventeen sections in the order above: fourteen solo runs on the
+    /// The eighteen sections in the order above: fourteen solo runs on the
     /// shared Source part (the sitflags section's part with its sit target
-    /// set) and three linkset runs on a fixed root and child with the script
+    /// set) and four linkset runs on a fixed root and child with the script
     /// in the child.
     /// </summary>
     private static string RunText(string revision, bool yengine)
@@ -452,6 +503,7 @@ internal static partial class Program
         RunLinksetSection(sb, yengine, "sitflags_linkset", SitFlagsLinksetScript, 7);
         RunLinksetSection(sb, yengine, "link_particles", LinkParticlesScript, 3);
         RunLinksetSection(sb, yengine, "host_linkset", HostLinksetScript, 4);
+        RunLinksetSection(sb, yengine, "link_numbers", LinkNumbersScript, 10);
 
         return sb.ToString();
     }
