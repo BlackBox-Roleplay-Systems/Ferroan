@@ -16497,8 +16497,8 @@ mod tests {
     /// Q700 first-pass review: the managed `NPCs` stat publishes the scene's
     /// NPC count, and the only production source of that figure is
     /// `live_stats`' `self.npcs.len()` (`crates/ferroan-scene/src/frame.rs`
-    /// 7156), which `note_script_frame` writes into the reporter's shared sums
-    /// every frame (6730, `set_live` at `sim_stats.rs` 261) and
+    /// 7158), which `note_script_frame` writes into the reporter's shared sums
+    /// every frame (6732, `set_live` at `sim_stats.rs` 261) and
     /// `TerrainFrame::stats_snapshot` reads out (3074–3076). Nothing else
     /// exercises the leg: the region's recording tests build a `StatsSnapshot`
     /// by hand (`crates/ferroan-region/src/status.rs` 1219) and
