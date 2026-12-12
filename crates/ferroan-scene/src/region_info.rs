@@ -183,6 +183,16 @@ pub struct RegionInfoSettings {
     pub terrain_raise_limit: f64,
     /// `TerrainLowerLimit` (357), default -100.
     pub terrain_lower_limit: f64,
+    /// `LoadedCreationDateTime` (425-430), default 0. The stamp the two
+    /// creation-stamp script calls format; MySQL and PostgreSQL carry it in
+    /// the row and the SQLite table has no column, so a SQLite load keeps 0
+    /// ([`crate::settings`]). No packet reads it.
+    pub loaded_creation_datetime: i32,
+    /// `LoadedCreationID` (452-457), default the empty string: a fresh
+    /// `RegionSettings` holds null and the pin's call answers
+    /// `?? string.Empty`, and a NULL cell loads as the empty string
+    /// (`BuildRegionSettings`). No packet reads it.
+    pub loaded_creation_id: String,
 }
 
 impl Default for RegionInfoSettings {
@@ -207,6 +217,8 @@ impl Default for RegionInfoSettings {
             water_height: 20.0,
             terrain_raise_limit: 100.0,
             terrain_lower_limit: -100.0,
+            loaded_creation_datetime: 0,
+            loaded_creation_id: String::new(),
         }
     }
 }
@@ -235,7 +247,34 @@ impl RegionInfoSettings {
             water_height: settings.water_height,
             terrain_raise_limit: settings.terrain_raise_limit,
             terrain_lower_limit: settings.terrain_lower_limit,
+            loaded_creation_datetime: settings.loaded_creation_datetime,
+            loaded_creation_id: settings.loaded_creation_id.clone(),
         }
+    }
+
+    /// `RegionSettings.LoadedCreationDate` (`RegionSettings.cs` 432-440 at
+    /// Pin10 `7dbaf74dd6`): the stored stamp as the epoch plus that many
+    /// seconds, rendered with the server culture's long date. The pin builds
+    /// `new DateTime(1970, 1, 1) + new TimeSpan(0, 0, LoadedCreationDateTime)`,
+    /// and the three-int `TimeSpan` constructor that binds takes hours, minutes
+    /// and **seconds** — so the field named `...DateTime` is Unix seconds, which
+    /// a probe of the pin's own expression confirmed (`0, 0, 1440` is `00:24:00`,
+    /// and docs/found/Q546.md records it). The pin's `DateTime` is
+    /// `Kind.Unspecified`, so `ToLongDateString` renders its own fields with no
+    /// zone conversion, and the UTC rendering of the same instant is the same
+    /// text; the en-US engine is Q567's port of `DateTime.ToString`.
+    ///
+    /// `osLoadedCreationDate` answers this (Q546).
+    pub fn loaded_creation_date(&self) -> Vec<u8> {
+        ferroan_scripting::dotnet_long_date(i64::from(self.loaded_creation_datetime))
+    }
+
+    /// `RegionSettings.LoadedCreationTime` (`RegionSettings.cs` 442-450): the
+    /// same instant rendered with the long time, which `osLoadedCreationTime`
+    /// answers (Q546). The en-US pattern carries the narrow no-break space
+    /// before the designator, as ICU 72+ spells it.
+    pub fn loaded_creation_time(&self) -> Vec<u8> {
+        ferroan_scripting::dotnet_long_time(i64::from(self.loaded_creation_datetime))
     }
 }
 
