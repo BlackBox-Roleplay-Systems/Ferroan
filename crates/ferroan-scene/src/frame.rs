@@ -11813,6 +11813,7 @@ mod tests {
     mod gltf_replay;
     mod ground_replay;
     mod health_damage;
+    mod object_animation_replay;
     mod probes;
     mod scale_replay;
     mod stored_arrival;
