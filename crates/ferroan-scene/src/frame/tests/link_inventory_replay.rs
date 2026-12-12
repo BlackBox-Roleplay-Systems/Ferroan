@@ -700,6 +700,19 @@ fn the_remove_section_matches_the_phlox_recording() {
     assert_says("remove", &says, &recorded);
     assert_says("remove sink", &notes, &recorded);
 
+    // The pin's queue depth after the run, which its harness reads from the
+    // engine and not from the script. Zero says the run drained, so the two
+    // comparisons above are the whole of what the script said and not a prefix
+    // of it. This pins the recording rather than Ferroan: Ferroan's own
+    // equivalent, that the start ran to its end, is the `finished` assertion
+    // inside `start_link_inv_script`, which every section goes through.
+    assert_eq!(
+        section.queue,
+        Some(0),
+        "the remove section left {} on the queue",
+        section.queue.map(|n| n.to_string()).unwrap_or_default()
+    );
+
     let want_child = section
         .child_items
         .clone()
