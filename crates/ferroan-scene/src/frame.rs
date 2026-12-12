@@ -10062,6 +10062,10 @@ impl Scene {
             // The prim count is what NGC's parcels count, so it is this core's
             // land impact: the group's part count (11457).
             Self::DETAIL_PRIM_EQUIVALENCE => ListValue::Int(parts.len() as i32),
+            // The pin's own literal arms on this path: `ret.Add(0f)` for the
+            // server cost (11461) and the character time (11471) — no field
+            // stands behind either code here, so the constant is the port and
+            // not a shortcut. docs/found/Q496.md records the pair.
             Self::DETAIL_SERVER_COST => ListValue::Float(0.0),
             Self::DETAIL_STREAMING_COST => ListValue::Float(Self::STREAMING_COST),
             Self::DETAIL_PHYSICS_COST => ListValue::Float(part.physics_cost(None).unwrap_or(0.0)),
@@ -10102,6 +10106,15 @@ impl Scene {
                     .root_is_temporary(root.local_id)
                     .is_some_and(|temporary| temporary) as i32,
             ),
+            // The pin's literal arms on this path: `ret.Add(0)` for the
+            // render weight (11479), `ret.Add(0f)` for the hover height
+            // (11480) and `ret.Add(-1f)` for the body shape (11481). The
+            // avatar's own path differs on two of them — it answers -1 for
+            // the render weight (11528) and reads the SHAPE_MALE slot for
+            // the body shape (11530-11536), which the recording's avatar
+            // section answers 1.0 from — so the recording carries both
+            // spellings and a handler that collapsed the paths would not
+            // match it. docs/found/Q496.md records the pair.
             Self::DETAIL_RENDER_WEIGHT => ListValue::Int(0),
             Self::DETAIL_HOVER_HEIGHT => ListValue::Float(0.0),
             Self::DETAIL_BODY_SHAPE_TYPE => ListValue::Float(-1.0),
