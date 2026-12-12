@@ -60,19 +60,25 @@ static class ServiceCases
     // existing parse-failure recipient must not gain: `Third` is counted twice
     // further down, so a row added there would move those counts.
     const string PaddedNum = "3b3b3b3b-3b3b-4b3b-8b3b-3b3b3b3b3b3b";
-    // One recipient per padding case at the end of the list below, and one
-    // sender for each of the two that pad `FromAgentID`. The first listener's
-    // `MaxOfflineIMs` is 3, so a case that succeeds and shares a recipient with
-    // another hides the next one behind `Number of offline IMs has maxed out` -
-    // which is the cap's refusal and not the parser's, and would record the
-    // wrong verdict for the case after it. All ten are outside `Principals` and
-    // recorded last, so no snapshot a later step depends on can move.
+    // One recipient per padding case at the end of the list below, one per
+    // `FromGroup` spelling case, and one sender for each of the two that pad
+    // `FromAgentID`. The first listener's `MaxOfflineIMs` is 3, so a case that
+    // succeeds and shares a recipient with another hides the next one behind
+    // `Number of offline IMs has maxed out` - which is the cap's refusal and not
+    // the parser's, and would record the wrong verdict for the case after it.
+    // All twelve are outside `Principals` and recorded last, so no snapshot a
+    // later step depends on can move.
     const string PadPosNbsp = "3c3c3c3c-3c3c-4c3c-8c3c-3c3c3c3c3c3c";
     const string PadPosNul = "3d3d3d3d-3d3d-4d3d-8d3d-3d3d3d3d3d3d";
     const string PadPosSpace = "3e3e3e3e-3e3e-4e3e-8e3e-3e3e3e3e3e3e";
     const string PadGroupNbsp = "4a4a4a4a-4a4a-4a4a-8a4a-4a4a4a4a4a4a";
     const string PadGroupNul = "4b4b4b4b-4b4b-4b4b-8b4b-4b4b4b4b4b4b";
     const string PadGroupSpace = "4c4c4c4c-4c4c-4c4c-8c4c-4c4c4c4c4c4c";
+    // One recipient for each of the two `FromGroup` case cases at the end of
+    // the list below, for the same reason: each of them succeeds, so two on one
+    // recipient would put the second behind the cap's refusal.
+    const string CaseGroupMixed = "4f4f4f4f-4f4f-4f4f-8f4f-4f4f4f4f4f4f";
+    const string CaseGroupLongS = "5f5f5f5f-5f5f-4f5f-8f5f-5f5f5f5f5f5f";
     const string PadAgentNbsp = "5a5a5a5a-5a5a-4a5a-8a5a-5a5a5a5a5a5a";
     const string PadAgentNul = "5b5b5b5b-5b5b-4b5b-8b5b-5b5b5b5b5b5b";
     const string PadAgentNbspSender = "5d5d5d5d-5d5d-4d5d-8d5d-5d5d5d5d5d5d";
@@ -506,6 +512,14 @@ static class ServiceCases
             Post("store nbsp-padded fromgroup", With(PadGroupNbsp, "FromGroup", "True\u00a0"));
             Post("store nul-padded fromgroup", With(PadGroupNul, "FromGroup", "True\0"));
             Post("store space-padded fromgroup", With(PadGroupSpace, "FromGroup", " True "));
+            // The case question: .NET's boolean converters compare with
+            // OrdinalIgnoreCase, and the port matches six exact spellings. The
+            // second case asks how far that reach goes - whether a non-ASCII
+                    // letter that uppercases to an ASCII one is read as it - because the
+            // port's fix folds ASCII only and would otherwise be argued rather
+            // than measured. Both are recorded, each on a recipient of its own.
+            Post("store mixed-case fromgroup", With(CaseGroupMixed, "FromGroup", "tRuE"));
+            Post("store long-s fromgroup", With(CaseGroupLongS, "FromGroup", "tru\u017f"));
             Post("store nbsp-padded from agent id", With(PadAgentNbsp, "FromAgentID", PadAgentNbspSender + "\u00a0"));
             Post("store nul-padded from agent id", With(PadAgentNul, "FromAgentID", PadAgentNulSender + "\0"));
         }

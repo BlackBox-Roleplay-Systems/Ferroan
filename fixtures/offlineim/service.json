@@ -1804,6 +1804,26 @@
     },
     {
       "op": "post",
+      "label": "store mixed-case fromgroup",
+      "path": "/offlineim",
+      "body": "METHOD=STORE\u0026ToAgentID=4f4f4f4f-4f4f-4f4f-8f4f-4f4f4f4f4f4f\u0026FromGroup=tRuE",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e547275653c2f524553554c543e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "op": "post",
+      "label": "store long-s fromgroup",
+      "path": "/offlineim",
+      "body": "METHOD=STORE\u0026ToAgentID=5f5f5f5f-5f5f-4f5f-8f5f-5f5f5f5f5f5f\u0026FromGroup=tru%C5%BF",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c524553554c543e46616c73653c2f524553554c543e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "op": "post",
       "label": "store nbsp-padded from agent id",
       "path": "/offlineim",
       "body": "METHOD=STORE\u0026ToAgentID=5a5a5a5a-5a5a-4a5a-8a5a-5a5a5a5a5a5a\u0026FromAgentID=5d5d5d5d-5d5d-4d5d-8d5d-5d5d5d5d5d5d%C2%A0",

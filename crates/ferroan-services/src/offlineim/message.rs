@@ -351,11 +351,31 @@ fn parse_bool(text: &str) -> Result<bool, ParseFailure> {
     // this parser and is refused here, as it is for the number parsers, and the
     // set is wider than the number parsers' because U+00A0 is white space to
     // `bool.Parse` and not to `byte.Parse`.
-    match text.trim().trim_end_matches('\0').trim() {
-        "true" | "True" | "TRUE" => Ok(true),
-        "false" | "False" | "FALSE" => Ok(false),
-        _ => Err(ParseFailure::Bool),
+    //
+    // The comparison is case-insensitive and not six exact spellings: .NET's
+    // boolean converters compare with `OrdinalIgnoreCase`, so a `FromGroup` of
+    // `tRuE` was refused here where the pin stores it. Measured at the pin on
+    // 12 December 2026 and recorded in `fixtures/offlineim/service.json`
+    // rather than taken on report: `FromGroup=tRuE` answers
+    // `<RESULT>True</RESULT>`.
+    //
+    // Folding ASCII is the whole of the fix and not a narrowing of it. Of the
+    // eight ASCII letters in `true` and `false`, exactly one has a non-ASCII
+    // form that uppercases to it — U+017F, the long s — and the pin refuses
+    // `FromGroup=tru%C5%BF` with `<RESULT>False</RESULT>`, which is what
+    // `eq_ignore_ascii_case` gives. Both steps are in the fixture, so the
+    // boundary is recorded at both sides and not argued. What is not measured
+    // is .NET's own folding of code points outside that single-character
+    // uppercasing rule; none can reach these two spellings through it, and the
+    // port refuses rather than guesses there.
+    let text = text.trim().trim_end_matches('\0').trim();
+    if text.eq_ignore_ascii_case("true") {
+        return Ok(true);
     }
+    if text.eq_ignore_ascii_case("false") {
+        return Ok(false);
+    }
+    Err(ParseFailure::Bool)
 }
 
 /// `Vector3.Parse`: three floats separated by commas, in the invariant
