@@ -218,8 +218,26 @@ fn bool_text(value: bool) -> String {
     }
 }
 
-/// OpenMetaverse `new UUID(string)`: `UUID.TryParse`, and a failure is the
-/// `FormatException` the handler's catch answers with the failure result.
+/// OpenMetaverse `new UUID(string)`, the constructor both `HandleGet` and
+/// `HandleDelete` call (`OfflineIMServiceRobustConnector.cs` 146 and 171 at
+/// Pin10).
+///
+/// It is not `UUID.TryParse`. The two differ on the tail, and the difference is
+/// the whole of this function's grammar: the constructor skips leading spaces,
+/// requires 32 characters or 36 with the four hyphens, reads the body through
+/// position 34 hyphenated or 30 plain, and then returns — there is no test past
+/// either, so a tail it cannot use is ignored and the row is answered
+/// (`OpenMetaverse.Types/UUID.cs` 92-147, 237 and 277 at libopenmetaverse
+/// `a3596616c1`). `UUID.TryParse` carries that test in both of its branches
+/// (878 and 1008), and it is the parser the SQLite cell reader runs, which is
+/// why `store::try_parse_cell` refuses what this accepts. Two readings of one
+/// principal therefore differ, and `fixtures/offlineim/service.json` records
+/// each: `get principal with a trailing tail` and
+/// `get plain principal with a trailing tail` are the constructor's, and
+/// `the_store_reads_the_identifier_grammar_the_pin_records` is `TryParse`'s.
+///
+/// A failure is the `FormatException` the handler's catch answers with the
+/// failure result.
 pub(crate) fn parse_uuid(raw: &str) -> Option<Uuid> {
     let rest = raw.trim_start_matches(' ');
     let chars: Vec<char> = rest.chars().collect();
@@ -232,9 +250,6 @@ pub(crate) fn parse_uuid(raw: &str) -> Option<Uuid> {
         return None;
     }
     if hyphenated && (chars[13] != '-' || chars[18] != '-' || chars[23] != '-') {
-        return None;
-    }
-    if chars[body_len..].iter().any(|ch| *ch != ' ') {
         return None;
     }
     let mut body = String::with_capacity(body_len);

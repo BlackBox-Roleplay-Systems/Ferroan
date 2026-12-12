@@ -365,6 +365,35 @@ static class ServiceCases
             // padding, so the step sends it padded and the verdict is recorded
             // rather than argued from the store path's grammar.
             Post("get padded principal", "METHOD=GET&PrincipalID=%20" + Padded + "%20", watch: true);
+            // The constructor's tail, which `UUID.TryParse` has and it does not.
+            // `new UUID(string)` (libopenmetaverse `OpenMetaverse.Types/UUID.cs`
+            // 88-92 at a3596616c1) reads the hyphenated body through position 34
+            // (237) and the plain body through position 30 (277), then returns:
+            // there is no test past either, so a tail it cannot use is ignored.
+            // Measured against the DLL this oracle builds, both spellings below
+            // answer the same id the bare form does. `UUID.TryParse` (851)
+            // carries the tail test in both branches — `while (--len > 35)` at
+            // 878 and `while (--len > 31)` at 1008 — and it is the parser the
+            // SQLite cell reader runs, so the two readers of one principal
+            // differ and each records its own verdict.
+            // The two replies differ in size for a reason worth recording:
+            // `GetMessages` deletes the rows it returns (OfflineIMService.cs
+            // 116-117, "Then, delete them"), and `get padded principal` above
+            // already read this principal's one row, so the hyphenated step
+            // answers the success shape over an empty set while the plain step —
+            // whose principal nothing has read yet — answers its row. Either
+            // reply is the success shape and neither is the failure document the
+            // pre-fix reader answered, which is what these two record.
+            Post(
+                "get principal with a trailing tail",
+                "METHOD=GET&PrincipalID=" + Padded + "junk",
+                watch: true
+            );
+            Post(
+                "get plain principal with a trailing tail",
+                "METHOD=GET&PrincipalID=" + Plain.Replace("-", "") + "junk",
+                watch: true
+            );
             Post("store urn to agent id", "METHOD=STORE&ToAgentID=urn:uuid:" + Recipient);
 
             // What the pinned deserializer accepts in a stored Message: another
