@@ -65,11 +65,9 @@ use uuid::Uuid;
 
 use ferroan_diag::{Kind, OBJECT_MEDIA_LLSD, REGION_OBJECTS, refuse};
 
-#[cfg(test)]
 use crate::PhysicsInertia;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::motion::rotate_by_quat;
-#[cfg(test)]
 use crate::obb::rotate_vec;
 use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleLimits};
 use crate::objects::MAX_REGION_OBJECTS;
@@ -1628,7 +1626,6 @@ impl StoredScene {
     /// as [`Self::group_local_ids`] does: the pin's group method walks the
     /// whole group its address sits in, and the runtime layer wins over the
     /// admitted entry a merged member still keeps for the counts.
-    #[cfg(test)]
     pub(crate) fn group_locals(&self, local_id: u32) -> Option<Vec<u32>> {
         if self.hidden(local_id) {
             return None;
@@ -1653,7 +1650,6 @@ impl StoredScene {
     /// for each store position, the runtime linkset's live parts in link
     /// order for a member (Q71), or the rezzed prim alone. A hidden or
     /// unknown address is absent.
-    #[cfg(test)]
     fn group_parts(&self, local_id: u32) -> Option<(Arc<ObjectPart>, Vec<Arc<ObjectPart>>)> {
         if self.hidden(local_id) {
             return None;
@@ -1715,7 +1711,6 @@ impl StoredScene {
     /// ([`crate::obb::rotate_vec`]), whose association order the recorded
     /// centre bits in `fixtures/regionstore/inertia.json` pin. `states` holds
     /// what the worker reports for the group's part locals.
-    #[cfg(test)]
     pub(crate) fn inertia_data(
         &self,
         local_id: u32,
@@ -2790,7 +2785,6 @@ impl StoredScene {
     /// block it rides on is untouched — the wire carries no inertia.
     /// `docs/found/Q573.md` records the evidence. The answer is that root's
     /// local id, or `None` for a hidden or unknown part.
-    #[cfg(test)]
     pub(crate) fn set_inertia_data(&self, local_id: u32, data: &PhysicsInertia) -> Option<u32> {
         if data.mass < 0.0 {
             self.write_inertia(local_id, None)
@@ -2799,7 +2793,6 @@ impl StoredScene {
         }
     }
 
-    #[cfg(test)]
     fn write_inertia(&self, local_id: u32, data: Option<&PhysicsInertia>) -> Option<u32> {
         if self.hidden(local_id) {
             return None;
