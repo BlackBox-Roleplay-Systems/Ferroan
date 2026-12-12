@@ -878,7 +878,7 @@ async fn seed_pick(path: &Path, creator: &str, pick: &str, parcel: &str, descrip
 /// zero when it has not been hit. The counter is process-global, so a test that
 /// caused refusals asserts a delta over a window it holds to itself — [`bounds`]
 /// — rather than a value another test can move.
-fn refuse_count(id: &str) -> u64 {
+pub(super) fn refuse_count(id: &str) -> u64 {
     let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
     ferroan_diag::metrics()
         .lines()
@@ -907,13 +907,13 @@ fn refuse_count(id: &str) -> u64 {
 /// `#[tokio::test]` runs on its own thread, so the holder always makes progress.
 static BOUNDS: Mutex<()> = Mutex::const_new(());
 
-async fn bounds() -> MutexGuard<'static, ()> {
+pub(super) async fn bounds() -> MutexGuard<'static, ()> {
     BOUNDS.lock().await
 }
 
 // ------------------------------------------------------------------- plumbing
 
-fn uuid(text: &str) -> Uuid {
+pub(super) fn uuid(text: &str) -> Uuid {
     text.parse()
         .unwrap_or_else(|error| panic!("{text}: {error}"))
 }

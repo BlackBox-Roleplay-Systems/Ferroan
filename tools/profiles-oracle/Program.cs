@@ -41,16 +41,26 @@ if (args.Length == 1 && args[0] == "dump")
 {
     string dumpBackend = Environment.GetEnvironmentVariable("FERROAN_PROFILES_BACKEND") ?? "";
     string dumpAdo = Environment.GetEnvironmentVariable("FERROAN_PROFILES_ADO") ?? "";
-    if (dumpBackend != "sqlite" || dumpAdo.Length == 0)
+    if (dumpAdo.Length == 0)
     {
         Console.Error.WriteLine(
-            "dump reads the SQLite tables only; set FERROAN_PROFILES_BACKEND=sqlite and FERROAN_PROFILES_ADO");
+            "dump requires FERROAN_PROFILES_ADO; set FERROAN_PROFILES_BACKEND to sqlite or postgres");
         return 2;
     }
 
     try
     {
-        Write(StoreProbe.Dump(dumpAdo));
+        // The SQLite dump reads one database file the run owns and takes no body;
+        // the PostgreSQL dump runs on the shared server and scopes itself to the
+        // ids the run owns, so its body carries them.
+        JsonNode dumped = dumpBackend switch
+        {
+            "sqlite" => StoreProbe.Dump(dumpAdo),
+            "postgres" => StoreProbe.DumpPostgres(dumpAdo, StoreProbe.ReadOwnedIds(ReadProbeBody())),
+            _ => throw new InvalidOperationException(
+                "dump reads the sqlite or postgres tables; set FERROAN_PROFILES_BACKEND to sqlite or postgres"),
+        };
+        Write(dumped);
     }
     catch (Exception error)
     {

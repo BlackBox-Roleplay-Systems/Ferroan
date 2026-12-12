@@ -30,7 +30,11 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! `IProfilesData` on the SQLite plugin.
+//! `IProfilesData`, dispatched on the pool's backend.
+//!
+//! A PostgreSQL pool runs [`super::store_pgsql`], which follows
+//! `PGSQLUserProfilesData.cs`; a SQLite pool runs the bodies below, which
+//! follow `SQLiteUserProfilesData.cs` at the line each comment names.
 //!
 //! The eighteen operations of `IProfilesData.cs` 37-54, in the order the
 //! interface declares them, each following `SQLiteUserProfilesData.cs` at the
@@ -95,7 +99,7 @@
 //! produces deterministically are reproduced exactly: the preference read and
 //! the app-data miss, which are the only two `result` out-parameters below.
 
-use ferroan_db::Pool;
+use ferroan_db::{Backend, Pool};
 use futures_util::TryStreamExt;
 use sqlx::Row;
 use sqlx::sqlite::{SqlitePool, SqliteRow};
@@ -123,20 +127,21 @@ pub const MAX_LIST_BYTES: usize = 1024 * 1024;
 /// is bounded here before a byte of it is decoded.
 pub const MAX_ROW_TEXT_BYTES: usize = MAX_LIST_BYTES;
 
-/// The six tables the pin's SQLite migration creates. The store names them
-/// directly; there is no realm to interpolate.
-const CLASSIFIEDS: &str = "classifieds";
-const USERDATA: &str = "userdata";
-const USERNOTES: &str = "usernotes";
-const USERPICKS: &str = "userpicks";
-const USERPROFILE: &str = "userprofile";
-const USERSETTINGS: &str = "usersettings";
+/// The six tables the pin's SQLite and PostgreSQL migrations create, under the
+/// same names on both. The store names them directly; there is no realm to
+/// interpolate.
+pub(super) const CLASSIFIEDS: &str = "classifieds";
+pub(super) const USERDATA: &str = "userdata";
+pub(super) const USERNOTES: &str = "usernotes";
+pub(super) const USERPICKS: &str = "userpicks";
+pub(super) const USERPROFILE: &str = "userprofile";
+pub(super) const USERSETTINGS: &str = "usersettings";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("profiles database: {0}")]
     Db(#[from] sqlx::Error),
-    #[error("the profiles store is SQLite only; MySQL and PostgreSQL are P1.11b and P1.11c")]
+    #[error("the profiles store is SQLite or PostgreSQL; MySQL is P1.11b")]
     Backend,
     #[error("a profiles list read passed its row bound")]
     Rows,
@@ -155,14 +160,22 @@ pub struct ProfilesStore {
 
 impl ProfilesStore {
     /// Build the store over a pool opened for the `UserProfiles` migration
-    /// store. A pool that is not SQLite is refused: the table names, the
-    /// placeholder style and the column affinities below are the SQLite
-    /// plugin's, and P1.11b and P1.11c add the other two.
+    /// store. A PostgreSQL pool runs [`super::store_pgsql`], which follows
+    /// `PGSQLUserProfilesData.cs` at the line each of its comments names, and a
+    /// SQLite pool runs the bodies below, which follow
+    /// `SQLiteUserProfilesData.cs`. A MySQL pool is refused: the table names,
+    /// the placeholder style and the column affinities are the two plugins'
+    /// and P1.11b adds the third.
     pub fn new(pool: Pool) -> Result<Self, StoreError> {
-        if pool.sqlite().is_none() {
-            return Err(StoreError::Backend);
+        match pool.backend() {
+            Backend::Sqlite | Backend::Postgres => Ok(Self { pool }),
+            Backend::Mysql => Err(StoreError::Backend),
         }
-        Ok(Self { pool })
+    }
+
+    /// Which backend the pool holds.
+    pub const fn backend(&self) -> Backend {
+        self.pool.backend()
     }
 
     /// Close the pool. The store holds no other resource.
@@ -172,6 +185,10 @@ impl ProfilesStore {
 
     fn sqlite(&self) -> Result<&SqlitePool, StoreError> {
         self.pool.sqlite().ok_or_else(|| StoreError::Backend)
+    }
+
+    fn pgsql(&self) -> Result<&sqlx::postgres::PgPool, StoreError> {
+        self.pool.postgres().ok_or_else(|| StoreError::Backend)
     }
 
     // ---------------------------------------------------------------- reads
@@ -184,6 +201,9 @@ impl ProfilesStore {
         &self,
         creator_id: Uuid,
     ) -> Result<Vec<ClassifiedRecord>, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_classified_records(self.pgsql()?, creator_id).await;
+        }
         let pool = self.sqlite()?;
         let sql = list_sql(CLASSIFIEDS, "classifieduuid", "name", "creatoruuid");
         let mut guard = ListGuard::<ClassifiedRecord>::new();
@@ -222,6 +242,9 @@ impl ProfilesStore {
     /// store answers every row too; what is left of the branch is the SQL NULL
     /// the pin's hard cast does throw on.
     pub async fn get_avatar_picks(&self, avatar_id: Uuid) -> Result<Vec<PickRecord>, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_avatar_picks(self.pgsql()?, avatar_id).await;
+        }
         let pool = self.sqlite()?;
         let sql = list_sql(USERPICKS, "pickuuid", "name", "creatoruuid");
         let mut guard = ListGuard::<PickRecord>::new();
@@ -255,6 +278,9 @@ impl ProfilesStore {
         avatar_id: Uuid,
         pick_id: Uuid,
     ) -> Result<UserProfilePick, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_pick_info(self.pgsql()?, avatar_id, pick_id).await;
+        }
         let pool = self.sqlite()?;
         // 348-365 materialise ten columns as owned text and the bound is charged
         // over those ten before any of them is decoded. `toppick`, `enabled` and
@@ -306,6 +332,9 @@ impl ProfilesStore {
     /// caller's value where it is. 494 assigns `OSD.FromString((string)...)` to
     /// the model's string field, and the oracle's member form shows the text.
     pub async fn get_avatar_notes(&self, notes: &mut UserProfileNotes) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_avatar_notes(self.pgsql()?, notes).await;
+        }
         let pool = self.sqlite()?;
         // 494 materialises `notes` as owned text; the bound is charged over it
         // before it is decoded.
@@ -352,6 +381,9 @@ impl ProfilesStore {
         &self,
         props: &mut UserProfileProperties,
     ) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_avatar_properties(self.pgsql()?, props).await;
+        }
         let pool = self.sqlite()?;
         // 577-587 materialise nine columns as owned text — the six `text_cell`
         // fields and the three `uuid_cell` fields, each of which casts to text
@@ -418,6 +450,9 @@ impl ProfilesStore {
         &self,
         ad: &mut UserClassifiedAdd,
     ) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_classified_info(self.pgsql()?, ad).await;
+        }
         let pool = self.sqlite()?;
         // 263-276 materialise nine columns as owned text: the three UUID
         // columns through `new UUID(text)`, `category` through `Convert.ToInt32`
@@ -484,6 +519,9 @@ impl ProfilesStore {
         props: &mut UserAppData,
         result: &mut String,
     ) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_user_app_data(self.pgsql()?, props, result).await;
+        }
         let pool = self.sqlite()?;
         // 894-895 materialise `DataKey` and `DataVal`, the two nullable columns,
         // as owned text; the bound is charged over both before either is decoded.
@@ -528,6 +566,9 @@ impl ProfilesStore {
     /// skips the other two; the row and byte bounds are charged across all of
     /// them together.
     pub async fn get_user_image_assets(&self, avatar_id: Uuid) -> Result<Vec<String>, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_user_image_assets(self.pgsql()?, avatar_id).await;
+        }
         let pool = self.sqlite()?;
         let id = avatar_id.to_string();
         let mut guard = ListGuard::<String>::new();
@@ -551,9 +592,13 @@ impl ProfilesStore {
     /// and its three columns are never stored (TB313 and TB314).
     pub async fn get_user_preferences(
         &self,
-        _pref: &mut UserPreferences,
+        pref: &mut UserPreferences,
         result: &mut String,
     ) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_user_preferences(self.pgsql()?, pref, result).await;
+        }
+        let _ = &pref;
         *result = PREFERENCE_READ_FAILURE.to_string();
         Ok(false)
     }
@@ -572,6 +617,9 @@ impl ProfilesStore {
         &self,
         ad: &mut UserClassifiedAdd,
     ) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::update_classified_record(self.pgsql()?, ad).await;
+        }
         if ad.parcel_name.is_empty() {
             ad.parcel_name = "Unknown".to_string();
         }
@@ -631,7 +679,11 @@ impl ProfilesStore {
     /// the row still there. Ferroan answers the same false and runs no
     /// statement, because the statement the pin builds is not one it can
     /// execute; the cross-read compares the row that survives (TB312).
-    pub async fn delete_classified_record(&self, _record_id: Uuid) -> Result<bool, StoreError> {
+    pub async fn delete_classified_record(&self, record_id: Uuid) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::delete_classified_record(self.pgsql()?, record_id).await;
+        }
+        let _ = &record_id;
         Ok(false)
     }
 
@@ -641,6 +693,9 @@ impl ProfilesStore {
     /// The `user` column carries `ParcelName`, as 428 maps it. There is no
     /// description fallback here, and `gatekeeper` has no column on SQLite.
     pub async fn update_picks_record(&self, pick: &UserProfilePick) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::update_picks_record(self.pgsql()?, pick).await;
+        }
         let sql = format!(
             "INSERT OR REPLACE INTO {USERPICKS} (pickuuid, creatoruuid, toppick, parceluuid, \
              name, description, snapshotuuid, user, originalname, simname, posglobal, \
@@ -678,6 +733,9 @@ impl ProfilesStore {
     /// `DeletePicksRecord` (447-470): the one delete that works, because its
     /// placeholder and its bind agree.
     pub async fn delete_picks_record(&self, pick_id: Uuid) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::delete_picks_record(self.pgsql()?, pick_id).await;
+        }
         let sql = format!("DELETE FROM {USERPICKS} WHERE pickuuid = ?");
         match run_bound(self.sqlite()?, &sql, &[pick_id.to_string()]).await {
             Ok(()) => Ok(true),
@@ -690,6 +748,9 @@ impl ProfilesStore {
     /// go in the table's own order: `useruuid`, `targetuuid`, `notes`. The pin
     /// writes no `result` on either path.
     pub async fn update_avatar_notes(&self, note: &UserProfileNotes) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::update_avatar_notes(self.pgsql()?, note).await;
+        }
         let empty = note.notes.as_deref().unwrap_or("").is_empty();
         let outcome = if empty {
             let sql = format!("DELETE FROM {USERNOTES} WHERE useruuid = ? AND targetuuid = ?");
@@ -726,6 +787,9 @@ impl ProfilesStore {
         &self,
         props: &UserProfileProperties,
     ) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::update_avatar_properties(self.pgsql()?, props).await;
+        }
         let sql = format!(
             "UPDATE {USERPROFILE} SET profileURL = ?, profileImage = ?, profileAboutText = ?, \
              profileFirstImage = ?, profileFirstText = ? WHERE useruuid = ?"
@@ -751,6 +815,9 @@ impl ProfilesStore {
         &self,
         up: &UserProfileProperties,
     ) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::update_avatar_interests(self.pgsql()?, up).await;
+        }
         let sql = format!(
             "UPDATE {USERPROFILE} SET profileWantToMask = ?, profileWantToText = ?, \
              profileSkillsMask = ?, profileSkillsText = ?, profileLanguages = ? \
@@ -777,6 +844,9 @@ impl ProfilesStore {
         &self,
         pref: &UserPreferences,
     ) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::update_user_preferences(self.pgsql()?, pref).await;
+        }
         let sql = format!(
             "UPDATE {USERSETTINGS} SET imviaemail = ?, visible = ?, email = ? WHERE useruuid = ?"
         );
@@ -796,6 +866,9 @@ impl ProfilesStore {
     /// is dead today; the store reproduces it anyway, because the cross-read
     /// covers all eighteen operations and P1.11b and P1.11c carry the same line.
     pub async fn set_user_app_data(&self, props: &UserAppData) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::set_user_app_data(self.pgsql()?, props).await;
+        }
         let sql = format!(
             "UPDATE {USERDATA} SET TagId = ?, DataKey = ?, DataVal = ? \
              WHERE UserId = ? AND TagId = ?"
@@ -929,7 +1002,7 @@ fn flag(value: bool) -> String {
 
 /// `(int)(DateTime.Now - new DateTime(1970, 1, 1)).TotalSeconds`: the local
 /// clock read as if it were UTC, truncated toward zero.
-fn epoch_seconds(moment: chrono::NaiveDateTime, epoch: chrono::NaiveDateTime) -> i32 {
+pub(super) fn epoch_seconds(moment: chrono::NaiveDateTime, epoch: chrono::NaiveDateTime) -> i32 {
     let seconds = (moment - epoch).num_seconds();
     i32::try_from(seconds).unwrap_or(i32::MIN)
 }
@@ -1067,7 +1140,7 @@ fn any_cell(row: &SqliteRow, name: &str) -> Result<Cell, StoreError> {
 /// `ColumnDecode`, and those still end the fill;
 /// `a_value_refusal_ends_the_fill_and_a_schema_mismatch_does_not` asserts the
 /// split from both sides.
-fn ends_the_fill(error: &StoreError) -> bool {
+pub(super) fn ends_the_fill(error: &StoreError) -> bool {
     match error {
         StoreError::Cast(_) | StoreError::Number(_) => true,
         StoreError::Db(error) => {
@@ -1221,14 +1294,14 @@ async fn collect_image_assets(
 }
 
 /// The bounds one list read keeps, charged across every query it runs.
-struct ListGuard<T> {
+pub(super) struct ListGuard<T> {
     rows: usize,
     bytes: usize,
     items: Vec<T>,
 }
 
 impl<T> ListGuard<T> {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             rows: 0,
             bytes: 0,
@@ -1237,7 +1310,7 @@ impl<T> ListGuard<T> {
     }
 
     /// Count a fetched row and refuse one past the bound.
-    fn row(&mut self) -> Result<(), StoreError> {
+    pub(super) fn row(&mut self) -> Result<(), StoreError> {
         self.rows += 1;
         if self.rows > MAX_LIST_ROWS {
             ferroan_diag::refuse(
@@ -1270,7 +1343,7 @@ impl<T> ListGuard<T> {
     }
 
     /// Charge bytes and keep an item, refusing the one that would pass the bound.
-    fn keep(&mut self, bytes: usize, item: T) -> Result<(), StoreError> {
+    pub(super) fn keep(&mut self, bytes: usize, item: T) -> Result<(), StoreError> {
         let total = self.bytes.saturating_add(bytes);
         if total > MAX_LIST_BYTES {
             ferroan_diag::refuse(
@@ -1287,7 +1360,7 @@ impl<T> ListGuard<T> {
         Ok(())
     }
 
-    fn into_items(self) -> Vec<T> {
+    pub(super) fn into_items(self) -> Vec<T> {
         self.items
     }
 }
