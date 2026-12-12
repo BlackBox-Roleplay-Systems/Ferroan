@@ -1086,7 +1086,13 @@ fn a_list_with_no_root_folder_still_writes_the_root_hash() {
     let record = case_record("bare");
     let folders = vec![
         // A zero parent whose name is not `ROOT_FOLDER_NAME`.
-        folder("00000000-0000-4000-8000-000000000021", None, "My Suitcase", 9, 1),
+        folder(
+            "00000000-0000-4000-8000-000000000021",
+            None,
+            "My Suitcase",
+            9,
+            1,
+        ),
         // A child of it, so the list is not a single folder.
         folder(
             "00000000-0000-4000-8000-000000000022",
