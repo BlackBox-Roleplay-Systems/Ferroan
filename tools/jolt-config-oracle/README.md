@@ -29,7 +29,9 @@ splits for a box, a cut box, a hollow box, a circle with a square hole and a hol
 `fixtures/jolt-file/cells`. It does not cook a hull.
 It builds `SculptMap` and `SculptMesh` for an 8×8 plane, that plane inverted and
 mirrored, a 64×64 sphere, a 128×128 torus and a missing image, and writes
-`fixtures/jolt-file/sculpt`. SkiaSharp 4.153.1 samples with nearest filtering.
+`fixtures/jolt-file/sculpt`. SkiaSharp 4.157.0 samples with nearest filtering
+(the version Pin10's Meshing requires; the file job runs against the Pin9
+clone with the same package reference and its sculpt bytes did not move).
 Ferroan does not link SkiaSharp. JPEG 2000 is not decoded.
 It calls `CrossingFailure` and `LeaveOutOfBounds` and writes
 `fixtures/jolt-file/crossing`. It calls `VehicleController` type, preset and
