@@ -50,8 +50,8 @@
 // lone-surrogate death run does.
 //
 // What the recording does NOT carry: the channel and the inbound message id.
-// The module generates both (UUID.Random, XMLRPCModule.cs 538; the open's
-// channel at 237-238) and the scene's LocalIds are random per process
+// The module generates both (UUID.Random, XMLRPCModule.cs 537; the open's
+// channel at 236) and the scene's LocalIds are random per process
 // (TestScene.cs 38-45), so neither is a run-invariant text. The channel rides
 // one channel-7 say for the tool to read and post the inbound request with;
 // the fixture records its UUID shape ("chan-shape") and nothing else. The
@@ -59,7 +59,7 @@
 // hyphens and the length of the UUID the module generated).
 //
 // The send is recorded as the filter refusal both sections share: the module's
-// own outbound filter (385-389, OutboundUrlFilter.cs 145's default blacklist
+// own outbound filter (385-389, OutboundUrlFilter.cs 136's default blacklist
 // covers 127.0.0.0/8) answers UUID.Zero for the loopback destination and
 // queues nothing, so no type-3 event can be produced in a run with no HTTP
 // listener — and the listener mount belongs to Q568's transport row. The
@@ -305,7 +305,7 @@ default
     /// (127-140) and leak it across the sets of one process. The private
     /// config keeps the harness's own untouched; the outbound filter it builds
     /// (124) carries the pin's defaults, whose blacklist covers the loopback
-    /// destination the script sends to (OutboundUrlFilter.cs 145).
+    /// destination the script sends to (OutboundUrlFilter.cs 136).
     /// </summary>
     private static XMLRPCModule RegisterRemoteDataModule(SchedulerHarness h, string port)
     {
@@ -463,7 +463,7 @@ default
 
     /// <summary>
     /// The UUID shape the module's generated texts carry (UUID.Random,
-    /// XMLRPCModule.cs 538): 36 characters, the hyphens at 8, 13, 18 and 23,
+    /// XMLRPCModule.cs 537): 36 characters, the hyphens at 8, 13, 18 and 23,
     /// hex elsewhere.
     /// </summary>
     private static bool RemoteDataIsUuid(string text)

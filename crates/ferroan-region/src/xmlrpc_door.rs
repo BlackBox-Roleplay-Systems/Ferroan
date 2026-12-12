@@ -400,7 +400,7 @@ mod tests {
     /// answering the all-zeros key the body then carries with its three
     /// seconds, while a relative text is filtered by neither gate and the
     /// request goes out. The loopback blacklist is the pin's default
-    /// (`OutboundUrlFilter.cs` 145), so http and https to 127.0.0.1 are
+    /// (`OutboundUrlFilter.cs` 136), so http and https to 127.0.0.1 are
     /// refused at the pre-check itself and the module never runs. Dropping
     /// the pre-check's scheme gate flips the ftp answer to a refusal — the
     /// empty text and the one second instead of the zero key — and this is
