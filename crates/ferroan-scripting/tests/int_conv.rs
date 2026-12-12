@@ -65,6 +65,13 @@ impl SceneBridge for KillTimeBridge {
 /// The pin the recordings are of (REFERENCES.md, `OpenSim-Tranquillity`).
 const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 
+/// Q432c's refusal of a scene call the script's environment has no host for
+/// (`executor.rs` 4062-4069, the `None` arm of the installed bridge's
+/// context). Q510's eight bindings are scene calls, so this is the text one
+/// of them meets at an entry with no region host — and the text the recorded
+/// kill script meets there, which is what the worker-entry test below pins.
+const NO_HOST: &str = "scene call without a host: the script is not a region script";
+
 /// The longest a test waits for the script thread's scheduler loop.
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -652,19 +659,40 @@ fn a_kill_on_a_later_drive_matches_the_phlox_recording() {
 #[test]
 fn the_kill_error_reaches_the_worker_entries() {
     let recording = kill_recording();
-    // The recorded kill script's `llGetTime` is Q510's scene binding, and
-    // these entries run without a region host: a scene call there is
-    // refused with Q432c's text, so the default-script run takes the same
-    // kill with the literal the Luau entries take — the run-time modulus
-    // throws the pin's message the same way. The fixture itself stays
-    // byte-for-byte the recording's; the two region tests above run it
-    // under the bridge the production path installs.
-    let lsl = b"default\n{\n    state_entry()\n    {\n        llSay(0, \"before\");\n        llModPow(1, 0, 0);\n        llSay(0, \"after\");\n    }\n}\n";
     // The Luau entries take the literal modulus: the engine has no
     // compiler that could fold the call away, which is what the recording's
     // run-time modulus guards against on the pin's side.
     let luau = b"ll.ModPow(1, 0, 0)\n";
     let mut worker = ScriptThread::start().unwrap();
+    // The recorded script reaches this entry, and its `llGetTime` is refused
+    // here: Q510's binding overrides the engine's own `GetTime` native on
+    // every environment, and a worker entry has no region host to answer
+    // from, so the run stops at the script's `llGetTime` with Q432c's text
+    // instead of reaching the kill. That refusal is the row's behaviour
+    // change at this entry — before it the engine answered from underneath
+    // the host and the script ran on to the kill — and nothing else pinned
+    // it, so it is asserted here rather than left in a comment.
+    match worker.run_script(
+        include_bytes!("../../../fixtures/script-oracle/int-kill.lsl"),
+        true,
+    ) {
+        Err(ExecError::Engine(message)) => assert!(
+            message.contains(NO_HOST),
+            "the recorded script's refusal is not Q432c's no-host text: {message}"
+        ),
+        Ok((say, _)) => panic!(
+            "the recorded script answered its own llGetTime and ran on: channel {} message {:?}",
+            say.channel,
+            String::from_utf8_lossy(&say.message)
+        ),
+        Err(other) => panic!("the recorded script's refusal is not an engine error: {other}"),
+    }
+    // The literal is the part the fixture cannot run: that the kill itself
+    // still reaches the worker entries, the default-script run taking the
+    // same modulus the two Luau entries take. The fixture stays byte for
+    // byte the recording's, and the two region tests above run it under the
+    // bridge the production path installs.
+    let lsl = b"default\n{\n    state_entry()\n    {\n        llSay(0, \"before\");\n        llModPow(1, 0, 0);\n        llSay(0, \"after\");\n    }\n}\n";
     match worker.run_script(lsl, true) {
         Err(ExecError::Engine(message)) => assert_eq!(
             message, recording.terminated,
