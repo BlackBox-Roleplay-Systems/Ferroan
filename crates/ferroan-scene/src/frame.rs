@@ -85,7 +85,7 @@ use ferroan_physics::{
     console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
-use ferroan_scripting::scene_ids::{SCENE_GET_SCALE, SCENE_SET_SCALE};
+use ferroan_scripting::scene_ids::{SCENE_GET_SCALE, SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_SCALE};
 use ferroan_scripting::{
     EngineLayout, EngineThrottles, ExecError, HostSay, OsslGate, RegionClock, RegionSink, RezError,
     RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
@@ -106,6 +106,9 @@ use crate::health::{AvatarHealth, DamageBatch, DamageListener, DamageOutcome};
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
 use crate::inventory_rez;
 use crate::link;
+// The keyframed motion the Q470 replay reads back (Request::PartKeyframe).
+#[cfg(test)]
+use crate::KeyframeMotion;
 use crate::money::{MoneyAction, PayPriceAction};
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
 use crate::object_change::{self, Offer, PrimEdit};
@@ -1175,6 +1178,13 @@ enum Request {
     PartScale {
         local_id: u32,
         reply: oneshot::Sender<Option<[f32; 3]>>,
+    },
+    /// The keyframed motion one part carries, for the scene-call replay test
+    /// (Q470). Test-only.
+    #[cfg(test)]
+    PartKeyframe {
+        local_id: u32,
+        reply: oneshot::Sender<Option<KeyframeMotion>>,
     },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
@@ -3696,6 +3706,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The keyframed motion one part carries, for the Q470 scene-call replay:
+    /// the stored scene's own read, on the frame thread, after the write the
+    /// script made landed in frame order. `None` is a part with no motion; the
+    /// request is answered for a part the scene does not carry as `None` too,
+    /// which the replay tells apart by the local id it resolved first.
+    #[cfg(test)]
+    pub(crate) fn part_keyframe(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<KeyframeMotion>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartKeyframe { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590)
     /// for one part: the frame stores the override on the group's root and
     /// the next hand-off forwards it to the worker, where the Jolt module's
@@ -4668,6 +4693,11 @@ fn answer(
         Request::PartScale { local_id, reply } => {
             let scale = scene.objects.part_scale(local_id);
             let _ = reply.send(scale);
+        }
+        #[cfg(test)]
+        Request::PartKeyframe { local_id, reply } => {
+            let motion = scene.objects.part_keyframe(local_id);
+            let _ = reply.send(motion);
         }
         Request::RezScript {
             id,
@@ -8205,6 +8235,7 @@ impl Scene {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
+            SCENE_SET_KEYFRAMED_MOTION => self.scene_set_keyframed_motion(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -8286,6 +8317,113 @@ impl Scene {
         );
         self.offer_edit(&applied.offers);
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetKeyframedMotion` (Q470): the pin's body at `LSLSystemAPI.cs`
+    /// 2680-2782 at Pin10 `7dbaf74dd6`, whose list rules live in
+    /// [`crate::keyframe`]. The null host returns (2682). A part that is not
+    /// its group's root shouts "Must be used in the root object!" on
+    /// DEBUG_CHANNEL and returns (2683-2687); the scene bridge's one refusal
+    /// answer stops the script (`SceneAnswer::Failed` becomes `SCENE_THROW`,
+    /// executor.rs 3752-3755) where the pin's shout runs on, so this answers
+    /// what the call leaves on the part — no motion — and `docs/found/Q470.md`
+    /// records the missing shout. Both lists empty stops the motion and clears
+    /// it (2692-2699). A `KFM_COMMAND` pair acts on the motion already on the
+    /// part and returns without reading the frame list (2709-2721), and with no
+    /// motion there the pin returns too. Otherwise the call builds the motion
+    /// its options and frames give, stops the one it replaces and starts the
+    /// new one (2726-2776).
+    ///
+    /// The pin consults no physics flag here: the four `UsesPhysics` tests in
+    /// `LSLSystemAPI.cs` are `llSetScale` (2042), two vehicle reads (2215,
+    /// 11312) and `llGetPhysicsMaterial`'s status (11467), and none is
+    /// 2680-2782, so a physical prim takes the motion as any root does. The
+    /// OpenSim-shared body the row's "(refused)" wording comes from does refuse
+    /// one (`LSL_Api.cs` 9409-9410) and an attachment too (9411-9412); D124
+    /// makes Phlox the reference and the recording's physical section holds
+    /// what Phlox does.
+    ///
+    /// Nothing steps the motion. Ferroan has no producer of a body edit and no
+    /// keyframe timer — `crates/ferroan-physics/src/body_flags.rs` 912-916 and
+    /// `docs/found/Q130.md` record that the hint path has no producer, and the
+    /// stage-2 plan section 7 gives the bodies these calls drive to Phase 3 —
+    /// so what this writes is the state the pin's scene holds, and the row's
+    /// live clause is pending on a driver that does not exist yet.
+    fn scene_set_keyframed_motion(&self, call: &SceneCall) -> SceneAnswer {
+        let done = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            // The pin's null host: `m_host?.ParentGroup == null` (2683).
+            return done;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return done;
+        };
+        if !facts.is_root {
+            // `m_host.ParentGroup.RootPart != m_host` (2684-2688). The pin
+            // shouts here; this part is left as it was.
+            return done;
+        }
+        let (Some(frames), Some(options)) = (call.args.lists.first(), call.args.lists.get(1))
+        else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its two lists is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed(
+                "llSetKeyframedMotion arrived without its frame and option lists".into(),
+            );
+        };
+        let anchor = self.keyframed_anchor(local_id);
+        match crate::keyframe::call(frames, options) {
+            crate::keyframe::Call::Clear => {
+                self.objects.set_keyframe(local_id, None);
+            }
+            crate::keyframe::Call::Command(command) => {
+                if let Some(mut motion) = self.objects.part_keyframe(local_id) {
+                    match command {
+                        // Start (527-551): the motion runs again.
+                        crate::keyframe::KFM_CMD_PLAY => motion.running = true,
+                        // Stop (572-591): the motion stops and re-anchors its
+                        // base to where the part is.
+                        crate::keyframe::KFM_CMD_STOP => {
+                            motion.running = false;
+                            motion.base_position = anchor.0;
+                            motion.base_rotation = anchor.1;
+                        }
+                        // Pause (593-607): the motion stops and keeps its base.
+                        crate::keyframe::KFM_CMD_PAUSE => motion.running = false,
+                        // The pin's switch has no case for it: nothing happens.
+                        _ => {}
+                    }
+                    self.objects.set_keyframe(local_id, Some(motion));
+                }
+            }
+            crate::keyframe::Call::Motion {
+                mode,
+                data,
+                keyframes,
+            } => {
+                // The constructor anchors at the group's pose (438-454), the
+                // replaced motion is stopped (2774) and the new one started
+                // (2776). `set_keyframe` replacing the part's motion is that
+                // stop, as the pin's assignment at 2775 is.
+                let motion = crate::keyframe::new_motion(mode, data, keyframes, anchor.0, anchor.1);
+                self.objects.set_keyframe(local_id, Some(motion));
+            }
+        }
+        done
+    }
+
+    /// The group pose a keyframed motion is anchored to: the part's world
+    /// position and rotation as the stored scene reads them now, which is what
+    /// `KeyframeMotion`'s constructor takes from `grp.AbsolutePosition` and
+    /// `grp.GroupRotation` (`KeyframeMotion.cs` 446-447) and what `Stop`
+    /// re-reads (580-581). The call is root-only, so the part is the group's
+    /// root and `group_position` is the group's own.
+    fn keyframed_anchor(&self, local_id: u32) -> ([f32; 3], [f32; 4]) {
+        match self.objects.view(local_id) {
+            Some(view) => (view.part.group_position, view.part.rotation),
+            None => ([0.0; 3], [0.0, 0.0, 0.0, 1.0]),
+        }
     }
 
     /// The local id a scene call's owner names: a region-start session's
@@ -9870,6 +10008,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 mod tests {
     mod cache_states;
     mod health_damage;
+    mod keyframed_replay;
     mod probes;
     mod scale_replay;
     mod stored_arrival;
