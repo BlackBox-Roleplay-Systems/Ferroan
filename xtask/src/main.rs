@@ -137,8 +137,10 @@
 //! `fixtures/oar-save`. It calls `ArchiverModule.HandleSaveOarConsoleCommand`
 //! on an in-process scene, reads the archive it wrote back with the pinned
 //! `TarArchiveReader`, and records `ArchiveWriteRequest.CreateControlFile` and
-//! the `ArchiveConstants` member names. The command does not start the live
-//! harness.
+//! the `ArchiveConstants` member names. `verify` then runs the gated D180
+//! load proof: the scene test writes the tall terrain archive through
+//! `save_oar` and the oracle reads the member back with the pin's
+//! `RAW32.LoadStream`. The command does not start the live harness.
 //!
 //! `iar generate` and `verify` rebuild the IAR load oracle and diff
 //! `fixtures/iar`: the pinned `InventoryArchiverModule`'s `load iar` over
@@ -151,6 +153,14 @@
 //! buffer and records the channel edge. It does not write that buffer and
 //! does not start the live harness.
 //!
+//! `maptile generate` and `verify` rebuild the map tile oracle at the pin
+//! (P5.57, Q672). It builds a real `Scene`, sets the heightmap and the region
+//! settings, stores the case's terrain textures through the scene's asset
+//! service and calls `MapImageModule.CreateMapTile`, then records the SHA-256
+//! of the pre-encode bitmap in logical RGBA order and of the heightmap it was
+//! drawn from. `fixtures/maptile/textures.txt` is an input in both modes. It
+//! does not start the live harness.
+//!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux
 //! live workflow runs `verify`. `asset xasset-cross` runs the XAsset plugins
@@ -159,7 +169,9 @@
 //! paths and decompressed bytes. `griduser cross` runs the GridUser plugins
 //! the same way. `griduser service` runs one `POST /griduser` sequence on a
 //! new SQLite file. `avatar cross` runs the avatar plugins the same way.
-//! `groups cross sqlite` reads both directions over the eight `os_groups_Store`
+//! `profiles cross sqlite` runs the profiles store against the pinned SQLite
+//! plugin, reading both directions over the six `UserProfiles` tables. `groups
+//! cross sqlite` reads both directions over the eight `os_groups_Store`
 //! tables on SQLite, and `groups cross postgres` over the version 6 schema on
 //! PostgreSQL. None of these starts a server or the live harness.
 //!
@@ -308,6 +320,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask presence service-generate|service-verify
        cargo xtask agentprefs service-generate|service-verify
        cargo xtask agentprefs cross
+       cargo xtask profiles cross sqlite
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
        cargo xtask friends service-generate|service-verify
@@ -364,6 +377,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-save generate|verify
        cargo xtask iar generate|verify   (the IAR load oracle; scene in-process)
        cargo xtask terrain-member generate|verify
+       cargo xtask maptile generate|verify   (pre-encode map tile bitmaps, Q672)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore inertia
@@ -531,7 +545,7 @@ fn main() -> ExitCode {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", false)
         }
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
-        ["oar-save", "verify"] => access_oracle::run("oar-save", "OarSaveOracle", false),
+        ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
         ["iar", "verify"] => access_oracle::run("iar", "IarOracle", false),
         ["check", "--docs-only"] => check(true),
@@ -697,6 +711,7 @@ fn main() -> ExitCode {
         ["agentprefs", "service-generate"] => asset_oracle::agentprefs_service(true),
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
+        ["profiles", "cross", backend] => asset_oracle::profiles_cross(backend),
         ["estate", "service-generate"] => asset_oracle::estate_service(true),
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
         ["experience", "service-generate"] => asset_oracle::experience_service(true),
@@ -775,6 +790,8 @@ fn main() -> ExitCode {
         ["terrain-member", "verify"] => {
             access_oracle::run("terrain-member", "TerrainMemberOracle", false)
         }
+        ["maptile", "generate"] => access_oracle::run("maptile", "MapTileOracle", true),
+        ["maptile", "verify"] => access_oracle::run("maptile", "MapTileOracle", false),
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),
         ["regionstore", "inertia"] => regionstore::inertia(true),
