@@ -570,7 +570,11 @@ fn write_face_rgba(entry: &mut TextureEntry, index: usize, rgba: (f32, f32, f32,
 /// `SetFaceColorAlpha`'s ALL_SIDES loop does not and would answer null on such
 /// an entry, which [`parsed_entry`] never produces.
 fn write_default_rgba(entry: &mut TextureEntry, rgba: (f32, f32, f32, f32)) {
-    let _ = entry.apply_default(&TextureFaceSet {
+    // No `let _` here, unlike `write_face_rgba` above: `apply_default` answers
+    // `()`, and a `let` binding on a unit value is `clippy::let_unit_value`,
+    // which `-D warnings` turns into an error. `apply_face` answers a `Result`,
+    // so its binding is the one that has to be there.
+    entry.apply_default(&TextureFaceSet {
         rgba: Some(Color4::from_floats(rgba.0, rgba.1, rgba.2, rgba.3)),
         ..TextureFaceSet::default()
     });
