@@ -9659,6 +9659,9 @@ impl Scene {
     const DETAIL_OPT_AVATAR: i32 = 1;
     /// `AvatarAppearance.VPElement.SHAPE_MALE` (`AvatarAppearance.cs` 1230),
     /// the visual-parameter slot an avatar's `OBJECT_BODY_SHAPE_TYPE` reads.
+    /// The replay asserts this against the slot the oracle recorded
+    /// (`avatar-shape-male-slot` in objectdetails.txt), so the copy cannot
+    /// drift from the enum at the pin.
     const VP_SHAPE_MALE: usize = 31;
     /// `sp.Appearance?.AvatarHeight ?? 1.8f` (`LSLSystemAPI.cs` 11564): the
     /// height a standing avatar's box is built from when it has no appearance.

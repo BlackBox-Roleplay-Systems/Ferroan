@@ -118,6 +118,14 @@ const FLAG_TEMPORARY_ON_REZ: u32 = 0x2000_0000;
 /// height is not the pin's 1.8 fallback, so a Ferroan box built from the
 /// fallback is wrong by construction; the slot is non-zero, so the avatar's
 /// `OBJECT_BODY_SHAPE_TYPE` is 1 and not the 0 a default appearance gives.
+/// `DETAILS_SHAPE_MALE` is the pin enum's index and not a free copy: the
+/// recording carries the slot the oracle set (`avatar-shape-male-slot`), and
+/// the parse below asserts this constant and the frame handler's
+/// `VP_SHAPE_MALE` against it. The recorded value alone would not tie the
+/// two — the look is built at this constant and the handler reads at the
+/// other — so an index that disagrees with `AvatarAppearance.VPElement.SHAPE_MALE`
+/// matches the whole replay while production reads the wrong byte of a real
+/// appearance.
 const DETAILS_AVATAR_AT: [f32; 3] = [30.0, 30.0, 25.0];
 const DETAILS_AVATAR_HEIGHT: f32 = 1.93;
 const DETAILS_SHAPE_MALE: usize = 31;
@@ -172,6 +180,7 @@ struct DetailsSection {
     child_mask: Option<u32>,
     avatar_height: Option<f32>,
     avatar_shape_male: Option<u8>,
+    avatar_shape_male_slot: Option<usize>,
     administrator: Option<bool>,
     next_owner_mask: Option<u32>,
     owner: Option<String>,
@@ -188,6 +197,7 @@ impl DetailsSection {
             child_mask: None,
             avatar_height: None,
             avatar_shape_male: None,
+            avatar_shape_male_slot: None,
             administrator: None,
             next_owner_mask: None,
             owner: None,
@@ -410,6 +420,18 @@ fn details_recording() -> DetailsRecording {
                 assert_ne!(value, 0, "the oracle set a zero SHAPE_MALE slot");
                 current_section(&mut sections).avatar_shape_male = Some(value);
             }
+            Some("avatar-shape-male-slot") => {
+                let slot = words
+                    .next()
+                    .expect("the shape-male slot line has no index")
+                    .parse::<usize>()
+                    .expect("the shape-male slot is a number");
+                assert!(
+                    words.next().is_none(),
+                    "the shape-male slot line has extra words"
+                );
+                current_section(&mut sections).avatar_shape_male_slot = Some(slot);
+            }
             Some("administrator") => {
                 let value = match words.next() {
                     Some("yes") => true,
@@ -473,6 +495,24 @@ fn details_recording() -> DetailsRecording {
     assert!(
         sections[avatar].avatar_height.is_some() && sections[avatar].avatar_shape_male.is_some(),
         "the avatar section does not record the appearance it set"
+    );
+    // The slot's index, against both Rust copies of it: the value line above
+    // proves the slot is non-zero, and this proves the index the oracle set
+    // is the index the look is built at and the handler reads. Without it a
+    // pin move that takes SHAPE_MALE off 31 records the same value at a
+    // different slot, the whole replay still matches, and production reads
+    // the wrong byte of a real appearance.
+    let slot = sections[avatar]
+        .avatar_shape_male_slot
+        .expect("the avatar section records no shape-male slot index");
+    assert_eq!(
+        slot, DETAILS_SHAPE_MALE,
+        "the recording's SHAPE_MALE slot is not the index the replay's look carries"
+    );
+    assert_eq!(
+        slot,
+        Scene::VP_SHAPE_MALE,
+        "the recording's SHAPE_MALE slot is not the index the frame handler reads"
     );
     for name in &DETAILS_SECTIONS[3..] {
         let at = index_of(&sections, name);

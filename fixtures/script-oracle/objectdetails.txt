@@ -105,6 +105,7 @@ queue 0
 avatar 00000000-0000-0000-0000-000000005555
 avatar-height 1.93
 avatar-shape-male 2
+avatar-shape-male-slot 31
 section gate_off
 engine InWorldz.Phlox
 script 1a45967b2430b602497247d049f0a26df7425f75466d6ed4cb209a9aae9eee94

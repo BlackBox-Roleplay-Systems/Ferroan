@@ -536,6 +536,14 @@ internal static partial class Program
             Line(sb, "avatar " + AvatarId);
             Line(sb, "avatar-height " + F(presence.Appearance.AvatarHeight));
             Line(sb, "avatar-shape-male " + presence.Appearance.VisualParams[AvatarShapeMaleSlot]);
+            // The index itself, not only the value: the replay builds its look
+            // at its own copy of the slot and the frame handler reads at its
+            // own, so a value alone cannot tell a right index from a wrong
+            // one — both sides would still match while production read the
+            // wrong byte of a real appearance. The replay asserts both of its
+            // constants against this line, so a pin move that takes SHAPE_MALE
+            // off the index they carry fails the compare instead.
+            Line(sb, "avatar-shape-male-slot " + AvatarShapeMaleSlot);
         }
 
         // ── the four gate configurations ──
@@ -626,7 +634,10 @@ internal static partial class Program
     // a non-zero SHAPE_MALE slot, the two values the avatar's box and
     // OBJECT_BODY_SHAPE_TYPE read. The Rust replay's look carries the same two
     // (object_details_replay.rs), and the recording carries what the presence
-    // ended up with, so a setter that did not land fails the compare.
+    // ended up with, so a setter that did not land fails the compare. The
+    // recording carries the slot's index too (`avatar-shape-male-slot`), so
+    // the replay's two constants are tied to the pin's enum and not only to
+    // each other.
     private const float AvatarHeight = 1.93f;
     private const int AvatarShapeMaleSlot = (int)AvatarAppearance.VPElement.SHAPE_MALE;
     private static readonly byte[] AvatarVisualParams = AvatarVisualParamsShape();
