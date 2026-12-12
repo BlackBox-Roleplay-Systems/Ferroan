@@ -3,15 +3,16 @@
 //
 // llGetGeometricCenter (Q496, the G12.2 object-details row's read): no
 // arguments, a vector answer. The pin's body is `LSLSystemAPI.cs`
-// 2150-2154 at Pin10 7dbaf74dd6 — `m_host?.ParentGroup == null` answers
-// <0, 0, 0>, else `m_host.GetGeometricCenter()` — which is
-// `SceneObjectPart.GetGeometricCenter` (`SceneObjectPart.cs` 2703-2709) and
-// then `SceneObjectGroup.GetGeometricCenter` (`SceneObjectGroup.cs`
-// 6481-6501): the average of every non-root part's `OffsetPosition`, the
+// 2150-2154 at Pin10 7dbaf74dd6 — a null host answers <0, 0, 0>, else
+// `m_host.GetGeometricCenter()` — which is
+// `SceneObjectPart.GetGeometricCenter` (`SceneObjectPart.cs` 2703-2710), a
+// deleted group answering <0, 0, 0> there, and then
+// `SceneObjectGroup.GetGeometricCenter` (`SceneObjectGroup.cs`
+// 6481-6502): the average of every non-root part's `OffsetPosition`, the
 // root contributing nothing to the sum and still counting in the divisor,
 // and <0, 0, 0> below two parts. The average is root-relative and
 // unrotated, which is the `getCenterOffset` half of what Ferroan already
-// computes in `bounds_radius_and_center` (stored_scene.rs 964) before that
+// computes in `bounds_radius_and_center` (stored_scene.rs 970) before that
 // function rotates it and adds the root position; the frame thread answers
 // this call (D39) through the handler in crates/ferroan-scene/src/frame.rs.
 //

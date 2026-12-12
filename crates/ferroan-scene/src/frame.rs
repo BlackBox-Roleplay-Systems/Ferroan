@@ -9615,7 +9615,7 @@ impl Scene {
     /// The `llGetObjectPermMask` and `llSetObjectPermMask` switch indices
     /// (`SlConst.cs` 150-154), in the order the bodies read the five masks.
     /// Any other index answers or writes nothing (`LSLSystemAPI.cs` 11629,
-    /// 11649).
+    /// 11648).
     const PERM_MASK_BASE: i32 = 0;
     const PERM_MASK_OWNER: i32 = 1;
     const PERM_MASK_GROUP: i32 = 2;
@@ -9677,7 +9677,7 @@ impl Scene {
     /// `SceneObjectPart.GetWorldPosition`: the root is its own group position
     /// and a child is the root's position plus its offset turned by the root's
     /// rotation — the rule `link.rs` 986-1004 and `inventory_rez.rs`
-    /// 496-511 already run, and the one the pin's `OBJECT_POS` reads
+    /// 496-510 already run, and the one the pin's `OBJECT_POS` reads
     /// (`LSLSystemAPI.cs` 11445).
     fn world_position(root: &ObjectPart, part: &ObjectPart) -> [f32; 3] {
         if part.local_id == root.local_id {
@@ -9693,7 +9693,7 @@ impl Scene {
 
     /// `SceneObjectPart.GetWorldRotation`: the root is its own rotation and a
     /// child is the root's composed with its own, the composition order
-    /// `inventory_rez.rs` 507 runs (`LSLSystemAPI.cs` 11446).
+    /// `inventory_rez.rs` 508 runs (`LSLSystemAPI.cs` 11446).
     fn world_rotation(root: &ObjectPart, part: &ObjectPart) -> [f32; 4] {
         if part.local_id == root.local_id {
             return root.rotation;
@@ -9787,12 +9787,14 @@ impl Scene {
         }
     }
 
-    /// `llGetGeometricCenter` (Q496): `m_host?.ParentGroup == null` answers
-    /// <0, 0, 0> (`LSLSystemAPI.cs` 2150-2154), else
-    /// `SceneObjectGroup.GetGeometricCenter` (`SceneObjectGroup.cs`
-    /// 6481-6502) — the average of every non-root part's offset with the root
-    /// still in the divisor, root-relative and unrotated. The pin asks
-    /// `IsDeleted`; Ferroan's gone and hidden parts answer the null host.
+    /// `llGetGeometricCenter` (Q496): a null host answers <0, 0, 0>
+    /// (`LSLSystemAPI.cs` 2150-2154), else the host part's own
+    /// `GetGeometricCenter`, which answers <0, 0, 0> for a deleted group and
+    /// otherwise the group's (`SceneObjectPart.cs` 2703-2710,
+    /// `SceneObjectGroup.cs` 6481-6502) — the average of every non-root
+    /// part's offset with the root still in the divisor, and <0, 0, 0> below
+    /// two parts, root-relative and unrotated. Ferroan has no deleted group:
+    /// its gone and hidden parts answer the null host.
     fn scene_get_geometric_center(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
@@ -9819,7 +9821,7 @@ impl Scene {
     /// [`crate::stored_scene::group_bounding_box`]).
     ///
     /// The pin's seated branch — a seated avatar's box is what it sits on,
-    /// 11557-11560 — has no Ferroan counterpart: nothing sits on an object
+    /// 11556-11560 — has no Ferroan counterpart: nothing sits on an object
     /// yet (`motion.rs` 506-509), and `docs/found/Q496.md` records it. A
     /// standing avatar is the only case, which is the row's narrowed scope.
     fn scene_get_bounding_box(&self, call: &SceneCall) -> SceneAnswer {
@@ -9936,7 +9938,7 @@ impl Scene {
             return nothing;
         };
         if field > Self::PERM_MASK_NEXT as u8 {
-            // The pin's `default: return` (11649): an index outside 0..=4
+            // The pin's `default: return` (11648): an index outside 0..=4
             // writes nothing and invalidates nothing.
             return nothing;
         }

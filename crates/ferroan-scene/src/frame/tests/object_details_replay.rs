@@ -69,7 +69,8 @@ const DETAILS_ITEM_GATE: u128 = 0x4960_0004;
 /// which is the same key.
 const DETAILS_OWNER_TEXT: &str = "00000000-0000-0000-0000-000000002222";
 
-/// `PrimAt` (Program.cs), the position every section places its part at.
+/// `PrimAt` (`tools/script-oracle/Program.cs` 30), the position every
+/// section places its part at.
 const DETAILS_AT: [f32; 3] = [12.5, 40.0, 23.0];
 
 /// `DetailsScale`, `DetailsChildScale` and `DetailsChildOffset`
@@ -507,11 +508,12 @@ fn details_triple<'a>(words: &mut impl Iterator<Item = &'a str>, what: &str) -> 
 }
 
 /// One number as the harness writes a state line: .NET's round-trip text
-/// (`Program.cs` 252-256, `f.ToString("R")`), which the `prim ... at` and
-/// `avatar-height` lines carry. It is not the recording script's own `F`, whose
-/// sign-significand-power-of-two text the said lines carry and which this file
-/// never parses — a said line is compared whole against what Ferroan's own run
-/// of the same script says, so the two float spellings never meet here.
+/// (`tools/script-oracle/Program.cs` 252-254, `f.ToString("R")`), which the
+/// `prim ... at` and `avatar-height` lines carry. It is not the recording
+/// script's own `F`, whose sign-significand-power-of-two text the said lines
+/// carry and which this file never parses — a said line is compared whole
+/// against what Ferroan's own run of the same script says, so the two float
+/// spellings never meet here.
 fn details_number<'a>(words: &mut impl Iterator<Item = &'a str>, what: &str) -> f32 {
     let text = words
         .next()
