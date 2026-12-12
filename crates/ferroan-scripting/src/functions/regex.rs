@@ -1958,30 +1958,45 @@ mod tests {
     }
 
     /// **Characterization, not conformance.** This test guards the divergence
-    /// D217 books; it does not claim the reference's answer, and its expected
-    /// bytes are Ferroan's own conversion.
+    /// D217 books. Its expected bytes are Ferroan's own conversion, and since
+    /// the twenty-second merge they are also the bytes the pin's own encoder
+    /// writes for a string holding that unit, measured at Pin10 and cited
+    /// below; what no recording shows is the three-byte form the engine
+    /// carries internally.
     ///
     /// `String::from_utf16_lossy` at 475 collapses the lone unit to one
     /// U+FFFD, where the pin's `g.Value` preserves it as U+0061 U+D800 U+0062.
     /// D217 records that, why the refresh is not taken (`ferroan_regex::captures`
     /// takes `pattern: &str, subject: &str`, and a Rust `&str` cannot hold an
-    /// unpaired unit), and what is still unmeasured - the byte-level
-    /// consequence at the engine boundary.
+    /// unpaired unit), and the byte-level consequence at the engine boundary,
+    /// which that merge measured at both ends rather than leaving inferred.
     ///
-    /// No recording can verify these bytes in either direction, by three
-    /// measurements. The pin's `llChar`, the only mechanism
+    /// No recording can settle the internal question, and since the merge that
+    /// is measured rather than argued. The pin's `llChar`, the only mechanism
     /// `fixtures/script-oracle/regex-answers.lsl` has for spelling a character,
     /// runs `char.ConvertFromUtf32` (`LSLSystemAPI.cs` 16027-16034), which
     /// refuses every surrogate code point: 0xD800, 0xDBFF, 0xDC00 and 0xDFFF
     /// each answer `string.Empty`, while 0xE000 and 0x200B answer one character
-    /// and 0x1F600 answers a surrogate pair. The one route that does carry a
-    /// lone surrogate into an LSL string, Q360's `\ud800` JSON escape, kills
-    /// the script (`RunJsonDies` requires `RunStateOf == "Killed"`). And both
-    /// recording paths encode with `Encoding.UTF8.GetBytes`
+    /// and 0x1F600 answers a surrogate pair. A route into an LSL string that
+    /// does carry a lone unit exists, and main proved it: Q590 slices one out
+    /// of an emoji literal with `llGetSubString("😀", 0, 0)`
+    /// (`LSLSystemAPI.cs` 15588-15601) and its script runs, so a capture of
+    /// this call over such a subject is makeable at Pin10. It would answer
+    /// U+FFFD either way and so decide nothing, because both ends of the
+    /// recording channel flatten it: the tool's paths encode with
+    /// `Encoding.UTF8.GetBytes`
     /// (`tools/script-oracle/Program.cs` 346, 351, 391 and 394), which writes
     /// `61 EF BF BD 62` for the three-unit string and throws under a strict
-    /// encoder, so a recording answers U+FFFD for either reading and can never
-    /// show the three-byte form.
+    /// encoder, and Ferroan's own say record applies `strict_utf8_text`
+    /// (`src/executor.cpp` 586-600, applied at 638), length-preserving three
+    /// bytes to three, which writes the same three bytes for the three-byte
+    /// form. The pin's encoding of a lone unit is measured and not inferred:
+    /// `fixtures/script-oracle/hash-lone-surrogate.txt` line 19 is the pin's
+    /// shout text for one and its hex ends `27efbfbd27`, and line 10 is the
+    /// pin's MD5 of that half, `9b759040321a408a5c7768b4511287a6`, which is
+    /// the MD5 of those three bytes. So the bytes this test asserts are the
+    /// bytes the pin writes on every path that encodes, and what no recording
+    /// shows is the three-byte form the engine carries internally.
     ///
     /// So what this test decides is that the row keeps answering what D217 says
     /// it answers. It goes red in both directions: a lossy read that splits the
