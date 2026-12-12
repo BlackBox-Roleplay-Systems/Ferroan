@@ -4501,29 +4501,22 @@ int collect_list_strings(lua_State *L, int index, const char *name) {
     return count;
 }
 
-// The ordinal IndexOf of `needle` (`needle_len` bytes) in the bytes from
-// `hay` + `from`, as a position from the start of the haystack, or -1.
-// UTF-8 bytes stand in for .NET's UTF-16 code units: an ASCII needle finds
-// the same occurrences, and a multi-byte needle finds the same occurrences
-// too, because no UTF-8 continuation byte equals an ASCII byte. Every
-// position comparison stays in one unit, so the walk below matches the
-// pin's for any needle. The needle is a pointer and a length, not a
-// std::string: the walk reads the separators and spacers from the stack
-// and holds no native object across a call that can raise.
-ptrdiff_t ordinal_index_of(const char *hay, size_t hay_len, size_t from,
-                           const char *needle, size_t needle_len) {
-    if (from > hay_len || needle_len == 0 || needle_len > hay_len - from) {
-        return -1;
-    }
-    for (size_t i = from; i + needle_len <= hay_len; i++) {
-        if (hay[i] == needle[0] &&
-            std::memcmp(hay + i, needle, needle_len) == 0) {
-            return static_cast<ptrdiff_t>(i);
-        }
-    }
-    return -1;
-}
-
+// The walk answers the pin's per-needle IndexOf with one monotone cursor
+// per needle instead of a rescan. UTF-8 bytes stand in for .NET's UTF-16
+// code units: an ASCII needle finds the same occurrences, and a multi-byte
+// needle finds the same occurrences too, because no UTF-8 continuation byte
+// equals an ASCII byte, and every position comparison stays in one unit, so
+// the walk answers as the pin does for any needle. A cursor only moves
+// forward: an occurrence before the walk position is consumed once and never
+// rescanned, so each source position is examined at most twice per needle
+// across the whole walk, where a rescan at every token boundary examined
+// every remaining position once per token — quadratic in the source for an
+// often-matching needle (the shape the review named: 60000 commas against a
+// "," needle beside a never-matching one). Each needle stays a pointer and a
+// length read from the stack and the cursors live in one Lua-owned buffer,
+// so the walk holds no native object with a destructor across a call that
+// can raise.
+//
 // Phlox 19490-19515, the shared body of llParseString2List (16449-16451,
 // keepNulls false) and llParseStringKeepNulls (16613-16615, true). A null
 // source is an empty list. The earliest separator or spacer match from pos
@@ -4533,12 +4526,17 @@ ptrdiff_t ordinal_index_of(const char *hay, size_t hay_len, size_t from,
 // is then added as an element of its own; the position moves past the
 // match. A separator is consumed; when nothing is found the last token is
 // added and the walk ends. The result table is created before the walk and
-// every token is a Lua string the moment it is known, so the whole parse
-// is charged against the script's memory limit and no native object with a
+// every token is a Lua string the moment it is known, so the whole parse is
+// charged against the script's memory limit and no native object with a
 // destructor is alive across a call that can raise (the Q358 rule): the
-// separators and spacers are Lua strings on the stack, the walk's state is
-// integers and pointers into the stack, and a refusal unwinds with the
-// engine's GC owning everything.
+// separators and spacers are Lua strings on the stack, the cursors are the
+// buffer's, and a refusal unwinds with the engine's GC owning everything.
+// The table's index comes from `lua_gettop`, not a literal 4: an SLua call
+// may pass more than three arguments, every one of them below the pushed
+// values, and the walk must neither read them as needles nor write the
+// tokens into them. The pin's method takes three parameters and the LSL
+// compiler admits no more, so this is the shim's own tolerance, not a
+// recorded case.
 void parse_string2list(lua_State *L, const char *name, bool keep_nulls) {
     if (lua_isnil(L, 1)) {
         lua_newtable(L);
@@ -4556,16 +4554,32 @@ void parse_string2list(lua_State *L, const char *name, bool keep_nulls) {
     size_t src_len = 0;
     const char *src = lua_tolstring(L, 1, &src_len);
     lua_createtable(L, 0, 0);
+    int table = lua_gettop(L);
     int nseps = lua_isnil(L, 2) ? 0 : collect_list_strings(L, 2, name);
     int nspacs = lua_isnil(L, 3) ? 0 : collect_list_strings(L, 3, name);
-    // Stack layout: 1-3 the arguments, 4 the table, the separators above
-    // it, then the spacers. Both lists together fit the memory limit far
-    // below the engine's 8000-slot ceiling for a C function's stack
-    // (luaconf.h 83), so the walk needs no chunking; the strings do not
-    // move (lobject.h 358-365), so the walk's pointers into them stay
-    // valid across the token pushes.
-    int sep_base = 5;
+    // Stack layout: the caller's arguments — however many it passed — the
+    // result table, the separators above it, then the spacers, then the
+    // cursors. Both lists together fit the memory limit far below the
+    // engine's 8000-slot ceiling for a C function's stack (luaconf.h 83),
+    // so the walk needs no chunking; the strings do not move (lobject.h
+    // 358-365), so the walk's pointers into them stay valid across the
+    // token pushes.
+    int sep_base = table + 1;
     int spc_base = sep_base + nseps;
+    int nneedles = nseps + nspacs;
+    // One int32 cursor per needle, in the call's own Lua-owned buffer (the
+    // shape the randomize shuffle's chunk list uses). The source is a Lua
+    // string under the script's memory limit, so every position fits an
+    // int32; the buffer is rooted on the stack for the walk and the engine's
+    // GC reclaims it when the frame pops.
+    int32_t *cursor = nullptr;
+    if (nneedles > 0) {
+        cursor = static_cast<int32_t *>(
+            lua_newbuffer(L, static_cast<size_t>(nneedles) * sizeof(int32_t)));
+        for (int j = 0; j < nneedles; j++) {
+            cursor[j] = 0;
+        }
+    }
     luaL_checkstack(L, 8, name);
     size_t pos = 0;
     int index = 0;
@@ -4573,33 +4587,46 @@ void parse_string2list(lua_State *L, const char *name, bool keep_nulls) {
         size_t earliest = src_len;
         int found = -1;
         bool is_spacer = false;
-        for (int j = 0; j < nseps; j++) {
+        for (int j = 0; j < nneedles; j++) {
+            int idx = j < nseps ? sep_base + j : spc_base + (j - nseps);
+            bool spacer = j >= nseps;
             size_t needle_len = 0;
-            const char *needle = lua_tolstring(L, sep_base + j, &needle_len);
-            ptrdiff_t idx =
-                ordinal_index_of(src, src_len, pos, needle, needle_len);
-            if (idx >= 0 && static_cast<size_t>(idx) < earliest) {
-                earliest = static_cast<size_t>(idx);
-                found = sep_base + j;
-                is_spacer = false;
+            const char *needle = lua_tolstring(L, idx, &needle_len);
+            if (needle == nullptr || needle_len == 0) {
+                continue; // the collection keeps no empty form; nothing matches
             }
-        }
-        for (int j = 0; j < nspacs; j++) {
-            size_t needle_len = 0;
-            const char *needle = lua_tolstring(L, spc_base + j, &needle_len);
-            ptrdiff_t idx =
-                ordinal_index_of(src, src_len, pos, needle, needle_len);
-            if (idx >= 0 && static_cast<size_t>(idx) < earliest) {
-                earliest = static_cast<size_t>(idx);
-                found = spc_base + j;
-                is_spacer = true;
+            // The first occurrence at or after pos, from this needle's
+            // cursor. Occurrences before pos are consumed and skipped; the
+            // cursor never moves back, so each position is examined at most
+            // twice across the whole walk.
+            size_t c = cursor[j];
+            size_t hit = src_len;
+            while (c + needle_len <= src_len) {
+                if (src[c] == needle[0] &&
+                    std::memcmp(src + c, needle, needle_len) == 0) {
+                    if (c >= pos) {
+                        hit = c;
+                        break;
+                    }
+                }
+                c += 1;
+            }
+            // The loop exits at c <= src_len — the condition failed (c +
+            // needle_len > src_len with needle_len >= 1) or it broke at a
+            // hit — and src_len fits an int32 under the memory limit, so the
+            // narrowing cast is in range.
+            cursor[j] = static_cast<int32_t>(c);
+            if (hit < earliest) {
+                earliest = hit;
+                found = idx;
+                is_spacer = spacer;
             }
         }
         size_t token_len = earliest - pos;
         if (keep_nulls || token_len != 0) {
             lua_pushlstring(L, src + pos, token_len);
             index += 1;
-            lua_rawseti(L, 4, index);
+            lua_rawseti(L, table, index);
         }
         if (found < 0) {
             break;
@@ -4607,13 +4634,16 @@ void parse_string2list(lua_State *L, const char *name, bool keep_nulls) {
         if (is_spacer) {
             lua_pushvalue(L, found);
             index += 1;
-            lua_rawseti(L, 4, index);
+            lua_rawseti(L, table, index);
         }
         size_t found_len = 0;
         lua_tolstring(L, found, &found_len);
         pos = earliest + found_len;
     }
-    lua_pushvalue(L, 4); // the table, on top for the caller
+    if (nneedles > 0) {
+        lua_pop(L, 1); // the cursor buffer, below the result
+    }
+    lua_pushvalue(L, table); // the table, on top for the caller
 }
 
 // Phlox 16449-16451: the shared body with keepNulls false — the empty

@@ -160,3 +160,83 @@ fn the_replacement_answers_what_the_engine_raises_on() {
     );
     worker.stop().unwrap();
 }
+
+/// The walk takes the result table's index from `lua_gettop`, not a literal
+/// 4 (docs/found/Q359.md, the self-review's check 1): an SLua call may pass
+/// more than three arguments and every one of them sits below the pushed
+/// values, so a literal index would read the table or an extra as a needle
+/// and write the tokens into the caller's argument. The pin's method takes
+/// three parameters and the LSL compiler admits no more, so these answers
+/// are the three-argument ones; the extras are the shim's own tolerance.
+/// With the literal index the chunk returns the caller's fourth argument
+/// instead — one joined token, length 1 — and mutates it, so the length
+/// assertions go red.
+#[test]
+fn the_walk_ignores_arguments_beyond_the_third() {
+    const SLUA: &[u8] = b"local p = ll.ParseString2List(\"a,,b\", {\",\"}, {}, {})\n\
+        local k = llcompat.ParseStringKeepNulls(\"a,,b\", {\",\"}, {}, {1})\n\
+        local ok = #p == 2 and p[1] == \"a\" and p[2] == \"b\"\n\
+            and #k == 3 and k[1] == \"a\" and k[2] == \"\" and k[3] == \"b\"\n\
+        if ok then\n\
+            ll.Say(0, \"extra-args-ok\")\n\
+        else\n\
+            ll.Say(0, \"extra-args-bad \" .. tostring(#p) .. \" \" .. tostring(#k))\n\
+        end";
+    let mut worker = ScriptThread::start().unwrap();
+    let (said, _) = worker
+        .run_script(SLUA, false)
+        .expect("the extra-arguments script ran");
+    assert_eq!(said.channel, 0);
+    let message = String::from_utf8(said.message).unwrap();
+    assert_eq!(
+        message, "extra-args-ok",
+        "the walk did not ignore the arguments beyond the third"
+    );
+    worker.stop().unwrap();
+}
+
+/// The monotone cursor answers exactly what a rescan-from-pos answers, on
+/// the shapes that separate the two (docs/found/Q359.md, the self-review's
+/// check 2): an overlapping needle ("aaa" against "aa", whose second
+/// occurrence starts before the walk position but ends after it), a needle
+/// at the very end ("ab-" against "-"), a needle longer than the source, a
+/// separator at position 0 and a trailing one (",a,b,"), and a separator
+/// beside a spacer over "aXbXc" (against "b" and "X"), where each wins at a
+/// different position, the losing needle's cursor re-scans and skips an
+/// occurrence consumed before the walk position, and keepNulls keeps the two
+/// consecutive empty tokens between the wins — six elements in all. Every
+/// expected value is the pin's `ParseString2List` body at 19490-19515 traced
+/// by hand: the empty forms skipped, the earliest match winning, the token
+/// added before the spacer, and the final token added when nothing is found.
+#[test]
+fn the_cursor_walk_matches_the_rescan_on_edges() {
+    const SLUA: &[u8] = b"local o1 = ll.ParseString2List(\"aaa\", {\"aa\"}, {})\n\
+        local o2 = llcompat.ParseStringKeepNulls(\"aaa\", {\"aa\"}, {})\n\
+        local e1 = ll.ParseString2List(\"ab-\", {\"-\"}, {})\n\
+        local l1 = ll.ParseString2List(\"ab\", {\"xyz\"}, {})\n\
+        local z1 = ll.ParseString2List(\",a,b,\", {\",\"}, {})\n\
+        local s1 = llcompat.ParseStringKeepNulls(\"aXbXc\", {\"b\"}, {\"X\"})\n\
+        local ok = #o1 == 1 and o1[1] == \"a\"\n\
+            and #o2 == 2 and o2[1] == \"\" and o2[2] == \"a\"\n\
+            and #e1 == 1 and e1[1] == \"ab\"\n\
+            and #l1 == 1 and l1[1] == \"ab\"\n\
+            and #z1 == 2 and z1[1] == \"a\" and z1[2] == \"b\"\n\
+            and #s1 == 6 and s1[1] == \"a\" and s1[2] == \"X\" and s1[3] == \"\"\n\
+            and s1[4] == \"\" and s1[5] == \"X\" and s1[6] == \"c\"\n\
+        if ok then\n\
+            ll.Say(0, \"cursor-edges-ok\")\n\
+        else\n\
+            ll.Say(0, \"cursor-edges-bad \" .. tostring(#o1) .. \" \" .. tostring(#o2) .. \" \" .. tostring(#e1) .. \" \" .. tostring(#l1) .. \" \" .. tostring(#z1) .. \" \" .. tostring(#s1))\n\
+        end";
+    let mut worker = ScriptThread::start().unwrap();
+    let (said, _) = worker
+        .run_script(SLUA, false)
+        .expect("the cursor-edge script ran");
+    assert_eq!(said.channel, 0);
+    let message = String::from_utf8(said.message).unwrap();
+    assert_eq!(
+        message, "cursor-edges-ok",
+        "the cursor walk diverged from the rescan on an edge shape"
+    );
+    worker.stop().unwrap();
+}
