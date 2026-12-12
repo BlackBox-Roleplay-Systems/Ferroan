@@ -46,10 +46,9 @@ use ferroan_llsd::xml::{self, Element};
 use ferroan_services::inventory::{FolderBase, ItemBase};
 use ferroan_services::library::Library;
 use ferroan_services::login::response::{
-    CLASSIFIED_CATEGORIES, DEFAULT_ERROR_MESSAGE, DEFAULT_ERROR_REASON, DEFAULT_LOOK_AT,
-    DEFAULT_MAX_AGENT_GROUPS, DEFAULT_REGION_X, DEFAULT_REGION_Y, Destination, FolderHash,
-    HomeRegion, LIBRARY_OWNER_ID, LIBRARY_ROOT_FOLDER_ID, ReplyInputs, ReplySections, RootHash,
-    Vector3, assemble, caps_seed_path, daylight_savings, fill_out_active_gestures,
+    CLASSIFIED_CATEGORIES, DEFAULT_LOOK_AT, DEFAULT_REGION_X, DEFAULT_REGION_Y, Destination,
+    FolderHash, HomeRegion, LIBRARY_OWNER_ID, LIBRARY_ROOT_FOLDER_ID, ReplyInputs, ReplySections,
+    RootHash, Vector3, assemble, caps_seed_path, daylight_savings, fill_out_active_gestures,
     fill_out_home_data, fill_out_seed_cap, format_look_at, get_inventory_library,
     get_inventory_skeleton, get_library_owner, library_root, zone_resolves,
 };
@@ -375,6 +374,35 @@ fn instant(text: &str) -> DateTime<Utc> {
 
 /// One recorded case assembled the way the oracle built it.
 fn assemble_case(record: &Value, library: Option<&Library>) -> ReplySections {
+    assemble_case_with(record, library, ["", "", "", "", "", "", ""])
+}
+
+/// One recorded case assembled the way the oracle built it, with the seven URL
+/// and currency members the caller passes, in `ReplyInputs`' order. Every
+/// recording passes the empty text for all seven, which is why `ToHashtable`'s
+/// five `!= String.Empty` conditions (557–584) omit them and the recordings'
+/// key set carries none of them; `the_seven_urls_are_the_inputs_the_caller_passed`
+/// drives distinct ones through, because the empty case cannot tell a threaded
+/// input from the default `SetDefaultValues` leaves.
+fn assemble_case_with(record: &Value, library: Option<&Library>, urls: [&str; 7]) -> ReplySections {
+    // The three scalars below are the values every recorded case passes, and
+    // they are the same three values `SetDefaultValues` leaves, which is why
+    // only `assemble_case_over` can tell the assignments at 820, 828 and 829
+    // from the defaults they leave behind.
+    assemble_case_over(record, library, urls, "last", "0", 60)
+}
+
+/// The same case with the three scalars `assemble` copies from the inputs at
+/// 820 (`startLocation`), 828 (`classifiedFee`) and 829 (`maxAgentGroups`)
+/// taken from the caller rather than from the recording.
+fn assemble_case_over(
+    record: &Value,
+    library: Option<&Library>,
+    urls: [&str; 7],
+    start_location: &str,
+    classified_fee: &str,
+    max_agent_groups: i32,
+) -> ReplySections {
     let destination = destination(record);
     let skeleton = skeleton(record);
     let gestures = gestures(record);
@@ -399,21 +427,21 @@ fn assemble_case(record: &Value, library: Option<&Library>) -> ReplySections {
         destination: &destination,
         skeleton: skeleton.as_deref(),
         library,
-        start_location: "last",
+        start_location,
         look_at: vector(record, "look_at"),
         gestures: gestures.as_deref(),
         message: "Welcome Fixture",
         home: home.as_ref(),
         dst_zone: record["dst_zone"].as_str().expect("dst_zone"),
-        classified_fee: "0",
-        max_agent_groups: 60,
-        map_tile_url: "",
-        profile_url: "",
-        open_id_url: "",
-        search_url: "",
-        destinations_url: "",
-        avatars_url: "",
-        currency: "",
+        classified_fee,
+        max_agent_groups,
+        map_tile_url: urls[0],
+        profile_url: urls[1],
+        open_id_url: urls[2],
+        search_url: urls[3],
+        destinations_url: urls[4],
+        avatars_url: urls[5],
+        currency: urls[6],
     };
     assemble(&inputs, fixed_instant())
 }
@@ -1459,8 +1487,18 @@ fn the_default_texts_are_the_pins() {
 #[test]
 fn the_defaults_the_recording_does_not_carry() {
     let sections = assemble_case(&case_record("bare"), None);
-    assert_eq!(sections.error_message, DEFAULT_ERROR_MESSAGE);
-    assert_eq!(sections.error_reason, DEFAULT_ERROR_REASON);
+    // The two error texts are the pin's literals and not the constants they
+    // were ported into. `assemble` never overwrites them, so comparing
+    // `sections.error_message` with `DEFAULT_ERROR_MESSAGE` compares the port
+    // with itself: a typo in the constant and in the assertion's source would
+    // agree and no mutation could fail it. No recording carries either member,
+    // so the text quoted from 435 and 436 is the only anchor there is, and the
+    // double space after "combination." is the pin's and is carried as written.
+    assert_eq!(
+        sections.error_message,
+        "You have entered an invalid name/password combination.  Check Caps/lock."
+    );
+    assert_eq!(sections.error_reason, "key");
     assert_eq!(sections.login, "false");
     assert_eq!(sections.agent_access, "M");
     assert_eq!(sections.agent_access_max, "A");
@@ -1468,23 +1506,25 @@ fn the_defaults_the_recording_does_not_carry() {
     assert_eq!(sections.stipend_since_login, "N");
     assert_eq!(sections.gendered, "Y");
     assert_eq!(sections.ever_logged_in, "Y");
-    assert_eq!(sections.classified_fee, "0");
-    assert_eq!(sections.max_agent_groups, DEFAULT_MAX_AGENT_GROUPS);
+    // `classified_fee` and `max_agent_groups` are not asserted here either, for
+    // the same reason and measured the same way: this case passes "0" and 60 and
+    // the defaults are "0" and 60, so dropping either assignment (828, 829)
+    // leaves the section carrying the very text the recording carries. Both are
+    // anchored against the pin's bytes by `every_recorded_case_replays` and read
+    // from the caller by `the_three_scalars_are_the_inputs_and_not_the_defaults`.
     assert_eq!(
         sections.classified_categories,
         CLASSIFIED_CATEGORIES.to_vec()
     );
-    for url in [
-        &sections.map_tile_url,
-        &sections.profile_url,
-        &sections.open_id_url,
-        &sections.search_url,
-        &sections.destinations_url,
-        &sections.avatars_url,
-        &sections.currency,
-    ] {
-        assert!(url.is_empty(), "the recording passes the empty text");
-    }
+    // The seven URL and currency members are not asserted empty here. The case
+    // passes the empty text for all seven and `SetDefaultValues` empties them
+    // too (480–484, 486), so an emptiness assertion reads the input back
+    // through the default and fails on nothing: not on an `assemble` that
+    // dropped an assignment, and not on one that transposed two of them.
+    // `the_seven_urls_are_the_inputs_the_caller_passed` drives distinct texts
+    // through instead, and the member-set assertion in
+    // `every_recorded_case_replays` is what shows the empty text omits the
+    // members from the recording.
     // `agentAppearanceServiceURL` has no constructor argument: 484 empties it
     // and `LLLoginService` 684–685 sets it after the constructor returns, which
     // is P1.13f's and P1.13b's surface. What the constructor leaves is the
@@ -1508,6 +1548,66 @@ fn the_defaults_the_recording_does_not_carry() {
         sections.real_id,
         uuid("00000000-0000-4000-8000-000000000004")
     );
+}
+
+/// The seven URL and currency members are the caller's, slot for slot.
+///
+/// `SetDefaultValues` empties all seven (480–484, 486) and the constructor then
+/// assigns the arguments over them, so a reply built through the constructor
+/// carries what the caller passed and not the default. Every recording passes
+/// the empty text, which is why `ToHashtable`'s five `!= String.Empty`
+/// conditions (557–584) omit the members and the recordings' key set carries
+/// none of them — that much `every_recorded_case_replays`' member assertion
+/// shows, and it shows only that the text is empty. Seven distinct texts through
+/// seven slots show the assignment reads the right input: an `assemble` that
+/// transposed two of them, or that dropped an assignment and left the default,
+/// answers the empty case exactly as the right one does, and answers this one
+/// differently.
+#[test]
+fn the_seven_urls_are_the_inputs_the_caller_passed() {
+    let urls = [
+        "http://192.0.2.10/maptile",
+        "http://192.0.2.11/profile",
+        "http://192.0.2.12/openid",
+        "http://192.0.2.13/search",
+        "http://192.0.2.14/destinations",
+        "http://192.0.2.15/avatars",
+        "USD",
+    ];
+    let sections = assemble_case_with(&case_record("bare"), None, urls);
+    assert_eq!(sections.map_tile_url, urls[0], "map_tile_url");
+    assert_eq!(sections.profile_url, urls[1], "profile_url");
+    assert_eq!(sections.open_id_url, urls[2], "open_id_url");
+    assert_eq!(sections.search_url, urls[3], "search_url");
+    assert_eq!(sections.destinations_url, urls[4], "destinations_url");
+    assert_eq!(sections.avatars_url, urls[5], "avatars_url");
+    assert_eq!(sections.currency, urls[6], "currency");
+}
+
+/// The three scalars every recorded case passes at the very value
+/// `SetDefaultValues` leaves: `startLocation` "last" (893) against the input's
+/// "last", `classifiedFee` "0" (924) and `maxAgentGroups` 60 (925). `assemble`
+/// copies all three from the inputs (820, 828, 829), and no recording can show
+/// that it does — drop any one of the three assignments and the section still
+/// carries the text the recording carries, so the reply is byte-identical for
+/// every recorded input. That is measured rather than argued: dropping 820, 828
+/// and 829 one at a time each leaves every test in this file green, which
+/// [docs/found/Q36e.md](../../../docs/found/Q36e.md) records. Distinct inputs
+/// through the same path are the only thing that tells the three apart, and they
+/// are what this drives.
+#[test]
+fn the_three_scalars_are_the_inputs_and_not_the_defaults() {
+    let sections = assemble_case_over(
+        &case_record("bare"),
+        None,
+        ["", "", "", "", "", "", ""],
+        "home",
+        "250",
+        12,
+    );
+    assert_eq!(sections.start_location, "home", "start_location");
+    assert_eq!(sections.classified_fee, "250", "classified_fee");
+    assert_eq!(sections.max_agent_groups, 12, "max_agent_groups");
 }
 
 /// `CapsUtil.GetCapsSeedPath` (CapsUtil.cs 41–45) and the seed every recording
