@@ -19,7 +19,7 @@ use std::io::Write;
 use axum::Router;
 use axum::http::StatusCode;
 use ferroan_region::currency;
-use ferroan_region::xmlrpc::BODY_BYTE_CAP;
+use ferroan_region::xmlrpc::{BODY_BYTE_CAP, VALUE_BYTE_CAP};
 use ferroan_scene::features::SimulatorFeatures;
 use ferroan_scene::money::{
     CURRENCY_BASE_URI, CURRENCY_PATH, LAND_TOOL_PATH, append_end_slash, currency_base_uri,
@@ -27,7 +27,8 @@ use ferroan_scene::money::{
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 
 const FIXTURE: &str = include_str!("../../../fixtures/money/currency.txt");
 
@@ -713,6 +714,105 @@ async fn an_oversized_body_is_refused_and_reported() {
         before,
         "a body at the cap is read, not refused"
     );
+}
+
+/// A member value past [`VALUE_BYTE_CAP`] inside a body under
+/// [`BODY_BYTE_CAP`]: the currency transport answers the 413 and reports
+/// `xmlrpc.value-bytes`, where the pin caps no member value at all — the row
+/// for that bound in `docs/LIMITS.md` says the pin's struct members, channel,
+/// message id and `Sdata` have no cap — so it parses the document and the
+/// quote answers 200. The 413 is Ferroan's own and is recorded the way the
+/// body cap's is. `xmlrpc.body-bytes` is deliberately not asserted for it:
+/// that counter is process-global and `an_oversized_body_is_refused_and_reported`
+/// reports the same id in this binary, so an exact delta here would be a race
+/// against a parallel test rather than a measurement. The value id has no other
+/// reporter in this binary, which is what makes its delta of exactly one a
+/// measurement: the refusal is the value's, charged inside `read_members`.
+#[tokio::test]
+async fn a_member_past_the_value_cap_is_refused_where_the_pin_parses_it() {
+    let (base, _server) = serve(true).await;
+    let http = client();
+    let filler = "x".repeat(VALUE_BYTE_CAP + 64);
+    let body = format!(
+        "<methodCall><methodName>getCurrencyQuote</methodName><params><param>\
+         <value><struct><member><name>amount</name><value><string>{filler}</string>\
+         </value></member></struct></value></param></params></methodCall>"
+    );
+    assert!(
+        body.len() < BODY_BYTE_CAP,
+        "the body must be under the body cap or the wrong bound answers: {} bytes",
+        body.len()
+    );
+    assert!(filler.len() > VALUE_BYTE_CAP);
+    for path in [CURRENCY_PATH, LAND_TOOL_PATH] {
+        let before_value = limit_hits("xmlrpc.value-bytes");
+        let response = http
+            .post(format!("{base}{path}"))
+            .body(body.clone())
+            .send()
+            .await
+            .expect("the post");
+        assert_eq!(
+            response.status(),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "{path}: the pin has no cap on a member value and answers the quote"
+        );
+        let bytes = response.bytes().await.expect("the body");
+        assert!(bytes.is_empty(), "{path} answered {} bytes", bytes.len());
+        assert_eq!(
+            limit_hits("xmlrpc.value-bytes") - before_value,
+            1,
+            "{path}: the refusal reported xmlrpc.value-bytes exactly once"
+        );
+    }
+}
+
+/// A body the transport cannot deliver: the request declares a length the
+/// connection does not satisfy and then closes. `ferroan_http::read_body`
+/// answers `HttpError::Transport` for that and `HttpError::Limit` only for a
+/// length limit, and the handler answers the 404 the pin's own `StreamReader`
+/// throw answers at 1336–1341 — not the 413 a bound answers — and reports no
+/// size, because a read that never reached the bound has no observed length to
+/// report. This is the arm the found note records as a defect that was fixed:
+/// collapsing the two error kinds into the 413 charged `xmlrpc.body-bytes` for
+/// a broken connection, and no test could see it. The status is what tells the
+/// two arms apart — `refused` answers 413 and `not_found` answers 404 — so the
+/// test drives the arm over a raw socket and asserts the status and the empty
+/// body. `xmlrpc.body-bytes` is not asserted for it either: that counter is
+/// process-global and another test in this binary reports it, so a delta of
+/// zero would be a race rather than a measurement, and the status already
+/// separates the two arms.
+#[tokio::test]
+async fn a_body_the_transport_cannot_deliver_is_a_404_and_charges_no_bound() {
+    let (base, _server) = serve(true).await;
+    let address = base
+        .strip_prefix("http://")
+        .expect("the base is a host and port");
+    let declared = 4096usize;
+    let mut stream = TcpStream::connect(address).await.expect("connect");
+    let head = format!(
+        "POST {CURRENCY_PATH} HTTP/1.1\r\nHost: {address}\r\nContent-Type: text/xml\r\n\
+         Content-Length: {declared}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await.expect("the head");
+    // Fewer bytes than the declaration, then the write side closes.
+    stream
+        .write_all(b"<methodCall><methodName>getCurrencyQuot")
+        .await
+        .expect("the short body");
+    stream.shutdown().await.expect("close");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.expect("the reply");
+    let text = String::from_utf8_lossy(&raw);
+    let status = text
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .expect("a status line");
+    assert_eq!(status, "404", "the reply was {text:?}");
+    let split = text.find("\r\n\r\n").expect("a header end");
+    let body = &text[split + 4..];
+    assert!(body.is_empty(), "a refusal carries no body: {body:?}");
 }
 
 /// A gzip body is inflated under the same bound and answers the same bytes the
