@@ -1726,7 +1726,16 @@ fn the_seed_path_is_the_pins() {
 fn the_library_owner_is_the_constant() {
     let owner = get_library_owner();
     assert_eq!(owner.len(), 1);
-    assert_eq!(owner[0].agent_id, LIBRARY_OWNER_ID);
+    // The pin's literal at Constants.cs 84, and not `LIBRARY_OWNER_ID`:
+    // `get_library_owner` answers that constant (585), so comparing the two
+    // compares the port with itself and the anchoring would live only in the
+    // member comparison further down. The recording carries the same text, so
+    // this literal is checked twice over — against the pin's source and against
+    // the pin's bytes — and a constant that drifted from either goes red here.
+    assert_eq!(
+        owner[0].agent_id, "11111111-1111-0000-0000-000100bba000",
+        "the owner is not Constants.m_MrOpenSimIDString"
+    );
     let (_dir, library) = recorded_library();
     // The root the reply hardcodes (350) is the library service's own root
     // constant, and a library that built no root skips the section (347).
