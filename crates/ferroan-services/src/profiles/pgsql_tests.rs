@@ -53,6 +53,7 @@
 
 use ferroan_db::Pool;
 use serde_json::{Value, json};
+use tokio::sync::Mutex;
 
 use super::model::{
     UserAppData, UserClassifiedAdd, UserPreferences, UserProfileNotes, UserProfilePick,
@@ -153,6 +154,24 @@ const B_PROFILE_OK: &str = "534c0000-0000-4000-8000-0000000000b9";
 /// `store.rs` — a seed sized from the constant it checks cannot see the constant
 /// move, which is how the SQLite byte bound's mutation stayed green.
 const DOCUMENTED_MAX_ROW_TEXT_BYTES: usize = 1024 * 1024;
+
+/// One lock across the two PostgreSQL tests, because they share one server.
+///
+/// Cargo runs the tests of one binary in parallel by default, and both of these
+/// delete by id family and compare whole-table counts around themselves. Without
+/// the lock the bounds test's eight megabyte seeds are deleted underneath the
+/// cross-read's reads and the cross-read's rows underneath the bounds test's, and
+/// each count comparison then fails for rows neither test wrote while each read
+/// finds the row it seeded gone. [`super::tests::bounds`] is not enough on its
+/// own: it guards the process-global refuse counters, not the tables. The xtask
+/// runs one test by name and so never meets this, but
+/// `cargo test -p ferroan-services --lib profiles::` with both gates set runs
+/// both, and a fix that only the single-test path exercises is no fix.
+///
+/// The mutex is `tokio`'s and not `std`'s, for the reason
+/// [`super::tests::bounds`] gives: the guard is held across the awaits it
+/// measures.
+static SERVER: Mutex<()> = Mutex::const_new(());
 
 /// The six tables, in the dump's order.
 const TABLES: [&str; 6] = [
@@ -1212,6 +1231,7 @@ async fn profiles_pgsql_cross_read() {
         "FERROAN_PROFILES_POSTGRES_CROSS=1 but the oracle at {oracle} is not a file"
     );
 
+    let _server = SERVER.lock().await;
     let raw = raw_pool().await;
     cleanup(&raw).await;
     assert_no_foreign_rows(&raw).await;
@@ -2150,6 +2170,7 @@ async fn profiles_pgsql_single_row_bounds_refuse() {
         return;
     }
 
+    let _server = SERVER.lock().await;
     let _guard = bounds().await;
     let raw = raw_pool().await;
     cleanup(&raw).await;
