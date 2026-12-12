@@ -1627,8 +1627,10 @@ impl GroupsService {
             );
         }
         // `((uint)Util.UnixTimeSinceEpoch()).ToString()` (1156): the pin's
-        // `int` seconds cast to `uint`, so the text wraps past 2038 as the
-        // cast does.
+        // `int` seconds cast to `uint`. The seconds saturate past 2038 as the
+        // pin's cast does (`unix_seconds_now`), and the `uint` cast of a
+        // non-negative `int` is the `int`, so the text carries the pin's
+        // number at every date.
         data.insert(
             "TMStamp".to_string(),
             (unix_seconds_now() as u32).to_string(),
@@ -2053,11 +2055,23 @@ fn flag_text(value: bool) -> &'static str {
 /// UnixEpoch).TotalSeconds`, the seconds as the pin's `int` carries them. A
 /// clock before the epoch answers 0 here where the pin would answer a negative
 /// count; no test or grid runs with one, and the value only ever lands in a
-/// `BanTime` or `TMStamp` cell.
+/// `BanTime` or `TMStamp` cell. Past `i32::MAX` seconds the pin's double cast
+/// saturates rather than wraps: measured on .NET 10.0.15, the runtime the
+/// pin's assemblies carry, `(int)` of every positive out-of-range double
+/// answers `2147483647` where `as i32` would answer a negative number (the
+/// run is in `docs/found/Q33e.md`), so the seconds saturate here the same way
+/// and both cells carry the pin's number at every date.
 fn unix_seconds_now() -> i32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs() as i32)
+    unix_seconds_at(std::time::SystemTime::now())
+}
+
+/// [`unix_seconds_now`] at one instant, so the cast's post-2038 shape has a
+/// recorded case: the seconds answer as the pin's `(int)` cast carries them.
+fn unix_seconds_at(now: std::time::SystemTime) -> i32 {
+    now.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i32::try_from(elapsed.as_secs()).unwrap_or(i32::MAX)
+        })
 }
 
 /// `SameInvitee` (623-629): the invitee as stored, or by its UUID when one
@@ -2585,5 +2599,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The pin's `(int)t.TotalSeconds` saturates where the cast leaves the
+    /// `int` range: measured on .NET 10.0.15, the runtime the pin's
+    /// assemblies carry, `(int)` of every positive out-of-range double answers
+    /// `2147483647`, NaN answers 0 and negative infinity answers `i32::MIN`
+    /// (`docs/found/Q33e.md` carries the run). The seconds the `BanTime` and
+    /// `TMStamp` cells store carry that cast, so the case pins the shape at
+    /// the boundary, one second past it, at 2^32 and at the probe's own
+    /// post-2038 instant.
+    #[test]
+    fn the_unix_seconds_saturate_as_the_pins_double_cast_does() {
+        let at =
+            |secs: u64| std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        // The boundary and the instant one second past it.
+        assert_eq!(unix_seconds_at(at(2147483647)), 2147483647);
+        assert_eq!(unix_seconds_at(at(2147483648)), i32::MAX);
+        // 2^32 seconds and the probe's 2039-06-15T12:00:00Z instant, where
+        // the pin's chain answers 2147483647 in both cells and a wrapping
+        // `as i32` answers -2103215296.
+        assert_eq!(unix_seconds_at(at(4294967296)), i32::MAX);
+        assert_eq!(unix_seconds_at(at(2191752000)), i32::MAX);
+        // The real clock answers a positive number the cast carries unchanged
+        // until 2038, so the fixture's stamps keep answering their own run.
+        assert!(unix_seconds_now() > 1_700_000_000);
     }
 }
