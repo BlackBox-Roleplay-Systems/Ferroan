@@ -1328,12 +1328,16 @@ fn the_dst_rule_matches_the_recording() {
         }
     }
 
-    // The two winners the recording carries answer differently at the first
-    // instant after the spring transition: New York is already on daylight time
-    // an hour before Los Angeles. A switch that always took the first entry,
-    // that resolved none, or that read the wrong end of the list answers one of
-    // the two the wrong way, and the last assertion says the two really differ
-    // so the comparison is not vacuous.
+    // The two winners the recording carries answer differently at
+    // `instants[1]`, 2026-03-08T09:59:59Z: Y for the first list, whose winner is
+    // America/New_York, and N for the second, whose winner is
+    // America/Los_Angeles. A switch that always took the first entry, that
+    // resolved none, or that read the wrong end of the list answers one of the
+    // two the wrong way, and the last assertion says the two flags really differ
+    // so the comparison is not vacuous. It compares the flag and not the pair
+    // `answer_for` builds: that pair carries the winning zone's name, the two
+    // lists win different zones whatever the switch decides, and a comparison of
+    // the two strings therefore holds whatever the flag is.
     let spring = instants[1].clone();
     let answer_for = |input: &str, at: &str| -> String {
         let answer = daylight_savings(input, instant(at));
@@ -1365,9 +1369,11 @@ fn the_dst_rule_matches_the_recording() {
             "{input} at {spring}"
         );
     }
+    let flag_for =
+        |input: &str| -> &'static str { daylight_savings(input, instant(&spring)).value() };
     assert_ne!(
-        answer_for("America/New_York;America/Los_Angeles", &spring),
-        answer_for("America/Los_Angeles;Pacific Standard Time", &spring),
+        flag_for("America/New_York;America/Los_Angeles"),
+        flag_for("America/Los_Angeles;Pacific Standard Time"),
         "the two winners answer the same way, so the comparison proves nothing"
     );
     // An empty value splits into one empty entry that resolves nowhere.
