@@ -1414,10 +1414,11 @@ fn drive_held(
     let head_timer = matches!(held.posted.front(), Some(PostRef::Timer));
     // The drive runs under the session's scene-call context (Q432c): a
     // scene call the drive's script makes is answered by the bridge the
-    // region frame installed, for the part the session belongs to. A
-    // restored session has no owner yet and runs without one.
+    // region frame installed, for the part the session belongs to and the
+    // item its script is held under (Q476: the map key the session was
+    // started by). A restored session has no owner yet and runs without one.
     let continued = {
-        let _context = drive_context(bridge, held.owner);
+        let _context = drive_context(bridge, held.owner, Some(item));
         executor::region_continue(&mut held.session, clock, held.posted.front())
     };
     match continued {
@@ -3319,10 +3320,13 @@ fn script_main(
                             // context (Q432c): a `state_entry` that makes a scene
                             // call is answered by the bridge for the part the
                             // item belongs to, and the session keeps the owner
-                            // for its later drives.
+                            // for its later drives. The item rides the context
+                            // too (Q476): the call carries the pin's `m_itemID`,
+                            // the key the script's own permissions hang off.
                             let owner = SceneOwner::Part(routing.object);
                             let opened = {
-                                let _context = drive_context(scene_bridge.as_ref(), Some(owner));
+                                let _context =
+                                    drive_context(scene_bridge.as_ref(), Some(owner), Some(item));
                                 executor::region_open(&source, change, run, clock)
                             };
                             match opened {
@@ -3754,11 +3758,15 @@ fn script_main(
                 // The rezzed script's `state_entry` runs under the scene-call
                 // context of its part (Q432c): `RezRouting.object` is the
                 // part's local id, the `LocalId` the pin's `TriggerRezScript`
-                // posts (`SceneObjectPartInventory.cs` 557-558).
+                // posts (`SceneObjectPartInventory.cs` 557-558). The drive
+                // carries no script item (Q476): `Command::Rez` has no item
+                // id, and a scene call that reads the item finds none — the
+                // pin's null item, whose branches answer silent.
                 let ran_result = {
                     let _context = drive_context(
                         scene_bridge.as_ref(),
                         Some(SceneOwner::Local(routing.object)),
+                        None,
                     );
                     timed_run(&mut account, &source, lsl)
                 };

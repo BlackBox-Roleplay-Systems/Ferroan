@@ -34,6 +34,8 @@ use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use uuid::Uuid;
+
 use crate::ossl_gate::OsslGate;
 use crate::scene::{
     EncodedElement, ListValue, RawElement, SceneAnswer, SceneArgs, SceneBridge, SceneCall,
@@ -4017,7 +4019,7 @@ pub unsafe extern "C" fn ferroan_scene_call(
     // start on a part — an eval, a quanta session, a restored script until
     // P4.27c wires its routing — runs without one, and its scene calls are
     // refused here with the text below rather than answered from nowhere.
-    let answer = crate::scene::with_scene_context(|owner, bridge| {
+    let answer = crate::scene::with_scene_context(|owner, item, bridge| {
         // The dispatch, generated from the same marker scan as the ids
         // (Q432c): one arm per scene binding id, in id order. An arm checks
         // the block's counts against the marker's `args`, decodes it, hands
@@ -4049,6 +4051,7 @@ pub unsafe extern "C" fn ferroan_scene_call(
 fn scene_arm(
     args: &FerroanSceneArgs,
     owner: SceneOwner,
+    item: Option<Uuid>,
     bridge: &Arc<dyn SceneBridge>,
     func: c_int,
     counts: (c_int, c_int, c_int, c_int, c_int, c_int),
@@ -4076,6 +4079,7 @@ fn scene_arm(
     match bridge.call(SceneCall {
         func,
         owner,
+        item,
         args: decoded,
     }) {
         SceneAnswer::Value(value) if value.expect() == expect => Ok(value),

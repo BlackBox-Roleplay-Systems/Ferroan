@@ -1682,21 +1682,57 @@ void ferroan_scene_key_refuse(uint64_t observed);
 
 // ── The scene argument readers (Q432c) ────────────────────────────────────
 
+// Renders 16 compressed key bytes as the engine's canonical UUID text:
+// lowercase 8-4-4-4-12 hex digits, 36 characters plus the NUL — the same
+// snprintf the engine's own `uuid_bytes_to_str` (llsl.cpp) writes, which is
+// static there and not exported. The caller's buffer is 37 bytes and the
+// format always writes 36 characters, so the NUL always fits.
+void render_uuid_text(const char *uuid, char *out) {
+    std::snprintf(
+        out, 37,
+        "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+        static_cast<uint8_t>(uuid[0]), static_cast<uint8_t>(uuid[1]),
+        static_cast<uint8_t>(uuid[2]), static_cast<uint8_t>(uuid[3]),
+        static_cast<uint8_t>(uuid[4]), static_cast<uint8_t>(uuid[5]),
+        static_cast<uint8_t>(uuid[6]), static_cast<uint8_t>(uuid[7]),
+        static_cast<uint8_t>(uuid[8]), static_cast<uint8_t>(uuid[9]),
+        static_cast<uint8_t>(uuid[10]), static_cast<uint8_t>(uuid[11]),
+        static_cast<uint8_t>(uuid[12]), static_cast<uint8_t>(uuid[13]),
+        static_cast<uint8_t>(uuid[14]), static_cast<uint8_t>(uuid[15]));
+}
+
+// A compressed key's rendered text crosses from the trampoline's own
+// rotating buffers: four of them, because the markers cap a binding at four
+// text-or-key arguments, so two key arguments of one call never alias. The
+// bytes only have to outlive the reader's return — `scene_invoke`'s decode
+// copies every slot inside the same call — and a fixed buffer has no heap
+// for a later argument's raise to leak through, which is what the arena
+// registry below exists for.
+thread_local char scene_key_rendered[4][37];
+thread_local size_t scene_key_slot = 0;
+
 // The text and integer readers are the pure path's own (`pure_string`,
 // `pure_int`): the same chunk cap and the same refusal shape. The key
-// reader takes the engine's key object as its text — `luaSL_checkuuid`
-// answers a UUID userdata's string, and the length it does not report is
-// the NUL-terminated text's own — and refuses a key past the cap on its
-// limit id before it raises. No binding carries a key argument today, and
-// this reader has no caller; note that `luaSL_checkuuid` answers a
-// compressed key's 16 binary bytes, which `strlen` truncates at the first
-// zero byte — the walk's LST_KEY arm below renders those as the canonical
-// UUID text instead, and the first binding to carry a key argument owes
-// it the same rendering (a nil or leading-zero key must not cross as the
-// empty key `(key)""` is).
+// reader takes the engine's key object — `luaSL_checkuuid` answers a UUID
+// userdata's string, and the length it does not report is the
+// NUL-terminated text's own — and refuses a key past the cap on its limit
+// id before it raises. A compressed key's 16 binary bytes are not
+// NUL-terminated text and `strlen` would truncate them at the first zero
+// byte, so they cross as the canonical UUID text rendered above — the same
+// rendering the walk's LST_KEY arm runs, owed here since Q476's
+// `llGetAnimation` and `llGetAnimationList` are the first bindings to carry
+// a key argument (a nil or leading-zero key must not cross as the empty key
+// `(key)""` is).
 const uint8_t *scene_key(lua_State *L, int idx, size_t *len) {
     bool compressed = false;
     const char *text = luaSL_checkuuid(L, idx, &compressed);
+    if (compressed) {
+        char *slot = scene_key_rendered[scene_key_slot];
+        scene_key_slot = (scene_key_slot + 1) % 4;
+        render_uuid_text(text, slot);
+        *len = 36;
+        return reinterpret_cast<const uint8_t *>(slot);
+    }
     size_t text_len = std::strlen(text);
     if (text_len > FERROAN_SCENE_KEY_BYTES) {
         ferroan_scene_key_refuse(text_len);
@@ -1849,25 +1885,6 @@ void scene_arena_free(SceneArena *arena) {
 void scene_list_refuse(lua_State *L, const char *msg) {
     scene_arena_drain();
     luaL_error(L, "%s", msg);
-}
-
-// Renders 16 compressed key bytes as the engine's canonical UUID text:
-// lowercase 8-4-4-4-12 hex digits, 36 characters plus the NUL — the same
-// snprintf the engine's own `uuid_bytes_to_str` (llsl.cpp) writes, which is
-// static there and not exported. The caller's buffer is 37 bytes and the
-// format always writes 36 characters, so the NUL always fits.
-void render_uuid_text(const char *uuid, char *out) {
-    std::snprintf(
-        out, 37,
-        "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-        static_cast<uint8_t>(uuid[0]), static_cast<uint8_t>(uuid[1]),
-        static_cast<uint8_t>(uuid[2]), static_cast<uint8_t>(uuid[3]),
-        static_cast<uint8_t>(uuid[4]), static_cast<uint8_t>(uuid[5]),
-        static_cast<uint8_t>(uuid[6]), static_cast<uint8_t>(uuid[7]),
-        static_cast<uint8_t>(uuid[8]), static_cast<uint8_t>(uuid[9]),
-        static_cast<uint8_t>(uuid[10]), static_cast<uint8_t>(uuid[11]),
-        static_cast<uint8_t>(uuid[12]), static_cast<uint8_t>(uuid[13]),
-        static_cast<uint8_t>(uuid[14]), static_cast<uint8_t>(uuid[15]));
 }
 
 size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,

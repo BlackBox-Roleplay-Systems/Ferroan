@@ -238,15 +238,21 @@ pub struct SceneArgs {
     pub lists: Vec<Vec<ListValue>>,
 }
 
-/// One scene call: the id, the part that owns the calling script and its
-/// arguments. The bridge carries it to the frame, which resolves the owner
-/// against the scene state it owns.
+/// One scene call: the id, the part that owns the calling script, the script
+/// item that made it and its arguments. The bridge carries it to the frame,
+/// which resolves the owner and the item against the scene state it owns.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneCall {
     /// The scene function id, a `crate::scene_ids::SCENE_*` constant.
     pub func: i32,
     /// The part the calling script belongs to.
     pub owner: SceneOwner,
+    /// The item the calling script is stored in — the pin's `m_itemID`, the
+    /// key the script's own permissions hang off (`TaskInventoryItem`,
+    /// `LSLSystemAPI.cs` 527-554 at Pin10). `None` when the thread does not
+    /// know it (a rezzed script's drive runs without one), and a handler
+    /// reads it as the pin's null item: the silent branch.
+    pub item: Option<Uuid>,
     /// The decoded arguments.
     pub args: SceneArgs,
 }
@@ -445,34 +451,41 @@ fn encode_items(
 
 // ── The thread's host context ─────────────────────────────────────────────
 
-/// The bridge and the owner a drive runs under.
+/// The bridge, the owner and the script item a drive runs under.
 #[derive(Clone)]
 struct SceneContext {
     bridge: Arc<dyn SceneBridge>,
     owner: SceneOwner,
+    item: Option<Uuid>,
 }
 
 thread_local! {
     static CONTEXT: RefCell<Option<SceneContext>> = const { RefCell::new(None) };
 }
 
-/// Installs the host context for one drive: the bridge the thread was given
-/// and the part the driven session belongs to. `None` when either is
-/// absent — a thread with no bridge installed, or a session with no owner
-/// (a restored script until P4.27c wires its routing) — and no context is
-/// installed: a scene call there is refused by the entry with its own text,
-/// as a call from a script the region did not start on a part is.
+/// Installs the host context for one drive: the bridge the thread was given,
+/// the part the driven session belongs to and the item its script is stored
+/// in. `None` when either of the first two is absent — a thread with no
+/// bridge installed, or a session with no owner (a restored script until
+/// P4.27c wires its routing) — and no context is installed: a scene call
+/// there is refused by the entry with its own text, as a call from a script
+/// the region did not start on a part is. The item rides the context as the
+/// thread knows it: a region-start drive carries its item, a rezzed drive
+/// carries none (its command has no item id), and a handler reads `None` as
+/// the pin's null item.
 ///
 /// The guard restores whatever context the thread ran under before, so the
 /// drives nest and a drive that ends leaves the thread as it found it.
 pub(crate) fn drive_context(
     bridge: Option<&Arc<dyn SceneBridge>>,
     owner: Option<SceneOwner>,
+    item: Option<Uuid>,
 ) -> Option<SceneDriveGuard> {
     let (bridge, owner) = (bridge?, owner?);
     let context = SceneContext {
         bridge: Arc::clone(bridge),
         owner,
+        item,
     };
     let previous = CONTEXT.with(|cell| cell.replace(Some(context)));
     Some(SceneDriveGuard { previous })
@@ -495,11 +508,11 @@ impl Drop for SceneDriveGuard {
 /// the thread runs no drive: the entries call this to reach the bridge
 /// without holding the thread-local's borrow across the call itself.
 pub(crate) fn with_scene_context<T>(
-    f: impl FnOnce(SceneOwner, Arc<dyn SceneBridge>) -> T,
+    f: impl FnOnce(SceneOwner, Option<Uuid>, Arc<dyn SceneBridge>) -> T,
 ) -> Option<T> {
     let context = CONTEXT.with(|cell| cell.borrow().clone());
     let context = context?;
-    Some(f(context.owner, context.bridge))
+    Some(f(context.owner, context.item, context.bridge))
 }
 
 #[cfg(test)]
