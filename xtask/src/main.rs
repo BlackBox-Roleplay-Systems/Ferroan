@@ -137,8 +137,10 @@
 //! `fixtures/oar-save`. It calls `ArchiverModule.HandleSaveOarConsoleCommand`
 //! on an in-process scene, reads the archive it wrote back with the pinned
 //! `TarArchiveReader`, and records `ArchiveWriteRequest.CreateControlFile` and
-//! the `ArchiveConstants` member names. The command does not start the live
-//! harness.
+//! the `ArchiveConstants` member names. `verify` then runs the gated D180
+//! load proof: the scene test writes the tall terrain archive through
+//! `save_oar` and the oracle reads the member back with the pin's
+//! `RAW32.LoadStream`. The command does not start the live harness.
 //!
 //! `iar generate` and `verify` rebuild the IAR load oracle and diff
 //! `fixtures/iar`: the pinned `InventoryArchiverModule`'s `load iar` over
@@ -159,7 +161,9 @@
 //! paths and decompressed bytes. `griduser cross` runs the GridUser plugins
 //! the same way. `griduser service` runs one `POST /griduser` sequence on a
 //! new SQLite file. `avatar cross` runs the avatar plugins the same way.
-//! `groups cross sqlite` reads both directions over the eight `os_groups_Store`
+//! `profiles cross sqlite` runs the profiles store against the pinned SQLite
+//! plugin, reading both directions over the six `UserProfiles` tables. `groups
+//! cross sqlite` reads both directions over the eight `os_groups_Store`
 //! tables on SQLite, and `groups cross postgres` over the version 6 schema on
 //! PostgreSQL. None of these starts a server or the live harness.
 //!
@@ -308,6 +312,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask presence service-generate|service-verify
        cargo xtask agentprefs service-generate|service-verify
        cargo xtask agentprefs cross
+       cargo xtask profiles cross sqlite
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
        cargo xtask friends service-generate|service-verify
@@ -531,7 +536,7 @@ fn main() -> ExitCode {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", false)
         }
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
-        ["oar-save", "verify"] => access_oracle::run("oar-save", "OarSaveOracle", false),
+        ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
         ["iar", "verify"] => access_oracle::run("iar", "IarOracle", false),
         ["check", "--docs-only"] => check(true),
@@ -697,6 +702,7 @@ fn main() -> ExitCode {
         ["agentprefs", "service-generate"] => asset_oracle::agentprefs_service(true),
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
+        ["profiles", "cross", backend] => asset_oracle::profiles_cross(backend),
         ["estate", "service-generate"] => asset_oracle::estate_service(true),
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
         ["experience", "service-generate"] => asset_oracle::experience_service(true),
