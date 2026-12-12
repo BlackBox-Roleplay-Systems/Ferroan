@@ -50,9 +50,20 @@ OpenSim-NGC/OpenSim-Tranquillity @ `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
 
 ## Running
 
-The oracle is not wired into `cargo xtask`; run it with the .NET SDK directly.
-It needs the two NuGet packages the pin references, from the local NuGet cache
-or a feed.
+The oracle is wired into the CI oracle gate:
+
+```
+cargo xtask sit-oracle verify
+```
+
+That resolves the pin checkout, gates the package version — the pin's
+`Directory.Build.props` `UtopiaSkye.OpenMetaverse` reference must equal the
+version `SitOracle.csproj` records, so a pin move that takes the package
+elsewhere fails the step until the csproj moves with it and the facts are
+re-recorded — then runs the assertions and echoes the revision it checked.
+It exits non-zero on any FAIL. A manual run with the .NET SDK still works;
+it needs the two NuGet packages the pin references, from the local NuGet
+cache or a feed.
 
 ```
 dotnet run --project tools/sit-oracle

@@ -410,6 +410,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-parcels generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
+       cargo xtask sit-oracle verify
        cargo xtask sit-height generate|verify
        cargo xtask wind generate|verify
        cargo xtask live build
@@ -545,8 +546,10 @@ fn main() -> ExitCode {
         ["load-oar-options", "verify"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", false)
         }
-        // The Q198a sit-height oracle: the engine-seat height chain from
-        // the pin's own AvatarAppearance, recorded by tools/sit-height-oracle.
+        // The Q198a sit oracles: the AvatarSitResponse wire layout (the
+        // package-version gate keeps it honest across a pin move) and the
+        // engine-seat height chain from the pin's own AvatarAppearance.
+        ["sit-oracle", "verify"] => access_oracle::run_sit_oracle_verify(),
         ["sit-height", "generate"] => access_oracle::run("sit-height", "SitHeightOracle", true),
         ["sit-height", "verify"] => access_oracle::run("sit-height", "SitHeightOracle", false),
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),

@@ -40,8 +40,31 @@
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 
 using System;
+using System.Linq;
 using OpenMetaverse;
 using OpenMetaverse.Packets;
+
+// The gate runs this as `cargo xtask sit-oracle verify`, which passes
+// `verify <fixtures directory> --revision <40 hex>`; the directory is unused
+// (the recorded facts are the assertions below, and docs/found/Q198a.md
+// carries the offsets). The revision is echoed so the CI log names the pin
+// the layout was checked against. A manual `dotnet run` with no arguments
+// still works and says so.
+if (args.Length == 0)
+{
+    Console.WriteLine(
+        "sit-oracle: manual run with no revision recorded; the gate is `cargo xtask sit-oracle verify`");
+}
+else if (args.Length != 4 || args[0] != "verify" || args[2] != "--revision"
+    || args[3].Length != 40 || !args[3].All(Uri.IsHexDigit))
+{
+    Console.Error.WriteLine("usage: SitOracle verify <directory> --revision <40 hex>");
+    return 1;
+}
+else
+{
+    Console.WriteLine($"sit-oracle: verifying the AvatarSitResponse layout against pin {args[3]}");
+}
 
 // Distinct non-zero values so each field's bytes are findable. The id's
 // groups are byte-palindromic, so the id assertion fixes the layout but not
