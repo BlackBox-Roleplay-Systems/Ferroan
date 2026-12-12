@@ -100,6 +100,43 @@ fn cases() -> Vec<Case> {
     out
 }
 
+/// How many blocks the fixture records a reply for, counted from the fixture
+/// text under the parser's own rule: a block opened by a `[name]` line and
+/// carrying an `xml` key line, member lines excluded, a bare `xml` line
+/// counting as the parser's `split_once` fallback does. The test that compares
+/// every recorded reply counts this independently of `cases()` and asserts an
+/// exact number against it, so a block the parser stops reading reddens the
+/// count even when the fixture has grown since the test's literal was last
+/// looked at.
+fn recorded_answered_cases(fixture: &str) -> usize {
+    let mut recorded = 0;
+    let mut in_block = false;
+    let mut block_answered = false;
+    for line in fixture.lines() {
+        if line
+            .strip_prefix('[')
+            .is_some_and(|rest| rest.strip_suffix(']').is_some())
+        {
+            if in_block && block_answered {
+                recorded += 1;
+            }
+            in_block = true;
+            block_answered = false;
+            continue;
+        }
+        if !in_block || line.starts_with("  ") {
+            continue;
+        }
+        if line.split_once(' ').map_or(line, |(key, _)| key) == "xml" {
+            block_answered = true;
+        }
+    }
+    if in_block && block_answered {
+        recorded += 1;
+    }
+    recorded
+}
+
 /// Undo the oracle's one-line escaping (`Escape`): a backslash, a line feed, a
 /// carriage return and a tab are the only things it writes.
 fn unescape(value: &str) -> String {
@@ -254,11 +291,26 @@ async fn every_recorded_reply_is_written_byte_for_byte() {
             checked += 1;
         }
     }
-    // The fixture records fifteen answered cases; both paths are posted, so a
-    // drop in the count is a case the parser stopped reading.
-    assert!(
-        checked >= 30,
-        "the fixture recorded {checked} replies, expected at least 30"
+    // The count is exact, not a floor. A floor cannot see the one failure
+    // this leg exists for: every per-case comparison above runs only on cases
+    // the parser read, so a block the parser stops reading - one the fixture
+    // grew into, say - is invisible to them, and a floor at fifteen stays
+    // green around it. The recorded number is counted from the fixture text
+    // independently of `cases()`, and the literal anchors the scan: if the
+    // rule ever stops matching, scan and loop fall together and the literal
+    // goes red instead of the pair agreeing on nothing. Both paths are posted
+    // per answered case, so `checked` must equal twice the recorded count
+    // whether the fixture grew or shrank; raising the literal is a deliberate
+    // edit for the day the oracle records more replies.
+    let recorded = recorded_answered_cases(FIXTURE);
+    assert_eq!(
+        recorded, 15,
+        "the fixture's answered-case count moved from 15 to {recorded}: the oracle recorded different cases, so raise this literal deliberately"
+    );
+    assert_eq!(
+        checked,
+        2 * recorded,
+        "every recorded answered case is posted to both paths: {checked} replies for {recorded} cases"
     );
 }
 
