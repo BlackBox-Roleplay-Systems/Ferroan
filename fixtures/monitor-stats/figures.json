@@ -1943,5 +1943,27 @@
     "UsersLoggingIn": 43,
     "ViewerArraySize": 41,
     "VirtualSizeKb": 23
-  }
+  },
+  "volatile_friendly": [
+    {
+      "name": "GCMemoryMonitor",
+      "friendly_name": "GC Reported Memory",
+      "format": "MB (Global)"
+    },
+    {
+      "name": "PWSMemoryMonitor",
+      "friendly_name": "Private Working Set Memory",
+      "format": "MB (Global)"
+    },
+    {
+      "name": "ThreadCountMonitor",
+      "friendly_name": "Total Threads",
+      "format": " Thread(s) (Global)"
+    },
+    {
+      "name": "LastFrameTimeMonitor",
+      "friendly_name": "Last Completed Frame At",
+      "format": "ms ago"
+    }
+  ]
 }

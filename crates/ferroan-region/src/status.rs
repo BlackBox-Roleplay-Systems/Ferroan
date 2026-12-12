@@ -1692,6 +1692,96 @@ mod tests {
         }
     }
 
+    /// The four monitors the recording leaves out, against the pin's own reflection.
+    ///
+    /// `the_monitor_figures_match_the_pinned_recording` compares twenty-seven of
+    /// the thirty-one friendly names and their formatted values. The other four
+    /// read the .NET process rather than the scene — `GC.GetTotalMemory`, the
+    /// private working set, the process thread count and `Environment.TickCount` —
+    /// so their values move between runs and no fixture can compare them. Two
+    /// parts of each do not move: `GetFriendlyName` is a string literal in the
+    /// class, and `GetFriendlyValue` is the value's text followed by a literal
+    /// suffix (`(int)(GetValue() / (1024*1024)) + "MB (Global)"` at
+    /// `GCMemoryMonitor.cs` 51, `(int)GetValue() + " Thread(s) (Global)"` at
+    /// `ThreadCountMonitor.cs` 52). The oracle records both under
+    /// `volatile_friendly`, so the four are checked against the compiled pin like
+    /// the other twenty-seven rather than against a transcription.
+    ///
+    /// Before this, three of the four had no check at all: `Private Working Set
+    /// Memory`, `Total Threads` and `Last Completed Frame At` appeared in this file
+    /// only at their table definitions, so a wrong one passed every test in the
+    /// workspace, and `GC Reported Memory` was covered by
+    /// `monitor_report_prints_the_pinned_lines` alone. The certification the crate
+    /// README named for them was a script under `.scratch/`, which the tree does
+    /// not ship.
+    #[test]
+    fn the_four_the_recording_leaves_out_keep_the_pins_names_and_formats() {
+        let recorded: Recorded =
+            serde_json::from_str(include_str!("../../../fixtures/monitor-stats/figures.json"))
+                .expect("the monitor-stats fixture");
+        assert_eq!(recorded.volatile_friendly.len(), 4);
+        // The same four, and no fifth: `volatile_monitors` is what the per-case
+        // walk skips, and the two keys must not disagree about which they are.
+        assert_eq!(
+            recorded.volatile_monitors.len(),
+            recorded.volatile_friendly.len()
+        );
+        for entry in &recorded.volatile_friendly {
+            assert!(
+                recorded.volatile_monitors.contains(&entry.name),
+                "{} is not among the volatile monitors",
+                entry.name
+            );
+            let monitor = MONITORS
+                .iter()
+                .find(|monitor| monitor.name == entry.name)
+                .unwrap_or_else(|| panic!("{} is not in the table", entry.name));
+            assert_eq!(monitor.friendly, entry.friendly_name, "{}", entry.name);
+            // A name the scene cannot count keeps the constant P0.12 emits, so the
+            // figure is 0 and the line `monitor report` prints is that 0 followed
+            // by the pin's own literal suffix.
+            assert!(
+                matches!(monitor.source, MonitorSource::Unmeasured),
+                "{} reads a number Ferroan does take",
+                entry.name
+            );
+            let figure = monitor_figure(&StatsSnapshot::default(), monitor);
+            assert_eq!(figure, 0.0, "{} does not keep the constant", entry.name);
+            assert_eq!(
+                friendly_value(monitor, figure),
+                format!("0{}", entry.format),
+                "{}",
+                entry.name
+            );
+        }
+        // Every one of the thirty-one is now named by a check that ships: the
+        // twenty-seven by the recording's per-case walk, these four by the key
+        // above. Nothing is certified only by a script the tree does not carry.
+        let named: Vec<&str> = recorded.cases[0]
+            .monitors
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .chain(
+                recorded
+                    .volatile_friendly
+                    .iter()
+                    .map(|entry| entry.name.as_str()),
+            )
+            .collect();
+        assert_eq!(
+            named.len(),
+            MONITORS.len(),
+            "the two keys do not cover the table"
+        );
+        for monitor in MONITORS {
+            assert!(
+                named.contains(&monitor.name),
+                "{} is certified by nothing the tree ships",
+                monitor.name
+            );
+        }
+    }
+
     /// The pinned `MonitorModule`'s own figures (Q700), recorded by
     /// `tools/monitor-stats-oracle` at the revision [REFERENCES.md](../../../docs/REFERENCES.md)
     /// pins.
@@ -2035,6 +2125,10 @@ mod tests {
         case_count: usize,
         digest: String,
         volatile_monitors: Vec<String>,
+        /// The four volatile monitors' two static parts, reflected from the
+        /// compiled pin by the oracle. Outside `canonical`, like the metadata
+        /// around it, so the digest is the one the cases produce.
+        volatile_friendly: Vec<VolatileFriendly>,
         /// The pin's own `StatsIndex`, reflected from the compiled enum by the
         /// oracle. Outside `canonical`, as `registration_order` and `formats` are.
         stats_index: std::collections::BTreeMap<String, u32>,
@@ -2088,6 +2182,16 @@ mod tests {
         value_bits: String,
         text: String,
         friendly_value: String,
+    }
+
+    /// One monitor whose value moves between runs, with the two parts of it
+    /// that do not: `GetFriendlyName` is a literal in the pin's class and
+    /// `format` is the literal suffix `GetFriendlyValue` appends to the value.
+    #[derive(Debug, serde::Deserialize)]
+    struct VolatileFriendly {
+        name: String,
+        friendly_name: String,
+        format: String,
     }
 
     #[derive(Debug, PartialEq, serde::Deserialize)]

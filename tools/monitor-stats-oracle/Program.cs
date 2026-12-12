@@ -22,7 +22,10 @@
 // The four monitors that read the .NET runtime rather than the scene
 // (`GCMemoryMonitor`, `PWSMemoryMonitor`, `ThreadCountMonitor`,
 // `LastFrameTimeMonitor`) are recorded under `volatile_monitors`: their values
-// move between runs, so no fixture can compare them.
+// move between runs, so no fixture can compare them. Their `GetFriendlyName`
+// and the literal suffix `GetFriendlyValue` appends to the value do not move,
+// and are recorded under `volatile_friendly` so that all thirty-one friendly
+// names are checked against the pin by a test the tree ships.
 //
 // Usage: MonitorStatsOracle cases.json figures.json
 
@@ -140,6 +143,10 @@ string[] volatileMonitors =
 
 var cases = new List<object>();
 var canonical = new StringBuilder();
+// The four volatile monitors' static parts, read from the first case's module:
+// `GetFriendlyName` and the suffix `GetFriendlyValue` appends are literals in the
+// pin's classes, so they do not move between runs even though the value does.
+List<VolatileFriendly> volatileFriendly = null;
 
 foreach (var item in document.RootElement.EnumerateArray())
 {
@@ -287,6 +294,8 @@ foreach (var item in document.RootElement.EnumerateArray())
     // array this case just wrote. The pin registers in `AddRegion`, before its
     // first report; `registration_order` below records what that costs.
     var module = NewModule(scene);
+    if (volatileFriendly == null)
+        volatileFriendly = ReadVolatileFriendly(module, volatileMonitors);
     List<MonitorFigure> monitors = ReadMonitors(module, volatileMonitors);
     var managed = ReadStats(module, reporter);
     var extra = reporter.GetExtraSimStats();
@@ -408,6 +417,25 @@ foreach (var pair in statsIndex)
     }
 }
 
+// The four must be the four `AddMonitors` built, and each must carry a literal
+// suffix: an empty one would mean `GetFriendlyValue` stopped being
+// `<number><literal>`, and the recording would silently lose the format.
+if (volatileFriendly == null || volatileFriendly.Count != volatileMonitors.Length)
+{
+    Console.Error.WriteLine("volatile monitors: "
+        + (volatileFriendly == null ? "none read" : volatileFriendly.Count.ToString()
+            + " of " + volatileMonitors.Length));
+    return 1;
+}
+foreach (var held in volatileFriendly)
+{
+    if (held.format.Length == 0)
+    {
+        Console.Error.WriteLine(held.name + " has no literal format suffix");
+        return 1;
+    }
+}
+
 var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString()))).ToLowerInvariant();
 var options = new JsonSerializerOptions { WriteIndented = true };
 File.WriteAllText(args[1], JsonSerializer.Serialize(new
@@ -429,6 +457,7 @@ File.WriteAllText(args[1], JsonSerializer.Serialize(new
     },
     formats,
     stats_index = statsIndex,
+    volatile_friendly = volatileFriendly,
 }, options) + "\n");
 Console.WriteLine(document.RootElement.GetArrayLength().ToString(CultureInfo.InvariantCulture) + " cases " + digest);
 return 0;
@@ -484,6 +513,46 @@ static List<MonitorFigure> ReadMonitors(MonitorModule module, string[] volatileM
             // `StatsPage` writes `monitor.GetValue().ToString()`.
             text = ((double)Call(type, monitor, "GetValue")).ToString(CultureInfo.InvariantCulture),
             friendly_value = (string)Call(type, monitor, "GetFriendlyValue"),
+        });
+    }
+    return read;
+}
+
+/// The four monitors whose values move between runs, with the two parts of them
+/// that do not: `GetFriendlyName` is a string literal in each class, and
+/// `GetFriendlyValue` is the value's text followed by a literal suffix —
+/// `(int)(GetValue() / (1024*1024)) + "MB (Global)"` at `GCMemoryMonitor.cs` 51,
+/// `(int)GetValue() + " Thread(s) (Global)"` at `ThreadCountMonitor.cs` 52. The
+/// value is not recorded, because recording it would make the fixture differ
+/// between two runs; the suffix is, and it is what `monitor report` prints after
+/// the constant Ferroan publishes for a name the scene cannot count.
+///
+/// Without this the four rest on a crosscheck script under `.scratch/`, which the
+/// tree does not ship, so no reader could reproduce the check that certifies them.
+static List<VolatileFriendly> ReadVolatileFriendly(MonitorModule module, string[] volatileMonitors)
+{
+    // `IMonitor` is internal to the pin's module, so the list is read as objects.
+    var list = (IList)GetField(module, "m_staticMonitors");
+    var read = new List<VolatileFriendly>();
+    foreach (object monitor in list)
+    {
+        Type type = monitor.GetType();
+        string name = (string)Call(type, monitor, "GetName");
+        if (Array.IndexOf(volatileMonitors, name) < 0)
+            continue;
+        string friendly = (string)Call(type, monitor, "GetFriendlyValue");
+        int cut = 0;
+        while (cut < friendly.Length
+            && (char.IsDigit(friendly[cut]) || friendly[cut] == '-' || friendly[cut] == '+'
+                || friendly[cut] == '.'))
+        {
+            cut++;
+        }
+        read.Add(new VolatileFriendly
+        {
+            name = name,
+            friendly_name = (string)Call(type, monitor, "GetFriendlyName"),
+            format = friendly.Substring(cut),
         });
     }
     return read;
@@ -656,6 +725,16 @@ sealed class MonitorFigure
     public string value_bits { get; set; }
     public string text { get; set; }
     public string friendly_value { get; set; }
+}
+
+/// One volatile monitor's two static parts: its friendly name and the literal
+/// suffix `GetFriendlyValue` appends to the value. The value itself is not
+/// recorded, so the fixture stays reproducible across runs.
+sealed class VolatileFriendly
+{
+    public string name { get; set; }
+    public string friendly_name { get; set; }
+    public string format { get; set; }
 }
 
 /// One registered Stat, in `RegisterStatsManagerRegionStatistics` order.

@@ -35,7 +35,7 @@ dotnet exec --fx-version 10.0.14 "$ART/bin/MonitorStatsOracle/release/MonitorSta
 
 Two runs in a row produced byte-identical files and the same `digest`. Two things had to be pinned down to get there, and both are in the oracle:
 
-- Four monitors read the process rather than the scene — `GCMemoryMonitor`, `PWSMemoryMonitor`, `ThreadCountMonitor` and `LastFrameTimeMonitor` — so their values differ run to run. They are named in `volatile_monitors` and left out of every case and of the digest. Ferroan still publishes all four, at the constant.
+- Four monitors read the process rather than the scene — `GCMemoryMonitor`, `PWSMemoryMonitor`, `ThreadCountMonitor` and `LastFrameTimeMonitor` — so their values differ run to run. They are named in `volatile_monitors` and left out of every case and of the digest. Ferroan still publishes all four, at the constant. Their two static parts are recorded under `volatile_friendly`: `GetFriendlyName`, a literal in each class, and `format`, the literal suffix `GetFriendlyValue` appends to the value. That lets a test check all thirty-one friendly names and the four printed formats against the compiled pin without recording a number that moves between runs, which is what made the exclusion necessary.
 - `SlowFramesStat.Value` accumulates across the oracle's own bounded correction loop, which re-feeds a case's events and frames until the floats land in their recorded bins. The loop now zeroes it at the top of every attempt, so the recorded count is the case's, not the loop's.
 
 ## What the recording holds
@@ -53,10 +53,11 @@ Each case also records the 41-slot `array` the reporter published and the `count
 
 ## What the tests compare
 
-`cargo test -p ferroan-region --lib status::` runs thirteen tests; three read this file, and a fourth, `the_monitor_page_answers_through_the_real_route`, drives `/monitorstats/<id>` through the real router with no frame behind it and checks that the document lists every element in order and closes each one. It reads no figure from here.
+`cargo test -p ferroan-region --lib status::` runs fifteen tests; five read this file, and a sixth, `the_monitor_page_answers_through_the_real_route`, drives `/monitorstats/<id>` through the real router with no frame behind it and checks that the document lists every element in order and closes each one. It reads no figure from here.
 
 - `the_monitor_figures_match_the_pinned_recording` builds a snapshot from each case's `array` and `counts`, then checks the name order against the recording, walks the document in that order, and checks every monitor's figure, text, friendly name and friendly value, that each figure appears in the monitor document and its line in `monitor report`, that the four process-reading monitors publish the constant, that all nineteen managed names resolve to the recorded values and appear in the managed body, and that `extra` is empty.
 - `the_pinned_managed_stats_keep_the_array_they_captured` checks [TB338](../../docs/TRANQUILLITY_BUGS.md) against the recording: nothing served moves when the array is replaced, and `TimeDilation` and `SimFPS` serve 0 while the live array holds 0.75 and 45.0.
 - `the_recorded_formats_are_the_ones_ferroan_reproduces` checks the six formats over the twelve probes.
+- `the_four_the_recording_leaves_out_keep_the_pins_names_and_formats` checks the four the cases leave out: each one's friendly name against the pin's own literal, that its source is `Unmeasured` so the figure is the constant 0, and that its `monitor report` line is that 0 followed by the recorded `format`. It also asserts that `volatile_monitors` and `volatile_friendly` together name all thirty-one monitors, so none of them is certified only by a script the tree does not carry.
 
 A Firestorm check is pending: no viewer has read this page or run `monitor report` against a Ferroan region.
