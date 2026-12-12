@@ -118,6 +118,7 @@ mod console_cmds;
 mod cook_select;
 mod crossing;
 mod dilation;
+mod engine_identity;
 mod falling;
 mod gravity;
 mod hull_cells;
@@ -199,6 +200,7 @@ pub use dilation::{
     DILATION_WINDOW, DilationWindow, PHYSICS_STEP_MS, StatsInputs, StatsReport, accumulate_frame,
     report_stats, statistics_fps_factor,
 };
+pub use engine_identity::{ENGINE_NAME, ENGINE_TYPE};
 pub use falling::falling_sample_matches;
 pub use gravity::{
     GravityActor, GravityScale, GravityWrite, legacy_buoyancy, script_gravity_factor, set_buoyancy,
