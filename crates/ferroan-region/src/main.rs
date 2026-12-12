@@ -206,11 +206,12 @@ fn region_info_model_for(
     )
 }
 
-/// The region values the frame's parcel elements and `SimStats` report
-/// read: the parcel element's D108 flags and `RegionInfo.ObjectCapacity`, the
-/// `EstateManagementModule.GetRegionFlags` word the report writes at offset
-/// 18 (`SimStatsReporter.cs` 185, 260–266 and 405–409), and `RegionLocX` and
-/// `RegionLocY`.
+/// The region values the frame's parcel elements, `SimStats` report and
+/// region-identity script calls read: the parcel element's D108 flags and
+/// `RegionInfo.ObjectCapacity`, the `EstateManagementModule.GetRegionFlags`
+/// word the report writes at offset 18 (`SimStatsReporter.cs` 185, 260–266
+/// and 405–409), `RegionLocX` and `RegionLocY`, and `RegionInfo.ExternalHostName`
+/// for `llGetSimulatorHostname` (Q459).
 async fn install_region_values(
     frame: &TerrainFrame,
     config: &RegionConfig,
@@ -252,6 +253,21 @@ async fn install_region_values(
         }
         Err(error) => {
             tracing::warn!("ferroan-region: region location was not installed: {error}");
+        }
+    }
+    // `RegionInfo.ExternalHostName` (`RegionInfo.cs` 197–206, 374–379), the
+    // host name `llGetSimulatorHostname` answers (`LSLSystemAPI.cs` 1882;
+    // Q459). The config key is already bounded where it is read
+    // (`config.rs` 476–487: no `SYSTEMIP`, at most 253 bytes), so this
+    // installs the value as parsed and adds no second bound.
+    match frame.set_simulator_hostname(config.external_host.clone()) {
+        Ok(pending) => {
+            if let Err(error) = pending.wait().await {
+                tracing::warn!("ferroan-region: simulator hostname was not installed: {error}");
+            }
+        }
+        Err(error) => {
+            tracing::warn!("ferroan-region: simulator hostname was not installed: {error}");
         }
     }
     // `RegionInfo.RegionSettings.AllowDamage` (`RegionSettings.cs` 148–152), the
