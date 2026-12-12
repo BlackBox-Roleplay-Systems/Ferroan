@@ -9008,6 +9008,13 @@ impl Scene {
     /// `UpdateTextureEntry` returns on a clean entry (`SceneObjectPart.cs`
     /// 5394-5395). `docs/found/Q499.md` records the divergence and why this
     /// row does not reproduce it.
+    ///
+    /// The offer half is the viewer-edit path's own shape, `apply_appearance`
+    /// under `if effect.full`, and nothing in this row observes it: the
+    /// recording's replay builds its frame with no viewer, so what those tests
+    /// prove is the stored entry and the say lines and not the update a viewer
+    /// receives. Killing this call would take a viewer-bearing replay beside
+    /// it.
     fn scene_write_texture(&self, local_id: u32, rule: &TextureRule) {
         let Some((sides, mut entry)) = self.objects.part_texture(local_id) else {
             // The part is gone or hidden: as the pin's null part, nothing runs.
