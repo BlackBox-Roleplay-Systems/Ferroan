@@ -70,6 +70,14 @@ use super::message::MESSAGE_BYTE_CAP;
 /// Ferroan refuses past this, as `avatar.rows` and `groups.membership-rows` do.
 /// Every write the service makes is already inside it, because `[Messaging]
 /// MaxOfflineIMs` defaults to 25, so it fires only on rows another writer left.
+///
+/// The value is `ferroan_http::MAX_FIELDS` (4,096) and not a number of its own,
+/// and the coupling is written down in the `offlineim.rows` row of
+/// [LIMITS.md](../../../../docs/LIMITS.md) so the bound cannot move silently: a
+/// change to the HTTP parser's field cap changes this one with it, and the
+/// readout's `cap` and `got` move with it too. Giving the row cap its own
+/// constant is the alternative, and it is a decision about whether the two
+/// should be free to drift apart rather than a fix for a wrong value.
 pub(crate) const MAX_ROWS: usize = ferroan_http::MAX_FIELDS;
 
 /// Stored bytes one `METHOD=GET` returns for a principal. [`MAX_ROWS`] and
@@ -224,7 +232,13 @@ impl OfflineImStore {
                 OfflineRow {
                     principal_id: row.try_get("PrincipalID").map_err(bad_row)?,
                     from_id: row.try_get("FromID").map_err(bad_row)?,
-                    message,
+                    // The query's `octet_length` counts the column's own encoding
+                    // while `sqlx` hands the text back as UTF-8, so on a database
+                    // whose encoding is not UTF-8 the two lengths can disagree and
+                    // the column's check can pass a decoded text past the cap. The
+                    // same cap is therefore checked on the decoded text here too,
+                    // as `read_one` already checks it for the other two backends.
+                    message: bounded(message)?,
                 }
             );
             return Ok(out);
