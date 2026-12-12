@@ -3486,6 +3486,13 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
+    // The scene-call entries the patched compiler imports from `ossl` under
+    // their full names (D167): Q546's three creation stamps and
+    // `osGetPSTWallclock`. They replace the placeholders the way the pure ones
+    // do, and a script the region did not start on a part is refused by the
+    // Rust entry with its own text, so the registration is the same here as it
+    // is on `ll` (D181).
+    register_scene(L, "ossl");
 }
 
 // Both builtin tables are process-global and their loaders are not
@@ -4344,6 +4351,13 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
+    // The scene-call entries the patched compiler imports from `ossl` under
+    // their full names (D167): Q546's three creation stamps and
+    // `osGetPSTWallclock`. They replace the placeholders the way the pure ones
+    // do, and a script the region did not start on a part is refused by the
+    // Rust entry with its own text, so the registration is the same here as it
+    // is on `ll` (D181).
+    register_scene(L, "ossl");
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
@@ -7073,6 +7087,13 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
+    // The scene-call entries the patched compiler imports from `ossl` under
+    // their full names (D167): Q546's three creation stamps and
+    // `osGetPSTWallclock`. They replace the placeholders the way the pure ones
+    // do, and a script the region did not start on a part is refused by the
+    // Rust entry with its own text, so the registration is the same here as it
+    // is on `ll` (D181).
+    register_scene(L, "ossl");
 }
 
 std::mutex &quanta_mutex() {
