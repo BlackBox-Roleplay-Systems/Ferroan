@@ -107,13 +107,29 @@ impl BitPack {
         self.pack_byte((data >> 24) as u8);
     }
 
-    /// `PackUUID` — the pin's little-endian host branch: the first four
-    /// bytes reversed, the two two-byte groups swapped, the last eight in
-    /// order. `bytes` is `Uuid::as_bytes()`, the same layout the pin's
-    /// `Guid` exposes as `Data` (`bytea0`..`bytec1`, then `d`..`k`).
+    /// `PackUUID` — the pin's bytes for one UUID, in text (network) order.
+    /// The pin's `PackUUID` (BitPack.cs 250-273, the little-endian host
+    /// branch) writes the `UUID` struct's stored fields reversed within the
+    /// first three groups — and the fields hold the .NET `Guid`'s
+    /// mixed-endian layout: the string constructor (UUID.cs, the
+    /// little-endian branch, hyphenated and compact alike) fills `bytea3`
+    /// with the text's first byte and `bytea0` with its fourth, so the
+    /// reversal is what turns the stored layout back into text order. The
+    /// probe of the pin's own compiled `UUID` and `BitPack` — the
+    /// script-oracle build's assemblies at the pinned libopenmetaverse
+    /// revision — measures it: every UUID packs in the order its string
+    /// spells it, "11f8aa9c-b071-4242-836b-13b7abe0d489" packing as
+    /// `11 f8 aa 9c b0 71 42 42 83 6b 13 b7 ab e0 d4 89` with the struct's
+    /// fields showing the stored `9c aa f8 11 71 b0 42 42` underneath.
+    /// `bytes` is `Uuid::as_bytes()`, already in text order, so the packer
+    /// writes it through unchanged; running the pin's field reversal over
+    /// it as well double-reverses the first three groups — the bug this
+    /// comment replaces, which every recorded UUID (all zero in their
+    /// first eight bytes) and every old test (each rebuilding its
+    /// expectation from the same index list) left invisible.
     pub(crate) fn pack_uuid(&mut self, bytes: &[u8; 16]) {
-        for &index in &[3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15] {
-            self.pack_byte(bytes[index]);
+        for &byte in bytes {
+            self.pack_byte(byte);
         }
     }
 
@@ -282,16 +298,28 @@ mod tests {
         assert_eq!(bits.bytes(), &[0x78, 0x56, 0x34, 0x12]);
     }
 
+    /// The packer writes a UUID's bytes through unchanged — text order, the
+    /// probe of the pin's compiled `PackUUID` measuring it (the doc comment
+    /// on [`BitPack::pack_uuid`] carries the rows). Both inputs are
+    /// asymmetric under every reversal, so a permutation on either side
+    /// reddens the test; the old identity-bytes-against-the-same-index-list
+    /// shape proved nothing but the code against itself.
     #[test]
-    fn a_uuid_packs_in_the_le_host_order() {
-        let bytes: [u8; 16] = std::array::from_fn(|index| index as u8);
+    fn a_uuid_packs_in_text_order() {
+        // The probe's UUID: the pin packs "11f8aa9c-b071-4242-836b-
+        // 13b7abe0d489" as its own bytes, in the order the string spells.
+        let probed = [
+            0x11, 0xf8, 0xaa, 0x9c, 0xb0, 0x71, 0x42, 0x42, 0x83, 0x6b, 0x13, 0xb7, 0xab, 0xe0,
+            0xd4, 0x89,
+        ];
         let mut bits = BitPack::new();
-        bits.pack_uuid(&bytes);
-        // bytea3..bytea0, byteb1, byteb0, bytec1, bytec0, then d..k.
-        assert_eq!(
-            bits.bytes(),
-            &[3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
-        );
+        bits.pack_uuid(&probed);
+        assert_eq!(bits.bytes(), &probed, "the probed UUID's bytes");
+        // And the plain index run, asymmetric under the reversal too.
+        let run: [u8; 16] = std::array::from_fn(|index| index as u8);
+        let mut bits = BitPack::new();
+        bits.pack_uuid(&run);
+        assert_eq!(bits.bytes(), &run, "the index run's bytes");
     }
 
     #[test]

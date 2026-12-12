@@ -1275,19 +1275,26 @@ mod tests {
             text(dashed),
         ];
         let blob = particle_system_bytes(&rules, host());
-        // The failed target answers the host UUID.
-        let packed_host: Vec<u8> = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
-            .iter()
-            .map(|&index| host().as_bytes()[index])
-            .collect();
-        assert_eq!(&blob[52..68], packed_host.as_slice());
-        // The texture parses to its UUID.
-        let expected = target_uuid(dashed).expect("the dashed key parses");
-        let packed_key: Vec<u8> = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
-            .iter()
-            .map(|&index| expected.as_bytes()[index])
-            .collect();
-        assert_eq!(&blob[36..52], packed_key.as_slice());
+        // The failed target answers the host UUID and the texture parses to
+        // its own — both in text order, the order the probe of the pin's
+        // compiled `PackUUID` measured. The expectations are the probe's
+        // literals, not a permutation of the port's own bytes: the pin
+        // writes "11f8aa9c-b071-4242-836b-13b7abe0d489" as its own bytes,
+        // and the host fixture is 01 through 10 in order.
+        assert_eq!(
+            &blob[52..68],
+            &[
+                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+                0x0e, 0x0f, 0x10,
+            ]
+        );
+        assert_eq!(
+            &blob[36..52],
+            &[
+                0x11, 0xf8, 0xaa, 0x9c, 0xb0, 0x71, 0x42, 0x42, 0x83, 0x6b, 0x13, 0xb7, 0xab,
+                0xe0, 0xd4, 0x89,
+            ]
+        );
     }
 
     /// The key rules refuse the scientific rendering end to end: the pin's
@@ -1307,11 +1314,16 @@ mod tests {
         let blob = particle_system_bytes(&rules, host());
         // The texture: the zero key, all sixteen bytes.
         assert_eq!(&blob[36..52], &[0u8; 16]);
-        // The target: the failed parse answers the host UUID.
-        let packed_host: Vec<u8> = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
-            .iter()
-            .map(|&index| host().as_bytes()[index])
-            .collect();
-        assert_eq!(&blob[52..68], packed_host.as_slice());
+        // The target: the failed parse answers the host UUID, in text order
+        // — the host fixture's own bytes 01 through 10, the order the probe
+        // of the pin's compiled `PackUUID` measured (the key-rules test
+        // beside this one carries the probe's UUID literals).
+        assert_eq!(
+            &blob[52..68],
+            &[
+                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+                0x0e, 0x0f, 0x10,
+            ]
+        );
     }
 }
