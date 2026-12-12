@@ -3898,14 +3898,35 @@ pub unsafe extern "C" fn ferroan_pure_free_string(ptr: *mut u8, len: usize, cap:
     PURE_BLOCKS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
 }
 
+/// The length the copy into an `err` buffer of `err_cap` bytes keeps: the
+/// message's own length when it fits the buffer's text bytes, and otherwise the
+/// last UTF-8 character boundary at or below `err_cap - 1`, so the buffer never
+/// ends on a split sequence and the bytes the shim hands back are text. A
+/// `&str`'s own length is always a boundary, so the walk moves only a message
+/// that was already too long. The convention is `routing.rs`'s refusal cut, which
+/// walks the same way at the same buffer's size - `REFUSAL_REASON_BYTES` ties to
+/// `ERR_BYTES` - and `ferroan-scene`'s `floor_char_boundary` cuts at its own
+/// limits.
+fn err_cut(msg: &str, err_cap: usize) -> usize {
+    let mut end = msg.len().min(err_cap - 1);
+    while end > 0 && !msg.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
 fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
     if err.is_null() || err_cap == 0 {
         return;
     }
+    // The copy stops at a character boundary, by `err_cut`, so a message past
+    // the buffer ends on a whole code point. The flow that can reach here past
+    // the buffer is the regex kill text, which quotes a script-controlled
+    // pattern whole (`script.regex-kill-bytes`).
     // SAFETY: the caller passes a writable `err` of `err_cap` bytes, as
     // the contract states.
     unsafe {
-        let n = msg.len().min(err_cap - 1);
+        let n = err_cut(msg, err_cap);
         std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
         *err.add(n) = 0;
     }
@@ -5041,10 +5062,22 @@ fn write_json_err(err: *mut c_char, err_cap: usize, msg: &str) {
     if err.is_null() || err_cap == 0 {
         return;
     }
+    // The copy stops at a character boundary, by `err_cut`, for the same reason
+    // `write_err` does. This boundary's four non-literal call sites are neither
+    // script text nor variable in length: two render a `TranscodeError`, a unit
+    // struct with one fixed message, and two render a `JsonThrow`, whose two
+    // forms differ only in a four-digit hex field. The widest is 82 bytes
+    // against this buffer's 511 text bytes, so the cut is unreachable here and
+    // no limit id is owed for it. A test below measures the four renderings
+    // against the buffer's cap, and the match inside it has no wildcard arm, so
+    // a new variant fails the build there until an arm names it; what no test
+    // can do is invent an instance, since Rust does not enumerate variants at
+    // runtime, and the readout that would cover a future variable-length
+    // message is a limit id owed only if this cut ever becomes reachable.
     // SAFETY: the caller passes a writable `err` of `err_cap` bytes, as the
     // declaration in executor.cpp states.
     unsafe {
-        let n = msg.len().min(err_cap - 1);
+        let n = err_cut(msg, err_cap);
         std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
         *err.add(n) = 0;
     }
@@ -7160,6 +7193,201 @@ seen = 1
             truncate_hits(id),
             before + 2,
             "a kill text that fits reports no cut"
+        );
+    }
+
+    /// The bytes the shim left before the buffer's NUL, as the reader sees
+    /// them. Every byte `write_err` can leave is non-zero, so the first NUL is
+    /// its terminator and not part of the message.
+    fn read_err(buf: &[i8]) -> Vec<u8> {
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        buf[..end].iter().map(|&b| b as u8).collect()
+    }
+
+    /// The copy into the shim's `err` buffer stops at a character boundary,
+    /// the way `routing.rs`'s `refuse_yengine_only` cuts the compiler's reason
+    /// at the same buffer's size - `REFUSAL_REASON_BYTES` ties to `ERR_BYTES`,
+    /// so the bound and the buffer cannot drift - and as `ferroan-scene` cuts
+    /// with `floor_char_boundary` at its own limits. A message that runs past
+    /// the buffer ends on a whole code point and never on a split one, so the
+    /// bytes the shim hands back are text and not a sequence the reader's lossy
+    /// conversion has to replace. The kill text is the flow that can reach
+    /// here past the buffer: the engine's `Invalid` wording quotes a
+    /// script-controlled pattern whole and `script.regex-bytes` admits patterns
+    /// at 524,288 bytes.
+    ///
+    /// Two-byte characters make the straddle arithmetic exact. 400 copies of
+    /// U+00E9 are 800 bytes, the buffer keeps 511 text bytes, and character 255
+    /// occupies bytes 510 and 511, so a raw byte count leaves byte 510's lead
+    /// with no continuation behind it. A boundary cut leaves 510 bytes and 255
+    /// whole characters. The control is the other half of the claim: a message
+    /// that fits is written byte for byte, because a `&str`'s own length is
+    /// always a character boundary and the walk never moves it.
+    #[test]
+    fn write_err_cuts_at_a_character_boundary() {
+        let fits = "ab\u{e9}cd";
+        let mut small = [0i8; ERR_BYTES];
+        // Neither writer is an `unsafe fn` - the raw copy is inside it, which
+        // is why each carries a SAFETY comment of its own - so the call needs no
+        // `unsafe` block, and `unused_unsafe` reads an unnecessary one as an
+        // error under this workspace's `-D warnings`. The buffers are this test's
+        // own, of `ERR_BYTES` bytes each, on this test's thread, with no other
+        // user of either and nothing to free.
+        write_err(small.as_mut_ptr(), ERR_BYTES, fits);
+        assert_eq!(
+            read_err(&small),
+            fits.as_bytes().to_vec(),
+            "a message that fits the buffer is written whole"
+        );
+
+        let long = "\u{e9}".repeat(400);
+        assert_eq!(
+            long.len(),
+            800,
+            "the message is past the buffer's 511 text bytes"
+        );
+        assert!(
+            !long.is_char_boundary(511),
+            "byte 511 is inside character 255, so a raw count splits it"
+        );
+        let mut big = [0i8; ERR_BYTES];
+        // As above: `write_err` is a safe function, so no `unsafe` block, and
+        // `big` is this test's own writable buffer on this test's thread with no
+        // other user and nothing to free.
+        write_err(big.as_mut_ptr(), ERR_BYTES, &long);
+        let written = read_err(&big);
+        assert_eq!(
+            written.len(),
+            510,
+            "the copy stops at the last boundary at or below 511, not inside a character"
+        );
+        assert!(
+            std::str::from_utf8(&written).is_ok(),
+            "the bytes the shim leaves are valid UTF-8, not a split sequence"
+        );
+        assert_eq!(
+            written.iter().filter(|&&b| b == 0xC3).count(),
+            255,
+            "every character the buffer keeps is whole: 255 lead bytes, one per character"
+        );
+    }
+
+    /// The same cut in the JSON boundary's own writer. `write_json_err` copies
+    /// into the same `ERR_BYTES` buffer with the same raw byte count, and four
+    /// of its nineteen call sites carry a variable message rather than a fixed
+    /// text - two `error.to_string()` and two `throw.to_string()`, the latter a
+    /// script's own - so the same split is reachable here. The review named only
+    /// `write_err`; this is the twin a scan of the file for the pattern found,
+    /// and it is fixed by the same walk for the same reason.
+    #[test]
+    fn write_json_err_cuts_at_a_character_boundary() {
+        let long = "\u{e9}".repeat(400);
+        assert_eq!(
+            long.len(),
+            800,
+            "the message is past the buffer's 511 text bytes"
+        );
+        assert!(
+            !long.is_char_boundary(511),
+            "byte 511 is inside character 255, so a raw count splits it"
+        );
+        let mut big = [0i8; ERR_BYTES];
+        // As above for `write_json_err`, which is a safe function too: the raw
+        // copy is inside it, so no `unsafe` block, and `big` is this test's own
+        // writable buffer with nothing for the call to free.
+        write_json_err(big.as_mut_ptr(), ERR_BYTES, &long);
+        let written = read_err(&big);
+        assert_eq!(
+            written.len(),
+            510,
+            "the JSON writer stops at the last boundary at or below 511 too"
+        );
+        assert!(
+            std::str::from_utf8(&written).is_ok(),
+            "the bytes the JSON writer leaves are valid UTF-8, not a split sequence"
+        );
+    }
+
+    /// A `JsonThrow`'s variant name, read through a match with **no wildcard
+    /// arm**: the compiler rejects a new variant here until an arm names it, so
+    /// a variant cannot pass the build unnamed. The arms return different
+    /// strings, so `match_same_arms` does not read the match as one.
+    fn json_throw_label(throw: &crate::json::JsonThrow) -> &'static str {
+        use crate::json::JsonThrow;
+        match throw {
+            JsonThrow::MissingLowSurrogate => "missing-low-surrogate",
+            JsonThrow::InvalidSurrogate(_) => "invalid-surrogate",
+        }
+    }
+
+    /// The JSON boundary's cut is unreachable, and this is the measurement the
+    /// claim rests on. Its four non-literal `write_json_err` call sites render
+    /// two types, both in `crate::json`: a `TranscodeError`, which is a unit
+    /// struct with one fixed message, and a `JsonThrow`, whose two variants are
+    /// the runtime's exact wording and differ only in a four-digit hex field.
+    /// The widest rendering is 82 bytes against the buffer's 511 text bytes and
+    /// the other fifteen of the boundary's nineteen call sites are fixed
+    /// literals, so `err_cut` never moves one of them and no limit id is owed
+    /// for a cut that cannot fire.
+    ///
+    /// **What this test guards and what it does not, written down because a
+    /// first draft of it claimed more and the review caught it.** The draft
+    /// asserted `renderings.len() == 4` over a four-element array literal - a
+    /// compile-time 4 that can never fail - and both this doc and the comment
+    /// above `write_json_err` said a new `JsonThrow` variant carrying a script's
+    /// text would redden here. It would not: a new variant is never added to a
+    /// hand-written list. What actually guards it is [`json_throw_label`], whose
+    /// match has no wildcard arm, so a new variant **fails the build** until an
+    /// arm names it; that part is compiler-enforced and exhaustive. What no
+    /// assertion can do is invent an instance, because Rust does not enumerate
+    /// variants at runtime, so the arm's author still has to add the instance to
+    /// the loop below - and the label assertion is what pins the loop, by
+    /// variant name, so dropping or reordering one reddens while a variant with
+    /// an arm and no instance does not. A longer `TranscodeError` message **is**
+    /// caught, because this test reads the message and not a constant. Neither
+    /// is a readout: the `ferroan_diag` report that would leave one on any
+    /// future variable-length message is a limit id, and it is owed only if the
+    /// cut becomes reachable, which the measurement above says it does not.
+    #[test]
+    fn the_json_boundary_messages_are_fixed_and_far_under_the_cap() {
+        let cap = ERR_BYTES - 1;
+        let mut measured: Vec<(&str, String)> =
+            vec![("transcode", crate::json::TranscodeError.to_string())];
+        for throw in [
+            crate::json::JsonThrow::MissingLowSurrogate,
+            crate::json::JsonThrow::InvalidSurrogate(0x0000),
+            crate::json::JsonThrow::InvalidSurrogate(0xFFFF),
+        ] {
+            measured.push((json_throw_label(&throw), throw.to_string()));
+        }
+        // The variant names the exhaustive match produced for the instances the
+        // loop holds. This is the assertion that pins the loop: a dropped or
+        // reordered instance reddens it, and so does an arm the match grew.
+        assert_eq!(
+            measured.iter().map(|(label, _)| *label).collect::<Vec<_>>(),
+            vec![
+                "transcode",
+                "missing-low-surrogate",
+                "invalid-surrogate",
+                "invalid-surrogate"
+            ],
+            "the renderings measured are the boundary's four non-literal ones, by variant name"
+        );
+        for (label, text) in &measured {
+            assert!(
+                text.len() <= cap,
+                "a JSON boundary message ({label}) is {} bytes against the buffer's {} text bytes, so its cut is reachable: {}",
+                text.len(),
+                cap,
+                text
+            );
+        }
+        // The two surrogate forms differ only in a fixed-width hex field, which
+        // is what makes the widest one fixed rather than merely small today.
+        assert_eq!(
+            measured[2].1.len(),
+            measured[3].1.len(),
+            "the two surrogate forms must differ only in the fixed-width hex field"
         );
     }
 
