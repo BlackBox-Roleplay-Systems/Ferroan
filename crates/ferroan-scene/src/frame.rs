@@ -18202,6 +18202,69 @@ mod tests {
         assert!(avatar.body.sitting_on().is_none(), "the seat cleared");
     }
 
+    /// `ScenePresence.cs` 3586–3588's half of the already-seated branch, and
+    /// the reason its early return is a refusal rather than a no-op: it skips
+    /// `SendSitResponse` whole, and that call is not idempotent for a seat
+    /// this same agent already holds. `seat_free` reads the occupancy without
+    /// comparing the holder, so the target counts as taken, `sit_target` is
+    /// false, and the direct path writes the part's position plus the sit
+    /// height over the pose `HandleAgentSit`'s legacy branch left — and its
+    /// own already-sitting gate then returns, so nothing puts it back. The
+    /// branch's other half, the stand before a sit on a different part, is
+    /// what `a_sit_on_another_part_stands_the_npc_up_first` covers.
+    #[test]
+    fn a_second_sit_on_the_same_part_leaves_the_pose_alone() {
+        let mut scene = bare_scene();
+        let part = sit_part(
+            &mut scene,
+            0x6290_00DD,
+            221,
+            [100.0, 100.0, 20.0],
+            &Seat::new([0.5, 0.25, 1.0], [0.0, 0.0, 0.0, 1.0], 2.0),
+        );
+        let npc = create_npc(
+            &mut scene,
+            npc_input(
+                Some(Uuid::from_u128(62946)),
+                "Sitter",
+                "Npc",
+                [100.5, 100.0, 21.0],
+            ),
+        )
+        .expect("the npc");
+        assert!(npc_sit(&mut scene, npc, part));
+        let first = scene
+            .presences
+            .get(&npc)
+            .expect("the presence")
+            .pose
+            .position;
+        // The seat's own placement and not the part's position, which is
+        // what makes the early return observable: the direct path would put
+        // the NPC at <100, 100, 20 + the sit height>.
+        assert!(
+            (first[0] - 100.0).abs() > 0.1 || (first[1] - 100.0).abs() > 0.1,
+            "the pose is the seat's, not the part's: {first:?}"
+        );
+
+        // The module answers true whatever the call decided, so the return
+        // value cannot carry this; the pose and the map have to.
+        assert!(npc_sit(&mut scene, npc, part));
+        let avatar = scene.presences.get(&npc).expect("the presence");
+        close3("the pose the first sit left", avatar.pose.position, first);
+        assert_eq!(
+            avatar.body.sitting_on().expect("the seat").part,
+            part,
+            "3586–3588: the seat is still the one it was"
+        );
+        assert_eq!(
+            scene.sit_occupancy.get(&221),
+            Some(&npc),
+            "3528: the entry is the same one"
+        );
+        assert_eq!(scene.sit_occupancy.len(), 1, "one entry, not two");
+    }
+
     /// `SendAvatarDataToAllAgents`'s two gates a sit can reach, and the pin
     /// orders them this way: the block goes to the god viewer and stops at the
     /// plain one in another parcel (4522–4528, read with the receiver's god
