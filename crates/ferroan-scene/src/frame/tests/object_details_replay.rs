@@ -1330,7 +1330,12 @@ fn call_on(frame: &TerrainFrame, func: i32, args: SceneArgs) -> SceneAnswer {
 /// the call. The frame-level proof is the call itself, on the frame's request
 /// channel — the bridge's own shape — with owners no stored part carries, in
 /// both owner shapes, beside a live part whose masks the set must leave
-/// untouched.
+/// untouched. The set arm runs on a second frame whose god-function key is on
+/// and whose administrator rule names the live part's owner: a key-closed
+/// frame refuses every set at the gate before the part lookup, so its
+/// untouched masks would hold for a handler that never looked at the host at
+/// all. With the key open, only the null-host return stands between a gone
+/// owner's call and the write.
 #[test]
 fn a_gone_part_answers_the_pins_null_host_on_all_five() {
     let live = Uuid::from_u128(DETAILS_OBJECT);
@@ -1340,6 +1345,15 @@ fn a_gone_part_answers_the_pins_null_host_on_all_five() {
         DETAILS_SCALE,
         DETAILS_ITEM_OBJECT,
     )]);
+    // The key-open frame the set arm runs on: the same live part, and an
+    // administrator rule naming its owner, so a gone owner's set is refused by
+    // the null host alone — the closed-key frame would refuse it at the gate
+    // either way and prove nothing.
+    let gate_frame = details_gate_frame(
+        vec![details_solo("Prim", DETAILS_SCALE, DETAILS_ITEM_OBJECT)],
+        true,
+        true,
+    );
     let empty_box = || {
         SceneAnswer::Value(SceneValue::List(vec![
             ListValue::Vector([0.0; 3]),
@@ -1397,9 +1411,17 @@ fn a_gone_part_answers_the_pins_null_host_on_all_five() {
             SceneAnswer::Value(SceneValue::Int(0)),
             "the gone part's mask is not the pin's null host"
         );
+    }
 
+    // The set arm, on the key-open frame. The pin's null host answers before
+    // its gate (`LSLSystemAPI.cs` 11637, ahead of the key and the rule), so
+    // with the key on and the rule naming the live part's owner, a handler
+    // that let a gone owner past the host would reach the write and move the
+    // live part's masks — which the closing assertion below reads off this
+    // frame and refuses.
+    for owner in [SceneOwner::Part(gone), SceneOwner::Local(4242)] {
         let answer = scene_call_answer(
-            &frame,
+            &gate_frame,
             SceneCall {
                 func: SCENE_SET_OBJECT_PERM_MASK,
                 owner,
@@ -1455,14 +1477,16 @@ fn a_gone_part_answers_the_pins_null_host_on_all_five() {
     }
 
     // The gone part's set touched nothing: the live part's own five masks are
-    // what the oracle set.
+    // what the oracle set — read off the frame the sets ran on, whose key is
+    // open, so untouched masks here are the null host's doing and not the
+    // gate's.
     assert_eq!(
         (
-            mask_of(&frame, live, 0),
-            mask_of(&frame, live, 1),
-            mask_of(&frame, live, 2),
-            mask_of(&frame, live, 3),
-            mask_of(&frame, live, 4),
+            mask_of(&gate_frame, live, 0),
+            mask_of(&gate_frame, live, 1),
+            mask_of(&gate_frame, live, 2),
+            mask_of(&gate_frame, live, 3),
+            mask_of(&gate_frame, live, 4),
         ),
         (MASK_BASE, MASK_OWNER, MASK_GROUP, MASK_EVERYONE, MASK_NEXT),
         "the gone part's set touched the live part"
