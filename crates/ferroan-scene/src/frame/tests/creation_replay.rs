@@ -308,9 +308,18 @@ fn creation_recording() -> CreationRecording {
         3,
         "the case list does not name three stamps"
     );
-    assert!(
-        !wall_epochs.is_empty(),
-        "the case list names no wall-clock instant"
+    // The exact count, as a literal and not as a constant this file also reads:
+    // `creation-cases.txt` and `creation.txt` are both generated from the one
+    // `CreationWallCases` array in `Creation.cs`, so a floor — this was
+    // `!is_empty()` here and `>= 20` at the recording's own side — lets a
+    // regeneration that dropped instants shrink both sides together and still
+    // pass. Twenty-five is the number `Creation.cs` 45, 137 and 399, this file's
+    // own header at 32 and both READMEs state.
+    assert_eq!(
+        wall_epochs.len(),
+        25,
+        "creation-cases.txt names {} wall-clock instants, not the twenty-five the docs name",
+        wall_epochs.len()
     );
 
     CreationRecording {
@@ -692,9 +701,14 @@ fn the_creation_recording_is_what_the_row_names() {
         "the wall-clock section holds {} verdicts, not the pin's three",
         wall.live.len()
     );
-    assert!(
-        wall.cases.len() >= 20,
-        "the wall-clock section holds {} instants, too few to cross a daylight change",
+    // The recording's own side of the same count, pinned to the same literal as
+    // the fixture's: the two are generated from one array, so each has to carry
+    // the number on its own or a regeneration that dropped instants moves them
+    // together past any floor between them and the docs.
+    assert_eq!(
+        wall.cases.len(),
+        25,
+        "the wall-clock section holds {} instants, not the twenty-five the docs name",
         wall.cases.len()
     );
 
