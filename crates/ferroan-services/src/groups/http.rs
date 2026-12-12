@@ -944,21 +944,23 @@ struct GroupRequest {
 }
 
 /// The fifteen keys, each read as the pin reads it: present and parseable or
-/// the C# default. A `ParseQueryString` value is never null, so the pin's
-/// `!= null` half of each test (139 and after) is always taken for a key that
-/// is present, and a list answers .NET's type name, which no parse accepts.
+/// the C# default — `GroupRecord`'s field initializers (`GroupData.cs` 37-38,
+/// 43), so the three enrollment and publish flags start true and `ShowInList`
+/// false. A `ParseQueryString` value is never null, so the pin's `!= null`
+/// half of each test (139 and after) is always taken for a key that is
+/// present, and a list answers .NET's type name, which no parse accepts.
 fn group_request(request: &FieldMap) -> Result<GroupRequest, Thrown> {
     let mut parsed = GroupRequest {
-        allow_publish: false,
+        allow_publish: true,
         charter: String::new(),
         founder_id: Uuid::nil(),
         founder_uui: String::new(),
         group_id: Uuid::nil(),
         group_name: String::new(),
         group_picture: Uuid::nil(),
-        mature_publish: false,
+        mature_publish: true,
         membership_fee: 0,
-        open_enrollment: false,
+        open_enrollment: true,
         owner_role_id: Uuid::nil(),
         service_location: String::new(),
         show_in_list: false,
