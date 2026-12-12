@@ -142,9 +142,14 @@ const PSYS_PART_BLEND_FUNC_DEST: i32 = 25;
 const PSYS_PART_START_GLOW: i32 = 26;
 const PSYS_PART_END_GLOW: i32 = 27;
 
-/// The blend-function defaults the SL-default system carries
-/// (ParticleSystem.cs's `BlendFunc`: SourceAlpha, OneMinusSourceAlpha) — the
-/// values a system must deviate from for the blend bytes to ride the blob.
+/// The blend-function defaults the SL-default system carries: the pin casts
+/// `BlendFunc.SourceAlpha` and `BlendFunc.OneMinusSourceAlpha`
+/// (ParticleSystem.cs 235-236), and the enum numbers those members 7 and 9
+/// (114-126 — `OneMinusDestAlpha` 8 sits between them, so the pair is not
+/// adjacent); `LSL_Constants.cs` 155-156 (`PSYS_PART_BF_SOURCE_ALPHA` 7,
+/// `PSYS_PART_BF_ONE_MINUS_SOURCE_ALPHA` 9) and builtins.txt 1261-1266
+/// agree. These are the values a system must deviate from for the blend
+/// bytes to ride the blob.
 const BLEND_FUNC_SOURCE_ALPHA: u8 = 7;
 const BLEND_FUNC_DEST_ONE_MINUS_SOURCE_ALPHA: u8 = 9;
 
@@ -900,7 +905,54 @@ mod tests {
         assert_eq!(&blob[72..76], &20u32.to_le_bytes());
         assert_eq!(&blob[76..80], &(DATA_BLEND).to_le_bytes());
         assert_eq!(blob[94], 0);
-        assert_eq!(blob[95], BLEND_FUNC_DEST_ONE_MINUS_SOURCE_ALPHA);
+        assert_eq!(blob[95], 9, "the untouched default dest");
+    }
+
+    /// The two blend defaults pinned as literals from the reference, the way
+    /// a script's rule list carries them: `PSYS_PART_BF_SOURCE_ALPHA` is 7
+    /// and `PSYS_PART_BF_ONE_MINUS_SOURCE_ALPHA` is 9 (LSL_Constants.cs
+    /// 155-156; the pin's `BlendFunc` enum numbers the same members 7 and 9,
+    /// ParticleSystem.cs 114-126 — `OneMinusDestAlpha` 8 sits between them,
+    /// so the pair is not adjacent — and the pin's SL-default constructor
+    /// casts those members for the defaults (ParticleSystem.cs 235-236);
+    /// builtins.txt 1261-1266 agrees). A script that writes either default
+    /// deviates from nothing and the blob stays the legacy 86 bytes; a value
+    /// one off either deviates and rides the two bytes at 94..96. The
+    /// literals, not the port's constants, are the assertion: a constant
+    /// that drifts reddens this test.
+    #[test]
+    fn a_blend_function_written_at_its_own_default_keeps_the_legacy_blob() {
+        // The default source written back: no deviation.
+        let mut system = ParticleSystem::sl_default_values();
+        system.apply_rule(PSYS_PART_BLEND_FUNC_SOURCE, &ListValue::Int(7), host());
+        let blob = system.get_bytes();
+        assert_eq!(
+            blob.len(),
+            LEGACY_DATA_BLOCK_SIZE,
+            "PSYS_PART_BF_SOURCE_ALPHA is 7 at the pin"
+        );
+        // The default dest written back: no deviation.
+        let mut system = ParticleSystem::sl_default_values();
+        system.apply_rule(PSYS_PART_BLEND_FUNC_DEST, &ListValue::Int(9), host());
+        let blob = system.get_bytes();
+        assert_eq!(
+            blob.len(),
+            LEGACY_DATA_BLOCK_SIZE,
+            "PSYS_PART_BF_ONE_MINUS_SOURCE_ALPHA is 9 at the pin"
+        );
+        // The controls: one off either default deviates, and the pair rides
+        // the blob — the written value where it moved, the untouched default
+        // where it did not.
+        let mut system = ParticleSystem::sl_default_values();
+        system.apply_rule(PSYS_PART_BLEND_FUNC_SOURCE, &ListValue::Int(8), host());
+        let blob = system.get_bytes();
+        assert_eq!(blob.len(), 96);
+        assert_eq!(&blob[94..96], &[8, 9]);
+        let mut system = ParticleSystem::sl_default_values();
+        system.apply_rule(PSYS_PART_BLEND_FUNC_DEST, &ListValue::Int(10), host());
+        let blob = system.get_bytes();
+        assert_eq!(blob.len(), 96);
+        assert_eq!(&blob[94..96], &[7, 10]);
     }
 
     /// Both deviations: the 98-byte maximum, both flag bits, glow then
