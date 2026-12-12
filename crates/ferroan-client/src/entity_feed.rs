@@ -55,13 +55,14 @@
 //! The circuit queues them, in order, on every pass.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionData};
 use ferroan_protocol::msgs::{
     AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, AvatarSitResponse,
-    CameraConstraint, CoarseLocationUpdate, EconomyData, ImprovedTerseObjectUpdate, KillObject,
-    MoneyBalanceReply, ObjectUpdate, PayPriceReply, avatar_animation, kill_object,
+    CameraConstraint, CoarseLocationUpdate, EconomyData, ImprovedInstantMessage,
+    ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply, ObjectUpdate, PayPriceReply,
+    avatar_animation, kill_object,
 };
 use ferroan_protocol::str_field;
 use tokio::sync::Notify;
@@ -142,6 +143,15 @@ pub enum AvatarPacket {
     /// that asked to sit. `LLClientView.SendSitResponse` (3498–3512) writes it on
     /// the task throttle; the packet class is zero-coded and trusted.
     SitResponse(AvatarSitResponse),
+    /// `SendBlueBoxMessage` (Q711): the money module's buy refusal. The pin
+    /// hand-builds the packet with a header that sets the reliable flag only —
+    /// "not doing spec zeroencode on this" (`LLClientView.cs` 1160–1165) — so
+    /// the circuit overrides the template's zerocoding to plain.
+    BlueBox(ImprovedInstantMessage),
+    /// `SendInventoryUpdate`'s `InventoryDescendents` packet (Q711): the buy
+    /// worker's folder read-back, addressed to the buyer. Reliable and
+    /// zero-coded as the template declares it (`LLClientView.cs` 2432–2495).
+    Descendents(Box<ferroan_protocol::msgs::InventoryDescendents>),
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty
@@ -170,6 +180,31 @@ pub fn agent_alert_message(agent: uuid::Uuid, text: &str) -> AgentAlertMessage {
     message.agent_data.agent_id = agent;
     message.alert_data.modal = false;
     message.alert_data.message = crate::arrival::string_to_bytes(&shown, 255);
+    message
+}
+
+/// `SendBlueBoxMessage` (Q711): the money module's buy refusal as an
+/// `ImprovedInstantMessage`, addressed to the refusing client's viewer.
+/// `SendInstantMessage` (`LLClientView.cs` 1167–1256) hand-builds the packet
+/// from the `GridInstantMessage` the module constructs (`SampleMoneyModule.cs`
+/// 805, 811 through `SendBlueBoxMessage` 3409): the from and session ids zero,
+/// the recipient, dialog 1, the im session the zero from xors to the
+/// recipient, the wall timestamp the constructor stamps
+/// (`GridInstantMessage.cs` 105–112), and the message NUL-terminated —
+/// `osUTF8Getbytes` appends the terminator and counts it (`Util.cs`
+/// 3063–3067), the shape [`string_to_bytes`] keeps at the same 1024 limit.
+/// The empty name and bucket, the zero region, position and estate the
+/// constructors leave are the defaults.
+pub fn blue_box_message(to: uuid::Uuid, text: &str) -> ImprovedInstantMessage {
+    let mut message = ImprovedInstantMessage::default();
+    message.message_block.to_agent_id = to;
+    message.message_block.dialog = 1;
+    message.message_block.id = to;
+    message.message_block.timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as u32;
+    message.message_block.message = crate::arrival::string_to_bytes(text, 1024);
     message
 }
 
