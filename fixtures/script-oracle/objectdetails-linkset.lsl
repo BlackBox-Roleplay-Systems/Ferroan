@@ -71,6 +71,7 @@ default
         llSay(0, "gcenter " + V(llGetGeometricCenter()));
         llSay(0, "details_name " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000007777", [OBJECT_NAME])));
         llSay(0, "details_pos " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000007777", [OBJECT_POS])));
+        llSay(0, "details_rot " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000007777", [OBJECT_ROT])));
         llSay(0, "details_prim_equivalence " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000007777", [OBJECT_PRIM_EQUIVALENCE])));
         llSay(0, "details_root " + LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000007777", [OBJECT_ROOT])));
         llSay(0, "mask_base " + (string)llGetObjectPermMask(MASK_BASE));

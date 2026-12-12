@@ -86,6 +86,19 @@ const DETAILS_CHILD_OFFSET: [f32; 3] = [1.5, -0.75, 0.25];
 /// cosine on both sides of the compare.
 const DETAILS_CHILD_ROTATION: [f32; 4] = [0.5, 0.5, 0.5, 0.5];
 
+/// The root's own turn (ObjectDetails.cs): the 180-degree turn about X, which
+/// does not commute with the child's 120-degree turn about (1, 1, 1).
+/// `SceneObjectGroup.GetBoundingBox` never reads it — a linkset is measured in
+/// the root's frame — while `GetAxisAlignedBoundingBoxRaw`, which
+/// `coalesced.rs`'s `linkset_bounds` ports, composes it with the child's and
+/// takes world positions, so an unturned root leaves the two answering the same
+/// box and a recording could not tell them apart. Turned, the pin's box is
+/// unchanged, the other's moves, and the child's `OBJECT_POS` and `OBJECT_ROT`
+/// move with it. The root's turn has to differ from the child's: two parts
+/// carrying one quaternion compose to the same product either way round, so
+/// `OBJECT_ROT` would record a value that pins no order.
+const DETAILS_ROOT_ROTATION: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+
 /// `AvatarAt`, `AvatarHeight` and the SHAPE_MALE slot (ObjectDetails.cs). The
 /// height is not the pin's 1.8 fallback, so a Ferroan box built from the
 /// fallback is wrong by construction; the slot is non-zero, so the avatar's
@@ -586,6 +599,7 @@ fn details_linkset() -> Vec<ObjectPart> {
         None,
     );
     root.link_num = 1;
+    root.rotation = DETAILS_ROOT_ROTATION;
     let mut child = details_part(
         DETAILS_CHILD,
         "DetailsChild",

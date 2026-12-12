@@ -228,6 +228,7 @@ internal static partial class Program
         ("gcenter", "V(llGetGeometricCenter())"),
         ("details_name", "LD(llGetObjectDetails(" + ChildKey + ", [OBJECT_NAME]))"),
         ("details_pos", "LD(llGetObjectDetails(" + ChildKey + ", [OBJECT_POS]))"),
+        ("details_rot", "LD(llGetObjectDetails(" + ChildKey + ", [OBJECT_ROT]))"),
         (
             "details_prim_equivalence",
             "LD(llGetObjectDetails(" + ChildKey + ", [OBJECT_PRIM_EQUIVALENCE]))"),
@@ -427,15 +428,24 @@ internal static partial class Program
                 "the scene does not resolve the child part after linking");
             Require(root.ParentGroup.PrimCount == 2, "the linkset did not take the child");
             child.OffsetPosition = DetailsChildOffset;
-            // A turn that permutes the axes, so the child's half-extents swap
-            // in the group's box and a box that ignored RotationOffset is
-            // wrong. Not a quarter turn about Z: that quaternion's sine and
-            // cosine are irrational, and the two sides would compute them
-            // through different libm's and land an ulp apart. (0.5, 0.5, 0.5,
-            // 0.5) — the 120-degree turn about (1, 1, 1) — has every product
-            // exact in binary, so the matrix both sides build from it is the
-            // same permutation, and the setter's Normalize leaves it alone.
-            child.RotationOffset = new Quaternion(0.5f, 0.5f, 0.5f, 0.5f);
+            // `DetailsTurn`, a turn that permutes the axes, so the child's
+            // half-extents swap in the group's box and a box that ignored
+            // RotationOffset is wrong. Not a quarter turn about Z: that
+            // quaternion's sine and cosine are irrational, and the two sides
+            // would compute them through different libm's and land an ulp
+            // apart. (0.5, 0.5, 0.5, 0.5) — the 120-degree turn about (1, 1,
+            // 1) — has every product exact in binary, so the matrix both sides
+            // build from it is the same permutation, and the setter's Normalize
+            // leaves it alone.
+            child.RotationOffset = DetailsTurn;
+            // `RootTurn`, a different turn and one `DetailsTurn` does not
+            // commute with. The group's box must answer what it answered before
+            // this line existed, and the box `GetAxisAlignedBoundingBoxRaw`
+            // answers must not: telling those two apart is what the root's turn
+            // is for. It is also what the child's `OBJECT_ROT` records, the
+            // product of the two, so a root turn equal to the child's would
+            // record a value the other composition order answers too.
+            root.RotationOffset = RootTurn;
             // Two different owner masks, so a read of the wrong part answers
             // different text and a write that landed on the wrong one shows.
             root.OwnerMask = OwnerMaskRoot;
@@ -525,12 +535,35 @@ internal static partial class Program
     // wrong part answers different text. The linkset's two keys are Link.cs's
     // own `RootId` and `ChildId`: one partial class, one set of names, and the
     // same two UUIDs the Rust replay carries.
+    //
+    // `RootTurn` turns the root, by a turn that does not commute with the
+    // child's. `SceneObjectGroup.GetBoundingBox` never reads the root's
+    // rotation — a linkset is measured in the root's frame — while
+    // `GetAxisAlignedBoundingBoxRaw`, which `coalesced.rs`'s `linkset_bounds`
+    // ports, composes it with the child's and takes world positions. At an
+    // unturned root the two answer the same box, so this section would not tell
+    // a port of one from a port of the other; turned, `GetBoundingBox`'s answer
+    // does not move, the other's does, and the child's `OBJECT_POS` and
+    // `OBJECT_ROT` move with it. The root's turn is the 180-degree turn about
+    // X, (1, 0, 0, 0), and not the child's own 120-degree turn about (1, 1, 1):
+    // two parts carrying one quaternion compose to the same product either way
+    // round, so `OBJECT_ROT` would record a value that pins no order, and this
+    // turn's every product is exact in binary as well.
     private static readonly Vector3 DetailsScale = new(2.0f, 0.5f, 1.25f);
     private static readonly Vector3 DetailsChildScale = new(0.5f, 2.0f, 1.0f);
     private static readonly Vector3 DetailsChildOffset = new(1.5f, -0.75f, 0.25f);
     private static readonly Vector3 AvatarAt = new(30f, 30f, 25f);
     private const uint OwnerMaskRoot = 0x0000_EFEF;
     private const uint OwnerMaskChild = 0x0000_0AFE;
+    // Two constants, not one: the child's own 120-degree turn about (1, 1, 1)
+    // and the root's 180-degree turn about X. Pointing both parts at one of
+    // them gives a linkset whose child is turned by the root's quaternion, and
+    // the recorded box then measures a part nobody intended — `GetBoundingBox`
+    // reads the child's own `RotationOffset`, and a 180-degree turn's axes are
+    // ±1 on the diagonal, so the child's half-extents come back unpermuted and
+    // the box is wrong in a way that looks like a plausible answer.
+    private static readonly Quaternion DetailsTurn = new(0.5f, 0.5f, 0.5f, 0.5f);
+    private static readonly Quaternion RootTurn = new(1f, 0f, 0f, 0f);
 
     // The avatar's appearance: a height that is not the pin's 1.8 fallback and
     // a non-zero SHAPE_MALE slot, the two values the avatar's box and

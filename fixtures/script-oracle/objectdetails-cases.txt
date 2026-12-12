@@ -46,6 +46,7 @@ linkset	bbox_group	LD(llGetBoundingBox((key)"00000000-0000-0000-0000-00000000777
 linkset	gcenter	V(llGetGeometricCenter())
 linkset	details_name	LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000007777", [OBJECT_NAME]))
 linkset	details_pos	LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000007777", [OBJECT_POS]))
+linkset	details_rot	LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000007777", [OBJECT_ROT]))
 linkset	details_prim_equivalence	LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000007777", [OBJECT_PRIM_EQUIVALENCE]))
 linkset	details_root	LD(llGetObjectDetails((key)"00000000-0000-0000-0000-000000007777", [OBJECT_ROOT]))
 linkset	mask_base	(string)llGetObjectPermMask(MASK_BASE)
