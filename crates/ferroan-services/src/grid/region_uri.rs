@@ -62,7 +62,14 @@
 //!   (line 296): `.name` and `,name` are region names.
 //! * The port and coordinate accumulators are C# `int` with no overflow check
 //!   and the project does not set `CheckForOverflowUnderflow`, so a long digit
-//!   run wraps. The port wraps too.
+//!   run wraps. The port wraps too, and the wrapped value is what the
+//!   `tmpport > 64 * 1024` test at 193 then answers against, so the wrap is
+//!   observable and not an internal detail: `4294967297` is 2^32 + 1, which
+//!   accumulates to 1 and passes the cap rather than being refused by it. Four
+//!   recorded `uri` forms hold that, one per accumulator — a port of
+//!   `4294967297` answering 1, an x of `4294967297` answering 1, and a z of
+//!   `-2147483648` answering `int.MinValue` in each of the two coordinate
+//!   grammars, where the sign multiply overflows on its own.
 //! * `HasCoords` and `HasUserPass` are declared and never set, `UserPass` is
 //!   never filled, and `nameSep` (36) is never read.
 //! * The schema check trims *every* trailing `s` after testing the last one
