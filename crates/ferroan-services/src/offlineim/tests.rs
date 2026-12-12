@@ -1375,6 +1375,46 @@ async fn cross_one(oracle: &str, backend: &str, ado: &str, store: OfflineImStore
         vec!["recent row".to_string()],
         "{backend} rust delete old"
     );
+    // The cutoff's value and not only its direction. The pair above sits at 20
+    // days and 0, so a ported statement that said one week, or three, would
+    // still take the aged row, leave the fresh one and pass on all three
+    // backends. A 15-day row and a 13-day row straddle the pin's 14 days on
+    // every backend, and the fixture's `delete old` step brackets it the same
+    // way on SQLite, where the pin's own `DeleteOld` wrote the snapshot; here
+    // both statements are asked against live stores of their own, so the value
+    // is compared and not inferred. One survivor per phase keeps the assertion
+    // a set of one, and the margin is a whole day on each side, which is what
+    // makes the pair safe under PostgreSQL's `CURRENT_DATE` basis: a midnight
+    // cutoff fourteen days back is earlier than any stamp fifteen days back and
+    // later than any stamp thirteen days back, at every hour of the day.
+    store
+        .delete(Column::Principal, aged)
+        .await
+        .expect("clear before the pin bracket");
+    seed_aged_row(backend, source, AGED, SENDER, "over the cutoff", 15).await;
+    seed_aged_row(backend, source, AGED, SENDER, "under the cutoff", 13).await;
+    csharp(oracle, backend, ado, "deleteold", serde_json::json!({}));
+    assert_eq!(
+        stored_messages(&store, aged).await,
+        vec!["under the cutoff".to_string()],
+        "{backend} pin delete old bracket"
+    );
+    store
+        .delete(Column::Principal, aged)
+        .await
+        .expect("clear before the port bracket");
+    seed_aged_row(backend, source, AGED, SENDER, "over the cutoff", 15).await;
+    seed_aged_row(backend, source, AGED, SENDER, "under the cutoff", 13).await;
+    assert_eq!(
+        store.delete_old().await.expect("delete old"),
+        1,
+        "{backend} delete old bracket count"
+    );
+    assert_eq!(
+        stored_messages(&store, aged).await,
+        vec!["under the cutoff".to_string()],
+        "{backend} rust delete old bracket"
+    );
     store
         .delete(Column::Principal, aged)
         .await
