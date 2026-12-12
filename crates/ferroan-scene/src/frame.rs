@@ -9114,7 +9114,7 @@ impl Scene {
     /// 11312) and `llGetPhysicsMaterial`'s status (11467), and none is
     /// 2680-2782, so a physical prim takes the motion as any root does. The
     /// OpenSim-shared body the row's "(refused)" wording comes from does refuse
-    /// one (`LSL_Api.cs` 9409-9410) and an attachment too (9411-9412); D124
+    /// one (`LSL_Api.cs` 9410-9411) and an attachment too (9412-9413); D124
     /// makes Phlox the reference and the recording's physical section holds
     /// what Phlox does.
     ///

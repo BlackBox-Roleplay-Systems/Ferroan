@@ -22,8 +22,8 @@
 //   UsesPhysics tests in LSLSystemAPI.cs are llSetScale (2042), two vehicle
 //   reads (2215, 11312) and llGetPhysicsMaterial's status (11467), and none
 //   is 2680-2782. The OpenSim-shared body the row's "(refused)" wording comes
-//   from does refuse one (LSL_Api.cs 9409-9410, and an attachment at
-//   9411-9412); D124 makes Phlox the reference, so this section records what
+//   from does refuse one (LSL_Api.cs 9410-9411, and an attachment at
+//   9412-9413); D124 makes Phlox the reference, so this section records what
 //   Phlox does to a physical prim and docs/found/Q470.md carries the
 //   divergence.
 // - linkset: the script in a child prim, where the pin shouts "Must be used
