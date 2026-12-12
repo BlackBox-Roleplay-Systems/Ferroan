@@ -1739,11 +1739,13 @@ mod tests {
     }
 
     /// Q198a: the object-seated body holds its state until it stands. The
-    /// frame's seat path sets `object_seat`, and the two guards the README's
-    /// "skips physics, movement and the animation walk" claim rests on are
-    /// `handle_movement`'s seated return and `step_physics`'s guard: a walk
-    /// command applied while seated changes neither the target velocity nor
-    /// the integrated position, and the body walks again after `stand_up`.
+    /// frame's seat path sets `object_seat`, and two of the three guards the
+    /// README's "skips physics, movement and the animation walk" claim rests
+    /// on are `handle_movement`'s seated return and `step_physics`'s guard:
+    /// a walk command applied while seated changes neither the target
+    /// velocity nor the integrated position, and the body walks again after
+    /// `stand_up`. The third — `animator_inputs`' `!self.object_seat` term —
+    /// has its own test below.
     #[test]
     fn an_object_seated_body_holds_its_state_until_it_stands() {
         let mut pose = login_pose();
@@ -1797,6 +1799,32 @@ mod tests {
         assert!(
             pose.position[0] > frozen[0],
             "the standing body walks again"
+        );
+    }
+
+    /// Q198a: the object seat takes the arrived body out of the animation
+    /// walk — the README claim's third guard, `animator_inputs`'
+    /// `!self.object_seat` term. Without this test a mutant dropping that
+    /// term turns nothing red: the body above holds its velocity and position
+    /// through the seat without the animator ever being asked.
+    #[test]
+    fn the_object_seat_takes_the_body_out_of_the_animation_walk() {
+        let pose = login_pose();
+        let mut body = Body::new(&pose);
+        body.new_actor();
+        assert!(
+            body.animator_inputs(1_000).actor.is_some(),
+            "the arrived body hands the animator its actor"
+        );
+        body.set_object_seat(true);
+        assert!(
+            body.animator_inputs(1_000).actor.is_none(),
+            "the object-seated body hands the animator no actor"
+        );
+        body.stand_up();
+        assert!(
+            body.animator_inputs(1_000).actor.is_some(),
+            "the standing body hands its actor back"
         );
     }
 
