@@ -1432,6 +1432,9 @@ void say_on_debug_channel(lua_State *L, const char *text) {
 // script with the .NET exception message its uncapped decryptor or its strict
 // plaintext encoder left (`PhloxExecutionScheduler.cs` 3452-3476, the bare
 // `e.Message`), the same kill the gate denial and `ll_modpow` take.
+// `scene_invoke`'s THROW branch sets it for the frame's `Failed` answer too
+// (Q531): the scene bridge's refusal is the same pin kill shape, and the
+// region drive reports a kill's text only off the marked fault.
 // `t_host_kill` is that message while a kill is the fault on this thread and
 // empty otherwise: the pure-invoke kill path below sets it, `drive_region_start`
 // clears it at the start of every drive, and `handler_killed` reads it back
@@ -2236,6 +2239,31 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
         // argument's arena the raise would otherwise cross.
         ferroan_scene_free_result(&result);
         scene_arena_drain();
+        if (status == FERROAN_SCENE_THROW) {
+            // The frame's Failed answer: the bridge's contract stops the
+            // script with the text the way the pin's kill stops it (Q531's
+            // gate refusals are exactly that shape, and the recording's
+            // kill sections carry it). The bare raise below would keep the
+            // engine's short "runtime error" and lose the text: the
+            // region drive reports the short string, and the engine's
+            // fault recorder keeps a fault already marked
+            // (`setLuaFaultFromStatus`, Script.cpp 463-465). So mark it
+            // and record it as this thread's kill exactly as the pure
+            // path's kill does, and the kill code (3) and the text both
+            // reach the host.
+            const char *text = err[0] != '\0' ? err : "scene function failed";
+            Script *script = Script::fromLuaState(L);
+            if (script != nullptr) {
+                script->setFault(Luau::Executor::FaultKind::Unknown, text);
+            }
+            t_host_kill.assign(text);
+            luaL_error(L, "%s", text);
+        }
+        // INTERNAL is the host's own refusal — no bridge context, a count
+        // the marker refuses, a slot that contradicts it, an answer the
+        // binding does not name — not the pin's kill shape: the bare raise
+        // stands, and the drive reports the engine's generic fault text
+        // the way it has since Q432c (the scene refusals' test pins it).
         luaL_error(L, "%s", err[0] != '\0' ? err : "scene function failed");
         return 0;
     }
@@ -2335,7 +2363,8 @@ thread_local std::string t_ossl_denial;
 thread_local std::string t_format_kill;
 
 // `t_host_kill` is declared above `pure_invoke`, which sets it on the `osAES`
-// kill (Q353); `handler_killed` below reads it back off the fault beside the
+// kill (Q353); `scene_invoke`'s THROW branch sets it on the frame's `Failed`
+// answer (Q531); `handler_killed` below reads it back off the fault beside the
 // divide-by-zero constant and the gate denial.
 bool handler_killed(Script *script) {
     if (script == nullptr || script->getFaultKind() != Luau::Executor::FaultKind::Unknown) {
@@ -3997,6 +4026,10 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
+    // Replaces the four `os*` scene-call placeholders `register_ossl` wrote
+    // for Q531 (P4.G18.2): the frame thread answers them (D39), like the
+    // `ll` scene calls registered above.
+    register_scene(L, "ossl");
 }
 
 // Both builtin tables are process-global and their loaders are not
@@ -5199,6 +5232,10 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
+    // Replaces the four `os*` scene-call placeholders `register_ossl` wrote
+    // for Q531 (P4.G18.2): the frame thread answers them (D39), like the
+    // `ll` scene calls registered above.
+    register_scene(L, "ossl");
     register_lane(L, "ll", "llReadKeyValue", "ReadKeyValue");
     register_lane(L, "llcompat", "llReadKeyValue", "ReadKeyValue");
     register_lane(L, "ll", "llRequestUsername", "RequestUsername");
@@ -8306,6 +8343,10 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
+    // Replaces the four `os*` scene-call placeholders `register_ossl` wrote
+    // for Q531 (P4.G18.2): the frame thread answers them (D39), like the
+    // `ll` scene calls registered above.
+    register_scene(L, "ossl");
 }
 
 std::mutex &quanta_mutex() {
