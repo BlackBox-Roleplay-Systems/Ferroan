@@ -1920,23 +1920,38 @@ mod tests {
     /// the count the engine indexes by and the count `units` gave stay the
     /// same, which a lossy UTF-8 read would not (docs/found/Q347.md).
     ///
-    /// The asserted bytes are Ferroan's own conversion, **not a pin capture**,
-    /// and no recording can make them one. The pin's `llChar` — the only
+    /// **The asserted bytes are Ferroan's own conversion, and the pin does not
+    /// produce them.** The pin's `osMatchString` pushes `g.Value`, a .NET
+    /// string (`LSLSystemAPI.cs` 12392-12393), and that expression measured on
+    /// .NET 10.0.15 preserves the unit: over the subject `a` U+D800 `b` the
+    /// pattern `a.b` matches, `Group.Value` is U+0061 U+D800 U+0062 and
+    /// `Index` is 0. `String::from_utf16_lossy` at 475 collapses the unit to
+    /// one U+FFFD instead, so this test pins the port's divergence and not the
+    /// reference's answer. D217 records it, why the refresh is not taken
+    /// (`ferroan_regex::captures` takes `pattern: &str, subject: &str`, and a
+    /// Rust `&str` cannot hold an unpaired unit) and what is still unmeasured,
+    /// which is the byte-level consequence at the engine boundary.
+    ///
+    /// No recording can settle the bytes either. The pin's `llChar` — the only
     /// mechanism `fixtures/script-oracle/regex-answers.lsl` has for spelling a
     /// character — runs `char.ConvertFromUtf32` (`LSLSystemAPI.cs`
-    /// 16027-16034), which refuses every surrogate code point: measured on
-    /// .NET 10.0.15, the runtime the pin's assemblies carry, 0xD800, 0xDBFF,
+    /// 16027-16034), which refuses every surrogate code point: 0xD800, 0xDBFF,
     /// 0xDC00 and 0xDFFF each answer `string.Empty`, while 0xE000 and 0x200B
-    /// answer one character and 0x1F600 answers a surrogate pair. The
-    /// recording channel would flatten the answer even if a script could hold
-    /// one: `tools/script-oracle/Program.cs` 346, 351, 391 and 394 encode the
-    /// script and every say with `Encoding.UTF8.GetBytes`, which on that
-    /// runtime writes `61 EF BF BD 62` for `a` U+D800 `b` and throws under a
-    /// strict encoder, so a recording answers U+FFFD for either reading and
-    /// can never show the three-byte form. What this test decides is the count
-    /// and not the bytes: it would still pass if the pin wrote the three-byte
-    /// form, and it goes red if the conversion stops being one unit in and one
-    /// U+FFFD out.
+    /// answer one character and 0x1F600 answers a surrogate pair. The one
+    /// route that does carry a lone surrogate into an LSL string, Q360's
+    /// `\ud800` JSON escape, kills the script (`RunJsonDies` requires
+    /// `RunStateOf == "Killed"`). And both recording paths encode with
+    /// `Encoding.UTF8.GetBytes` (`tools/script-oracle/Program.cs` 346, 351,
+    /// 391 and 394), which writes `61 EF BF BD 62` for the three-unit string
+    /// and throws under a strict encoder, so a recording answers U+FFFD for
+    /// either reading and can never show the three-byte form.
+    ///
+    /// What this test decides is therefore the count and not the bytes. It
+    /// goes red if the conversion stops being one unit in and one U+FFFD out,
+    /// in either direction: a lossy read that splits the three bytes into two
+    /// replacements stops `a.b` matching, and a row that switched to the pin's
+    /// value would keep the count and the index while changing the bytes,
+    /// which the expectation catches and a count-only assertion would not.
     #[test]
     fn a_lone_surrogate_reads_as_one_replacement_character() {
         // The three-byte form `strings::bytes` writes for a lone surrogate.
