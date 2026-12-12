@@ -250,9 +250,24 @@ async fn replay(
                                 "{label}: the pin parsed {name:?} and the Rust parse refused it: {fault}"
                             )
                         });
+                        // The oracle records `error.GetType().Name`
+                        // (`tools/grid-oracle/ServiceMode.cs` 235), so the value
+                        // is a concrete type such as `ArgumentException`, and no
+                        // BCL exception type is named `Exception*`: the prefix
+                        // this arm used to require could not match a correctly
+                        // recorded pin exception, so a form that threw would have
+                        // failed the replay against a right answer. What the step
+                        // records is that the pin threw and named the type — the
+                        // shape the seed arm above reads — and the agreement under
+                        // test is the refusal itself, which the unwrap above
+                        // already enforces by panicking when the pin parsed the
+                        // form and this side refused it. No recorded `uri` form
+                        // throws today, so the arm is unreachable from the
+                        // committed fixture; the correction is for the next
+                        // regeneration that records one.
                         assert!(
-                            threw.starts_with("Exception"),
-                            "{label}: the pin threw {threw} for {name:?} and the Rust parse refused it"
+                            !threw.is_empty(),
+                            "{label}: the pin recorded an empty throw name for {name:?} and the Rust parse refused it: {fault}"
                         );
                     }
                     Ok(uri) => {
