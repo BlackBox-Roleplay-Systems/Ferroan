@@ -924,6 +924,16 @@ static class GroupsServiceCases
         ("invite by powers actor", "METHOD=INVITE&OP=ADD&RequestingAgentID=" + PowerActor
             + "&InviteID=" + InvitePowers + "&GroupID=" + East + "&RoleID=" + Everyone
             + "&AgentID=" + PowersInvitee, true),
+        // The withdrawal's permission arm (`RemoveAgentToGroupInvite`, 607-620):
+        // the withdrawer is not the invitee, so `SameInvitee` (623-629) fails
+        // both disjuncts and only the `Has(GroupPowers.Invite)` half (614) lets
+        // it through — the Invite bit the add above exercised, and
+        // `invite delete by other refused` pins the conjunct's false side. The
+        // connector answers "true" for every OP=DELETE (797-800), so
+        // the dump is the observation: the row is gone under the port and
+        // stands under one that dropped the arm.
+        ("invite delete by powers actor", "METHOD=INVITE&OP=DELETE&RequestingAgentID=" + PowerActor
+            + "&InviteID=" + InvitePowers, true),
         ("putrole add by powers actor", "METHOD=PUTROLE&OP=ADD&RequestingAgentID=" + PowerActor
             + "&GroupID=" + East + "&RoleID=" + SpareRole + "&Name=Spare&Description=x&Title=x&Powers=0", true),
         // The actor holds ChangeActions and not RoleProperties, so the name,
