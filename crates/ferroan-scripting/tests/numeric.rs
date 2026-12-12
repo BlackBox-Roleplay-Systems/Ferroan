@@ -1000,6 +1000,23 @@ fn the_octave_bound_refuses_a_count_the_pin_would_run() {
         before + 1,
         "the refusal should be reported as script.perlin-octaves"
     );
+    // The counter above carries the id and nothing else — it matches the
+    // metric line's own labels and throws them away — so `docs/LIMITS.md`'s
+    // promise for this row ("the readout's observed value is the count asked
+    // for") was unasserted: a bridge handing over the cap in place of the
+    // count, or zero, would still move the counter. The rendered line is
+    // asserted here in the shape this repository already uses for the same
+    // promise (`crates/ferroan-region/src/inventory.rs` 687-691 and
+    // `crates/ferroan-scene/src/frame.rs` 29803), carrying the bound, the
+    // count and the route the shim hands over at `executor.cpp` 3997-4002
+    // through `executor.rs` 3805-3811.
+    let report = ferroan_diag::render();
+    assert!(
+        report.contains(
+            "limit script.perlin-octaves hard refuse configured=1024 observed=1025 route=script.perlin"
+        ),
+        "the refusal's readout should carry the bound and the count asked for: {report}"
+    );
     worker.stop().unwrap();
 }
 
