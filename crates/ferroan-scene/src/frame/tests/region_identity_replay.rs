@@ -156,7 +156,7 @@ struct IdentityScript {
 /// The recording, its digest and its six input files, every tie checked: the
 /// digest over the recording, the pin, the engine, the script hash per section
 /// against the three sources, the harness region's own values against the
-/// constants above, and the shape — fourteen sections in the order the oracle
+/// constants above, and the shape — thirteen sections in the order the oracle
 /// runs them, one said line per case per section, an empty queue.
 struct RegionIdentityRecording {
     scripts: Vec<IdentityScript>,
@@ -436,7 +436,33 @@ fn region_identity_recording() -> RegionIdentityRecording {
         Some("256"),
         "the recording does not carry the pin's `Constants.RegionSize`"
     );
-    assert!(!sections.is_empty(), "the recording holds no section");
+    // The thirteen sections, in the order `RegionIdentity.RunRegionIdentity`
+    // runs them. Asserted by name rather than counted so a section the
+    // recording drops or renames is named here, instead of surfacing later as
+    // a `section_named` panic in whichever test asked for it.
+    let names: Vec<&str> = sections
+        .iter()
+        .map(|section| section.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "identity",
+            "agents",
+            "flags-damage",
+            "flags-fly",
+            "flags-push",
+            "flags-collisions",
+            "flags-physics",
+            "flags-sandbox",
+            "flags-all",
+            "danger",
+            "danger-group",
+            "simstats",
+            "simstats-reported",
+        ],
+        "the recording is not the shape the oracle runs"
+    );
     for section in &sections {
         assert_eq!(section.engine, "InWorldz.Phlox", "{}", section.name);
         assert!(
