@@ -842,17 +842,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         .merge(region_router(status));
     // `MonitorModule.AddRegion` registers `monitor report` on the scene
     // (`MonitorModule.cs` 91–94 at Pin10 `7dbaf74dd6`); the remote console is
-    // this server's console, so the command goes there.
-    if let Some(frame) = terrain.clone() {
-        let region_name = config.name.clone();
-        log_guard.register_console_command(
-            &["monitor", "report"],
-            ferroan_region::status::MONITOR_REPORT_HELP,
-            move |_args| {
-                ferroan_region::status::monitor_report(&region_name, &frame.stats_snapshot())
-            },
-        );
-    }
+    // this server's console, so the command goes there. The pin registers it
+    // unconditionally, so a region that loaded no scene keeps the command and
+    // prints the zeros the monitor page falls back to.
+    ferroan_region::status::register_monitor_report(&log_guard, &config.name, terrain.as_ref());
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }

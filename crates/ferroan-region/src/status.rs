@@ -475,10 +475,16 @@ impl StatusState {
     /// Pin10 `7dbaf74dd6`). A region with no scene has neither, and publishes
     /// the zeros the initial array and the empty scene graph hold.
     pub fn figures(&self) -> StatsSnapshot {
-        self.frame
-            .as_ref()
-            .map_or_else(StatsSnapshot::default, |frame| frame.stats_snapshot())
+        published_figures(self.frame.as_deref())
     }
+}
+
+/// The figures a region publishes (Q700): the scene's snapshot when it
+/// loaded one, or the all-zero array the pin's field starts as when it
+/// loaded none. [`StatusState::figures`] and the `monitor report` console
+/// command read through this, so the page and the console cannot drift.
+pub fn published_figures(frame: Option<&TerrainFrame>) -> StatsSnapshot {
+    frame.map_or_else(StatsSnapshot::default, |frame| frame.stats_snapshot())
 }
 
 pub fn region_router(state: StatusState) -> Router {
@@ -661,6 +667,27 @@ pub fn monitor_report(region_name: &str, figures: &StatsSnapshot) -> String {
         ));
     }
     out
+}
+
+/// Wires `monitor report` onto the remote console the way
+/// `MonitorModule.AddRegion` does at the pin: the command is registered
+/// unconditionally (`MonitorModule.cs` 91–94 at Pin10 `7dbaf74dd6`), and a
+/// region that loaded no scene prints the zeros [`published_figures`] falls
+/// back to — the same figures the monitor page and the managed stats serve.
+///
+/// `main.rs` calls this, and the console test drives it the same way, so the
+/// registration, the closure and the help entry are one piece of code.
+pub fn register_monitor_report(
+    log_guard: &ferroan_log::Guard,
+    region_name: &str,
+    frame: Option<&Arc<TerrainFrame>>,
+) {
+    let region_name = region_name.to_owned();
+    let frame = frame.cloned();
+    log_guard.register_console_command(&["monitor", "report"], MONITOR_REPORT_HELP, move |_args| {
+        let figures = published_figures(frame.as_deref());
+        monitor_report(&region_name, &figures)
+    });
 }
 
 /// `GetFriendlyValue`'s text for one monitor's figure.
