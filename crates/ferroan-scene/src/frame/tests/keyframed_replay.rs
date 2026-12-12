@@ -218,7 +218,6 @@ fn keyframed_recording() -> (Vec<RecordedSection>, Vec<(String, String)>) {
     // The replay runs the source the recording hashed, so the two are tied
     // here rather than trusted: every case's `script` line is the SHA-256 of
     // the body `keyframed-scripts.lsl` holds behind its marker.
-    let mut seen = 0;
     for section in &sections {
         for case in &section.cases {
             let source = sources
@@ -231,17 +230,25 @@ fn keyframed_recording() -> (Vec<RecordedSection>, Vec<(String, String)>) {
                 section.name,
                 case.name
             );
-            seen += 1;
         }
     }
-    assert_eq!(
-        seen,
-        sections
-            .iter()
-            .map(|section| section.cases.len())
-            .sum::<usize>(),
-        "a case was not tied to its source"
-    );
+    // The loop above ties every case the recording holds to the source the pin
+    // ran, and the sources are the case list's (tied by count and by name at
+    // the checks above), so the recording names no case outside the list. The
+    // direction a count could not carry is the other one: every case the list
+    // names is replayed. The physical and linkset sections re-run subsets of
+    // the list under physics and as a child prim, so the recording holds more
+    // case records than the list has cases; this tie is over names, and with
+    // the loop above it makes the two name sets equal, so a case the recording
+    // lost fails here rather than passing on the per-case hash alone.
+    for (name, _) in &listed {
+        assert!(
+            sections
+                .iter()
+                .any(|section| section.cases.iter().any(|case| case.name == *name)),
+            "the recording holds no case for the listed case {name}"
+        );
+    }
     (sections, listed)
 }
 
