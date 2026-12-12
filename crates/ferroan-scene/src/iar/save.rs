@@ -156,14 +156,16 @@ const MAX_SAVE_FOLDERS: u64 = 65_536;
 const MAX_SAVE_ITEMS: u64 = 65_536;
 
 /// The seventh bound, and the only one that is not a figure the reader enforces:
-/// what [`IarSaveReport`] retains. The pin writes every member straight to its tar
-/// stream and keeps nothing, while Ferroan's report hands its caller each member's
-/// body, so the aggregate is a per-body cap times a count cap and neither bounds
-/// the product. 64 MiB is the figure `iar.link-bytes` puts on one load's retention;
-/// it is above the largest archive the fixture's own members imply — 65,536 items
-/// at the largest recorded body, 980 bytes, is 61.25 MiB — and it refuses the
-/// 512 GiB that 65,536 items at the 8 MiB control cap would retain.
-const MAX_SAVE_RETAINED_BYTES: u64 = 64 * 1024 * 1024;
+/// what [`IarSaveReport`] retains, every member's body and every member's path.
+/// The pin writes each member straight to its tar stream and keeps nothing, while
+/// Ferroan's report hands its caller both fields, so a per-body cap and a count cap
+/// bound neither product. 128 MiB is what the paths alone can be — 1024 bytes, the
+/// figure `iar.save-path-bytes` puts on one, across the 131,073 members the two
+/// walk caps allow — and it is above the largest archive the fixture's own members
+/// imply: 65,536 items at the largest recorded body, 980 bytes, each carrying the
+/// longest recorded path, 186 bytes, retain 72.88 MiB. It refuses the 512 GiB that
+/// 65,536 items at the 8 MiB control cap would retain in their bodies alone.
+const MAX_SAVE_RETAINED_BYTES: u64 = 128 * 1024 * 1024;
 
 /// The route name the save's readouts carry, joining the load's `iar` ones.
 const ROUTE: &str = "iar";
@@ -234,7 +236,8 @@ pub enum IarSaveError {
     Folders { observed: u64 },
     /// The item walk passed `iar.save-items`.
     Items { observed: u64 },
-    /// The bodies the report retains passed `iar.save-retained-bytes`.
+    /// The bytes the report retains — member bodies and member paths alike — passed
+    /// `iar.save-retained-bytes`.
     RetainedBytes { observed: u64 },
     /// The inventory path named neither a folder nor an item, which is the pin's
     /// `InventoryArchiverException` at 423–432.
@@ -274,7 +277,7 @@ impl fmt::Display for IarSaveError {
             }
             Self::RetainedBytes { observed } => write!(
                 f,
-                "iar limit {IAR_SAVE_RETAINED_BYTES}: {observed} retained body bytes"
+                "iar limit {IAR_SAVE_RETAINED_BYTES}: {observed} retained bytes"
             ),
             Self::PathNotFound { inv_path } => {
                 write!(f, "Aborted save.  Could not find inventory path {inv_path}")
@@ -625,10 +628,11 @@ pub fn save_iar_to_file(
 /// bounds charge against. `SaveInvFolder` and `SaveInvItem` reach the same eight
 /// through the request's own fields.
 ///
-/// `retained` is the running total of the bodies `written` holds, charged from
-/// each member as it is pushed. Summing `written` instead would be O(n²) over the
-/// walk, and the total is what `iar.save-retained-bytes` bounds: the report keeps
-/// every body for the life of the save, which the pin does not do at all.
+/// `retained` is the running total of what `written` holds — every member's path
+/// and every member's body, charged from each member as it is pushed. Summing
+/// `written` instead would be O(n²) over the walk, and the total is what
+/// `iar.save-retained-bytes` bounds: the report keeps both fields for the life of
+/// the save, which the pin does not do at all.
 struct Writer<'a, W: Write, I: IarSaveInventory> {
     tar: TarWriter<W>,
     inventory: &'a mut I,
@@ -778,11 +782,14 @@ fn room_for_name(parent: &str, name: &str) -> Result<(), IarSaveError> {
 
 /// One member: the four bounds before the header, then the header and body.
 ///
-/// The fourth is the aggregate. A per-body cap and a count cap do not bound the
-/// product, and [`IarSaveReport`] keeps every body the write produced while the
-/// pin keeps none, so `iar.save-retained-bytes` charges what the report retains
-/// from each member as it goes. It is charged after the per-member caps, so a body
-/// that breaks both still reports the one the walk reached first.
+/// The fourth is the aggregate, and it is bodies **and** paths: [`IarSaveReport`]
+/// keeps `path.to_owned()` beside `body.to_vec()`, so a per-body cap and a count cap
+/// leave the path strings' product uncharged as well — 1024 bytes each across the
+/// 131,073 members the two walk caps allow is 128 MiB, which is the figure
+/// [`MAX_SAVE_RETAINED_BYTES`] is. The pin keeps neither field. The charge is the
+/// running total taken from each member as it goes, because summing `written` would
+/// be O(n²) over the walk, and it comes after the per-member caps so that a body
+/// breaking both still reports the one the walk reached first.
 fn write_member<W: Write, I: IarSaveInventory>(
     writer: &mut Writer<'_, W, I>,
     path: &str,
@@ -804,7 +811,7 @@ fn write_member<W: Write, I: IarSaveInventory>(
         refuse(IAR_SAVE_MEMBER_BYTES, MAX_SAVE_MEMBER_BYTES, observed);
         return Err(IarSaveError::MemberBytes { observed });
     }
-    let retained = writer.retained + observed;
+    let retained = writer.retained + bytes + observed;
     if retained > MAX_SAVE_RETAINED_BYTES {
         refuse(IAR_SAVE_RETAINED_BYTES, MAX_SAVE_RETAINED_BYTES, retained);
         return Err(IarSaveError::RetainedBytes { observed: retained });
@@ -1432,77 +1439,90 @@ mod tests {
     }
 
     /// `iar.save-retained-bytes`, and the only bound here that measures an aggregate
-    /// rather than one value. Nine items whose bodies are each just under
-    /// `iar.save-control-bytes`: eight of them fit, because 8 × 7.5 MB is under the
-    /// 64 MiB one save may retain, and the ninth passes it.
+    /// rather than one value: the report keeps every member's body *and* every
+    /// member's path, and a per-body cap and a count cap bound neither product.
+    /// Eighteen items whose 7.6 MB bodies each sit under the 8 MiB
+    /// `iar.save-control-bytes` allows: the seventeen fit, because 17 × 7.6 MB is
+    /// under the 128 MiB one save may retain, and the eighteenth passes it.
     ///
-    /// The second run's descriptions are one byte longer than the first's, so each of
-    /// the nine bodies grows by one and `escape_text` copies them verbatim. The
-    /// figure the second refuses at is therefore nine more than the first's, which is
-    /// what proves the charge is the running total of all nine bodies rather than the
-    /// count, the largest body or the last one — and that the refusal came at the
-    /// ninth and not earlier, since a cap that tripped at any other index would
-    /// report a different difference.
+    /// The figures come from the report's own field lengths rather than from a second
+    /// run. A successful save of the same seventeen items reports what the report
+    /// kept, and adding one member's body and path to that total must be exactly what
+    /// the eighteenth refuses at. That is what proves the charge is the running total
+    /// of both fields across all eighteen members: a cap that tripped at any other
+    /// index reports a different figure, and one that charged bodies only reports
+    /// seventeen fewer path bytes than this. The names are zero-padded to a fixed
+    /// width so every member's path is the same length and the last one's is the
+    /// eighteenth's.
     #[test]
     fn the_retained_cap_refuses_the_aggregate_the_other_caps_allow() {
         let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let user = test_user();
-        let fat = |length: usize, count: u32| {
+        let fat = |count: u32| {
             let mut inventory = MemoryInventory::new();
             inventory.seed_folder(root_of(&user));
             for seed in 1..=count {
                 inventory.seed_item(item_of(
-                    format!("item-{seed}"),
+                    format!("item-{seed:06}"),
                     seed,
                     user.id,
                     user.id,
-                    "a".repeat(length),
+                    "a".repeat(7_600_000),
                 ));
             }
             inventory
         };
-        let eight = {
-            let mut inventory = fat(7_500_000, 8);
+        let (report, out) = {
+            let mut inventory = fat(17);
             let (result, out) = save_root(&user, &mut inventory);
-            result.unwrap_or_else(|error| panic!("eight bodies fit under the cap: {error}"));
-            out
+            (
+                result
+                    .unwrap_or_else(|error| panic!("seventeen bodies fit under the cap: {error}")),
+                out,
+            )
         };
-        let refused = |length: usize| {
-            let mut inventory = fat(length, 9);
-            let before = hits(IAR_SAVE_RETAINED_BYTES);
-            let (result, out) = save_root(&user, &mut inventory);
-            let observed = match result {
-                Err(IarSaveError::RetainedBytes { observed }) => observed,
-                other => panic!(
-                    "the save of nine {length}-byte descriptions did not refuse at the retained cap: {other:?}"
-                ),
-            };
-            assert_eq!(
-                hits(IAR_SAVE_RETAINED_BYTES),
-                before + 1,
-                "the refusal left no readout under its id"
-            );
-            (observed, out)
-        };
-        let (first, first_out) = refused(7_500_000);
-        let (second, _) = refused(7_500_001);
-        assert!(
-            first > MAX_SAVE_RETAINED_BYTES,
-            "the refusal reports {first} bytes retained against a cap of {MAX_SAVE_RETAINED_BYTES}"
-        );
         assert_eq!(
-            second - first,
-            9,
-            "the two refusals differ by one byte per body and not by nine bodies"
+            report.members.len(),
+            18,
+            "the successful save wrote the control file and seventeen items"
+        );
+        let kept: u64 = report
+            .members
+            .iter()
+            .map(|member| member.body.len() as u64 + member.path.len() as u64)
+            .sum();
+        let before = hits(IAR_SAVE_RETAINED_BYTES);
+        let mut inventory = fat(18);
+        let (result, refused_out) = save_root(&user, &mut inventory);
+        let observed = match result {
+            Err(IarSaveError::RetainedBytes { observed }) => observed,
+            other => {
+                panic!("the save of eighteen items did not refuse at the retained cap: {other:?}")
+            }
+        };
+        assert_eq!(
+            hits(IAR_SAVE_RETAINED_BYTES),
+            before + 1,
+            "the refusal left no readout under its id"
+        );
+        assert!(
+            observed > MAX_SAVE_RETAINED_BYTES,
+            "the refusal reports {observed} retained bytes against a cap of {MAX_SAVE_RETAINED_BYTES}"
+        );
+        let last = &report.members[report.members.len() - 1];
+        assert_eq!(
+            observed,
+            kept + last.body.len() as u64 + last.path.len() as u64,
+            "the refusal's figure is not the report's own total plus one more member"
         );
         // The refused stream is a prefix of the successful one, which is what
-        // `iar.save-retained-bytes`'s row claims: the charge comes before the
-        // member is written, so the eight bodies and the control file are in the
-        // archive and the ninth is not. The successful stream is the longer of the
-        // two by `TarWriter::close`'s two zero blocks, which only a save that
-        // reaches its end writes, so the lengths differ and the prefix does not.
+        // `iar.save-retained-bytes`'s row claims: the charge comes before the member
+        // is written, so the seventeen bodies and the control file are in the archive
+        // and the eighteenth is not. The successful stream is the longer of the two by
+        // `TarWriter::close`'s two zero blocks, which only a save that reaches its end
+        // writes, so the lengths differ and the prefix does not.
         assert!(
-            !first_out.is_empty() && eight.starts_with(&first_out),
+            !refused_out.is_empty() && out.starts_with(&refused_out),
             "the refused stream is not a prefix of the successful one"
         );
     }
