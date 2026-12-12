@@ -476,14 +476,12 @@ pub fn bulk_update_element(agent: Uuid, transaction: Uuid, copy: &GiveCopy) -> S
 /// the creator id text, which leaves the zero uuid when the text does not
 /// parse. The inventory client keeps the same text the service stored.
 ///
-/// `objects::omv_uuid` is that `TryParse` — the symbol `viewer_environment`'s
-/// own doc names for it, that module no longer carrying a second copy of it —
-/// and it is used rather than `Uuid::parse_str` because the two do not accept
-/// the same strings. The pinned `OpenMetaverse.Types` was probed over 22
-/// candidate texts: it takes the hyphenated and the 32-digit form, in either
-/// case, with spaces trimmed from either end, and refuses braces, a
-/// `urn:uuid:` prefix, a tab, a 33- or 35-character run and a non-hex digit —
-/// `UUID.Zero` for each.
+/// `objects::omv_uuid` is that `TryParse`, and it is used rather than
+/// `Uuid::parse_str` because the two do not accept the same strings. The
+/// pinned `OpenMetaverse.Types` was probed over 22 candidate texts: it takes
+/// the hyphenated and the 32-digit form, in either case, with spaces trimmed
+/// from either end, and refuses braces, a `urn:uuid:` prefix, a tab, a
+/// 33- or 35-character run and a non-hex digit — `UUID.Zero` for each.
 /// `Uuid::parse_str` alone takes the braced and `urn:uuid:`-wrapped hyphenated
 /// form — the one place the two part, the compact forms being refused by both —
 /// and the creator id is text the service supplies (`crates/ferroan-region/src/inventory.rs`

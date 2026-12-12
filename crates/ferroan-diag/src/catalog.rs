@@ -128,6 +128,7 @@ pub const CONSOLE_SESSIONS: &str = "console.sessions";
 pub const TERRAIN_EDGE: &str = "terrain.edge";
 pub const TERRAIN_BLOB: &str = "terrain.blob";
 pub const PHYSICS_CONTACTS: &str = "physics.contacts";
+pub const PHYSICS_COMPLEXITY_REFUSALS: &str = "physics.complexity-refusals";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
 pub const PHYSICS_PRIM_POINTS: &str = "physics.prim-points";
 pub const PHYSICS_METRICS_REGIONS: &str = "physics.metrics-regions";
@@ -222,6 +223,12 @@ pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
 /// Text fields of the `RegionInfo` packet, cut to the one-byte length the
 /// template gives them.
 pub const REGION_INFO_TEXT: &str = "region.info-text";
+/// Region-info writes queued for the write worker and not taken yet
+/// (`region.info-writes`, Q616). Both write paths — the `DispatchRegionInfo`
+/// cap and the (260) `setregioninfo` method — queue here; the pin's cap path
+/// writes synchronously on the HTTP thread and its (260) path runs on the
+/// client's 5000-job packet queue, so the bound is Ferroan's own.
+pub const REGION_INFO_WRITES: &str = "region.info-writes";
 /// Entries one damage batch may hold (`region.damage-batch`, Q572). The pin's
 /// `ApplyDamage` takes a `List<DamageEntry>` with no cap; the only batches it
 /// builds are the physics frame's, one entry per contact, which
