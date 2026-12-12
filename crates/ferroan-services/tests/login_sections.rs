@@ -17,12 +17,17 @@
 //! answers, a float spelled by the wrong rule, or a DST zone picked from the
 //! wrong end of the list differs by at least one member from those files.
 //!
-//! The recordings fix the two members that read the wall clock:
-//! `seconds_since_epoch` and `login-flags[0].daylight_savings`. The first is
-//! not a section this item assembles; the second is the DST switch's answer, so
-//! the switch is compared against the rule the oracle recorded at six fixed
-//! instants instead, and this file names the one zone id the pin resolves and
-//! `chrono-tz` does not.
+//! Two members read the wall clock. `seconds_since_epoch` is fixed in every
+//! file and is not a section this item assembles. `login-flags[0].daylight_savings`
+//! is fixed in every case but one: the `dst-none` case's `DSTZone` is `"none"`,
+//! whose arm (281–283) consults neither a zone nor the clock, so that one file
+//! carries the answer the pin's real constructor wrote and the none arm is
+//! captured rather than transcribed. The other values' arms read `DateTime.Now`
+//! and cannot be captured in a file `verify` re-derives on another day, so the
+//! switch is compared against the rule the oracle recorded at six fixed instants
+//! instead, and this file names the one zone id the pin resolves and
+//! `chrono-tz` does not. `the_none_arm_is_captured_not_transcribed` is the test
+//! that keeps the two apart.
 //!
 //! The reply's key sets and both serializers are P1.13f (Q36f), so the
 //! comparison is member by member and not byte for byte; `login_wire.rs`
@@ -656,7 +661,7 @@ fn every_recorded_case_replays() {
     let (_dir, library) = recorded_library();
     let absent = Library::absent();
     let cases = json["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), 9, "the recording carries nine cases");
+    assert_eq!(cases.len(), 10, "the recording carries ten cases");
 
     for record in cases {
         let case = record["case"].as_str().expect("a case name");
@@ -673,7 +678,20 @@ fn every_recorded_case_replays() {
             assemble_case(record, None)
         };
 
-        let expected = expected(&sections, &fixed_dst);
+        // The slot the recording carries for `login-flags[0].daylight_savings`:
+        // the placeholder for every case whose arm reads the clock, and the
+        // switch's own answer for the one whose arm reads neither a zone nor
+        // the clock. `the_none_arm_is_captured_not_transcribed` checks that
+        // split from the recording's own side.
+        let fixed = record["daylight_savings_fixed"]
+            .as_bool()
+            .expect("daylight_savings_fixed");
+        let slot = if fixed {
+            fixed_dst.clone()
+        } else {
+            sections.dst.value().to_owned()
+        };
+        let expected = expected(&sections, &slot);
         let recorded = recorded_members(case);
         let mut names: Vec<&str> = recorded.keys().map(String::as_str).collect();
         names.sort_unstable();
@@ -694,8 +712,9 @@ fn every_recorded_case_replays() {
                 .unwrap_or_else(|| panic!("{case}: the recording has no {name}"));
             assert_eq!(got, want, "{case}: member {name}");
         }
-        // The DST slot the recording fixes is the switch's answer, and the
-        // switch answers Y or N and never the fixed placeholder.
+        // Whatever the slot holds, Ferroan's switch answers Y or N and never
+        // the fixed placeholder: the recording's own text is compared above,
+        // and this says the answer is a real one and not the placeholder.
         let answer = sections.dst.value();
         assert!(
             answer == "Y" || answer == "N",
@@ -1057,7 +1076,7 @@ fn the_dst_rule_matches_the_recording() {
                     );
                     assert_eq!(
                         answer.zone.is_some(),
-                        iana_time_zone::get_timezone().is_ok(),
+                        host_zone_resolves(),
                         "{input}: the fallback answers the host's zone"
                     );
                     continue;
@@ -1133,6 +1152,106 @@ fn the_dst_rule_matches_the_recording() {
     // carries no padded value, so this is the rule the split leaves and not a
     // recorded answer.
     assert!(daylight_savings(" America/Los_Angeles", instant(&instants[0])).fell_back);
+}
+
+/// The one DST arm the recording captures rather than transcribes.
+///
+/// Every case but one overwrites `login-flags[0].daylight_savings` with the
+/// placeholder, because the switch answers Y or N from `DateTime.Now` (285,
+/// 308, 312) and `cargo xtask login verify` re-derives the bytes on another
+/// day. The `"none"` arm (281–283) consults neither a zone nor the clock, so
+/// `dst-none` leaves the member for the pin's real constructor to write and its
+/// file carries the `N` that constructor wrote. That makes it the one piece of
+/// DST evidence that does not rest on the oracle's own transcription of the
+/// switch: `request-sections.json`'s `dst` block re-implements the arm order
+/// (279–287), the split on ';' (289), the break at the first entry that
+/// resolves (295 and 301) and the none-resolved fallback (304–309), so a
+/// Ferroan that misread any of those four would agree with the recording and
+/// still be wrong, and this file is what tells the none arm apart.
+///
+/// Three assertions carry that, and each fails on a different wrong answer.
+/// The recorded text is compared to what Ferroan's switch answers, so an arm
+/// that answered `Y` fails. `fell_back` is the one a fall-through cannot avoid:
+/// the list arm sets it true whenever no entry resolves and the none arm never
+/// sets it, on every host whatever the host's zone answers. `zone` is the one a
+/// fall-through to a resolvable host zone also fails, and the none arm leaves
+/// it empty.
+#[test]
+fn the_none_arm_is_captured_not_transcribed() {
+    let json = recording("request-sections.json");
+    let captured: Vec<String> = json["fixed_members"]["daylight_savings_captured"]
+        .as_array()
+        .expect("the captured cases")
+        .iter()
+        .map(|value| value.as_str().expect("a case name").to_owned())
+        .collect();
+    assert_eq!(captured, ["dst-none".to_owned()], "exactly one case captures the switch");
+
+    let cases = json["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 10, "the recording carries ten cases");
+    let mut unfixed: Vec<String> = Vec::new();
+    for record in cases {
+        let case = record["case"].as_str().expect("a case name");
+        let fixed = record["daylight_savings_fixed"]
+            .as_bool()
+            .expect("daylight_savings_fixed");
+        if !fixed {
+            unfixed.push(case.to_owned());
+        }
+    }
+    assert_eq!(
+        unfixed, captured,
+        "the case list and the captured list disagree"
+    );
+    let none = cases
+        .iter()
+        .find(|record| record["case"].as_str() == Some("dst-none"))
+        .expect("the dst-none case");
+    assert_eq!(
+        none["dst_zone"].as_str().expect("dst_zone"),
+        "none",
+        "the capturing case is not the arm that reads no clock"
+    );
+
+    // The bytes the pin's constructor wrote, with the member left unfixed.
+    let members = recorded_members("dst-none");
+    let flags = first_struct(
+        members
+            .get("login-flags")
+            .expect("the recording carries login-flags"),
+    );
+    let recorded = flags
+        .member("daylight_savings")
+        .and_then(|value| match value {
+            XmlValue::Text(text) => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("dst-none carries no text daylight_savings"));
+    assert_eq!(
+        recorded, "N",
+        "the pin's none arm wrote something other than N (282)"
+    );
+
+    let instants: Vec<String> = json["dst"]["instants"]
+        .as_array()
+        .expect("instants")
+        .iter()
+        .map(|value| value.as_str().expect("an instant").to_owned())
+        .collect();
+    assert_eq!(instants.len(), 6, "the recording carries six instants");
+    for at in &instants {
+        let answer = daylight_savings("none", instant(at));
+        assert_eq!(
+            answer.value(),
+            recorded.as_str(),
+            "Ferroan and the pin answer the none arm differently at {at}"
+        );
+        assert_eq!(answer.zone, None, "the none arm at {at} names a zone");
+        assert!(
+            !answer.fell_back,
+            "the none arm at {at} fell through to the list"
+        );
+    }
 }
 
 /// The defaults `reply-success.xml` records: Q36a's fixture builds the reply
