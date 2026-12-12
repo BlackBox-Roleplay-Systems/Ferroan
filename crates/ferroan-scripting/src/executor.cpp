@@ -2035,10 +2035,39 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
         luaL_error(L, "%s", msg[0] != '\0' ? msg : "scene result push failed");
         return 0;
     }
+    case FERROAN_SCENE_THROW:
+        // The pin's kill (D181): the scene answer failed and the script dies
+        // with the text, the way `TerminateWithError` stops it
+        // (`PhloxExecutionScheduler.cs` 3452-3476). Mark the fault first so
+        // the engine keeps it — `Script.cpp setLuaFaultFromStatus` does not
+        // clobber an existing fault — as `ll_modpow`, the gate denial and
+        // `pure_invoke`'s kill do, record it as this thread's kill so
+        // `handler_killed` reports the kill code (3) and the region start
+        // answers this text and not the engine's generic "runtime error",
+        // then unwind with the same text. The engine's `luaL_error` is a void
+        // longjmp (lualib.h 7). The slot carries no block on this status; the
+        // free is the shape's defense, as it is a no-op there.
+        //
+        // Q546 is the first scene binding the OSSL gate refuses and so the
+        // first this branch runs: every scene answer in the tree before it was
+        // a value, and an unmarked raise left the region pair reporting
+        // "runtime error" where the pin's recording carries the gate's text
+        // (`fixtures/script-oracle/ossl.txt`'s stop is the shape).
+        ferroan_scene_free_result(&result);
+        {
+            Script *script = Script::fromLuaState(L);
+            if (script != nullptr) {
+                script->setFault(Luau::Executor::FaultKind::Unknown, err);
+            }
+            t_host_kill.assign(err);
+        }
+        luaL_error(L, "%s", err[0] != '\0' ? err : "scene function failed");
+        return 0;
     default:
-        // THROW and INTERNAL: the script dies with the text. The slot
-        // carries no block on these statuses; the free is the shape's
-        // defense, as it is a no-op there.
+        // INTERNAL: the shim's own failure and not a pin behaviour, so no kill
+        // marker is set and the engine keeps its generic short string; the
+        // text still travels, as `err` carries it. The slot carries no block
+        // on this status either.
         ferroan_scene_free_result(&result);
         luaL_error(L, "%s", err[0] != '\0' ? err : "scene function failed");
         return 0;
