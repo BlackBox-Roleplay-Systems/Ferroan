@@ -326,7 +326,6 @@ async fn seed(raw: &sqlx::postgres::PgPool, sql: &str, binds: &[&str]) {
 /// One `classifieds` row with a fixed clock, so a seeded row is about the read
 /// paths and not about the clock the write computes. `description` is `text`, so
 /// the bounds test binds a megabyte into it.
-#[allow(clippy::too_many_arguments)]
 async fn seed_classified(
     raw: &sqlx::postgres::PgPool,
     creator: &str,
@@ -1760,7 +1759,7 @@ async fn the_unreachable_app_data(oracle: &str, raw: &sqlx::postgres::PgPool) {
         &rust_app,
         "the app-data read both sides answer",
     );
-    assert_eq!(rust_set, false, "as the app-data write does");
+    assert!(!rust_set, "as the app-data write does");
 
     let written = pin(oracle, "store", &json!({ "set_app_data": app_data_json() }));
     assert_eq!(
