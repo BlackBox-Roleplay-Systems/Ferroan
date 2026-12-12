@@ -1696,12 +1696,11 @@ void ferroan_scene_key_refuse(uint64_t observed);
 // 1194-1204, and `luaSL_pushuuidlstring` hands it the sixteen bytes with
 // compressed=true at 1231-1238), so a strlen over it stops at the first
 // zero byte and an id whose leading byte is zero reads as an empty key.
-// `lsl_tostring_uuid` formats those bytes the way a script's `(string)k` does
-// and hands an uncompressed key's own string back
-// unchanged, which is also what the pin's glue crosses: `SyscallShim.cs`
-// 9108-9113 pops the argument through `ConvToString` (53-58), an
-// `o.ToString()` on a UUID, before the C# body sees it.
-//
+// `lsl_tostring_uuid` formats those bytes the way a script's `(string)k`
+// does and hands an uncompressed key's own string back unchanged, which is
+// also what the pin's glue crosses: `SyscallShim.cs` 9108-9113 pops the
+// argument through `ConvToString` (53-58), an `o.ToString()` on a UUID,
+// before the C# body sees it.
 //
 // The list walk renders a key element to the same text and the same case
 // (Q505's `render_uuid_text`, the engine's own `uuid_bytes_to_str` format,
@@ -1709,6 +1708,7 @@ void ferroan_scene_key_refuse(uint64_t observed);
 // this bridge as one representation whether it arrives as an argument or as
 // an element of one, and a nil or leading-zero key never crosses as the
 // empty text `(key)""` is.
+//
 // The bytes are copied out before the rendered value is popped, so the
 // block never points into a string the VM is free to collect: the render
 // pushes one value, and only an interned short string would outlive the
