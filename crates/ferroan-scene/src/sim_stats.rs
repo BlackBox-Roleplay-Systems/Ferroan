@@ -476,4 +476,146 @@ mod tests {
         assert_eq!(stat(1), 0.0, "sim fps");
         assert_eq!(script.region_fps().unwrap(), 0.0);
     }
+
+    /// The beat leaves the array `llGetSimStats` indexes, and it is the array
+    /// the packet went out with — `lastReportedSimStats = newvalues`
+    /// (`SimStatsReporter.cs` 403 at Pin10 `7dbaf74dd6`) is one write serving
+    /// both. This drives the real `publish` the reporter's timer calls, so
+    /// dropping the closure's write of `last_reported`, or building the packet
+    /// from somewhere other than the array, leaves a live region answering 0
+    /// for every code forever while every other test stays green.
+    ///
+    /// `publish` is called directly rather than through `Reporter::start`: the
+    /// timer fires on its own cadence, so a test reading the array after a
+    /// captured packet could be reading a later beat's, and the region's own
+    /// counts move between beats.
+    #[test]
+    fn the_beat_leaves_the_array_ll_get_sim_stats_indexes() {
+        let script = ScriptThread::start().unwrap();
+        let feed = Arc::new(ViewerFeed::new(crate::terse::AvatarBoard::default()));
+        // A closed interval of some length, as a timer's is: `publish` at the
+        // stamp the region started at gives a zero-length interval, which the
+        // script thread refuses and reports only through the log.
+        let start = Instant::now();
+        let shared = Arc::new(Mutex::new(StatsShared::new(1.0, start)));
+        assert!(
+            lock(&shared).last_reported().is_none(),
+            "a region that has published nothing holds an array already"
+        );
+        lock(&shared).set_live(LiveScene {
+            region_x: 1000,
+            region_y: 1001,
+            region_flags: 4,
+            object_capacity: 22,
+            root_agents: 1,
+            child_agents: 2,
+            total_prims: 3,
+            active_prims: 2,
+            feeds: vec![Arc::clone(&feed)],
+        });
+        lock(&shared).add_agent_updates(5);
+
+        publish(&shared, &script, start + Duration::from_millis(100));
+
+        // The beat is queued to the script thread and runs there, as the
+        // reporter's timer's does, so the report is waited for. The closure
+        // writes the array before it sends the packet, so once the packet
+        // arrives the array is there to read off the same mutex.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let message = loop {
+            let mut sent = feed
+                .take_avatar_packets(8)
+                .into_iter()
+                .map(|packet| match packet {
+                    AvatarPacket::SimStats(message) => *message,
+                    other => panic!("the beat sent {other:?}"),
+                });
+            if let Some(message) = sent.next() {
+                assert!(sent.next().is_none(), "the beat sent two reports");
+                break message;
+            }
+            assert!(Instant::now() < deadline, "the beat sent no report");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let values = lock(&shared)
+            .last_reported()
+            .expect("the beat published no array for llGetSimStats to index");
+
+        // Every slot the packet carried is the slot the array holds, in the
+        // reporter's viewer order and the packet's stat ids.
+        assert_eq!(message.stat.len(), ferroan_scripting::VIEWER_STAT_IDS.len());
+        for (slot, &stat_id) in ferroan_scripting::VIEWER_STAT_IDS.iter().enumerate() {
+            assert_eq!(message.stat[slot].stat_id, stat_id, "slot {slot}");
+            let expected = if slot == ferroan_scripting::VIEWER_SLOT_UNACKED_BYTES {
+                // `LLClientView.cs` 6144–6152 sends this one stat in kilobytes
+                // while the array keeps bytes. Nothing measures it yet, so both
+                // sides are 0.0; the factor is written out rather than exported
+                // for one slot of one test.
+                message.stat[slot].stat_value * 1024.0
+            } else {
+                message.stat[slot].stat_value
+            };
+            assert_eq!(
+                values[slot].to_bits(),
+                expected.to_bits(),
+                "slot {slot} (stat id {stat_id}): the array holds {}, the packet held {}, \
+                 so llGetSimStats would answer a different number than the viewer was sent",
+                values[slot],
+                message.stat[slot].stat_value
+            );
+        }
+        // The region's own counts are in the array, not zeros a dropped
+        // `reported_viewer_stats` call would leave.
+        for (name, value) in [
+            ("root agents", values[ferroan_scripting::VIEWER_SLOT_AGENTS]),
+            (
+                "child agents",
+                values[ferroan_scripting::VIEWER_SLOT_CHILD_AGENTS],
+            ),
+            (
+                "total prims",
+                values[ferroan_scripting::VIEWER_SLOT_TOTAL_PRIM],
+            ),
+            (
+                "active prims",
+                values[ferroan_scripting::VIEWER_SLOT_ACTIVE_PRIM],
+            ),
+        ] {
+            assert!(
+                value > 0.0,
+                "{name} reads {value}, so the array is not the report"
+            );
+        }
+        assert!(
+            values[ferroan_scripting::VIEWER_SLOT_AGENT_UPDATES] > 0.0,
+            "the agent updates read 0, so the array is not the closed interval's"
+        );
+        // The script account's three slots are zero here because no script ran
+        // and the report leaves them zero; the fill itself is covered with a
+        // wire that is not zero by
+        // `the_reported_array_fills_the_script_slots_and_the_packet_reads_it`
+        // in `ferroan-scripting`'s `stats`.
+        for (name, index) in [
+            (
+                "active scripts",
+                ferroan_scripting::VIEWER_SLOT_ACTIVE_SCRIPTS as usize,
+            ),
+            (
+                "script eps",
+                ferroan_scripting::VIEWER_SLOT_SCRIPT_EPS as usize,
+            ),
+            (
+                "script ms",
+                ferroan_scripting::VIEWER_SLOT_SCRIPT_MS as usize,
+            ),
+        ] {
+            assert_eq!(
+                values[index].to_bits(),
+                0.0_f32.to_bits(),
+                "{name} reads {}, so the beat wrote the script account's slot from \
+                 somewhere other than the wire",
+                values[index]
+            );
+        }
+    }
 }
