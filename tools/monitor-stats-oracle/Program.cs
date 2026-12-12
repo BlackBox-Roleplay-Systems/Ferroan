@@ -378,6 +378,36 @@ foreach (double probe in new[] { 0.0, 0.75, 1.25, 2.45, 2.5, 12.0, 12.7, -3.7, 4
     });
 }
 
+// The pin's own slot indices, reflected from the compiled enum (`SimStats.cs`
+// 104-161). The four cases above cannot pin a `VIEWER_SLOT_*` constant on their
+// own: seven of the slots hold 0 in every case, so a constant pointing at the
+// wrong one still reads 0 and every figure still matches. This table does, and
+// it covers the one slot no recording of a scene can ever make nonzero, because
+// the pin never fills it (`m_pendingUploads`, `SimStatsReporter.cs` 150,
+// "FIXME: Not currently filled in"). The names drive the reflection and not the
+// values, because two members share 41: `ViewerArraySize` and
+// `internalLSLScriptLinesPerSecond`. It sits outside `canonical`, as
+// `registration_order` and `formats` do, so the digest is unchanged.
+var statsIndex = new SortedDictionary<string, int>();
+foreach (string statsName in Enum.GetNames(typeof(StatsIndex)))
+{
+    statsIndex[statsName] = (int)Enum.Parse(typeof(StatsIndex), statsName);
+}
+if (statsIndex["ViewerArraySize"] != 41 || statsIndex["ArraySize"] != 48)
+{
+    Console.Error.WriteLine("StatsIndex markers moved: " + statsIndex["ViewerArraySize"]
+        + " and " + statsIndex["ArraySize"]);
+    return 1;
+}
+foreach (var pair in statsIndex)
+{
+    if (pair.Value < 0 || pair.Value > 48)
+    {
+        Console.Error.WriteLine(pair.Key + " is " + pair.Value);
+        return 1;
+    }
+}
+
 var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString()))).ToLowerInvariant();
 var options = new JsonSerializerOptions { WriteIndented = true };
 File.WriteAllText(args[1], JsonSerializer.Serialize(new
@@ -398,6 +428,7 @@ File.WriteAllText(args[1], JsonSerializer.Serialize(new
         served_after = servedAfter,
     },
     formats,
+    stats_index = statsIndex,
 }, options) + "\n");
 Console.WriteLine(document.RootElement.GetArrayLength().ToString(CultureInfo.InvariantCulture) + " cases " + digest);
 return 0;

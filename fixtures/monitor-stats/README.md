@@ -10,6 +10,7 @@ It records three things the Rust side cannot derive:
 
 `extra` records `StatsManager.GetExtraSimStats` per case. It is empty in all four: the pin appends its extra sim stats to the monitor page only when a physics scene exists (`SimStatsReporter.cs` 415–421), and a short scene has none, which is why Ferroan's document and `monitor report` carry no extra lines.
 
+`stats_index` is the pin's own `StatsIndex` enum (`SimStats.cs` 104–161), all fifty members reflected from the compiled binary by name. The four cases cannot pin a `VIEWER_SLOT_*` constant on their own: 23 of the 41 viewer slots are 0 in every case and seven of those are slots a constant names, so a constant pointing at the wrong one still reads 0 and every figure still matches. One slot, `PendingUploads`, can never be made nonzero by any recording, because the pin never fills it (`m_pendingUploads`, `SimStatsReporter.cs` 150). Like `registration_order` and `formats` this key sits outside `canonical`, so the digest is the one the cases produce.
 ## Regenerating
 
 The reference root must be a **full** clone. The pin's projects run Nerdbank.GitVersioning, which refuses a shallow one, and the shared `~/Git/reference` checkout is shallow at depth 1. Build the pin's projects one at a time — building the oracle alone lets MSBuild take them in parallel and two compilers then fight over `OpenSim.Framework.pdb` — then run the assembly on the runtime the fixture records:

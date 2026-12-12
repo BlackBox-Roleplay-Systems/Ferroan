@@ -1162,7 +1162,10 @@ pub fn metrics_listen(monitoring: &MonitoringSettings) -> Option<SocketAddr> {
 mod tests {
     use super::*;
     use crate::config::MonitoringSettings;
-    use ferroan_scene::{VIEWER_SLOT_CHILD_AGENTS, VIEWER_SLOT_TOTAL_PRIM, VIEWER_STAT_IDS};
+    use ferroan_scene::{
+        VIEWER_SLOT_CHILD_AGENTS, VIEWER_SLOT_PHYSICS_STEP_MS, VIEWER_SLOT_SCRIPT_MS,
+        VIEWER_SLOT_TOTAL_PRIM, VIEWER_STAT_IDS,
+    };
     use std::net::Ipv4Addr;
 
     fn state() -> StatusState {
@@ -1617,6 +1620,78 @@ mod tests {
     /// records what a later row would have to add.
     const UNCOUNTED_MANAGED: &[&str] = &["SlowFrames"];
 
+    /// Every `VIEWER_SLOT_*` constant against the pin's own `StatsIndex`, which
+    /// the oracle reflects from the compiled enum (`SimStats.cs` 104–161).
+    ///
+    /// The four cases cannot do this job on their own. 23 of the 41 viewer slots
+    /// are 0 in every case and seven of those are slots a constant names, so a
+    /// constant pointing at the wrong one still reads 0 and every figure still
+    /// matches: measured, with `VIEWER_SLOT_NET_MS` set to 11 the whole workspace
+    /// passed 4834 tests, the only failure being `xtask/src/live.rs:2735`, a
+    /// loaded-host flake that passed in the green workspace run. One of the
+    /// seven, `PendingUploads`, can never be made nonzero by any recording,
+    /// because the pin never fills it (`m_pendingUploads`, `SimStatsReporter.cs`
+    /// 150, "FIXME: Not currently filled in"). The table below covers all
+    /// twenty-four constants the crate defines, including the two the region's
+    /// production code does not index with.
+    #[test]
+    fn the_slot_constants_are_the_pins_own_stats_index() {
+        let recorded: Recorded =
+            serde_json::from_str(include_str!("../../../fixtures/monitor-stats/figures.json"))
+                .expect("the monitor-stats fixture");
+        // (the pin's enum member, the constant) for all twenty-four.
+        const SLOTS: [(&str, usize); 24] = [
+            ("TimeDilation", VIEWER_SLOT_TIME_DILATION),
+            ("SimFPS", VIEWER_SLOT_SIM_FPS),
+            ("PhysicsFPS", VIEWER_SLOT_PHYSICS_FPS),
+            ("AgentUpdates", VIEWER_SLOT_AGENT_UPDATES),
+            ("Agents", VIEWER_SLOT_AGENTS),
+            ("ChildAgents", VIEWER_SLOT_CHILD_AGENTS),
+            ("TotalPrim", VIEWER_SLOT_TOTAL_PRIM),
+            ("ActivePrim", VIEWER_SLOT_ACTIVE_PRIM),
+            ("FrameMS", VIEWER_SLOT_FRAME_MS),
+            ("NetMS", VIEWER_SLOT_NET_MS),
+            ("PhysicsMS", VIEWER_SLOT_PHYSICS_MS),
+            ("ImageMS", VIEWER_SLOT_IMAGE_MS),
+            ("OtherMS", VIEWER_SLOT_OTHER_MS),
+            ("InPacketsPerSecond", VIEWER_SLOT_IN_PACKETS_PER_SECOND),
+            ("OutPacketsPerSecond", VIEWER_SLOT_OUT_PACKETS_PER_SECOND),
+            ("UnAckedBytes", VIEWER_SLOT_UNACKED_BYTES),
+            ("AgentMS", VIEWER_SLOT_AGENT_MS),
+            ("PendingDownloads", VIEWER_SLOT_PENDING_DOWNLOADS),
+            ("PendingUploads", VIEWER_SLOT_PENDING_UPLOADS),
+            ("ActiveScripts", VIEWER_SLOT_ACTIVE_SCRIPTS),
+            ("SimSpareMs", VIEWER_SLOT_SIM_SPARE_MS),
+            ("SimPhysicsStepMs", VIEWER_SLOT_PHYSICS_STEP_MS),
+            ("ScriptEps", VIEWER_SLOT_SCRIPT_EPS),
+            ("ScriptMS", VIEWER_SLOT_SCRIPT_MS),
+        ];
+        assert_eq!(SLOTS.len(), 24, "the table is not the whole family");
+        for (name, slot) in SLOTS {
+            let held = recorded.stats_index.get(name).copied();
+            assert!(
+                held.is_some(),
+                "{name} is not in the recording's stats_index"
+            );
+            assert_eq!(held.unwrap_or_default(), slot as u32, "{name}");
+        }
+        // The recording holds the whole enum, and the two members that share 41
+        // are both present: the names drive the reflection, not the values.
+        assert_eq!(recorded.stats_index.len(), 50);
+        for (name, want) in [
+            ("ViewerArraySize", 41u32),
+            ("internalLSLScriptLinesPerSecond", 41),
+            ("ArraySize", 48),
+        ] {
+            let held = recorded.stats_index.get(name).copied();
+            assert!(
+                held.is_some(),
+                "{name} is not in the recording's stats_index"
+            );
+            assert_eq!(held.unwrap_or_default(), want, "{name}");
+        }
+    }
+
     /// The pinned `MonitorModule`'s own figures (Q700), recorded by
     /// `tools/monitor-stats-oracle` at the revision [REFERENCES.md](../../../docs/REFERENCES.md)
     /// pins.
@@ -1960,6 +2035,9 @@ mod tests {
         case_count: usize,
         digest: String,
         volatile_monitors: Vec<String>,
+        /// The pin's own `StatsIndex`, reflected from the compiled enum by the
+        /// oracle. Outside `canonical`, as `registration_order` and `formats` are.
+        stats_index: std::collections::BTreeMap<String, u32>,
         registration_order: RegistrationOrder,
         formats: Vec<FormatProbe>,
         cases: Vec<Case>,
