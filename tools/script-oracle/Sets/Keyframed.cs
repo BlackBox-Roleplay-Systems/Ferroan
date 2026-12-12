@@ -9,7 +9,8 @@
 //
 // - root: the row's own cases on a nonphysical root prim — the two-frame
 //   loop, ping-pong, reverse, forward and an unknown mode; the three data
-//   kinds, an unknown one and none; a truncated option pair; a command with
+//   kinds, an unknown one and none; a zero rotation, which Normalize answers
+//   as the identity; a truncated option pair; a command with
 //   no motion to act on and an unknown command; pause, play and stop, each
 //   armed by the case before it; the empty call that stops and clears; an
 //   empty frame list with options, which builds a motion of no frames; a play
@@ -70,7 +71,9 @@
 // literals in the script, as the pin's own test builds them
 // (VehicleMassKeyframeTests.cs 142-145). The rotations are <0, 0, 2, 0> and
 // <0, 0, 1, 0>, whose normalizations are exact in binary floating point, so
-// the recorded rotation is the engine's own and not a rounding of it.
+// the recorded rotation is the engine's own and not a rounding of it, and
+// <0, 0, 0, 0>, whose normalization is the identity the pinned library
+// answers for a sum of nothing (docs/found/Q470.md carries the probe).
 // keyframed-cases.txt is the case name and the statements of each, tab
 // separated.
 
@@ -147,6 +150,12 @@ internal static partial class Program
         // two with neither, where every frame's position and rotation stay
         // null and its time reads the element the stride lands on.
         Kf("rotation_only", $"llSetKeyframedMotion({Rot2}, {DataRotation});"),
+        // A zero rotation is a four-component literal the engine holds as it
+        // is, and the pin's `rot.Normalize()` (2749) answers the identity for
+        // it: the probe recorded in docs/found/Q470.md reads 0 0 0 1 off the
+        // assembly the pin resolves for <0,0,0,0>, and this case records the
+        // engine's own answer for the call a script can actually make.
+        Kf("zero_rotation", $"llSetKeyframedMotion([<0,0,0,0>, 1.0], {DataRotation});"),
         Kf("data_both", $"llSetKeyframedMotion({Both2}, {DataBoth});"),
         Kf("data_none", $"llSetKeyframedMotion({Both2}, {DataNone});"),
         Kf("option_truncated", $"llSetKeyframedMotion({Both2}, {ModeTruncated});"),

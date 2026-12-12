@@ -61,6 +61,15 @@ default
         llSay(0, "rotation_only");
     }
 }
+// == zero_rotation ==
+default
+{
+    state_entry()
+    {
+        llSetKeyframedMotion([<0,0,0,0>, 1.0], [KFM_DATA, KFM_ROTATION]);
+        llSay(0, "zero_rotation");
+    }
+}
 // == data_both ==
 default
 {

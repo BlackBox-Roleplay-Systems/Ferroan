@@ -85,6 +85,17 @@ frame-list 0
 keyframes 2
 kf 0 pos none rot 0 0 1 0 time 1000
 kf 1 pos none rot 0 0 1 0 time 2500
+case zero_rotation
+script 412a0f96bda1c1d8e93d4fbd94d253e2ee5b61b2db0dc73a86cca869bcbed71b
+said 0 7a65726f5f726f746174696f6e
+motion set
+mode Forward
+data Rotation
+running true
+iterations 0
+frame-list 0
+keyframes 1
+kf 0 pos none rot 0 0 0 1 time 1000
 case data_both
 script 749f0d900fe74a3a035226b1d8fd182980394474118fe7276377897387e3fd6b
 said 0 646174615f626f7468

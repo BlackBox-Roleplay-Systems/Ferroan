@@ -283,28 +283,38 @@ fn milliseconds(time: f32) -> i32 {
     (time * 1000.0) as i32
 }
 
-/// `rot.Normalize()` (2751), the unit-length scaling OpenMetaverse's quaternion
+/// `rot.Normalize()` (2749), the unit-length scaling OpenMetaverse's quaternion
 /// carries: the reciprocal of the square root of the summed squares, applied to
-/// all four components. A zero-length rotation has no direction to scale, so it
-/// is left as it is rather than answered with an infinity.
+/// all four components, when the sum is strictly positive — a sum that
+/// overflowed to infinity scales every component to zero, and an infinite
+/// component then answers NaN, both as plain IEEE arithmetic does and as the
+/// probe recorded. A zero or NaN sum has no direction to scale, and the pinned
+/// library answers the identity for those rather than the input or an infinity:
+/// the probe reads `0 0 0 1` off the assembly the pin resolves for both
+/// `<0,0,0,0>` and `<0,0,nan,0>`, and `docs/found/Q470.md` carries it. The
+/// guard this replaces left a zero-length rotation as it was; the probe
+/// falsified that reading.
 fn normalize(rotation: [f32; 4]) -> [f32; 4] {
     let sum = rotation[0] * rotation[0]
         + rotation[1] * rotation[1]
         + rotation[2] * rotation[2]
         + rotation[3] * rotation[3];
-    // Not strictly positive: zero and a negative sum have no direction to
-    // scale, and a NaN sum compares as neither, so `partial_cmp`'s `None` is
-    // the same arm rather than a scale of nothing.
-    if sum.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-        return rotation;
+    // The pin's own guard shape: a sum that is not strictly positive — zero,
+    // or a NaN sum that compares false against every bound — takes the
+    // identity, and a strictly positive sum scales. A negative sum is
+    // unreachable, every term being a square. An infinite sum is strictly
+    // positive and scales by one over infinity, which is zero.
+    if sum > 0.0 {
+        let scale = 1.0 / sum.sqrt();
+        [
+            rotation[0] * scale,
+            rotation[1] * scale,
+            rotation[2] * scale,
+            rotation[3] * scale,
+        ]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
     }
-    let scale = 1.0 / sum.sqrt();
-    [
-        rotation[0] * scale,
-        rotation[1] * scale,
-        rotation[2] * scale,
-        rotation[3] * scale,
-    ]
 }
 
 #[cfg(test)]
@@ -579,10 +589,24 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_length_rotation_is_left_alone() {
-        assert_eq!(normalize([0.0; 4]), [0.0; 4]);
+    fn a_zero_length_rotation_answers_the_identity() {
+        // The pinned library's own answers, read off the assembly the pin
+        // resolves (UtopiaSkye.OpenMetaverse.Types 1.2.9, net10.0) by the
+        // probe recorded in docs/found/Q470.md: a zero sum and a NaN sum both
+        // answer the identity, and the two controls are the recorded
+        // rotations, whose scalings are exact in binary floating point.
+        assert_eq!(normalize([0.0; 4]), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(normalize([0.0, 0.0, f32::NAN, 0.0]), [0.0, 0.0, 0.0, 1.0]);
         assert_eq!(normalize([0.0, 0.0, 2.0, 0.0]), [0.0, 0.0, 1.0, 0.0]);
-        assert_eq!(normalize([0.0, 0.0, 0.0, 1.0]), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(normalize([0.0, 0.0, 1.0, 0.0]), [0.0, 0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn an_overflowed_sum_scales_to_zero() {
+        // The probe's overflow rows: a sum past the float range is infinity,
+        // one over infinity is zero, and the components scale to zero rather
+        // than answering the identity, which only a zero or NaN sum takes.
+        assert_eq!(normalize([1e30, 0.0, 0.0, 0.0]), [0.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]
