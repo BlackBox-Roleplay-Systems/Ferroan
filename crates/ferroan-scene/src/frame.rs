@@ -13965,11 +13965,15 @@ mod tests {
     fn a_sit_on_a_child_of_a_turned_linkset_names_the_root() {
         // The pin composes the child's rotation into the seat (3535) and then the
         // root's (3555). The test turns the child 45° and the root 90°, so the seat
-        // answers 135°: sin and cos of the half angles, in f32.
-        const SIN_22_5: f32 = 0.38268343;
-        const COS_22_5: f32 = 0.92387953;
-        const SIN_67_5: f32 = 0.92387953;
-        const COS_67_5: f32 = 0.38268343;
+        // answers 135°: sin and cos of the half angles, in f32. The literals carry
+        // seven significant digits, the precision `sit.rs`'s own composition test
+        // uses and far more than the assertions' 1e-5 and 1e-4 tolerances need; f32
+        // holds about seven decimal digits, so an eighth is not representable and
+        // `clippy::excessive_precision` says so.
+        const SIN_22_5: f32 = 0.382_683_4;
+        const COS_22_5: f32 = 0.923_879_5;
+        const SIN_67_5: f32 = 0.923_879_5;
+        const COS_67_5: f32 = 0.382_683_4;
         let root_uuid = Uuid::from_u128(0x7198_0031);
         let child_uuid = Uuid::from_u128(0x7198_0032);
         let owner = Uuid::from_u128(0x7198_0040);
