@@ -1683,28 +1683,13 @@ void ferroan_scene_key_refuse(uint64_t observed);
 // ── The scene argument readers (Q432c) ────────────────────────────────────
 
 // The text and integer readers are the pure path's own (`pure_string`,
-// `pure_int`): the same chunk cap and the same refusal shape. The key
-// reader takes the engine's key object as its text — `luaSL_checkuuid`
-// answers a UUID userdata's string, and the length it does not report is
-// the NUL-terminated text's own — and refuses a key past the cap on its
-// limit id before it raises. No binding carries a key argument today, and
-// this reader has no caller; note that `luaSL_checkuuid` answers a
-// compressed key's 16 binary bytes, which `strlen` truncates at the first
-// zero byte — the walk's LST_KEY arm below renders those as the canonical
-// UUID text instead, and the first binding to carry a key argument owes
-// it the same rendering (a nil or leading-zero key must not cross as the
-// empty key `(key)""` is).
-const uint8_t *scene_key(lua_State *L, int idx, size_t *len) {
-    bool compressed = false;
-    const char *text = luaSL_checkuuid(L, idx, &compressed);
-    size_t text_len = std::strlen(text);
-    if (text_len > FERROAN_SCENE_KEY_BYTES) {
-        ferroan_scene_key_refuse(text_len);
-        luaL_error(L, "scene function: argument %d is not a usable key", idx);
-    }
-    *len = text_len;
-    return reinterpret_cast<const uint8_t *>(text);
-}
+// `pure_int`): the same chunk cap and the same refusal shape. A text
+// argument is written by the trampoline itself (`args.text[slot]`), as
+// `llSetLinkRenderMaterial` does. The key reader lives below the arena and
+// the canonical UUID rendering it needs (`scene_key`, after
+// `render_uuid_text`): a key argument crosses as text like an `s` one, but
+// a compressed key's 16 binary bytes are not text and cannot be read with
+// `strlen`, so the reader renders them there rather than here.
 
 float scene_float(lua_State *L, int idx) {
     int is_number = 0;
@@ -1868,6 +1853,62 @@ void render_uuid_text(const char *uuid, char *out) {
         static_cast<uint8_t>(uuid[10]), static_cast<uint8_t>(uuid[11]),
         static_cast<uint8_t>(uuid[12]), static_cast<uint8_t>(uuid[13]),
         static_cast<uint8_t>(uuid[14]), static_cast<uint8_t>(uuid[15]));
+}
+
+// The key reader (Q496, the first binding to carry a key argument). It
+// fills the block's text slot the way `scene_vector` fills a vector slot,
+// and the slot count is the trampoline's: the markers cap the kinds at the
+// block's arrays, and the guard below is the shape's defense.
+//
+// `luaSL_checkuuid` answers the engine's key object as text and says whether
+// those bytes are its compressed 16-byte form. An uncompressed key crosses as
+// its own string, the VM's for the call — `(key)""` is that empty string, the
+// clear — and a compressed key holds 16 binary bytes that `strlen` stops at
+// the first zero, so a nil or leading-zero UUID would cross as the empty text
+// and the frame's empty-key test would take it for the clear the pin answers
+// an empty list to (`LSLSystemAPI.cs` 11422 and 11547). It crosses as its
+// canonical UUID text instead, rendered into the arena whose deque keeps the
+// address stable, exactly as the list walk's LST_KEY arm below renders one;
+// the two share `render_uuid_text`, so a key means the same text inside a
+// list and beside it.
+//
+// The cap is `script.scene-key-bytes` (docs/LIMITS.md) and is reported on its
+// limit id before the raise, as the reader it replaces did; the registry is
+// drained first, so a refusal frees the arenas this call's earlier arguments
+// built.
+void scene_key(lua_State *L, int idx, FerroanSceneArgs &args, int slot,
+               SceneArena &arena) {
+    if (slot < 0 || slot >= 4) {
+        luaL_error(L, "scene function: text slot %d is past the block", slot);
+    }
+    bool compressed = false;
+    const char *text = luaSL_checkuuid(L, idx, &compressed);
+    // 36 characters plus the NUL; `render_uuid_text`'s format always writes
+    // the 36, so the NUL always fits and the array is never read past it.
+    char rendered[37];
+    const uint8_t *crossed;
+    size_t crossed_len;
+    if (compressed) {
+        render_uuid_text(text, rendered);
+        crossed_len = 36;
+        crossed = nullptr; // set once the cap has passed
+    } else {
+        crossed = reinterpret_cast<const uint8_t *>(text);
+        crossed_len = std::strlen(text);
+    }
+    if (crossed_len > FERROAN_SCENE_KEY_BYTES) {
+        ferroan_scene_key_refuse(crossed_len);
+        scene_arena_drain();
+        luaL_error(L, "scene function: argument %d is not a usable key", idx);
+    }
+    if (compressed) {
+        size_t first = arena.texts.size();
+        arena.texts.insert(arena.texts.end(), rendered, rendered + crossed_len);
+        crossed = &arena.texts[first];
+    }
+    args.text[slot] = crossed;
+    args.text_len[slot] = crossed_len;
+    args.text_count = slot + 1;
 }
 
 size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
