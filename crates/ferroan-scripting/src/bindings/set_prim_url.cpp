@@ -12,8 +12,14 @@
 // nothing"), so the body answers the integer 0 and the trampoline pushes it.
 // That is observably the pin's silence: the call is declared void (builtins.txt
 // 450, ISystemAPI.cs 345), the engine refuses a void call's value where
-// one is needed at compile time ("May not cast none to string", logger.cc
-// 209 — Q481's compile section records the same rule), so a statement call is
+// one is needed at compile time and answers the engine's
+// "May not cast none to string", the rendering of the diagnostic
+// table's template "May not cast %s to %s" at logger.cc 209 — a
+// message Q481's own test measures by asserting the refusal
+// contains it (game_control.rs 369-374), against the pin's
+// recording of the same three cases: refused to a cast and to an
+// integer declaration, compiled to the statement form
+// (gamecontrol.txt 19-21) — so a statement call is
 // the only form a script can write, and the VM's C-call handling copies at
 // most the call site's `nresults` and clears the rest (lvmexecute.cpp
 // 1223-1252) — the pushed integer is never read. The body reads no argument:
