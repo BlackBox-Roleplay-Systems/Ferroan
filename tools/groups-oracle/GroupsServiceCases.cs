@@ -818,13 +818,23 @@ static class GroupsServiceCases
         ("invite bad op", "METHOD=INVITE&OP=NOPE&RequestingAgentID=" + Owner + "&InviteID=" + InviteWest, true),
         ("invite add without keys", "METHOD=INVITE&OP=ADD&RequestingAgentID=" + Owner + "&InviteID=" + InviteWest, true),
         // The hypergrid invitee: stored by the universal identifier, joins by
-        // it, and is ejected by the bare UUID `MemberPrincipal` resolves.
+        // it, is ejected by the bare UUID `MemberPrincipal` resolves, and
+        // withdraws the invite by the bare UUID.
         ("invite uui add", "METHOD=INVITE&OP=ADD&RequestingAgentID=" + Owner
             + "&InviteID=" + InviteUui + "&GroupID=" + East + "&RoleID=" + Land + "&AgentID=" + UuiInviteText, true),
         ("invite uui join", "METHOD=ADDAGENTTOGROUP&RequestingAgentID=" + UuiInviteText
             + "&AgentID=" + UuiInviteText + "&GroupID=" + East + "&RoleID=" + Land, true),
         ("removeagent uui by bare id", "METHOD=REMOVEAGENTFROMGROUP&RequestingAgentID=" + Owner
             + "&AgentID=" + UuiInvitee + "&GroupID=" + East, true),
+        // The withdrawal's other identity (`RemoveAgentToGroupInvite`, 607-620):
+        // the invite stands under the universal identifier and the withdrawer
+        // names the bare UUID, so only `SameInvitee`'s second disjunct (623-629)
+        // lets it through. The connector answers "true" for every OP=DELETE
+        // (797-800), so the dump is the observation: the invites row is gone
+        // under the port and stands under one that dropped the comparison —
+        // UuiInvitee holds Land and Everyone, no Invite power to fall back on.
+        ("invite uui delete by bare id", "METHOD=INVITE&OP=DELETE&RequestingAgentID=" + UuiInvitee
+            + "&InviteID=" + InviteUui, true),
         // The closed group's hypergrid invitee: the invite is stored by the
         // bare UUID and the join arrives by the universal identifier, so only
         // `FindInvitation`'s retry (GroupsService.cs 1234-1236) finds it.
