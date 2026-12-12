@@ -366,7 +366,7 @@ fn parse_bool(text: &str) -> Result<bool, ParseFailure> {
 /// length of the text, and no separator can fall inside a surrogate pair, so a
 /// pair adds the same one to a token index and to the length and the two walks
 /// reach the same verdict. `fixtures/offlineim/parsers.json` records the pinned
-/// verdict for each of the twenty-one positions the port claims.
+/// verdict for each of the thirty-four positions the port claims.
 fn parse_position(text: &str) -> Option<(f32, f32, f32)> {
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len();
@@ -773,9 +773,11 @@ const POSITION_AXES: [&str; 3] = ["X", "Y", "Z"];
 ///
 /// Both halves are recorded, and the second was the wrong way round until the
 /// recording was widened. `fixtures/offlineim/parsers.json` `nested` holds
-/// fourteen documents, its last two being the doubled ones:
-/// `<message>first</message><message>second</message>` reads `first`, and
-/// `<Position><X>1</X><X>2</X><Y>0</Y><Z>0</Z></Position>` reads `<1, 0, 0>`.
+/// sixteen documents: the doubled ones read `<message>first</message>` over
+/// `<message>second</message>` as `first`, and
+/// `<Position><X>1</X><X>2</X><Y>0</Y><Z>0</Z></Position>` as `<1, 0, 0>`; the
+/// last two are the namespaced pair, skipped with their subtrees as elements
+/// the serializer has no member for.
 /// The depth three arm below used to assign every axis it met, so a doubled
 /// `<X>` landed on the second; the depth two rule was carried over from
 /// `auth/authorize.rs`, which states it for Pin8's authorization request and
