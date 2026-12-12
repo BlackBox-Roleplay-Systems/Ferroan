@@ -566,9 +566,15 @@ impl GridClient {
 fn parse_range_row(map: &FieldMap) -> Option<MapBlockRow> {
     match map.get("uuid") {
         // `new UUID((string)kvp["uuid"])` (328-329): a malformed id throws.
+        // The acceptance is the constructor's and not `Uuid::parse_str`'s: the
+        // constructor reads a leading id out of a longer text and refuses a
+        // braced or `urn:uuid:` cell outright, where `parse_str` reads both
+        // (IGridService.cs 329; the probe behind `omv_uuid_ctor` records the
+        // two apart over 78 spellings). A cell the pin throws on empties the
+        // whole range through the connector's catch, so this refuses it too.
         None => {}
         Some(Field::Str(text)) => {
-            Uuid::parse_str(text).ok()?;
+            ferroan_services::groups::omv_uuid_ctor(text).ok()?;
         }
         _ => return None,
     }
@@ -609,11 +615,13 @@ fn parse_range_row(map: &FieldMap) -> Option<MapBlockRow> {
         _ => return None,
     }
     // `new UUID(kvp["owner_uuid"].ToString())` (396-397): the throw the
-    // `uuid` key makes on the same malformed id, refused the same way.
+    // `uuid` key makes on the same malformed id, refused the same way, and by
+    // the same constructor acceptance the braced and `urn:uuid:` spellings
+    // refuse here as they do there.
     match map.get("owner_uuid") {
         None => {}
         Some(Field::Str(text)) => {
-            Uuid::parse_str(text).ok()?;
+            ferroan_services::groups::omv_uuid_ctor(text).ok()?;
         }
         _ => return None,
     }
@@ -630,10 +638,16 @@ fn parse_range_row(map: &FieldMap) -> Option<MapBlockRow> {
     })
 }
 
-/// One map image key. A missing or malformed id is the zero uuid.
+/// One map image key. A missing or malformed id is the zero uuid: the pin
+/// reads both through `UUID.TryParse` (IGridService.cs 388, 391), which
+/// leaves the field at zero on any cell it refuses rather than reading an id
+/// out of it. A braced or `urn:uuid:` spelling is one it refuses and
+/// `Uuid::parse_str` does not, so a cell the pin leaves at zero would
+/// otherwise be copied into the block's map-image id.
+/// [`ferroan_scene::omv_uuid`] is the pin's acceptance.
 fn image(map: &FieldMap, key: &str) -> Uuid {
     match map.get(key) {
-        Some(Field::Str(text)) => Uuid::parse_str(text).unwrap_or_default(),
+        Some(Field::Str(text)) => ferroan_scene::omv_uuid(text),
         _ => Uuid::nil(),
     }
 }
@@ -1900,12 +1914,18 @@ mod tests {
     /// `sizeY`, and `IGridService.cs` 342-345 assigns `RegionSizeX` in that
     /// `else`, so a 512-wide row without a `sizeY` reads back 256 x 0 and the
     /// same row with one reads back 512 x 256; the pair is what tells the
-    /// overwrite apart from a plain default. Eight key sets throw in the
+    /// overwrite apart from a plain default. Ten key sets throw in the
     /// constructor and a throw empties the whole range: four malformed cells,
     /// two carrying a leading U+00A0 that `Convert.ToInt32` and
     /// `Convert.ToByte` refuse because they trim the five ASCII whitespace code
-    /// points and no more, and the two keys the block copy never carries — a
-    /// malformed `flags` cell and a malformed `owner_uuid`.
+    /// points and no more, the two keys the block copy never carries — a
+    /// malformed `flags` cell and a malformed `owner_uuid` — and the braced
+    /// `uuid` and `owner_uuid` cells, which `new UUID(string)` (329, 397)
+    /// refuses where a parser reading the braced form accepts. The braced
+    /// `regionMapTexture` and `urn:uuid:` `parcelMapTexture` rows are the other
+    /// half and do not throw: `UUID.TryParse` (388, 391) leaves the image at
+    /// zero, so a reader that took either spelling would copy an id the pin
+    /// never read into the block's map-image field.
     #[test]
     fn a_recorded_key_set_reads_the_row_the_pin_read() {
         let fixture: serde_json::Value =
@@ -1956,8 +1976,8 @@ mod tests {
             );
             read += 1;
         }
-        assert!(read >= 19, "only {read} key sets read");
-        assert_eq!(refused, 8, "the key sets the constructor throws on");
+        assert!(read >= 21, "only {read} key sets read");
+        assert_eq!(refused, 10, "the key sets the constructor throws on");
     }
 
     #[tokio::test]

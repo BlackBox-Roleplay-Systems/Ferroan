@@ -147,6 +147,27 @@ rows.Add(RowFromPairs(module, "bad-flags", With("flags", "wide"),
     "Convert.ToInt32 throws on a non-numeric flags cell (357-358)."));
 rows.Add(RowFromPairs(module, "bad-owner", With("owner_uuid", "not-a-uuid"),
     "new UUID(ToString()) throws on a malformed owner_uuid (396-397)."));
+// The two id readers accept less than a general UUID parser does, and they
+// accept different things. `new UUID(string)` (329, 397) reads a leading id out
+// of a longer text and refuses a braced or `urn:uuid:` cell outright;
+// `UUID.TryParse` (388, 391) refuses the same two spellings and leaves its out
+// parameter at zero. A port that reads either key with a parser accepting the
+// braced and urn forms therefore disagrees with the pin on both sides of the
+// same reply: it copies an image id the pin left at zero, and it reads a row the
+// pin threw on and emptied the range for. Each spelling is recorded against the
+// key that reads it, so both directions are pinned.
+rows.Add(RowFromPairs(module, "braced-texture",
+    With("regionMapTexture", "{11111111-2222-3333-4444-555555555555}"),
+    "UUID.TryParse (388) refuses a braced id and leaves TerrainImage at zero; the row still reads."));
+rows.Add(RowFromPairs(module, "urn-texture",
+    With("parcelMapTexture", "urn:uuid:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+    "UUID.TryParse (391) refuses a urn:uuid: cell and leaves ParcelImage at zero; the row still reads."));
+rows.Add(RowFromPairs(module, "braced-uuid",
+    With("uuid", "{dddddddd-dddd-dddd-dddd-dddddddddddd}"),
+    "new UUID(string) (329) refuses the braced spelling of the row's own id and throws, so the catch empties the range."));
+rows.Add(RowFromPairs(module, "braced-owner",
+    With("owner_uuid", "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}"),
+    "new UUID(ToString()) (397) refuses a braced owner_uuid and throws the same way."));
 rows.Add(RowFromPairs(module, "lenient-serverHttpPort", With("serverHttpPort", "abc"),
     "UInt32.TryParse (377-383) leaves the port at 0 instead of throwing."));
 rows.Add(RowFromPairs(module, "no-name", Remove("regionName"),

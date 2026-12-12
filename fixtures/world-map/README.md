@@ -21,7 +21,7 @@ Three pinned methods run, and nothing else decides a value:
 flags every row is copied for: the two the reply distinguishes, the two above
 the single-cell bit, the mask itself and a value past it.
 
-`rows` — 28 grid regions. Each carries the object the oracle built, the keys
+`rows` — 32 grid regions. Each carries the object the oracle built, the keys
 `ToKeyValuePairs` (IGridService.cs 411-439) wrote for it, the region the pin
 read back out of those keys with its own dictionary constructor (326-409), and
 the block each of those two makes for every flag. The round trip is kept so a
@@ -61,6 +61,18 @@ field the copy reads cannot be mistaken for a field the port invented.
   `Convert.ToInt32` (357-358) and `owner_uuid` through `new UUID(ToString())`
   (396-397). A malformed cell in either throws exactly like `bad-uuid` does,
   and the connector's catch empties the whole range.
+- `braced-texture`, `urn-texture`, `braced-uuid` and `braced-owner` — the two id
+  readers accept less than a general UUID parser does, and these four are what
+  tells them apart from a parser that reads the braced and `urn:uuid:` forms.
+  `new UUID(string)` refuses a braced id and throws `FormatException`, so
+  `braced-uuid` — the base row's own id between braces — and `braced-owner` are
+  throws like the two above and empty the whole range. `UUID.TryParse` refuses
+  the same two spellings without throwing and leaves its `out` parameter at
+  zero: `braced-texture` reads back with `terrain_image` `00000000-0000-0000-0000-000000000000`
+  and `urn-texture` with `parcel_image` the same, each row otherwise reading
+  whole. A parser that took either spelling would copy `11111111-…` and
+  `aaaaaaaa-…` into the block's map-image id, which the pin never read, and
+  would answer a range the pin emptied.
 - `lenient-serverHttpPort` — what does not throw: `serverPort` and
   `serverHttpPort` go through `TryParse` (370-383), so a cell they refuse
   leaves the port at 0 and the row reads. A port may ignore those keys; it may

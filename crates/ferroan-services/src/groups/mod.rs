@@ -64,7 +64,7 @@ pub use http::{GroupsHttp, QUERY_BYTES, REQUEST_BYTES};
 pub use model::{
     BATCH_SIZE, BanData, DEFAULT_REALM, GroupData, InvitationData, MembershipData, NoticeData,
     OLD_ROWS_SECONDS, PrincipalData, RoleData, RoleMembershipData, TABLES, Table, escape_like,
-    omv_uuid, omv_uuid_parsed, search_pattern,
+    omv_uuid, omv_uuid_ctor, omv_uuid_parsed, search_pattern,
 };
 pub use open::{CONNECTOR, GroupsOpenError, SECTION};
 pub use postgres::PgGroupsStore;
