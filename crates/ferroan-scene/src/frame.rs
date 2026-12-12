@@ -3938,9 +3938,22 @@ fn apply(post: Inbound, scene: &mut Scene) {
             }
         }
         Inbound::Agent { agent, update } => {
-            let applied = presences
+            let applied = scene
+                .presences
                 .get_mut(&agent)
                 .map(|avatar| avatar.body.apply(&update, &mut avatar.pose));
+            // `HandleAgentUpdate` (2831-2843): the STAND_UP control runs the
+            // pin's full `StandUp`, which releases the object seat and its
+            // claim and broadcasts the corrected block (3420-3426). The body's
+            // CONTROL_STAND_UP branch clears only the body's flags, so a
+            // stand-up that left the seat reference bound is reconciled here —
+            // after `apply`, whose drop and movement-significance gates decide
+            // whether the branch ran at all. A ground sitter, a dropped
+            // update and a standing avatar all match the seat state, and the
+            // reconciliation does nothing for them.
+            if update.control_flags & crate::motion::CONTROL_STAND_UP != 0 {
+                scene.release_object_seat_after_stand(agent);
+            }
             // `HandleAgentUpdate` (2842–2843) checks when only the movement
             // half was kept, and `HandleAgentCameraUpdate` (3053–3054) when
             // the camera half was: `NeedsCameraCollision` is set on both
@@ -4461,17 +4474,31 @@ fn answer(
         } => {
             let position = place_teleport(map, &request);
             let look_at = flatten_look(request.look_at);
-            let avatar = presences
-                .entry(agent)
-                .or_insert_with(|| Avatar::new(agent, fresh(position, culling_on), fly_slow));
             let mut flags = request.flags;
-            if avatar.body.flying() {
+            if let Some(avatar) = scene.presences.get(&agent)
+                && avatar.body.flying()
+            {
                 flags |= TELEPORT_IS_FLYING;
             }
-            // `TeleportWithMomentum` stands a sitter up first (`StandUp(false)`).
-            if avatar.body.is_sitting() {
-                avatar.body.stand_up();
+            // `TeleportWithMomentum` stands a sitter up first (`StandUp(false)`,
+            // `ScenePresence.cs` 1877-1878), and the pin's `StandUp` releases
+            // the object seat and its claim and broadcasts the corrected block
+            // (3420-3426). A bare `Body::stand_up` clears only the body's
+            // flags, leaving `full_of` the dead parent and the group-relative
+            // offset while the claim still bound the part, so the teleport
+            // rides the same helper the re-sit path uses. The broadcast lands
+            // before the landing position, as the pin's does.
+            if scene
+                .presences
+                .get(&agent)
+                .is_some_and(|avatar| avatar.body.is_sitting())
+            {
+                scene.clear_seat(agent);
             }
+            let avatar = scene
+                .presences
+                .entry(agent)
+                .or_insert_with(|| Avatar::new(agent, fresh(position, culling_on), fly_slow));
             avatar.pose.position = position;
             avatar
                 .body
@@ -7157,10 +7184,10 @@ impl Scene {
         self.count_agent_updates(count);
     }
 
-    /// Releases an object seat or a ground sit so a re-sit or a stand starts
-    /// fresh. The stand pose (`StandUp` 3334-3430) is Q199; this drops the
-    /// claim, the parent and the body's sit flags and leaves the avatar at its
-    /// current world position.
+    /// Releases an object seat or a ground sit so a re-sit, a teleport or a
+    /// stand-up control starts fresh. The stand pose (`StandUp` 3334-3430) is
+    /// Q199; this drops the claim, the parent and the body's sit flags and
+    /// leaves the avatar at its current world position.
     ///
     /// An object sitter's stand-up ends with the pin's
     /// `SendAvatarDataToAllAgents()` (`StandUp` 3426): the corrected block —
@@ -7191,6 +7218,39 @@ impl Scene {
         if seated_part.is_some() {
             self.send_avatar_data_to_all(agent);
         }
+    }
+
+    /// Releases the seat reference and the claim a stand-up the body ran on
+    /// its own left behind — the `CONTROL_STAND_UP` control, which the pin's
+    /// `HandleAgentUpdate` (2831-2843) answers with the full `StandUp`:
+    /// `RemoveSittingAvatar` (3420-3423) releases the part and
+    /// `SendAvatarDataToAllAgents()` (3426) sends the corrected block. The
+    /// body's flags are already clear when this runs, so this only drops the
+    /// seat and the claim and sends the block; a body that never stood — a
+    /// dropped or movement-quiet update, which `Body::apply` answers without
+    /// reaching the stand-up branch — still matches the seat state, and
+    /// nothing runs.
+    fn release_object_seat_after_stand(&mut self, agent: Uuid) {
+        let seated_part = self
+            .presences
+            .get(&agent)
+            .and_then(|avatar| avatar.seat.as_ref())
+            .map(|seat| seat.part);
+        let Some(part) = seated_part else {
+            return;
+        };
+        if self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.body.is_sitting())
+        {
+            return;
+        }
+        self.sit_claims.remove(&part);
+        if let Some(avatar) = self.presences.get_mut(&agent) {
+            avatar.seat = None;
+        }
+        self.send_avatar_data_to_all(agent);
     }
 
     /// A part's world position against its linkset root: the root's group
@@ -15155,6 +15215,217 @@ mod tests {
             "the refused re-sit released the first claim"
         );
         assert!(!scene.sit_claims.contains_key(&second_uuid));
+    }
+
+    /// Q198a review round: a teleport stands an object sitter up through the
+    /// helper, as the pin's `TeleportWithMomentum` does (`StandUp(false)`,
+    /// `ScenePresence.cs` 1877-1878): the seat reference and the claim leave
+    /// with the stand-up, and the corrected block — parent 0, the position the
+    /// sitter stood up at — reaches every open viewer before the landing
+    /// position, as the pin's `StandUp` broadcast (3426) does. A bare
+    /// `Body::stand_up` would clear only the body's flags and leave `full_of`
+    /// the dead parent and the group-relative offset while the claim still
+    /// bound the part.
+    #[test]
+    fn a_teleport_of_an_object_sitter_releases_the_seat_and_claim() {
+        let seat_uuid = Uuid::from_u128(0x7198_0053);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7242);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the sit answers and seats");
+        assert!(scene.sit_claims.contains_key(&seat_uuid));
+
+        // The teleport: the sitter stands up first, at the seat's world
+        // position, and the landing follows.
+        let stood_at = scene.presences[&agent].pose.position;
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::Teleport {
+                agent,
+                request: local([200.0, 200.0, 200.0], [1.0, 0.0, 0.0]),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let teleported = stored.blocking_wait().unwrap();
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert!(avatar.seat.is_none(), "the teleport released the seat");
+        assert!(
+            !avatar.body.is_sitting(),
+            "the teleport stood the sitter up"
+        );
+        assert!(
+            !scene.sit_claims.contains_key(&seat_uuid),
+            "the teleport released the claim"
+        );
+        for (value, expected) in teleported.pose.position.iter().zip([200.0, 200.0, 200.0]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the teleport lands at {value}, expected {expected}"
+            );
+        }
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let fulls: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fulls.len(),
+            1,
+            "the stand-up's corrected block only, got {:?}",
+            packets
+        );
+        assert_eq!(
+            fulls[0].parent, 0,
+            "the teleport stand-up releases the parent"
+        );
+        for (value, expected) in fulls[0].position.iter().zip(stood_at) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the corrected block carries the stood-up position {value}, not the landing, expected {expected}"
+            );
+        }
+    }
+
+    /// Q198a review round: the STAND_UP control on an object sitter runs the
+    /// pin's full `StandUp` (`HandleAgentUpdate` 2831-2843): the seat
+    /// reference and the claim leave, and the corrected block — parent 0 —
+    /// reaches every open viewer. The body's own CONTROL_STAND_UP branch
+    /// clears only the body's flags; the frame reconciles the seat state after
+    /// `apply`, whose gates decide whether the branch ran at all.
+    #[test]
+    fn a_stand_up_control_on_an_object_sitter_releases_the_seat_and_claim() {
+        let seat_uuid = Uuid::from_u128(0x7198_0054);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7243);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the sit answers and seats");
+        assert!(scene.sit_claims.contains_key(&seat_uuid));
+
+        // The stand-up control.
+        apply(
+            Inbound::Agent {
+                agent,
+                update: walking_update(2_000, 1, crate::motion::CONTROL_STAND_UP),
+            },
+            &mut scene,
+        );
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert!(!avatar.body.is_sitting(), "the control stood the sitter up");
+        assert!(avatar.seat.is_none(), "the control released the seat");
+        assert!(
+            !scene.sit_claims.contains_key(&seat_uuid),
+            "the control released the claim"
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let fulls: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fulls.len(),
+            1,
+            "the stand-up's corrected block only, got {:?}",
+            packets
+        );
+        assert_eq!(
+            fulls[0].parent, 0,
+            "the control stand-up releases the parent"
+        );
     }
 
     /// Q198a: a claim whose owner departed does not bind the next sitter. The
