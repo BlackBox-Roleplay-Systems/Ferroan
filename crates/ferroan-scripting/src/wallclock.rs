@@ -90,11 +90,17 @@ pub fn lookup_zone(id: &str) -> ZoneLookup {
 }
 
 /// One wall-clock reading: Unix seconds and the sub-second nanoseconds,
-/// the pair every answer below is computed from. The pin reads
-/// `DateTime.UtcNow` per call; a Ferroan answer reads its instant once and
-/// derives all five from it, so one call's five getters agree with each
-/// other exactly — the pin's five reads can straddle a tick, and the
-/// recording's cross-checks allow the second either way.
+/// the pair every answer below is computed from. Each Ferroan call reads
+/// one instant — the frame's `wall_now()` takes the verification cell's
+/// injected instant, else the host clock — and derives that call's answer
+/// from the single reading, so no call mixes two instants: the pin's
+/// `llGetAndResetTime` reads the clock twice, the elapsed and the reset
+/// (`LSLSystemAPI.cs` 1939-1944), and Ferroan's one step takes both at one
+/// reading. Across the calls of one event the getters read the host clock
+/// per call, as the pin's `DateTime.UtcNow` reads are, and can straddle a
+/// tick; the recording's cross-checks allow the second either way, and the
+/// replay's injected instant is what makes all of its lines answer the one
+/// moment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WallNow {
     /// Unix seconds (UTC).
