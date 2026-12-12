@@ -13951,6 +13951,179 @@ mod tests {
         );
     }
 
+    /// Q198a self-review: the linkset root first is a production assumption no
+    /// single-part sit test exercises. A viewer sits on the CHILD of a
+    /// two-part linkset whose root is turned 90° in yaw, so `SendSitResponse`
+    /// (3483-3565) has to name the group root and not the part clicked
+    /// (`part.ParentGroup.UUID`, 3557), turn the seat through the child's own
+    /// rotation and add its offset (3535-3541), take the root's camera offsets
+    /// when the child's are both zero (3540-3543) and finish with the root's
+    /// rotation (3555). The root-first read is `live_group_parts`'s own guard —
+    /// the parts must start at the root — and the seated block's parent is the
+    /// root's local id, not the clicked part's.
+    #[test]
+    fn a_sit_on_a_child_of_a_turned_linkset_names_the_root() {
+        // The pin composes the child's rotation into the seat (3535) and then the
+        // root's (3555). The test turns the child 45° and the root 90°, so the seat
+        // answers 135°: sin and cos of the half angles, in f32.
+        const SIN_22_5: f32 = 0.38268343;
+        const COS_22_5: f32 = 0.92387953;
+        const SIN_67_5: f32 = 0.92387953;
+        const COS_67_5: f32 = 0.38268343;
+        let root_uuid = Uuid::from_u128(0x7198_0031);
+        let child_uuid = Uuid::from_u128(0x7198_0032);
+        let owner = Uuid::from_u128(0x7198_0040);
+        let mut root = crate::xml::blank_part();
+        root.uuid = root_uuid;
+        root.name = "Root".to_owned();
+        root.owner_id = owner;
+        root.group_position = [128.0, 128.0, 25.0];
+        root.shape.pcode = 9;
+        root.shape.scale = [1.0, 1.0, 1.0];
+        root.link_num = 1;
+        // 90° yaw: the root's turn has to reach the response's rotation.
+        root.rotation = [
+            0.0,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ];
+        root.camera_at = [1.0, 2.0, 3.0];
+        root.camera_eye = [4.0, 5.0, 6.0];
+        // The root carries no sit target, so only the child can be sat on.
+        root.sit_target_active = false;
+
+        let mut child = crate::xml::blank_part();
+        child.uuid = child_uuid;
+        child.name = "Child".to_owned();
+        child.owner_id = owner;
+        child.link_num = 2;
+        // One metre east of the root, as `OffsetPosition` reads it.
+        child.offset = [1.0, 0.0, 0.0];
+        // 45° yaw, so the child's own turn is load-bearing too: 3535 turns the
+        // target through it and 3555 finishes with the root's, giving 135°.
+        child.rotation = [0.0, 0.0, SIN_22_5, COS_22_5];
+        child.shape.pcode = 9;
+        child.shape.scale = [1.0, 1.0, 1.0];
+        // An explicit sit target one metre above the child's own centre,
+        // identity orientation, no range limit.
+        child.sit_target_position = [0.0, 0.0, 1.0];
+        child.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        child.sit_target_active = true;
+        child.sit_active_range = 0.0;
+
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root, child],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7230);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let root_local = scene.objects.root_of_uuid(root_uuid).unwrap();
+        let child_local = scene.objects.local_id_of_uuid(child_uuid).unwrap();
+        assert_ne!(root_local, child_local, "the two parts are distinct");
+        // The arrival's packets are not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        // The viewer clicks the child, not the root.
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: child_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the sit response, got {:?}", packets[0]);
+        };
+        // 3557: the seated object is the group's uuid, the root's — never the
+        // part the viewer clicked.
+        assert_eq!(response.sit_object.id, root_uuid);
+        assert_ne!(response.sit_object.id, child_uuid);
+        assert!(response.sit_transform.auto_pilot);
+        // 3535-3541: the child's identity rotation turns the target's up axis
+        // into itself and its own offset adds, so the seat is one metre east
+        // and one metre up.
+        for (value, expected) in response
+            .sit_transform
+            .sit_position
+            .to_array()
+            .iter()
+            .zip([1.0, 0.0, 1.0])
+        {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "seat offset {value}, expected {expected}"
+            );
+        }
+        // 3535 turns the seat through the child's 45° yaw and 3555 finishes
+        // with the root's 90°, so the answer is a 135° yaw: the two Z components
+        // of that quaternion, the same rule `sit.rs`'s
+        // `a_child_seat_composes_through_the_part_and_the_root` pins for 45° +
+        // 45°. Neither rotation dropped, and neither the identity the clicked
+        // part carries alone, gives it.
+        for (value, expected) in response
+            .sit_transform
+            .sit_rotation
+            .to_array()
+            .iter()
+            .zip([0.0, 0.0, SIN_67_5, COS_67_5])
+        {
+            assert!(
+                (value - expected).abs() < 1.0e-5,
+                "seat rotation {value}, expected {expected}"
+            );
+        }
+        // 3540-3543: the child's camera offsets are both zero, so the root's
+        // are the answer.
+        assert_eq!(
+            response.sit_transform.camera_at_offset.to_array(),
+            [1.0, 2.0, 3.0]
+        );
+        assert_eq!(
+            response.sit_transform.camera_eye_offset.to_array(),
+            [4.0, 5.0, 6.0]
+        );
+        assert!(!response.sit_transform.force_mouselook);
+
+        // The seated block's parent is the linkset root, not the clicked part.
+        let AvatarPacket::Full(full) = &packets[1] else {
+            panic!("expected the seated block, got {:?}", packets[1]);
+        };
+        assert_eq!(full.parent, root_local);
+        assert_ne!(full.parent, child_local);
+
+        // The seat names the root as its parent and the claim binds to the part
+        // that was clicked.
+        let avatar = scene.presences.get(&agent).unwrap();
+        let seat = avatar.seat.as_ref().expect("the avatar is seated");
+        assert_eq!(seat.part, child_uuid);
+        assert_eq!(seat.root_local, root_local);
+        assert!(scene.sit_claims.contains_key(&child_uuid));
+    }
+
     /// Q198a first-pass fix: a region that installs `LegacySitOffsets = false`
     /// gets the pin's non-legacy seat lift — the avatar's height times 0.02638
     /// added along the target's up axis (`ScenePresence.cs` 3868-3897) — where
