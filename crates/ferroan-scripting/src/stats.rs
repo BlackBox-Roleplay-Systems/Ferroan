@@ -314,6 +314,34 @@ impl RegionReport {
     }
 }
 
+/// The reporter's published array: [`RegionReport::viewer_stats`] with the
+/// script account's three slots filled, in [`StatsIndex`] order.
+///
+/// This is the array the pin's reporter publishes at the end of
+/// `statsHeartBeat` — `lastReportedSimStats = newvalues`
+/// (`SimStatsReporter.cs` 403 at Pin10 `7dbaf74dd6`) — and the one
+/// `llGetSimStats` indexes (`LSLSystemAPI.cs` 16966). `SendSimStats` reads the
+/// same forty-one values, so the packet and the script answer come from one
+/// array; only the packet rescales
+/// [`VIEWER_SLOT_UNACKED_BYTES`] to kilobytes.
+///
+/// The pin's array grows from [`StatsIndex::ViewerArraySize`] (41) entries
+/// before the first beat to `StatsIndex::ArraySize` (48) after it, the extra
+/// seven being the reporter's internal stats (`SimStats.cs` 150-160) no
+/// viewer stat reads. Ferroan's report carries the forty-one viewer slots
+/// alone, so a code at or past 41 answers the out-of-range zero here exactly
+/// as it answers before the pin's first beat (`docs/found/Q459.md`).
+pub fn reported_viewer_stats(
+    region: &RegionReport,
+    wire: &ScriptWire,
+) -> [f32; VIEWER_STAT_IDS.len()] {
+    let mut values = region.viewer_stats;
+    values[VIEWER_SLOT_ACTIVE_SCRIPTS as usize] = wire.active_scripts;
+    values[VIEWER_SLOT_SCRIPT_EPS as usize] = wire.script_eps;
+    values[VIEWER_SLOT_SCRIPT_MS as usize] = wire.script_ms;
+    values
+}
+
 /// The `SimStats` body `SendSimStats` writes, before the circuit stamps a sequence.
 ///
 /// Slot [`VIEWER_SLOT_UNACKED_BYTES`] goes out as kilobytes and the other forty
@@ -323,10 +351,7 @@ pub fn sim_stats_message(
     region: &RegionReport,
     wire: &ScriptWire,
 ) -> ferroan_protocol::msgs::SimStats {
-    let mut values = region.viewer_stats;
-    values[VIEWER_SLOT_ACTIVE_SCRIPTS as usize] = wire.active_scripts;
-    values[VIEWER_SLOT_SCRIPT_EPS as usize] = wire.script_eps;
-    values[VIEWER_SLOT_SCRIPT_MS as usize] = wire.script_ms;
+    let values = reported_viewer_stats(region, wire);
     let stat = VIEWER_STAT_IDS
         .iter()
         .zip(values)
