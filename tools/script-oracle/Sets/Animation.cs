@@ -103,26 +103,27 @@ internal static partial class Program
     // the pin's own constants (SlConst.cs 215 and 221), not copies of their
     // values. The counts are the script's fixed cases plus its list dumps:
     // eleven says (the two read cases, the eight override reads and done),
-    // six dump headers, and one line per list entry — the
-    // silent sections' six lists all hold the default alone, so twenty-three
-    // says, and the two granted sections hold the started animations too, so
-    // twenty-seven. The shouts: the override trio's refusal texts — eight
+    // seven dump headers — the six list dumps and the entry-type probe
+    // dump — and one line per list entry: the probe's ten fixed texts in
+    // every section, the silent sections' six lists all holding the default
+    // alone, so thirty-four says, and the two granted sections holding the
+    // started animations too, so thirty-eight. The shouts: the override trio's refusal texts — eight
     // gets, eight sets and two resets — wherever the gate refuses them, the
     // two starts' "Could not find animation" where the gate passed but the
     // name resolved to nothing, and the set's not-found refusal where the
     // trio runs but the name resolves to nothing.
     private static readonly (string Name, UUID Granter, int Mask, int Said, int Errors)[] AnimationSections =
     {
-        ("fresh", UUID.Zero, 0, 23, 0),
-        ("mask-no-granter", UUID.Zero, SlConst.PERMISSION_TRIGGER_ANIMATION, 23, 0),
-        ("noted", AnimGranter, 0, 23, 18),
-        ("trigger", AnimGranter, SlConst.PERMISSION_TRIGGER_ANIMATION, 27, 20),
-        ("override", AnimGranter, SlConst.PERMISSION_OVERRIDE_ANIMATIONS, 23, 1),
+        ("fresh", UUID.Zero, 0, 34, 0),
+        ("mask-no-granter", UUID.Zero, SlConst.PERMISSION_TRIGGER_ANIMATION, 34, 0),
+        ("noted", AnimGranter, 0, 34, 18),
+        ("trigger", AnimGranter, SlConst.PERMISSION_TRIGGER_ANIMATION, 38, 20),
+        ("override", AnimGranter, SlConst.PERMISSION_OVERRIDE_ANIMATIONS, 34, 1),
         (
             "granted",
             AnimGranter,
             SlConst.PERMISSION_TRIGGER_ANIMATION | SlConst.PERMISSION_OVERRIDE_ANIMATIONS,
-            27,
+            38,
             3
         ),
     };
@@ -190,6 +191,16 @@ internal static partial class Program
             sb.Append("        llSay(0, \"anim0k \" + llGetAnimation((key)\"").Append(AnimGranter).Append("\"));\n");
             sb.Append("        dump(llGetAnimationList((key)\"").Append(AnimGranter).Append("\"), \"list0k\");\n");
             sb.Append("\n");
+            sb.Append("        // The entry-type acceptance table: the ten fixed texts below run\n");
+            sb.Append("        // through the same dump, so the pin's UUID.TryParse acceptance\n");
+            sb.Append("        // is recorded entry by entry - leading spaces skipped, at least\n");
+            sb.Append("        // 32 characters, the dashed form at 36 with its dashes at 8,\n");
+            sb.Append("        // 13, 18 and 23 and spaces tolerated only past 35, the undashed\n");
+            sb.Append("        // form of 32 hex digits, every digit a hex nibble in either\n");
+            sb.Append("        // case (UUID.cs 865-885 and 1006-1012). The animation lists\n");
+            sb.Append("        // exercise the accepted baseline alone; a sniff accepting too\n");
+            sb.Append("        // much or too little diverges on these ten.\n");
+            sb.Append("        dump([\"b68a3d7c-de9e-fc87-eec8-543d787e5b0d\", \"B68A3D7C-DE9E-FC87-EEC8-543D787E5B0D\", \"b68a3d7cde9efc87eec8543d787e5b0d\", \" b68a3d7c-de9e-fc87-eec8-543d787e5b0d\", \"b68a3d7c-de9e-fc87-eec8-543d787e5b0d \", \"b68a3d7c-de9e-fc87-eec8-543d787e5b0\", \"b68a3d7c-de9effc87-eec8-543d787e5b0d\", \"g68a3d7c-de9e-fc87-eec8-543d787e5b0d\", \"b68a3d7c de9e-fc87-eec8-543d787e5b0d\", \"\"], \"probe\");\n");
             sb.Append("        // The start forms: the built-in by its UUID text FIRST, while the\n");
             sb.Append("        // set does not hold it yet, so the list below tells a resolver with\n");
             sb.Append("        // the text arm from one without; then the same built-in by name (the\n");

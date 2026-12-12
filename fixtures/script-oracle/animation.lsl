@@ -48,6 +48,16 @@ default
         llSay(0, "anim0k " + llGetAnimation((key)"00000000-0000-0000-0000-000047600002"));
         dump(llGetAnimationList((key)"00000000-0000-0000-0000-000047600002"), "list0k");
 
+        // The entry-type acceptance table: the ten fixed texts below run
+        // through the same dump, so the pin's UUID.TryParse acceptance
+        // is recorded entry by entry - leading spaces skipped, at least
+        // 32 characters, the dashed form at 36 with its dashes at 8,
+        // 13, 18 and 23 and spaces tolerated only past 35, the undashed
+        // form of 32 hex digits, every digit a hex nibble in either
+        // case (UUID.cs 865-885 and 1006-1012). The animation lists
+        // exercise the accepted baseline alone; a sniff accepting too
+        // much or too little diverges on these ten.
+        dump(["b68a3d7c-de9e-fc87-eec8-543d787e5b0d", "B68A3D7C-DE9E-FC87-EEC8-543D787E5B0D", "b68a3d7cde9efc87eec8543d787e5b0d", " b68a3d7c-de9e-fc87-eec8-543d787e5b0d", "b68a3d7c-de9e-fc87-eec8-543d787e5b0d ", "b68a3d7c-de9e-fc87-eec8-543d787e5b0", "b68a3d7c-de9effc87-eec8-543d787e5b0d", "g68a3d7c-de9e-fc87-eec8-543d787e5b0d", "b68a3d7c de9e-fc87-eec8-543d787e5b0d", ""], "probe");
         // The start forms: the built-in by its UUID text FIRST, while the
         // set does not hold it yet, so the list below tells a resolver with
         // the text arm from one without; then the same built-in by name (the

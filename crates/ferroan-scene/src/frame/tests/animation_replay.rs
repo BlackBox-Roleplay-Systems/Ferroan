@@ -92,12 +92,14 @@ const ANIM_SECTIONS: [&str; 6] = [
 
 /// The channel-0 say counts each section's run must hold: the script's
 /// eleven fixed says (the two reads, the two key-form reads, the eight
-/// override reads and done), six dump headers, and one line per list entry.
-/// The silent four's six lists all hold the default alone — twenty-three;
-/// the two granted sections' hold the started animations too (list1 two,
-/// list2 four) — twenty-seven. The recorder asserts the same counts at
-/// record time; these pin the recording's own shape here.
-const ANIM_SAYS: [usize; 6] = [23, 23, 23, 27, 23, 27];
+/// override reads and done), seven dump headers — the six list dumps and
+/// the entry-type probe dump — and one line per list entry: the probe's
+/// ten fixed texts in every section, the silent four's six lists all
+/// holding the default alone — thirty-four; the two granted sections' hold
+/// the started animations too (list1 two, list2 four) — thirty-eight. The
+/// recorder asserts the same counts at record time; these pin the
+/// recording's own shape here.
+const ANIM_SAYS: [usize; 6] = [34, 34, 34, 38, 34, 38];
 
 /// The DEBUG_CHANNEL shout counts each section's run must hold: the override
 /// trio's refusals — eight gets, eight sets and two resets — wherever the
