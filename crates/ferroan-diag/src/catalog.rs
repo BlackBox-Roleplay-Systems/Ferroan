@@ -28,8 +28,12 @@ pub const INVENTORY_ROW_BYTES: &str = "inventory.row-bytes";
 pub const INVENTORY_FIELDS: &str = "inventory.fields";
 pub const INVENTORY_MULTI_IDS: &str = "inventory.multi-ids";
 pub const INVENTORY_REPLY_ROWS: &str = "inventory.reply-rows";
+pub const INVENTORY_CONTENT_ROWS: &str = "inventory.content-rows";
 pub const INVENTORY_PARENT_WALK: &str = "inventory.parent-walk";
 pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
+/// A given copy's name or description in the bulk-update element's text
+/// (`inventory.give-element-text`).
+pub const INVENTORY_GIVE_ELEMENT_TEXT: &str = "inventory.give-element-text";
 pub const REGION_DISPATCH: &str = "region.dispatch";
 pub const REGION_DISPATCH_CHILDREN: &str = "region.dispatch-children";
 pub const REGION_OVERLAPPING_LOGINS: &str = "region.overlapping-logins";
@@ -130,8 +134,13 @@ pub const PHYSICS_METRICS_REGIONS: &str = "physics.metrics-regions";
 pub const PHYSICS_PROBE_TOKEN_BYTES: &str = "physics.probe-token-bytes";
 pub const PHYSICS_PRIM_CELLS: &str = "physics.prim-cells";
 pub const PHYSICS_OBSERVATION_WALL: &str = "physics.observation-wall";
+pub const REGION_ENVIRONMENT_ALTITUDES: &str = "region.environment-altitudes";
 pub const REGION_ENVIRONMENT_BYTES: &str = "region.environment-bytes";
+/// The keyframes in one of the five track lists, counted as they are pushed.
+pub const REGION_ENVIRONMENT_TRACK_ENTRIES: &str = "region.environment-track-entries";
 pub const REGION_ENVIRONMENT_FRAMES: &str = "region.environment-frames";
+/// The entries in one of the two frame dictionaries, counted as they are stored.
+pub const REGION_ENVIRONMENT_FRAME_ENTRIES: &str = "region.environment-frame-entries";
 pub const ROOT_AGENTS: &str = "region.root-agents";
 pub const ROOT_BYPASS: &str = "region.root-bypass";
 /// Root presences one scene may hold before an NPC create is refused:
@@ -158,6 +167,11 @@ pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
 pub const REGION_AGENT_CAPS: &str = "region.agent-caps";
 pub const OBJECT_MEDIA_LLSD: &str = "region.object-media-llsd";
+pub const OBJECT_MEDIA_UPDATE_BYTES: &str = "region.object-media-update-bytes";
+pub const OBJECT_MEDIA_WHITELIST_BYTES: &str = "region.object-media-whitelist-bytes";
+pub const OBJECT_MEDIA_URL_BYTES: &str = "region.object-media-url-bytes";
+pub const OBJECT_MEDIA_UPDATE_FACES: &str = "region.object-media-update-faces";
+pub const OBJECT_MEDIA_WHITELIST_ENTRIES: &str = "region.object-media-whitelist-entries";
 pub const REGION_CHILD_DESTINATIONS: &str = "region.child-destinations";
 pub const REGION_CHILD_NOTICES: &str = "region.child-notices";
 pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
@@ -175,9 +189,14 @@ pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
+/// Buy jobs the frame's queue holds (`region.buy-jobs`, Q711). One job is one
+/// admitted `ObjectBuy` block whose sale type sends the item to the inventory
+/// or asset services (a Copy or a Contents buy); an Original buy never queues.
+pub const REGION_BUY_JOBS: &str = "region.buy-jobs";
 pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
+pub const REGION_GIVE_JOBS: &str = "region.give-jobs";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
@@ -192,6 +211,10 @@ pub const OBJECT_XML_BYTES: &str = "object.xml-bytes";
 pub const OBJECT_TASK_ITEMS: &str = "object.task-items";
 pub const OBJECT_MATERIAL_NOTATION_BYTES: &str = "object.material-notation-bytes";
 pub const OBJECT_CREATE_UPDATE_TEXT: &str = "object.create-update-text";
+/// One `InventoryDescendents` item block's text fields (`object.descendents-text`,
+/// Q711): `Util.StringToBytes256` cuts the Name and Description the same way
+/// the create-update reply's are cut, and the cut reports here.
+pub const OBJECT_DESCENDENTS_TEXT: &str = "object.descendents-text";
 pub const REGION_SCENE_INBOUND: &str = "region.scene-inbound";
 pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
@@ -296,6 +319,19 @@ pub const REGEX_REPLACEMENT_CHARS: &str = "regex.replacement-chars";
 pub const REGEX_CAPTURE_CHARS: &str = "regex.capture-chars";
 pub const REGEX_CAPTURE_RECORDS: &str = "regex.capture-records";
 pub const REGEX_OUTPUT_CHARS: &str = "regex.output-chars";
+/// One linkset pattern match's deadline (section 5 item 15, Q601). The pin's
+/// `LinksetData.cs` 208, 257 and 280 build a `Regex` with no match timeout;
+/// this is the bound Ferroan adds, under its own id rather than
+/// [`REGEX_MATCH_TIMEOUT`], which D131's 250 ms gives to the `os` calls.
+pub const LINKSET_PATTERN_MATCH_TIMEOUT: &str = "linkset.pattern-match-timeout";
+/// The subject a linkset pattern match measures a key against (Q601). .NET caps
+/// no subject and [`REGEX_SUBJECT_CHARS`] is the script engine's default, but a
+/// key a stored column or a script can put in a linkset store is longer than
+/// that, so the linkset bound carries a cap above the largest of the two and
+/// this id reports a refusal neither path reaches. `add_or_update_key`
+/// bounds no key length, so a key written past that cap is stored and then
+/// refused here.
+pub const LINKSET_SUBJECT_UNITS: &str = "linkset.subject-units";
 pub const ESTATE_LIST_ROWS: &str = "estate.list-rows";
 pub const ESTATE_TEXT_BYTES: &str = "estate.text-bytes";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
@@ -304,6 +340,12 @@ pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
 pub const IM_BUCKET_TEXT: &str = "im.bucket-text";
 pub const IM_FIELD_BYTES: &str = "im.field-bytes";
 pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
+/// `fromAgentName` in an `ImprovedInstantMessage` the region writes to a
+/// viewer (`im.viewer-name-bytes`).
+pub const IM_VIEWER_NAME_BYTES: &str = "im.viewer-name-bytes";
+/// `message` in an `ImprovedInstantMessage` the region writes to a viewer
+/// (`im.viewer-message-bytes`).
+pub const IM_VIEWER_MESSAGE_BYTES: &str = "im.viewer-message-bytes";
 
 /// Floats one body-create descriptor carries that must be usable.
 pub const PHYSICS_BODY_FINITE: &str = "physics.body-finite";
@@ -355,6 +397,10 @@ pub const SCRIPT_SLEEP_HEAP: &str = "script.sleep-heap";
 pub const SCRIPT_RUN_QUEUE: &str = "script.run-queue";
 pub const SCRIPT_REZZED: &str = "script.rezzed";
 pub const SCRIPT_REGION_HELD: &str = "script.region-held";
+pub const SCRIPT_LANE_EVENTS: &str = "script.lane-events";
+pub const SCRIPT_LANE_ANSWER_BYTES: &str = "script.lane-answer-bytes";
+pub const SCRIPT_LANE_EVENT_BYTES: &str = "script.lane-event-bytes";
+pub const SCRIPT_LANE_JOIN: &str = "script.lane-join";
 pub const SCRIPT_REZ_REQUESTS: &str = "script.rez-requests";
 pub const SCRIPT_QUANTA_RESUMES: &str = "script.quanta-resumes";
 pub const SCRIPT_REFUSAL_REASON_BYTES: &str = "script.refusal-reason-bytes";
@@ -433,6 +479,12 @@ pub const PHYSICS_MESH_ASSET_WAITING: &str = "physics.mesh-asset-waiting";
 
 /// Distinct failed assets the mesh-asset cache remembers (`JoltScene._meshAssetFailedAt`).
 pub const PHYSICS_MESH_ASSET_FAILED: &str = "physics.mesh-asset-failed";
+
+/// Step force providers one scene may attach: the box slots, the body cap
+/// less the terrain's. C#'s provider list does not cap
+/// (`JoltPhysicsBackend.StepProviders.cs` 57); Ferroan bounds it before it
+/// grows, at the cap a region's body count already stops at.
+pub const PHYSICS_STEP_PROVIDERS: &str = "physics.step-providers";
 
 /// Bytes in one include-glob pattern.
 pub const CONFIG_GLOB_PATTERN: &str = "config.glob-pattern";

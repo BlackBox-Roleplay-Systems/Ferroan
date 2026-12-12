@@ -96,14 +96,14 @@ use ferroan_protocol::msgs::{
     AgentAnimation, AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest, AgentPause,
     AgentResume, AgentSetAppearance, AgentThrottle, AgentUpdate, AgentWearablesRequest,
     ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject, DisableSimulator,
-    EconomyDataRequest, KickUser, LayerData, LogoutReply, LogoutRequest, MoneyBalanceRequest,
-    MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDelink, ObjectDescription,
-    ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RezObject,
-    SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
-    UseCircuitCode, logout_reply, packet_ack, start_ping_check,
+    EconomyDataRequest, ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest,
+    MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction,
+    ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDuplicate, ObjectExtraParams,
+    ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectPermissions,
+    ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck, ParcelOverlay, ParcelPropertiesRequest,
+    RegionHandshakeReply, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
+    RezObject, SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -413,6 +413,10 @@ pub enum SceneCall {
     /// `RezObject` with `FromTaskID` zero: rez from the agent's own
     /// inventory. One post, no answer.
     RezObject(InventoryRez),
+    /// `ImprovedInstantMessage` whose dialog is `InventoryOffered` (4)
+    /// (Q625). One post, no answer. The other dialogs belong to modules this
+    /// row does not port and post nothing.
+    InventoryOffer(ferroan_scene::inventory_transfer::OfferPacket),
     /// `ObjectName`. One post, no answer.
     ObjectName(Vec<(u32, String)>),
     /// `ObjectDescription`. One post, no answer.
@@ -423,6 +427,17 @@ pub enum SceneCall {
     /// the client's own ids and `NeedValidateIDs` already dropped a mismatch
     /// before the handler.
     ObjectSaleInfo(Vec<(u32, u8, i32)>),
+    /// `ObjectBuy`. One post carries every block in packet order: the
+    /// addressed local id, the sale type and the price. Unlike the sale, the
+    /// pin's handler passes the packet's own AgentData to the money module
+    /// (LLClientView 11468–11473), and the module reads only the category —
+    /// where a bought copy lands — and ignores the group, so the post carries
+    /// the category. `NeedValidateIDs` already dropped a packet whose agent or
+    /// session mismatched the circuit.
+    ObjectBuy {
+        category: Uuid,
+        blocks: Vec<(u32, u8, i32)>,
+    },
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
@@ -1338,6 +1353,9 @@ impl State {
                 // `SendMoneyBalance` writes a reliable zero-coded reply
                 // (2320–2338), as the template says.
                 AvatarPacket::MoneyBalanceReply(packet) => encode_payload(packet)?,
+                // `SendInstantMessage` builds the packet by hand, so the
+                // template's zero coding does not apply (Q625).
+                AvatarPacket::InstantMessage(packet) => im_payload(packet.as_ref())?,
                 // `SendPayPrice` writes the reply on the task category
                 // (2339–2371). The packet class defaults the reliable flag
                 // on and the template leaves it unencoded, so the default
@@ -1371,6 +1389,19 @@ impl State {
                         },
                     })?
                 }
+                // `SendBlueBoxMessage`'s packet is hand-built, and its header
+                // sets the reliable flag only — "not doing spec zeroencode on
+                // this" (`LLClientView.cs` 1160–1165) — so the template's
+                // zerocoding is overridden to plain.
+                AvatarPacket::BlueBox(message) => Payload {
+                    coding: Coding::Plain,
+                    ..encode_payload(message)?
+                },
+                // `SendInventoryUpdate` writes the `InventoryDescendents`
+                // packet reliable through `OutPacket` (2432–2495), and the
+                // template declares it zerocoded, so the default
+                // `encode_payload` gives is the wire's.
+                AvatarPacket::Descendents(packet) => encode_payload(packet.as_ref())?,
             };
             self.pending_task.push_back(payload);
         }
@@ -2375,6 +2406,42 @@ impl State {
                     }),
                 );
             }
+        } else if packet.id == ImprovedInstantMessage::ID {
+            // `HandlerImprovedInstantMessage` (LLClientView.cs 9126-9149)
+            // reads the message off the packet and hands it to whatever the
+            // sender's client subscribed; `InventoryTransferModule.OnNewClient`
+            // subscribes one (125-129). Both AgentData ids are this circuit's
+            // own: `valid_packet_ids` above ran the template's `NeedValidateIDs`
+            // check, which is what `LLClientView.ValidIDs` does, so the sender
+            // is `expect.agent_id` and the packet's own agent id is the same
+            // value. Only the InventoryOffered dialog has a Ferroan path; the
+            // module's other dialogs are later rows and post nothing, as the
+            // pin's `switch` falls through for them.
+            if let Ok(request) = packet.decode::<ImprovedInstantMessage>()
+                && request.message_block.dialog
+                    == ferroan_scene::inventory_transfer::DIALOG_INVENTORY_OFFERED
+            {
+                let block = &request.message_block;
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryOffer(ferroan_scene::inventory_transfer::OfferPacket {
+                        recipient: block.to_agent_id,
+                        // `Util.FieldToString` for the name (9132): the last
+                        // byte goes, then the cut at the first NUL, CR or LF,
+                        // and a field with any byte outside printable ASCII,
+                        // tab, CR, LF or NUL becomes a hex dump of the whole
+                        // field (`Util.cs` 1680-1740). The recipient's packet
+                        // carries what that returns, written back at 1206.
+                        from_name: ferroan_protocol::field_to_string(&block.from_agent_name),
+                        // `Utils.BytesToString` for the message, which keeps an
+                        // embedded NUL and drops one trailing one.
+                        message: message_str(&block.message),
+                        position: block.position.to_array(),
+                        from_group: block.from_group,
+                        bucket: block.binary_bucket.clone(),
+                    }),
+                );
+            }
         } else if packet.id == ObjectName::ID {
             // HandleObjectName does not check AgentData. NeedValidateIDs already did.
             if let Ok(request) = packet.decode::<ObjectName>() {
@@ -2407,6 +2474,27 @@ impl State {
                     .map(|block| (block.local_id, block.sale_type, block.sale_price))
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::ObjectSaleInfo(blocks));
+            }
+        } else if packet.id == ObjectBuy::ID {
+            // HandleObjectBuy (LLClientView.cs 11460–11477) invokes the
+            // module's OnObjectBuy once per block with the packet's own
+            // AgentData ids; NeedValidateIDs already dropped a packet whose
+            // agent or session mismatched the circuit. The money module
+            // ignores the group and hands the category to BuyObject, so the
+            // post carries the category.
+            if let Ok(request) = packet.decode::<ObjectBuy>() {
+                let blocks = request
+                    .object_data
+                    .iter()
+                    .map(|block| (block.object_local_id, block.sale_type, block.sale_price))
+                    .collect();
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectBuy {
+                        category: request.agent_data.category_id,
+                        blocks,
+                    },
+                );
             }
         } else if packet.id == ObjectDeselect::ID {
             // HandleObjectDeselect does not check AgentData. NeedValidateIDs already did.
@@ -3355,6 +3443,40 @@ fn wire(payload: &Payload, sequence: u32, reliable: bool, resent: bool) -> Vec<u
         bytes[0] |= ferroan_protocol::PacketFlags::ZEROCODED;
     }
     bytes
+}
+
+/// [`encode_payload`] for an `ImprovedInstantMessage`, with the zero coding
+/// taken off (Q625).
+///
+/// `LLClientView.SendInstantMessage` does not go through the packet pool: it
+/// copies a fixed ten-byte header into a fresh UDP buffer and writes the body
+/// after it (`LLClientView.cs` 1176-1179). That header is
+/// `{ MSG_RELIABLE, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 254 }` and its own comment
+/// reads "not doing spec zeroencode on this" (1160-1165), so the packet is
+/// reliable and plain. The template marks the message `Zerocoded`, which is
+/// what the packet class would do, and the captured server datagram in
+/// `fixtures/trailing/improved-instant-message.bin` starts with 0x40 —
+/// [`ferroan_protocol::PacketFlags::RELIABLE`] and not
+/// [`ferroan_protocol::PacketFlags::ZEROCODED`].
+/// `Utils.BytesToString` (`LLClientView.cs` 9133 reads the message through
+/// it): the UTF-8 text with one trailing NUL dropped and an embedded one kept.
+/// This is not [`ferroan_protocol::field_str`], which stops at the first NUL
+/// and is what the fixed fields use, and not
+/// [`ferroan_protocol::field_to_string`], which is what 9132 reads the name
+/// through and the two text reads of this packet are the two the review of
+/// Q625 named.
+fn message_str(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_suffix(&[0]).unwrap_or(bytes);
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn im_payload(
+    message: &ferroan_protocol::msgs::ImprovedInstantMessage,
+) -> Result<Payload, CircuitError> {
+    Ok(Payload {
+        coding: Coding::Plain,
+        ..encode_payload(message)?
+    })
 }
 
 fn encode_payload<M: Msg>(message: &M) -> Result<Payload, CircuitError> {
@@ -5330,6 +5452,7 @@ mod tests {
                     }))
                 }
                 SceneCall::AgentUpdate(_)
+                | SceneCall::InventoryOffer(_)
                 | SceneCall::AlwaysRun(_)
                 | SceneCall::AgentAnimation(_)
                 | SceneCall::SetAppearance(_)
@@ -5346,6 +5469,7 @@ mod tests {
                 | SceneCall::ObjectName(_)
                 | SceneCall::ObjectDescription(_)
                 | SceneCall::ObjectSaleInfo(_)
+                | SceneCall::ObjectBuy { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)
