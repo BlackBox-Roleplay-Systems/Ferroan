@@ -17580,6 +17580,125 @@ mod tests {
         );
     }
 
+    /// `ScenePresence.cs` 3585–3600 read once, and the half of it no test
+    /// reached: an NPC seated on another part stands before the new sit runs,
+    /// so the seat it holds is released and the new one is the only entry the
+    /// map carries. The stand is also what makes the second sit land. Without
+    /// it the second `SendSitResponse` still writes the new occupancy (3528,
+    /// `AddSittingAvatar`) but `HandleAgentSit`'s own already-sitting gate
+    /// (3797–3801, which `frame.rs` 7335–7341 ports) returns before it moves
+    /// the seat, so the presence stays on the first part and the map holds both
+    /// entries. The other half of 3585–3600 — the same-part "already sitting
+    /// here, ignore" return at 3586–3588 — is not observable in this port and
+    /// no test can reach it; `docs/found/Q629.md` entry 20 records why.
+    #[test]
+    fn a_sit_on_another_part_stands_the_npc_up_first() {
+        let mut scene = bare_scene();
+        let first_part = sit_part(
+            &mut scene,
+            0x6290_00DA,
+            218,
+            [100.0, 100.0, 20.0],
+            &Seat::new([0.5, 0.25, 1.0], [0.0, 0.0, 0.0, 1.0], 2.0),
+        );
+        // Eight metres, so the second sit's range check is not what decides:
+        // the subject is the stand between the two, and a range tight enough to
+        // matter would let a wrong stand pose refuse the sit instead of showing
+        // that the seat never moved.
+        let second_part = sit_part(
+            &mut scene,
+            0x6290_00DB,
+            219,
+            [101.0, 100.0, 20.0],
+            &Seat::new([0.0, 0.5, 1.0], [0.0, 0.0, 0.0, 1.0], 8.0),
+        );
+        let npc = create_npc(
+            &mut scene,
+            npc_input(
+                Some(Uuid::from_u128(62944)),
+                "Mover",
+                "Npc",
+                [100.5, 100.0, 21.0],
+            ),
+        )
+        .expect("the npc");
+        assert!(npc_sit(&mut scene, npc, first_part));
+        assert_eq!(
+            scene.sit_occupancy.get(&218),
+            Some(&npc),
+            "3528: the first sit holds its target"
+        );
+
+        assert!(npc_sit(&mut scene, npc, second_part));
+        assert_eq!(
+            scene.sit_occupancy.get(&218),
+            None,
+            "3597: the stand released the first seat"
+        );
+        assert_eq!(
+            scene.sit_occupancy.get(&219),
+            Some(&npc),
+            "3528: the second sit holds its target"
+        );
+        assert_eq!(scene.sit_occupancy.len(), 1, "one seat per NPC");
+        let avatar = scene.presences.get(&npc).expect("the presence");
+        assert_eq!(
+            avatar.body.sitting_on().expect("the seat").part,
+            second_part,
+            "3797–3801: the seat is the second part, not the first"
+        );
+    }
+
+    /// `ScenePresence.cs` 3347–3362 read against a null part, and the one
+    /// place that releases an occupancy for a seat whose part is gone: a part
+    /// removed under a seated presence clears the seat without a pose or a
+    /// block, and the entry goes with it. [`Scene::sit_occupancy`]'s other
+    /// release is a stand whose part is still there, which is what
+    /// `a_deleted_npc_releases_its_seat` covers, so without this arm a part
+    /// that leaves the scene under a seated presence leaves the entry held and
+    /// a dead local id in the map — the state `docs/found/Q629.md` entry 15
+    /// records as reachable when a group leaves.
+    #[test]
+    fn a_stand_after_the_seat_s_part_vanished_releases_its_occupancy() {
+        let mut scene = bare_scene();
+        let part = sit_part(
+            &mut scene,
+            0x6290_00DC,
+            220,
+            [100.0, 100.0, 20.0],
+            &Seat::new([0.5, 0.25, 1.0], [0.0, 0.0, 0.0, 1.0], 2.0),
+        );
+        let npc = create_npc(
+            &mut scene,
+            npc_input(
+                Some(Uuid::from_u128(62945)),
+                "Sitter",
+                "Npc",
+                [100.5, 100.0, 21.0],
+            ),
+        )
+        .expect("the npc");
+        assert!(npc_sit(&mut scene, npc, part));
+        assert_eq!(
+            scene.sit_occupancy.get(&220),
+            Some(&npc),
+            "3528: the sit holds the target"
+        );
+
+        // The part leaves the scene under the seated presence. `remove_group`
+        // reads the runtime layer as well as the stored one, which is where
+        // `sit_part` inserted it.
+        assert!(scene.objects.remove_group(220), "the group was there");
+
+        assert!(npc_stand(&mut scene, npc));
+        assert!(
+            scene.sit_occupancy.is_empty(),
+            "3347–3362: the vanished part's stand released the occupancy"
+        );
+        let avatar = scene.presences.get(&npc).expect("the presence");
+        assert!(avatar.body.sitting_on().is_none(), "the seat cleared");
+    }
+
     /// `SendAvatarDataToAllAgents`'s two gates a sit can reach, and the pin
     /// orders them this way: the block goes to the god viewer and stops at the
     /// plain one in another parcel (4522–4528, read with the receiver's god
