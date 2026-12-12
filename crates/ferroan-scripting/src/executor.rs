@@ -39,15 +39,19 @@ use crate::scene::{
     EncodedElement, ListValue, RawElement, SceneAnswer, SceneArgs, SceneBridge, SceneCall,
     SceneExpect, SceneOwner, SceneValue,
 };
-#[cfg(feature = "conformance")]
-use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
-    SCRIPT_CLOCK_FINITE, SCRIPT_FORMAT_BYTES, SCRIPT_JSON_BYTES, SCRIPT_MEMORY_GROW,
-    SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES,
-    SCRIPT_QUANTA_RESUMES, SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES,
-    SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS,
-    SCRIPT_STATE_BYTES, drop_bound, hit, refuse,
+    SCRIPT_CLOCK_FINITE, SCRIPT_FORMAT_BYTES, SCRIPT_JSON_BYTES, SCRIPT_LANE_ANSWER_BYTES,
+    SCRIPT_LANE_EVENT_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS,
+    SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES,
+    SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SNAPSHOT_BYTES,
+    SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STATE_BYTES,
+    drop_bound, hit, refuse,
+};
+#[cfg(feature = "conformance")]
+use ferroan_diag::{
+    SCRIPT_CONFORMANCE_MEMORY_BYTES, SCRIPT_CONFORMANCE_NAME, SCRIPT_CONFORMANCE_RECURSION_DEPTH,
+    SCRIPT_CONFORMANCE_RESULT, SCRIPT_CONFORMANCE_RUN_MILLISECONDS,
 };
 
 /// Bytes one chunk may contain.
@@ -184,6 +188,89 @@ pub const START_SAY_BYTES: usize = 65_536;
 /// `FERROAN_EXECUTOR_REGION_START_SLICES` in `ferroan_executor.h`.
 pub const REGION_START_SLICES: u32 = 8;
 
+/// Dataserver events one session's lane event queue holds. The pin queues
+/// every dataserver event its script posts to the script's own event queue,
+/// and that queue holds 64, dropping an incoming ordinary event when full
+/// (`EventQueue`; the lane's events arrive through `PostDataserverEvent`).
+/// An event arriving past this cap is dropped and reported on
+/// `script.lane-events`. The same count is `FERROAN_EXECUTOR_LANE_EVENTS`
+/// in `ferroan_executor.h`.
+pub const LANE_EVENTS: usize = 64;
+
+/// Bytes one piece of a lane answer may hold: the answer's value, a
+/// dataserver event's query key and its answer text.
+///
+/// The pin caps no piece of a deferred call's answer and carries it by
+/// reference: `SyscallContext.Result` is a plain `object`
+/// (`SyscallContext.cs` 53), `PostSyscallReturn` enqueues that reference
+/// (`PhloxExecutionScheduler.cs` 1112-1116) and `ProcessSyscallReturns`
+/// pushes it onto the operand stack (`:3065-3066`), and
+/// `PostDataserverEvent` → `PostDataserverToPrim` → `PostScriptEvent`
+/// (`LSLSystemAPI.cs` 19538-19546, `PhloxEngine.cs` 2159-2161) passes the
+/// query key and the answer text through unchanged. So there is no pin cap to
+/// inherit. Ferroan copies each piece into the session record and into the
+/// queued events, which makes that copy Ferroan's own retained state and gives
+/// it Ferroan's own bound: the shim refuses a piece above this number before it
+/// copies it, and [`lane_answer`] reports the refusal and faults the session.
+///
+/// The number is the pin's budget for one script, so an answer the script's
+/// own memory could not hold is not one to keep: `MemoryInfo.MAX_MEMORY`
+/// 0x20000 (`Source/InWorldz.Phlox/VM/MemoryInfo.cs` 26), the 131072
+/// `llGetMemoryLimit` returns (`LSLSystemAPI.cs` 3142). The longest text the
+/// pin's own service calls choose to answer with sits under it —
+/// `iwMakeNotecard`'s `MAX_LENGTH` 65536 (`LSLSystemAPI.cs` 5706) and
+/// `llKeysKeyValue`'s `MAX_KEYS_REPLY_CHARS` 4096 (`:20651`).
+///
+/// `FERROAN_EXECUTOR_LANE_ANSWER_BYTES` in `ferroan_executor.h` is the same
+/// number, and [`lane_answer`] reports a refusal there on
+/// `script.lane-answer-bytes`.
+pub const LANE_ANSWER_BYTES: u64 = 131_072;
+
+/// Bytes one session's queued lane events may retain in total: every queued
+/// dataserver event's query key and answer text added together.
+///
+/// [`LANE_ANSWER_BYTES`] bounds one piece, and the queue holds
+/// [`LANE_EVENTS`] of them with two pieces each, so the per-piece cap alone
+/// leaves one session retaining 16 MiB of queued events and the
+/// [`REGION_HELD`](crate::REGION_HELD) held sessions about 1 GiB between them.
+/// The aggregate therefore carries a number of its own, and [`lane_answer`]
+/// reports on `script.lane-event-bytes` when an event would carry the queue
+/// past it.
+///
+/// That number is the pin's own worst case for its queue, not one script's
+/// memory budget. The pin bounds the queue by count alone —
+/// `MAX_EVENT_QUEUE_SIZE` 64, `Source/InWorldz.Phlox/VM/RuntimeState.cs` 23,
+/// 477-484 — and sizes it for a script's whole budget beside it
+/// (`MaxCarriedStateBytes` `(MAX_EVENT_QUEUE_SIZE + 1) * MAX_MEMORY`,
+/// `Source/Phlox.ScriptEngine/PhloxEngine.cs` 1648-1653), so a queue the
+/// script's 131,072-byte memory could not hold is one the pin keeps. The
+/// longest answer text the pin's own dataserver calls post is 4,097 bytes,
+/// `"1,"` on a `MAX_EXPERIENCE_VALUE_BYTES` 4,095 value
+/// (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 20571, 20596), or
+/// `MAX_KEYS_REPLY_CHARS` 4,096 (`:20651`), against a 36-character query key
+/// (`:19545`): [`LANE_EVENTS`] queued events are 264,512 bytes at that worst
+/// case, and 263,232 of the key-value answers alone. One script's 131,072 is
+/// below both, so it drops the 32nd event of that queue and every later one
+/// the pin delivers. 1 MiB is the pin's worst case rounded up to a power of
+/// two with room for a piece at the per-piece cap: four times what the pin's
+/// own queue can hold, and a sixteenth of what the per-piece cap alone allows.
+///
+/// The action is a drop, not the per-piece cap's refusal: the pin drops an
+/// incoming ordinary event when its event queue is full while the answer itself
+/// lands (`PostDataserverEvent` → `PostScriptEvent`, `LSLSystemAPI.cs`
+/// 19538-19547), so the refused event is the one lost and the parked call is
+/// still answered. The shim gives the bytes back as events dispatch, so the
+/// bound is on what is retained at once and not on what the session ever saw.
+///
+/// `FERROAN_EXECUTOR_LANE_EVENT_BYTES` in `ferroan_executor.h` is the same
+/// number.
+pub const LANE_EVENT_BYTES: u64 = 1_048_576;
+
+/// The refusal [`ferroan_executor_lane_answer`] returns when a piece is above
+/// [`LANE_ANSWER_BYTES`], distinct from the 1 the contract failures use so the
+/// caller can tell a bound from a malformed answer and report the bound.
+const LANE_ANSWER_OVER_CAP: c_int = 2;
+
 /// The `changed()` bit a fresh region start posts. Phlox `ArrivalChange`
 /// returns `CHANGED_REGION_START` (`0x400`) for `StateSource.RegionStart`,
 /// and the post happens only when the state has `changed()`. The fixture
@@ -310,6 +397,11 @@ pub struct RegionStart {
     /// `begin_drive` clears the recorded request in the shim; `None` when
     /// the drive made no request.
     pub timer_request: Option<f64>,
+    /// A service lane host call parked the script (P4.21): the lane owns the
+    /// session until the scheduler answers the call. The drive neither resumed
+    /// the parked handler nor ran the session's remaining events, and the
+    /// session is off the run queue and the sleep heap while this holds.
+    pub lane_parked: bool,
 }
 
 /// Bytes one script's memory account may grow to.
@@ -714,6 +806,7 @@ fn read_start(
     timer_seconds: f64,
     ran_codes: &[i32],
     head_outcome: i32,
+    lane_parked: i32,
 ) -> Result<RegionStart, ExecError> {
     report_truncation(trunc_says, trunc_bytes, trunc_observed);
     let mut ran = Vec::with_capacity(ran_codes.len());
@@ -743,6 +836,7 @@ fn read_start(
             _ => HeadOutcome::Stays,
         },
         timer_request: (timer_requested != 0).then_some(timer_seconds),
+        lane_parked: lane_parked != 0,
     })
 }
 
@@ -916,6 +1010,7 @@ pub(crate) fn region_open(
     // the way says_cap and err_cap do.
     let mut ran_count = ran_codes.len() as i32;
     let mut compile_refused = 0i32;
+    let mut lane_parked = 0i32;
     let mut err = [0u8; ERR_BYTES];
     // SAFETY:
     // Ownership: the call returns the one handle of this session. This
@@ -963,6 +1058,7 @@ pub(crate) fn region_open(
             &mut ran_count,
             ran_codes.as_mut_ptr(),
             &mut compile_refused,
+            &mut lane_parked,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
         )
@@ -1000,6 +1096,7 @@ pub(crate) fn region_open(
         timer_seconds,
         &ran_codes[..ran_count],
         0,
+        lane_parked,
     );
     match start {
         Ok(start) => Ok((
@@ -1054,6 +1151,7 @@ pub(crate) fn region_continue(
     // The array's length crosses the boundary as the shim's fill capacity,
     // the way says_cap and err_cap do.
     let mut ran_count = ran_codes.len() as i32;
+    let mut lane_parked = 0i32;
     let mut err = [0u8; 512];
     // The posted head: the front of the session's queue, handed to the drive
     // to deliver. The listen payload stays in the queue for the call's
@@ -1146,6 +1244,7 @@ pub(crate) fn region_continue(
             &mut timer_seconds,
             &mut ran_count,
             ran_codes.as_mut_ptr(),
+            &mut lane_parked,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
         )
@@ -1180,6 +1279,7 @@ pub(crate) fn region_continue(
         timer_seconds,
         &ran_codes[..ran_count],
         head_outcome,
+        lane_parked,
     )
     .map_err(RegionFault::from)
 }
@@ -1370,6 +1470,9 @@ pub(crate) fn region_restore(
         ran: Vec::new(),
         head_outcome: HeadOutcome::Stays,
         timer_request: None,
+        // The lane's parked handler is host state the payload does not carry
+        // either (P4.21): a restored session is not parked in a service call.
+        lane_parked: false,
     };
     Ok((
         RegionSession {
@@ -1748,6 +1851,217 @@ impl Drop for SavedThread {
         unsafe { ferroan_executor_saved_close(self.raw) }
         self.raw = ptr::null_mut();
     }
+}
+
+/// The service lane's defer request the parked host function recorded, for
+/// the lane to take once after the drive that parked the session (P4.21).
+///
+/// The wire the shim packs is `[u32 fn_len][fn bytes][u32 count][args...]`,
+/// each argument either `[u8 kind][u32 len][bytes]` or `[u8 kind][i64
+/// value]`, little endian; the lane parses it (see `crate::lane`). The take
+/// is two-phase because the request's size is not known ahead: the first call
+/// with a null buffer reports the size, the second copies the request into a
+/// buffer of exactly that size and clears it. The copy is the script's own
+/// strings and keys, bounded by the engine's memory account before the wire
+/// carried them (the same basis the say record copies on), and every length
+/// is checked before it is copied.
+///
+/// Returns the wire bytes, or an error when the session is not parked with a
+/// request or the call is off the script thread.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lane_take_request(session: &mut RegionSession) -> Result<Vec<u8>, ExecError> {
+    let mut needed = 0usize;
+    let mut out_len = 0usize;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: `session.raw` is the handle `region_open` returned and this
+    // value still owns; the call does not free it. `err` is ours and the shim
+    // writes the message into it. The null buffer is only a size query: the
+    // shim reads no request bytes into it.
+    // Lifetime: the shim keeps `err` and the two out scalars for the call
+    // only.
+    // Threading: the script thread is the caller and owns this value; the
+    // shim flags a take from another thread.
+    // Bounds: the buffer is null here, so the shim writes no bytes; it only
+    // reports the size in `needed`.
+    let code = unsafe {
+        ferroan_executor_lane_take_request(
+            session.raw,
+            ptr::null_mut(),
+            0,
+            &mut out_len,
+            &mut needed,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code != 1 {
+        // Code 0 would mean the request was copied into a null buffer, which
+        // the shim's two-phase contract forbids; code 2 is the refusal.
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    let mut buf = vec![0u8; needed];
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: as above; `buf` is ours, sized to `needed` from the size
+    // query, and the shim copies the request into it.
+    // Lifetime: the shim keeps `err` and the out scalars for the call only.
+    // Threading: the script thread is the caller; the shim flags a take from
+    // another thread.
+    // Bounds: `buf.len()` is `needed`, the exact size the shim reported, so
+    // the copy fits; `err.len()` is the capacity the shim writes.
+    let code = unsafe {
+        ferroan_executor_lane_take_request(
+            session.raw,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut out_len,
+            &mut needed,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code != 0 {
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    buf.truncate(out_len.min(buf.len()));
+    Ok(buf)
+}
+
+/// Stores the answer the lane ran for the parked call (P4.21), after the
+/// scheduler's sequence guard passed and before it puts the session back on
+/// the run queue or the sleep heap; the next drive resumes the host function
+/// with it.
+///
+/// `value_kind` is 0 (no value), 1 (string) or 2 (key); `value` is the
+/// answer's bytes. `event` is the dataserver event the call's body posted
+/// (query key, answer text): it joins the session's event queue in answer
+/// order and dispatches when the handler goes inactive, up to [`LANE_EVENTS`];
+/// an event arriving past the cap is dropped and reported on
+/// `script.lane-events`. An answer without an event leaves the pending events
+/// in place.
+///
+/// Two bounds guard what the queue retains, and they report on different ids
+/// because they bite differently. The shim checks every piece against
+/// [`LANE_ANSWER_BYTES`] before it copies one and refuses the answer with
+/// [`LANE_ANSWER_OVER_CAP`]; this reports the refusal on
+/// `script.lane-answer-bytes` and returns the error, which the caller turns
+/// into a session fault, so a refused answer never leaves a script parked. The
+/// per-piece cap does not bound the aggregate — 64 queued events with two
+/// pieces each are 16 MiB for one session — so the shim also keeps the queue's
+/// retained total and refuses to grow it past [`LANE_EVENT_BYTES`]; that drop
+/// reports on `script.lane-event-bytes` carrying the total the event would
+/// have made, and, as the pin's full event queue drops, the answer itself
+/// still lands. The pin caps no piece of an answer and carries it by
+/// reference, so both bounds are Ferroan's own on the copy it makes where the
+/// pin makes none.
+///
+/// Returns an error when the session is not parked or a piece does not fit
+/// the contract.
+pub(crate) fn lane_answer(
+    session: &mut RegionSession,
+    value_kind: u8,
+    value: &[u8],
+    event: Option<(&[u8], &[u8])>,
+) -> Result<(), ExecError> {
+    let mut err = [0u8; 512];
+    let mut events_dropped = 0i32;
+    let mut event_bytes_dropped = 0i32;
+    let mut event_bytes_seen = 0usize;
+    let (has_event, event_key, event_key_len, event_data, event_data_len) = match event {
+        Some((key, data)) => (1, key.as_ptr(), key.len(), data.as_ptr(), data.len()),
+        None => (0, ptr::null(), 0, ptr::null(), 0),
+    };
+    // SAFETY:
+    // Ownership: `session.raw` is the handle `region_open` returned and this
+    // value still owns; the call does not free it. `value`, `event_key` and
+    // `event_data` are borrowed for the call: the shim copies what it reads
+    // into the session's own record. `err`, `events_dropped`,
+    // `event_bytes_dropped` and `event_bytes_seen` are ours and outlive the
+    // call; the shim writes the counters before it stores the event and the
+    // total as zero when there is none, so a caught allocation failure can
+    // leave them written against an answer that was not stored. Nothing
+    // downstream reads them on that path: the caller returns on any non-zero
+    // code first. The three lane flags are written only after the last
+    // allocation, which is what keeps the session parked on it.
+    // Lifetime: the shim keeps every argument for the call only.
+    // Threading: the script thread is the caller and owns this value; the
+    // shim flags an answer from another thread.
+    // Bounds: the shim checks `value_len`, `event_key_len` and
+    // `event_data_len` against `LANE_ANSWER_BYTES` before it copies any of
+    // them and refuses the answer when one is above, so a declared length it
+    // never validated cannot reach the record; the queued events it keeps are
+    // capped by `LANE_EVENTS` in count and by `LANE_EVENT_BYTES` in retained
+    // bytes, and each cap reports its own drop.
+    let code = unsafe {
+        ferroan_executor_lane_answer(
+            session.raw,
+            value_kind,
+            value.as_ptr(),
+            value.len(),
+            has_event,
+            event_key,
+            event_key_len,
+            event_data,
+            event_data_len,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+            &mut events_dropped,
+            &mut event_bytes_dropped,
+            &mut event_bytes_seen,
+        )
+    };
+    if code == LANE_ANSWER_OVER_CAP {
+        // The shim refused a piece above the cap before it copied any, and
+        // its text names which piece. The readout carries the cap and the
+        // largest piece this answer brought, which is over the cap.
+        let mut observed = value.len();
+        if let Some((key, data)) = event {
+            observed = observed.max(key.len()).max(data.len());
+        }
+        let observed = u64::try_from(observed).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_LANE_ANSWER_BYTES,
+            Kind::Hard,
+            LANE_ANSWER_BYTES,
+            observed,
+            "lane answer",
+        );
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    if code != 0 {
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    if events_dropped != 0 {
+        // The pin's event queue drops an incoming ordinary event when full:
+        // a drop, not a refusal of the caller's work — the answer itself
+        // lands. The readout carries the depth the dropped event would have
+        // made, as `script.event-retain` does.
+        drop_bound(
+            SCRIPT_LANE_EVENTS,
+            Kind::Hard,
+            LANE_EVENTS as u64,
+            LANE_EVENTS as u64 + 1,
+            "lane event",
+        );
+    }
+    if event_bytes_dropped != 0 {
+        // The queue's count was inside its cap and the retained bytes were
+        // not: this is the aggregate bound, not the per-piece one, and the
+        // quantity that reached it is the total the shim says the dropped
+        // event would have made. As with the count cap the answer lands and
+        // only the event is lost, which is what the pin does when its queue is
+        // full.
+        let observed = u64::try_from(event_bytes_seen).unwrap_or(u64::MAX);
+        drop_bound(
+            SCRIPT_LANE_EVENT_BYTES,
+            Kind::Hard,
+            LANE_EVENT_BYTES,
+            observed,
+            "lane event bytes",
+        );
+    }
+    Ok(())
 }
 
 /// Unpack the shim's say record: `[int32 channel][uint32 length][bytes]`,
@@ -2532,6 +2846,85 @@ pub(crate) fn run_quanta(
 #[cfg(feature = "conformance")]
 const CONFORMANCE_RESULT_BYTES: usize = 4096;
 
+/// Bytes one conformance script name may hold (P4.28a4). The bare VM names
+/// each chunk after the case's script file with no cap; the shim builds
+/// "=" + the name into a stack buffer of this size for `luau_load`, so Rust
+/// refuses a longer name before the call, on `script.conformance-name`.
+/// `FERROAN_CONFORMANCE_NAME_BYTES` in `ferroan_executor.h` is the same
+/// number.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_NAME_BYTES: usize = 256;
+
+/// Refuse an overlong conformance script name on `script.conformance-name`,
+/// before the name is copied anywhere (P4.28a4 re-review). The script
+/// thread's queued command copies the caller's name into the command before
+/// the worker's own check runs, so the bound fires at the ownership boundary
+/// too: [`ScriptThread::run_conformance`](crate::ScriptThread::run_conformance)
+/// refuses a longer name before it builds the command, and this stays as the
+/// worker-side bound before the native call.
+#[cfg(feature = "conformance")]
+pub(crate) fn admit_conformance_name(name: &str) -> Result<(), ExecError> {
+    let name_len = u64::try_from(name.len()).unwrap_or(u64::MAX);
+    if name_len > CONFORMANCE_NAME_BYTES as u64 {
+        refuse(
+            SCRIPT_CONFORMANCE_NAME,
+            Kind::Hard,
+            CONFORMANCE_NAME_BYTES as u64,
+            name_len,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "the conformance script name is too long".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Wall milliseconds the conformance resume loop may take (P4.28a4 review
+/// fix). The bare VM's loop has no interrupt and no bound; the windowed host
+/// this entry replaced ran each slice under a one-second window and cut a
+/// script that never completed after eight windows. The direct resume runs
+/// outside the engine's handler scope, where its interrupt callback returns
+/// early, so the shim installs its own deadline interrupt callback around the
+/// loop and cuts the run at the next safepoint past this bound, on
+/// `script.conformance-run-milliseconds`. `kConformanceRunSeconds` (8.0) in
+/// the shim is the same bound.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_RUN_MILLIS: u64 = 8_000;
+
+/// Bytes of script heap a conformance run may retain (P4.28a4 re-review).
+/// The bare VM ran the conformance scripts with no limit, so the host
+/// configures the script's limit at instantiation; the engine's allocation
+/// callback enforces it only inside the engine's own execution scopes, which
+/// the direct resume does not enter, so the shim installs its own allocation
+/// callback around the resume loop and re-implements the engine's accounting
+/// against the public used-memory API. A growth past this bound is refused at
+/// the allocating instruction, on `script.conformance-memory-bytes`, and the
+/// guard also measures the initial charge — the same walk and charged
+/// bytecode — when it arms: a run whose loaded chunk already sits above the
+/// bound is refused before the first resume on the same id, with the initial
+/// total as the observed value (P4.28a4 third re-review).
+/// `kConformanceMemoryLimit` (512 KiB) in the shim is the same bound.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_MEMORY_BYTES: usize = 512 * 1024;
+
+/// The recursive yieldable helper's depth bound (P4.28a4 third re-review
+/// self-review; the nested-chain budget is the fix-check review's). The
+/// helper recurses once per unit of its count argument — a direct C++ call
+/// the deadline hook cannot cut in its frame chain — and a script passing a
+/// large count, or one nesting full chains through a callback at a chain's
+/// bottom, would drive the script thread's stack to a fault, a process abort
+/// rather than a reported limit. The shim refuses a count past this bound
+/// before the first descent, and refuses the level that would push the run's
+/// live helper frames past one full in-limit chain (this bound plus the
+/// count's `n = 0` sentinel, 1,025 frames), on
+/// `script.conformance-recursion-depth`, with the refused count — or, on a
+/// nesting hit, the live-frame count that crossed the budget — as the
+/// observed value. `kConformanceRecursionDepthLimit` (1,024) in the shim is
+/// the same bound; the corpus's deepest recursion is 10.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_RECURSION_DEPTH: u64 = 1024;
+
 /// The value `tests/SLConformance.test.cpp` at the pin requires every case
 /// to return (344).
 #[cfg(feature = "conformance")]
@@ -2627,41 +3020,125 @@ pub fn set_conformance_coroutine_finally(set: bool) {
     }
 }
 
+/// Which pinned suite case a conformance run carries (P4.28a4).
+///
+/// Each variant names a `TEST_CASE` in `tests/SLConformance.test.cpp` at the
+/// `slua` pin. The value covers the P4.28a1 to P4.28a3 cases, which need no
+/// registration beyond the test-only part's defaults; the other five carry
+/// the registrations their pinned setups make, through the test-only part of
+/// the shim.
+#[cfg(feature = "conformance")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConformanceCase {
+    /// The values, UUID, integer, base64, require and Ares cases.
+    Value,
+    /// LLEvents (1076).
+    LLEvents,
+    /// LLTimers (1097).
+    LLTimers,
+    /// Lyieldable (1740).
+    Lyieldable,
+    /// llprim (1155).
+    Llprim,
+    /// llparticle (1836).
+    Llparticle,
+}
+
+#[cfg(feature = "conformance")]
+impl ConformanceCase {
+    /// The `FERROAN_CONFORMANCE_CASE_*` value in `ferroan_executor.h`.
+    fn as_i32(self) -> c_int {
+        match self {
+            Self::Value => 0,
+            Self::LLEvents => 1,
+            Self::LLTimers => 2,
+            Self::Lyieldable => 3,
+            Self::Llprim => 4,
+            Self::Llparticle => 5,
+        }
+    }
+}
+
 /// Run one conformance script on the Executor host through the shim.
 ///
 /// The script thread is the caller. The shim compiles the source with
-/// `luau_compile_asset`, builds the image, instantiates the script and runs
-/// its staged main under the Resident policy, with the test-only helpers of
-/// the conformance paragraph registered. The script's last returned value is
-/// the result, as the pinned suite checks the last value on the stack. A
-/// fault is an `ExecError::Engine` carrying the engine's fault text; the
-/// source is bounded by [`CHUNK_BYTES`], and a returned value longer than
+/// `luau_compile_asset`, builds the image and instantiates the script, with
+/// the test-only helpers of the conformance paragraph registered and the
+/// `case`'s own registrations added. `name` is the case's script file name;
+/// the shim compiles the source a second time as raw bytecode, loads it
+/// under the bare VM's name for the case ("=" + the file name, which the
+/// lltimers case reads back through debug.info), stages it in place of the
+/// image main and resumes that chunk directly — the bare VM's own loop
+/// (`tests/SLConformance.test.cpp` 331-338), with no wrapper frame between
+/// the resume and the chunk. The script's last returned value is the
+/// result, read off the completed thread's stack as the pinned suite checks
+/// the last value there. A run that did not complete is an `ExecError::Engine`
+/// carrying the error text the bare VM's status check would report; the
+/// source is bounded by [`CHUNK_BYTES`], `name` by [`CONFORMANCE_NAME_BYTES`]
+/// on `script.conformance-name`, a returned value longer than
 /// [`CONFORMANCE_RESULT_BYTES`] is refused on `script.conformance-result`
-/// before the shim copies it.
+/// before the shim copies it, a run whose resume loop passes
+/// [`CONFORMANCE_RUN_MILLIS`] of wall time is cut at the next safepoint and
+/// refused on `script.conformance-run-milliseconds`, a run past
+/// [`CONFORMANCE_MEMORY_BYTES`] of retained script heap — its initial charge
+/// before the first resume, or a growth during the run — is refused on
+/// `script.conformance-memory-bytes`, and the recursive yieldable helper's
+/// descent is refused on `script.conformance-recursion-depth` when a chain's
+/// count passes [`CONFORMANCE_RECURSION_DEPTH`] before its first descent, or
+/// when nested chains would push the run's live helper frames past one full
+/// in-limit chain.
 #[cfg(feature = "conformance")]
-pub(crate) fn run_conformance(source: &[u8]) -> Result<ConformanceRun, ExecError> {
+pub(crate) fn run_conformance(
+    source: &[u8],
+    name: &str,
+    case: ConformanceCase,
+) -> Result<ConformanceRun, ExecError> {
     bound_source(source)?;
+    admit_conformance_name(name)?;
     let mut result = vec![0u8; CONFORMANCE_RESULT_BYTES];
     let mut result_len = 0usize;
     let mut err = [0u8; 512];
     // SAFETY:
     // Ownership: the call creates its own environment, image and script and
-    // frees them before returning. `source` is borrowed for the call.
-    // `result` and `err` are ours.
-    // Lifetime: the shim does not keep `source`, `result` or `err`. The
-    // record the wrapper writes lives in this call's frame.
-    // Threading: the script thread is the caller. The Resident policy checks
-    // the clock on this thread and does not start a watchdog, and no other
-    // thread reaches this environment.
+    // frees them before returning. `source` and `name` are borrowed for the
+    // call. `result` and `err` are ours.
+    // Lifetime: the shim does not keep `source`, `name`, `result` or `err`.
+    // The conformance record it writes lives in its frame for this call.
+    // Threading: the script thread is the caller and the resume runs on it.
+    // The shim installs a deadline interrupt callback and an allocation
+    // callback around the resume loop and puts the VM's own callbacks back
+    // before returning; the callback table is per-VM, this call's VM belongs
+    // to it alone, and the bounds' state — the deadline clock, the memory
+    // accounting, the recursion hit and the run's live-frame counter — is
+    // thread-local like the case's clock and ABI state, so no other thread
+    // reaches it and no watchdog thread starts. The engine's own allocation
+    // callback enforces the script's memory limit only inside the engine's
+    // execution scopes, which the direct resume does not enter; the shim's
+    // callback re-implements that accounting against the public used-memory
+    // API and is what bounds the run's retained heap, beside the wall-time
+    // bound.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
-    // `FERROAN_EXECUTOR_CHUNK_BYTES`. `result.len()` and `err.len()` are the
-    // capacities the shim writes, including the trailing NUL in `err`. The
-    // shim writes at most `result.len()` bytes into `result`; on the cap
-    // refusal it writes nothing and reports the full length in `result_len`.
+    // `FERROAN_EXECUTOR_CHUNK_BYTES`. `name.len()` is at most
+    // `CONFORMANCE_NAME_BYTES`; this function refuses a longer name on
+    // `script.conformance-name` before the call, and the shim bounds it at
+    // FERROAN_CONFORMANCE_NAME_BYTES, refuses NUL bytes and empty names
+    // without reading past them. `result.len()` and `err.len()`
+    // are the capacities the shim writes, including the trailing NUL in
+    // `err`. The shim writes at most `result.len()` bytes into `result`; on
+    // the cap refusal it writes nothing and reports the full length in
+    // `result_len`, on the time-bound refusal it writes nothing into
+    // `result` and reports the elapsed milliseconds in `result_len`, and on
+    // the memory-bound refusal it writes nothing into `result` and reports
+    // the bytes that crossed the bound in `result_len`. `case`
+    // is one of the six values the shim accepts; it validates the range and
+    // refuses anything else without reading the source.
     let code = unsafe {
         ferroan_executor_conformance(
             source.as_ptr(),
             source.len(),
+            name.as_ptr().cast::<c_char>(),
+            name.len(),
+            case.as_i32(),
             result.as_mut_ptr(),
             result.len(),
             &mut result_len,
@@ -2681,6 +3158,60 @@ pub(crate) fn run_conformance(source: &[u8]) -> Result<ConformanceRun, ExecError
         );
         return Err(ExecError::Engine(
             "conformance result exceeds the record cap".to_owned(),
+        ));
+    }
+    if code == 3 {
+        // The shim's deadline hook cut the run: the elapsed milliseconds are
+        // the observed value that crossed the bound. This runs before the
+        // result_len sanity check below, which the elapsed time (8,000+) does
+        // not satisfy against the 4,096-byte result buffer.
+        let observed = u64::try_from(result_len).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_CONFORMANCE_RUN_MILLISECONDS,
+            Kind::Hard,
+            CONFORMANCE_RUN_MILLIS,
+            observed,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "conformance script exceeded its time bound".to_owned(),
+        ));
+    }
+    if code == 4 {
+        // The shim's allocation callback refused a growth past the script's
+        // memory bound: the bytes that crossed the bound are the observed
+        // value. This runs before the result_len sanity check below, which
+        // the observed size (524,288+) does not satisfy against the
+        // 4,096-byte result buffer.
+        let observed = u64::try_from(result_len).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_CONFORMANCE_MEMORY_BYTES,
+            Kind::Hard,
+            CONFORMANCE_MEMORY_BYTES as u64,
+            observed,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "conformance script exceeded its memory bound".to_owned(),
+        ));
+    }
+    if code == 5 {
+        // The shim's recursive yieldable helper refused a descent past the
+        // depth bound: the refused count is the observed value, or on a
+        // nesting hit the live-frame count that crossed the run's budget.
+        // This runs before the result_len sanity check below, which the
+        // observed count need not satisfy against the 4,096-byte result
+        // buffer.
+        let observed = u64::try_from(result_len).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_CONFORMANCE_RECURSION_DEPTH,
+            Kind::Hard,
+            CONFORMANCE_RECURSION_DEPTH,
+            observed,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "yieldable recursion exceeds the depth bound".to_owned(),
         ));
     }
     if result_len > result.len() {
@@ -2759,6 +3290,7 @@ unsafe extern "C" {
         ran_count: *mut i32,
         ran_kinds: *mut i32,
         compile_refused: *mut i32,
+        lane_parked: *mut i32,
         err: *mut c_char,
         err_cap: usize,
     ) -> *mut FerroanRegion;
@@ -2791,6 +3323,7 @@ unsafe extern "C" {
         timer_seconds: *mut f64,
         ran_count: *mut i32,
         ran_kinds: *mut i32,
+        lane_parked: *mut i32,
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
@@ -2903,6 +3436,31 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_set_ossl_denial(text: *const c_char, len: usize) -> c_int;
+    fn ferroan_executor_lane_take_request(
+        region: *mut FerroanRegion,
+        buf: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+        out_needed: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn ferroan_executor_lane_answer(
+        region: *mut FerroanRegion,
+        value_kind: u8,
+        value: *const u8,
+        value_len: usize,
+        has_event: c_int,
+        event_key: *const u8,
+        event_key_len: usize,
+        event_data: *const u8,
+        event_data_len: usize,
+        err: *mut c_char,
+        err_cap: usize,
+        events_dropped: *mut c_int,
+        event_bytes_dropped: *mut c_int,
+        event_bytes_seen: *mut usize,
+    ) -> c_int;
     fn ferroan_executor_run_quanta(
         source: *const u8,
         len: usize,
@@ -3037,6 +3595,9 @@ unsafe extern "C" {
     fn ferroan_executor_conformance(
         source: *const u8,
         len: usize,
+        name: *const c_char,
+        name_len: usize,
+        conformance_case: c_int,
         result: *mut u8,
         result_cap: usize,
         result_len: *mut usize,

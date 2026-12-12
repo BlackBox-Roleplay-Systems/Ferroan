@@ -153,6 +153,14 @@
 //! buffer and records the channel edge. It does not write that buffer and
 //! does not start the live harness.
 //!
+//! `maptile generate` and `verify` rebuild the map tile oracle at the pin
+//! (P5.57, Q672). It builds a real `Scene`, sets the heightmap and the region
+//! settings, stores the case's terrain textures through the scene's asset
+//! service and calls `MapImageModule.CreateMapTile`, then records the SHA-256
+//! of the pre-encode bitmap in logical RGBA order and of the heightmap it was
+//! drawn from. `fixtures/maptile/textures.txt` is an input in both modes. It
+//! does not start the live harness.
+//!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux
 //! live workflow runs `verify`. `asset xasset-cross` runs the XAsset plugins
@@ -162,10 +170,15 @@
 //! the same way. `griduser service` runs one `POST /griduser` sequence on a
 //! new SQLite file. `avatar cross` runs the avatar plugins the same way.
 //! `profiles cross sqlite` runs the profiles store against the pinned SQLite
-//! plugin, reading both directions over the six `UserProfiles` tables. `groups
+//! plugin, reading both directions over the six `UserProfiles` tables.
+//! `profiles cross mysql` does the same against the shared MySQL server with
+//! the pinned `MySQLUserProfilesData`, and its filter also runs the list
+//! bounds' refusal test. `groups
 //! cross sqlite` reads both directions over the eight `os_groups_Store`
-//! tables on SQLite, and `groups cross postgres` over the version 6 schema on
-//! PostgreSQL. None of these starts a server or the live harness.
+//! tables on SQLite, `groups cross mysql` does the same over version 5 on a
+//! throwaway MySQL container of its own, and `groups cross postgres` over the
+//! version 6 schema on PostgreSQL. None of these starts a server or the live
+//! harness.
 //!
 //! `groups service-generate` and `groups service-verify` run the pinned
 //! `GroupsServicePostHandler` behind a loopback listener and record or check
@@ -225,6 +238,7 @@ mod grid;
 mod grid_smoke;
 mod grid_state;
 mod group_memberships;
+mod groups_mysql;
 mod http_oracle;
 mod inventory_pg;
 mod inventory_probe;
@@ -313,6 +327,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask agentprefs service-generate|service-verify
        cargo xtask agentprefs cross
        cargo xtask profiles cross sqlite
+       cargo xtask profiles cross mysql
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
        cargo xtask friends service-generate|service-verify
@@ -348,6 +363,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask avatar appearance-generate|appearance-verify
        cargo xtask avatar cross
        cargo xtask groups cross sqlite
+       cargo xtask groups cross mysql
        cargo xtask groups cross postgres
        cargo xtask groups service-generate|service-verify
        cargo xtask groups membership-generate|membership-verify
@@ -369,6 +385,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-save generate|verify
        cargo xtask iar generate|verify   (the IAR load oracle; scene in-process)
        cargo xtask terrain-member generate|verify
+       cargo xtask maptile generate|verify   (pre-encode map tile bitmaps, Q672)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore inertia
@@ -390,6 +407,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask object-media generate|verify
        cargo xtask link generate|verify
        cargo xtask object-sale generate|verify
+       cargo xtask object-buy generate|verify
        cargo xtask take generate|verify
        cargo xtask rez generate|verify
        cargo xtask persist generate|verify
@@ -491,6 +509,8 @@ fn main() -> ExitCode {
         ["link", "verify"] => access_oracle::run("link", "LinkOracle", false),
         ["object-sale", "generate"] => access_oracle::run("object-sale", "ObjectSaleOracle", true),
         ["object-sale", "verify"] => access_oracle::run("object-sale", "ObjectSaleOracle", false),
+        ["object-buy", "generate"] => access_oracle::run("object-buy", "ObjectBuyOracle", true),
+        ["object-buy", "verify"] => access_oracle::run("object-buy", "ObjectBuyOracle", false),
         ["take", "generate"] => access_oracle::run("take", "TakeOracle", true),
         ["take", "verify"] => access_oracle::run("take", "TakeOracle", false),
         ["rez", "generate"] => access_oracle::run("rez", "RezOracle", true),
@@ -751,6 +771,7 @@ fn main() -> ExitCode {
         ["avatar", "connector-verify"] => asset_oracle::avatar_connector(false),
         ["avatar", "cross"] => asset_oracle::avatar_cross(),
         ["groups", "cross", "sqlite"] => asset_oracle::groups_cross_sqlite(),
+        ["groups", "cross", "mysql"] => asset_oracle::groups_cross_mysql(),
         ["groups", "cross", "postgres"] => asset_oracle::groups_cross_postgres(),
         ["groups", "service-generate"] => asset_oracle::groups_service(true),
         ["groups", "service-verify"] => asset_oracle::groups_service(false),
@@ -781,6 +802,8 @@ fn main() -> ExitCode {
         ["terrain-member", "verify"] => {
             access_oracle::run("terrain-member", "TerrainMemberOracle", false)
         }
+        ["maptile", "generate"] => access_oracle::run("maptile", "MapTileOracle", true),
+        ["maptile", "verify"] => access_oracle::run("maptile", "MapTileOracle", false),
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),
         ["regionstore", "inertia"] => regionstore::inertia(true),
