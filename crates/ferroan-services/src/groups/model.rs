@@ -404,6 +404,14 @@ pub fn parse_uuid_strict(text: &str) -> Result<Uuid, ()> {
 ///   8, 13, 18 and 23.
 /// - Accepted by both: the dashed and the compact spelling, either case, and
 ///   ASCII space padding on either side.
+///
+/// The unit error is the pin's own shape and not an oversight: the C# side is a
+/// `throw` carrying nothing, and every caller turns it into its own refusal —
+/// the groups HTTP read maps it to that read's error, and the grid range read
+/// in `crates/ferroan-region` drops it and refuses the row. Q645 re-exported
+/// this from the groups module for that caller, so the signature is the one it
+/// had inside the crate.
+#[allow(clippy::result_unit_err)]
 pub fn omv_uuid_ctor(text: &str) -> Result<Uuid, ()> {
     // Only U+0020 is skipped: a leading tab, newline or any other space throws
     // in the probe, so this is not `trim_start` and not `char::is_whitespace`.
