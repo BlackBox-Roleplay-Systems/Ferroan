@@ -25,7 +25,7 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveHelpers.cs
-//     (GetStream 69-101, URIFetch 103-106)
+//     (GetStream 69-100, URIFetch 102-105)
 //   Source/OpenSim.Framework/WebUtil.cs
 //     (OpenHttpStream 402-421, GetLegacyHttpClient 333-349,
 //      CreateHttpHandler 304-327, CreateLegacyHttpHandler 351-359)
@@ -86,6 +86,15 @@ pub const MAX_FETCH_BYTES: u64 = 250 * 1024 * 1024;
 /// stops at the ceiling; it reports nothing itself — [`open_load_path`]
 /// reports the refusal from the mapped error, once per load, as the walk's
 /// other refusals report.
+///
+/// The pin's client follows redirects inside that one `Send`: its handler
+/// carries `AllowAutoRedirect = true` and `MaxAutomaticRedirections = 10`
+/// (WebUtil.cs 212-214, copied by `CreateHttpHandler` 304-310), so a 302
+/// chain never reaches `GetStream`'s checks and the wire carries every hop.
+/// An implementation answers the chain's final reply from the one call; the
+/// fixture's `http-redirect` case records the two requests the pin's client
+/// made for one, and the replay scripts its double to answer the 302 and
+/// follow it.
 pub trait IarFetch {
     /// One GET of the normalized `uri`. `Ok` answers the status, the reason
     /// phrase, the declared `Content-Length` when the response carries one,

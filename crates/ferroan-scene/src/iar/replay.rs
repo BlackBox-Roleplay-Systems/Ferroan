@@ -74,9 +74,12 @@ fn the_iar_load_matches_the_pin10_fixture() {
 
 /// The recorded sources: every load-path shape `ArchiveHelpers.GetStream`
 /// resolved, replayed through `open_load_path` with the fetch scripted to
-/// the recorded listener's answers. The verdicts, the error texts and the
-/// fetched bytes must match; the transport failure is the one shape whose
-/// text the port replaces with its own.
+/// the recorded listener's answers, redirect chain included: the double
+/// answers the 302 and follows it inside one fetch, as the pin's client
+/// does, and every request it puts on the wire compares against the
+/// recorded server list, line by line. The verdicts, the error texts and
+/// the fetched bytes must match; the transport failure is the one shape
+/// whose text the port replaces with its own.
 #[test]
 fn the_iar_sources_match_the_pin10_record() {
     let document = fixture();
@@ -198,9 +201,11 @@ fn the_iar_sources_match_the_pin10_record() {
 }
 
 /// What the port fetched must be what the pin's client put on the wire: for
-/// a path the server saw, exactly one GET of the recorded target on the
-/// recorded host; for a path it never saw, the transport failure fetched
-/// once and every parse refusal fetched not at all.
+/// a path the server saw, the recorded request lines in order — the whole
+/// chain, a redirect's hops included, each one a GET of its recorded target
+/// on the recorded host, and the count asserted with them; for a path it
+/// never saw, the transport failure fetched once and every parse refusal
+/// fetched not at all.
 fn check_fetch_calls(
     name: &str,
     path: &str,
@@ -213,15 +218,21 @@ fn check_fetch_calls(
         assert!(calls.is_empty(), "{name}: a non-http path must not fetch");
         return;
     }
-    if let Some(line) = server.first() {
-        let (method, raw, host) = split_server_line(line, name);
-        assert_eq!(method, "GET", "{name}: the pin's client must send a GET");
-        assert_eq!(calls.len(), 1, "{name}: the fetch count differs");
+    if !server.is_empty() {
         assert_eq!(
-            calls[0],
-            format!("http://{host}{raw}"),
-            "{name}: the fetch URI differs from what the server saw"
+            calls.len(),
+            server.len(),
+            "{name}: the fetch count differs from what the server saw"
         );
+        for (call, line) in calls.iter().zip(server.iter()) {
+            let (method, raw, host) = split_server_line(line, name);
+            assert_eq!(method, "GET", "{name}: the pin's client must send a GET");
+            assert_eq!(
+                call,
+                &format!("http://{host}{raw}"),
+                "{name}: the fetch URI differs from what the server saw"
+            );
+        }
     } else if error_type == "System.Net.Http.HttpRequestException" {
         assert_eq!(
             calls.len(),
@@ -534,16 +545,36 @@ fn run_part_a(case: &Value, part_a: &Value, seed: &Seed, archive: &[u8], name: &
     compare_rows(&part_a["tree"], &rows, &format!("{context}: tree"));
 }
 
-/// The recorded listener's answers, scripted for the replay. `/case` serves
-/// the payload, `/404` the 404 reply the route serves, `/zero` an empty
-/// declared-zero body, `/redirect` the followed redirect's final answer, and
-/// the dead port a transport failure — the one shape whose text the port
-/// replaces with its own. Every normalized URI the resolver fetches is
-/// recorded, so a test can pin what the pin's client put on the wire.
+/// The recorded listener's answers, scripted for the replay. The route table
+/// mirrors the oracle's listener (`tools/iar-oracle/Program.cs`,
+/// `HttpFixture.OnContext`): `/case` serves the payload, `/zero` an empty
+/// declared-zero 200, `/redirect` a 302 whose `Location` is `/case` and
+/// whose body is empty, `/404` the 404 reply the route serves, and the dead
+/// port a transport failure — the one shape whose text the port replaces
+/// with its own. A redirect is followed inside the one `get`, the way the
+/// pin's client does — `OpenHttpStream` sends one request whose handler
+/// carries `AllowAutoRedirect = true` and `MaxAutomaticRedirections = 10`
+/// (WebUtil.cs 212-214, copied by `CreateHttpHandler` 304-310), so
+/// `GetStream`'s checks never see the 302 and the wire carries every hop —
+/// and every request the double puts on the wire is recorded, in order, so
+/// the comparison pins the whole recorded chain and not only its first hop.
 #[derive(Default)]
 struct ScriptedFetch {
     payload: Vec<u8>,
     calls: Vec<String>,
+}
+
+/// `WebUtil.SharedSocketsHttpHandler`'s `MaxAutomaticRedirections`
+/// (WebUtil.cs 214): the hops one `get` follows before the answer stands.
+/// No recorded case chains past one hop; the bound keeps the double's own
+/// loop finite where the pin's client would raise.
+const MAX_AUTOMATIC_REDIRECTS: u32 = 10;
+
+/// One wire request's answer before the follow loop reads it: the reply the
+/// port would keep, and the `Location` a redirect carries.
+struct ScriptedReply {
+    reply: FetchReply,
+    location: Option<String>,
 }
 
 impl ScriptedFetch {
@@ -551,11 +582,35 @@ impl ScriptedFetch {
         self.payload = payload;
         self
     }
-}
 
-impl IarFetch for ScriptedFetch {
-    fn get(&mut self, uri: &str, max_bytes: u64) -> Result<FetchReply, FetchError> {
-        assert!(max_bytes > 0, "the fetch must carry the ceiling");
+    /// One `get`: the request goes on the wire and, while the answer is a
+    /// redirect the client follows, so does each hop's — the resolution of
+    /// the `Location` against the request included, as the pin's handler
+    /// performs it. The answer the loop ends on is the one call returns.
+    fn follow(&mut self, uri: &str) -> Result<FetchReply, FetchError> {
+        let mut next = uri.to_owned();
+        let mut hops = 0;
+        loop {
+            let answered = self.send(&next)?;
+            let redirect = answered
+                .location
+                .filter(|_| (300..400).contains(&answered.reply.status))
+                .filter(|_| hops < MAX_AUTOMATIC_REDIRECTS);
+            match redirect {
+                Some(location) => {
+                    hops += 1;
+                    next = resolve_location(&next, &location);
+                }
+                None => return Ok(answered.reply),
+            }
+        }
+    }
+
+    /// One wire request, recorded in order and answered from the route
+    /// table. The dead port answers nothing — the recorded transport
+    /// failure — and an unrecorded route fails the same way rather than
+    /// inventing an answer.
+    fn send(&mut self, uri: &str) -> Result<ScriptedReply, FetchError> {
         self.calls.push(uri.to_owned());
         let rest = uri.split_once("://").map_or("", |(_, tail)| tail);
         let (host, tail) = rest.split_once('/').unwrap_or((rest, ""));
@@ -564,27 +619,72 @@ impl IarFetch for ScriptedFetch {
         }
         let (route, _) = tail.split_once(['?', '#']).unwrap_or((tail, ""));
         let route = format!("/{route}");
-        match route.as_str() {
-            "/case" | "/redirect" => Ok(FetchReply {
-                status: 200,
-                reason: "OK".to_owned(),
-                content_length: Some(self.payload.len() as u64),
-                body: self.payload.clone(),
-            }),
-            "/404" => Ok(FetchReply {
-                status: 404,
-                reason: "Not Found".to_owned(),
-                content_length: Some(11),
-                body: b"not found\n".to_vec(),
-            }),
-            "/zero" => Ok(FetchReply {
-                status: 200,
-                reason: "OK".to_owned(),
-                content_length: Some(0),
-                body: Vec::new(),
-            }),
-            other => Err(FetchError::Transport(format!("no route {other}"))),
-        }
+        Ok(match route.as_str() {
+            "/case" => ScriptedReply {
+                reply: FetchReply {
+                    status: 200,
+                    reason: "OK".to_owned(),
+                    content_length: Some(self.payload.len() as u64),
+                    body: self.payload.clone(),
+                },
+                location: None,
+            },
+            "/zero" => ScriptedReply {
+                reply: FetchReply {
+                    status: 200,
+                    reason: "OK".to_owned(),
+                    content_length: Some(0),
+                    body: Vec::new(),
+                },
+                location: None,
+            },
+            "/redirect" => ScriptedReply {
+                reply: FetchReply {
+                    status: 302,
+                    reason: "Found".to_owned(),
+                    content_length: Some(0),
+                    body: Vec::new(),
+                },
+                // The listener's `RedirectLocation` (Program.cs 2841).
+                location: Some("/case".to_owned()),
+            },
+            "/404" => ScriptedReply {
+                reply: FetchReply {
+                    status: 404,
+                    reason: "Not Found".to_owned(),
+                    content_length: Some(11),
+                    body: b"not found\n".to_vec(),
+                },
+                location: None,
+            },
+            other => return Err(FetchError::Transport(format!("no route {other}"))),
+        })
+    }
+}
+
+/// The client's resolution of a `Location` against the request URI, in the
+/// forms the recorded chain needs: an absolute URI stands, and an absolute
+/// path resolves against the request's scheme and authority — the
+/// listener's only recorded redirect is `/case` (Program.cs 2841). Another
+/// form fails the run rather than resolve wrongly.
+fn resolve_location(base: &str, location: &str) -> String {
+    if location.starts_with("http://") || location.starts_with("https://") {
+        return location.to_owned();
+    }
+    if let Some(path) = location.strip_prefix('/') {
+        let (scheme, authority) = base
+            .split_once("://")
+            .and_then(|(scheme, tail)| tail.split_once('/').map(|(host, _)| (scheme, host)))
+            .unwrap_or_else(|| panic!("the fetch URI {base:?} has no scheme and authority"));
+        return format!("{scheme}://{authority}/{path}");
+    }
+    panic!("the redirect's Location {location:?} is not a form the double resolves");
+}
+
+impl IarFetch for ScriptedFetch {
+    fn get(&mut self, uri: &str, max_bytes: u64) -> Result<FetchReply, FetchError> {
+        assert!(max_bytes > 0, "the fetch must carry the ceiling");
+        self.follow(uri)
     }
 }
 
