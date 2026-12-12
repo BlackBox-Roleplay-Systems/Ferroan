@@ -1684,26 +1684,55 @@ void ferroan_scene_key_refuse(uint64_t observed);
 
 // The text and integer readers are the pure path's own (`pure_string`,
 // `pure_int`): the same chunk cap and the same refusal shape. The key
-// reader takes the engine's key object as its text — `luaSL_checkuuid`
-// answers a UUID userdata's string, and the length it does not report is
-// the NUL-terminated text's own — and refuses a key past the cap on its
-// limit id before it raises. No binding carries a key argument today, and
-// this reader has no caller; note that `luaSL_checkuuid` answers a
-// compressed key's 16 binary bytes, which `strlen` truncates at the first
-// zero byte — the walk's LST_KEY arm below renders those as the canonical
-// UUID text instead, and the first binding to carry a key argument owes
-// it the same rendering (a nil or leading-zero key must not cross as the
-// empty key `(key)""` is).
-const uint8_t *scene_key(lua_State *L, int idx, size_t *len) {
+// reader writes the key's text into `out`, a buffer of at least
+// FERROAN_SCENE_KEY_BYTES + 1 bytes the caller owns for the length of the
+// call, and refuses a key past the cap on its limit id before it raises.
+//
+// The text is the engine's own rendering of the key, taken through the
+// value's `__tostring` (`luaL_tolstring`, laux.cpp 660-725, which calls the
+// metafield and otherwise pushes the value unchanged). The key userdata's
+// `__tostring` is `lsl_tostring_uuid` (llsl.cpp 1087-1108), pinned to the
+// UTAG_UUID metatable at 1746 and made read-only at 1757, so no script can
+// replace it. That matters because `luaSL_checkuuid` (1284-1303) answers the
+// key's *stored string*, and for a compressed key that string is the
+// sixteen raw UUID bytes and not text: `luaSL_pushuuidlstring` (1231-1253)
+// interns a strictly parsed UUID as those bytes with compressed=true, and
+// `lsl_tostring_uuid` asserts the length is UUID_BYTES (16) before rendering
+// them to the dashed lowercase text. A strlen over the raw bytes stops at
+// the first zero, so an id whose leading bytes are zero — every id in the
+// 00000000-0000-0000 range — read as an empty key, and a strlen over an
+// uncompressed key's own string is only right while that string holds no
+// zero byte. The rendering reports both lengths.
+//
+// This is the text the pin's glue crosses: `Shim_osGetLinkInventoryName`
+// (SyscallShim.cs 9132-9138) pops the argument through `ConvToString`
+// (53-58), an `o.ToString()` on the UUID, so the C# body sees the dashed
+// text and never the bytes. The frame parses it with the pin's own
+// `UUID.TryParse`.
+//
+// The bytes are copied into the caller's buffer before the rendered value
+// is popped, so the argument block never points into a string the VM is
+// free to collect: the render pushes one value, and only an interned short
+// string would outlive the pop. The type check runs first, so a value that
+// is not a key dies with the engine's own message rather than as a
+// conversion of it.
+void scene_key(lua_State *L, int idx, char *out, size_t *len) {
     bool compressed = false;
-    const char *text = luaSL_checkuuid(L, idx, &compressed);
-    size_t text_len = std::strlen(text);
+    // The check raises for a value that is neither a key nor a string, and
+    // writes the flag through the pointer, so both must be live here even
+    // though the rendering below does not branch on the flag.
+    luaSL_checkuuid(L, idx, &compressed);
+    size_t text_len = 0;
+    const char *text = luaL_tolstring(L, idx, &text_len);
     if (text_len > FERROAN_SCENE_KEY_BYTES) {
+        lua_pop(L, 1);
         ferroan_scene_key_refuse(text_len);
         luaL_error(L, "scene function: argument %d is not a usable key", idx);
     }
+    std::memcpy(out, text, text_len);
+    out[text_len] = '\0';
     *len = text_len;
-    return reinterpret_cast<const uint8_t *>(text);
+    lua_pop(L, 1);
 }
 
 float scene_float(lua_State *L, int idx) {
@@ -2036,6 +2065,28 @@ void scene_set(lua_State *L, const char *name, int (*fn)(lua_State *)) {
 
 // ── The scene answer push (Q432c) ─────────────────────────────────────────
 
+// The scene kill marker (Q536): a frame refusal is the pin's
+// `TerminateWithError` stop for a scene call, which is what
+// `SceneAnswer::Failed`'s own doc says — "a refusal whose text stops the
+// script the way the pin's kill stops it" — and `ferroan_scene_call`'s THROW
+// arm is that status's only producer. The marker holds the refusal's text
+// while the kill is the fault on this thread and empty otherwise: the arm
+// below sets it, `drive_region_start` clears it at the start of every drive,
+// and `handler_killed` reads it back off the fault so the region pair reports
+// the kill code (3) and the text the pin's stop carries.
+//
+// Without the marking the engine keeps only its generic short string for a
+// `luaL_error` (Script.cpp 515-519, the extended one at 521-527) and the
+// region start reports "runtime error" instead — measured on this row's
+// disabled section, where the recording carries
+// "OSSL Permission Error: All unsafe OSSL funtions disabled" twice
+// (`fixtures/script-oracle/linkinventory.txt`, the shout and `terminated=`).
+// The pure path's kill and the format row's are marked the same way (Q353,
+// Q348), and Q418's test holds the gate's text end to end for an unbound
+// `ossl` name. It is declared here because the THROW arm sets it, ahead of
+// `handler_killed`'s definition.
+thread_local std::string t_scene_kill;
+
 // The block a guarded scene push hands the VM: one text block for a text or
 // key answer, the boxed list for a list answer. It lives on `scene_invoke`'s
 // frame for the duration of the protected call below, as `PurePushBlock`'s
@@ -2229,15 +2280,30 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
         luaL_error(L, "%s", msg[0] != '\0' ? msg : "scene result push failed");
         return 0;
     }
-    default:
+    default: {
         // THROW and INTERNAL: the script dies with the text. The slot
         // carries no block on these statuses; the free is the shape's
         // defense, as it is a no-op there. The drain covers a list
         // argument's arena the raise would otherwise cross.
         ferroan_scene_free_result(&result);
+        const char *text = err[0] != '\0' ? err : "scene function failed";
+        if (status == FERROAN_SCENE_THROW) {
+            // The frame's refusal is the pin's stop, so it is marked the way
+            // the pure path's kill and the format row's are (Q353, Q348): the
+            // fault first, because Script.cpp's setLuaFaultFromStatus does not
+            // clobber an existing fault, then the marker, then the raise with
+            // the same text. An internal error is this side's bug and keeps
+            // the engine's own fault, which is what it should report.
+            t_scene_kill.assign(text);
+            Script *script = Script::fromLuaState(L);
+            if (script != nullptr) {
+                script->setFault(Luau::Executor::FaultKind::Unknown, text);
+            }
+        }
         scene_arena_drain();
-        luaL_error(L, "%s", err[0] != '\0' ? err : "scene function failed");
+        luaL_error(L, "%s", text);
         return 0;
+    }
     }
 }
 
@@ -2335,8 +2401,9 @@ thread_local std::string t_ossl_denial;
 thread_local std::string t_format_kill;
 
 // `t_host_kill` is declared above `pure_invoke`, which sets it on the `osAES`
-// kill (Q353); `handler_killed` below reads it back off the fault beside the
-// divide-by-zero constant and the gate denial.
+// kill (Q353), and `t_scene_kill` above the scene answer push, which sets it on
+// a frame refusal (Q536); `handler_killed` below reads them back off the fault
+// beside the divide-by-zero constant and the gate denial.
 bool handler_killed(Script *script) {
     if (script == nullptr || script->getFaultKind() != Luau::Executor::FaultKind::Unknown) {
         return false;
@@ -2344,7 +2411,8 @@ bool handler_killed(Script *script) {
     const auto &fault = script->getFaultString();
     return fault == kModPowDivideByZero || (!t_ossl_denial.empty() && fault == t_ossl_denial) ||
            (!t_format_kill.empty() && fault == t_format_kill) ||
-           (!t_host_kill.empty() && fault == t_host_kill);
+           (!t_host_kill.empty() && fault == t_host_kill) ||
+           (!t_scene_kill.empty() && fault == t_scene_kill);
 }
 
 int ll_modpow(lua_State *L) {
@@ -3997,6 +4065,9 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
+    // The os* scene calls (Q536): the first scene markers on the `ossl`
+    // table, which the generated call-site tie holds beside the pure one.
+    register_scene(L, "ossl");
 }
 
 // Both builtin tables are process-global and their loaders are not
@@ -5203,6 +5274,9 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_lane(L, "llcompat", "llReadKeyValue", "ReadKeyValue");
     register_lane(L, "ll", "llRequestUsername", "RequestUsername");
     register_lane(L, "llcompat", "llRequestUsername", "RequestUsername");
+    // The os* scene calls (Q536): the first scene markers on the `ossl`
+    // table, which the generated call-site tie holds beside the pure one.
+    register_scene(L, "ossl");
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
@@ -5349,8 +5423,10 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // pops or removes it from its queue on the reported outcome.
     HeadEvent head = head_in;
     // A kill marker from an earlier drive does not carry over: this drive's
-    // `handler_killed` reads only a kill this drive raised (Q353).
+    // `handler_killed` reads only a kill this drive raised (Q353), and a scene
+    // refusal is cleared beside it for the same reason (Q536).
     t_host_kill.clear();
+    t_scene_kill.clear();
     for (int slice = 0; slice < kRegionStartSlices; slice += 1) {
         // A sleep the host has not served parks the script: beginRunWindow
         // requires the sleep to have been served, so resuming here would be
@@ -8306,6 +8382,9 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
+    // The os* scene calls (Q536): the first scene markers on the `ossl`
+    // table, which the generated call-site tie holds beside the pure one.
+    register_scene(L, "ossl");
 }
 
 std::mutex &quanta_mutex() {
