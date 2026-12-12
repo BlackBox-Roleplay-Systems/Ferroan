@@ -42,7 +42,7 @@
 //   `said 0 <hex>` line per case in list order, then `queue <count>`.
 //
 // The three scripts are `region-identity.lsl` (the five region-level reads),
-// `region-identity-danger.lsl` (the parcel rule at seven positions) and
+// `region-identity-danger.lsl` (the parcel rule at eight positions) and
 // `region-identity-simstats.lsl` (one code each, -1 and 0 through 48). The
 // float and vector answers go through the shared exact-text `F` and `V`, so a
 // value one ulp off reads differently here too.
@@ -119,7 +119,7 @@ internal static partial class Program
     };
 
     /// <summary>
-    /// The parcel rule at seven positions, each its own parcel in the section's
+    /// The parcel rule at eight positions, each its own parcel in the section's
     /// land channel. The body's own order is what the cases separate: a parcel
     /// that allows other scripts answers 0 whatever else it holds; a parcel
     /// that allows group scripts answers 0 only when its group is the calling
@@ -127,11 +127,17 @@ internal static partial class Program
     /// positions with the part's group set; a parcel the part's owner owns
     /// answers 0; a damage-flagged parcel answers 1 like any other parcel that
     /// allows no scripts, which is the row's damage case; and a position in no
-    /// parcel answers 0 through the body's `parcel == null`.
+    /// parcel answers 0 through the body's `parcel == null`. The first two
+    /// cases are a pair over the body's 0x4 test (11106-11108): the first sits
+    /// on a band the part's own owner owns, so its 0 would stand through the
+    /// owner branch (11112-11113) too, and the second sits on a band nobody
+    /// owns but the part, so its 0 can only come from the 0x4 test — dropping
+    /// that test, or aiming it at 0x2 or 0x8, turns that one case into 1.
     /// </summary>
     private static readonly (string Name, string Expr)[] DangerCases =
     {
         ("danger_other_scripts", "(string)llScriptDanger(<10.0,128.0,0.0>)"),
+        ("danger_other_scripts_other_owner", "(string)llScriptDanger(<170.0,128.0,0.0>)"),
         ("danger_no_scripts", "(string)llScriptDanger(<30.0,128.0,0.0>)"),
         ("danger_group_scripts", "(string)llScriptDanger(<50.0,128.0,0.0>)"),
         ("danger_group_scripts_other_group", "(string)llScriptDanger(<70.0,128.0,0.0>)"),
@@ -305,7 +311,7 @@ internal static partial class Program
     {
         using var h = RegionHarness(yengine);
         var channel = new RecordedLandChannel(h.Scene);
-        // The six parcels, at the X the case names. `Owner` is the script part's
+        // The seven parcels, at the X the case names. `Owner` is the script part's
         // owner and `Other` is nobody's; `HostGroup` is the part's group in the
         // `danger-group` section and `OtherGroup` is a group no part carries.
         channel.Add(0, 20, BodyAllowOtherScripts | DamageFlag, Owner, UUID.Zero, "scripts-allowed");
@@ -314,6 +320,15 @@ internal static partial class Program
         channel.Add(60, 80, BodyAllowGroupScripts, Other, OtherGroup, "group-scripts-other");
         channel.Add(80, 100, NoScriptFlags, Owner, UUID.Zero, "own-parcel");
         channel.Add(100, 120, DamageFlag, Other, UUID.Zero, "damage-parcel");
+        // The band past the six, carrying the body's 0x4 alone and owned by
+        // `Other`: the script's part rezzes at 12.5 m, inside the first band,
+        // and the engine's own parcel-script rule (PhloxEngine.cs 1487-1494)
+        // reads the pin's enum bit 0x2, not the body's literal 0x4, so a band
+        // under the part must be owned by the part or its script starts paused
+        // and never runs (PhloxExecutionScheduler.cs 404 and 592-594). This
+        // band is not under the part, so it changes no rez decision and only
+        // the 0x4 test's answer reads it.
+        channel.Add(160, 180, BodyAllowOtherScripts, Other, UUID.Zero, "other-owner-scripts-allowed");
         h.Scene.LandChannel = channel;
 
         var part = AddScriptPart(h);
@@ -326,7 +341,7 @@ internal static partial class Program
                 "the scene does not resolve the script's part");
         }
         WriteHeader(sb, h, section, scriptHash);
-        // The state the seven answers turn on, echoed: the calling part's own
+        // The state the eight answers turn on, echoed: the calling part's own
         // owner and group, and every parcel band the channel serves. The port
         // installs these and the answers below compare, so a band the port
         // placed differently cannot match.

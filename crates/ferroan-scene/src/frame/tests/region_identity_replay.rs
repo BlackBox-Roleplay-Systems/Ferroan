@@ -886,13 +886,16 @@ fn the_flag_sections_match_the_phlox_recording() {
 }
 
 /// The parcel rule, with the calling part's group nil (`danger`) and set
-/// (`danger-group`): a parcel that allows other scripts, one that allows no
-/// scripts, one that allows group scripts for the part's own group and for a
-/// different one, a parcel the part's owner owns, a damage parcel, and a
-/// position in no parcel. The two sections differ only in the part's group, so
-/// a binding that ignored the group, that took the group branch for any group,
-/// or that read the parcel's owner off the part instead of the land answers
-/// differently in one of the two and fails here.
+/// (`danger-group`): a parcel that allows other scripts on the part's own
+/// owner's land and on another owner's, one that allows no scripts, one that
+/// allows group scripts for the part's own group and for a different one, a
+/// parcel the part's owner owns, a damage parcel, and a position in no
+/// parcel. The two sections differ only in the part's group, so a binding
+/// that ignored the group, that took the group branch for any group, or that
+/// read the parcel's owner off the part instead of the land answers
+/// differently in one of the two and fails here. The second other-scripts
+/// case is what kills a port that dropped the body's 0x4 test: its band is
+/// owned by nobody but the part, so only that test answers 0 on it.
 #[test]
 fn the_danger_sections_match_the_phlox_recording() {
     let recording = region_identity_recording();

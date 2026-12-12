@@ -37,6 +37,7 @@ default
     state_entry()
     {
         llSay(0, "danger_other_scripts " + (string)llScriptDanger(<10.0,128.0,0.0>));
+        llSay(0, "danger_other_scripts_other_owner " + (string)llScriptDanger(<170.0,128.0,0.0>));
         llSay(0, "danger_no_scripts " + (string)llScriptDanger(<30.0,128.0,0.0>));
         llSay(0, "danger_group_scripts " + (string)llScriptDanger(<50.0,128.0,0.0>));
         llSay(0, "danger_group_scripts_other_group " + (string)llScriptDanger(<70.0,128.0,0.0>));
