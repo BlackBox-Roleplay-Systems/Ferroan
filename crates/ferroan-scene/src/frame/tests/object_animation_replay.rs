@@ -94,6 +94,18 @@ const OBJ_ASSET_TYPE_ANIMATION: i32 = 20;
 /// resolution the recording pins reads the asset type and the name alone.
 const OBJ_INV_TYPE_ANIMATION: i32 = 19;
 
+/// `AssetType.Texture` — 0, the value the probe
+/// (`tools/object-animation-oracle`) measures, which the wrong-type item
+/// below carries: the name it holds resolves to nothing at the Animation
+/// type, so the start is refused.
+const OBJ_ASSET_TYPE_TEXTURE: i32 = 0;
+
+/// The item whose name sits at another asset type: a start of its name is
+/// the type half of the pin's filter refusing an item the name half matches.
+const OBJ_WRONG_TYPE_ITEM: u128 = 0x4770_00b8;
+const OBJ_WRONG_TYPE_ASSET: u128 = 0x4770_00a9;
+const OBJ_WRONG_TYPE_NAME: &str = "Q477Type";
+
 /// The section the parse is filling: every line but `pin` belongs to the
 /// section above it, and a line before any section fails the test.
 fn current_section(sections: &mut [ObjSection]) -> &mut ObjSection {
@@ -965,6 +977,54 @@ fn a_refused_start_or_stop_offers_nothing() {
         read_names(&frame, live),
         Vec::<String>::new(),
         "a refusal touched the part's list"
+    );
+}
+
+/// The asset-type half of the pin's filter (`GetInventoryItem`,
+/// `SceneObjectPartInventory.cs` 1174-1188: `item.Type == type &&
+/// name.Equals(item.Name, StringComparison.Ordinal)`, the type being the
+/// `AssetType.Animation` `llStartObjectAnimation` passes): an item that
+/// carries the name at another asset type is not an animation, the start
+/// resolves to nothing and is refused. Every item the recording and the
+/// oracle plant is at the Animation type, so no recorded case can tell a
+/// type-blind filter apart — this is the case that does, and the wrong type
+/// is the probe's measured `AssetType.Texture`.
+#[test]
+fn a_start_of_a_name_at_another_asset_type_is_refused() {
+    let live = Uuid::from_u128(OBJ_INV_PART_UUID);
+    let mut items = obj_inventory_items();
+    let mut wrong = obj_anim_item(
+        OBJ_WRONG_TYPE_ITEM,
+        OBJ_WRONG_TYPE_ASSET,
+        OBJ_WRONG_TYPE_NAME,
+    );
+    wrong.asset_type = OBJ_ASSET_TYPE_TEXTURE;
+    items.push(wrong);
+    let frame = obj_frame(vec![obj_part(live, 1, items, None)]);
+    let feed = obj_viewer(&frame, Uuid::from_u128(OBJ_AGENT));
+    while feed.take_update().is_some() {}
+    let answer = call(
+        &frame,
+        text_call(
+            SCENE_START_OBJECT_ANIMATION,
+            SceneOwner::Part(live),
+            OBJ_WRONG_TYPE_NAME,
+        ),
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the wrong-type start is not the pin's void"
+    );
+    assert!(
+        feed.take_update().is_none(),
+        "the wrong-type start offered the viewer an update"
+    );
+    assert!(!feed.has_updates());
+    assert_eq!(
+        read_names(&frame, live),
+        Vec::<String>::new(),
+        "the wrong-type start touched the part's list"
     );
 }
 
