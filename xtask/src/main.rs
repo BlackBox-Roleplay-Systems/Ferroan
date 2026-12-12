@@ -410,6 +410,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-parcels generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
+       cargo xtask sit-height generate|verify
        cargo xtask wind generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
@@ -544,6 +545,10 @@ fn main() -> ExitCode {
         ["load-oar-options", "verify"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", false)
         }
+        // The Q198a sit-height oracle: the engine-seat height chain from
+        // the pin's own AvatarAppearance, recorded by tools/sit-height-oracle.
+        ["sit-height", "generate"] => access_oracle::run("sit-height", "SitHeightOracle", true),
+        ["sit-height", "verify"] => access_oracle::run("sit-height", "SitHeightOracle", false),
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
         ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),

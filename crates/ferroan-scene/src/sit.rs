@@ -670,4 +670,57 @@ mod tests {
         assert!((sit_seat_height(0.0) - 1.05).abs() < 1.0e-6);
         assert!((sit_seat_height(f32::NAN) - 1.05).abs() < 1.0e-6);
     }
+
+    /// The engine seat height against a pinned run, not against the same
+    /// chain the code re-implements: `fixtures/sit-height/heights.txt`
+    /// records what the pin's own `AvatarAppearance.SetSize` answers
+    /// (`tools/sit-height-oracle`, regenerated with `cargo xtask sit-height
+    /// generate` at the REFERENCES.md pin), for ten heights across every
+    /// branch of the Z path. Exact equality holds because both sides run the
+    /// same exactly rounded f32 steps in the same order, so the 1.7 row's
+    /// `1.9000001` is the f32 sum and not a rounding of 1.9 — a transcribed
+    /// expectation with a tolerance cannot tell the two apart, and a wrong
+    /// clamp, adjust or floor fails here on figures the port never computed.
+    #[test]
+    fn the_engine_seat_height_matches_a_pinned_run() {
+        let fixture = include_str!("../../../fixtures/sit-height/heights.txt");
+        let mut rows = 0;
+        for line in fixture.lines() {
+            if line.starts_with('#') || line.trim().is_empty() {
+                continue;
+            }
+            let mut columns = line.split(' ');
+            let height: f32 = columns
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| panic!("the height column of {line:?}"));
+            let box_z: f32 = columns
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| panic!("the box column of {line:?}"));
+            let seat: f32 = columns
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| panic!("the seat column of {line:?}"));
+            assert!(
+                columns.next().is_none(),
+                "the row carries three columns: {line:?}"
+            );
+            assert_eq!(
+                box_z * 0.5,
+                seat,
+                "the fixture's seat figure for {height} is not its box times 0.5"
+            );
+            assert_eq!(
+                sit_seat_height(height),
+                seat,
+                "sit_seat_height({height}) disagrees with the pinned run's {seat}"
+            );
+            rows += 1;
+        }
+        assert!(
+            rows >= 8,
+            "the fixture carries {rows} rows, the grid has ten"
+        );
+    }
 }
