@@ -515,6 +515,13 @@ pub(super) async fn get_user_image_assets(
 /// with [`PREFERENCE_MISS_FAILURE`] in `result` and true at 922. The model keeps
 /// the caller's values either way, and no `usersettings` row is created by a
 /// read on this backend.
+///
+/// The three columns the hit casts are all `NOT NULL` (86-91 at version 1,
+/// 142-143 at version 4 and 153 at version 5 of the migration) and every cast
+/// is total on the column's own type, so the only failure the hit can meet is
+/// a database one, and this store reports that as [`StoreError`] rather than
+/// reproducing the catch at 916-920, which would write the driver's own message
+/// into `result` and answer true.
 pub(super) async fn get_user_preferences(
     pool: &PgPool,
     pref: &mut UserPreferences,
