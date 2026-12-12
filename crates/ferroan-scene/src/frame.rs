@@ -16497,11 +16497,11 @@ mod tests {
     /// Q700 first-pass review: the managed `NPCs` stat publishes the scene's
     /// NPC count, and the only production source of that figure is
     /// `live_stats`' `self.npcs.len()` (`crates/ferroan-scene/src/frame.rs`
-    /// 6866), which `note_script_frame` writes into the reporter's shared sums
-    /// every frame (6440, `set_live` at `sim_stats.rs` 261) and
-    /// `TerrainFrame::stats_snapshot` reads out (2993–2995). Nothing else
+    /// 7156), which `note_script_frame` writes into the reporter's shared sums
+    /// every frame (6730, `set_live` at `sim_stats.rs` 261) and
+    /// `TerrainFrame::stats_snapshot` reads out (3074–3076). Nothing else
     /// exercises the leg: the region's recording tests build a `StatsSnapshot`
-    /// by hand (`crates/ferroan-region/src/status.rs` 1192) and
+    /// by hand (`crates/ferroan-region/src/status.rs` 1219) and
     /// `the_published_array_is_the_packet_the_viewer_receives` sets `npcs: 4`
     /// directly (`sim_stats.rs` 557), so a wrong collection or a stale record
     /// would publish a number the pin's `SceneGraph.GetRootNPCCount`
