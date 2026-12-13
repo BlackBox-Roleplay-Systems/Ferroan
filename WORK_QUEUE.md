@@ -483,7 +483,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q178 | P3.58: `PhysicsEnabled` off | DONE (#468) |
 | Q179 | P3.59: `PhysicsEnabled` on |  DONE (#477) |
 | Q180 | P3.60: Fast body and a sensor between samples | DONE (#577) |
-| Q181 | P3.61: Compound hull-count threshold | READY after Q142 |
+| Q181 | P3.61: Compound hull-count threshold | DONE (#674) |
 | Q182 | P3.62: Terrain diagnostic probe | DONE (#588) |
 | Q200 | P3.80: Sensor diagnostic query | DONE (#580) |
 | Q201 | P3.81: Avatar diagnostic query | DONE (#649) |
@@ -616,7 +616,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q353 | P4.F1.15: `osAES` | DONE (#636) |
 | Q354 | P4.F2.1: list accessors | READY after Q232, Q253 and Q256 |
 | Q355 | P4.F2.2: structural list edits | READY after Q232, Q253 and Q256 |
-| Q356 | P4.F2.3: list search | READY after Q232, Q253 and Q256 |
+| Q356 | P4.F2.3: list search | DONE (#705) |
 | Q357 | P4.F2.4: list sort | READY after Q232, Q253 and Q256 |
 | Q358 | P4.F2.4b: list statistics and randomize | READY after Q232 and Q256 |
 | Q359 | P4.F2.5: list text | READY after Q232 and Q256 |
@@ -729,7 +729,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q527 | P4.G17.2: Appearance and profile | BLOCKED (waits on P5.47a (Q637) and P5.47c (Q638)); then READY after Q232, Q256, Q432, Q253 and Q418 |
 | Q528 | P4.G17.3: Movement | BLOCKED (waits on P5.42 (Q629), P5.46 (Q634) and P5.46a (Q635)); then READY after Q232, Q256, Q432, Q253 and Q418 |
 | Q529 | P4.G17.4: Chat, sit, animation and touch | BLOCKED (waits on P5.42 (Q629), P5.43 (Q630), P5.47 (Q636) and P5.47a (Q637)); then READY after Q232, Q256, Q432, Q253 and Q418 |
-| Q530 | P4.G18.1: Inertia | READY after Q232, Q256, Q432, Q253, Q418, Q118 and Q573 |
+| Q530 | P4.G18.1: Inertia | DONE (#706) |
 | Q531 | P4.G18.2: Volume detect and engine name | READY after Q232, Q256, Q432, Q253, Q418 and Q121 |
 | Q532 | P4.G18.3: Health and damage | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270, Q474 and Q572 |
 | Q533 | P4.G18.4: Speed and float on water | READY after Q232, Q256, Q432, Q253, Q418, Q145, Q574 and Q575 |
@@ -805,7 +805,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q613 | P5.73a: Attached sound, preload, stop and queue | READY after Q612 |
 | Q614 | P5.36a: Which money module, economy data, balance | DONE (#632) |
 | Q615 | P5.36b: Pay price reply | DONE (#651) |
-| Q616 | P5.13: Viewer region-info write | READY after Q14 |
+| Q616 | P5.13: Viewer region-info write | DONE (#688) |
 | Q616a | P5.13a: Live estate model, region flags and the RegionInfo packet | DONE (#658) |
 | Q617 | P5.14: Estate managers | READY after Q616 |
 | Q618 | P5.15: Estate bans | READY after Q617 |
