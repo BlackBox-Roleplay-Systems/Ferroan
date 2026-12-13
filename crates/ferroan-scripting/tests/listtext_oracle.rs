@@ -184,6 +184,57 @@ fn the_replacement_answers_what_the_engine_raises_on() {
     worker.stop().unwrap();
 }
 
+/// A list element with no string form stops the two joins before any result
+/// exists: the pin throws `NullReferenceException` when `GetLSLStringItem`
+/// calls `ToString` on the null member (`LSLList.cs` 437-463, recorded in
+/// docs/found/Q359.md), and the shim refuses with its own wording in a first
+/// pass over the elements, before the result buffer exists. The 13 December
+/// 2026 self-review found the refusal unexercised — every list this file
+/// joins holds string elements — and this case is that round's fix. The
+/// shape is SLua-only, and the pinned engine's source fixes why: the
+/// engine's own "No nil or lists allowed in lists" guard on `LOP_SETTABLE`
+/// and `LOP_SETTABLEN` (lvmexecute.cpp 876-879, 943-946) is gated on
+/// `LUAU_IS_LSL_VM`, so an LSL script cannot store nil into a list, while
+/// the SLua VM stores it unconditionally — the environment sets
+/// `LUA_SL_IDENTIFIER` for `is_lsl = 0` (Executor/src/Executor.cpp 83) —
+/// and `lua_objlen` still counts the hole, because `luaH_getn` returns the
+/// array size when the last slot is non-nil and no hash part exists
+/// (ltable.cpp 1502-1503 and 1529-1534, reached through lapi.cpp 637-638).
+/// `lua_rawgeti` then hands the joins the nil TValue (lapi.cpp 940-948,
+/// ltable.cpp 1252-1253), which the engine's classifier reads as `LST_NULL`
+/// (llsl.cpp 229) and the shim's element pass refuses. The error-typed half
+/// of the rule (a lightuserdata) stays unreachable from a script and is
+/// recorded as such in docs/found/Q359.md. The wording of both refusals is
+/// asserted, so the regression this test names — a nil element joined as an
+/// empty text, or no refusal at all — answers the bad line, the bad line
+/// naming the length the joins walked and which call raised.
+#[test]
+fn the_null_element_stops_the_two_joins() {
+    const SLUA: &[u8] = b"local t = {\"a\", \"b\", \"c\"}\n\
+        t[2] = nil\n\
+        local r1, e1 = pcall(ll.List2CSV, t)\n\
+        local r2, e2 = pcall(llcompat.DumpList2String, t, \"|\")\n\
+        local ok = not r1 and not r2\n\
+            and tostring(e1):find(\"llList2CSV: a list element has no string form\", 1, true)\n\
+            and tostring(e2):find(\"llDumpList2String: a list element has no string form\", 1, true)\n\
+        if ok then\n\
+            ll.Say(0, \"null-elem-ok\")\n\
+        else\n\
+            ll.Say(0, \"null-elem-bad \" .. tostring(#t) .. \" \" .. tostring(r1) .. \" \" .. tostring(e1) .. \" \" .. tostring(r2) .. \" \" .. tostring(e2))\n\
+        end";
+    let mut worker = ScriptThread::start().unwrap();
+    let (said, _) = worker
+        .run_script(SLUA, false)
+        .expect("the null-element script ran");
+    assert_eq!(said.channel, 0);
+    let message = String::from_utf8(said.message).unwrap();
+    assert_eq!(
+        message, "null-elem-ok",
+        "a null list element did not stop the two joins"
+    );
+    worker.stop().unwrap();
+}
+
 /// The walk takes the result table's index from `lua_gettop`, not a literal
 /// 4 (docs/found/Q359.md, the self-review's check 1): an SLua call may pass
 /// more than three arguments and every one of them sits below the pushed
