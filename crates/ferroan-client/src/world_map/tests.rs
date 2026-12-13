@@ -294,10 +294,29 @@ fn every_recorded_row_copies_as_the_pin_copies() {
                     "{id} flag {flag}: the cut lands inside a character"
                 );
             }
-            // The copy never writes these, so `MapBlockData`'s zeros stay.
-            assert_eq!(made.region_flags, 0, "{id} flag {flag} region flags");
-            assert_eq!(made.water_height, 0, "{id} flag {flag} water");
-            assert_eq!(made.agents, 0, "{id} flag {flag} agents");
+            // The copy never writes these, so `MapBlockData`'s zeros stay —
+            // and the recording says so for every block it carries, which is
+            // what makes the zeros the pin's answer (`MapBlockFromGridRegion`
+            // writes Access, MapImageId, Name, X, Y, SizeX and SizeY and leaves
+            // the rest at their defaults, WorldMapModule.cs 1110-1140 over
+            // MapBlockData.cs 35-44) and not this port's. Read from the
+            // recording rather than hardcoded, and widened on both sides so no
+            // cast can turn a recorded value into agreement with a zero.
+            assert_eq!(
+                u64::from(made.region_flags),
+                block["region_flags"].as_u64().expect("region_flags"),
+                "{id} flag {flag} region flags"
+            );
+            assert_eq!(
+                u64::from(made.water_height),
+                block["water_height"].as_u64().expect("water_height"),
+                "{id} flag {flag} water"
+            );
+            assert_eq!(
+                u64::from(made.agents),
+                block["agents"].as_u64().expect("agents"),
+                "{id} flag {flag} agents"
+            );
             let extent = map_block_size(Some(&source));
             assert_eq!(
                 extent.size_x,
