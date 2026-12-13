@@ -3,8 +3,10 @@
 
 //! The engine's URL queue paths under pressure (P4.F3.9, Q373): the
 //! queue's depth, the answer buffers' refusal, the state change's clear,
-//! the release argument the pin's lookup miss no-ops, and the key type the
-//! three calls hand the script.
+//! the release argument the pin's lookup miss no-ops, the key type the
+//! three calls hand the script, and the two suspensions a posted event's
+//! handler can suffer - a sleep and the drive's slice cap - each resumed
+//! after its queue entry was already popped.
 //!
 //! The recording replay (`crates/ferroan-region/tests/url_calls.rs`)
 //! proves the bridge against the pin's six module states, and no recorded
@@ -553,5 +555,142 @@ fn the_no_module_null_key_is_a_falsy_key() {
     assert_eq!(
         &says[1].message, b"1",
         "the NULL_KEY in a list was not TYPE_KEY"
+    );
+}
+
+/// A posted URL event whose handler sleeps: the drive pops the post when the
+/// handler start returns, the sleep parks the drive with the handler still in
+/// flight, and the resume is the engine's active-handler resume - not a second
+/// selection from a queue that no longer holds the post. The pin records the
+/// same continuation for `changed` at `fixtures/region-trace/trace.txt` 32-37:
+/// a handler that says `a`, sleeps 0.05 and says `b`, traced as `entry`, `a`,
+/// `b` with `changed-runs 1`. The order asserted here is therefore the pin's
+/// and not this port's.
+///
+/// The third say is what makes the test load-bearing rather than a replay of
+/// the recording: it can only leave the handler after the resume, and by then
+/// `url_events` is empty, so an implementation that needed a queue entry to
+/// continue the handler would park here with two says and time out.
+#[test]
+fn a_sleeping_url_handler_finishes_after_its_post_was_popped() {
+    let source = b"default\n{\n    state_entry()\n    {\n        llSay(0, \"entry\");\n        llRequestURL();\n    }\n    http_request(key id, string method, string body)\n    {\n        llSay(0, \"a\");\n        llSleep(0.05);\n        llSay(0, \"b\");\n    }\n}\n";
+
+    let mut thread = ScriptThread::start().expect("the script thread starts");
+    let item = Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00B5);
+    let (sink, notes) = channel_sink();
+    let host: Arc<dyn UrlHost> = Arc::new(FixedHost {
+        body: "http://localhost:8080/lslhttp/37333733-0000-4000-8000-000000000005/".to_owned(),
+    });
+    let start = thread
+        .region_start(
+            item,
+            Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00A5),
+            source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            Some(host),
+        )
+        .expect("the start is admitted");
+    assert!(
+        start.ran_state_entry,
+        "the script ran its state_entry, where the post is"
+    );
+
+    let says = says_then_settle(&notes, 3);
+    wait_finished(&mut thread, item);
+    thread.stop().expect("the thread stops");
+
+    assert_eq!(
+        says.len(),
+        3,
+        "the handler's three says arrive, the last of them across the resume"
+    );
+    assert_eq!(
+        says[0].channel, 0,
+        "the first say is on the script's channel"
+    );
+    assert_eq!(&says[0].message, b"entry", "the start's own say, first");
+    assert_eq!(
+        says[1].channel, 0,
+        "the second say is on the script's channel"
+    );
+    assert_eq!(
+        &says[1].message, b"a",
+        "the handler's first say, before its sleep"
+    );
+    assert_eq!(
+        says[2].channel, 0,
+        "the third say is on the script's channel"
+    );
+    assert_eq!(
+        &says[2].message, b"b",
+        "the handler's second say arrived after the resume, with the post already popped"
+    );
+}
+
+/// A posted URL event whose handler exhausts the drive's slice cap: eight
+/// slices of 2.5 ms end the drive with the handler still in flight and the
+/// post already popped, and a later drive resumes it. The pin records the same
+/// cap continuation for `state_entry` at `fixtures/region-trace/trace.txt`
+/// 38-42: a 200,000-iteration loop traced as `done` with `finished yes`.
+///
+/// The first drive's own answer is what makes this non-vacuous. `finished`
+/// false together with `sleep` 0.0 is a handler in flight that nothing parked,
+/// which is the cap's signature and not a completed start; were the handler to
+/// finish inside the first drive the assertion below fails, so the test cannot
+/// pass by never reaching the cap. The second say can then only arrive through
+/// a resume of a handler whose queue entry is already gone.
+#[test]
+fn a_url_handler_cut_by_the_slice_cap_resumes_on_a_later_drive() {
+    let source = b"default\n{\n    state_entry()\n    {\n        llSay(0, \"entry\");\n        llRequestURL();\n    }\n    http_request(key id, string method, string body)\n    {\n        integer i;\n        integer n;\n        for (i = 0; i < 2000000; i++)\n        {\n            n += i;\n        }\n        llSay(0, \"after-cap\");\n    }\n}\n";
+
+    let mut thread = ScriptThread::start().expect("the script thread starts");
+    let item = Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00B6);
+    let (sink, notes) = channel_sink();
+    let host: Arc<dyn UrlHost> = Arc::new(FixedHost {
+        body: "http://localhost:8080/lslhttp/37333733-0000-4000-8000-000000000006/".to_owned(),
+    });
+    let start = thread
+        .region_start(
+            item,
+            Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00A6),
+            source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            Some(host),
+        )
+        .expect("the start is admitted");
+    assert!(
+        start.ran_state_entry,
+        "the script ran its state_entry, where the post is"
+    );
+    assert!(
+        !start.finished,
+        "the slice cap ended the drive with the URL handler still in flight"
+    );
+    assert_eq!(
+        start.sleep, 0.0,
+        "nothing parked the drive on a sleep: the cap ended it, so the resume \
+         below is the cap's and not the sleep's"
+    );
+
+    let says = says_then_settle(&notes, 2);
+    wait_finished(&mut thread, item);
+    thread.stop().expect("the thread stops");
+
+    assert_eq!(
+        says.len(),
+        2,
+        "the start's say and the handler's, and nothing else"
+    );
+    assert_eq!(&says[0].message, b"entry", "the start's own say, first");
+    assert_eq!(
+        &says[1].message, b"after-cap",
+        "the handler's say arrived on a later drive, after the cap cut it and \
+         with the post already popped"
     );
 }
