@@ -9091,6 +9091,7 @@ seen = 1
             let _context = crate::scene::drive_context(
                 Some(&bridge),
                 Some(SceneOwner::Part(Uuid::nil())),
+                SessionId::Item(Uuid::nil()),
                 None,
             )
             .expect("the bridge and the owner are both present");
@@ -9121,6 +9122,7 @@ seen = 1
             let _context = crate::scene::drive_context(
                 Some(&bridge),
                 Some(SceneOwner::Part(Uuid::nil())),
+                SessionId::Item(Uuid::nil()),
                 None,
             )
             .expect("the bridge and the owner are both present");
