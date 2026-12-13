@@ -1487,6 +1487,16 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // `Scene.LegacySitOffsets` (`Scene.cs` 236, 985): the seated pose lift the
+    // region's config picks, installed before logins as the pin's `Initialise`
+    // runs before the first client and each presence copies the scene's value
+    // at its login (`ScenePresence.cs` 1205).
+    frame
+        .set_legacy_sit_offsets(config.legacy_sit_offsets)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame
         .set_use_trash_on_delete(config.use_trash_on_delete)
         .map_err(|error| RunError::Terrain(error.to_string()))?
@@ -2028,6 +2038,10 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::RequestPayPrice { object_id } => {
             queued(frame.request_pay_price(agent, object_id))
         }
+        SceneCall::SitRequest { target, offset } => {
+            queued(frame.sit_request(agent, target, offset))
+        }
+        SceneCall::AgentSit => queued(frame.agent_sit(agent)),
         SceneCall::MultipleObjectUpdate(edits) => {
             queued(frame.object_change(agent, edits_of(edits)))
         }
@@ -2932,12 +2946,16 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         position: full.position,
                         velocity: full.velocity,
                         rotation: full.rotation,
+                        parent: full.parent,
                     };
                     out.push(ferroan_client::AvatarPacket::Full(wire.live_update(
                         self.region_handle,
                         &live,
                         self.feed.time_dilation(),
                     )));
+                }
+                ferroan_scene::AvatarPacket::SitResponse(response) => {
+                    out.push(ferroan_client::AvatarPacket::SitResponse(response));
                 }
                 ferroan_scene::AvatarPacket::Appearance { agent, look } => {
                     out.push(ferroan_client::AvatarPacket::Appearance(
@@ -9095,6 +9113,55 @@ mod tests {
             };
             assert_eq!(kill.object_data[0].id, local_id);
         });
+    }
+
+    /// Q198a: the seated parent rides the bridge. A full update whose
+    /// `AvatarFull.parent` is a linkset root's local id reaches the wire
+    /// block's `ParentID` field (`CreateAvatarUpdateBlock` 7537-7541) through
+    /// `take_avatar_packets`: dropping the `parent: full.parent` copy would
+    /// leave the block's default 0 and this test red.
+    #[test]
+    fn the_seated_parent_rides_the_bridge_into_the_block() {
+        let feed = Arc::new(ferroan_scene::terse::ViewerFeed::new(
+            ferroan_scene::terse::AvatarBoard::default(),
+        ));
+        let look = ferroan_scene::AvatarLook {
+            first_name: "Seated".to_string(),
+            last_name: "Resident".to_string(),
+            title: String::new(),
+            visual_params: vec![7, 8],
+            texture: vec![1; 64],
+            height: 1.9,
+            hover: 0.0,
+        };
+        feed.send_avatar_packet(ferroan_scene::AvatarPacket::Full(
+            ferroan_scene::AvatarFull {
+                agent: Uuid::from_u128(90),
+                local_id: 77,
+                look: Arc::new(look),
+                collision_plane: [0.0, 0.0, 0.0, 1.0],
+                // A seated block's position is the group-relative seat offset.
+                position: [0.0, 0.0, 1.05],
+                velocity: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                parent: 5,
+            },
+        ));
+        let scene_feed = SceneFeed {
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            viewer_objects_cache: false,
+            viewer: Uuid::from_u128(91),
+            feed,
+            region_handle: 77,
+            events: None,
+        };
+        let packets = scene_feed.take_avatar_packets(1);
+        assert_eq!(packets.len(), 1);
+        let ferroan_client::AvatarPacket::Full(update) = &packets[0] else {
+            panic!("the full update comes through, got {:?}", packets[0]);
+        };
+        assert_eq!(update.object_data[0].parent_id, 5);
     }
 
     fn override_list(faces: &[(u8, &str)]) -> ferroan_scene::RenderMaterials {
