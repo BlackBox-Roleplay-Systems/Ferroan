@@ -941,6 +941,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         .router()
         .merge(caps.router())
         .merge(region_router(status));
+    // `SampleMoneyModule.AddRegion` (130–171) puts `/currency.php` and
+    // `/landtool.php` on the default server inside its `if (m_enabled)` guard,
+    // so a region whose `[Economy]` section names another module serves neither
+    // path and a request to one is not a currency reply, and `RegionLoaded`
+    // (177–190) publishes `currency-base-uri`. Both are the one call, which a
+    // test drives (Q709).
+    app = ferroan_region::currency::attach(app, &config, &simulation);
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }

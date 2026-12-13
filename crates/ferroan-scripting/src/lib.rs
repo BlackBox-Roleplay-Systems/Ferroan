@@ -142,6 +142,7 @@ mod thread;
 mod throttles;
 mod timers;
 mod tokenize;
+mod touchcollision;
 mod write;
 
 // The `script.replace-chars` refusal counter is process-global, and two
