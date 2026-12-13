@@ -46,6 +46,11 @@ pub const UDP_PENDING_TELEPORTS: &str = "udp.pending-teleports";
 pub const UDP_DEREZ_TRANSACTIONS: &str = "udp.derez-transactions";
 pub const UDP_IMAGE_SEQUENCES: &str = "udp.image-sequences";
 pub const UDP_WEARABLES_PENDING: &str = "udp.wearables-pending";
+/// Queued world-map block requests for one agent (`WorldMapModule.cs` 975).
+pub const UDP_MAP_BLOCK_QUEUE: &str = "udp.map-block-queue";
+/// A world-map block request dropped for an agent inside its 30 second spam
+/// block (`WorldMapModule.cs` 901 and 979).
+pub const UDP_MAP_BLOCK_SPAM: &str = "udp.map-block-spam";
 pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
@@ -255,6 +260,8 @@ pub const REGION_NAME_LOOKUPS: &str = "region.name-lookups";
 pub const REGION_NAME_CIRCUIT_LOOKUPS: &str = "region.name-circuit-lookups";
 pub const REGION_NAME_CACHE: &str = "region.name-cache";
 pub const REGION_NAME_REPLIES: &str = "region.name-replies";
+/// Finished world-map reply batches one circuit may hold.
+pub const REGION_MAP_BLOCK_REPLIES: &str = "region.map-block-replies";
 pub const PRESENCE_AGENT_IDS: &str = "presence.agent-ids";
 pub const PRESENCE_CACHE: &str = "presence.cache-entries";
 pub const PRESENCE_NULL_SESSIONS: &str = "presence.null-sessions";
