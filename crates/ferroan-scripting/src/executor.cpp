@@ -1945,15 +1945,25 @@ void scene_rotation(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
 // drives scripts (D6), and one call is in flight per script thread (D181),
 // so the registry holds one call's arenas at a time.
 //
-// The arena carries the walk's elements and the bytes the walk renders for
-// them: a compressed key's canonical UUID text, whose pointer an element
-// carries and the Rust side reads during `scene_invoke`, so it must outlive
-// the walk. The deque keeps every rendered byte's address stable across
-// later renders — a vector's reallocation would move the buffer out from
-// under an element already written.
+// The arena carries the walk's elements and the rendered texts the walk and
+// the key reader store for them: a compressed key's canonical UUID text,
+// whose pointer an element or the block's text slot carries and the Rust side
+// reads during `scene_invoke`, so it must outlive the walk. Each rendered
+// text is its own `std::string` — the shape the pure path's `rendered` list
+// already uses — and the deque keeps every stored text's element address
+// stable across later stores; a vector of strings would move them on
+// reallocation. The Rust side reads each text as one run of `text_len` bytes
+// from its pointer, and a run stays within one allocated object only when the
+// text owns its buffer: `std::deque` does not promise its bytes are
+// contiguous across its chunks — MSVC's chunk for `uint8_t` is 16 bytes, so
+// a flat byte deque there splits every 36-character render across three
+// allocations, and libstdc++'s 512-byte nodes split whichever render crosses
+// a boundary (measured: one of seventeen renders on a Linux host) — while a
+// string's own buffer holds its `size()` characters on every standard
+// library.
 struct SceneArena {
     std::vector<FerroanSceneElement> elements;
-    std::deque<uint8_t> texts;
+    std::deque<std::string> texts;
 };
 
 thread_local std::vector<SceneArena *> scene_arenas;
@@ -2041,10 +2051,10 @@ void render_uuid_text(const char *uuid, char *out) {
 // the first zero, so a nil or leading-zero UUID would cross as the empty text
 // and the frame's empty-key test would take it for the clear the pin answers
 // an empty list to (`LSLSystemAPI.cs` 11422 and 11547). It crosses as its
-// canonical UUID text instead, rendered into the arena whose deque keeps the
-// address stable, exactly as the list walk's LST_KEY arm below renders one;
-// the two share `render_uuid_text`, so a key means the same text inside a
-// list and beside it.
+// canonical UUID text instead, stored as its own string in the arena — the
+// shape whose buffer the Rust side reads as one run — exactly as the list
+// walk's LST_KEY arm below stores one; the two share `render_uuid_text`, so
+// a key means the same text inside a list and beside it.
 //
 // The cap is `script.scene-key-bytes` (docs/LIMITS.md) and is reported on its
 // limit id before the raise, as the reader it replaces did; the registry is
@@ -2076,9 +2086,8 @@ void scene_key(lua_State *L, int idx, FerroanSceneArgs &args, int slot,
         luaL_error(L, "scene function: argument %d is not a usable key", idx);
     }
     if (compressed) {
-        size_t first = arena.texts.size();
-        arena.texts.insert(arena.texts.end(), rendered, rendered + crossed_len);
-        crossed = &arena.texts[first];
+        arena.texts.emplace_back(rendered, crossed_len);
+        crossed = reinterpret_cast<const uint8_t *>(arena.texts.back().data());
     }
     args.text[slot] = crossed;
     args.text_len[slot] = crossed_len;
@@ -2144,10 +2153,11 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
             // test, LSLSystemAPI.cs 16126-16129 and GltfVector). The bytes
             // are not NUL-terminated text either, so no `strlen` runs over
             // them at all — the branch measures the uncompressed path only.
-            // A compressed key crosses as its canonical UUID text, rendered
-            // into the arena whose deque keeps the address stable; an
-            // uncompressed key crosses as its own string, the VM's for the
-            // call — `(key)""` is that empty string, the clear.
+            // A compressed key crosses as its canonical UUID text, stored as
+            // its own string in the arena — the shape whose buffer the Rust
+            // side reads as one run; an uncompressed key crosses as its own
+            // string, the VM's for the call — `(key)""` is that empty string,
+            // the clear.
             char rendered[37];
             const uint8_t *crossed;
             size_t crossed_len;
@@ -2165,9 +2175,8 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
                 scene_list_refuse(L, "scene function: the list argument is past its budget");
             }
             if (compressed) {
-                size_t first = arena.texts.size();
-                arena.texts.insert(arena.texts.end(), rendered, rendered + crossed_len);
-                crossed = &arena.texts[first];
+                arena.texts.emplace_back(rendered, crossed_len);
+                crossed = reinterpret_cast<const uint8_t *>(arena.texts.back().data());
             }
             out[at].kind = FERROAN_SCENE_KIND_KEY;
             out[at].text = crossed;

@@ -28,8 +28,9 @@
 // `luaSL_checkuuid` answers a
 // compressed key's 16 binary bytes and `strlen` truncates them at the first
 // zero byte, so a nil or leading-zero key would have crossed as the empty text
-// `(key)""` is. The reader now renders those as the canonical UUID text into
-// the arena's deque, as the walk's `LST_KEY` arm already did for an answer.
+// `(key)""` is. The reader now stores those as the canonical UUID text in its
+// own `std::string` in the arena — the shape the Rust side reads as one run —
+// as the walk's `LST_KEY` arm already did for an answer.
 //
 // The two readers' slots are counted per kind and not per argument:
 // `scene_key` numbers the text and key slots and sets `text_count` to
