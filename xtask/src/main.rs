@@ -271,6 +271,7 @@ mod login_gate;
 mod memory;
 mod nodelay;
 mod oar;
+mod offlineim_oracle;
 mod oracle;
 mod oracle_reference;
 mod ossl_builtins;
@@ -353,6 +354,9 @@ usage: cargo xtask check [--docs-only]
        cargo xtask inventory cross sqlite
        cargo xtask inventory cross mysql
        cargo xtask inventory service-generate|service-verify
+       cargo xtask offlineim service-generate|service-verify
+       cargo xtask offlineim parsers-generate|parsers-verify
+       cargo xtask offlineim cross
        cargo xtask presence generate
        cargo xtask presence verify
        cargo xtask grid generate|verify
@@ -775,6 +779,11 @@ fn main() -> ExitCode {
         ["inventory", "cross", "postgres"] => inventory_pg::cross(),
         ["inventory", "service-generate"] => inventory_service::inventory_service(true),
         ["inventory", "service-verify"] => inventory_service::inventory_service(false),
+        ["offlineim", "service-generate"] => offlineim_oracle::service(true),
+        ["offlineim", "service-verify"] => offlineim_oracle::service(false),
+        ["offlineim", "parsers-generate"] => offlineim_oracle::parsers(true),
+        ["offlineim", "parsers-verify"] => offlineim_oracle::parsers(false),
+        ["offlineim", "cross"] => offlineim_oracle::cross(),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(

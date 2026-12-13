@@ -61,5 +61,12 @@
       <HintPath>$(FerroanRef)/OpenSim-Tranquillity/Library/C5.dll</HintPath>
       <Private>true</Private>
     </Reference>
+    <!-- The XML-RPC types the module's signatures carry (Nwc.XmlRpc), the assembly
+         the sibling xmlrpc oracle references the same way; the module itself flows
+         in through OpenSim.Tests.Common's reference to CoreModules. -->
+    <Reference Include="xmlrpc">
+      <HintPath>$(FerroanRef)/OpenSim-Tranquillity/Library/xmlrpc.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
   </ItemGroup>
 </Project>
