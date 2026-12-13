@@ -100,6 +100,7 @@ mod environment;
 mod error;
 mod estate;
 mod estate_store;
+pub mod features;
 mod frame;
 mod gltf;
 pub mod health;
