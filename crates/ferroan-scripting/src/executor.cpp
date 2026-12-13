@@ -2213,6 +2213,92 @@ int scene_push_entry(lua_State *L) {
 // `scene_invoke`, which is its only writer.
 thread_local std::string t_scene_kill;
 
+// ── The region windows' excluded host time (Q548's CI fix) ──────────────────
+//
+// The region-start drive's windows are timed (kRegionStartQuanta), and the
+// engine punishes a window whose charged time overruns three times its quanta
+// with a sleep the drive then parks on (Script.cpp tryYield). The engine's
+// own accounting discounts work outside the script's control — the GC walk's
+// `mExcludedTime`, the interrupt installer's overrun — and the pin's
+// scheduler never charged the host at all: its quanta is interpreter ticks
+// (PhloxExecutionScheduler.cs 66-68, DoTimeslices), and a stalled host
+// advances no ticks. The region sessions ran their windows on the engine's
+// default wall clock, so the frame round trips a script cannot influence —
+// the block `scene_invoke` waits in for the frame's answer, the format body's
+// FFI — read as script overrun, and on a loaded host the start's answer
+// carried the punishment sleep instead of the script's own: the CI failure
+// this records answered 0.044 s of punishment where the recording's send
+// sleeps 3 s, and a local two-CPU reproduction answered 0.034 s
+// (docs/found/Q548.md).
+//
+// The region sessions therefore read their windows off
+// `region_window_clock`: steady seconds minus the host seconds this thread
+// has spent inside the shim's two cross-language calls. The subtraction
+// cancels at the window's own baseline (`beginRunWindow` reads the same
+// clock), so a window charges the script's VM time and not the host waits
+// around it. The exclusion is capped per drive (50 ms,
+// `kRegionDriveHostExclusionSeconds`, refilled at the drive's head) so a
+// script that spams scene calls cannot hold a window past its charged quanta
+// plus the cap: a drive's wall time stays bounded at about the cap plus its
+// slices, and the fairness the slice budget gives the run queue stands.
+//
+// Per thread like the shim's other drive state: the script thread drives one
+// session at a time, and every reading is a difference of this thread's own
+// accumulations, so a parallel test on another thread never sees this
+// thread's exclusions.
+
+/// Steady seconds — the domain the region windows read in.
+double steady_seconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+/// The host seconds this thread has spent inside the shim's cross-language
+/// calls. The guards accumulate it unconditionally; `region_window_clock`
+/// reads it against the drive's cap.
+thread_local double t_host_excluded_seconds = 0.0;
+
+/// The cumulative excluded-seconds reading the drive began at, and the cap
+/// its windows may exclude up to. The drive head sets both
+/// (`drive_region_start`); between drives the readings are stale and no
+/// region window reads them.
+thread_local double t_drive_exclusion_base = 0.0;
+thread_local double t_drive_exclusion_cap = 0.0;
+
+/// The host time one drive's windows may exclude (seconds). The observed
+/// host stalls inside a loaded host's first window run 9-11 ms (the CI
+/// episode and a local two-CPU reproduction, docs/found/Q548.md); the cap
+/// covers them with room, and bounds a host-heavy drive's wall time at about
+/// the cap plus its eight slices.
+constexpr double kRegionDriveHostExclusionSeconds = 0.050;
+
+/// The region sessions' quanta clock: steady seconds minus the host seconds
+/// this drive may exclude. Installed as the region open's and restore's
+/// `quantaClockProvider`; every other window keeps the engine's default.
+double region_window_clock() {
+    double excluded = t_host_excluded_seconds;
+    if (excluded > t_drive_exclusion_cap) {
+        excluded = t_drive_exclusion_cap;
+    }
+    return steady_seconds() - excluded;
+}
+
+/// Excludes one cross-language call's wall time from the region windows'
+/// charge. The guarded call returns a status and never raises; a longjmp or
+/// throw across the scope would skip the destructor and leave the call's time
+/// charged (the safe direction, but not the accounting), so no raising code
+/// runs inside the scope — the shim's own raises follow it.
+class HostTimeExclusion {
+public:
+    HostTimeExclusion() : m_start(steady_seconds()) {}
+    ~HostTimeExclusion() { t_host_excluded_seconds += steady_seconds() - m_start; }
+    HostTimeExclusion(const HostTimeExclusion &) = delete;
+    HostTimeExclusion &operator=(const HostTimeExclusion &) = delete;
+
+private:
+    double m_start;
+};
+
 // Calls one Rust scene entry and pushes the answer. A throw or an internal
 // error raises a Lua error, which stops the script the way the pin's kill
 // stops it. The heap blocks are freed after the push copied their bytes —
@@ -2232,7 +2318,15 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     // push fires: the block is not allocated until the answer arrives.
     int top = lua_gettop(L);
     lua_pushcfunction(L, scene_push_entry, "scene_push_entry");
-    int32_t status = ferroan_scene_call(func, &args, &result, err, sizeof(err));
+    int32_t status;
+    {
+        // The frame's answer waits here — host time the script cannot
+        // influence, excluded from the region windows' charge up to the
+        // drive's cap. The call returns a status and never raises, so no
+        // longjmp crosses the guard.
+        HostTimeExclusion host_time;
+        status = ferroan_scene_call(func, &args, &result, err, sizeof(err));
+    }
     switch (status) {
     case FERROAN_SCENE_VOID:
         // A void answer pushes nothing; the stack goes back where it was
@@ -3288,10 +3382,19 @@ int format_invoke(lua_State *L, int32_t func) {
     FerroanFormatOut out = {};
     char err[512];
     err[0] = '\0';
-    int32_t status = ferroan_format_call(
-        func, reinterpret_cast<const uint8_t *>(format), format_len,
-        members.empty() ? nullptr : members.data(), static_cast<int32_t>(members.size()), &out, err,
-        sizeof(err));
+    int32_t status;
+    {
+        // The format body runs in Rust — host time the script cannot
+        // influence, excluded from the region windows' charge up to the
+        // drive's cap. The call returns a status and never raises, so no
+        // longjmp crosses the guard; the marshalling that can raise stays
+        // outside the scope, charged as the script's own work.
+        HostTimeExclusion host_time;
+        status = ferroan_format_call(
+            func, reinterpret_cast<const uint8_t *>(format), format_len,
+            members.empty() ? nullptr : members.data(), static_cast<int32_t>(members.size()), &out,
+            err, sizeof(err));
+    }
     // The call has read the marshalling, and every path below raises or runs
     // a VM call the memory limit can refuse — so the containers go here:
     // nothing heap-owning stays alive across a longjmp the shim does not
@@ -7146,14 +7249,19 @@ struct DriveOutcome {
 // delay (docs/LIMITS.md).
 constexpr int kRegionStartSlices = FERROAN_EXECUTOR_REGION_START_SLICES;
 
-// One slice's window, in the engine's quanta clock seconds. The pin's
-// scheduler gives each script SCRIPT_TIMESLICE (8) interpreter ticks a pass
-// (PhloxExecutionScheduler.cs 66-68, DoTimeslices); the SLua engine's
-// windows are timed instead, so one drive is at most about 20 ms of script
+// One slice's window, in the region session's quanta clock seconds — the
+// clock `region_window_clock` keeps, which excludes the host time the drive's
+// calls spend waiting on the frame and the format body. The pin's scheduler
+// gives each script SCRIPT_TIMESLICE (8) interpreter ticks a pass
+// (PhloxExecutionScheduler.cs 66-68, DoTimeslices); the SLua engine's windows
+// are timed instead, so one drive is at most about 20 ms of charged script
 // time and a long start goes back to the run queue rather than holding the
 // script thread. The engine adds a punishment sleep to a window that
-// overruns three times its quanta (Script.cpp tryYield); 2.5 ms keeps a
-// short host stall from reading as an overrun.
+// overruns three times its quanta (Script.cpp tryYield); the clock's
+// host-time exclusion is what keeps a host stall from reading as an overrun —
+// on wall-clock windows a loaded host's first window overran and the start's
+// answer carried the punishment instead of the script's sleep (Q548's CI
+// failure, docs/found/Q548.md).
 constexpr double kRegionStartQuanta = 0.0025;
 
 // Drives the start sequence as far as it goes, following the engine's own
@@ -7184,6 +7292,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // A kill marker from an earlier drive does not carry over: this drive's
     // `handler_killed` reads only a kill this drive raised (Q353).
     t_host_kill.clear();
+    // The drive's host-time exclusion cap (the region windows' clock): the
+    // windows this drive opens exclude at most this much host time, refilled
+    // per drive so the budget does not accumulate across a start's drives.
+    t_drive_exclusion_base = t_host_excluded_seconds;
+    t_drive_exclusion_cap = t_drive_exclusion_base + kRegionDriveHostExclusionSeconds;
     for (int slice = 0; slice < kRegionStartSlices; slice += 1) {
         // A sleep the host has not served parks the script: beginRunWindow
         // requires the sleep to have been served, so resuming here would be
@@ -8729,6 +8842,11 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         session->change = change;
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        // The region windows' clock: wall seconds minus the host time this
+        // drive's calls exclude, capped per drive (the machinery's comment
+        // above carries the why — a wall-clock window punished a loaded
+        // host's frame round trips as script overrun).
+        callbacks.quantaClockProvider = region_window_clock;
         callbacks.populateEnvironment = populate_start;
         session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
         auto environment = session->provisioner->createEnvironment(true, 0);
@@ -9124,6 +9242,9 @@ extern "C" FerroanRegion *ferroan_executor_region_restore(const uint8_t *source,
         session->record.time_dilation = time_dilation;
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        // The region windows' clock, as the fresh start's: a restored
+        // session's drives charge VM time and not the host waits around it.
+        callbacks.quantaClockProvider = region_window_clock;
         callbacks.populateEnvironment = populate_start;
         session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
         auto environment = session->provisioner->createEnvironment(header.isLSL, header.apiVersion);
