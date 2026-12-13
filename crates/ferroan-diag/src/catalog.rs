@@ -536,6 +536,13 @@ pub const OSSL_FUNCTIONS: &str = "ossl.functions";
 /// Comma entries one OSSL `Allow_` or `Creators_` line may hold.
 pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
 
+/// Bytes in one stored offline IM `Message` column that `METHOD=GET` reads back.
+pub const OFFLINEIM_MESSAGE_BYTES: &str = "offlineim.message-bytes";
+/// Rows one offline IM principal holds when `METHOD=GET` reads the set.
+pub const OFFLINEIM_ROWS: &str = "offlineim.rows";
+/// Stored bytes one `METHOD=GET` returns for one offline IM principal.
+pub const OFFLINEIM_GET_BYTES: &str = "offlineim.get-bytes";
+
 /// Rows in one Robust Experience store read.
 pub const EXPERIENCE_LIST_ROWS: &str = "experience.list-rows";
 /// Regions held by the Null regions provider per process.
