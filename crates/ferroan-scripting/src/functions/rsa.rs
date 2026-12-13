@@ -1349,14 +1349,19 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
         // The one character before the marker: whitespace imports, text
         // glued to the marker refuses. The runtime checks the single code
         // unit before the marker against " \t\n\r", so a space, a tab, a CR
-        // and an LF all import and anything else does not.
+        // and an LF all import and anything else does not. The two
+        // characters that make Rust's `is_ascii_whitespace` wider than
+        // that set - the form feed and the vertical tab - are pinned here
+        // by name, before the marker and after the end marker: the
+        // runtime's set is the explicit four, and a widening to the wider
+        // predicate would import what the pin skips.
         for lead in ["key: ", "  key: ", " ", "\r", "\t", "\n", "text\n"] {
             assert!(
                 import_private(format!("{lead}{one_line}").as_bytes()).is_some(),
                 "a {lead:?} before the marker imports"
             );
         }
-        for lead in ["key:", "text before", "x"] {
+        for lead in ["key:", "text before", "x", "\x0c", "\x0b"] {
             assert!(
                 import_private(format!("{lead}{one_line}").as_bytes()).is_none(),
                 "glued {lead:?} before the marker refuses"
@@ -1386,6 +1391,14 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
         assert!(
             import_private(format!("{tight}é2").as_bytes()).is_none(),
             "two glued code units refuse"
+        );
+        assert!(
+            import_private(format!("{tight}\x0c|").as_bytes()).is_none(),
+            "a form feed after the end marker is not whitespace: refuses"
+        );
+        assert!(
+            import_private(format!("{tight}\x0b|").as_bytes()).is_none(),
+            "a vertical tab after the end marker is not whitespace: refuses"
         );
         assert!(
             import_private(format!("{tight}|v2\n{one_line}").as_bytes()).is_some(),
