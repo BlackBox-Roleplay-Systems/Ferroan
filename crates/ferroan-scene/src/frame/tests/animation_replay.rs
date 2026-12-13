@@ -613,7 +613,7 @@ fn the_default_animation_table_matches_the_pins_loader() {
             name
         );
         assert_eq!(
-            crate::animation::animation_name(*animation).as_deref(),
+            crate::animation::animation_name(*animation),
             Some(name.as_str()),
             "Ferroan's table names {}'s id differently from the pin's loader",
             animation
