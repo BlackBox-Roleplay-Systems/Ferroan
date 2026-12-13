@@ -11,7 +11,10 @@
 //   the .NET Dictionary slot model the pin's Animations/AnimationsNames pair
 //   enumerates in — insertion order, a removed slot skipped, freed slots
 //   reused most recently freed first — which is what the recording's order
-//   cases and stored_scene's AnimationSet model,
+//   cases and stored_scene's AnimationSet model; a widened block answers the
+//   review round's collision query — the hash weights every byte, the
+//   flagged id families carry distinct hashes, and the slot history holds on
+//   leading-byte and recording-planted ids through a 40-entry resize stress,
 //   the UUID.TryParse grammar the stop argument's key rule rides, and
 //   the serialized name path's cap: SerializeAnimations'
 //   `Util.StringToBytes(kvp.Value, 64)` binds Util's ReadOnlySpan overload —
@@ -117,6 +120,110 @@ Console.WriteLine("== dictionary slot model ==");
     Console.WriteLine("remove the first: names " + Order() + " ids " + IdsOrder());
     Add('5', "crouch");
     Console.WriteLine("insert again: names " + Order() + " ids " + IdsOrder());
+}
+
+Console.WriteLine("== dictionary slot model: widened id families ==");
+{
+    // The review round queried the history above: every id it runs — and
+    // every asset id the recording plants (tools/script-oracle's
+    // ObjectAnimation.cs, 00000000-…-477000a1..a8) — differs only in its
+    // last byte, so had the pinned UUID's hash ignored the trailing bytes
+    // they would all land in one bucket and the observed order could not
+    // tell insertion order from a collision. Four measurements settle it on
+    // the packages the history above runs.
+
+    // The hash weights every byte: one byte set at a time from the zero
+    // uuid, each with its own weight; a hash that ignored a byte would
+    // print the zero uuid's own 0 for it.
+    Console.WriteLine("-- hash structure: one byte set at a time --");
+    for (int byteIndex = 0; byteIndex < 16; byteIndex++)
+    {
+        char[] hex = new string('0', 32).ToCharArray();
+        hex[byteIndex * 2] = '0';
+        hex[byteIndex * 2 + 1] = '1';
+        string s = new string(hex);
+        UUID one = UUID.Parse(s.Substring(0, 8) + "-" + s.Substring(8, 4) + "-" +
+                              s.Substring(12, 4) + "-" + s.Substring(16, 4) + "-" +
+                              s.Substring(20, 12));
+        Console.WriteLine($"byte {byteIndex,2}: hash {one.GetHashCode()}");
+    }
+
+    // The three flagged families: the oracle family is the history above's,
+    // the leading family differs in its first bytes, and the record family
+    // is the recording's planted asset ids a1..a8. Each family's hashes are
+    // pairwise distinct — no bucket is shared inside any family, so the
+    // histories run unconfounded.
+    string[] oracleIds =
+    {
+        "3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be0",
+        "3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be1",
+        "3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be2",
+    };
+    string[] leadIds =
+    {
+        "a1000000-0000-0000-0000-000000000000",
+        "00b20000-0000-0000-0000-000000000000",
+        "0000c300-0000-0000-0000-000000000000",
+    };
+    string[] recordIds =
+    {
+        "00000000-0000-0000-0000-0000477000a1",
+        "00000000-0000-0000-0000-0000477000a2",
+        "00000000-0000-0000-0000-0000477000a3",
+        "00000000-0000-0000-0000-0000477000a4",
+        "00000000-0000-0000-0000-0000477000a5",
+        "00000000-0000-0000-0000-0000477000a6",
+        "00000000-0000-0000-0000-0000477000a7",
+        "00000000-0000-0000-0000-0000477000a8",
+    };
+    Console.WriteLine("-- family hashes --");
+    foreach ((string label, string[] ids) in new[]
+             { ("oracle ", oracleIds), ("leading", leadIds), ("record ", recordIds) })
+    {
+        int[] hashes = ids.Select(id => UUID.Parse(id).GetHashCode()).ToArray();
+        Console.WriteLine($"{label}: [{string.Join(", ", hashes)}] " +
+                          $"all-distinct = {hashes.Distinct().Count() == hashes.Length}");
+    }
+
+    // The slot history on the widened families: the shape the history above
+    // runs — three inserts, the middle removed, an insert that lands in the
+    // freed slot, the first survivor removed — answering identically for ids
+    // that differ in their leading bytes and for the recording's planted
+    // asset ids.
+    void History(string label, string[] ids)
+    {
+        var d = new Dictionary<UUID, string>();
+        d[UUID.Parse(ids[0])] = "a";
+        d[UUID.Parse(ids[1])] = "b";
+        d[UUID.Parse(ids[2])] = "c";
+        Console.WriteLine($"{label} three inserts    : [{string.Join(",", d.Select(kv => kv.Value))}]");
+        d.Remove(UUID.Parse(ids[1]));
+        Console.WriteLine($"{label} remove the middle : [{string.Join(",", d.Select(kv => kv.Value))}]");
+        d[UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be9")] = "d";
+        Console.WriteLine($"{label} insert after     : [{string.Join(",", d.Select(kv => kv.Value))}]");
+        d.Remove(UUID.Parse(ids[0]));
+        Console.WriteLine($"{label} remove the first  : [{string.Join(",", d.Select(kv => kv.Value))}]");
+    }
+    History("leading-byte ids  ", leadIds);
+    History("recording asset ids", recordIds);
+
+    // The stress: 40 inserts through repeated resizes, every third removed,
+    // then five re-inserts printed after each — the free list reuses the
+    // most recently freed slot exactly, and the enumeration keeps insertion
+    // order through the growth.
+    Console.WriteLine("-- resize and free-list stress --");
+    var d2 = new Dictionary<UUID, string>();
+    for (int i = 0; i < 40; i++)
+        d2[UUID.Parse($"3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3b{i:x2}")] = i.ToString("00");
+    Console.WriteLine("40 inserts    : [" + string.Join(",", d2.Select(kv => kv.Value)) + "]");
+    for (int i = 2; i < 40; i += 3)
+        d2.Remove(UUID.Parse($"3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3b{i:x2}"));
+    Console.WriteLine("every 3rd out : [" + string.Join(",", d2.Select(kv => kv.Value)) + "]");
+    for (int i = 0; i < 5; i++)
+    {
+        d2[UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be" + (char)('a' + i))] = (100 + i).ToString();
+        Console.WriteLine($"after insert {100 + i} : [" + string.Join(",", d2.Select(kv => kv.Value)) + "]");
+    }
 }
 
 Console.WriteLine("== uuid.TryParse grammar ==");
