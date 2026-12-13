@@ -527,6 +527,53 @@ fn the_master_switch_stops_the_replace_call() {
     worker.stop().unwrap();
 }
 
+/// `Allow_osReplaceString = false`: the per-function line reaches the replace
+/// call the way it reaches `osRegexIsMatch` in the recording's `is-match-off`
+/// section, whose `terminated=` line holds the pin's wrapped form -
+/// `OsslGate.cs` 213's `{function} disabled in region configuration` through
+/// the `Check` wrap at 127. The name inside the text is the gate arm's own,
+/// so a wrong function string in the arm is observable here.
+#[test]
+fn the_disabled_replace_call_stops_with_the_configuration_text() {
+    let source = "default\n{\n    state_entry()\n    {\n        llSay(0, \"before\");\n        string r = osReplaceString(\"abc\", \"b\", \"X\", 1, 0);\n        llSay(0, r);\n    }\n}\n";
+    let mut worker = ScriptThread::start().unwrap();
+    worker
+        .set_ossl_gate(gate("[OSSL]\nAllow_osReplaceString = false\n"))
+        .unwrap();
+    let denial = "OSSL Permission Error: osReplaceString disabled in region configuration";
+    let (result, notes) = replay(&worker, 0x4347_0013, Uuid::nil(), source, None);
+    assert_eq!(result, Err(ScheduleError::Engine(denial.to_owned())));
+    let said = says(&notes);
+    assert_eq!(
+        said.len(),
+        2,
+        "the stopped script left more than the before line and the stop shout: {said:?}"
+    );
+    assert_eq!(said[0].channel, 0, "the script's llSay(0) rides channel 0");
+    assert_eq!(String::from_utf8_lossy(&said[0].message), "before");
+    assert_eq!(
+        said[1].channel, DEBUG_CHANNEL,
+        "the stop shout rides the engine's debug channel"
+    );
+    assert!(
+        String::from_utf8_lossy(&said[1].message).contains(denial),
+        "the stop shout does not carry the pin's denial: {:?}",
+        String::from_utf8_lossy(&said[1].message)
+    );
+    assert!(
+        matches!(notes.last(), Some(RegionNote::Killed { message }) if *message == denial),
+        "the last note is not the pin's stop: {notes:?}"
+    );
+    assert!(
+        worker
+            .region_state(Uuid::from_u128(0x4347_0013))
+            .unwrap()
+            .is_none(),
+        "the stopped script is still held"
+    );
+    worker.stop().unwrap();
+}
+
 /// A pattern that does not parse in `osMatchString`: nothing between the try
 /// and its one catch takes it, so the script stops with the engine's own
 /// wording and the shout carries the asset.
