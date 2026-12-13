@@ -5998,14 +5998,18 @@ fn format_gate_check() -> Result<(), String> {
 /// bare `OsslCheck()` — `OsslGate.Check` (`OsslGate.cs` 115–119), the master
 /// switch alone, no per-function test — against the region's gate the command
 /// loop delivered (the `OSSL_GATE` thread-local above). The generator puts
-/// this in front of every `ossl`-table scene arm, where the pin puts it at
-/// the top of the body: a scene call has no Rust body of its own to run the
-/// test, and the frame answers on another thread with no session facts to
-/// test. `Err` carries the pin's thrown text, `(OWNER)` included; a denial
-/// dies as the pin's throw the tick catch stops the script with, the
-/// [`SCENE_KILL`] status the shim raises the text from as a kill. A thread
-/// that never received a gate runs with the switch on, as the pin's
-/// `OsslGate(null)` does.
+/// this in front of every `ossl`-table scene arm whose pin body opens with
+/// the gate, where the pin puts it at the top of the body: a scene call has
+/// no Rust body of its own to run the test, and the frame answers on another
+/// thread with no session facts to test. A marker carrying `gate=none`
+/// (Q546's `osGetPSTWallclock`, whose pin body reaches neither the gate nor
+/// a helper that does) gets the plain arm instead, because a test the pin's
+/// body never runs would kill the script under `AllowOSFunctions = false`
+/// where the pin answers. `Err` carries the pin's thrown text, `(OWNER)`
+/// included; a denial dies as the pin's throw the tick catch stops the
+/// script with, the [`SCENE_KILL`] status the shim raises the text from as a
+/// kill. A thread that never received a gate runs with the switch on, as the
+/// pin's `OsslGate(null)` does.
 fn ossl_scene_gate_check() -> Result<(), String> {
     let gate = OSSL_GATE.with(|slot| slot.borrow().clone());
     let Some(gate) = gate else {
