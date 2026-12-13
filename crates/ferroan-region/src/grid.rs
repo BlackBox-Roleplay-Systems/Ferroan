@@ -540,6 +540,29 @@ impl GridClient {
                 continue;
             };
             let Some(row) = parse_range_row(map) else {
+                // The connector's catch logs before it answers `[]`
+                // (GridServicesConnector.cs 468-473, `m_log.LogDebug` naming the
+                // grid URI and the exception), and the sibling `Err` arm in
+                // `world_map.rs` 90-102 logs the transport case with
+                // `tracing::warn!` and cites the same lines. A row that cannot
+                // be read empties the whole range and the world map answers
+                // every click with `NonExistent`, so the refusal has to be
+                // visible or the map simply goes quiet.
+                // The pin's level is debug; this warns, because a reply that
+                // arrived and was refused is a different case from one that
+                // never did, and because the sibling already set that level for
+                // the grid's other refusal. No bound is reported here: the pin
+                // counts nothing on this path and there is no cap to report
+                // against, so this is a log line and not a `ferroan_diag` id.
+                tracing::warn!(
+                    scope = %scope,
+                    min_x,
+                    max_x,
+                    min_y,
+                    max_y,
+                    rows_read = rows.len(),
+                    "grid region range row refused: the range is empty"
+                );
                 return Ok(Vec::new());
             };
             rows.push(row);
