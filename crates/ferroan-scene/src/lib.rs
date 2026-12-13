@@ -106,9 +106,11 @@ mod height;
 pub mod iar;
 mod initial;
 pub mod inventory_rez;
+pub mod inventory_transfer;
 pub mod land_id;
 mod link;
 pub mod linkset_store;
+pub mod media_write;
 mod merge;
 pub mod money;
 mod motion;
@@ -130,6 +132,7 @@ pub mod prioritizer;
 mod raw32;
 pub mod region_info;
 mod region_start;
+pub mod remote_data;
 mod rez;
 mod row_cell;
 mod script_clock;
@@ -189,13 +192,15 @@ pub use estate::{
 };
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
-pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings};
+pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings, RegionInfoWrite};
 // The frame's script-thread types cross to the region walk through the
 // scene's own API (`RegionScriptOutcome`), so the walk names them here and
 // the engine stays linked through the scene alone (P4.17, D123). The frame's
 // rez path carries the routing types too: the script-start refusal names the
 // owning object and reads the region's engine layout (D125, Q294).
-pub use ferroan_scripting::{EngineLayout, HostSay, RegionNote, RegionSink, RezRouting};
+pub use ferroan_scripting::{
+    EngineLayout, HostSay, RegionNote, RegionSink, RemoteDataPost, RezRouting,
+};
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
@@ -204,6 +209,7 @@ pub use frame::{
 pub use height::{Heightmap, REVISION_V2_GZIP, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
 pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};
+pub use media_write::{MediaError, MediaWrite};
 pub use merge::{MERGE_MASK, clip_bounding_size, merge_with_bounding};
 pub use motion::{Applied, MAX_DRAW_DISTANCE, Motion, MotionUpdate, ReturnData, clock_ms};
 pub use oar::{
@@ -223,7 +229,7 @@ pub use objects::{
 };
 pub use payloads::{
     DynAttrs, Keyframe, KeyframeMotion, LinksetData, LinksetEntry, MaterialOverride, MediaFace,
-    ObjectAnimation, PhysicsInertia, RenderMaterials, Vehicle,
+    ObjectAnimation, PhysicsInertia, RenderMaterials, Vehicle, media_face_wire,
 };
 pub use persist::{
     BACKUP_COPY_TICKS, BackupBatch, BackupFacts, BackupPolicy, DEFAULT_BACKUP_FRAMES,
@@ -240,6 +246,7 @@ pub use rez::RezRequest;
 pub use script_clock::region_clock;
 pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
+    store_region_settings_on,
 };
 pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, MCoefData, SkyData};
 pub use store::{

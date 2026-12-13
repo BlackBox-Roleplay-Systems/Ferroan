@@ -146,6 +146,7 @@ fn a_filled_cache_arrival_probes_and_an_empty_cache_arrival_sends_a_full_update(
             &[],
             0,
             super::no_physics(),
+            None,
         ));
         stored.blocking_wait().unwrap();
     }

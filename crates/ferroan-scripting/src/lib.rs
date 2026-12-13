@@ -73,11 +73,12 @@
 //! [`ScriptThread::run_quanta`] runs one slice on that thread.
 //! With the crate's `conformance` feature on, `ScriptThread::run_conformance`
 //! runs one conformance script on that thread through the shim's test-only
-//! host and records the script's last returned value (P4.28a1); the
-//! `ConformanceCase` argument carries the pinned case whose registrations the
-//! run adds (P4.28a4), and `set_conformance_coroutine_finally` sets the
-//! process-wide coroutine-finally flag the pinned suite's second require
-//! configuration runs under (P4.28a3). The record is private:
+//! host and records the script's last returned value (P4.28a1, P4.28a2,
+//! P4.28a5); the `ConformanceCase` argument carries the pinned case whose
+//! registrations the run adds (P4.28a4, P4.28a5), and
+//! `set_conformance_coroutine_finally` sets the process-wide
+//! coroutine-finally flag the pinned suite's second require configuration
+//! runs under (P4.28a3). The record is private:
 //! `ConformanceRun::passes` is the verdict, the comparison the pinned suite
 //! makes, which reads the value up to its first NUL byte, and
 //! `ConformanceRun::value` hands out the whole record for a probe. The
@@ -112,6 +113,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod codec;
+mod detect;
 mod error;
 mod events;
 #[allow(unsafe_code)]
@@ -177,8 +179,9 @@ pub use executor::{
 
 pub use error::Failure;
 pub use events::{
-    EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, ListenPost, OTHER_ANSWER_LIMIT,
-    POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedQueue, SessionPost,
+    EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, ListenPost, OTHER_ANSWER_LIMIT, POST_DATA_BYTES,
+    POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedQueue,
+    RemoteDataPost, SessionPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,

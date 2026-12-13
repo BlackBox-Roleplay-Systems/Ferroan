@@ -92,11 +92,26 @@ extern "C" {
 #define FERROAN_EXECUTOR_POST_NAME_BYTES 255
 #define FERROAN_EXECUTOR_POST_MESSAGE_BYTES 1024
 
+/* Caps on a posted remote_data event's key and data bytes (Q443). Ferroan's
+ * own bounds, as the listen caps above: the pin's pump passes the channel,
+ * the message id and the data as strings with no cap (XmlRequest.cs 79-83,
+ * 101-105), and the send's failure text is the transport's exception message
+ * whole (XMLRPCModule.cs 783-788). The numbers reuse the bounds the module
+ * already charges: 64 the scene-call key cap (script.scene-key-bytes) and
+ * 8,192 the module's own member-value cap (xmlrpc.value-bytes). The Rust side
+ * refuses a longer event before the call and reports it under
+ * script.remote-data-post-bytes; the call refuses these caps too as the
+ * boundary's own bound. Keep these equal to POST_KEY_BYTES and
+ * POST_DATA_BYTES in src/events.rs. */
+#define FERROAN_EXECUTOR_POST_KEY_BYTES 64
+#define FERROAN_EXECUTOR_POST_DATA_BYTES 8192
+
 /* The posted event kinds a drive is handed (the head of the session's
- * posted queue, P4.6). */
+ * posted queue, P4.6; the remote_data kind, Q443). */
 #define FERROAN_HEAD_NONE 0
 #define FERROAN_HEAD_TIMER 1
 #define FERROAN_HEAD_LISTEN 2
+#define FERROAN_HEAD_REMOTE_DATA 3
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -108,12 +123,13 @@ extern "C" {
 #define FERROAN_HEAD_REPLACED 3
 
 /* The ran-event codes, the Phlox event names the recording's trace spells:
- * 1 STATE_ENTRY, 2 STATE_EXIT, 3 CHANGED, 4 TIMER, 5 LISTEN. */
+ * 1 STATE_ENTRY, 2 STATE_EXIT, 3 CHANGED, 4 TIMER, 5 LISTEN, 6 REMOTE_DATA. */
 #define FERROAN_RAN_STATE_ENTRY 1
 #define FERROAN_RAN_STATE_EXIT 2
 #define FERROAN_RAN_CHANGED 3
 #define FERROAN_RAN_TIMER 4
 #define FERROAN_RAN_LISTEN 5
+#define FERROAN_RAN_REMOTE_DATA 6
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -218,11 +234,16 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * served, resumes any handler in flight, commits a pending state change, runs
  * the pending state bits and the posted changed, and delivers the posted head
  * event when the session reaches its delivery point. The head is the front of
- * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER or
- * _LISTEN; a listen head carries its four arguments (head_channel, the name
- * bytes, the 16-byte key, the message bytes), each pointer valid for the call
- * and its length at most FERROAN_EXECUTOR_POST_NAME_BYTES /
- * FERROAN_EXECUTOR_POST_MESSAGE_BYTES. *head_outcome reports what the drive
+ * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER,
+ * _LISTEN or _REMOTE_DATA; a listen head carries its four arguments
+ * (head_channel, the name bytes, the 16-byte key, the message bytes), each
+ * pointer valid for the call and its length at most
+ * FERROAN_EXECUTOR_POST_NAME_BYTES / FERROAN_EXECUTOR_POST_MESSAGE_BYTES. A
+ * remote-data head carries the event's arguments but the sender, which every
+ * kind posts empty (head_rd_type, the channel bytes, the message-id bytes,
+ * head_rd_idata, the sdata bytes), each pointer valid for the call and its
+ * length at most FERROAN_EXECUTOR_POST_KEY_BYTES for the two keys and
+ * FERROAN_EXECUTOR_POST_DATA_BYTES for the sdata. *head_outcome reports what the drive
  * did with the head (the codes above). The other outputs have the shape of
  * ferroan_executor_region_open's. Returns 0 when the drive ran,
  * 1 on a fault or an engine refusal (text in err), 2 when the record does
@@ -234,6 +255,14 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      const uint8_t *head_name, size_t head_name_len,
                                      const uint8_t *head_key, const uint8_t *head_message,
                                      size_t head_message_len,
+                                     int32_t head_rd_type,
+                                     const uint8_t *head_rd_channel,
+                                     size_t head_rd_channel_len,
+                                     const uint8_t *head_rd_message,
+                                     size_t head_rd_message_len,
+                                     int32_t head_rd_idata,
+                                     const uint8_t *head_rd_sdata,
+                                     size_t head_rd_sdata_len,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,
                                      size_t *trunc_observed, int *queued_state_entry,
@@ -543,10 +572,13 @@ int ferroan_executor_quanta_resume(FerroanQuanta *script, int *status, int *yiel
 void ferroan_executor_quanta_close(FerroanQuanta *script);
 
 /*
- * The conformance cases of P4.28a4, each named by its TEST_CASE in
- * tests/SLConformance.test.cpp at the pin. The value covers the P4.28a1 to
- * P4.28a3 cases, which need no registration beyond the test-only part's
- * defaults.
+ * The conformance cases of P4.28a1 to P4.28a5, each named by its TEST_CASE in
+ * tests/SLConformance.test.cpp at the pin. The case selects the test-only
+ * registrations the shim makes for it, mirroring what each pinned TEST_CASE's
+ * setup registers on the bare VM. The value covers the P4.28a1 to P4.28a3
+ * cases and memory hygiene, which need no registration beyond the test-only
+ * part's defaults; the two OoM cases run at the memory limits their pinned
+ * setups charged (200 and 48,000 bytes), not at the host's corpus limit.
  */
 #ifdef FERROAN_CONFORMANCE
 #define FERROAN_CONFORMANCE_CASE_VALUE 0
@@ -555,6 +587,10 @@ void ferroan_executor_quanta_close(FerroanQuanta *script);
 #define FERROAN_CONFORMANCE_CASE_LYIELDABLE 3
 #define FERROAN_CONFORMANCE_CASE_LLPRIM 4
 #define FERROAN_CONFORMANCE_CASE_LLPARTICLE 5
+#define FERROAN_CONFORMANCE_CASE_MEMORY_HYGIENE 6
+#define FERROAN_CONFORMANCE_CASE_TABLE_CLONE_OOM 7
+#define FERROAN_CONFORMANCE_CASE_WEAK_TABLE_OOM 8
+#define FERROAN_CONFORMANCE_CASE_RULESET_BUILDER_COLLECTION 9
 /* The largest script name the entry accepts; the name bounds the chunk name
  * the entry builds for luau_load. */
 #define FERROAN_CONFORMANCE_NAME_BYTES 256
@@ -680,6 +716,14 @@ void ferroan_executor_perms_close(FerroanPerms *session);
  * cases also re-open the sl library with the engine's public luaopen_sl and
  * its expose_internal_funcs flag true, which is what the bare VM does and
  * what exposes _handleEvent and _tick the scripts call.
+ * The P4.28a5 cases add what their pinned setups add and nothing else: memory
+ * hygiene runs the values environment as it stands, the ruleset collection
+ * case interns the descriptor names and registers ruleset_apply and
+ * ruleset_serialize_rel, and the two OoM cases add change_memcat beside the
+ * values environment. The two OoM cases run at the limit their pinned setup
+ * charged (200 and 48,000 bytes) rather than at the corpus limit, and their
+ * refusals land on the script as the engine's own memory error: see return 4
+ * below.
  * The script's last return value is recorded when it is a string or a
  * number, as the pinned suite checks the last value on the stack. Its bytes
  * are written into result only when they fit result_cap; *result_len is the
@@ -693,10 +737,17 @@ void ferroan_executor_perms_close(FerroanPerms *session);
  * that crossed the bound are in *result_len, nothing was written into
  * result, and the caller refuses the run on script.conformance-memory-bytes.
  * A breach reports even when the script caught the engine's memory error and
- * completed. The return is 5 when the recursive yieldable helper refused a
- * descent past the depth bound: a count past the bound before its first
- * descent, or a nested chain whose level would push the run's live helper
- * frames past one full in-limit chain. The refused count — or, on a nesting
+ * completed. The two OoM cases are the exception to both halves of that:
+ * each runs at its pinned limit, its initial charge is not refused up front,
+ * and a breach during the run is not reported here — the refusal lands on the
+ * allocating growth as the engine's own memory error, which is the case's
+ * recorded result. Table Clone OoM's script catches the refused clone and
+ * returns OK; Weak Table OoM's second fill is refused with nothing to catch
+ * it, and the run faults "not enough memory". The return is 5 when the
+ * recursive yieldable helper refused a descent past the depth bound: a count
+ * past the bound before its first descent, or a nested chain whose level
+ * would push the run's live helper frames past one full in-limit chain. The
+ * refused count — or, on a nesting
  * hit, the live-frame count that crossed the budget — is in *result_len,
  * nothing was written into result, and the caller refuses the run on
  * script.conformance-recursion-depth. A hit reports even when the script
