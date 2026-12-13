@@ -1,6 +1,6 @@
 [package]
 name = "ferroan-services"
-description = "Grid services. This crate holds the asset service, the user-account service (including user aliases), authentication, the grid-user service, and the avatar service."
+description = "Grid services. This crate holds the asset service, the user-account service (including user aliases), authentication, the grid-user service, the avatar service, and the offline IM service."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
