@@ -896,6 +896,70 @@ fn the_link_numbers_section_matches_the_phlox_recording() {
     replay_linkset("link_numbers");
 }
 
+/// The stored-link-number guard: a group whose stored child carries a link
+/// number past the part count — the state the OAR read keeps (`finish_parts`'
+/// original branch, xml_read.rs) and the MySQL loader keeps (objects.rs'
+/// group build) — selects nothing for that number, as `GetLinkParts`'
+/// `1 < n <= PrimCount` guard does (LSLSystemAPI.cs 7072-7077). The pin's
+/// `GetLinkNumPart` scan (SceneObjectGroup.cs 4192-4215) would find the
+/// child, but the script path never calls it past the count (the comment at
+/// 7047). The recording cannot carry this state — a fresh linkset's stored
+/// order is its link order, contiguous `1..count` — so the script below runs
+/// it through the production start path: the child's link number 3 answers 0
+/// for the read, the out-of-guard sit-flags and particle writes land
+/// nowhere, and the LINK_ALL_CHILDREN write — which selects the child in
+/// both answers — leaves the child's own word as the readback. Under the
+/// unguarded scan the first two says carry the child's words (6 and 18) and
+/// the child carries a blob instead.
+#[test]
+fn a_stored_link_number_past_the_part_count_selects_nothing() {
+    const SCRIPT: &str = r#"default
+{
+    state_entry()
+    {
+        llSetLinkSitFlags(-3, 6);
+        llSay(0, "get_child_by_3 " + (string)(llGetLinkSitFlags(3)));
+        llSetLinkSitFlags(3, 18);
+        llSay(0, "get_children_by_minus3 " + (string)(llGetLinkSitFlags(-3)));
+        llLinkParticleSystem(3, [PSYS_PART_MAX_AGE, 12.0]);
+        llSay(0, "particles_by_3");
+    }
+}
+"#;
+    let root = text_part(TEXT_ROOT_UUID, 1, None);
+    let child = text_part(TEXT_CHILD_UUID, 3, Some(TEXT_ITEM_CHILD));
+    let frame = text_frame(vec![root, child]);
+    let (says, notes) = start_text_script(
+        &frame,
+        Uuid::from_u128(TEXT_CHILD_UUID),
+        TEXT_ITEM_CHILD,
+        SCRIPT,
+    );
+    let want = [
+        b"get_child_by_3 0".to_vec(),
+        b"get_children_by_minus3 6".to_vec(),
+        b"particles_by_3".to_vec(),
+    ];
+    assert_says("stored_link_number", &says, &want);
+    assert_says("stored_link_number sink", &notes, &want);
+    // The stored state behind the words: the out-of-guard writes landed
+    // nowhere, so the child carries the LINK_ALL_CHILDREN write's flags
+    // (6 = ALLOW_UNSIT | SCRIPTED_ONLY) and no blob; the root, which no
+    // selector here addresses, keeps its fresh word.
+    let child_state = read_state(&frame, Uuid::from_u128(TEXT_CHILD_UUID));
+    assert_eq!(
+        child_state.sit_flags, 6,
+        "the child carries the LINK_ALL_CHILDREN write, not the link-3 write"
+    );
+    assert!(
+        child_state.particles.is_empty(),
+        "the link-3 particle write selected nothing, as the pin's guard does"
+    );
+    let root_state = read_state(&frame, Uuid::from_u128(TEXT_ROOT_UUID));
+    assert_eq!(root_state.sit_flags, 2, "the root keeps its fresh word");
+    assert!(root_state.particles.is_empty(), "the root carries no blob");
+}
+
 // ── The viewer side ──────────────────────────────────────────────────────────
 //
 // The section replays run on frames with no viewers: `offer_properties_all`

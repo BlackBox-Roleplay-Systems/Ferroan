@@ -3283,8 +3283,11 @@ impl StoredScene {
     /// `LINK_ALL_OTHERS` every prim but it; `LINK_ALL_CHILDREN` every prim but
     /// the root; `LINK_THIS` the script's own prim; `0` and `LINK_ROOT` the
     /// root; a positive number the default branch's `1 < n <= PrimCount`
-    /// guard and then `GetLinkNumPart`'s position-then-scan lookup
-    /// (SceneObjectGroup.cs 4192-4215). An unknown negative number selects
+    /// guard (LSLSystemAPI.cs 7072-7077) and then — inside that guard only —
+    /// `GetLinkNumPart`'s position-then-scan lookup (SceneObjectGroup.cs
+    /// 4192-4215): a number past the part count selects nothing even where a
+    /// stored part carries that LinkNum, as the pin's script path never calls
+    /// the scan outside the guard. An unknown negative number selects
     /// nothing, as the pin's default branch does.
     pub(crate) fn link_parts(&self, host: u32, link_number: i32) -> Vec<u32> {
         let Some(ids) = self.group_local_ids(host) else {
@@ -3307,15 +3310,27 @@ impl StoredScene {
             Self::LINK_THIS => vec![host],
             0 | Self::LINK_ROOT => vec![root],
             n if n > Self::LINK_ROOT => {
-                let count = ids.len();
                 let Some(n) = usize::try_from(n).ok() else {
                     return Vec::new();
                 };
-                if n <= count {
-                    let at = ids[n - 1];
-                    if self.part_link_num(at) == Some(n as i32) {
-                        return vec![at];
-                    }
+                // The guard is the pin's own: GetLinkParts' default branch
+                // resolves a positive number only inside
+                // `1 < n <= PrimCount` (LSLSystemAPI.cs 7072-7077,
+                // PrimCount = m_parts.Count, SceneObjectGroup.cs 620-624),
+                // and the comment at 7047 says a number past the last prim
+                // selects nothing. GetLinkNumPart's scan (4192-4215) would
+                // not bounds-check, but the script path never calls it
+                // outside the guard — and a stored child can carry a LinkNum
+                // past the part count: the OAR read keeps it (finish_parts'
+                // original branch) and the MySQL loader keeps it (objects.rs'
+                // group build), where the pin's script path still selects
+                // nothing for it.
+                if n > ids.len() {
+                    return Vec::new();
+                }
+                let at = ids[n - 1];
+                if self.part_link_num(at) == Some(n as i32) {
+                    return vec![at];
                 }
                 ids.into_iter()
                     .find(|&id| self.part_link_num(id) == Some(n as i32))
