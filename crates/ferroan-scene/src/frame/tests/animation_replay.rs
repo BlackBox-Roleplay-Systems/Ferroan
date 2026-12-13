@@ -37,6 +37,12 @@
 //! entry whose object id is the part's, and the silent four hold the default
 //! alone, whose object id is the zero UUID.
 //!
+//! The recording's head carries the pin loader's own animation table: 135
+//! `tbl` lines — every name `AnimsUUIDbyName` holds, in name order, with the
+//! id it answers — and the tie test compares Ferroan's copy to them row for
+//! row through both public lookups, so a mistranscribed name or id fails
+//! even though the sections' runs resolve only a handful of built-ins.
+//!
 //! The rules the recording cannot carry are tested beside the replay: the
 //! child granter's silence and the root's answer once the flag drops, the
 //! gone part, the rezzed drive's null item and an item the part does not
@@ -128,6 +134,13 @@ const ANIM_SAYS: [usize; 6] = [86, 86, 86, 95, 86, 95];
 /// Ferroan output compared against.
 const ANIM_ERRORS: [usize; 6] = [0, 0, 48, 50, 6, 8];
 
+/// The loader's table row count: the names `AnimsUUIDbyName` holds at the
+/// pin — `data/avataranimations.xml` carries 135 entries, and every one is a
+/// row of this row's table. The tie below compares each against Ferroan's
+/// copy through the two lookups; the table's own shape (the count again,
+/// unique names and ids, name order) is the crate's unit test's.
+const ANIM_TABLE_ROWS: usize = 135;
+
 /// One recorded section: the ties the run's answers hang off, the says and
 /// shouts in order, the animator entries and overrides the run left, and the
 /// queue. The part's owner and position and the section's script hash are
@@ -150,12 +163,13 @@ struct AnimSection {
 }
 
 /// The recording and its script input, every tie checked: the digest over
-/// the recording, the pin, the engine, the script hash per section, and the
-/// shape — six sections in the order the oracle runs them, each with its
-/// say and shout counts, an empty queue, and the animator and override
-/// states the script's last acts leave.
+/// the recording, the pin, the engine, the script hash per section, the
+/// loader's table rows, and the shape — six sections in the order the oracle
+/// runs them, each with its say and shout counts, an empty queue, and the
+/// animator and override states the script's last acts leave.
 struct AnimRecording {
     script: &'static str,
+    table: Vec<(String, Uuid)>,
     sections: Vec<AnimSection>,
 }
 
@@ -180,6 +194,7 @@ fn anim_recording() -> AnimRecording {
     let script_hash = anim_sha256(script.as_bytes());
 
     let mut sections: Vec<AnimSection> = Vec::new();
+    let mut table: Vec<(String, Uuid)> = Vec::new();
     for line in text.lines() {
         let mut words = line.split(' ');
         match words.next() {
@@ -190,6 +205,14 @@ fn anim_recording() -> AnimRecording {
                     "animation.txt is not the recording at the pin"
                 );
                 assert!(words.next().is_none(), "a pin line has extra words");
+            }
+            Some("tbl") => {
+                let name = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a tbl line has no name"));
+                let animation = anim_uuid(&mut words, "a tbl line");
+                assert!(words.next().is_none(), "a tbl line has extra words");
+                table.push((name.to_owned(), animation));
             }
             Some("section") => {
                 let name = words
@@ -408,11 +431,21 @@ fn anim_recording() -> AnimRecording {
             ),
         }
     }
-    AnimRecording { script, sections }
+    assert_eq!(
+        table.len(),
+        ANIM_TABLE_ROWS,
+        "the recording's table is not the loader's whole set"
+    );
+    AnimRecording {
+        script,
+        table,
+        sections,
+    }
 }
 
-/// The section the parse is filling: every line but `pin` belongs to the
-/// section above it, and a line before any section fails the test.
+/// The section the parse is filling: every line but `pin` and the head's
+/// `tbl` rows belongs to the section above it, and any other line before a
+/// section fails the test.
 fn current_anim_section(sections: &mut [AnimSection]) -> &mut AnimSection {
     sections
         .last_mut()
@@ -555,6 +588,37 @@ fn run_anim_section(recording: &AnimRecording, name: &str) {
         "the {} section left a different override map",
         name
     );
+}
+
+/// The pin loader's own table, every row of it: the recording's `tbl` lines
+/// are Ferroan's table tied through the two public lookups the pin's loader
+/// feeds — `get_default_animation` for the name leg (the pin upper-cases the
+/// script text and answers the table's id, `GetDefaultAnimation`,
+/// `DefaultAvatarAnimations.cs` 93-112 at Pin10) and `animation_name` for
+/// the id leg (the pin's reverse dictionary, `GetDefaultAnimationName`,
+/// 119-124) — so a name or id Ferroan's copy mistranscribes fails here even
+/// though the sections' runs resolve only a handful of built-ins. The row
+/// count is checked in the parse; both dictionaries' `Add` calls are why
+/// the dump holds unique names and unique ids, and the id leg answers the
+/// table's first match for a duplicate, so a duplicate id on either side
+/// fails the compare.
+#[test]
+fn the_default_animation_table_matches_the_pins_loader() {
+    let recording = anim_recording();
+    for (name, animation) in &recording.table {
+        assert_eq!(
+            crate::animation::get_default_animation(name),
+            Some(*animation),
+            "Ferroan's table answers {} differently from the pin's loader",
+            name
+        );
+        assert_eq!(
+            crate::animation::animation_name(*animation).as_deref(),
+            Some(name.as_str()),
+            "Ferroan's table names {}'s id differently from the pin's loader",
+            animation
+        );
+    }
 }
 
 /// The fresh section: a new item — the zero granter and the empty mask.

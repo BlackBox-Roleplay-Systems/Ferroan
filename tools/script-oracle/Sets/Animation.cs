@@ -402,10 +402,12 @@ internal static partial class Program
     // ── The run ───────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// The six sections, one harness each: the same script under six grant
-    /// states of its own item. Every section rezzes into the placed part
-    /// (the harness's RezScriptInto, TaskInventoryHelpers.AddScript plus the
-    /// engine's OnRezScript through reflection), writes the grant on the
+    /// The pin loader's own animation table first — every name
+    /// <c>AnimsUUIDbyName</c> holds, in name order, with the id it answers —
+    /// then the six sections, one harness each: the same script under six
+    /// grant states of its own item. Every section rezzes into the placed
+    /// part (the harness's RezScriptInto, TaskInventoryHelpers.AddScript plus
+    /// the engine's OnRezScript through reflection), writes the grant on the
     /// rezzed item, pumps until the script said its last line and waits, and
     /// records the lines, the animator's entries and the overrides the run
     /// left. The run fails loudly unless the script settled and held the
@@ -415,6 +417,19 @@ internal static partial class Program
     {
         var sb = new StringBuilder();
         Line(sb, "pin " + revision);
+        // The table the replay ties Ferroan's copy to, every row of it: the
+        // run itself resolves only a few built-in names, so a name or id
+        // Ferroan's table mistranscribes would pass the sections and fail
+        // nothing. The loader reads data/avataranimations.xml from the
+        // working directory (DefaultAvatarAnimations.cs 40-48, 74-75), the
+        // file staged in the output directory beside the assemblies; the two
+        // dictionaries' Add calls are why the dump holds unique names and
+        // unique ids — a duplicate on either side would have thrown at load.
+        var loaderTable = OpenSim.Region.Framework.Scenes.Animation
+            .DefaultAvatarAnimations.AnimsUUIDbyName;
+        Require(loaderTable.Count > 0, "the animation loader holds no table");
+        foreach (var row in loaderTable.OrderBy(row => row.Key, StringComparer.Ordinal))
+            Line(sb, "tbl " + row.Key + " " + row.Value);
         string script = AnimationScript;
         string scriptHash = Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script)));
 

@@ -2276,4 +2276,34 @@ mod tests {
             "the ALL reset left entries behind"
         );
     }
+
+    /// The table's own shape: the loader's row count, unique names and
+    /// unique ids, in name order. The pin's two dictionaries guarantee the
+    /// first two at load — `Add` throws on a duplicate key
+    /// (`DefaultAvatarAnimations.cs` 74-75 at Pin10) — and the recording's
+    /// `tbl` lines tie every row through the two lookups; this test holds
+    /// the shape on Ferroan's side so a mistranscribed row fails before any
+    /// section runs.
+    #[test]
+    fn the_default_animation_table_holds_unique_rows_in_name_order() {
+        assert_eq!(
+            DEFAULT_ANIMATIONS.len(),
+            135,
+            "the table is not the loader's row count"
+        );
+        let names: Vec<&str> = DEFAULT_ANIMATIONS.iter().map(|(name, _)| *name).collect();
+        let mut ordered = names.clone();
+        ordered.sort_unstable();
+        assert_eq!(names, ordered, "the table is not in name order");
+        assert!(
+            names.windows(2).all(|pair| pair[0] != pair[1]),
+            "the table holds a duplicate name"
+        );
+        let mut ids: Vec<Uuid> = DEFAULT_ANIMATIONS.iter().map(|(_, id)| *id).collect();
+        ids.sort_unstable();
+        assert!(
+            ids.windows(2).all(|pair| pair[0] != pair[1]),
+            "the table holds two names under one id"
+        );
+    }
 }
