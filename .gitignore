@@ -79,3 +79,5 @@ tools/parcel-id-oracle/bin/
 tools/parcel-id-oracle/obj/
 tools/world-map-oracle/bin/
 tools/world-map-oracle/obj/
+tools/sit-oracle/bin/
+tools/sit-oracle/obj/
