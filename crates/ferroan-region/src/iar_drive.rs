@@ -795,6 +795,36 @@ mod tests {
         ]
     }
 
+    /// Poll `source` until `enough` items have been taken, or `budget` has run
+    /// out, and return everything taken.
+    ///
+    /// Every poll's result is **appended**, never assigned. The feed drains:
+    /// `ViewerFeed::take_avatar_packets` hands out the oldest packets and
+    /// removes them (`AvatarPackets::take` drains the waiting deque,
+    /// `crates/ferroan-scene/src/avatars.rs`), so a delivery that straddles two
+    /// polls would lose the part the first poll already took the moment the
+    /// second poll's result replaced it. `enough` is the count the caller
+    /// asserts, so the wait cannot stop short of the assertion it feeds.
+    async fn drain_until<T, F>(
+        enough: usize,
+        interval: Duration,
+        budget: Duration,
+        mut source: F,
+    ) -> Vec<T>
+    where
+        F: FnMut() -> Vec<T>,
+    {
+        let deadline = tokio::time::Instant::now() + budget;
+        let mut taken = Vec::new();
+        loop {
+            taken.extend(source());
+            if taken.len() >= enough || tokio::time::Instant::now() >= deadline {
+                return taken;
+            }
+            tokio::time::sleep(interval).await;
+        }
+    }
+
     /// The feed's bulk-update packets, in order; the other kinds an arrival
     /// queues stay out of the comparison.
     fn bulk_packets(feed: &ViewerFeed) -> Vec<ferroan_protocol::msgs::BulkUpdateInventory> {
@@ -805,6 +835,33 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A delivery that straddles two polls is taken whole. The feed drains, so
+    /// the second poll returns what arrived after the first took its share;
+    /// assigning each poll's result instead of appending it would leave this
+    /// with the last poll's two items and drop the first poll's one.
+    #[tokio::test]
+    async fn a_delivery_that_straddles_two_polls_is_taken_whole() {
+        let batches: Vec<Vec<u32>> = vec![vec![7], vec![8, 9], vec![]];
+        let polled = std::cell::Cell::new(0usize);
+        let taken = drain_until(
+            3,
+            Duration::from_millis(0),
+            Duration::from_millis(200),
+            || {
+                let batch = batches.get(polled.get()).cloned().unwrap_or_default();
+                polled.set(polled.get() + 1);
+                batch
+            },
+        )
+        .await;
+        assert_eq!(
+            taken,
+            vec![7, 8, 9],
+            "the second poll's items are appended to the first poll's, not put in its place; {} polls",
+            polled.get()
+        );
     }
 
     /// The owner is logged in as a plain agent: the folder node's walk goes
@@ -830,12 +887,13 @@ mod tests {
         // The delivery rides the frame thread, so the feed is polled the way
         // the take drive polls it; the failure message names where the drive
         // stopped by the service's own call log.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        let mut packets = bulk_packets(&harness.feed);
-        while packets.len() < 3 && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            packets = bulk_packets(&harness.feed);
-        }
+        let packets = drain_until(
+            3,
+            Duration::from_millis(50),
+            Duration::from_secs(20),
+            || bulk_packets(&harness.feed),
+        )
+        .await;
         assert_eq!(
             packets.len(),
             3,
@@ -974,12 +1032,13 @@ mod tests {
         harness.frame.frames().unwrap().wait().await.unwrap();
         // A short window, so "nothing arrived" is a wait that ended empty
         // rather than a read taken before delivery could happen.
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
-        let mut received = bulk_packets(&harness.feed);
-        while received.is_empty() && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-            received = bulk_packets(&harness.feed);
-        }
+        let received = drain_until(
+            1,
+            Duration::from_millis(25),
+            Duration::from_millis(500),
+            || bulk_packets(&harness.feed),
+        )
+        .await;
         assert!(
             received.is_empty(),
             "the absent owner's client received {} packets",
@@ -1013,12 +1072,13 @@ mod tests {
         )
         .await;
         harness.frame.frames().unwrap().wait().await.unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
-        let mut received = bulk_packets(&harness.feed);
-        while received.is_empty() && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-            received = bulk_packets(&harness.feed);
-        }
+        let received = drain_until(
+            1,
+            Duration::from_millis(25),
+            Duration::from_millis(500),
+            || bulk_packets(&harness.feed),
+        )
+        .await;
         assert!(
             received.is_empty(),
             "the child agent's client received {} packets",
@@ -1320,12 +1380,13 @@ mod tests {
         )
         .await;
         harness.frame.frames().unwrap().wait().await.unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
-        let mut received = bulk_packets(&harness.feed);
-        while received.is_empty() && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-            received = bulk_packets(&harness.feed);
-        }
+        let received = drain_until(
+            1,
+            Duration::from_millis(25),
+            Duration::from_millis(500),
+            || bulk_packets(&harness.feed),
+        )
+        .await;
         assert!(
             received.is_empty(),
             "the refused walk posted {} packets",
@@ -1454,12 +1515,13 @@ mod tests {
         )
         .await;
         harness.frame.frames().unwrap().wait().await.unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
-        let mut received = bulk_packets(&harness.feed);
-        while received.is_empty() && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-            received = bulk_packets(&harness.feed);
-        }
+        let received = drain_until(
+            1,
+            Duration::from_millis(25),
+            Duration::from_millis(500),
+            || bulk_packets(&harness.feed),
+        )
+        .await;
         assert!(
             received.is_empty(),
             "the folder after the failed item was posted: {} packets",
@@ -1512,12 +1574,13 @@ mod tests {
         )
         .await;
         harness.frame.frames().unwrap().wait().await.unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        let mut received = bulk_packets(&harness.feed);
-        while received.is_empty() && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-            received = bulk_packets(&harness.feed);
-        }
+        let received = drain_until(
+            3,
+            Duration::from_millis(25),
+            Duration::from_secs(20),
+            || bulk_packets(&harness.feed),
+        )
+        .await;
         assert!(
             harness.caps.queued_events(agent()).is_err(),
             "the queue was not closed under the drive"
