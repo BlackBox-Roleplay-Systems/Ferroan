@@ -1698,6 +1698,11 @@ extern "C" {
 /// after the push copied its bytes.
 int32_t ferroan_scene_call(int32_t func, const FerroanSceneArgs *args,
                            FerroanSceneResult *result, char *err, size_t err_cap);
+/// The list arenas this thread's registry holds: the calls' in-flight arenas
+/// plus any the engine's own raises left for a later entry's clear. A test
+/// reads it back to its baseline to prove a refused or raised call freed what
+/// its walk built (docs/LIMITS.md, `script.scene-list-bytes`).
+size_t ferroan_scene_arenas_in_flight();
 /// Frees the blocks a call wrote: a text block, the boxed list, or neither.
 /// A null slot does nothing.
 void ferroan_scene_free_result(FerroanSceneResult *result);
@@ -1892,6 +1897,10 @@ void scene_arena_free(SceneArena *arena) {
             return;
         }
     }
+}
+
+extern "C" size_t ferroan_scene_arenas_in_flight() {
+    return scene_arenas.size();
 }
 
 // Refuses a scene list and stops the script with the refusal's text. The
