@@ -656,6 +656,7 @@ mod tests {
             inventory_serial: None,
             allow_unsit: true,
             scripted_sit_only: false,
+            sit_flags_stored: 0,
             from_user_inventory_item_id: Uuid::nil(),
         }
     }

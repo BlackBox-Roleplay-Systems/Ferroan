@@ -1068,6 +1068,8 @@ pub fn blank_part() -> ObjectPart {
         inventory_serial: None,
         allow_unsit: true,
         scripted_sit_only: false,
+        // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
+        sit_flags_stored: 0,
         from_user_inventory_item_id: Uuid::nil(),
     }
 }

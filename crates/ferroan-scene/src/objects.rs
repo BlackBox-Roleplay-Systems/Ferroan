@@ -257,6 +257,13 @@ pub struct ObjectPart {
     pub allow_unsit: bool,
     /// Stored sit flag. False when the column is absent or null.
     pub scripted_sit_only: bool,
+    /// `SitFlagsStored` (SceneObjectPart.cs 1453): the NO_COLLIDE and
+    /// NO_DAMAGE bits `llSetLinkSitFlags` (Q506) stores and `llGetLinkSitFlags`
+    /// reads back with the derived bits. Runtime-only, as the pin's is:
+    /// `[XmlIgnore]`, no store column, and zero on a restored part — the
+    /// sit-target bit derives from `sit_target_active`, and ALLOW_UNSIT and
+    /// SCRIPTED_ONLY live in the two flags above.
+    pub sit_flags_stored: i32,
     /// `SceneObjectPart.FromUserInventoryItemID`: the user inventory item a
     /// rez linked back to (`DoPreRezWhenFromItem`, Q73). Neither the store
     /// nor the object XML keeps it; `ObjectProperties` sends it as `ItemID`.
@@ -1048,6 +1055,8 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
         inventory_serial: None,
         allow_unsit: true,
         scripted_sit_only: false,
+        // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
+        sit_flags_stored: 0,
         from_user_inventory_item_id: Uuid::nil(),
     })
 }
@@ -1946,6 +1955,8 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         inventory_serial: None,
         allow_unsit: mysql_bool_default(row, "AllowUnsit", true),
         scripted_sit_only: mysql_bool_default(row, "ScriptedSitOnly", false),
+        // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
+        sit_flags_stored: 0,
         from_user_inventory_item_id: Uuid::nil(),
     };
     Ok(MysqlBuilt {
@@ -2684,6 +2695,8 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
         inventory_serial: None,
         allow_unsit: true,
         scripted_sit_only: false,
+        // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
+        sit_flags_stored: 0,
         from_user_inventory_item_id: Uuid::nil(),
     };
     Ok(PgBuilt {
