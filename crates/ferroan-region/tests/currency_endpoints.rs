@@ -314,6 +314,22 @@ async fn every_recorded_reply_is_written_byte_for_byte() {
     );
 }
 
+/// The two path constants, compared against the fixture's
+/// `registered paths` line — the pin's recording of what `AddRegion`
+/// registers, not the code's own literals. Both constants carry the
+/// registration and every post in this file, so a wrong pair would keep
+/// all of them green; only the recording can catch it. The four names get
+/// the same anchoring in `the_four_names_dispatch_and_another_is_the_fault`.
+#[test]
+fn the_two_path_constants_are_the_recorded_paths() {
+    let registered = FIXTURE
+        .lines()
+        .find_map(|line| line.strip_prefix("registered paths "))
+        .expect("the fixture names the registered paths");
+    let paths: Vec<&str> = registered.split(' ').collect();
+    assert_eq!(paths, [CURRENCY_PATH, LAND_TOOL_PATH]);
+}
+
 /// The four method names dispatch, and a name that is not one of them is the
 /// fault. The recorded `registered methods` line is the four names; each is
 /// posted here and answers something other than the fault, and a near miss
