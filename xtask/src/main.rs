@@ -258,6 +258,7 @@ mod grid_smoke;
 mod grid_state;
 mod group_memberships;
 mod groups_mysql;
+mod host_names;
 mod http_oracle;
 mod inventory_pg;
 mod inventory_probe;
@@ -365,6 +366,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask grid cross mysql
        cargo xtask grid cross postgres
        cargo xtask grid service-generate|service-verify
+       cargo xtask grid host-names-generate|host-names-verify
        cargo xtask presence cross mysql
        cargo xtask presence cross postgres
        cargo xtask session-zone
@@ -753,6 +755,8 @@ fn main() -> ExitCode {
         ),
         ["grid", "service-generate"] => asset_oracle::grid_service(true),
         ["grid", "service-verify"] => asset_oracle::grid_service(false),
+        ["grid", "host-names-generate"] => host_names::run(true),
+        ["grid", "host-names-verify"] => host_names::run(false),
         ["presence", "cross", "mysql"] => asset_oracle::presence_mysql_cross(),
         ["presence", "generate"] => fixture_oracle::run(
             "presence",
