@@ -85,7 +85,11 @@
 //! default library carries neither the command nor the native entries, and
 //! neither does that type.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
-//! oldest first.
+//! oldest first; each [`PostedEvent`] carries the detect array it posts, and
+//! the array survives the push and the pop. [`DetectVars`] holds the detect
+//! records one posted event carries: a touch event carries one record and a
+//! link message the empty array, and an out-of-range read answers the invalid
+//! defaults, touch face −1 and touch ST and UV (−1, −1, 0) (P4.5).
 //! Refusals stand at the native boundary (Q255). A memory grow request past
 //! [`MEMORY_LIMIT_BYTES`] is carried through to the boundary operation:
 //! [`ScriptThread::memory_grow`] refuses it at the entry, before the source is
@@ -157,6 +161,11 @@ fn hold_replace_refusal_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
+pub use detect::{
+    DETECT_TYPE_ACTIVE, DETECT_TYPE_AGENT, DETECT_TYPE_OS_NPC, DETECT_TYPE_PASSIVE,
+    DETECT_TYPE_SCRIPTED, DetectRecord, DetectVars, NIL_KEY, TOUCH_INVALID_FACE,
+    TOUCH_INVALID_TEXCOORD,
+};
 pub use executor::{
     ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,
     HeadOutcome, HostSay, HostScriptRun, MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost,
@@ -180,7 +189,7 @@ pub use executor::{
 pub use error::Failure;
 pub use events::{
     EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, ListenPost, OTHER_ANSWER_LIMIT, POST_DATA_BYTES,
-    POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedQueue,
+    POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue,
     RemoteDataPost, SessionPost,
 };
 pub use functions::{
