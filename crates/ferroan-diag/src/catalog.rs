@@ -99,6 +99,14 @@ pub const IAR_CONTROL_BYTES: &str = "iar.control-bytes";
 pub const IAR_ITEM_BYTES: &str = "iar.item-bytes";
 /// The deferred-link buffer one IAR load retains.
 pub const IAR_LINK_BYTES: &str = "iar.link-bytes";
+/// The bytes one `http` or `https` fetch of an IAR load path retains.
+pub const IAR_FETCH_BYTES: &str = "iar.fetch-bytes";
+/// The bytes one local file an IAR load path names retains.
+pub const IAR_LOCAL_FILE_BYTES: &str = "iar.local-file-bytes";
+/// The folders one client-update walk collects from the inventory service.
+pub const IAR_WALK_FOLDERS: &str = "iar.walk-folders";
+/// The items one client-update walk collects from the inventory service.
+pub const IAR_WALK_ITEMS: &str = "iar.walk-items";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";
@@ -226,6 +234,9 @@ pub const OBJECT_XML_BYTES: &str = "object.xml-bytes";
 pub const OBJECT_TASK_ITEMS: &str = "object.task-items";
 pub const OBJECT_MATERIAL_NOTATION_BYTES: &str = "object.material-notation-bytes";
 pub const OBJECT_CREATE_UPDATE_TEXT: &str = "object.create-update-text";
+/// The bulk-update packet's text fields, cut the way
+/// `object.create-update-text` cuts them (Q683).
+pub const OBJECT_BULK_UPDATE_TEXT: &str = "object.bulk-update-text";
 /// One `InventoryDescendents` item block's text fields (`object.descendents-text`,
 /// Q711): `Util.StringToBytes256` cuts the Name and Description the same way
 /// the create-update reply's are cut, and the cut reports here.
@@ -324,6 +335,9 @@ pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";
 pub const PARCEL_REPLY: &str = "parcel.reply";
 pub const PARCEL_TEXT: &str = "parcel.text";
+/// Bytes one `Variable` string of an inbound `ParcelPropertiesUpdate` may
+/// carry before the update is refused (Q647).
+pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";
