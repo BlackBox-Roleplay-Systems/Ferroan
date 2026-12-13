@@ -334,6 +334,17 @@ fn every_recorded_row_copies_as_the_pin_copies() {
 
 /// A null region answers `NonExistent` and the zero id, and leaves the rest of
 /// the block alone (WorldMapModule.cs 1112-1119).
+///
+/// Every field is read from the row the pin answered with and not from the
+/// port's own constants. This test is the only reader of the `null-region` row,
+/// because `every_recorded_row_copies_as_the_pin_copies` skips it, so an
+/// assertion written against `SIM_ACCESS_NON_EXISTENT` or `Uuid::nil()` would
+/// compare the port to itself and a constant moved off the pin's value would
+/// still pass; AGENTS.md section 6 asks for the captured bytes rather than a
+/// round trip of our own encoder. The recording carries the pin's answer for
+/// all ten of the row's blocks: access 255, x and y 0, a nil image id, no name
+/// and no name hex, and zeros for the three fields the copy never writes and
+/// for the two sizes.
 #[test]
 fn a_null_row_answers_non_existent() {
     let recorded = fixture("blocks.json");
@@ -344,16 +355,78 @@ fn a_null_row_answers_non_existent() {
         .find(|entry| entry["id"].as_str() == Some("null-region"))
         .expect("a null-region row");
     assert!(entry.get("parsed").is_none_or(Value::is_null));
+    let mut checked = 0;
     for block in entry["blocks"].as_array().expect("blocks") {
         let flag = block["flag"].as_u64().expect("a flag") as u32;
         let made = map_block_from_grid_region(None, flag);
-        assert_eq!(made.access, SIM_ACCESS_NON_EXISTENT, "flag {flag}");
-        assert_eq!(made.map_image_id, Uuid::nil(), "flag {flag}");
-        assert_eq!(made.x, 0, "flag {flag}");
-        assert_eq!(made.y, 0, "flag {flag}");
-        assert!(made.name.is_empty(), "flag {flag}");
-        assert_eq!(map_block_size(None), map_block_reply::Size::default());
+        assert_eq!(
+            made.access,
+            block["access"].as_u64().expect("access") as u8,
+            "flag {flag} access"
+        );
+        assert_eq!(
+            made.map_image_id,
+            Uuid::parse_str(block["map_image_id"].as_str().expect("an image id"))
+                .expect("an image id"),
+            "flag {flag} image"
+        );
+        assert_eq!(
+            made.x,
+            block["x"].as_u64().expect("x") as u16,
+            "flag {flag} x"
+        );
+        assert_eq!(
+            made.y,
+            block["y"].as_u64().expect("y") as u16,
+            "flag {flag} y"
+        );
+        // The pin wrote no name for a null region, so the recording carries
+        // neither a name nor its hex, and the port answers the empty field.
+        assert!(
+            block["name"].is_null(),
+            "flag {flag}: the recording carries a name for a null region"
+        );
+        assert!(
+            block["name_hex"].is_null(),
+            "flag {flag}: the recording carries a name hex for a null region"
+        );
+        assert!(made.name.is_empty(), "flag {flag} name");
+        // `RegionFlags`, `WaterHeight` and `Agents` are never written on either
+        // path, and the recording says so for this row's blocks as it does for
+        // every other. Widened on both sides so no cast can turn a recorded
+        // value into agreement with a zero.
+        assert_eq!(
+            u64::from(made.region_flags),
+            block["region_flags"].as_u64().expect("region_flags"),
+            "flag {flag} region flags"
+        );
+        assert_eq!(
+            u64::from(made.water_height),
+            block["water_height"].as_u64().expect("water_height"),
+            "flag {flag} water"
+        );
+        assert_eq!(
+            u64::from(made.agents),
+            block["agents"].as_u64().expect("agents"),
+            "flag {flag} agents"
+        );
+        let extent = map_block_size(None);
+        assert_eq!(
+            extent.size_x,
+            block["size_x"].as_u64().expect("size_x") as u16,
+            "flag {flag} size_x"
+        );
+        assert_eq!(
+            extent.size_y,
+            block["size_y"].as_u64().expect("size_y") as u16,
+            "flag {flag} size_y"
+        );
+        checked += 1;
     }
+    assert!(
+        checked >= 10,
+        "only {checked} of the row's blocks were checked"
+    );
 }
 
 // --------------------------------------------------------------- datagrams ----
