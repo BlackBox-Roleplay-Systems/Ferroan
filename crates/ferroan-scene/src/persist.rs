@@ -454,8 +454,15 @@ async fn insert_prim(
         (uuid_text(part.sound), part.sound_gain)
     };
     let keyframe = part.raw.keyframe_motion.clone().unwrap_or_default();
-    // `SerializeAnimations` returns null when the part has no animation list.
-    let animations = part.raw.sopanims.as_deref();
+    // `SerializeAnimations` (`SceneObjectPart.cs` 6118-6150 at Pin10): the
+    // part's live animation list in the blob's own format — null for the
+    // part that never had one (`AnimationsNames == null`), `{0}` for the
+    // emptied one. The load-time blob (`part.raw.sopanims`) would write what
+    // the store loaded, not what a script has since started or stopped; the
+    // live list is what the pin's backup binds, as `insert_shape` binds the
+    // live scale, and the materialized enumeration order is the order the
+    // serializer walks (Q477, docs/found/Q477.md).
+    let animations = part.animations.as_deref().map(crate::xml::animation_bytes);
     let vehicle = part
         .raw
         .vehicle
@@ -1258,6 +1265,206 @@ mod tests {
             .unwrap();
         assert_eq!(root_left, 1);
         pool.close().await;
+    }
+
+    /// The backup binds the live animation list (Q477): `SerializeAnimations`
+    /// over the part's live dictionaries — the started entry's bytes, the
+    /// emptied list's `{0}` — and never the load-time blob, which the part
+    /// keeps in `raw.sopanims` untouched. The load-time binding would write
+    /// what the store loaded, so a script's start or stop would vanish at the
+    /// next backup; the garbage blob this test plants is what the old binding
+    /// would have written.
+    #[tokio::test]
+    async fn the_backup_binds_the_live_animation_list() {
+        let (_dir, pool) = open_copy("rows").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        let mut part = groups[0].parts[0].clone();
+        let entry = crate::ObjectAnimation {
+            id: Uuid::from_u128(0x4770_00a1),
+            name: "walk".to_owned(),
+            sequence: 7,
+        };
+        part.raw.sopanims = Some(vec![0xde, 0xad]);
+        part.animations = Some(vec![entry.clone()]);
+        let group = ObjectGroup {
+            from_item_id: groups[0].from_item_id,
+            rez_parameter: groups[0].rez_parameter.clone(),
+            parts: vec![part.clone()],
+        };
+        save_groups(&pool, region, &[group]).await.unwrap();
+        let sqlite = pool.sqlite().unwrap();
+        let anim: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT sopanims FROM prims WHERE UUID = ?1")
+                .bind(uuid_text(part.uuid))
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        // `SerializeAnimations`' bytes for the one entry: the u16 count, the
+        // id, the name's length byte and its UTF-8.
+        let mut want = vec![1u8, 0];
+        want.extend_from_slice(entry.id.as_bytes());
+        want.push(4);
+        want.extend_from_slice(b"walk");
+        assert_eq!(
+            anim.as_deref(),
+            Some(want.as_slice()),
+            "the backup did not bind the live animation list"
+        );
+        // The reload reads the live list back: the entry by id and name, the
+        // sequence the load's own counter draws (the blob carries none, as
+        // `DeSerializeAnimations` redraws it).
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        let reloaded = groups
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|candidate| candidate.uuid == part.uuid)
+            .expect("the part reloads")
+            .clone();
+        let entries = reloaded.animations.expect("the live list reloads");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, entry.id);
+        assert_eq!(entries[0].name, entry.name);
+        // The emptied list binds `{0}`, as the pin's non-null empty
+        // dictionary does, and reloads as the empty list.
+        let mut emptied = part.clone();
+        emptied.animations = Some(Vec::new());
+        let group = ObjectGroup {
+            from_item_id: groups[0].from_item_id,
+            rez_parameter: groups[0].rez_parameter.clone(),
+            parts: vec![emptied.clone()],
+        };
+        save_groups(&pool, region, &[group]).await.unwrap();
+        let sqlite = pool.sqlite().unwrap();
+        let anim: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT sopanims FROM prims WHERE UUID = ?1")
+                .bind(uuid_text(emptied.uuid))
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(
+            anim.as_deref(),
+            Some(&[0u8][..]),
+            "the emptied list did not bind the serializer's single zero byte"
+        );
+        pool.close().await;
+    }
+
+    /// The production backup chain carries a script's stored write end to
+    /// end (Q477): `add_object_animation` on an admitted part rides the posed
+    /// overlay — the snapshot keeps the load-time seed — the backup
+    /// enumeration (`collect_backup`, the selection `ProcessBackup` makes
+    /// before the pin's stores run) resolves the posed part, and the writer
+    /// stores the resolved part's live list, as the pin's stores bind
+    /// `prim.SerializeAnimations()` over the live dictionaries (SQLite 2389).
+    /// The two candidate sources for the binding differ by construction here:
+    /// the enumeration's part still holds the seed blob in `raw.sopanims` and
+    /// carries the seed plus the write in `animations`, so reverting
+    /// `insert_prim` to the blob binding, or the enumeration to the admitted
+    /// snapshot, both store the seed and fail this. The sibling test above
+    /// plants its part and its group by hand; this one drives the real path
+    /// over the group the store loaded, through the real writer and the real
+    /// loader.
+    #[tokio::test]
+    async fn the_backup_chain_carries_a_stored_write_past_the_seed_blob() {
+        let (dir, pool) = open_copy("anim-chain").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let mut groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        // The seed, as the load leaves it: the two-entry list and the blob
+        // that parses to it, planted on the root of the group the store
+        // loaded. The load-time blob stays behind the live list untouched,
+        // as the pin's part keeps its stored dictionaries' serialization.
+        let seed = vec![
+            crate::ObjectAnimation {
+                id: Uuid::from_u128(0x4770_00a1),
+                name: "walk".to_owned(),
+                sequence: 0,
+            },
+            crate::ObjectAnimation {
+                id: Uuid::from_u128(0x4770_00a2),
+                name: "run".to_owned(),
+                sequence: 0,
+            },
+        ];
+        let seed_blob = crate::xml::animation_bytes(&seed);
+        groups[0].parts[0].raw.sopanims = Some(seed_blob.clone());
+        groups[0].parts[0].animations = Some(seed.clone());
+        let scene = admit_loaded(vec![groups[0].clone()]);
+        let root = scene.groups[0].parts[0].local_id;
+        // The write, through the production path: a stored part's start
+        // rides the posed overlay, and the snapshot keeps the seed pair.
+        assert!(scene.add_object_animation(root, Uuid::from_u128(0x4770_00a3), "sit"));
+        // The two candidate sources, resolved on the enumeration's own part:
+        // the seed blob is still there, and the live list is the seed plus
+        // the write — different bytes, so the stored column says which one
+        // reached the writer.
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        assert_eq!(prepared.batch.save.len(), 1);
+        let saved = prepared.batch.save[0].parts[0].clone();
+        assert_eq!(saved.raw.sopanims.as_deref(), Some(seed_blob.as_slice()));
+        let live: Vec<(u128, String)> = saved
+            .animations
+            .as_deref()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| (entry.id.as_u128(), entry.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            live,
+            vec![
+                (0x4770_00a1, "walk".to_owned()),
+                (0x4770_00a2, "run".to_owned()),
+                (0x4770_00a3, "sit".to_owned())
+            ]
+        );
+        // The real writer over the enumeration's output, and the real
+        // loader over what the writer stored.
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].parts.len(), 2);
+        let root_stored = &stored[0].parts[0];
+        // The serializer's bytes for the three-entry list: the u16 count,
+        // then each entry's id, name-length byte and UTF-8 — the written
+        // entry beside the seed, and not the seed blob the two reverts
+        // would have written.
+        let mut want = vec![3u8, 0];
+        for (id, name) in [
+            (0x4770_00a1u128, "walk"),
+            (0x4770_00a2, "run"),
+            (0x4770_00a3, "sit"),
+        ] {
+            want.extend_from_slice(Uuid::from_u128(id).as_bytes());
+            want.push(u8::try_from(name.len()).unwrap());
+            want.extend_from_slice(name.as_bytes());
+        }
+        assert_eq!(
+            root_stored.raw.sopanims.as_deref(),
+            Some(want.as_slice()),
+            "the backup chain did not carry the written entry past the seed blob"
+        );
+        assert_ne!(
+            root_stored.raw.sopanims.as_deref(),
+            Some(seed_blob.as_slice()),
+            "the stored blob is the load-time seed"
+        );
+        // The reload reads the written list back, the sequence redrawn as
+        // the load's own counter does.
+        let entries = root_stored.animations.as_deref().expect("the list reloads");
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.id.as_u128(), entry.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (0x4770_00a1u128, "walk"),
+                (0x4770_00a2, "run"),
+                (0x4770_00a3, "sit")
+            ]
+        );
     }
 
     fn forced_policy() -> BackupPolicy {
