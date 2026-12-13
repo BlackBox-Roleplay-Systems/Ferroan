@@ -1201,6 +1201,16 @@ fn the_name_orders_follow_the_pins_resolutions() {
     reuse(&frame, section.granter);
     let item = Uuid::from_u128(ANIM_SCRIPT_ITEM);
     let decoy_asset = Uuid::from_u128(ANIM_DECOY_ASSET);
+    // The pin loader's own id for the name, from the recording's head: the
+    // override set resolves a parseable UUID first, the table second and the
+    // inventory third (4827-4832), and "DANCE1" is not a UUID, so the table's
+    // row is the answer and no other id is.
+    let dance1 = recording
+        .table
+        .iter()
+        .find(|(name, _)| name == "DANCE1")
+        .map(|(_, animation)| *animation)
+        .unwrap_or_else(|| panic!("the recording's loader table holds no DANCE1 row"));
 
     // The start: the inventory's own arm first, so the decoy plays. The
     // built-in's id is not needed to kill the swap — the decoy's asset is
@@ -1234,7 +1244,7 @@ fn the_name_orders_follow_the_pins_resolutions() {
     );
 
     // The override set: the table before the inventory, so the built-in's id
-    // stores — a non-nil id that is not the decoy's.
+    // stores — the recording's own DANCE1 row, which the decoy's asset is not.
     assert_eq!(
         scene_call_answer(
             &frame,
@@ -1257,11 +1267,13 @@ fn the_name_orders_follow_the_pins_resolutions() {
     assert_eq!(state.overrides.len(), 1, "the set stored no override");
     let stored = &state.overrides[0];
     assert_eq!(stored.0, "SIT", "the set stored the wrong state");
-    assert_ne!(
-        stored.1, decoy_asset,
-        "the set took the inventory's name before the built-in table's"
+    // The pin's own id for the name, not merely an id that is not the
+    // decoy's and not nil: a resolver answering another built-in's row, or
+    // the table's neighbour, would pass the two negations and fail here.
+    assert_eq!(
+        stored.1, dance1,
+        "the set stored an id other than the pin loader's own DANCE1"
     );
-    assert_ne!(stored.1, Uuid::nil(), "the set stored nothing");
 
     // The stop: the inventory's arm takes the decoy out, and the default
     // stands alone again.
