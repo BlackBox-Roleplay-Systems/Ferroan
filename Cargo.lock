@@ -727,6 +727,7 @@ dependencies = [
  "ferroan-llsd",
  "ferroan-physics",
  "ferroan-protocol",
+ "ferroan-regex",
  "ferroan-scripting",
  "ferroan-testkit",
  "ferroan-types",
@@ -742,6 +743,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
