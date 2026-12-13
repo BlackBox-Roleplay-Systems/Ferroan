@@ -11,11 +11,11 @@ Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` replies for `POST /offlineim`, 
 
 ## What the file holds
 
-101 steps over 30 principals: 85 `POST /offlineim` forms, 11 raw `REPLACE INTO` seeds, 3 counts, one `DeleteOld` and one default-cap block. 54 steps carry a row snapshot, each scoped to the one principal that step is about and each deduplicated against the previous snapshot in that scope, so a step records what changed rather than the whole table. The run uses a cap of 3, so the cap path is reached with few rows; `default_cap` records the pin's 25 separately, and the last block posts 26 forms for one recipient and compares every reply, the stored rows, the count and the reason.
+102 steps over 30 principals: 86 `POST /offlineim` forms, 11 raw `REPLACE INTO` seeds, 3 counts, one `DeleteOld` and one default-cap block. 54 steps carry a row snapshot, each scoped to the one principal that step is about and each deduplicated against the previous snapshot in that scope, so a step records what changed rather than the whole table. The run uses a cap of 3, so the cap path is reached with few rows; `default_cap` records the pin's 25 separately, and the last block posts 26 forms for one recipient and compares every reply, the stored rows, the count and the reason.
 
 The steps cover:
 
-- the refusal forms — no `METHOD`, an unknown one, a lower-case one, an empty body, a shard header, a `METHOD=GET` with no `PrincipalID`, a braced id and an upper-case id;
+- the refusal forms — no `METHOD`, an unknown one, a lower-case one, an empty body, a shard header, a `METHOD=GET` with no `PrincipalID` (the NULL document), a `METHOD=GET` whose `PrincipalID[]` parses to a list — the key is present, so the pin's `new UUID(List.ToString())` throws and the failure document is the answer — a braced id and an upper-case id;
 - the five dialogs a region sends (`MessageFromAgent` 0, `MessageFromObject` 19, `GroupInvitation` 3, `InventoryOffered` 4, `GroupNotice` 32), a bucket, an odd-length bucket, a position past the `f32` range and a NaN position;
 - the text the writer normalises — markup and entities, a wrapping line, a carriage return, and a control character the serializer refuses, which stores nothing;
 - every field the form parser rejects — a bad dialog, a negative one, a bad `FromGroup`, `Offline`, estate, a fractional timestamp, a short position, a bad from, to, session or region id, a list field;
