@@ -50,7 +50,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use ferroan_client::{
@@ -183,6 +183,21 @@ fn parcel_region(
     )
 }
 
+/// The region id the outgoing instant message carries: the stored row's when
+/// there is one, the config's own otherwise. Every Pin10 store sets
+/// `RegionUUID = regionUUID` on the default it returns for a missing row —
+/// `SQLiteSimulationData.cs` 489-497, `MySQLSimulationData.cs` 864-865,
+/// `NullSimulationData.cs` 105-109 — and `Scene.cs` 895 loads it with
+/// `RegionInfo.RegionID`, so the pin's `GridInstantMessage` (96-99) always
+/// carries the region's own uuid; a row is looked up by that id, so
+/// `row.region_id` equals `config.id` when a row exists.
+fn im_region_id_of(
+    settings: Option<&ferroan_scene::RegionSettings>,
+    config: &RegionConfig,
+) -> Uuid {
+    settings.map(|row| row.region_id).unwrap_or(config.id)
+}
+
 /// The `RegionInfo` (142) packet's model for one region (Q616a). Extracted
 /// from `serve` for the reason `parcel_region` above is extracted:
 /// `RegionInfoModel::new` takes the two capacities as adjacent `i32`
@@ -252,6 +267,26 @@ async fn install_region_values(
         }
         Err(error) => {
             tracing::warn!("ferroan-region: region location was not installed: {error}");
+        }
+    }
+    // `RegionInfo.RegionSettings.RegionUUID`, which the pin's
+    // `GridInstantMessage` constructor reads for every instant message it
+    // builds (Q625). The id is always the region's own, with or without a
+    // stored row: every Pin10 store sets `RegionUUID = regionUUID` on the
+    // default it returns for a missing row, and a row is looked up by
+    // `config.id`, so `row.region_id` equals it anyway.
+    match frame.set_im_region(im_region_id_of(settings, config)) {
+        Ok(pending) => {
+            if let Err(error) = pending.wait().await {
+                tracing::warn!(
+                    "ferroan-region: the instant-message region id was not installed: {error}"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the instant-message region id was not installed: {error}"
+            );
         }
     }
     // `RegionInfo.RegionSettings.AllowDamage` (`RegionSettings.cs` 148–152), the
@@ -390,6 +425,22 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         config.handle(),
         config.id,
     ));
+    // BunchOfCaps.RegisterRegionServiceHandlers registers DispatchRegionInfo
+    // on every region's cap set (`BunchOfCaps.cs` 231-232). Its write runs on
+    // the region's write worker, and the (260) setregioninfo method queues
+    // onto the same worker through `dispatch_circuits`, so the queue and the
+    // estate gate are made here and shared. The gate binds after the estate
+    // store loads, below; the cap fails closed to 501 until it does, and the
+    // listener does not serve until after that.
+    let (region_info_jobs, region_info_inbox) =
+        mpsc::channel(ferroan_region::region_info_write::WRITE_QUEUE);
+    let region_info_gate: Arc<OnceLock<StaffGate>> = Arc::new(OnceLock::new());
+    let region_info_caps = Arc::new(ferroan_region::region_info_write::RegionInfoWriteCaps::new(
+        terrain.clone(),
+        config.agent_capacity,
+        region_info_jobs.clone(),
+        Arc::clone(&region_info_gate),
+    ));
     let inventory_caps = ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
@@ -398,7 +449,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         &config.server_uri,
         config.cap_grants.clone(),
         Some(ferroan_region::viewer_bakes::compose(
-            ferroan_region::viewer_bakes::compose(parcel_caps.service(), inventory_caps),
+            ferroan_region::viewer_bakes::compose(
+                ferroan_region::viewer_bakes::compose(
+                    parcel_caps.service(),
+                    region_info_caps.service(),
+                ),
+                inventory_caps,
+            ),
             media.service(),
         )),
     )?;
@@ -420,6 +477,8 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut appearance_save = None;
     let mut cross_drive = None;
     let mut rez_drive = None;
+    let mut give_drive = None;
+    let mut region_write_drive = None;
     if let Some(frame) = &terrain {
         media.bind_scene(Arc::clone(frame));
         simulation.keep_objects(frame.stored_groups());
@@ -605,6 +664,43 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 tracing::warn!("ferroan-region: the rez queue was already taken");
             }
         }
+        // The give worker (Q625). An admitted offer waits here for the
+        // inventory service; the frame holds the sender and the worker is the
+        // queue's one receiver. A closed queue — no give worker holds the
+        // receiver, a missing inventory URI, or an inbox already taken — is not
+        // the bound: the offer drops with its own log line instead, and nothing
+        // is copied or sent. Only a full queue reports `region.give-jobs`
+        // (docs/LIMITS.md).
+        match frame.give_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                match inventory {
+                    Some(inventory) => {
+                        let bypass = config.staff_permissions != StaffPermissions::Enforce;
+                        give_drive = Some(ferroan_region::give_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            inventory,
+                            config.propagate_permissions,
+                            bypass,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: inventory offers will not be given; the inventory service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the give queue was already taken");
+            }
+        }
         let caps_out = caps.clone();
         let installed = frame.set_parcel_sender(Arc::new(move |agent, element| {
             if let Err(error) = caps_out.enqueue_raw_for(agent, element, "parcel-properties") {
@@ -621,6 +717,27 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             Err(error) => {
                 tracing::warn!("ferroan-region: parcel sender was not installed: {error}");
+            }
+        }
+        // The sink a given copy's bulk-update element is queued through
+        // (Q625): `EventQueueGetModule.SendBulkUpdateInventoryItem` writes the
+        // element to the recipient's own queue, and this is that queue.
+        let give_caps = caps.clone();
+        let installed = frame.set_give_sender(Arc::new(move |agent, element| {
+            if let Err(error) = give_caps.enqueue_raw_for(agent, element, "inventory-give") {
+                tracing::warn!(
+                    "ferroan-region: a given item's bulk update was not queued for {agent}: {error}"
+                );
+            }
+        }));
+        match installed {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!("ferroan-region: the give sender was not installed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the give sender was not installed: {error}");
             }
         }
     }
@@ -645,6 +762,11 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         }
         (None, _) => {}
     }
+    // The DispatchRegionInfo cap's gate reads the estate identities the store
+    // loaded above: bind the same snapshot the parcel administrator closure
+    // and the circuit dispatch take. Until this runs the cap fails closed to
+    // 501, and the listener does not serve until after it.
+    let _ = region_info_gate.set(simulation.staff_gate());
     // The full estate row, which is the estate half of the region's live
     // model (Q616a). The access columns above are the narrower read the parcel
     // ban list and the staff gate use, and stay as they were; this one loads
@@ -719,6 +841,17 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 tracing::warn!("ferroan-region: the region info model was not installed: {error}");
             }
         }
+        // The region's write worker (Q616): the DispatchRegionInfo cap and
+        // the (260) setregioninfo method queue here, and the worker owns the
+        // model move, the stored row and the fan-out, in the pin's order. It
+        // starts after the model is installed and the listener does not serve
+        // until after this block, so no job can precede the model.
+        region_write_drive = Some(ferroan_region::region_info_write::spawn_write_worker(
+            Arc::clone(frame),
+            region_info_inbox,
+            config.object_store.clone(),
+            config.id,
+        ));
         if let Some(settings) = region_settings.as_deref() {
             let narrow = settings.water_height as f32;
             let height = if narrow.is_finite() { narrow } else { 0.0 };
@@ -802,6 +935,16 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        // A region-info write in flight dies here with its worker: the cap's
+        // answer channel drops and the request answers 500.
+        if let Some(task) = region_write_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        if let Some(task) = give_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         let _ = stop_http.send(());
         http.abort();
         let _ = http.await;
@@ -834,6 +977,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         StartGate::new(),
         hop,
         simulation.staff_gate(),
+        region_info_jobs.clone(),
     ));
     let mut circuits_consumed = false;
     let mut outcome: Result<(), RunError> = tokio::select! {
@@ -906,6 +1050,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         let _ = task.await;
     }
     if let Some(task) = rez_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The region-info write worker goes with it: a write in flight — model,
+    // row or fan-out — is abandoned the way the appearance save worker's row
+    // write is, and the queued jobs' answer channels drop.
+    if let Some(task) = region_write_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -1580,6 +1731,48 @@ fn queued(posted: Result<(), ferroan_scene::TerrainError>) -> SceneAnswer {
     )
 }
 
+/// The (260) `setregioninfo` write: the gate, the conversion and the queue
+/// (`LLClientView.cs` 11030-11039). A gate failure is the pin's silent
+/// return (11031): no alert, no write, and the connection lives. A full
+/// queue drops the job as the pin's packet queue drops one when it is full
+/// (`JobEngine.cs` 206-214) and reports the bound; the circuit gets no retry,
+/// because the pin gives none.
+fn set_region_info_write(
+    jobs: mpsc::Sender<ferroan_region::region_info_write::RegionInfoWriteJob>,
+    staff: StaffGate,
+    capacity: i32,
+    agent: Uuid,
+    message: ferroan_client::SetRegionInfoMessage,
+) -> SceneAnswer {
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    let write = ferroan_region::region_info_write::write_from_message(&message, capacity);
+    let job = ferroan_region::region_info_write::RegionInfoWriteJob {
+        write,
+        stage: ferroan_region::region_info_write::WriteStage::Full,
+        reply: None,
+    };
+    match jobs.try_send(job) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_INFO_WRITES,
+                ferroan_diag::Kind::Hard,
+                ferroan_region::region_info_write::WRITE_QUEUE as u64,
+                ferroan_region::region_info_write::WRITE_QUEUE as u64 + 1,
+                "region-info",
+            );
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            tracing::warn!(
+                "ferroan-region: the region info write worker is gone; the setregioninfo write was dropped"
+            );
+        }
+    }
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
 /// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
 /// With the module off — the shipped config — no group is answered and no 387
 /// goes out. The membership and the account name are looked up per request, as
@@ -1759,6 +1952,7 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
                 rez_selected: rez.rez_selected,
             },
         )),
+        SceneCall::InventoryOffer(offer) => queued(frame.offer_item(agent, offer)),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectSaleInfo(blocks) => queued(frame.object_sale_info(agent, blocks)),
@@ -1810,6 +2004,13 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             // before it reaches the frame; the arm keeps the match exhaustive
             // and answers with no group if it is reached directly.
             SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
+        SceneCall::SetRegionInfo(_) => {
+            // The login-scene closure routes this call to the region's write
+            // queue before it reaches the frame; the arm keeps the match
+            // exhaustive and refuses if it is reached directly, where there
+            // is no queue to hand the write to.
+            SceneAnswer::Ready(Err(SceneRefused))
         }
     }
 }
@@ -1926,6 +2127,9 @@ async fn dispatch_circuits(
     hop: HopEnv,
     // Shared with the admission gate: the level cache and the estate store.
     staff: StaffGate,
+    // The region's region-info write queue (Q616): the (260) setregioninfo
+    // method and the DispatchRegionInfo cap share one worker.
+    region_writes: mpsc::Sender<ferroan_region::region_info_write::RegionInfoWriteJob>,
 ) -> Result<(), GridError> {
     circuit.enable_chat();
     // UserManagementModule: names from the account service, then GridUser.
@@ -1945,9 +2149,22 @@ async fn dispatch_circuits(
     let groups = config.groups.clone();
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
+        // The (260) write's gate and capacity, copied out before `staff` and
+        // `config` move into the dispatch context below.
+        let estate_gate = staff.clone();
+        let capacity = config.agent_capacity;
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
+            }
+            if let SceneCall::SetRegionInfo(write) = call {
+                return set_region_info_write(
+                    region_writes.clone(),
+                    estate_gate.clone(),
+                    capacity,
+                    agent,
+                    write,
+                );
             }
             scene_call(&frame, agent, call)
         }));
@@ -2650,9 +2867,11 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         ferroan_client::alert_message(&text),
                     ));
                 }
+                // `SendAgentAlertMessage` (P3.61, Q181): the viewer's own
+                // agent id, the "/" the method prepends, the task category.
                 ferroan_scene::AvatarPacket::AgentAlert(text) => {
                     out.push(ferroan_client::AvatarPacket::AgentAlert(
-                        ferroan_client::agent_alert_message(self.viewer, &text),
+                        ferroan_client::agent_alert(self.viewer, &text, false),
                     ));
                 }
                 ferroan_scene::AvatarPacket::SimStats(stats) => {
@@ -2666,6 +2885,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 }
                 ferroan_scene::AvatarPacket::MoneyBalanceReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::MoneyBalanceReply(packet));
+                }
+                ferroan_scene::AvatarPacket::InstantMessage(packet) => {
+                    out.push(ferroan_client::AvatarPacket::InstantMessage(packet));
                 }
                 ferroan_scene::AvatarPacket::PayPriceReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::PayPriceReply(packet));
@@ -2918,6 +3140,206 @@ fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = std::i
 mod tests {
     use super::*;
 
+    /// A gate whose estate owner is the given agent, for the (260) write
+    /// helper's tests: the shipped configuration enforces, so the owner is
+    /// estate staff and nobody else is.
+    fn estate_gate(owner: Uuid) -> StaffGate {
+        let server = Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Estates]\nDefaultEstateOwnerUUID={owner}\n"
+        ))
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        StaffGate::from_config(&RegionConfig::from_configs(&server, &regions).unwrap())
+    }
+
+    /// The (260) write helper: the gate's silent return, the conversion, and
+    /// the queue. A refused agent queues nothing and the circuit still gets
+    /// its Applied — the pin sends no alert (LLClientView.cs 11031) — and a
+    /// full queue drops the job with the `region.info-writes` readout, again
+    /// behind an Applied, as the pin's packet queue drops one.
+    #[test]
+    fn the_set_region_info_write_helper_gates_converts_and_queues() {
+        use ferroan_client::SetRegionInfoMessage;
+        use ferroan_region::region_info_write::{RegionInfoWriteJob, WriteStage};
+
+        let owner = Uuid::from_u128(42);
+        let stranger = Uuid::from_u128(43);
+        let gate = estate_gate(owner);
+        let message = SetRegionInfoMessage {
+            block_terraform: true,
+            no_fly: false,
+            allow_damage: false,
+            block_land_resell: false,
+            max_agents: 60,
+            object_bonus_factor: 1.25,
+            mature_level: 20,
+            restrict_push_object: false,
+            allow_parcel_changes: true,
+        };
+
+        // The gate failure queues nothing. The helper takes its sender by
+        // value and drops it, so this clone keeps the channel open: an empty
+        // receive is then the proof that nothing was queued, rather than the
+        // disconnected answer an empty buffer with no sender also gives.
+        let (jobs, mut inbox) = mpsc::channel(4);
+        let keep_alive = jobs.clone();
+        let answer = set_region_info_write(jobs, gate.clone(), 100, stranger, message.clone());
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        assert!(matches!(
+            inbox.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        drop(keep_alive);
+
+        // The owner's write queues the converted message: every field the
+        // handler assigns (EstateManagementModule.cs 543-563), the clamp,
+        // the bucket, and the double negation of blockLandResell.
+        let (jobs, mut inbox) = mpsc::channel(4);
+        let answer = set_region_info_write(jobs, gate.clone(), 100, owner, message.clone());
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        let Ok(job) = inbox.try_recv() else {
+            panic!("the owner's write queued");
+        };
+        assert_eq!(job.stage, WriteStage::Full);
+        assert!(job.reply.is_none(), "the (260) path has no answer channel");
+        assert_eq!(
+            job.write,
+            ferroan_scene::RegionInfoWrite {
+                block_terraform: Some(true),
+                block_fly: Some(false),
+                allow_damage: Some(false),
+                allow_land_resell: Some(true),
+                restrict_pushing: Some(false),
+                allow_land_join_divide: Some(true),
+                block_show_in_search: None,
+                agent_limit: Some(60),
+                object_bonus: Some(1.25),
+                maturity: Some(1),
+            }
+        );
+
+        // A full queue drops the job with the readout; the answer is still
+        // Applied.
+        let (jobs, _inbox) = mpsc::channel(1);
+        jobs.try_send(RegionInfoWriteJob {
+            write: ferroan_scene::RegionInfoWrite::default(),
+            stage: WriteStage::Full,
+            reply: None,
+        })
+        .unwrap();
+        let answer = set_region_info_write(jobs, gate, 100, owner, message);
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+    }
+
+    /// The (260) write's production routing: a `setregioninfo` packet on an
+    /// admitted circuit reaches the write queue through the login-scene
+    /// closure `dispatch_circuits` installs, and a stranger's packet reaches
+    /// the same closure and queues nothing behind the gate. The helper test
+    /// above calls `set_region_info_write` directly, and the client's
+    /// `estate_owner_message_set_region_info_posts_converted_arguments` posts
+    /// the converted call into a recording scene, so neither covers the arm
+    /// that joins them: deleting that arm would leave both green while
+    /// production fell through to `scene_call`'s refusal and stored nothing.
+    ///
+    /// The nine parameters are the helper test's message read backwards, and
+    /// every step of the pair is pinned: the bool words by the fixture's
+    /// `param260 bool` rows, the two decimal runs by its `convert260` rows,
+    /// the conversion by the client's own test, and the write by the pin's
+    /// handler (`EstateManagementModule.cs` 543-563) at the capacity the
+    /// configuration's default gives (100, `RegionInfo.cs` 698).
+    #[tokio::test]
+    async fn a_260_setregioninfo_packet_queues_through_the_dispatch_closure() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+        use ferroan_region::region_info_write::WriteStage;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"setregioninfo".to_vec();
+        for parameter in ["1", "0", "0", "1", "60", "1.25", "20", "0", "1"] {
+            message.param_list.push(ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+        }
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+
+        let job = tokio::time::timeout(Duration::from_secs(10), harness.region_inbox.recv())
+            .await
+            .expect("the routed write arrives on the queue")
+            .expect("the harness holds the receiver open");
+        assert_eq!(job.stage, WriteStage::Full);
+        assert!(job.reply.is_none(), "the (260) path has no answer channel");
+        assert_eq!(
+            job.write,
+            ferroan_scene::RegionInfoWrite {
+                block_terraform: Some(true),
+                block_fly: Some(false),
+                allow_damage: Some(false),
+                allow_land_resell: Some(true),
+                restrict_pushing: Some(false),
+                allow_land_join_divide: Some(true),
+                block_show_in_search: None,
+                agent_limit: Some(60),
+                object_bonus: Some(1.25),
+                maturity: Some(1),
+            }
+        );
+
+        // The same closure for an agent the gate refuses: the packet posts,
+        // the helper returns its silent Applied, and nothing reaches the
+        // queue. The window is the same path the write above took, so a
+        // misrouted job would arrive well inside it.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        send(&other, &message, 3).await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), harness.region_inbox.recv())
+                .await
+                .is_err(),
+            "a refused agent queues nothing"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// The circuit's login callback keeps the frame, and therefore a backup
     /// sender, for the whole call. Deregistration has already failed. The
     /// writer still stores the edited linkset and then exits.
@@ -3137,6 +3559,84 @@ mod tests {
         let bare_terrain = load_terrain(&bare_config).await.unwrap().unwrap();
         assert!(!bare_terrain.has_map());
         assert_eq!(bare_terrain.parcels().unwrap().parcels().len(), 1);
+    }
+
+    /// Q625: the instant-message region id is the region's own even when no
+    /// stored settings row exists. Every Pin10 store sets `RegionUUID =
+    /// regionUUID` on the default it returns for a missing row
+    /// (`SQLiteSimulationData.cs` 489-497, `MySQLSimulationData.cs` 864-865,
+    /// `NullSimulationData.cs` 105-109), and `Scene.cs` 895 loads it with
+    /// `RegionInfo.RegionID`, so the pin's `GridInstantMessage` always carries
+    /// the region's uuid; the nil the startup used to send diverged on a fresh
+    /// region whose store has no `regionsettings` row yet. The scene side —
+    /// whatever `set_im_region` installs is what the outgoing message carries —
+    /// is `an_inventory_offer_travels_from_the_queue_to_the_viewer` in
+    /// `crates/ferroan-scene/src/frame.rs`; this is the region's choice, and
+    /// `install_region_values` passes it through [`im_region_id_of`].
+    #[test]
+    fn the_instant_message_region_id_is_the_regions_own_without_a_row() {
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000625").unwrap();
+        let server = ferroan_config::Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        let regions = ferroan_config::Config::parse(&format!(
+            "[Ferroan Test]\nRegionUUID={region}\nLocation=1000,1001\n\
+             InternalAddress=127.0.0.1\nInternalPort=9100\nExternalHostName=127.0.0.1\n"
+        ))
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            im_region_id_of(None, &config),
+            region,
+            "no stored row: the config's own id, not the nil the startup used to send"
+        );
+    }
+
+    /// The other half of the same value, and the half nothing covered: the call
+    /// site. The test above pins what [`im_region_id_of`] answers, and
+    /// `an_inventory_offer_travels_from_the_queue_to_the_viewer` in
+    /// `crates/ferroan-scene/src/frame.rs` pins that whatever
+    /// [`TerrainFrame::set_im_region`]
+    /// installs is what an outgoing message carries. What is left is the argument
+    /// `install_region_values` passes, and a test of the helper cannot see it.
+    /// Measured, not argued: reverting the call to
+    /// `settings.map(|row| row.region_id).unwrap_or_default()` — the nil a fresh
+    /// region's store has no row for, which `1a0a24164` fixed — builds clean and
+    /// leaves all 605 tests of this crate passing over 11 result sections, and
+    /// `install_region_values` is private to this binary, so no other crate can
+    /// reach it either.
+    ///
+    /// So this reads the source, the way `serve_installs_the_region_reprioritization`
+    /// below reads it for the reason its own comment gives. There is no cheaper
+    /// behavioural route from here: the frame holds the installed id in a field the
+    /// frame thread alone reads and exposes no accessor for, and the scene observes
+    /// it only by putting it in an outgoing message, which this crate's socket
+    /// harness has no decoder for.
+    #[test]
+    fn install_region_values_passes_the_regions_own_id_to_the_frame() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn install_region_values(")
+            .expect("install_region_values")
+            .1
+            .split_once("\nasync fn ")
+            .expect("the install ends at the next function");
+        let call = body
+            .0
+            .find("frame.set_im_region(")
+            .map(|start| &body.0[start..])
+            .expect("the install sets the instant-message region id");
+        assert!(
+            call.starts_with("frame.set_im_region(im_region_id_of(settings, config))"),
+            "the install must pass the region's own id with or without a stored row; \
+             what it passes is `{}`",
+            call.lines().next().unwrap_or("")
+        );
     }
 
     /// `serve` installs the region interval and distance on the frame. The
@@ -4029,6 +4529,10 @@ mod tests {
         started: Arc<StartGate>,
         users: Arc<Mutex<std::collections::HashMap<String, String>>>,
         account_hits: Arc<std::sync::atomic::AtomicUsize>,
+        // The (260) write queue's receiver, kept so the routing test can read
+        // the job the dispatch closure queued. No other test sends a write, so
+        // every other harness's queue stays empty and never fills.
+        region_inbox: mpsc::Receiver<ferroan_region::region_info_write::RegionInfoWriteJob>,
     }
     impl Drop for Harness {
         fn drop(&mut self) {
@@ -4208,6 +4712,11 @@ mod tests {
             let (stop, stopped) = watch::channel(false);
             let udp = circuit.local_addr().unwrap();
             let hop = HopEnv::from_region(&config, caps.clone(), HopPresence::live(state.clone()));
+            // The harness runs no write worker: the receiver stays in the
+            // harness, unread, so a setregioninfo write finds a queue that is
+            // open and never drained. The routing test reads it.
+            let (region_writes, region_inbox) =
+                mpsc::channel(ferroan_region::region_info_write::WRITE_QUEUE);
             let running = tokio::spawn(dispatch_circuits(
                 circuit,
                 config,
@@ -4217,6 +4726,7 @@ mod tests {
                 Arc::clone(&started),
                 hop,
                 state.staff_gate(),
+                region_writes,
             ));
             let tasks = vec![
                 mock.abort_handle(),
@@ -4239,6 +4749,7 @@ mod tests {
                 started,
                 users,
                 account_hits,
+                region_inbox,
             }
         }
 
@@ -7214,6 +7725,39 @@ mod tests {
         assert_eq!(
             packets_for(other),
             (vec![(stand.animation, 1), (held.animation, 9)], Vec::new())
+        );
+    }
+
+    /// P3.61 (Q181): the feed's `SendAgentAlertMessage` turn — the viewer's
+    /// own agent id, the "/" the method prepends (`LLClientView.cs` 3237),
+    /// not modal, and the dialog body the frame carried.
+    #[test]
+    fn the_scene_feed_stamps_the_agent_alert_with_the_viewer_and_the_slash() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let viewer = Uuid::from_u128(98);
+        let feed = frame.new_feed();
+        feed.send_avatar_packet(ferroan_scene::AvatarPacket::AgentAlert(
+            "Object was too complex to be made physical: (4 of 3 convex hulls)".to_owned(),
+        ));
+        let scene_feed = SceneFeed {
+            viewer,
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            viewer_objects_cache: false,
+            feed,
+            region_handle: 77,
+            events: None,
+        };
+        let packets = scene_feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1);
+        let ferroan_client::AvatarPacket::AgentAlert(alert) = &packets[0] else {
+            panic!("an AgentAlertMessage");
+        };
+        assert_eq!(alert.agent_data.agent_id, viewer);
+        assert!(!alert.alert_data.modal);
+        assert_eq!(
+            ferroan_protocol::field_str(&alert.alert_data.message),
+            "/Object was too complex to be made physical: (4 of 3 convex hulls)"
         );
     }
 

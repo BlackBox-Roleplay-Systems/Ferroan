@@ -1283,6 +1283,7 @@ fn the_set_from_a_linkset_child_moves_the_child_and_stamps_the_root() {
         SceneCall {
             func: SCENE_SET_OBJECT_PERM_MASK,
             owner: SceneOwner::Part(child_uuid),
+            item: None,
             args: SceneArgs {
                 ints: vec![1, ferroan_types::PERM_COPY as i32],
                 ..SceneArgs::default()
@@ -1445,6 +1446,7 @@ fn call_on(frame: &TerrainFrame, func: i32, args: SceneArgs) -> SceneAnswer {
         SceneCall {
             func,
             owner: SceneOwner::Part(Uuid::from_u128(DETAILS_OBJECT)),
+            item: None,
             args,
         },
     )
@@ -1494,6 +1496,7 @@ fn a_gone_part_answers_the_pins_null_host_on_all_five() {
             SceneCall {
                 func: SCENE_GET_GEOMETRIC_CENTER,
                 owner,
+                item: None,
                 args: SceneArgs::default(),
             },
         );
@@ -1508,6 +1511,7 @@ fn a_gone_part_answers_the_pins_null_host_on_all_five() {
             SceneCall {
                 func: SCENE_GET_OBJECT_DETAILS,
                 owner,
+                item: None,
                 args: SceneArgs {
                     texts: vec![unknown_key.clone()],
                     lists: vec![vec![ListValue::Int(1)]],
@@ -1526,6 +1530,7 @@ fn a_gone_part_answers_the_pins_null_host_on_all_five() {
             SceneCall {
                 func: SCENE_GET_OBJECT_PERM_MASK,
                 owner,
+                item: None,
                 args: SceneArgs {
                     ints: vec![1],
                     ..SceneArgs::default()
@@ -1551,6 +1556,7 @@ fn a_gone_part_answers_the_pins_null_host_on_all_five() {
             SceneCall {
                 func: SCENE_SET_OBJECT_PERM_MASK,
                 owner,
+                item: None,
                 args: SceneArgs {
                     ints: vec![4, 0x0000_1234],
                     ..SceneArgs::default()
@@ -1761,6 +1767,7 @@ fn a_child_part_answers_its_own_masks_not_the_roots() {
             SceneCall {
                 func: SCENE_GET_OBJECT_PERM_MASK,
                 owner: SceneOwner::Part(child_uuid),
+                item: None,
                 args: SceneArgs {
                     ints: vec![index as i32],
                     ..SceneArgs::default()
@@ -1780,6 +1787,7 @@ fn a_child_part_answers_its_own_masks_not_the_roots() {
         SceneCall {
             func: SCENE_GET_OBJECT_PERM_MASK,
             owner: SceneOwner::Part(root_uuid),
+            item: None,
             args: SceneArgs {
                 ints: vec![1],
                 ..SceneArgs::default()
@@ -1798,6 +1806,7 @@ fn a_child_part_answers_its_own_masks_not_the_roots() {
             SceneCall {
                 func: SCENE_GET_OBJECT_PERM_MASK,
                 owner: SceneOwner::Part(owner),
+                item: None,
                 args: SceneArgs {
                     ints: vec![5],
                     ..SceneArgs::default()
@@ -1856,6 +1865,7 @@ fn the_identity_codes_answer_the_groups_root_when_the_child_diverges() {
         SceneCall {
             func: SCENE_GET_OBJECT_DETAILS,
             owner: SceneOwner::Part(child_uuid),
+            item: None,
             args: SceneArgs {
                 texts: vec![child_key.into_bytes()],
                 lists: vec![vec![
@@ -1915,6 +1925,7 @@ fn the_detail_parameter_trims_the_pins_whitespace_set() {
             SceneCall {
                 func: SCENE_GET_OBJECT_DETAILS,
                 owner: SceneOwner::Part(object_uuid),
+                item: None,
                 args: SceneArgs {
                     texts: vec![key.clone().into_bytes()],
                     lists: vec![vec![ListValue::Text(parameter.as_bytes().to_vec())]],

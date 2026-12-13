@@ -22,8 +22,9 @@
 // The key argument crosses through `scene_key` and the list argument through
 // `scene_list`, both under the same arena (D181's registry, settled by Q505):
 // the entry drain runs before the first arena is registered, so neither frees
-// the other. This row is the first binding to carry a key argument, which is
-// what the note standing over `scene_key` in executor.cpp owed:
+// the other. This row carries a key argument, as Q443's remote-data row does,
+// and takes it through the `scene_key` that stands below `render_uuid_text` in
+// executor.cpp:
 // `luaSL_checkuuid` answers a
 // compressed key's 16 binary bytes and `strlen` truncates them at the first
 // zero byte, so a nil or leading-zero key would have crossed as the empty text
