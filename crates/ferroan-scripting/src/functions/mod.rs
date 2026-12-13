@@ -95,6 +95,7 @@ mod formatstrings;
 mod lists;
 mod local_time;
 mod net;
+mod numeric;
 mod omv;
 // The four `osAES` bodies of P4.F1.15 (Q353), beside the string bodies they
 // read the engine's bytes through.
@@ -118,6 +119,7 @@ pub use formatstrings::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, iw_format_string_with, os_format_string,
 };
 pub(crate) use formatstrings::{engine_now_ms, transcode_text};
+pub(crate) use numeric::{is_uuid, unix_time_to_timestamp, verify_type};
 pub(crate) use ossl_aes::{
     ossl_aes_decrypt_entry, ossl_aes_decrypt_from_entry, ossl_aes_encrypt_entry,
     ossl_aes_encrypt_to_entry,
@@ -134,6 +136,12 @@ pub use lists::{
     IwInt, IwList, IwListError, iw_list_includes_elements, iw_list_remove_duplicates,
     iw_list_remove_elements, iw_match_list, iw_reverse_list,
 };
+
+// The two parser ports the particle-system rules of Q506 reuse from the
+// scene side: the NumberStyles.Float component parse and the UUID.TryParse
+// walk, both checked against the pin's recordings in Q362.
+pub use net::try_parse_float_component;
+pub use omv::uuid_try_parse;
 
 // The three local-time bodies of P4.G27.11 (Q567), re-exported for the
 // generated dispatch as every binding row's body is.
