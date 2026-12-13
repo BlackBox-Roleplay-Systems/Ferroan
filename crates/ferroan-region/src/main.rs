@@ -4846,6 +4846,155 @@ mod tests {
         );
     }
 
+    /// The zero-count half of a landed stop's wire path (Q477): the pin's
+    /// `RemoveAnimation` empties the dictionaries and leaves them non-null
+    /// (`SceneObjectPart.cs` 6042-6076), so the part still schedules — the
+    /// bit's strip runs only for a null collection (3471-3482) — the
+    /// dequeue still charges `24 + 20 * 0` (`LLClientView.cs`
+    /// 5196-5203) and the `ObjectAnimation` packet still goes out with its
+    /// count byte zero (5684-5727, over `GetAnimations`' 0 for the empty
+    /// dictionary, 6096-6115). The frame test
+    /// `stopping_the_last_animation_offers_the_word_with_the_emptied_collection`
+    /// proves a landed stop leaves the part in the state armed here — the
+    /// emptied collection materialized, the animations-only word offered
+    /// with a zero count — and the stored scene's
+    /// `stop_of_a_part_that_plays_nothing_is_false` pins the
+    /// materialization; this is the drain half. A 24-byte budget takes
+    /// exactly one of the two queued zero-count words — the reservation,
+    /// charged at the dequeue; a drain that skipped it for an empty
+    /// collection would take both — and the two passes together carry
+    /// exactly the one zero-entry packet the mesh-flags entry allows, with
+    /// no entity update on either pass.
+    #[tokio::test]
+    async fn the_emptied_collection_still_charges_the_reservation_and_sends_the_zero_count_packet()
+    {
+        use std::sync::atomic::AtomicBool;
+
+        use ferroan_protocol::msgs::ObjectAnimation;
+        use ferroan_protocol::{PacketFlags, parse_packet};
+        use ferroan_scene::ObjectStoreKind;
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-anim-zero-count");
+        let path = dir.path().join("scene.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/prim-updates/scene.db"),
+            &path,
+        )
+        .unwrap();
+        let region = uuid::Uuid::from_u128(0x6d1a7f4e_0c3b_4f53_9a1e_5f0e3c2a9b01);
+        let mut groups = ferroan_scene::open_objects(
+            &format!("Data Source={};Version=3", path.display()),
+            region,
+            ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        // One animesh root and one ordinary root, both carrying the state a
+        // landed stop of the last animation leaves: the collection emptied
+        // and materialized, never nulled.
+        let mut mesh_uuid = None;
+        let mut plain_uuid = None;
+        for group in &mut groups {
+            for part in group.parts.iter_mut() {
+                if matches!(part.shape.pcode, 95 | 111 | 255) {
+                    continue;
+                }
+                let is_mesh = part.shape.extra_params.contains(&0x70);
+                if (is_mesh && mesh_uuid.is_some()) || (!is_mesh && plain_uuid.is_some()) {
+                    continue;
+                }
+                part.animations = Some(Vec::new());
+                if is_mesh {
+                    mesh_uuid = Some(part.uuid);
+                } else {
+                    plain_uuid = Some(part.uuid);
+                }
+                if mesh_uuid.is_some() && plain_uuid.is_some() {
+                    break;
+                }
+            }
+            if mesh_uuid.is_some() && plain_uuid.is_some() {
+                break;
+            }
+        }
+        let (Some(mesh_uuid), Some(plain_uuid)) = (mesh_uuid, plain_uuid) else {
+            panic!("no animesh root and no ordinary root to arm");
+        };
+        let frame = TerrainFrame::with_objects(None, std::sync::Arc::new(groups), None).unwrap();
+        let parts: Vec<_> = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .filter(|part| part.uuid == mesh_uuid || part.uuid == plain_uuid)
+            .cloned()
+            .collect();
+        assert_eq!(parts.len(), 2, "both armed roots are live");
+        for part in &parts {
+            assert_eq!(
+                part.animations.as_deref(),
+                Some(&[][..]),
+                "the armed root did not keep the emptied collection"
+            );
+        }
+        let mesh = parts
+            .iter()
+            .find(|part| part.uuid == mesh_uuid)
+            .expect("the mesh root");
+        let feed = frame.new_feed();
+        let scene = SceneFeed {
+            object_animations: std::sync::Arc::new(AtomicBool::new(true)),
+            supports_pbr: std::sync::Arc::new(AtomicBool::new(false)),
+            viewer: mesh.owner_id,
+            feed: std::sync::Arc::clone(&feed),
+            region_handle: 0,
+            events: None,
+            viewer_objects_cache: false,
+        };
+        for part in &parts {
+            feed.offer_animation(4, part.local_id);
+        }
+        // The first pass: the zero-count reservation is 24 bytes, so exactly
+        // one of the two queued words leaves — the other waits, which is the
+        // charge's proof.
+        let first = ferroan_client::TaskBatch::drain(&scene, 0, 24, 8);
+        assert!(first.full.is_empty());
+        assert!(first.compressed.is_empty());
+        assert!(first.animations.len() <= 1);
+        assert!(
+            feed.has_updates(),
+            "the 24-byte zero-count reservation was not charged"
+        );
+        // The second pass takes the rest, and the two passes together carry
+        // exactly the one packet the mesh-flags entry allows: the zero-entry
+        // `ObjectAnimation` of the emptied collection, from the mesh root.
+        let second = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
+        assert!(second.full.is_empty());
+        assert!(second.compressed.is_empty());
+        let mut bodies = first.animations;
+        bodies.extend(second.animations);
+        assert_eq!(
+            bodies.len(),
+            1,
+            "the two passes did not carry exactly one zero-entry packet"
+        );
+        let mut wire = vec![PacketFlags::RELIABLE, 0, 0, 0, 1, 0];
+        wire.extend_from_slice(&bodies[0]);
+        let message = parse_packet(&wire)
+            .unwrap()
+            .decode::<ObjectAnimation>()
+            .unwrap();
+        assert_eq!(
+            message.sender.id, mesh_uuid,
+            "the zero-entry packet's sender is not the mesh root"
+        );
+        assert!(
+            message.animation_list.is_empty(),
+            "the packet carried entries for the emptied collection"
+        );
+        assert!(!feed.has_updates());
+    }
+
     async fn elapse(duration: Duration) {
         tokio::time::pause();
         tokio::time::advance(duration).await;
