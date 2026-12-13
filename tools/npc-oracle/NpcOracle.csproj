@@ -35,11 +35,23 @@
     <!-- This tool's own sources. -->
     <Compile Include="Program.cs" />
     <Compile Include="Stubs.cs" />
+    <Compile Include="BotStubs.cs" />
     <!-- The pinned decision code, compiled from the checkout and not copied.
          NPCModule.cs and INPCModule.cs are BSD-3-Clause (OpenSimulator); they
          stay under their original licences in the reference tree. -->
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs" Link="Pin/NPCModule.cs" />
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.Framework/Interfaces/INPCModule.cs" Link="Pin/INPCModule.cs" />
+    <!-- The pinned bot session code Q631 (P5.45) ports: the module and the
+         interface it implements. Both carry the InWorldz BSD notice,
+         copyright 2015 InWorldz Halcyon Developers, and the 2026 Legion Builds
+         notice; they stay under their original licences in the reference tree. -->
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs" Link="Pin/BotManager.cs" />
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.Framework/Interfaces/IBotManager.cs" Link="Pin/IBotManager.cs" />
+    <!-- The two small pin data files BotManager.cs names by type: the collider
+         pair the collision delivery builds and the chat type the typing branch
+         passes. Both are BSD-3-Clause (OpenSimulator) and dependency-free. -->
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/ColliderData.cs" Link="Pin/ColliderData.cs" />
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/ChatTypeEnum.cs" Link="Pin/ChatTypeEnum.cs" />
     <!-- The three small contract files NPCModule.cs implements or names, so
          their signatures and enum values are the pin's and not transcribed. -->
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/PresenceType.cs" Link="Pin/PresenceType.cs" />

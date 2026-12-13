@@ -2376,6 +2376,28 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
         // carry one.
         ferroan_scene_free_result(&result);
         scene_arena_drain();
+        // THROW — the frame's `Failed` answer — raises the text bare, the
+        // way it has since Q432c and INTERNAL below does: the engine marks
+        // the death a runtime fault, the region-start drive reports its
+        // short "runtime error", and the exact text rides the rez path's
+        // extended-message extraction (Script.cpp 515-527) — which is what
+        // Q443's `a_remote_data_send_refused_by_a_module_bound_stops_the_script`
+        // pins: the script dies at the door's bound, and the handler's text
+        // does not ride the drive's outcome. The pin's kill-with-text shape
+        // is `FERROAN_SCENE_KILL` above, which marks the fault Unknown so
+        // the drive stops the script with the pin's text — and every OSSL
+        // gate refusal, this row's recording's kill sections among them,
+        // comes back on that status, so nothing this row records rides the
+        // THROW branch. The merge round of 2026-12-13 removed the marking
+        // an earlier round put here: marking every `Failed` answer Unknown
+        // turned Q443's door-bound refusal into a kill whose text the drive
+        // reported instead of the engine's short string. `t_host_kill`
+        // stays the pure path's.
+        // INTERNAL is the host's own refusal — no bridge context, a count
+        // the marker refuses, a slot that contradicts it, an answer the
+        // binding does not name — not the pin's kill shape: the bare raise
+        // stands, and the drive reports the engine's generic fault text
+        // the way it has since Q432c (the scene refusals' test pins it).
         luaL_error(L, "%s", err[0] != '\0' ? err : "scene function failed");
         return 0;
     }
@@ -2719,7 +2741,10 @@ thread_local std::string t_format_kill;
 
 // `t_host_kill` is declared above `pure_invoke`, which sets it on the `osAES`
 // kill (Q353); `handler_killed` below reads it back off the fault beside the
-// divide-by-zero constant and the gate denial.
+// divide-by-zero constant and the gate denial. (`scene_invoke`'s THROW branch
+// set it on the frame's `Failed` answer until the merge round of 2026-12-13
+// returned that status to the bare raise — a `Failed` answer is a runtime
+// death, and the pin's kill shape is `FERROAN_SCENE_KILL`.)
 bool handler_killed(Script *script) {
     if (script == nullptr || script->getFaultKind() != Luau::Executor::FaultKind::Unknown) {
         return false;
@@ -6619,12 +6644,13 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
     // The scene-call entries the patched compiler imports from `ossl` under
-    // their full names (D167): Q546's three creation stamps and
-    // `osGetPSTWallclock`, and Q530's six inertia calls, which this merge
-    // brought in from main. They replace the placeholders `register_ossl`
-    // wrote the way the pure ones do, and a script the region did not start
-    // on a part is refused by the Rust entry with its own text, so the
-    // registration is the same here as it is on `ll` (D181).
+    // their full names (D167): Q530's six inertia calls, Q531's four
+    // engine-identity and volume detect calls (P4.G18.2) and Q546's three
+    // creation stamps and `osGetPSTWallclock`. They replace the placeholders
+    // `register_ossl` wrote the way the pure ones do, and a script the region
+    // did not start on a part is refused by the Rust entry with its own text,
+    // so the registration is the same here as it is on `ll` (D181). The frame
+    // thread answers them (D39), like the `ll` scene calls registered above.
     register_scene(L, "ossl");
 }
 
@@ -7835,12 +7861,13 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
     // The scene-call entries the patched compiler imports from `ossl` under
-    // their full names (D167): Q546's three creation stamps and
-    // `osGetPSTWallclock`, and Q530's six inertia calls, which this merge
-    // brought in from main. They replace the placeholders `register_ossl`
-    // wrote the way the pure ones do, and a script the region did not start
-    // on a part is refused by the Rust entry with its own text, so the
-    // registration is the same here as it is on `ll` (D181).
+    // their full names (D167): Q530's six inertia calls, Q531's four
+    // engine-identity and volume detect calls (P4.G18.2) and Q546's three
+    // creation stamps and `osGetPSTWallclock`. They replace the placeholders
+    // `register_ossl` wrote the way the pure ones do, and a script the region
+    // did not start on a part is refused by the Rust entry with its own text,
+    // so the registration is the same here as it is on `ll` (D181). The frame
+    // thread answers them (D39), like the `ll` scene calls registered above.
     register_scene(L, "ossl");
     register_lane(L, "ll", "llReadKeyValue", "ReadKeyValue");
     register_lane(L, "llcompat", "llReadKeyValue", "ReadKeyValue");
@@ -11144,12 +11171,13 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
     // The scene-call entries the patched compiler imports from `ossl` under
-    // their full names (D167): Q546's three creation stamps and
-    // `osGetPSTWallclock`, and Q530's six inertia calls, which this merge
-    // brought in from main. They replace the placeholders `register_ossl`
-    // wrote the way the pure ones do, and a script the region did not start
-    // on a part is refused by the Rust entry with its own text, so the
-    // registration is the same here as it is on `ll` (D181).
+    // their full names (D167): Q530's six inertia calls, Q531's four
+    // engine-identity and volume detect calls (P4.G18.2) and Q546's three
+    // creation stamps and `osGetPSTWallclock`. They replace the placeholders
+    // `register_ossl` wrote the way the pure ones do, and a script the region
+    // did not start on a part is refused by the Rust entry with its own text,
+    // so the registration is the same here as it is on `ll` (D181). The frame
+    // thread answers them (D39), like the `ll` scene calls registered above.
     register_scene(L, "ossl");
 }
 
