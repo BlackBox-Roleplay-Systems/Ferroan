@@ -124,6 +124,7 @@ pub mod object_permissions;
 pub mod object_properties;
 mod objects;
 pub mod parcels;
+mod particles;
 mod payloads;
 mod persist;
 mod prim_appearance;
