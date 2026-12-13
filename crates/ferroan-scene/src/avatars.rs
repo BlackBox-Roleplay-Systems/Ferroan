@@ -158,6 +158,13 @@ pub enum AvatarPacket {
     /// category; Ferroan's circuit carries it with the other avatar packets
     /// on the task outbox (docs/found/Q213.md).
     CreateUpdate(Box<ferroan_protocol::msgs::UpdateCreateInventoryItem>),
+    /// `SendBulkUpdateInventory`'s folder packet (Q683): one packet of the
+    /// walk `LLClientView.SendBulkUpdateInventoryFolder` runs over a folder
+    /// `load iar` placed, for a logged-in owner. C# writes it on the
+    /// `Asset` throttle category; Ferroan's circuit carries it with the
+    /// other avatar packets on the task outbox, the Q213 deviation
+    /// (docs/found/Q683.md).
+    BulkUpdate(Box<ferroan_protocol::msgs::BulkUpdateInventory>),
     /// `SendEconomyData` (Q614): the money module's answer to an
     /// `EconomyDataRequest`. `LLClientView.SendEconomyData` sets the reliable
     /// flag and writes it on the task category (3062–3088).
@@ -206,6 +213,16 @@ pub enum AvatarPacket {
     /// other avatar packets on the task outbox, as the create-update reply
     /// does (docs/found/Q213.md).
     Descendents(Box<ferroan_protocol::msgs::InventoryDescendents>),
+    /// `SendParcelOverlay` (Q647): one 4 m-cell chunk of the region's parcel
+    /// map, built for this recipient (`LandManagementModule.SendParcelOverlay`
+    /// 1429+). The C# category is land, not avatar; this rides the avatar
+    /// feed the way `CreateUpdate` rides the asset one, because a post-edit
+    /// re-send has no other route to a seated viewer and the arrival path
+    /// only ever sends the circuit's staged copy.
+    ParcelOverlay {
+        sequence_id: i32,
+        data: Box<[u8; 1024]>,
+    },
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
