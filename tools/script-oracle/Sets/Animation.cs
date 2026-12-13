@@ -42,6 +42,27 @@
 //   the script sets after the ALL reset, and the last start leaves the
 //   inventory animation playing, as it does in trigger.
 //
+// Beside those cases the script runs the pin's UUID.TryParse acceptance
+// through the four handlers that parse the key text a script's call
+// crossed with - llGetAnimation, llGetAnimationList, llStopAnimation and
+// llSetAnimationOverride (LSLSystemAPI.cs 4654 and 4671, the stop form's
+// AnimationToStop at 4710-4711 and the set's resolution at 4827) - over
+// two tables of fixed spellings: FORMS, the built-in dance1's own text
+// spelled the ten ways the entry-type probe table spells it, and AVFORMS,
+// the granter's id spelled the same way minus the upper-case row, which an
+// all-digit id spells the same as its canonical form. The reads answer
+// every AVFORMS spelling in every section - they check no grant: the
+// accepted forms the movement name and the default's list, the refused
+// ones "" and the empty list. Each stop round starts the built-in, stops it
+// by one FORMS spelling and dumps the list, so the accepted spellings take
+// the held entry out and the refused ones leave it playing, and a final
+// stop after the loop puts the set back to the default alone, as list4
+// left it. Each override round sets, reads back and clears one probe state
+// by one FORMS spelling, so the accepted spellings answer the table's name
+// and the refused ones "" where the pin's set shouts not-found. Where a
+// section's gate refuses a round's calls the round still runs, and the
+// section records the pin's refusal shouts as its error count.
+//
 // The recording's lines, per section: the engine, the script hash, the part
 // and the granter (the ids the script and the state name), the grant the
 // section ran under, the inventory animation's asset and name, then every
@@ -101,30 +122,42 @@ internal static partial class Program
     // granter written on the rezzed item, the mask, and the two counts the
     // run must hold — channel-0 says and DEBUG_CHANNEL shouts. The bits are
     // the pin's own constants (SlConst.cs 215 and 221), not copies of their
-    // values. The counts are the script's fixed cases plus its list dumps:
-    // eleven says (the two read cases, the eight override reads and done),
-    // seven dump headers — the six list dumps and the entry-type probe
-    // dump — and one line per list entry: the probe's ten fixed texts in
-    // every section, the silent sections' six lists all holding the default
-    // alone, so thirty-four says, and the two granted sections holding the
-    // started animations too, so thirty-eight. The shouts: the override trio's refusal texts — eight
-    // gets, eight sets and two resets — wherever the gate refuses them, the
-    // two starts' "Could not find animation" where the gate passed but the
-    // name resolved to nothing, and the set's not-found refusal where the
-    // trio runs but the name resolves to nothing.
+    // values. The counts are the script's fixed cases, its list dumps and
+    // its three acceptance loops: eleven fixed says (the two read cases,
+    // the eight override reads and done), seven dump headers — the six list
+    // dumps and the entry-type probe dump — and one line per list entry:
+    // the probe's ten fixed texts in every section, the silent sections'
+    // six lists all holding the default alone, so thirty-four says, and the
+    // two granted sections holding the started animations too, so
+    // thirty-eight. The reads' acceptance loop adds twenty-two in every
+    // section: nine ga lines and the nine gl dumps — four accepted
+    // spellings' header-and-entry and five refused spellings' bare header.
+    // The stop loop adds twenty in the four sections whose gate refuses it
+    // (ten dumps of the default alone) and twenty-five in the two the gate
+    // passes (five accepted spellings' one-entry dumps and five refused
+    // spellings' two-entry dumps). The override loop adds its ten ovrp
+    // reads. So eighty-six says in the silent sections and ninety-five in
+    // the two granted. The shouts: the override trio's refusal texts —
+    // eight gets, eight sets and two resets — wherever the gate refuses
+    // them, the acceptance loops' three calls per spelling refused the same
+    // way (thirty more in noted and trigger, whose granter lacks the
+    // override bit), the two starts' "Could not find animation" where the
+    // gate passed but the name resolved to nothing, and the set's not-found
+    // refusal where the trio runs but the name resolves to nothing — the
+    // probe loop's five refused spellings each add one there.
     private static readonly (string Name, UUID Granter, int Mask, int Said, int Errors)[] AnimationSections =
     {
-        ("fresh", UUID.Zero, 0, 34, 0),
-        ("mask-no-granter", UUID.Zero, SlConst.PERMISSION_TRIGGER_ANIMATION, 34, 0),
-        ("noted", AnimGranter, 0, 34, 18),
-        ("trigger", AnimGranter, SlConst.PERMISSION_TRIGGER_ANIMATION, 38, 20),
-        ("override", AnimGranter, SlConst.PERMISSION_OVERRIDE_ANIMATIONS, 34, 1),
+        ("fresh", UUID.Zero, 0, 86, 0),
+        ("mask-no-granter", UUID.Zero, SlConst.PERMISSION_TRIGGER_ANIMATION, 86, 0),
+        ("noted", AnimGranter, 0, 86, 48),
+        ("trigger", AnimGranter, SlConst.PERMISSION_TRIGGER_ANIMATION, 95, 50),
+        ("override", AnimGranter, SlConst.PERMISSION_OVERRIDE_ANIMATIONS, 86, 6),
         (
             "granted",
             AnimGranter,
             SlConst.PERMISSION_TRIGGER_ANIMATION | SlConst.PERMISSION_OVERRIDE_ANIMATIONS,
-            38,
-            3
+            95,
+            8
         ),
     };
 
@@ -135,6 +168,46 @@ internal static partial class Program
         => OpenSim.Region.Framework.Scenes.Animation.DefaultAvatarAnimations
             .GetDefaultAnimation(name)
             .ToString();
+
+    // The acceptance tables' spellings, built from the canonical text rather
+    // than copied, so the tables stay tied to what the run reads: the
+    // canonical form, the upper-case form, the undashed form, the two
+    // space-padded forms, the broken 35-character form, the misplaced dash
+    // (the dash at 13 replaced by a hex digit, so a parser that skips that
+    // one check still assembles the canonical UUID's own digits), a
+    // non-hex digit in place of the first, an interior space in place of the
+    // dash at 8, and the empty text — the ten the recording's entry-type
+    // probe table already records (UUID.cs 865-885 and 1006-1012).
+    private static string[] AcceptanceSpellings(string canonical) => new[]
+    {
+        canonical,
+        canonical.ToUpperInvariant(),
+        canonical.Replace("-", string.Empty),
+        " " + canonical,
+        canonical + " ",
+        canonical[..35],
+        canonical[..13] + "f" + canonical[14..],
+        "g" + canonical[1..],
+        canonical[..8] + " " + canonical[9..],
+        string.Empty,
+    };
+
+    // The stop and override tables: the built-in dance1's own text, so the
+    // accepted spellings name an animation the held set and the built-in
+    // table both answer, and the refused ones resolve to nothing.
+    private static string[] AnimForms => AcceptanceSpellings(BuiltinText("dance1"));
+
+    // The reads' table: the granter's id spelled the same way minus the
+    // upper-case row, which for an all-digit id is the canonical row's own
+    // text and would carry nothing the canonical row does not. Upper-case
+    // acceptance rides the stop and override tables, whose built-in text
+    // has letters.
+    private static string[] AnimReadForms =>
+        AcceptanceSpellings(AnimGranter.ToString()).Where((spelling, index) => index != 1).ToArray();
+
+    // One LSL list literal of the quoted spellings.
+    private static string ListLiteral(string[] spellings)
+        => string.Join(", ", spellings.Select(spelling => "\"" + spelling + "\""));
 
     // The one script. The two reads run in both crossing forms: the avatar
     // as a string constant, which Phlox's `string` parameter takes as it is
@@ -156,6 +229,19 @@ internal static partial class Program
             sb.Append("string DANCE2 = \"").Append(BuiltinText("dance2")).Append("\";\n");
             sb.Append("string MISSING = \"").Append(AnimMissing).Append("\";\n");
             sb.Append("string WAVE = \"").Append(WaveName).Append("\";\n");
+            sb.Append("\n");
+            sb.Append("// The acceptance tables: the recording's entry-type probe table and the\n");
+            sb.Append("// four key-parsing handlers' table, one list of fixed spellings each.\n");
+            sb.Append("// FORMS spells the built-in dance1's own text ten ways - the canonical\n");
+            sb.Append("// form, upper case, undashed, space-padded on either end, the broken\n");
+            sb.Append("// 35-character form, the misplaced dash, a non-hex digit, an interior\n");
+            sb.Append("// space and the empty text (UUID.cs 865-885 and 1006-1012) - and runs\n");
+            sb.Append("// through the entry-type dump, the stop rounds and the override rounds.\n");
+            sb.Append("// AVFORMS spells the granter's id the same way minus the upper-case\n");
+            sb.Append("// row, which an all-digit id spells the same as its canonical form, and\n");
+            sb.Append("// runs through the two reads.\n");
+            sb.Append("list FORMS = [").Append(ListLiteral(AnimForms)).Append("];\n");
+            sb.Append("list AVFORMS = [").Append(ListLiteral(AnimReadForms)).Append("];\n");
             sb.Append("\n");
             sb.Append("// Every animation the list holds, as its index, entry type and text:\n");
             sb.Append("// the pin's list holds the UUIDs' strings, and Phlox reports a string\n");
@@ -191,7 +277,7 @@ internal static partial class Program
             sb.Append("        llSay(0, \"anim0k \" + llGetAnimation((key)\"").Append(AnimGranter).Append("\"));\n");
             sb.Append("        dump(llGetAnimationList((key)\"").Append(AnimGranter).Append("\"), \"list0k\");\n");
             sb.Append("\n");
-            sb.Append("        // The entry-type acceptance table: the ten fixed texts below run\n");
+            sb.Append("        // The entry-type acceptance table: the FORMS spellings above run\n");
             sb.Append("        // through the same dump, so the pin's UUID.TryParse acceptance\n");
             sb.Append("        // is recorded entry by entry - leading spaces skipped, at least\n");
             sb.Append("        // 32 characters, the dashed form at 36 with its dashes at 8,\n");
@@ -199,8 +285,23 @@ internal static partial class Program
             sb.Append("        // form of 32 hex digits, every digit a hex nibble in either\n");
             sb.Append("        // case (UUID.cs 865-885 and 1006-1012). The animation lists\n");
             sb.Append("        // exercise the accepted baseline alone; a sniff accepting too\n");
-            sb.Append("        // much or too little diverges on these ten.\n");
-            sb.Append("        dump([\"b68a3d7c-de9e-fc87-eec8-543d787e5b0d\", \"B68A3D7C-DE9E-FC87-EEC8-543D787E5B0D\", \"b68a3d7cde9efc87eec8543d787e5b0d\", \" b68a3d7c-de9e-fc87-eec8-543d787e5b0d\", \"b68a3d7c-de9e-fc87-eec8-543d787e5b0d \", \"b68a3d7c-de9e-fc87-eec8-543d787e5b0\", \"b68a3d7c-de9effc87-eec8-543d787e5b0d\", \"g68a3d7c-de9e-fc87-eec8-543d787e5b0d\", \"b68a3d7c de9e-fc87-eec8-543d787e5b0d\", \"\"], \"probe\");\n");
+            sb.Append("        // much or too little diverges on these ten, and the same spellings\n");
+            sb.Append("        // now run through the four handlers that parse the key text a\n");
+            sb.Append("        // script's call crossed with, below.\n");
+            sb.Append("        dump(FORMS, \"probe\");\n");
+            sb.Append("        // The reads' acceptance table: the granter's own spellings through\n");
+            sb.Append("        // the two reads, whose gates parse the text (LSLSystemAPI.cs\n");
+            sb.Append("        // 4654 and 4671). Both check no grant, so every section answers\n");
+            sb.Append("        // them: an accepted spelling the movement name and the default's\n");
+            sb.Append("        // list, a refused one \"\" and the empty list.\n");
+            sb.Append("        integer i;\n");
+            sb.Append("        string member;\n");
+            sb.Append("        for (i = 0; i < 9; i++)\n");
+            sb.Append("        {\n");
+            sb.Append("            member = llList2String(AVFORMS, i);\n");
+            sb.Append("            llSay(0, \"ga\" + (string)i + \" [\" + llGetAnimation(member) + \"]\");\n");
+            sb.Append("            dump(llGetAnimationList(member), \"gl\" + (string)i);\n");
+            sb.Append("        }\n");
             sb.Append("        // The start forms: the built-in by its UUID text FIRST, while the\n");
             sb.Append("        // set does not hold it yet, so the list below tells a resolver with\n");
             sb.Append("        // the text arm from one without; then the same built-in by name (the\n");
@@ -230,6 +331,24 @@ internal static partial class Program
             sb.Append("        llStopAnimation(\"STAND\");\n");
             sb.Append("        dump(llGetAnimationList(AVATAR), \"list4\");\n");
             sb.Append("\n");
+            sb.Append("        // The stop forms' acceptance table: the built-in's own spellings\n");
+            sb.Append("        // against a held animation. Each round starts DANCE1 again, stops\n");
+            sb.Append("        // it by that spelling and dumps the list: the pin's AnimationToStop\n");
+            sb.Append("        // parses the text first (4710-4711), so every spelling its\n");
+            sb.Append("        // UUID.TryParse accepts takes the held entry out and every spelling\n");
+            sb.Append("        // it refuses falls through to the part's inventory and the built-in\n");
+            sb.Append("        // table, finds neither and leaves the entry playing. The stop after\n");
+            sb.Append("        // the loop puts the set back to the default alone, as list4 left\n");
+            sb.Append("        // it, so the trio and the last act read the state they read before.\n");
+            sb.Append("        for (i = 0; i < 10; i++)\n");
+            sb.Append("        {\n");
+            sb.Append("            member = llList2String(FORMS, i);\n");
+            sb.Append("            llStartAnimation(DANCE1);\n");
+            sb.Append("            llStopAnimation(member);\n");
+            sb.Append("            dump(llGetAnimationList(AVATAR), \"sp\" + (string)i);\n");
+            sb.Append("        }\n");
+            sb.Append("        llStopAnimation(DANCE1);\n");
+            sb.Append("\n");
             sb.Append("        // The override trio: unset, then set by built-in name in both cases\n");
             sb.Append("        // (lower case in, the table's name out), by a UUID text the table does\n");
             sb.Append("        // not hold, by the inventory animation's name, by a name nothing is\n");
@@ -253,6 +372,21 @@ internal static partial class Program
             sb.Append("        ovrSay(\"ovr7\", \"JUMP\");\n");
             sb.Append("        llSetAnimationOverride(\"CROUCH\", \"DANCE5\");\n");
             sb.Append("        llSetAnimationOverride(\"WALK\", MISSING);\n");
+            sb.Append("        // The override set's acceptance table: the built-in's own spellings\n");
+            sb.Append("        // set, read back and cleared. The pin's llSetAnimationOverride\n");
+            sb.Append("        // resolves a parseable UUID first (4827), so every spelling its\n");
+            sb.Append("        // UUID.TryParse accepts stores the built-in's id and the read back\n");
+            sb.Append("        // answers the table's name, and every spelling it refuses resolves\n");
+            sb.Append("        // to nothing, stores nothing and reads back \"\". The reset clears\n");
+            sb.Append("        // the probe state each round, so the final map holds the two states\n");
+            sb.Append("        // the trio set above.\n");
+            sb.Append("        for (i = 0; i < 10; i++)\n");
+            sb.Append("        {\n");
+            sb.Append("            member = llList2String(FORMS, i);\n");
+            sb.Append("            llSetAnimationOverride(\"PROBE\", member);\n");
+            sb.Append("            ovrSay(\"ovrp\" + (string)i, \"PROBE\");\n");
+            sb.Append("            llResetAnimationOverride(\"PROBE\");\n");
+            sb.Append("        }\n");
             sb.Append("        // The last act: start the inventory animation again, so the two\n");
             sb.Append("        // granted sections end holding a scripted entry — the anim lines\n");
             sb.Append("        // carry the part's UUID as its object id — while the silent four\n");

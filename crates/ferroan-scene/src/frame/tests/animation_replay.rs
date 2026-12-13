@@ -16,11 +16,18 @@
 //! the mask check (a mask-only implementation plays in mask-no-granter), the
 //! trigger bit before the override trio (a bit-confused implementation runs
 //! the trio in trigger and refuses it in override), the name resolutions in
-//! both orders, and the presence gates. Every channel-0 say is the pin's
-//! exact text, so an answer off by a case, a hyphen or a table row fails the
-//! compare byte for byte; the DEBUG_CHANNEL shouts the pin makes where
-//! Ferroan's bridge carries none are recorded as `error` lines and held here
-//! as each section's expected count, as the gltf replay's are.
+//! both orders, and the presence gates. Beside them the recording runs the
+//! pin's `UUID.TryParse` acceptance through the four handlers that parse the
+//! key text a script's call crossed with — the two reads, the stop form and
+//! the override set — over two fixed tables of spellings (the built-in's own
+//! text and the granter's id), so a handler port diverging from the pin at
+//! any spelling the tables carry fails the compare: the accepted forms'
+//! ga/gl/sp/ovrp lines and the refused forms' empty answers. Every
+//! channel-0 say is the pin's exact text, so an answer off by a case, a
+//! hyphen or a table row fails the compare byte for byte; the DEBUG_CHANNEL
+//! shouts the pin makes where Ferroan's bridge carries none are recorded as
+//! `error` lines and held here as each section's expected count, as the
+//! gltf replay's are.
 //!
 //! The recording's `anim` lines carry the presence's animator entries — the
 //! ids and object ids the script's calls left, the default first — and the
@@ -97,20 +104,29 @@ const ANIM_SECTIONS: [&str; 6] = [
 /// ten fixed texts in every section, the silent four's six lists all
 /// holding the default alone — thirty-four; the two granted sections' hold
 /// the started animations too (list1 two, list2 four) — thirty-eight. The
-/// recorder asserts the same counts at record time; these pin the
-/// recording's own shape here.
-const ANIM_SAYS: [usize; 6] = [34, 34, 34, 38, 34, 38];
+/// three acceptance loops add theirs beside: the reads' twenty-two in every
+/// section (nine ga lines, four accepted gl dumps of two lines and five
+/// refused gl dumps of one), the stop loop's twenty in the four sections
+/// whose gate refuses it (ten one-entry dumps) and twenty-five in the two
+/// it passes (five one-entry and five two-entry dumps), and the override
+/// loop's ten ovrp reads — eighty-six in the silent sections, ninety-five
+/// in the granted. The recorder asserts the same counts at record time;
+/// these pin the recording's own shape here.
+const ANIM_SAYS: [usize; 6] = [86, 86, 86, 95, 86, 95];
 
 /// The DEBUG_CHANNEL shout counts each section's run must hold: the override
 /// trio's refusals — eight gets, eight sets and two resets — wherever the
-/// gate refuses them (the noted section's eighteen), the two starts'
-/// "Could not find animation" where the gate passed but the name resolved to
-/// nothing (the trigger section's twenty), and the set's not-found refusal
-/// where the trio runs but the name resolves to nothing (the override and
-/// granted sections' one each). Ferroan's bridge carries no shout — the
-/// found notes record each text — so these are the recording's counts held
-/// as the expectation, never a Ferroan output compared against.
-const ANIM_ERRORS: [usize; 6] = [0, 0, 18, 20, 1, 3];
+/// gate refuses them, the acceptance loops' three calls per spelling refused
+/// the same way (thirty more in the noted section's forty-eight and the
+/// trigger's fifty), the two starts' "Could not find animation" where the
+/// gate passed but the name resolved to nothing (the trigger section's
+/// twenty), and the set's not-found refusal where the trio runs but the
+/// name resolves to nothing — the trio's one beside the probe loop's five
+/// refused spellings in the override and granted sections' six and eight.
+/// Ferroan's bridge carries no shout — the found notes record each text —
+/// so these are the recording's counts held as the expectation, never a
+/// Ferroan output compared against.
+const ANIM_ERRORS: [usize; 6] = [0, 0, 48, 50, 6, 8];
 
 /// One recorded section: the ties the run's answers hang off, the says and
 /// shouts in order, the animator entries and overrides the run left, and the

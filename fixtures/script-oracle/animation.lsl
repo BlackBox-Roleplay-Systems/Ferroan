@@ -7,6 +7,19 @@ string DANCE2 = "928cae18-e31d-76fd-9cc9-2f55160ff818";
 string MISSING = "00000000-0000-0000-0000-000047600009";
 string WAVE = "Q476Wave";
 
+// The acceptance tables: the recording's entry-type probe table and the
+// four key-parsing handlers' table, one list of fixed spellings each.
+// FORMS spells the built-in dance1's own text ten ways - the canonical
+// form, upper case, undashed, space-padded on either end, the broken
+// 35-character form, the misplaced dash, a non-hex digit, an interior
+// space and the empty text (UUID.cs 865-885 and 1006-1012) - and runs
+// through the entry-type dump, the stop rounds and the override rounds.
+// AVFORMS spells the granter's id the same way minus the upper-case
+// row, which an all-digit id spells the same as its canonical form, and
+// runs through the two reads.
+list FORMS = ["b68a3d7c-de9e-fc87-eec8-543d787e5b0d", "B68A3D7C-DE9E-FC87-EEC8-543D787E5B0D", "b68a3d7cde9efc87eec8543d787e5b0d", " b68a3d7c-de9e-fc87-eec8-543d787e5b0d", "b68a3d7c-de9e-fc87-eec8-543d787e5b0d ", "b68a3d7c-de9e-fc87-eec8-543d787e5b0", "b68a3d7c-de9effc87-eec8-543d787e5b0d", "g68a3d7c-de9e-fc87-eec8-543d787e5b0d", "b68a3d7c de9e-fc87-eec8-543d787e5b0d", ""];
+list AVFORMS = ["00000000-0000-0000-0000-000047600002", "00000000000000000000000047600002", " 00000000-0000-0000-0000-000047600002", "00000000-0000-0000-0000-000047600002 ", "00000000-0000-0000-0000-00004760000", "00000000-0000f0000-0000-000047600002", "g0000000-0000-0000-0000-000047600002", "00000000 0000-0000-0000-000047600002", ""];
+
 // Every animation the list holds, as its index, entry type and text:
 // the pin's list holds the UUIDs' strings, and Phlox reports a string
 // that parses as a UUID as type 4, a key, not as 3 (LSLSystemAPI.cs
@@ -48,7 +61,7 @@ default
         llSay(0, "anim0k " + llGetAnimation((key)"00000000-0000-0000-0000-000047600002"));
         dump(llGetAnimationList((key)"00000000-0000-0000-0000-000047600002"), "list0k");
 
-        // The entry-type acceptance table: the ten fixed texts below run
+        // The entry-type acceptance table: the FORMS spellings above run
         // through the same dump, so the pin's UUID.TryParse acceptance
         // is recorded entry by entry - leading spaces skipped, at least
         // 32 characters, the dashed form at 36 with its dashes at 8,
@@ -56,8 +69,23 @@ default
         // form of 32 hex digits, every digit a hex nibble in either
         // case (UUID.cs 865-885 and 1006-1012). The animation lists
         // exercise the accepted baseline alone; a sniff accepting too
-        // much or too little diverges on these ten.
-        dump(["b68a3d7c-de9e-fc87-eec8-543d787e5b0d", "B68A3D7C-DE9E-FC87-EEC8-543D787E5B0D", "b68a3d7cde9efc87eec8543d787e5b0d", " b68a3d7c-de9e-fc87-eec8-543d787e5b0d", "b68a3d7c-de9e-fc87-eec8-543d787e5b0d ", "b68a3d7c-de9e-fc87-eec8-543d787e5b0", "b68a3d7c-de9effc87-eec8-543d787e5b0d", "g68a3d7c-de9e-fc87-eec8-543d787e5b0d", "b68a3d7c de9e-fc87-eec8-543d787e5b0d", ""], "probe");
+        // much or too little diverges on these ten, and the same spellings
+        // now run through the four handlers that parse the key text a
+        // script's call crossed with, below.
+        dump(FORMS, "probe");
+        // The reads' acceptance table: the granter's own spellings through
+        // the two reads, whose gates parse the text (LSLSystemAPI.cs
+        // 4654 and 4671). Both check no grant, so every section answers
+        // them: an accepted spelling the movement name and the default's
+        // list, a refused one "" and the empty list.
+        integer i;
+        string member;
+        for (i = 0; i < 9; i++)
+        {
+            member = llList2String(AVFORMS, i);
+            llSay(0, "ga" + (string)i + " [" + llGetAnimation(member) + "]");
+            dump(llGetAnimationList(member), "gl" + (string)i);
+        }
         // The start forms: the built-in by its UUID text FIRST, while the
         // set does not hold it yet, so the list below tells a resolver with
         // the text arm from one without; then the same built-in by name (the
@@ -87,6 +115,24 @@ default
         llStopAnimation("STAND");
         dump(llGetAnimationList(AVATAR), "list4");
 
+        // The stop forms' acceptance table: the built-in's own spellings
+        // against a held animation. Each round starts DANCE1 again, stops
+        // it by that spelling and dumps the list: the pin's AnimationToStop
+        // parses the text first (4710-4711), so every spelling its
+        // UUID.TryParse accepts takes the held entry out and every spelling
+        // it refuses falls through to the part's inventory and the built-in
+        // table, finds neither and leaves the entry playing. The stop after
+        // the loop puts the set back to the default alone, as list4 left
+        // it, so the trio and the last act read the state they read before.
+        for (i = 0; i < 10; i++)
+        {
+            member = llList2String(FORMS, i);
+            llStartAnimation(DANCE1);
+            llStopAnimation(member);
+            dump(llGetAnimationList(AVATAR), "sp" + (string)i);
+        }
+        llStopAnimation(DANCE1);
+
         // The override trio: unset, then set by built-in name in both cases
         // (lower case in, the table's name out), by a UUID text the table does
         // not hold, by the inventory animation's name, by a name nothing is
@@ -110,6 +156,21 @@ default
         ovrSay("ovr7", "JUMP");
         llSetAnimationOverride("CROUCH", "DANCE5");
         llSetAnimationOverride("WALK", MISSING);
+        // The override set's acceptance table: the built-in's own spellings
+        // set, read back and cleared. The pin's llSetAnimationOverride
+        // resolves a parseable UUID first (4827), so every spelling its
+        // UUID.TryParse accepts stores the built-in's id and the read back
+        // answers the table's name, and every spelling it refuses resolves
+        // to nothing, stores nothing and reads back "". The reset clears
+        // the probe state each round, so the final map holds the two states
+        // the trio set above.
+        for (i = 0; i < 10; i++)
+        {
+            member = llList2String(FORMS, i);
+            llSetAnimationOverride("PROBE", member);
+            ovrSay("ovrp" + (string)i, "PROBE");
+            llResetAnimationOverride("PROBE");
+        }
         // The last act: start the inventory animation again, so the two
         // granted sections end holding a scripted entry — the anim lines
         // carry the part's UUID as its object id — while the silent four
