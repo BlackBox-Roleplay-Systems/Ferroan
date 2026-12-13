@@ -83,8 +83,8 @@ use uuid::Uuid;
 use crate::avatars::{AvatarPacket, AvatarPackets};
 use crate::culling::{self, CullSettings};
 use crate::entity_queue::{
-    CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, FULL_UPDATE_WITH_ANIM, FieldPacket, KILL,
-    MATERIAL_OVR, QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE, UPDATE_PROBE, classify,
+    ANIMATIONS, CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, FULL_UPDATE_WITH_ANIM, FieldPacket,
+    KILL, MATERIAL_OVR, QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE, UPDATE_PROBE, classify,
 };
 use crate::object_properties::{
     FAMILY, FAMILY_COST, OBJECT, OBJECT_COST, PHYSICS, PHYSICS_COST, PropertyDrain, PropertyQueue,
@@ -1082,6 +1082,20 @@ impl ViewerFeed {
         let queued = self
             .queue()
             .enqueue(priority, local_id, FULL_UPDATE_WITH_ANIM);
+        if queued {
+            self.wake.notify_one();
+        }
+    }
+
+    /// `ScheduleUpdate(PrimUpdateFlags.Animations)` for a part whose group is
+    /// no attachment (Q477): the animations bit alone. `SendEntityUpdate`
+    /// masks a word with no full-update bit to None (`LLClientView.cs`
+    /// 5239-5244), so no entity update rides it — only the dequeue
+    /// reservation and the `ObjectAnimation` packet, whose send the root's
+    /// mesh-flags entry and the viewer's support gate (5196-5203,
+    /// 5698-5700).
+    pub fn offer_animation(&self, priority: u8, local_id: u32) {
+        let queued = self.queue().enqueue(priority, local_id, ANIMATIONS);
         if queued {
             self.wake.notify_one();
         }
