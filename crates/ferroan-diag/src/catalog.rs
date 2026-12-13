@@ -31,6 +31,9 @@ pub const INVENTORY_REPLY_ROWS: &str = "inventory.reply-rows";
 pub const INVENTORY_CONTENT_ROWS: &str = "inventory.content-rows";
 pub const INVENTORY_PARENT_WALK: &str = "inventory.parent-walk";
 pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
+/// A given copy's name or description in the bulk-update element's text
+/// (`inventory.give-element-text`).
+pub const INVENTORY_GIVE_ELEMENT_TEXT: &str = "inventory.give-element-text";
 pub const REGION_DISPATCH: &str = "region.dispatch";
 pub const REGION_DISPATCH_CHILDREN: &str = "region.dispatch-children";
 pub const REGION_OVERLAPPING_LOGINS: &str = "region.overlapping-logins";
@@ -125,14 +128,20 @@ pub const CONSOLE_SESSIONS: &str = "console.sessions";
 pub const TERRAIN_EDGE: &str = "terrain.edge";
 pub const TERRAIN_BLOB: &str = "terrain.blob";
 pub const PHYSICS_CONTACTS: &str = "physics.contacts";
+pub const PHYSICS_COMPLEXITY_REFUSALS: &str = "physics.complexity-refusals";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
 pub const PHYSICS_PRIM_POINTS: &str = "physics.prim-points";
 pub const PHYSICS_METRICS_REGIONS: &str = "physics.metrics-regions";
 pub const PHYSICS_PROBE_TOKEN_BYTES: &str = "physics.probe-token-bytes";
 pub const PHYSICS_PRIM_CELLS: &str = "physics.prim-cells";
 pub const PHYSICS_OBSERVATION_WALL: &str = "physics.observation-wall";
+pub const REGION_ENVIRONMENT_ALTITUDES: &str = "region.environment-altitudes";
 pub const REGION_ENVIRONMENT_BYTES: &str = "region.environment-bytes";
+/// The keyframes in one of the five track lists, counted as they are pushed.
+pub const REGION_ENVIRONMENT_TRACK_ENTRIES: &str = "region.environment-track-entries";
 pub const REGION_ENVIRONMENT_FRAMES: &str = "region.environment-frames";
+/// The entries in one of the two frame dictionaries, counted as they are stored.
+pub const REGION_ENVIRONMENT_FRAME_ENTRIES: &str = "region.environment-frame-entries";
 pub const ROOT_AGENTS: &str = "region.root-agents";
 pub const ROOT_BYPASS: &str = "region.root-bypass";
 /// Root presences one scene may hold before an NPC create is refused:
@@ -188,6 +197,7 @@ pub const REGION_BUY_JOBS: &str = "region.buy-jobs";
 pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
+pub const REGION_GIVE_JOBS: &str = "region.give-jobs";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
@@ -213,6 +223,12 @@ pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
 /// Text fields of the `RegionInfo` packet, cut to the one-byte length the
 /// template gives them.
 pub const REGION_INFO_TEXT: &str = "region.info-text";
+/// Region-info writes queued for the write worker and not taken yet
+/// (`region.info-writes`, Q616). Both write paths — the `DispatchRegionInfo`
+/// cap and the (260) `setregioninfo` method — queue here; the pin's cap path
+/// writes synchronously on the HTTP thread and its (260) path runs on the
+/// client's 5000-job packet queue, so the bound is Ferroan's own.
+pub const REGION_INFO_WRITES: &str = "region.info-writes";
 /// Entries one damage batch may hold (`region.damage-batch`, Q572). The pin's
 /// `ApplyDamage` takes a `List<DamageEntry>` with no cap; the only batches it
 /// builds are the physics frame's, one entry per contact, which
@@ -331,6 +347,12 @@ pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
 pub const IM_BUCKET_TEXT: &str = "im.bucket-text";
 pub const IM_FIELD_BYTES: &str = "im.field-bytes";
 pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
+/// `fromAgentName` in an `ImprovedInstantMessage` the region writes to a
+/// viewer (`im.viewer-name-bytes`).
+pub const IM_VIEWER_NAME_BYTES: &str = "im.viewer-name-bytes";
+/// `message` in an `ImprovedInstantMessage` the region writes to a viewer
+/// (`im.viewer-message-bytes`).
+pub const IM_VIEWER_MESSAGE_BYTES: &str = "im.viewer-message-bytes";
 
 /// Floats one body-create descriptor carries that must be usable.
 pub const PHYSICS_BODY_FINITE: &str = "physics.body-finite";
