@@ -782,33 +782,41 @@ mod tests {
     /// the probe of the pin's runtime measured `new Uri("/x")` answering
     /// scheme `file` with the text as its `AbsolutePath`, and the
     /// fixture's `rooted-missing` case records the `FileNotFoundException`
-    /// the opened target raises.
+    /// the opened target raises. The target is root-relative, as that case's
+    /// is: the variant follows whether the target's parent directory exists,
+    /// and the root exists on every host — the current drive's root on
+    /// Windows, `/` on Unix — so the missing file reports
+    /// `FileNotFoundException` everywhere, while a `/tmp` target would
+    /// report `DirectoryNotFoundException` on a Windows host, where `/tmp`
+    /// is a missing directory under the current drive.
     #[test]
     fn a_rooted_path_without_a_scheme_is_a_file_uri() {
-        let error = open_load_path("/tmp/no-such-archive-9f3a.iar", &mut ok_fetch()).unwrap_err();
+        let error = open_load_path("/no-such-archive-9f3a.iar", &mut ok_fetch()).unwrap_err();
         assert_eq!(
             error,
             SourceError::FileNotFound {
-                path: "/tmp/no-such-archive-9f3a.iar".to_owned()
+                path: "/no-such-archive-9f3a.iar".to_owned()
             }
         );
         assert_eq!(
             error.message(),
-            "Could not find file '/tmp/no-such-archive-9f3a.iar'."
+            "Could not find file '/no-such-archive-9f3a.iar'."
         );
     }
 
     /// The constructor trims before it parses, so padding around a rooted
     /// path changes nothing the target carries (the fixture's `padded-path`
-    /// case opens the trimmed file).
+    /// case opens the trimmed file). The target is root-relative for the
+    /// reason [`a_rooted_path_without_a_scheme_is_a_file_uri`] gives: the
+    /// root exists on every host, so the trimmed target reports the missing
+    /// file rather than a missing directory.
     #[test]
     fn a_padded_rooted_path_resolves_to_the_trimmed_target() {
-        let error =
-            open_load_path("  /tmp/no-such-archive-9f3a.iar\t ", &mut ok_fetch()).unwrap_err();
+        let error = open_load_path("  /no-such-archive-9f3a.iar\t ", &mut ok_fetch()).unwrap_err();
         assert_eq!(
             error,
             SourceError::FileNotFound {
-                path: "/tmp/no-such-archive-9f3a.iar".to_owned()
+                path: "/no-such-archive-9f3a.iar".to_owned()
             }
         );
     }
@@ -816,16 +824,27 @@ mod tests {
     /// A Windows drive reference resolves to a `file` URI whose path is the
     /// text with its backslashes turned into slashes and no leading slash
     /// added, so the target stays relative (the fixture's `windows-path`
-    /// case records the `DirectoryNotFoundException` it raises).
+    /// case records the `DirectoryNotFoundException` it raises). The parse
+    /// is the one the fixture pins on every host; the variant follows the
+    /// host's filesystem where the target's parent sits. No `C:/Users`
+    /// exists on a Unix host, so there the pin's runtime throws
+    /// `DirectoryNotFoundException`, the recording the fixture carries;
+    /// `C:\Users` is present on every Windows install, so there the same
+    /// relative target throws `FileNotFoundException`, naming the missing
+    /// file beside the existing directory — each host's own record of the
+    /// arm, and the relative target the test names is what both compare.
     #[test]
     fn a_windows_drive_path_is_a_relative_file_target() {
         let error = open_load_path("C:\\Users\\x.iar", &mut ok_fetch()).unwrap_err();
-        assert_eq!(
-            error,
-            SourceError::DirectoryNotFound {
-                path: "C:/Users/x.iar".to_owned()
-            }
-        );
+        #[cfg(unix)]
+        let expected = SourceError::DirectoryNotFound {
+            path: "C:/Users/x.iar".to_owned(),
+        };
+        #[cfg(windows)]
+        let expected = SourceError::FileNotFound {
+            path: "C:/Users/x.iar".to_owned(),
+        };
+        assert_eq!(error, expected);
     }
 
     /// A `file:` reference without the authority slashes is opaque, and
@@ -851,19 +870,24 @@ mod tests {
         );
     }
 
+    /// The `file` scheme's target is root-relative for the reason
+    /// [`a_rooted_path_without_a_scheme_is_a_file_uri`] gives: the root
+    /// exists on every host, so the missing target reports
+    /// `FileNotFoundException` rather than a missing directory under the
+    /// current drive.
     #[test]
     fn a_missing_file_uri_target_is_file_not_found() {
         let error =
-            open_load_path("file:///tmp/no-such-archive-9f3a.iar", &mut ok_fetch()).unwrap_err();
+            open_load_path("file:///no-such-archive-9f3a.iar", &mut ok_fetch()).unwrap_err();
         assert_eq!(
             error,
             SourceError::FileNotFound {
-                path: "/tmp/no-such-archive-9f3a.iar".to_owned()
+                path: "/no-such-archive-9f3a.iar".to_owned()
             }
         );
         assert_eq!(
             error.message(),
-            "Could not find file '/tmp/no-such-archive-9f3a.iar'."
+            "Could not find file '/no-such-archive-9f3a.iar'."
         );
     }
 
@@ -1043,6 +1067,16 @@ mod tests {
     /// which is a separate `FileStream` in the pin and a separate read in the
     /// port: charging only the `File.Exists` branch would leave this one
     /// unbounded.
+    ///
+    /// Unix only. The `file` branch's target always leads with a slash, so
+    /// on Windows it resolves against the current drive's root, which on the
+    /// runner is not the drive the temp directory this test's scratch makes
+    /// sits on: no `file://` form there names the file, and the branch has
+    /// nothing to charge. The identical ceiling on the `File.Exists` branch
+    /// is pinned by [`a_local_file_past_the_ceiling_is_refused_on_its_length`],
+    /// which runs on every host, and the branch's own parse is pinned by the
+    /// fixture's `file` scheme cases on the host the recording came from.
+    #[cfg(unix)]
     #[test]
     fn a_file_scheme_target_past_the_ceiling_is_refused_on_its_length() {
         let _lock = crate::parcels::limits_lock();
