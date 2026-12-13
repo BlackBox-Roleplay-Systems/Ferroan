@@ -5491,7 +5491,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             )
             .unwrap();
         // The handler says a counter and not the answer, so the says stay
-        // inside the drive's 65,536 message-byte outbox (`script.start-says`)
+        // inside the drive's 131,072 message-byte outbox (`script.start-says`)
         // while still naming every event that dispatched, in order.
         let source = b"integer gSeen;\
             default {\
@@ -5568,7 +5568,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// `MAX_EXPERIENCE_VALUE_BYTES` 4,095 maximum (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs`
     /// 20571, 20596), so 4,097 bytes beside the 16-byte query key and 263,232
     /// for the whole queue. The handler says a counter and not the answer,
-    /// because the drive's outbox stops at 65,536 message bytes
+    /// because the drive's outbox stops at 131,072 message bytes
     /// (`script.start-says`) and 64 says of a 4,100-byte answer would truncate
     /// it and lose the very events this counts.
     ///
@@ -7108,14 +7108,14 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
-    /// One drive's say outbox stops at the 64-say cap: the 65th say of the
+    /// One drive's say outbox stops at the 128-say cap: the 129th say of the
     /// drive is dropped, `says_truncated` tells the caller the outbox is
     /// not the whole set, and the run itself is not refused.
     #[test]
     fn the_start_record_stops_at_the_say_cap() {
         let mut thread = ScriptThread::start().unwrap();
         let source = b"default {\
-            state_entry() { integer i; for (i = 0; i < 65; i++) { llSay(0, \"x\"); } }\
+            state_entry() { integer i; for (i = 0; i < 129; i++) { llSay(0, \"x\"); } }\
         }";
         let start = thread
             .region_start(
@@ -7129,9 +7129,9 @@ print(ll.UnescapeURL(\"%FF%41\"))
             )
             .unwrap();
         assert!(start.says_truncated);
-        // The literal pins the 64 docs/LIMITS.md states for
+        // The literal pins the 128 docs/LIMITS.md states for
         // `script.start-says`, not whatever the constant says.
-        assert_eq!(start.says.len(), 64);
+        assert_eq!(start.says.len(), 128);
         assert!(start.ran_state_entry);
         assert!(start.finished);
         thread.stop().unwrap();

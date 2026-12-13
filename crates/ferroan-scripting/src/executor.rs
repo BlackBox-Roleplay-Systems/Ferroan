@@ -175,11 +175,17 @@ pub fn admit_asset_len(len: usize) -> Result<(), ExecError> {
 /// next drive starts with it empty. The outbox stops at either cap and
 /// reports itself truncated; the script's events still ran. The pin caps one
 /// chat message at 1,024 bytes (`LSLSystemAPI.cs` `CapChatBytes`), so the
-/// byte cap holds 64 full messages. `FERROAN_EXECUTOR_START_SAYS` and
+/// byte cap holds 128 full messages, and 131,072 bytes is the pin's own
+/// per-script memory budget (`MemoryInfo.MAX_MEMORY` 0x20000,
+/// `Source/InWorldz.Phlox/VM/MemoryInfo.cs` 26). The say count doubled from
+/// 64 at Q476: the pin's own recorded animation script says 95 times inside
+/// one region-start drive, which the pin delivers whole and the 64-say
+/// outbox would have cut, and the bound is Ferroan's own - the pin caps no
+/// say count at a region start. `FERROAN_EXECUTOR_START_SAYS` and
 /// `FERROAN_EXECUTOR_START_SAY_BYTES` in `ferroan_executor.h` are the same
 /// numbers.
-pub const START_SAYS: usize = 64;
-pub const START_SAY_BYTES: usize = 65_536;
+pub const START_SAYS: usize = 128;
+pub const START_SAY_BYTES: usize = 131_072;
 
 /// Slices one drive of a held region-start session runs, each a 2.5 ms
 /// engine window, before the rest of the start goes back to the run queue.
@@ -8988,16 +8994,16 @@ seen = 1
 
     /// The truncation readout names the cap that stopped the outbox and
     /// reports the observed quantity in that cap's unit: the say count for
-    /// the 64-say bound, the message bytes for the 65,536-byte bound. A
+    /// the 128-say bound, the message bytes for the 131,072-byte bound. A
     /// byte-only overflow on the first message reports the bytes, not the
     /// say count.
     #[test]
     fn the_truncation_readout_reports_the_unit_that_reached_its_limit() {
-        // The says cap: 65 says observed against the 64-say bound.
-        assert_eq!(truncation_report(1, 0, 65), Some((64, 65)));
+        // The says cap: 129 says observed against the 128-say bound.
+        assert_eq!(truncation_report(1, 0, 129), Some((128, 129)));
         // The bytes cap on the first message: the message bytes observed
-        // against the 65,536-byte bound, not the say count.
-        assert_eq!(truncation_report(0, 1, 70_000), Some((65_536, 70_000)));
+        // against the 131,072-byte bound, not the say count.
+        assert_eq!(truncation_report(0, 1, 140_000), Some((131_072, 140_000)));
         // No cap flag: nothing to report.
         assert_eq!(truncation_report(0, 0, 0), None);
     }
