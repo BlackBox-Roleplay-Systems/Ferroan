@@ -41,11 +41,12 @@ use crate::scene::{
 };
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
-    SCRIPT_CLOCK_FINITE, SCRIPT_FORMAT_BYTES, SCRIPT_JSON_BYTES, SCRIPT_MEMORY_GROW,
-    SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES,
-    SCRIPT_QUANTA_RESUMES, SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES,
-    SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS,
-    SCRIPT_STATE_BYTES, drop_bound, hit, refuse,
+    SCRIPT_CLOCK_FINITE, SCRIPT_FORMAT_BYTES, SCRIPT_JSON_BYTES, SCRIPT_LANE_ANSWER_BYTES,
+    SCRIPT_LANE_EVENT_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS,
+    SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES,
+    SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SNAPSHOT_BYTES,
+    SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STATE_BYTES,
+    drop_bound, hit, refuse,
 };
 #[cfg(feature = "conformance")]
 use ferroan_diag::{
@@ -187,6 +188,89 @@ pub const START_SAY_BYTES: usize = 65_536;
 /// `FERROAN_EXECUTOR_REGION_START_SLICES` in `ferroan_executor.h`.
 pub const REGION_START_SLICES: u32 = 8;
 
+/// Dataserver events one session's lane event queue holds. The pin queues
+/// every dataserver event its script posts to the script's own event queue,
+/// and that queue holds 64, dropping an incoming ordinary event when full
+/// (`EventQueue`; the lane's events arrive through `PostDataserverEvent`).
+/// An event arriving past this cap is dropped and reported on
+/// `script.lane-events`. The same count is `FERROAN_EXECUTOR_LANE_EVENTS`
+/// in `ferroan_executor.h`.
+pub const LANE_EVENTS: usize = 64;
+
+/// Bytes one piece of a lane answer may hold: the answer's value, a
+/// dataserver event's query key and its answer text.
+///
+/// The pin caps no piece of a deferred call's answer and carries it by
+/// reference: `SyscallContext.Result` is a plain `object`
+/// (`SyscallContext.cs` 53), `PostSyscallReturn` enqueues that reference
+/// (`PhloxExecutionScheduler.cs` 1112-1116) and `ProcessSyscallReturns`
+/// pushes it onto the operand stack (`:3065-3066`), and
+/// `PostDataserverEvent` → `PostDataserverToPrim` → `PostScriptEvent`
+/// (`LSLSystemAPI.cs` 19538-19546, `PhloxEngine.cs` 2159-2161) passes the
+/// query key and the answer text through unchanged. So there is no pin cap to
+/// inherit. Ferroan copies each piece into the session record and into the
+/// queued events, which makes that copy Ferroan's own retained state and gives
+/// it Ferroan's own bound: the shim refuses a piece above this number before it
+/// copies it, and [`lane_answer`] reports the refusal and faults the session.
+///
+/// The number is the pin's budget for one script, so an answer the script's
+/// own memory could not hold is not one to keep: `MemoryInfo.MAX_MEMORY`
+/// 0x20000 (`Source/InWorldz.Phlox/VM/MemoryInfo.cs` 26), the 131072
+/// `llGetMemoryLimit` returns (`LSLSystemAPI.cs` 3142). The longest text the
+/// pin's own service calls choose to answer with sits under it —
+/// `iwMakeNotecard`'s `MAX_LENGTH` 65536 (`LSLSystemAPI.cs` 5706) and
+/// `llKeysKeyValue`'s `MAX_KEYS_REPLY_CHARS` 4096 (`:20651`).
+///
+/// `FERROAN_EXECUTOR_LANE_ANSWER_BYTES` in `ferroan_executor.h` is the same
+/// number, and [`lane_answer`] reports a refusal there on
+/// `script.lane-answer-bytes`.
+pub const LANE_ANSWER_BYTES: u64 = 131_072;
+
+/// Bytes one session's queued lane events may retain in total: every queued
+/// dataserver event's query key and answer text added together.
+///
+/// [`LANE_ANSWER_BYTES`] bounds one piece, and the queue holds
+/// [`LANE_EVENTS`] of them with two pieces each, so the per-piece cap alone
+/// leaves one session retaining 16 MiB of queued events and the
+/// [`REGION_HELD`](crate::REGION_HELD) held sessions about 1 GiB between them.
+/// The aggregate therefore carries a number of its own, and [`lane_answer`]
+/// reports on `script.lane-event-bytes` when an event would carry the queue
+/// past it.
+///
+/// That number is the pin's own worst case for its queue, not one script's
+/// memory budget. The pin bounds the queue by count alone —
+/// `MAX_EVENT_QUEUE_SIZE` 64, `Source/InWorldz.Phlox/VM/RuntimeState.cs` 23,
+/// 477-484 — and sizes it for a script's whole budget beside it
+/// (`MaxCarriedStateBytes` `(MAX_EVENT_QUEUE_SIZE + 1) * MAX_MEMORY`,
+/// `Source/Phlox.ScriptEngine/PhloxEngine.cs` 1648-1653), so a queue the
+/// script's 131,072-byte memory could not hold is one the pin keeps. The
+/// longest answer text the pin's own dataserver calls post is 4,097 bytes,
+/// `"1,"` on a `MAX_EXPERIENCE_VALUE_BYTES` 4,095 value
+/// (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 20571, 20596), or
+/// `MAX_KEYS_REPLY_CHARS` 4,096 (`:20651`), against a 36-character query key
+/// (`:19545`): [`LANE_EVENTS`] queued events are 264,512 bytes at that worst
+/// case, and 263,232 of the key-value answers alone. One script's 131,072 is
+/// below both, so it drops the 32nd event of that queue and every later one
+/// the pin delivers. 1 MiB is the pin's worst case rounded up to a power of
+/// two with room for a piece at the per-piece cap: four times what the pin's
+/// own queue can hold, and a sixteenth of what the per-piece cap alone allows.
+///
+/// The action is a drop, not the per-piece cap's refusal: the pin drops an
+/// incoming ordinary event when its event queue is full while the answer itself
+/// lands (`PostDataserverEvent` → `PostScriptEvent`, `LSLSystemAPI.cs`
+/// 19538-19547), so the refused event is the one lost and the parked call is
+/// still answered. The shim gives the bytes back as events dispatch, so the
+/// bound is on what is retained at once and not on what the session ever saw.
+///
+/// `FERROAN_EXECUTOR_LANE_EVENT_BYTES` in `ferroan_executor.h` is the same
+/// number.
+pub const LANE_EVENT_BYTES: u64 = 1_048_576;
+
+/// The refusal [`ferroan_executor_lane_answer`] returns when a piece is above
+/// [`LANE_ANSWER_BYTES`], distinct from the 1 the contract failures use so the
+/// caller can tell a bound from a malformed answer and report the bound.
+const LANE_ANSWER_OVER_CAP: c_int = 2;
+
 /// The `changed()` bit a fresh region start posts. Phlox `ArrivalChange`
 /// returns `CHANGED_REGION_START` (`0x400`) for `StateSource.RegionStart`,
 /// and the post happens only when the state has `changed()`. The fixture
@@ -313,6 +397,11 @@ pub struct RegionStart {
     /// `begin_drive` clears the recorded request in the shim; `None` when
     /// the drive made no request.
     pub timer_request: Option<f64>,
+    /// A service lane host call parked the script (P4.21): the lane owns the
+    /// session until the scheduler answers the call. The drive neither resumed
+    /// the parked handler nor ran the session's remaining events, and the
+    /// session is off the run queue and the sleep heap while this holds.
+    pub lane_parked: bool,
 }
 
 /// Bytes one script's memory account may grow to.
@@ -717,6 +806,7 @@ fn read_start(
     timer_seconds: f64,
     ran_codes: &[i32],
     head_outcome: i32,
+    lane_parked: i32,
 ) -> Result<RegionStart, ExecError> {
     report_truncation(trunc_says, trunc_bytes, trunc_observed);
     let mut ran = Vec::with_capacity(ran_codes.len());
@@ -746,6 +836,7 @@ fn read_start(
             _ => HeadOutcome::Stays,
         },
         timer_request: (timer_requested != 0).then_some(timer_seconds),
+        lane_parked: lane_parked != 0,
     })
 }
 
@@ -919,6 +1010,7 @@ pub(crate) fn region_open(
     // the way says_cap and err_cap do.
     let mut ran_count = ran_codes.len() as i32;
     let mut compile_refused = 0i32;
+    let mut lane_parked = 0i32;
     let mut err = [0u8; ERR_BYTES];
     // SAFETY:
     // Ownership: the call returns the one handle of this session. This
@@ -966,6 +1058,7 @@ pub(crate) fn region_open(
             &mut ran_count,
             ran_codes.as_mut_ptr(),
             &mut compile_refused,
+            &mut lane_parked,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
         )
@@ -1003,6 +1096,7 @@ pub(crate) fn region_open(
         timer_seconds,
         &ran_codes[..ran_count],
         0,
+        lane_parked,
     );
     match start {
         Ok(start) => Ok((
@@ -1057,6 +1151,7 @@ pub(crate) fn region_continue(
     // The array's length crosses the boundary as the shim's fill capacity,
     // the way says_cap and err_cap do.
     let mut ran_count = ran_codes.len() as i32;
+    let mut lane_parked = 0i32;
     let mut err = [0u8; 512];
     // The posted head: the front of the session's queue, handed to the drive
     // to deliver. The listen payload stays in the queue for the call's
@@ -1149,6 +1244,7 @@ pub(crate) fn region_continue(
             &mut timer_seconds,
             &mut ran_count,
             ran_codes.as_mut_ptr(),
+            &mut lane_parked,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
         )
@@ -1183,6 +1279,7 @@ pub(crate) fn region_continue(
         timer_seconds,
         &ran_codes[..ran_count],
         head_outcome,
+        lane_parked,
     )
     .map_err(RegionFault::from)
 }
@@ -1373,6 +1470,9 @@ pub(crate) fn region_restore(
         ran: Vec::new(),
         head_outcome: HeadOutcome::Stays,
         timer_request: None,
+        // The lane's parked handler is host state the payload does not carry
+        // either (P4.21): a restored session is not parked in a service call.
+        lane_parked: false,
     };
     Ok((
         RegionSession {
@@ -1751,6 +1851,217 @@ impl Drop for SavedThread {
         unsafe { ferroan_executor_saved_close(self.raw) }
         self.raw = ptr::null_mut();
     }
+}
+
+/// The service lane's defer request the parked host function recorded, for
+/// the lane to take once after the drive that parked the session (P4.21).
+///
+/// The wire the shim packs is `[u32 fn_len][fn bytes][u32 count][args...]`,
+/// each argument either `[u8 kind][u32 len][bytes]` or `[u8 kind][i64
+/// value]`, little endian; the lane parses it (see `crate::lane`). The take
+/// is two-phase because the request's size is not known ahead: the first call
+/// with a null buffer reports the size, the second copies the request into a
+/// buffer of exactly that size and clears it. The copy is the script's own
+/// strings and keys, bounded by the engine's memory account before the wire
+/// carried them (the same basis the say record copies on), and every length
+/// is checked before it is copied.
+///
+/// Returns the wire bytes, or an error when the session is not parked with a
+/// request or the call is off the script thread.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lane_take_request(session: &mut RegionSession) -> Result<Vec<u8>, ExecError> {
+    let mut needed = 0usize;
+    let mut out_len = 0usize;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: `session.raw` is the handle `region_open` returned and this
+    // value still owns; the call does not free it. `err` is ours and the shim
+    // writes the message into it. The null buffer is only a size query: the
+    // shim reads no request bytes into it.
+    // Lifetime: the shim keeps `err` and the two out scalars for the call
+    // only.
+    // Threading: the script thread is the caller and owns this value; the
+    // shim flags a take from another thread.
+    // Bounds: the buffer is null here, so the shim writes no bytes; it only
+    // reports the size in `needed`.
+    let code = unsafe {
+        ferroan_executor_lane_take_request(
+            session.raw,
+            ptr::null_mut(),
+            0,
+            &mut out_len,
+            &mut needed,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code != 1 {
+        // Code 0 would mean the request was copied into a null buffer, which
+        // the shim's two-phase contract forbids; code 2 is the refusal.
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    let mut buf = vec![0u8; needed];
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: as above; `buf` is ours, sized to `needed` from the size
+    // query, and the shim copies the request into it.
+    // Lifetime: the shim keeps `err` and the out scalars for the call only.
+    // Threading: the script thread is the caller; the shim flags a take from
+    // another thread.
+    // Bounds: `buf.len()` is `needed`, the exact size the shim reported, so
+    // the copy fits; `err.len()` is the capacity the shim writes.
+    let code = unsafe {
+        ferroan_executor_lane_take_request(
+            session.raw,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut out_len,
+            &mut needed,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code != 0 {
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    buf.truncate(out_len.min(buf.len()));
+    Ok(buf)
+}
+
+/// Stores the answer the lane ran for the parked call (P4.21), after the
+/// scheduler's sequence guard passed and before it puts the session back on
+/// the run queue or the sleep heap; the next drive resumes the host function
+/// with it.
+///
+/// `value_kind` is 0 (no value), 1 (string) or 2 (key); `value` is the
+/// answer's bytes. `event` is the dataserver event the call's body posted
+/// (query key, answer text): it joins the session's event queue in answer
+/// order and dispatches when the handler goes inactive, up to [`LANE_EVENTS`];
+/// an event arriving past the cap is dropped and reported on
+/// `script.lane-events`. An answer without an event leaves the pending events
+/// in place.
+///
+/// Two bounds guard what the queue retains, and they report on different ids
+/// because they bite differently. The shim checks every piece against
+/// [`LANE_ANSWER_BYTES`] before it copies one and refuses the answer with
+/// [`LANE_ANSWER_OVER_CAP`]; this reports the refusal on
+/// `script.lane-answer-bytes` and returns the error, which the caller turns
+/// into a session fault, so a refused answer never leaves a script parked. The
+/// per-piece cap does not bound the aggregate — 64 queued events with two
+/// pieces each are 16 MiB for one session — so the shim also keeps the queue's
+/// retained total and refuses to grow it past [`LANE_EVENT_BYTES`]; that drop
+/// reports on `script.lane-event-bytes` carrying the total the event would
+/// have made, and, as the pin's full event queue drops, the answer itself
+/// still lands. The pin caps no piece of an answer and carries it by
+/// reference, so both bounds are Ferroan's own on the copy it makes where the
+/// pin makes none.
+///
+/// Returns an error when the session is not parked or a piece does not fit
+/// the contract.
+pub(crate) fn lane_answer(
+    session: &mut RegionSession,
+    value_kind: u8,
+    value: &[u8],
+    event: Option<(&[u8], &[u8])>,
+) -> Result<(), ExecError> {
+    let mut err = [0u8; 512];
+    let mut events_dropped = 0i32;
+    let mut event_bytes_dropped = 0i32;
+    let mut event_bytes_seen = 0usize;
+    let (has_event, event_key, event_key_len, event_data, event_data_len) = match event {
+        Some((key, data)) => (1, key.as_ptr(), key.len(), data.as_ptr(), data.len()),
+        None => (0, ptr::null(), 0, ptr::null(), 0),
+    };
+    // SAFETY:
+    // Ownership: `session.raw` is the handle `region_open` returned and this
+    // value still owns; the call does not free it. `value`, `event_key` and
+    // `event_data` are borrowed for the call: the shim copies what it reads
+    // into the session's own record. `err`, `events_dropped`,
+    // `event_bytes_dropped` and `event_bytes_seen` are ours and outlive the
+    // call; the shim writes the counters before it stores the event and the
+    // total as zero when there is none, so a caught allocation failure can
+    // leave them written against an answer that was not stored. Nothing
+    // downstream reads them on that path: the caller returns on any non-zero
+    // code first. The three lane flags are written only after the last
+    // allocation, which is what keeps the session parked on it.
+    // Lifetime: the shim keeps every argument for the call only.
+    // Threading: the script thread is the caller and owns this value; the
+    // shim flags an answer from another thread.
+    // Bounds: the shim checks `value_len`, `event_key_len` and
+    // `event_data_len` against `LANE_ANSWER_BYTES` before it copies any of
+    // them and refuses the answer when one is above, so a declared length it
+    // never validated cannot reach the record; the queued events it keeps are
+    // capped by `LANE_EVENTS` in count and by `LANE_EVENT_BYTES` in retained
+    // bytes, and each cap reports its own drop.
+    let code = unsafe {
+        ferroan_executor_lane_answer(
+            session.raw,
+            value_kind,
+            value.as_ptr(),
+            value.len(),
+            has_event,
+            event_key,
+            event_key_len,
+            event_data,
+            event_data_len,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+            &mut events_dropped,
+            &mut event_bytes_dropped,
+            &mut event_bytes_seen,
+        )
+    };
+    if code == LANE_ANSWER_OVER_CAP {
+        // The shim refused a piece above the cap before it copied any, and
+        // its text names which piece. The readout carries the cap and the
+        // largest piece this answer brought, which is over the cap.
+        let mut observed = value.len();
+        if let Some((key, data)) = event {
+            observed = observed.max(key.len()).max(data.len());
+        }
+        let observed = u64::try_from(observed).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_LANE_ANSWER_BYTES,
+            Kind::Hard,
+            LANE_ANSWER_BYTES,
+            observed,
+            "lane answer",
+        );
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    if code != 0 {
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    if events_dropped != 0 {
+        // The pin's event queue drops an incoming ordinary event when full:
+        // a drop, not a refusal of the caller's work — the answer itself
+        // lands. The readout carries the depth the dropped event would have
+        // made, as `script.event-retain` does.
+        drop_bound(
+            SCRIPT_LANE_EVENTS,
+            Kind::Hard,
+            LANE_EVENTS as u64,
+            LANE_EVENTS as u64 + 1,
+            "lane event",
+        );
+    }
+    if event_bytes_dropped != 0 {
+        // The queue's count was inside its cap and the retained bytes were
+        // not: this is the aggregate bound, not the per-piece one, and the
+        // quantity that reached it is the total the shim says the dropped
+        // event would have made. As with the count cap the answer lands and
+        // only the event is lost, which is what the pin does when its queue is
+        // full.
+        let observed = u64::try_from(event_bytes_seen).unwrap_or(u64::MAX);
+        drop_bound(
+            SCRIPT_LANE_EVENT_BYTES,
+            Kind::Hard,
+            LANE_EVENT_BYTES,
+            observed,
+            "lane event bytes",
+        );
+    }
+    Ok(())
 }
 
 /// Unpack the shim's say record: `[int32 channel][uint32 length][bytes]`,
@@ -2592,7 +2903,12 @@ const CONFORMANCE_RUN_MILLIS: u64 = 8_000;
 /// guard also measures the initial charge — the same walk and charged
 /// bytecode — when it arms: a run whose loaded chunk already sits above the
 /// bound is refused before the first resume on the same id, with the initial
-/// total as the observed value (P4.28a4 third re-review).
+/// total as the observed value (P4.28a4 third re-review). The two P4.28a5 OoM
+/// cases are the exception: the shim instantiates each at the limit its own
+/// pinned setup charged (200 and 48,000 bytes), neither this bound's initial
+/// charge nor its readout applies to them, and the refusal lands on the
+/// allocating growth as the engine's memory error — the case's recorded
+/// result.
 /// `kConformanceMemoryLimit` (512 KiB) in the shim is the same bound.
 #[cfg(feature = "conformance")]
 const CONFORMANCE_MEMORY_BYTES: usize = 512 * 1024;
@@ -2709,13 +3025,16 @@ pub fn set_conformance_coroutine_finally(set: bool) {
     }
 }
 
-/// Which pinned suite case a conformance run carries (P4.28a4).
+/// Which pinned suite case a conformance run carries (P4.28a1, P4.28a4,
+/// P4.28a5).
 ///
 /// Each variant names a `TEST_CASE` in `tests/SLConformance.test.cpp` at the
-/// `slua` pin. The value covers the P4.28a1 to P4.28a3 cases, which need no
-/// registration beyond the test-only part's defaults; the other five carry
-/// the registrations their pinned setups make, through the test-only part of
-/// the shim.
+/// `slua` pin. The value covers the P4.28a1 to P4.28a3 cases and memory
+/// hygiene, which need no registration beyond the test-only part's defaults;
+/// the other eight carry the registrations their pinned setups make, through
+/// the test-only part of the shim, and the two OoM cases among them run at
+/// the memory limit their pinned setup charged (P4.28a5) instead of the
+/// host's corpus limit.
 #[cfg(feature = "conformance")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConformanceCase {
@@ -2731,6 +3050,21 @@ pub enum ConformanceCase {
     Llprim,
     /// llparticle (1836).
     Llparticle,
+    /// Memory hygiene (1823): its pinned setup registers nothing.
+    MemoryHygiene,
+    /// Table Clone OoM (1209): the environment plus `change_memcat` (1215),
+    /// run at the pinned 200-byte limit (1213). The refused clone is caught
+    /// by the script's own `pcall`, so the case passes with `OK`.
+    TableCloneOom,
+    /// Weak Table OoM (1245): the environment plus `change_memcat` (1253),
+    /// run at the pinned 48,000-byte limit (1251). The second fill is
+    /// refused with nothing to catch it, so the case faults with the
+    /// engine's memory label.
+    WeakTableOom,
+    /// ruleset_builder_collection (1870): the environment, the interned and
+    /// fixed descriptor names (1886), `ruleset_apply` (1892-1897) and
+    /// `ruleset_serialize_rel` (1900-1905).
+    RulesetBuilderCollection,
 }
 
 #[cfg(feature = "conformance")]
@@ -2744,6 +3078,10 @@ impl ConformanceCase {
             Self::Lyieldable => 3,
             Self::Llprim => 4,
             Self::Llparticle => 5,
+            Self::MemoryHygiene => 6,
+            Self::TableCloneOom => 7,
+            Self::WeakTableOom => 8,
+            Self::RulesetBuilderCollection => 9,
         }
     }
 }
@@ -2771,7 +3109,11 @@ impl ConformanceCase {
 /// refused on `script.conformance-run-milliseconds`, a run past
 /// [`CONFORMANCE_MEMORY_BYTES`] of retained script heap — its initial charge
 /// before the first resume, or a growth during the run — is refused on
-/// `script.conformance-memory-bytes`, and the recursive yieldable helper's
+/// `script.conformance-memory-bytes` (the two P4.28a5 OoM cases are the
+/// exception: each runs at the limit its pinned setup charged, 200 and
+/// 48,000 bytes, and its refusal lands on the script as the engine's memory
+/// error — the case's recorded result, not a readout on that id), and the
+/// recursive yieldable helper's
 /// descent is refused on `script.conformance-recursion-depth` when a chain's
 /// count passes [`CONFORMANCE_RECURSION_DEPTH`] before its first descent, or
 /// when nested chains would push the run's live helper frames past one full
@@ -2819,7 +3161,8 @@ pub(crate) fn run_conformance(
     // `result` and reports the elapsed milliseconds in `result_len`, and on
     // the memory-bound refusal it writes nothing into `result` and reports
     // the bytes that crossed the bound in `result_len`. `case`
-    // is one of the six values the shim accepts; it validates the range and
+    // is one of the FERROAN_CONFORMANCE_CASE_* values the shim accepts; it
+    // validates the range and
     // refuses anything else without reading the source.
     let code = unsafe {
         ferroan_executor_conformance(
@@ -2979,6 +3322,7 @@ unsafe extern "C" {
         ran_count: *mut i32,
         ran_kinds: *mut i32,
         compile_refused: *mut i32,
+        lane_parked: *mut i32,
         err: *mut c_char,
         err_cap: usize,
     ) -> *mut FerroanRegion;
@@ -3011,6 +3355,7 @@ unsafe extern "C" {
         timer_seconds: *mut f64,
         ran_count: *mut i32,
         ran_kinds: *mut i32,
+        lane_parked: *mut i32,
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
@@ -3123,6 +3468,31 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_set_ossl_denial(text: *const c_char, len: usize) -> c_int;
+    fn ferroan_executor_lane_take_request(
+        region: *mut FerroanRegion,
+        buf: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+        out_needed: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn ferroan_executor_lane_answer(
+        region: *mut FerroanRegion,
+        value_kind: u8,
+        value: *const u8,
+        value_len: usize,
+        has_event: c_int,
+        event_key: *const u8,
+        event_key_len: usize,
+        event_data: *const u8,
+        event_data_len: usize,
+        err: *mut c_char,
+        err_cap: usize,
+        events_dropped: *mut c_int,
+        event_bytes_dropped: *mut c_int,
+        event_bytes_seen: *mut usize,
+    ) -> c_int;
     fn ferroan_executor_run_quanta(
         source: *const u8,
         len: usize,
@@ -3520,7 +3890,7 @@ fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
 
 /// The argument block, mirroring `FerroanSceneArgs` in `executor.cpp`. The
 /// caps are the marker grammar's: at most four text slots (`s` and `k`
-/// between them, a key crossing as its text), four integers, two floats, two
+/// between them, a key crossing as its text), four integers, three floats, two
 /// vectors, two rotations and two lists, in call order within each kind. A
 /// list argument is the flat preorder the engine's own type numbers mark;
 /// the pointers it carries are the shim's for the duration of the call.
@@ -3531,7 +3901,7 @@ pub(crate) struct FerroanSceneArgs {
     pub text_count: c_int,
     pub ints: [c_int; 4],
     pub int_count: c_int,
-    pub floats: [f32; 2],
+    pub floats: [f32; 3],
     pub float_count: c_int,
     pub vectors: [[f32; 3]; 2],
     pub vector_count: c_int,
@@ -3606,6 +3976,12 @@ pub(crate) const SCENE_LIST: c_int = 7;
 pub(crate) const SCENE_THROW: c_int = 8;
 /// An internal error: the shim raises a Lua error with the text in `err`.
 pub(crate) const SCENE_INTERNAL: c_int = 9;
+/// The pin's throw: the script dies with the text in `err` as a kill — the
+/// gate's master-switch denial the OSSL scene arms raise. Unlike [`SCENE_THROW`],
+/// the shim marks the fault (`FaultKind::Unknown`) and this thread's kill
+/// marker before it raises, as the format kill does, so the engine keeps the
+/// text and the drive stops the script with it (Q530).
+pub(crate) const SCENE_KILL: c_int = 10;
 
 /// The list element kinds: the engine's own `LSLIType` numbers (llsl.h), so
 /// a list element crosses as the type the engine gave it.
@@ -5326,6 +5702,29 @@ fn format_gate_check() -> Result<(), String> {
         &caller,
         &crate::ossl_gate::NoWorld,
     ) {
+        Ok(()) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The master-switch test the `ossl` scene bindings run (Q530): the pin's
+/// bare `OsslCheck()` — `OsslGate.Check` (`OsslGate.cs` 115–119), the master
+/// switch alone, no per-function test — against the region's gate the command
+/// loop delivered (the `OSSL_GATE` thread-local above). The generator puts
+/// this in front of every `ossl`-table scene arm, where the pin puts it at
+/// the top of the body: a scene call has no Rust body of its own to run the
+/// test, and the frame answers on another thread with no session facts to
+/// test. `Err` carries the pin's thrown text, `(OWNER)` included; a denial
+/// dies as the pin's throw the tick catch stops the script with, the
+/// [`SCENE_KILL`] status the shim raises the text from as a kill. A thread
+/// that never received a gate runs with the switch on, as the pin's
+/// `OsslGate(null)` does.
+fn ossl_scene_gate_check() -> Result<(), String> {
+    let gate = OSSL_GATE.with(|slot| slot.borrow().clone());
+    let Some(gate) = gate else {
+        return Ok(());
+    };
+    match gate.check() {
         Ok(()) => Ok(()),
         Err(error) => Err(error.to_string()),
     }
@@ -8232,7 +8631,7 @@ seen = 1
             text_count: 0,
             ints: [0; 4],
             int_count: 0,
-            floats: [0.0; 2],
+            floats: [0.0; 3],
             float_count: 0,
             vectors: [[0.0; 3]; 2],
             vector_count: 0,
@@ -8625,5 +9024,116 @@ seen = 1
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect()
+    }
+
+    /// The `FERROAN_CONFORMANCE_CASE_*` defines of `ferroan_executor.h`,
+    /// read from the source so the two copies of the case contract are
+    /// compared as they ship.
+    #[cfg(feature = "conformance")]
+    fn header_case_defines() -> std::collections::HashMap<String, i32> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/ferroan_executor.h");
+        let header = std::fs::read_to_string(path).expect("the header reads");
+        let mut cases = std::collections::HashMap::new();
+        for line in header.lines() {
+            let line = line.trim_start();
+            let Some(rest) = line.strip_prefix("#define FERROAN_CONFORMANCE_CASE_") else {
+                continue;
+            };
+            let mut parts = rest.split_whitespace();
+            if let (Some(name), Some(value)) = (parts.next(), parts.next())
+                && let Ok(value) = value.parse()
+            {
+                cases.insert(name.to_owned(), value);
+            }
+        }
+        cases
+    }
+
+    /// The `ConformanceCase` values and the header's defines are two copies
+    /// of one contract, and nothing else binds them: a renumber on one side
+    /// alone would run a case under another case's registrations, and the
+    /// OoM environment is a superset of the values one, so a script can
+    /// return its expected result under the wrong environment and the drift
+    /// stays silent. This compares the two copies.
+    #[cfg(feature = "conformance")]
+    #[test]
+    fn the_case_values_match_the_header() {
+        let cases = header_case_defines();
+        for (name, case) in [
+            ("VALUE", ConformanceCase::Value),
+            ("LLEVENTS", ConformanceCase::LLEvents),
+            ("LLTIMERS", ConformanceCase::LLTimers),
+            ("LYIELDABLE", ConformanceCase::Lyieldable),
+            ("LLPRIM", ConformanceCase::Llprim),
+            ("LLPARTICLE", ConformanceCase::Llparticle),
+            ("MEMORY_HYGIENE", ConformanceCase::MemoryHygiene),
+            ("TABLE_CLONE_OOM", ConformanceCase::TableCloneOom),
+            ("WEAK_TABLE_OOM", ConformanceCase::WeakTableOom),
+            (
+                "RULESET_BUILDER_COLLECTION",
+                ConformanceCase::RulesetBuilderCollection,
+            ),
+        ] {
+            assert_eq!(
+                cases.get(name).copied(),
+                Some(case.as_i32()),
+                "FERROAN_CONFORMANCE_CASE_{name} has drifted from ConformanceCase::{name}"
+            );
+        }
+    }
+
+    /// The entry refuses a case outside the header's range before it reads
+    /// the source. The refusal returns before `init_builtins`, the
+    /// environment and any VM call, so this test's thread reaches no engine
+    /// state; the ordinary path stays on the script thread through
+    /// `run_conformance`. The switch's later `default:` arm — which guards
+    /// internal drift, not the caller — refuses with a distinct text, "unwired
+    /// conformance case", so this test pins the early check: without it, a
+    /// refused value reaches the builtins and the compile first and the text
+    /// assertion below fails.
+    #[cfg(feature = "conformance")]
+    #[test]
+    fn an_out_of_range_case_is_refused() {
+        let source = b"return 1\n";
+        let name = b"probe.lua";
+        let mut result = [0u8; 16];
+        let mut result_len = 0usize;
+        let mut err = [0u8; 128];
+        // 10 is one past the union's last case (RULESET_BUILDER_COLLECTION,
+        // 9); 5 was Llparticle before P4.28a5's cases joined the range, so
+        // both ends are pinned here.
+        for case in [10, 99, -1, i32::MIN] {
+            // SAFETY:
+            // Ownership: the buffers are this call's locals and live until
+            // the call returns; the refusal writes only `err` and
+            // `*result_len`.
+            // Lifetime: `source` and `name` are borrowed for the call, and
+            // the refusal path reads neither.
+            // Threading: the refusal returns before the engine's builtins,
+            // environment or VM, so no thread affinity is touched here.
+            // Bounds: `source.len()` is below FERROAN_EXECUTOR_CHUNK_BYTES and
+            // `name.len()` below FERROAN_CONFORMANCE_NAME_BYTES; `result` and
+            // `err` are the capacities the entry writes.
+            let code = unsafe {
+                super::ferroan_executor_conformance(
+                    source.as_ptr(),
+                    source.len(),
+                    name.as_ptr().cast::<std::os::raw::c_char>(),
+                    name.len(),
+                    case,
+                    result.as_mut_ptr(),
+                    result.len(),
+                    &mut result_len,
+                    err.as_mut_ptr().cast::<std::os::raw::c_char>(),
+                    err.len(),
+                )
+            };
+            assert_eq!(code, 1, "case {case} must be refused");
+            let text = String::from_utf8_lossy(&err);
+            assert!(
+                text.contains("unknown conformance case"),
+                "the refusal of case {case} names it: {text}"
+            );
+        }
     }
 }
