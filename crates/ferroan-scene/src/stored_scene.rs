@@ -73,7 +73,7 @@ use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleL
 use crate::objects::MAX_REGION_OBJECTS;
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
 use crate::viewer_cache::{self, CacheView};
-use crate::{KeyframeMotion, ObjectGroup, ObjectPart, PriorityEntity};
+use crate::{KeyframeMotion, ObjectAnimation, ObjectGroup, ObjectPart, PriorityEntity};
 
 const PHYSICS: u32 = 1; // PrimFlags.Physics
 const PHANTOM: u32 = 0x400; // PrimFlags.Phantom
@@ -593,6 +593,13 @@ struct RuntimeObjects {
     /// pin re-reads `RootPart` before the write, so a child's address lands
     /// on the root.
     sale: HashMap<u32, (u8, i32)>,
+    /// The pin's `Animations`/`AnimationsNames` pair on a part after a
+    /// script touched it (Q477): the slot-structured set the materialized
+    /// `ObjectPart.animations` list is projected from. Keyed by the part's
+    /// local id — the pair lives on the part, as `m_host`'s does — and
+    /// retired with it at every site that drops a part's runtime state,
+    /// because local ids come from one region-wide allocator.
+    anims: HashMap<u32, AnimationSet>,
     /// `timeLastChanged` for a root. Absent means the group has not been edited.
     changed: HashMap<u32, i64>,
     /// `RootPart.Rezzed` after a non-root shape edit. Absent means startup.
@@ -653,6 +660,163 @@ impl RuntimeObjects {
             }
         }
     }
+}
+
+/// The pin's `Animations`/`AnimationsNames` dictionary pair on one part
+/// (`SceneObjectPart.cs` 5996-6076 at Pin10 7dbaf74dd6), as Ferroan holds
+/// it once a script has touched it (Q477): the live entries in the .NET
+/// `Dictionary`'s enumeration order — insertion order, deleted slots
+/// skipped — plus the LIFO free list .NET reuses, the most recently
+/// deleted slot first. The probes that settled the order are in
+/// docs/found/Q477.md; a plain `Vec` would append a re-added entry where
+/// the pin reuses the deleted slot, and the recording's order cases tell
+/// the two apart. A deleted slot is `None`; the sequence number rides the
+/// entry, as `Animations`' value does, and the name is `AnimationsNames`'
+/// value. The pair is written and read together under one lock in the pin
+/// (6006, 6047), and here too: one set, never two.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AnimationSet {
+    /// The part's slots in array order.
+    slots: Vec<Option<ObjectAnimation>>,
+    /// Deleted slot indices, most recently deleted first.
+    free: Vec<usize>,
+}
+
+impl AnimationSet {
+    /// The set the load leaves: every stored entry live in blob order and no
+    /// deleted slot, as `DeSerializeAnimations` (`SceneObjectPart.cs`
+    /// 6152-6197) inserts them.
+    fn from_entries(entries: &[ObjectAnimation]) -> Self {
+        Self {
+            slots: entries.iter().cloned().map(Some).collect(),
+            free: Vec::new(),
+        }
+    }
+
+    /// `Animations.ContainsKey` (6011): any live entry carries the id.
+    fn contains(&self, id: Uuid) -> bool {
+        self.entries().any(|entry| entry.id == id)
+    }
+
+    /// The set plays nothing: `Animations.Count == 0` (6049), the live
+    /// entries' absence whether the dictionaries are null or emptied.
+    fn plays_nothing(&self) -> bool {
+        self.slots.iter().flatten().next().is_none()
+    }
+
+    /// `AddAnimation`'s insert (6014-6016): a duplicate id answers false and
+    /// changes nothing; otherwise the most recently freed slot takes the
+    /// entry, and a set with none freed appends.
+    fn add(&mut self, anim: ObjectAnimation) -> bool {
+        if self.contains(anim.id) {
+            return false;
+        }
+        match self.free.pop() {
+            Some(index) => self.slots[index] = Some(anim),
+            None => self.slots.push(Some(anim)),
+        }
+        true
+    }
+
+    /// `RemoveAnimation`'s removal (6031-6036, 6067-6072): the live slot the
+    /// id holds becomes a deleted slot and joins the free list's head.
+    fn remove(&mut self, id: Uuid) -> bool {
+        let Some(index) = self
+            .slots
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|entry| entry.id == id))
+        else {
+            return false;
+        };
+        self.slots[index] = None;
+        self.free.push(index);
+        true
+    }
+
+    /// `RemoveAnimation(string)`'s name scan (6057-6064): the first live
+    /// slot in enumeration order whose name matches case-insensitively.
+    fn find_name(&self, name: &str) -> Option<Uuid> {
+        self.slots
+            .iter()
+            .flatten()
+            .find(|entry| same_anim_name(&entry.name, name))
+            .map(|entry| entry.id)
+    }
+
+    /// The live entries in enumeration order — what `GetAnimations` (6096)
+    /// copies out for the packet, what `SerializeAnimations` (6118) writes
+    /// to the store, and what `llGetObjectAnimationNames` (16985-16993)
+    /// reads the names of.
+    fn entries(&self) -> impl Iterator<Item = &ObjectAnimation> + '_ {
+        self.slots.iter().flatten()
+    }
+}
+
+/// `StringComparison.InvariantCultureIgnoreCase` on two animation names
+/// (`SceneObjectPart.cs` 6059). ASCII folds exactly; beyond it the lowercase
+/// fold is the closest Rust gives to the invariant culture's simple casing,
+/// and the residual the Q477 probe records is the U+0130 class, where .NET's
+/// invariant fold lowercases to one `i` and Rust's full casing to `i` plus a
+/// combining dot (docs/found/Q477.md).
+fn same_anim_name(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.to_lowercase() == b.to_lowercase()
+    }
+}
+
+/// The pin's `UUID.TryParse` on the stop argument (`SceneObjectPart.cs`
+/// 6052), the libopenmetaverse grammar the Q477 probes settled
+/// (docs/found/Q477.md): surrounding spaces only — a tab, a newline or a
+/// non-breaking space is not a space to this parser — then either 32 hex
+/// digits or the dashed 8-4-4-4-12 form, in either case. A braced, urn or
+/// otherwise styled text answers `None`, as the pin's does, and a parsed id
+/// the part does not play stops the call without the name scan (6067-6072),
+/// which is why the distinction between a miss and a failed parse matters.
+fn parse_stop_key(text: &str) -> Option<Uuid> {
+    let text = text.trim_matches(' ');
+    let hex = |span: &str| span.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let simple = text.len() == 32 && hex(text);
+    let dashed = text.len() == 36
+        && text.as_bytes()[8] == b'-'
+        && text.as_bytes()[13] == b'-'
+        && text.as_bytes()[18] == b'-'
+        && text.as_bytes()[23] == b'-'
+        && hex(&text[..8])
+        && hex(&text[9..13])
+        && hex(&text[14..18])
+        && hex(&text[19..23])
+        && hex(&text[24..]);
+    if simple || dashed {
+        Uuid::parse_str(text).ok()
+    } else {
+        None
+    }
+}
+
+/// Where a committed animation list rides: the runtime prim's own field, or
+/// a posed insert over the admitted entry the way `store_edit`'s stored
+/// branch (3016-3022) writes one. The update block carries no animation, so
+/// the block the part already holds rides along unrevised — as the `Stored`
+/// variant's `base`, the part the insert revises, which only that branch
+/// reads. The box keeps the enum a pair of pointers: `ObjectPart` is wide
+/// and the runtime variant carries nothing.
+enum AnimTarget {
+    Runtime,
+    Stored {
+        update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+        base: Box<ObjectPart>,
+    },
+}
+
+/// The names of a part's materialized list, in enumeration order; the null
+/// and empty collections both read as the empty list
+/// (`LSLSystemAPI.cs` 16988-16989).
+fn animation_names_of(animations: Option<&[ObjectAnimation]>) -> Vec<String> {
+    animations.map_or_else(Vec::new, |entries| {
+        entries.iter().map(|entry| entry.name.clone()).collect()
+    })
 }
 
 struct PosedPart {
@@ -2569,6 +2733,7 @@ impl StoredScene {
             runtime.keyframe.remove(id);
             runtime.selected.remove(id);
             runtime.posed.remove(id);
+            runtime.anims.remove(id);
             overrides.forget(*id);
             runtime.parts.insert(
                 *id,
@@ -2623,6 +2788,7 @@ impl StoredScene {
         runtime.keyframe.remove(&id);
         runtime.selected.remove(&id);
         runtime.posed.remove(&id);
+        runtime.anims.remove(&id);
         self.actor_overrides().forget(id);
         runtime.parts.insert(
             id,
@@ -3030,6 +3196,211 @@ impl StoredScene {
         runtime.sale.insert(root, (sale_type, sale_price));
         self.stamp_changed(&mut runtime, root, window);
         true
+    }
+
+    /// The names the part plays, for `llGetObjectAnimationNames` (Q477;
+    /// `LSLSystemAPI.cs` 16985-16993 at Pin10): the live entries in the
+    /// dictionary's enumeration order, `None` for the gone or hidden part —
+    /// the pin's null host reads `m_host?.AnimationsNames` as null and
+    /// answers the empty list, which the handler turns into it. The read is
+    /// the resolved part's own, runtime first as every live-state read is
+    /// (Q71): a committed mutation materializes the enumeration order onto
+    /// the part, so the overlay and the part never disagree here.
+    pub(crate) fn object_animation_names(&self, local_id: u32) -> Option<Vec<String>> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(animation_names_of(prim.part.animations.as_deref()));
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        let part = self
+            .runtime()
+            .posed
+            .get(&local_id)
+            .map(|posed| Arc::clone(&posed.part))
+            .unwrap_or_else(|| Arc::clone(&entry.snapshot));
+        Some(animation_names_of(part.animations.as_deref()))
+    }
+
+    /// `SceneObjectPart.AddAnimation` (`SceneObjectPart.cs` 6000-6019 at
+    /// Pin10), the mutation behind `llStartObjectAnimation` (Q477): a zero
+    /// id, an empty name, a gone or hidden part, a group in transit and a
+    /// duplicate id all answer false and change nothing; otherwise the entry
+    /// joins the set with the next animation sequence number
+    /// (`NextObjectAnimationSequenceNumber`, 5981-5994 — the same static
+    /// counter the load's `DeSerializeAnimations` draws on), the part's
+    /// materialized list takes the enumeration order, and the root takes
+    /// `HasGroupChanged` as `ScheduleUpdate` gives it (3471-3500). The wire
+    /// offer is the frame's, after this answers true (D39: the frame owns
+    /// the scene state, and the pin schedules the part, not a viewer edit —
+    /// this write does not ride `apply_change`, which is the viewer's
+    /// `ClientChangeObject` path).
+    pub(crate) fn add_object_animation(&self, local_id: u32, id: Uuid, name: &str) -> bool {
+        // The pin's guards (6002-6004): a zero id or an empty name, and a
+        // group that is null, deleted (`ParentGroup == null || IsDeleted`,
+        // the gone or hidden part here) or `inTransit`.
+        if self.hidden(local_id) || id.is_nil() || name.is_empty() || self.in_transit(local_id) {
+            return false;
+        }
+        let Some(root) = self.root_local(local_id) else {
+            return false;
+        };
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        let Some((mut set, target)) = self.animation_part(&mut runtime, local_id) else {
+            return false;
+        };
+        if set.contains(id) {
+            // The pin's duplicate refusal (6011-6012): the id already
+            // plays, and nothing was assigned — `NextObjectAnimationSequenceNumber`
+            // is drawn only after the refusal (6014), so a refused start
+            // leaves the counter untouched.
+            return false;
+        }
+        if !set.add(ObjectAnimation {
+            id,
+            name: name.to_owned(),
+            sequence: crate::payloads::next_object_animation_sequence(),
+        }) {
+            return false;
+        }
+        self.commit_animations(&mut runtime, local_id, set, target, root, window);
+        true
+    }
+
+    /// `SceneObjectPart.RemoveAnimation(string)` (`SceneObjectPart.cs`
+    /// 6042-6076 at Pin10), behind `llStopObjectAnimation` (Q477): a null or
+    /// whitespace argument, a gone or hidden part, a group in transit, and a
+    /// part that plays nothing (the dictionaries null or empty, 6049-6050)
+    /// answer false and change nothing. The argument parses as the pin's
+    /// `UUID.TryParse` first (6052, [`parse_stop_key`]); a parsed id the
+    /// part does not play answers false without the name scan (6067-6072),
+    /// and a miss scans the playing names case-insensitively (6057-6064). A
+    /// removal deletes the slot, joins the free list, materializes the
+    /// enumeration order — an emptied collection still materializes, as the
+    /// pin's non-null empty dictionary still schedules and still sends its
+    /// zero-count packet — and marks the root, as [`Self::add_object_animation`]
+    /// does.
+    pub(crate) fn remove_object_animation(&self, local_id: u32, arg: &str) -> bool {
+        if self.hidden(local_id) || arg.trim().is_empty() || self.in_transit(local_id) {
+            return false;
+        }
+        let Some(root) = self.root_local(local_id) else {
+            return false;
+        };
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        let Some((mut set, target)) = self.animation_part(&mut runtime, local_id) else {
+            return false;
+        };
+        if set.plays_nothing() {
+            return false;
+        }
+        // The pin's order (6052-6064): the parse first, and a parse that
+        // succeeded answers on its own — the name scan below runs only for
+        // an argument that is not a key.
+        let played = match parse_stop_key(arg) {
+            Some(id) => {
+                if set.contains(id) {
+                    Some(id)
+                } else {
+                    return false;
+                }
+            }
+            None => set.find_name(arg),
+        };
+        let Some(played) = played else {
+            return false;
+        };
+        if !set.remove(played) {
+            return false;
+        }
+        self.commit_animations(&mut runtime, local_id, set, target, root, window);
+        true
+    }
+
+    /// The set the pin's dictionaries hold for the part right now — the
+    /// runtime overlay once a script touched it, else the set seeded from
+    /// the resolved part's materialized state — with the write-back target,
+    /// which carries the base part the stored branch revises. `None` when
+    /// the part resolves to nothing, the gone or hidden part the pin's null
+    /// host is.
+    fn animation_part(
+        &self,
+        runtime: &mut RuntimeObjects,
+        local_id: u32,
+    ) -> Option<(AnimationSet, AnimTarget)> {
+        if let Some(prim) = runtime.parts.get(&local_id) {
+            let set = runtime.anims.get(&local_id).cloned().unwrap_or_else(|| {
+                AnimationSet::from_entries(prim.part.animations.as_deref().unwrap_or(&[]))
+            });
+            return Some((set, AnimTarget::Runtime));
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        let posed = runtime.posed.get(&local_id);
+        let animations = posed
+            .map(|posed| posed.part.animations.as_deref())
+            .unwrap_or(entry.snapshot.animations.as_deref())
+            .unwrap_or(&[]);
+        let set = runtime
+            .anims
+            .get(&local_id)
+            .cloned()
+            .unwrap_or_else(|| AnimationSet::from_entries(animations));
+        let base: ObjectPart = match posed {
+            Some(posed) => (*posed.part).clone(),
+            None => (*entry.snapshot).clone(),
+        };
+        Some((
+            set,
+            AnimTarget::Stored {
+                update: Arc::clone(posed.map(|posed| &posed.update).unwrap_or(&entry.update)),
+                base: Box::new(base),
+            },
+        ))
+    }
+
+    /// The commit half of the pin's `ScheduleUpdate(PrimUpdateFlags.Animations)`
+    /// (3471-3500) that lives in the stored scene: the overlay in place, the
+    /// materialized enumeration order onto the part every reader resolves,
+    /// and `HasGroupChanged` on the root. The wire offer is the frame's
+    /// (D39), after the mutation answers true.
+    fn commit_animations(
+        &self,
+        runtime: &mut RuntimeObjects,
+        local_id: u32,
+        set: AnimationSet,
+        target: AnimTarget,
+        root: u32,
+        window: (i64, i64, bool),
+    ) {
+        let entries: Vec<ObjectAnimation> = set.entries().cloned().collect();
+        runtime.anims.insert(local_id, set);
+        match target {
+            AnimTarget::Runtime => {
+                if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                    prim.part.animations = Some(entries);
+                }
+            }
+            AnimTarget::Stored { update, base } => {
+                let mut part = *base;
+                part.animations = Some(entries);
+                runtime.posed.insert(
+                    local_id,
+                    PosedPart {
+                        part: Arc::new(part),
+                        update,
+                    },
+                );
+            }
+        }
+        self.stamp_changed(runtime, root, window);
     }
 
     /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590):
@@ -4454,6 +4825,7 @@ impl StoredScene {
                     runtime.keyframe.remove(id);
                     runtime.selected.remove(id);
                     runtime.posed.remove(id);
+                    runtime.anims.remove(id);
                     runtime.link_of.remove(id);
                     runtime.attachments.remove(id);
                     overrides.forget(*id);
@@ -4473,6 +4845,7 @@ impl StoredScene {
             runtime.windows.remove(&root_local_id);
             runtime.rezzed.remove(&root_local_id);
             runtime.link_meta.remove(&root_local_id);
+            runtime.anims.remove(&root_local_id);
             self.actor_overrides().forget(root_local_id);
             let removed = runtime.parts.remove(&root_local_id).is_some();
             if removed {
@@ -4512,6 +4885,7 @@ impl StoredScene {
         let mut runtime = self.runtime();
         for id in ids {
             runtime.posed.remove(&id);
+            runtime.anims.remove(&id);
             runtime.attachments.remove(&id);
         }
         runtime.dirty.remove(&root_local_id);
@@ -8765,5 +9139,439 @@ mod link_runtime_tests {
         assert_eq!(position, [80.0, 80.0, 43.0]);
         assert_eq!(name, "live solo");
         assert_eq!(owner, Uuid::from_u128(99));
+    }
+}
+
+#[cfg(test)]
+mod animation_tests {
+    use super::*;
+    use crate::PhysicsScaleLimits;
+
+    fn anim(id: u128, name: &str) -> ObjectAnimation {
+        ObjectAnimation {
+            id: Uuid::from_u128(id),
+            name: name.to_owned(),
+            sequence: 0,
+        }
+    }
+
+    /// One admitted part carrying the given stored animation list, as the
+    /// load leaves it (`DeSerializeAnimations` inserts in blob order).
+    fn scene_with_animations(animations: Option<Vec<ObjectAnimation>>) -> (StoredScene, u32) {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(1);
+        part.animations = animations;
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        (scene, root_id)
+    }
+
+    fn names(scene: &StoredScene, local_id: u32) -> Option<Vec<String>> {
+        scene.object_animation_names(local_id)
+    }
+
+    fn id_names(entries: Option<&Vec<ObjectAnimation>>) -> Vec<(u128, String)> {
+        entries
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| (entry.id.as_u128(), entry.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    // ── The set itself: the .NET Dictionary's enumeration order ────────────
+
+    #[test]
+    fn entries_keep_insertion_order() {
+        let mut set = AnimationSet::from_entries(&[anim(1, "a"), anim(2, "b"), anim(3, "c")]);
+        assert!(set.add(anim(4, "d")));
+        let live: Vec<&str> = set.entries().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(live, ["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn a_deleted_slot_is_reused_most_recently_freed_first() {
+        let mut set = AnimationSet::from_entries(&[anim(1, "a"), anim(2, "b"), anim(3, "c")]);
+        // The probe in docs/found/Q477.md: a deleted slot is skipped by the
+        // enumeration and reused by the next insert, most recently freed
+        // first — a plain Vec would append where the pin reuses.
+        assert!(set.remove(Uuid::from_u128(2)));
+        assert!(set.add(anim(4, "d")));
+        let live: Vec<&str> = set.entries().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(live, ["a", "d", "c"]);
+        assert!(set.remove(Uuid::from_u128(1)));
+        assert!(set.add(anim(5, "e")));
+        let live: Vec<&str> = set.entries().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(live, ["e", "d", "c"]);
+    }
+
+    #[test]
+    fn an_emptied_set_reuses_its_slots_in_reverse_of_insertion_order() {
+        let mut set = AnimationSet::from_entries(&[anim(1, "a"), anim(2, "b"), anim(3, "c")]);
+        // The pin's `Dictionary` keeps its freed slots across an emptying and
+        // the next inserts take them most recently freed first, so two starts
+        // after a full stop enumerate in reverse of the order they were
+        // started. The committed probe measures both histories this case
+        // rests on: `tools/object-animation-oracle`'s "dictionary slot model:
+        // emptied and restarted" section runs this shape — insert three,
+        // remove all three, start two — and the two-entry variant — insert
+        // two, remove both, restart both — printing Count and Capacity
+        // beside the emptying; docs/found/Q477.md quotes the measured
+        // transcript, which answers [e,d] and [y,x] where a fresh dictionary
+        // with no history answers [x,y]. A `remove` that cleared `slots` and
+        // `free` once the last live slot went would answer the insertion pair
+        // here and leave every other test, both recordings and the committed
+        // probe histories passing, because nothing else in the tree starts
+        // after an emptying.
+        assert!(set.remove(Uuid::from_u128(1)));
+        assert!(set.remove(Uuid::from_u128(2)));
+        assert!(set.remove(Uuid::from_u128(3)));
+        assert!(set.plays_nothing());
+        assert!(set.add(anim(4, "d")));
+        assert!(set.add(anim(5, "e")));
+        // The free list is [0, 1, 2] with its head at 2, so d takes slot 2 and
+        // e slot 1, and the enumeration walks the slots in array order.
+        let live: Vec<&str> = set.entries().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(live, ["e", "d"]);
+    }
+
+    #[test]
+    fn a_duplicate_id_is_refused_and_changes_nothing() {
+        let mut set = AnimationSet::from_entries(&[anim(1, "a")]);
+        assert!(!set.add(anim(1, "renamed")));
+        let live: Vec<&str> = set.entries().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(live, ["a"]);
+        assert!(set.contains(Uuid::from_u128(1)));
+    }
+
+    #[test]
+    fn find_name_takes_the_first_live_match_case_insensitively() {
+        let mut set = AnimationSet::from_entries(&[anim(1, "Sit"), anim(2, "sit")]);
+        assert_eq!(set.find_name("SIT"), Some(Uuid::from_u128(1)));
+        assert!(set.remove(Uuid::from_u128(1)));
+        // The deleted slot is skipped by the scan, as a deleted dictionary
+        // entry is.
+        assert_eq!(set.find_name("sIt"), Some(Uuid::from_u128(2)));
+        assert_eq!(set.find_name("stand"), None);
+    }
+
+    // ── The stop key: the probed UUID.TryParse grammar ─────────────────────
+
+    #[test]
+    fn stop_key_follows_the_probed_try_parse_grammar() {
+        let dashed = "3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef";
+        let simple = "3c59f7fe9dc847f98aafa9dd1fbc3bef";
+        let want = Uuid::parse_str(dashed).expect("the fixture uuid");
+        assert_eq!(parse_stop_key(dashed), Some(want));
+        assert_eq!(parse_stop_key(simple), Some(want));
+        assert_eq!(parse_stop_key(&dashed.to_uppercase()), Some(want));
+        // Spaces trim, and only spaces: a tab, a newline and a non-breaking
+        // space are not spaces to this parser (docs/found/Q477.md).
+        assert_eq!(parse_stop_key(&format!("  {dashed}  ")), Some(want));
+        assert_eq!(parse_stop_key(&format!("\t{dashed}")), None);
+        assert_eq!(parse_stop_key(&format!("{dashed}\n")), None);
+        assert_eq!(parse_stop_key(&format!("{dashed}\u{a0}")), None);
+        // The styled forms the pin refuses.
+        assert_eq!(parse_stop_key(&format!("{{{dashed}}}")), None);
+        assert_eq!(parse_stop_key(&format!("urn:uuid:{dashed}")), None);
+        // Lengths, an inner space, a misplaced dash and a non-hex digit.
+        assert_eq!(parse_stop_key("3c59f7fe9dc847f98aafa9dd1fbc3be"), None);
+        assert_eq!(parse_stop_key("3c59f7fe9dc847f98aafa9dd1fbc3befx"), None);
+        assert_eq!(parse_stop_key("3c59f7fe 9dc8-47f9-8aaf-a9dd1fbc3bef"), None);
+        assert_eq!(parse_stop_key("3c59f7fe-9dc8-47f98aaf-a9dd1fbc3bef"), None);
+        assert_eq!(parse_stop_key("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3beg"), None);
+        assert_eq!(parse_stop_key(""), None);
+        assert_eq!(parse_stop_key("   "), None);
+        // The nil id parses: `AddAnimation` refuses it, and the stop path
+        // must tell a parse that succeeded from one that failed.
+        assert_eq!(parse_stop_key(&"0".repeat(32)), Some(Uuid::nil()));
+    }
+
+    // ── The mutators: AddAnimation and RemoveAnimation(string) ─────────────
+
+    #[test]
+    fn start_materializes_the_order_onto_the_part() {
+        let (scene, root_id) = scene_with_animations(None);
+        // The null collection reads as the empty list, as the pin's
+        // `m_host?.AnimationsNames` does.
+        assert_eq!(names(&scene, root_id), Some(Vec::new()));
+        assert!(scene.add_object_animation(root_id, Uuid::from_u128(0xA1), "walk"));
+        assert!(scene.add_object_animation(root_id, Uuid::from_u128(0xA2), "sit"));
+        assert_eq!(
+            names(&scene, root_id),
+            Some(vec!["walk".to_owned(), "sit".to_owned()])
+        );
+        // The part's own list carries the enumeration order, which is what
+        // the packet and the backup read.
+        let view = scene.view(root_id).expect("view");
+        let live = id_names(view.part.animations.as_ref());
+        assert_eq!(
+            live,
+            vec![(0xA1, "walk".to_owned()), (0xA2, "sit".to_owned())]
+        );
+        // The sequence numbers rise across the adds, as the pin's static
+        // counter does (the counter is region-wide, so only the rise is
+        // asserted, never the values).
+        let sequences: Vec<i32> = view
+            .part
+            .animations
+            .as_ref()
+            .expect("materialized")
+            .iter()
+            .map(|entry| entry.sequence)
+            .collect();
+        assert!(sequences[0] < sequences[1], "{sequences:?}");
+    }
+
+    #[test]
+    fn start_refuses_a_duplicate_id_and_leaves_the_list_alone() {
+        let (scene, root_id) = scene_with_animations(Some(vec![anim(1, "walk")]));
+        assert!(!scene.add_object_animation(root_id, Uuid::from_u128(1), "walk2"));
+        assert_eq!(names(&scene, root_id), Some(vec!["walk".to_owned()]));
+        // The refusal changed nothing: the admitted snapshot still holds the
+        // seed, and no posed overlay was written.
+        let &index = scene.by_local_id.get(&root_id).expect("index");
+        assert_eq!(
+            scene.parts[index].snapshot.animations,
+            Some(vec![anim(1, "walk")])
+        );
+        assert!(!scene.runtime().posed.contains_key(&root_id));
+    }
+
+    #[test]
+    fn start_refuses_a_nil_id_an_empty_name_a_gone_part() {
+        let (scene, root_id) = scene_with_animations(None);
+        assert!(!scene.add_object_animation(root_id, Uuid::nil(), "walk"));
+        assert!(!scene.add_object_animation(root_id, Uuid::from_u128(1), ""));
+        assert!(!scene.add_object_animation(root_id + 999, Uuid::from_u128(1), "walk"));
+        assert_eq!(names(&scene, root_id), Some(Vec::new()));
+        assert!(scene.object_animation_names(root_id + 999).is_none());
+    }
+
+    #[test]
+    fn stop_by_name_folds_case_and_frees_the_slot() {
+        let (scene, root_id) = scene_with_animations(Some(vec![anim(1, "Walk"), anim(2, "run")]));
+        assert!(scene.remove_object_animation(root_id, "wALK"));
+        assert_eq!(names(&scene, root_id), Some(vec!["run".to_owned()]));
+        // The freed slot is reused: the next start lands where "Walk" was and
+        // the order shows it — the case a plain Vec append fails.
+        assert!(scene.add_object_animation(root_id, Uuid::from_u128(3), "sit"));
+        assert_eq!(
+            names(&scene, root_id),
+            Some(vec!["sit".to_owned(), "run".to_owned()])
+        );
+    }
+
+    #[test]
+    fn stop_by_uuid_never_scans_names() {
+        let (scene, root_id) = scene_with_animations(Some(vec![anim(1, "walk")]));
+        // A key the part does not play answers false without the name scan:
+        // the pin's `TryParse` success path skips the scan (6052-6064).
+        assert!(!scene.remove_object_animation(root_id, "3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef"));
+        // The nil key never plays, and a parse that succeeded answers on its
+        // own even though "walk" is playing.
+        assert!(!scene.remove_object_animation(root_id, &"0".repeat(32)));
+        // The played id stops by key, in either spelling.
+        assert!(scene.remove_object_animation(root_id, &Uuid::from_u128(1).simple().to_string()));
+        assert_eq!(names(&scene, root_id), Some(Vec::new()));
+    }
+
+    #[test]
+    fn stop_of_a_part_that_plays_nothing_is_false() {
+        let (scene, root_id) = scene_with_animations(None);
+        assert!(!scene.remove_object_animation(root_id, "walk"));
+        let (scene, root_id) = scene_with_animations(Some(vec![anim(1, "walk")]));
+        // A null or whitespace argument, as `IsNullOrWhiteSpace` refuses.
+        assert!(!scene.remove_object_animation(root_id, "  \t "));
+        assert!(scene.remove_object_animation(root_id, "walk"));
+        // Emptied: still false — the pin's `Animations.Count == 0` check —
+        // and the emptied list materializes, as the pin's non-null empty
+        // dictionary does (it still schedules, and still sends its
+        // zero-count packet).
+        assert!(!scene.remove_object_animation(root_id, "walk"));
+        let view = scene.view(root_id).expect("view");
+        assert_eq!(view.part.animations.as_deref(), Some(&[][..]));
+    }
+
+    #[test]
+    fn a_removed_part_is_gone_and_an_in_transit_group_refuses() {
+        let (scene, root_id) = scene_with_animations(Some(vec![anim(1, "walk")]));
+        // `ParentGroup.inTransit` refuses both writes (6004, 6045).
+        scene.transit().insert(root_id);
+        assert!(!scene.add_object_animation(root_id, Uuid::from_u128(2), "sit"));
+        assert!(!scene.remove_object_animation(root_id, "walk"));
+        {
+            scene.transit().remove(&root_id);
+        }
+        // The removed (hidden) part is the pin's deleted group: the read
+        // answers the null host's none, the writes run nothing.
+        scene
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(root_id);
+        assert!(scene.object_animation_names(root_id).is_none());
+        assert!(!scene.add_object_animation(root_id, Uuid::from_u128(2), "sit"));
+        assert!(!scene.remove_object_animation(root_id, "walk"));
+    }
+
+    #[test]
+    fn the_seed_is_the_stored_blob_and_a_stored_write_rides_the_overlay() {
+        let seed = vec![anim(1, "walk"), anim(2, "run")];
+        let (scene, root_id) = scene_with_animations(Some(seed.clone()));
+        assert_eq!(
+            names(&scene, root_id),
+            Some(vec!["walk".to_owned(), "run".to_owned()])
+        );
+        assert!(scene.add_object_animation(root_id, Uuid::from_u128(3), "sit"));
+        assert_eq!(
+            names(&scene, root_id),
+            Some(vec!["walk".to_owned(), "run".to_owned(), "sit".to_owned()])
+        );
+        // The posed overlay carries the write, as every stored edit's does.
+        let view = scene.view(root_id).expect("view");
+        assert_eq!(
+            id_names(view.part.animations.as_ref()),
+            vec![
+                (1, "walk".to_owned()),
+                (2, "run".to_owned()),
+                (3, "sit".to_owned())
+            ]
+        );
+        // The admitted snapshot stays the seed until the backup takes it.
+        let &index = scene.by_local_id.get(&root_id).expect("index");
+        assert_eq!(scene.parts[index].snapshot.animations, Some(seed));
+    }
+
+    #[test]
+    fn a_runtime_write_lands_on_the_live_part() {
+        let (scene, root_id) = scene_with_animations(None);
+        // The rezzed part: the runtime layer holds it, as a frame rez does
+        // (Q71), and the write materializes onto the live part.
+        let view = scene.view(root_id).expect("view");
+        let mut part = (*view.part).clone();
+        part.animations = None;
+        let update = Arc::clone(&view.update);
+        scene.runtime().parts.insert(
+            root_id,
+            RuntimePrim {
+                part,
+                update,
+                flags: FULL_UPDATE,
+                selected: false,
+            },
+        );
+        assert!(scene.add_object_animation(root_id, Uuid::from_u128(7), "hover"));
+        // The guard is scoped: the read below goes through the scene's own
+        // lock, and a second lock of the runtime mutex on this thread would
+        // deadlock — the mutex is not reentrant.
+        let live = {
+            let runtime = scene.runtime();
+            let live = runtime.parts.get(&root_id).expect("live");
+            live.part
+                .animations
+                .as_deref()
+                .map_or_else(Vec::new, |entries| {
+                    entries
+                        .iter()
+                        .map(|entry| (entry.id.as_u128(), entry.name.clone()))
+                        .collect()
+                })
+        };
+        assert_eq!(live, vec![(7, "hover".to_owned())]);
+        assert_eq!(names(&scene, root_id), Some(vec!["hover".to_owned()]));
+        assert!(scene.remove_object_animation(root_id, "hover"));
+        assert_eq!(names(&scene, root_id), Some(Vec::new()));
+        // The overlay is retired with the part, as the text and sale maps
+        // are: a group removal drops the entry beside the rest of the
+        // runtime state (local ids come from one region-wide allocator).
+        assert!(scene.remove_group(root_id));
+        assert!(!scene.runtime().anims.contains_key(&root_id));
+    }
+
+    // ── The write/read invariant across stored edits ───────────────────────
+
+    /// A second stored edit landing between a script's animation write and
+    /// the next read parts nothing: the write materializes the enumeration
+    /// order onto the resolved part and sets the overlay together under one
+    /// lock (`commit_animations` is the only writer of the animations
+    /// field), and every other writer of the resolved part clones it
+    /// view-first — `view` is posed-first and `with_edits` layers only the
+    /// text and sale overlays — so the materialized list rides through the
+    /// edit and the readers still see it: the names read and the resolved
+    /// part's own list, which is what the offered word takes. This landing
+    /// between a write and a read is the invariant's demonstration; the
+    /// overlay assertion beside it is the write's other half — a commit that
+    /// set only the part and dropped the overlay fails here, where the
+    /// list-level tests cannot see it.
+    #[test]
+    fn the_names_and_the_overlay_survive_a_second_stored_edit() {
+        let (scene, root_id) = scene_with_animations(None);
+        assert!(scene.add_object_animation(root_id, Uuid::from_u128(0xB1), "walk"));
+        assert_eq!(names(&scene, root_id), Some(vec!["walk".to_owned()]));
+        // The write's two halves: the overlay holds the set…
+        assert!(scene.runtime().anims.contains_key(&root_id));
+        // …and the resolved part carries the materialized order, which is
+        // what the names read and the offered word both take.
+        let view = scene.view(root_id).expect("view");
+        assert_eq!(
+            id_names(view.part.animations.as_ref()),
+            vec![(0xB1, "walk".to_owned())]
+        );
+
+        // The second stored edit: an Extra appearance edit on the same part —
+        // the write class that clones the resolved part and installs it as
+        // posed, the class the invariant must survive.
+        let edit = crate::prim_appearance::AppearanceEdit::Extra {
+            local_id: root_id,
+            kind: 0x20,
+            in_use: true,
+            data: vec![0; 16],
+        };
+        let effect = scene.apply_appearance(root_id, &edit);
+        assert!(effect.stored, "the edit did not land: {effect:?}");
+
+        // The write survived the edit: the names read still answers it, the
+        // resolved part still carries it, and the overlay is still in place.
+        assert_eq!(names(&scene, root_id), Some(vec!["walk".to_owned()]));
+        let view = scene.view(root_id).expect("view");
+        assert_eq!(
+            id_names(view.part.animations.as_ref()),
+            vec![(0xB1, "walk".to_owned())]
+        );
+        assert!(scene.runtime().anims.contains_key(&root_id));
+
+        // The mutators still resolve the same set after the edit: a second
+        // entry joins it and the first leaves it, names tracking both.
+        assert!(scene.add_object_animation(root_id, Uuid::from_u128(0xB2), "sit"));
+        assert_eq!(
+            names(&scene, root_id),
+            Some(vec!["walk".to_owned(), "sit".to_owned()])
+        );
+        assert!(scene.remove_object_animation(root_id, "walk"));
+        assert_eq!(names(&scene, root_id), Some(vec!["sit".to_owned()]));
+        let view = scene.view(root_id).expect("view");
+        assert_eq!(
+            id_names(view.part.animations.as_ref()),
+            vec![(0xB2, "sit".to_owned())]
+        );
     }
 }
