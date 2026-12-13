@@ -60,10 +60,16 @@
 //! buffered response at 250 MiB but streams this one unbounded, and a fetched
 //! archive is kept whole before the walk reads it. The fetch itself arrives as
 //! an [`IarFetch`] the caller supplies, so the scene crate keeps no HTTP
-//! client; the region's implementation streams under the ceiling, and
-//! `open_load_path` charges the body it keeps once more at the consumption
-//! point, so an implementation that materialises an over-ceiling body cannot
-//! hand it to the walk. The two local reads — the `File.Exists` branch and the
+//! client. No production fetcher exists yet — the console command and the
+//! `IarFetch` / `IarInventory` / `IarAccounts` adapters are the recorded
+//! follow-up — so on this branch the ceiling is enforced at one point only,
+//! the consumption point: `open_load_path` charges the body it is handed and
+//! refuses it past the ceiling, so an implementation that materialises an
+//! over-ceiling body cannot hand the walk one. What that cannot prevent is the
+//! implementation allocating the body before it checks; `IarFetch::get`'s
+//! contract is the obligation that keeps it from doing so, and the follow-up
+//! row's fetcher is where that obligation is met. The two local reads — the
+//! `File.Exists` branch and the
 //! `file` scheme's `FileStream` — are charged against
 //! [`MAX_LOCAL_FILE_BYTES`] (`iar.local-file-bytes`): the pin streams a local
 //! archive of any length and caps it nowhere, while Ferroan keeps it whole
