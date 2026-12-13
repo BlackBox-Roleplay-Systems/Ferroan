@@ -331,23 +331,36 @@ fn the_compile_cases_match_the_phlox_recording() {
     worker.stop().unwrap();
 }
 
-/// The table holds the `bot*` names under their full names and nothing else:
-/// `bot` holds `botGetOwner`, no table holds the name with the prefix cut, and
-/// neither `ll`, `ossl` nor `iw` holds a `bot*` name. This is what the
-/// compile recording cannot show — a call compiled against a declaration in
-/// the wrong table still compiles.
+/// The table holds every declared `bot*` name under its full name and none of
+/// them under the cut prefix: `bot` holds each declared name as a function,
+/// no table holds a `bot*` name with the prefix cut, and neither `ll`, `ossl`
+/// nor `iw` holds any of them. The probe runs over every name
+/// `declared_bot_names()` returns, not a sample of three: the table is
+/// registered by one loop over the generated forms, so a dropped or
+/// mis-tabled entry is a name that loop skipped, and a sample cannot see it.
+/// This is what the compile recording cannot show — a call compiled against
+/// a declaration in the wrong table still compiles.
 #[test]
 fn the_bot_table_holds_the_full_names() {
-    let source = b"local apart = type(bot.botGetOwner) == \"function\"\n\
-        and type(bot.botCreateBot) == \"function\"\n\
-        and type(bot.botSetPersistentData) == \"function\"\n\
-        and bot.GetOwner == nil and bot.CreateBot == nil\n\
-        and ll.botGetOwner == nil and ll.GetOwner == nil\n\
-        and ossl.botGetOwner == nil and iw.botGetOwner == nil\n\
-        and ossl.GetOwner == nil\n\
-        ll.Say(0, if apart then \"apart\" else \"mixed\")\n";
+    let declared = declared_bot_names();
+    assert_eq!(declared.len(), 58, "the declarations hold 58 bot names");
+    let mut conditions: Vec<String> = Vec::new();
+    for name in &declared {
+        conditions.push(format!("type(bot.{name}) == \"function\""));
+        conditions.push(format!("ll.{name} == nil"));
+        conditions.push(format!("ossl.{name} == nil"));
+        conditions.push(format!("iw.{name} == nil"));
+    }
+    conditions.push("bot.GetOwner == nil".to_owned());
+    conditions.push("bot.CreateBot == nil".to_owned());
+    conditions.push("ll.GetOwner == nil".to_owned());
+    conditions.push("ossl.GetOwner == nil".to_owned());
+    let source = format!(
+        "local apart = {}\nll.Say(0, if apart then \"apart\" else \"mixed\")\n",
+        conditions.join("\nand ")
+    );
     let mut worker = ScriptThread::start().unwrap();
-    let (say, _) = worker.run_script(source, false).unwrap();
+    let (say, _) = worker.run_script(source.as_bytes(), false).unwrap();
     assert_eq!(say, said("apart"));
     worker.stop().unwrap();
 }
