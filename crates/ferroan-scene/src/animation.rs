@@ -1011,8 +1011,9 @@ pub const MAX_ANIMATION_OVERRIDES: usize = 64;
 /// not ported: its one reader is `TrySetMovementAnimation`
 /// (`ScenePresenceAnimator.cs` 207 at Pin10), and Ferroan's animator does not
 /// read the overrides (the module's notes record the gap). `CopyAOPairsFrom`
-/// is not ported either: its readers are the teleport riders, and no
-/// Ferroan path copies overrides between presences yet.
+/// is not ported either: its readers are the teleport riders
+/// (`ScenePresence.CopyFrom`, 5407 at Pin10), and no Ferroan path copies
+/// overrides between presences yet — docs/found/Q476.md names the gap.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AnimationOverrides {
     entries: Vec<(String, Uuid)>,
