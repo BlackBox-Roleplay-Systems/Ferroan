@@ -1170,9 +1170,15 @@ mod tests {
         .await
         .expect("an unbounded retry would hang here");
         assert!(matches!(result, Err(GridError::Http(_))), "{result:?}");
-        serving.await.unwrap();
+        // Assert on the recorded requests before awaiting the server: a
+        // logout that stops early leaves the mock waiting for a connection
+        // that never comes, and awaiting it would hang the mutant instead of
+        // reddening it.
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 3, "the bound stops after three attempts");
+        drop(requests);
+        serving.abort();
+        let _ = serving.await;
         let report = ferroan_diag::render();
         assert!(
             report.contains(
