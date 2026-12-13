@@ -781,6 +781,25 @@ static class NpcOracle
     /// the Rust comparison reads the same value back.</summary>
     static readonly Vector3 MoveTargetPosition = new(150.25f, 120.5f, 30.75f);
 
+    /// <summary>The presence the pinned create seated, or a named failure.
+    /// `CreateNPC` refuses without seating at the cap (162-166), on an id that
+    /// already has a presence (170-176) or when the avatar constructor throws
+    /// (188-192), and a scenario that reads the seat back dereferences it. The
+    /// check names the scenario the way `Compare` names a differing line, so a
+    /// pin change that stops the seating fails as a named line rather than a
+    /// null dereference carrying no fixture line and no digest.</summary>
+    static ScenePresence SeatedPresence(Scene scene, UUID agentId, string scenario)
+    {
+        ScenePresence sp = scene.GetScenePresence(agentId);
+        if (sp == null)
+        {
+            throw new InvalidOperationException(
+                $"{scenario}: the scene holds no presence for {agentId}; "
+                + "the pinned create did not seat it");
+        }
+        return sp;
+    }
+
     /// <summary>A doubled scene with the shipped module and one created NPC:
     /// the world the move, sit and stand scenarios drive. The module is the
     /// Q627 `bare` section; the create is the chosen-id overload, so the
@@ -802,7 +821,7 @@ static class NpcOracle
             true,
             scene,
             new AvatarAppearance());
-        return (module, scene, agentId, scene.GetScenePresence(agentId));
+        return (module, scene, agentId, SeatedPresence(scene, agentId, "MoveSitScene"));
     }
 
     /// <summary>
@@ -892,7 +911,7 @@ static class NpcOracle
             var module = ShippedModule();
             var viewerId = UUID.Random();
             StandinViewer(scene, viewerId, out _);
-            var sp = scene.GetScenePresence(viewerId);
+            var sp = SeatedPresence(scene, viewerId, "move-viewer");
             bool returned = module.MoveToTarget(viewerId, scene, MoveTargetPosition, true, true, true);
             run.Flag("returned", returned);
             run.Num("move_calls", sp.MoveToTargetCalls);
@@ -940,8 +959,8 @@ static class NpcOracle
             module.CreateNPC(
                 "Second", "Npc", ScenarioPosition, secondId, UUID.Random(), "- NPC -", UUID.Random(),
                 true, scene, new AvatarAppearance());
-            var sp = scene.GetScenePresence(secondId);
-            var firstClient = scene.GetScenePresence(firstId).ControllingClient;
+            var sp = SeatedPresence(scene, secondId, "sit-npc");
+            var firstClient = SeatedPresence(scene, firstId, "sit-npc").ControllingClient;
             bool returned = module.Sit(secondId, partId, scene);
             run.Flag("returned", returned);
             run.Num("sit_calls", sp.SitCalls);
@@ -963,7 +982,7 @@ static class NpcOracle
             var module = ShippedModule();
             var viewerId = UUID.Random();
             StandinViewer(scene, viewerId, out _);
-            var sp = scene.GetScenePresence(viewerId);
+            var sp = SeatedPresence(scene, viewerId, "sit-viewer");
             bool returned = module.Sit(viewerId, UUID.Random(), scene);
             run.Flag("returned", returned);
             run.Num("sit_calls", sp.SitCalls);
@@ -996,7 +1015,7 @@ static class NpcOracle
             var module = ShippedModule();
             var viewerId = UUID.Random();
             StandinViewer(scene, viewerId, out _);
-            var sp = scene.GetScenePresence(viewerId);
+            var sp = SeatedPresence(scene, viewerId, "stand-viewer");
             bool returned = module.Stand(viewerId, scene);
             run.Flag("returned", returned);
             run.Num("stand_calls", sp.StandUpCalls);
