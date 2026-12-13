@@ -143,7 +143,7 @@ use crate::lane::{
     Lane, LaneClock, LaneCore, LaneFault, LaneMode, LanePark, LaneRegistration, LaneStats,
     parse_request,
 };
-use crate::ossl_gate::{CallContext, NoWorld, OsslError, OsslGate, ThreatLevel};
+use crate::ossl_gate::{CallContext, GateFacts, NoWorld, OsslError, OsslGate, ThreatLevel};
 use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
 use crate::runtime::SharedRuntime;
 use crate::scene::{SceneBridge, SceneOwner, SessionId, drive_context};
@@ -457,6 +457,9 @@ enum Command {
         /// The part, flags and engine layout the YEngine-only refusal names
         /// and reads when the compile refuses.
         routing: StartRouting,
+        /// The host and item facts the OSSL gate reads for this session's
+        /// gated calls (Q347). `None` drives with the nil host and no item.
+        facts: Option<GateFacts>,
         /// Runs on this worker with the record, after the start ran or was
         /// refused. A completion, not a reply channel (Q432c): the region
         /// frame answers its own request loop while the start runs, so a
@@ -1109,6 +1112,12 @@ struct RegionHeld {
     owner: Option<SceneOwner>,
     sink: RegionSink,
     state: RegionStart,
+    /// The host and item facts the OSSL gate reads for this session's gated
+    /// calls (Q347), set around every drive. `None` is a restored thread,
+    /// whose payload carries no facts: it drives with the nil host and no
+    /// item, which refuses the owner and creator grants those reads would
+    /// have answered.
+    facts: Option<GateFacts>,
     posted: PostedQueue,
     timer: TimerState,
 }
@@ -1452,7 +1461,7 @@ fn drive_held(
     // owner yet and runs without one.
     let continued = {
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
-        executor::region_continue(&mut held.session, clock, held.posted.front())
+        executor::region_continue(&mut held.session, clock, held.facts, held.posted.front())
     };
     match continued {
         Ok(mut state) => {
@@ -2546,6 +2555,48 @@ impl ScriptThread {
             run,
             sink,
             routing,
+            None,
+            Box::new(move |result| {
+                let _ = reply.send(result);
+            }),
+        )?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// [`Self::region_start`] with the OSSL gate facts (Q347).
+    ///
+    /// `facts` are the host and item the pin's gate reads for this session's
+    /// gated `os*` calls (`OsslGate.cs` 121): the prim's owner, its position
+    /// and the item's identity. The thread holds them for the session and
+    /// sets them around every drive; `None` — a caller that holds no facts —
+    /// drives with the nil host and no item, which refuses the owner and
+    /// creator grants those reads would have answered and leaves the threat
+    /// test and the `Allow_` lines standing. The region frame builds them
+    /// from the part and the item as it rezzes.
+    /// Q432c made the start itself asynchronous, so this synchronous form
+    /// rides the same completion and waits for it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn region_start_with(
+        &self,
+        item: Uuid,
+        asset: Uuid,
+        source: &[u8],
+        change: i32,
+        run: bool,
+        sink: RegionSink,
+        routing: StartRouting,
+        facts: Option<GateFacts>,
+    ) -> Result<RegionStart, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.region_start_async(
+            item,
+            asset,
+            source,
+            change,
+            run,
+            sink,
+            routing,
+            facts,
             Box::new(move |result| {
                 let _ = reply.send(result);
             }),
@@ -2562,6 +2613,10 @@ impl ScriptThread {
     /// a full command queue, a stopped thread) comes back as the `Err` of
     /// this call and `done` does not run; once the command is queued,
     /// `done` runs whichever way the start goes.
+    ///
+    /// `facts` are the OSSL gate's host and item facts for the session
+    /// (Q347), which the thread holds for every drive; `None` drives with
+    /// the nil host and no item, as [`Self::region_start`] does.
     #[allow(clippy::too_many_arguments)]
     pub fn region_start_async(
         &self,
@@ -2572,6 +2627,7 @@ impl ScriptThread {
         run: bool,
         sink: RegionSink,
         routing: StartRouting,
+        facts: Option<GateFacts>,
         done: Box<dyn FnOnce(Result<RegionStart, ScheduleError>) + Send>,
     ) -> Result<(), ScheduleError> {
         let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
@@ -2594,6 +2650,7 @@ impl ScriptThread {
             run,
             sink,
             routing,
+            facts,
             done,
         })?;
         // The send fails only once the receiver — which rides inside the
@@ -3463,6 +3520,7 @@ fn script_main(
                 run,
                 mut sink,
                 routing,
+                facts,
                 done,
             } => {
                 let result = match source.recv() {
@@ -3507,7 +3565,7 @@ fn script_main(
                                     SessionId::Item(item),
                                     Some(item),
                                 );
-                                executor::region_open(&source, change, run, clock)
+                                executor::region_open(&source, change, run, clock, facts)
                             };
                             match opened {
                                 Ok((mut session, mut state)) => {
@@ -3612,6 +3670,7 @@ fn script_main(
                                                 owner: Some(owner),
                                                 sink,
                                                 state: state.clone(),
+                                                facts,
                                                 posted,
                                                 timer,
                                             },
@@ -3774,6 +3833,11 @@ fn script_main(
                                             owner: None,
                                             sink,
                                             state: state.clone(),
+                                            // A restored thread carries no
+                                            // facts: its payload holds the
+                                            // engine state, not the prim's
+                                            // identity (Q347).
+                                            facts: None,
                                             posted: PostedQueue::new(),
                                             timer: TimerState::default(),
                                         },
@@ -4055,6 +4119,9 @@ fn script_main(
                 reply,
             } => {
                 note(&ran);
+                // The gate itself for the per-function checks the `os*` rows
+                // make (Q347), then the master switch's text for the
+                // shim's placeholders (Q418).
                 executor::set_ossl_gate_state(gate);
                 let verdicts: Vec<(&str, &str)> = named
                     .iter()
@@ -7395,7 +7462,8 @@ print(ll.UnescapeURL(\"%FF%41\"))
         };
         let open = |source: &[u8]| {
             let (session, state) =
-                executor::region_open(source, executor::CHANGED_REGION_START, true, clock).unwrap();
+                executor::region_open(source, executor::CHANGED_REGION_START, true, clock, None)
+                    .unwrap();
             assert!(state.sleep > 0.0, "the first drive did not sleep");
             (session, state)
         };
@@ -7421,6 +7489,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 owner: None,
                 sink: slow_sink,
                 state: slow_state,
+                facts: None,
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
             },
@@ -7435,6 +7504,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 owner: None,
                 sink,
                 state,
+                facts: None,
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
             },

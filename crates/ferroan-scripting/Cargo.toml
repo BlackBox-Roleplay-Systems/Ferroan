@@ -32,6 +32,7 @@ ferroan-config = { path = "../ferroan-config" }
 ferroan-diag = { path = "../ferroan-diag" }
 ferroan-format = { path = "../ferroan-format" }
 ferroan-protocol = { path = "../ferroan-protocol" }
+ferroan-regex = { path = "../ferroan-regex" }
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 # The IANA database behind `llGetWallclock`'s `GetWallclockTimeZone` (Q510):
 # the pin resolves the configured zone id with `TimeZoneInfo.FindSystemTimeZoneById`
