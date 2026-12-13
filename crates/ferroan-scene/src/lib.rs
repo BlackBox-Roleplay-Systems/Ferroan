@@ -85,6 +85,7 @@
 pub mod animation;
 pub mod avatars;
 mod bits;
+pub mod bot;
 pub mod buy;
 pub mod client_flags;
 pub mod coarse;
@@ -141,6 +142,7 @@ mod script_clock;
 pub mod set_appearance;
 mod settings;
 mod sim_stats;
+pub mod sit;
 mod sky;
 mod store;
 mod stored_scene;
