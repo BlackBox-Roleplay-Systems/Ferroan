@@ -30,6 +30,13 @@
 //!   alone moved the script;
 //! - each section hashes the document it was fed, and the state and running flag it records are
 //!   the ones that document carries;
+//! - each section's `item` and `asset` are the `UUID=` and `Asset=` attributes of the document
+//!   that section was fed, and the test compares the recorded pair against those attributes
+//!   directly rather than shape-checking them: a recording that swapped the pair, carried the
+//!   other section's item, or invented a uuid-shaped value would not match. The tool writes both
+//!   documents' attributes and both section heads from the same fixed UUID constants per run
+//!   (`RestoredQueue.cs` 181-184, written at 383-387 and recorded at 526 and 582), which is where
+//!   the four recorded values come from;
 //! - the queue each section carries is the document's: one `qevent` line per `<event>` element,
 //!   in the document's order, with that element's name, its `<Params>` count, its detect count
 //!   and which of the three detect shapes the document gave it; one `qparam` line per parameter;
@@ -87,7 +94,15 @@
 //!   A port that filled them from a scene query, or left them at zero, would answer a script's
 //!   `llDetectedTouch*` differently from the pin's;
 //! - the `state-entry` verdict `none`, the harness's own and not a measurement of the run, for the
-//!   reason the last bullet above gives.
+//!   reason the last bullet above gives;
+//! - the stopped section's `said-count` `0` and `dequeued` `0`, and the running section's `queue`
+//!   `0` — the tool's own verdicts and not measurements of a run, in the `state-entry` entry's
+//!   class: `RequireQueue(h.SaidOn.Count == 0, ...)` at `RestoredQueue.cs` 512,
+//!   `RequireQueue(instance.m_InstEHEvent == 0, ...)` at 521 and `RequireQueue(left.Count == 0,
+//!   ...)` at 575 each fail the generation unless the count is zero, and the recording's lines at
+//!   534, 531 and 588 write those counts after the requires held them at zero, so a recording can
+//!   only carry another value by hand edit. The stopped section's `queue` is not in this class: it
+//!   is the document's own event count, which the bullets above tie to the fixture.
 //!
 //! The reader is the pin's `processXstate`
 //! (`Source/OpenSim.Region.ScriptEngine.YEngine/XMRInstCtor.cs` 800-1147), reached through
@@ -147,6 +162,25 @@ fn is_uuid(text: &str) -> bool {
             8 | 13 | 18 | 23 => *byte == b'-',
             _ => byte.is_ascii_hexdigit(),
         })
+}
+
+/// The value of one double-quoted attribute of the document's `<State>` root line, which is where
+/// the tool writes the item's and the asset's UUIDs (`RestoredQueue.cs` 383-387, from the same
+/// fixed constants it records in the section head).
+fn state_attr(document: &str, name: &str) -> String {
+    let root = document
+        .lines()
+        .next()
+        .unwrap_or_else(|| panic!("the document has no first line"));
+    let needle = format!("{name}=\"");
+    let rest = root
+        .split_once(&needle)
+        .unwrap_or_else(|| panic!("the document's root line carries no {name} attribute"))
+        .1;
+    rest.split_once('"')
+        .unwrap_or_else(|| panic!("the {name} attribute of the document's root line is not closed"))
+        .0
+        .to_owned()
 }
 
 /// The fields a record line carries, in the order `restoredqueue.lsl` says them. A vector's text
@@ -553,6 +587,21 @@ fn the_restored_queue_recording_is_what_the_row_names() {
         assert!(
             is_uuid(section.value("asset")),
             "{} carries no asset",
+            section.name
+        );
+        // The recorded pair is the document's own, read from the attributes the tool wrote it
+        // from, so a recording that swapped the pair, carried the other section's item, or
+        // invented a uuid-shaped value would not match here.
+        assert_eq!(
+            section.value("item"),
+            state_attr(fixture, "UUID"),
+            "{} records an item that is not the UUID attribute of the document it was fed",
+            section.name
+        );
+        assert_eq!(
+            section.value("asset"),
+            state_attr(fixture, "Asset"),
+            "{} records an asset that is not the Asset attribute of the document it was fed",
             section.name
         );
         assert_eq!(section.value("requested"), REQUESTED_ENGINE);
