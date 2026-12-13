@@ -120,18 +120,21 @@ pub struct AvatarFull {
     pub local_id: u32,
     pub look: Arc<AvatarLook>,
     pub collision_plane: [f32; 4],
-    /// `OffsetPosition`: the region position of an avatar that does not sit.
+    /// `OffsetPosition`: the region position of an avatar that does not sit,
+    /// and the group-relative seat offset (`m_pos`) of one that does.
     pub position: [f32; 3],
     pub velocity: [f32; 3],
     /// `Rotation`, with X and Y already zeroed when the avatar neither flies
     /// nor sits on an object.
     pub rotation: [f32; 4],
+    /// `ParentID`: the linkset root's local id when the avatar sits on a prim,
+    /// else 0 (`CreateAvatarUpdateBlock` 7537-7541).
     /// `ParentPart.ParentGroup.LocalId`, the seat group's root local id
     /// (`LLClientView.cs` 7537–7541, `SceneObjectGroup.cs` 2026–2029: the
     /// group's local id is its root's), and zero when the avatar does not sit
     /// (`AddZeros(4)`). It is the local id of the part the avatar sits on's
     /// group root, not of the part itself: a child sit names the root.
-    pub parent_id: u32,
+    pub parent: u32,
 }
 
 /// One packet for one viewer, in queue order.
@@ -204,6 +207,10 @@ pub enum AvatarPacket {
     /// the damage door hand the presence's own viewer, as a `HealthMessage` on
     /// the task throttle (`LLClientView.cs` 3439–3445).
     Health(f32),
+    /// `SendSitResponse` (Q198a): the sit response the frame builds for a
+    /// viewer that asked to sit on a prim. `LLClientView.SendSitResponse`
+    /// (3498–3512) writes it on the task throttle.
+    SitResponse(ferroan_protocol::msgs::AvatarSitResponse),
     /// `SendBlueBoxMessage` (Q711): the money module's buy refusal, the
     /// message text from `UUID.Zero` and the empty name
     /// (`SampleMoneyModule.cs` 805, 811). The frame gates it on the buyer not

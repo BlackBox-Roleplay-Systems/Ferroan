@@ -296,12 +296,10 @@ struct Filter {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SitSeat {
     /// The part's uuid, `ParentPart.UUID` — what the already-sitting-here
-    /// check at 3586–3588 compares against the part the request names.
+    /// check at 3586–3588 compares against the part the request names, and
+    /// the occupancy key `AddSittingAvatar` writes and `RemoveSittingAvatar`
+    /// clears (5863–5875, 5892–5901) in the scene's claim table.
     pub part: Uuid,
-    /// `ParentID` (`part.LocalId`, 3924): the occupancy key `AddSittingAvatar`
-    /// wrote and `RemoveSittingAvatar` clears (5863–5875, 5892–5901), and what
-    /// `IsSatOnObject` tests non-zero.
-    pub local_id: u32,
     /// `ParentPart.ParentGroup.LocalId`: the seat group's root local id, the
     /// avatar block's `ParentID` field (`LLClientView.cs` 7537–7539,
     /// `SceneObjectGroup.cs` 2026–2029 — a group's local id is its root's).
@@ -359,6 +357,11 @@ pub(crate) struct Body {
     /// actor's size (3500–3501), and half of it plus 0.1 is the zero
     /// `StandOffset` stand adjustment (3386).
     sit_avatar_height: f32,
+    /// `ScenePresence.IsSatOnObject`: seated on a prim's sit target, so
+    /// `ParentID` is not zero and the physics actor is removed
+    /// (`RemoveFromPhysicalScene`, `SendSitResponse` 3519-3520). The tick, the
+    /// animator and a later `AgentUpdate` skip it as [`Self::seated`] does.
+    object_seat: bool,
     /// Away in another region. The record stays. The tick does not move it.
     child: bool,
     /// False until the arrival packet has sampled the pose. The tick does not
@@ -431,6 +434,7 @@ impl Body {
             sit: None,
             move_to: None,
             sit_avatar_height: SIT_AVATAR_HEIGHT,
+            object_seat: false,
             child: false,
             // Direct steps in tests have an actor. A login pose holds it.
             actor: true,
@@ -475,11 +479,12 @@ impl Body {
     /// What the animator reads now. The actor is the physics actor: none
     /// while sitting on the ground, away, or before the arrival.
     fn animator_inputs(&self, now_ms: u64) -> Inputs {
-        let actor = (!self.seated && !self.child && self.actor).then_some(Actor {
-            flying: self.motion.flying,
-            colliding: self.colliding,
-            velocity_z: self.physics_velocity[2],
-        });
+        let actor =
+            (!self.seated && !self.object_seat && !self.child && self.actor).then_some(Actor {
+                flying: self.motion.flying,
+                colliding: self.colliding,
+                velocity_z: self.physics_velocity[2],
+            });
         Inputs {
             sit_ground: self.motion.sit_ground,
             sitting_on_object: self.sit.is_some(),
@@ -559,19 +564,20 @@ impl Body {
     /// occupancy and the packets are the caller's, which holds the part the
     /// seat named.
     pub(crate) fn stand_up(&mut self) {
-        if self.seated {
+        if self.seated || self.object_seat {
             self.motion.flying = false;
             self.colliding = false;
         }
         self.motion.sit_ground = false;
         self.seated = false;
         self.sit = None;
+        self.object_seat = false;
         self.animator.stand_up();
     }
 
-    /// `IsSitting` (1020): on the ground or on an object.
+    /// `IsSitting` (`ScenePresence.cs` 1020): `SitGround || IsSatOnObject`.
     pub(crate) fn is_sitting(&self) -> bool {
-        self.motion.sit_ground || self.sit.is_some()
+        self.motion.sit_ground || self.sit.is_some() || self.object_seat
     }
 
     /// `IsSatOnObject` (1019): the seat the presence sits on, or `None`.
@@ -762,6 +768,19 @@ impl Body {
         self.motion.flying = flying;
     }
 
+    /// `IsSatOnObject`: seated on a prim's sit target. The frame sets this when
+    /// `HandleAgentSit` parents the avatar to a part and clears it on a stand,
+    /// a teleport or a removal.
+    pub(crate) fn set_object_seat(&mut self, seated: bool) {
+        self.object_seat = seated;
+    }
+
+    /// Whether the avatar sits on a prim, as `CreateAvatarUpdateBlock`'s
+    /// rotation rule reads (`!Flying && !IsSatOnObject`, 7438 and 7511).
+    pub(crate) fn sits_on_object(&self) -> bool {
+        self.object_seat
+    }
+
     /// The physics actor. A view child has none. A login hold also has none
     /// until arrival; that hold is not [`Self::child_agent`].
     pub(crate) fn has_actor(&self) -> bool {
@@ -818,7 +837,7 @@ impl Body {
     /// `ScenePresence.Flying`: true only with a physics actor that flies. A
     /// ground sit, a child, and a pose the arrival has not sampled have no actor.
     pub(crate) fn flying(&self) -> bool {
-        self.motion.flying && self.actor && !self.seated && !self.child
+        self.motion.flying && self.actor && !self.seated && !self.object_seat && !self.child
     }
 
     /// The returning `UpdateAgent`, as `CopyFrom` stores it, then the flying
@@ -935,7 +954,7 @@ impl Body {
         self.motion.control_flags = update.control_flags;
         pose.control_flags = update.control_flags;
 
-        if self.seated {
+        if self.seated || self.object_seat {
             return;
         }
 
@@ -1161,7 +1180,7 @@ impl Body {
         dt: f32,
         now_ms: u64,
     ) {
-        if self.seated || self.child || !self.actor {
+        if self.seated || self.object_seat || self.child || !self.actor {
             return;
         }
         let step = crate::walk::integrate(
@@ -2005,6 +2024,96 @@ mod tests {
         assert!(body.view().angular_velocity[2] > 0.0);
     }
 
+    /// Q198a: the object-seated body holds its state until it stands. The
+    /// frame's seat path sets `object_seat`, and two of the three guards the
+    /// README's "skips physics, movement and the animation walk" claim rests
+    /// on are `handle_movement`'s seated return and `step_physics`'s guard:
+    /// a walk command applied while seated changes neither the target
+    /// velocity nor the integrated position, and the body walks again after
+    /// `stand_up`. The third — `animator_inputs`' `!self.object_seat` term —
+    /// has its own test below.
+    #[test]
+    fn an_object_seated_body_holds_its_state_until_it_stands() {
+        let mut pose = login_pose();
+        let mut body = Body::new(&pose);
+        body.apply(&update(1_000, 1, CONTROL_AT_POS), &mut pose);
+        body.step_physics(
+            &mut pose,
+            21.0,
+            256.0,
+            256.0,
+            crate::frame::FRAME_TIME,
+            1_050,
+        );
+        let walked = pose.position[0];
+        assert!(walked > 128.0, "the baseline walk moves");
+        let held = body.view().target_velocity;
+        assert_ne!(held, [0.0, 0.0, 0.0], "the command set a velocity");
+
+        // Seated: a faster walk command changes nothing, and the tick holds.
+        body.set_object_seat(true);
+        body.apply(
+            &update(2_000, 2, CONTROL_AT_POS | CONTROL_FAST_AT),
+            &mut pose,
+        );
+        assert_eq!(
+            body.view().target_velocity,
+            held,
+            "the seated body takes no new command"
+        );
+        let frozen = pose.position;
+        body.step_physics(
+            &mut pose,
+            21.0,
+            256.0,
+            256.0,
+            crate::frame::FRAME_TIME,
+            2_050,
+        );
+        assert_eq!(pose.position, frozen, "the seated body does not integrate");
+
+        // Standing releases it: the tick walks the body again.
+        body.stand_up();
+        body.step_physics(
+            &mut pose,
+            21.0,
+            256.0,
+            256.0,
+            crate::frame::FRAME_TIME,
+            2_100,
+        );
+        assert!(
+            pose.position[0] > frozen[0],
+            "the standing body walks again"
+        );
+    }
+
+    /// Q198a: the object seat takes the arrived body out of the animation
+    /// walk — the README claim's third guard, `animator_inputs`'
+    /// `!self.object_seat` term. Without this test a mutant dropping that
+    /// term turns nothing red: the body above holds its velocity and position
+    /// through the seat without the animator ever being asked.
+    #[test]
+    fn the_object_seat_takes_the_body_out_of_the_animation_walk() {
+        let pose = login_pose();
+        let mut body = Body::new(&pose);
+        body.new_actor();
+        assert!(
+            body.animator_inputs(1_000).actor.is_some(),
+            "the arrived body hands the animator its actor"
+        );
+        body.set_object_seat(true);
+        assert!(
+            body.animator_inputs(1_000).actor.is_none(),
+            "the object-seated body hands the animator no actor"
+        );
+        body.stand_up();
+        assert!(
+            body.animator_inputs(1_000).actor.is_some(),
+            "the standing body hands its actor back"
+        );
+    }
+
     #[test]
     fn a_tick_uses_the_physics_velocity_and_the_stop_lands_after_that_move() {
         let mut pose = login_pose();
@@ -2468,7 +2577,6 @@ mod tests {
         body.physics_velocity = [2.0, 0.0, 0.0];
         body.set_sit(SitSeat {
             part: Uuid::from_u128(629),
-            local_id: 117,
             group_local_id: 117,
             offset: [0.0, 0.0, 0.0],
         });
