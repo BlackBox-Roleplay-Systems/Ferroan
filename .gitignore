@@ -79,3 +79,5 @@ tools/parcel-id-oracle/bin/
 tools/parcel-id-oracle/obj/
 tools/object-animation-oracle/bin/
 tools/object-animation-oracle/obj/
+tools/world-map-oracle/bin/
+tools/world-map-oracle/obj/
