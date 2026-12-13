@@ -18861,7 +18861,7 @@ mod tests {
     /// pin answers the alert, because the clicked child's own flag is false and
     /// the per-part skip in `FindNextAvailableSitTarget` does not replace the
     /// early return. The root carries a sit target of its own here, which does
-    /// not exempt the linkset — 3641-3643 returns false only for an *unflagged*
+    /// not exempt the linkset — 3643-3644 returns false only for an *unflagged*
     /// part's target.
     #[test]
     fn a_flagged_linkset_with_no_unflagged_sit_target_refuses_the_sit() {
@@ -18902,7 +18902,7 @@ mod tests {
     }
 
     /// Q198a: the exemption half of `ScriptedSitOnlyRefusesManualSit`
-    /// (3641-3643). An unflagged part's sit target returns false for the whole
+    /// (3643-3644). An unflagged part's sit target returns false for the whole
     /// linkset, so a flagged root does not refuse a sit on an unflagged child
     /// that has a target of its own. Without this case an implementation that
     /// only asks "is any part flagged" passes the test above.
@@ -18941,9 +18941,9 @@ mod tests {
 
     /// Q198a: the clicked part's own flag is the pin's first `||` operand
     /// (3579), and it refuses on its own. Here the linkset walk returns false —
-    /// the unflagged root has a sit target, so 3642 ends the walk — yet the
-    /// flagged child the viewer clicked still refuses. Without this case an
-    /// implementation that ports only the linkset half passes.
+    /// the unflagged root has a sit target, so 3643-3644 ends the walk — yet
+    /// the flagged child the viewer clicked still refuses. Without this case
+    /// an implementation that ports only the linkset half passes.
     #[test]
     fn the_clicked_parts_own_flag_refuses_when_the_linkset_walk_exempts() {
         // Root: unflagged, with a sit target, so the walk ends at it. Child:
