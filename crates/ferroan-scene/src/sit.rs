@@ -321,7 +321,12 @@ pub fn seat_pose(part: &ObjectPart, legacy: bool, avatar_height: f32) -> ([f32; 
         let x = 2.0 * (r[0] * r[2] + r[1] * r[3]);
         let y = 2.0 * (-r[0] * r[3] + r[1] * r[2]);
         let z = -r[0] * r[0] - r[1] * r[1] + r[2] * r[2] + r[3] * r[3];
-        let lift = avatar_height * 0.02638f32;
+        // 3895: `up * Appearance.AvatarHeight * 0.02638f`. The pin's own
+        // expression, with the height read through the same guard the engine
+        // seat uses (D210): a non-finite height would otherwise put a NaN into
+        // `new_pos`, and this offset is what the seated getter and the camera
+        // derive from.
+        let lift = seated_avatar_height(avatar_height) * 0.02638f32;
         new_pos = [
             part.sit_target_position[0] + x * lift + SIT_TARGET_ADJUSTMENT[0],
             part.sit_target_position[1] + y * lift + SIT_TARGET_ADJUSTMENT[1],
@@ -362,6 +367,30 @@ const AVATAR_BOX_ADJUST: f32 = 0.2;
 /// `AvatarAppearance.AVBOXMINZ` (48): the box Z floors at 1.2 (511-512).
 const AVATAR_BOX_MIN_Z: f32 = 1.2;
 
+/// The inbound appearance height both seat consumers read, with the pin's own
+/// default and D210's divergence applied once, so the engine seat and the
+/// explicit target's lift cannot disagree about a malformed float.
+///
+/// A zero height takes the 1.9 default because the pin takes it:
+/// `ScenePresence.AddToPhysicalScene` sets a zero stored `Appearance.AvatarHeight`
+/// to 1.9 (5540-5542) before the actor is made, and Ferroan's stand-in avatar
+/// carries no actor to take it for it. A height that is not finite also takes
+/// it, where the pin would carry a NaN into the position because both clamp
+/// comparisons at 499-503 are false for NaN (D210).
+///
+/// The same value reaches both seats: the engine branch through
+/// `PhysicsActor.Size.Z * 0.5` (3500-3501) and the explicit target's through
+/// `up * Appearance.AvatarHeight * 0.02638f` (3895). Guarding one and not the
+/// other left a non-finite height seating an explicit-target sit at a NaN
+/// position, which is the propagation D210 records the guard as preventing.
+fn seated_avatar_height(avatar_height: f32) -> f32 {
+    if avatar_height == 0.0 || !avatar_height.is_finite() {
+        DEFAULT_AVATAR_HEIGHT
+    } else {
+        avatar_height
+    }
+}
+
 /// The engine branch's seat height, `ScenePresence.SendSitResponse`'s
 /// `m_sitAvatarHeight = PhysicsActor.Size.Z * 0.5` (3500-3501), the Z the
 /// fallback adds to the sit point (3516).
@@ -383,11 +412,7 @@ const AVATAR_BOX_MIN_Z: f32 = 1.2;
 /// finite also takes it, where the pin would carry a NaN into the position
 /// because both clamp comparisons at 499-503 are false for NaN (D210).
 pub fn sit_seat_height(avatar_height: f32) -> f32 {
-    let height = if avatar_height == 0.0 || !avatar_height.is_finite() {
-        DEFAULT_AVATAR_HEIGHT
-    } else {
-        avatar_height
-    };
+    let height = seated_avatar_height(avatar_height);
     // 499-503: SetSize clamps the height to 0.1..32.
     let height = height.clamp(0.1, 32.0);
     // 506, 511-512: the box adds AVBOXAJUST and floors at AVBOXMINZ.
@@ -671,6 +696,37 @@ mod tests {
         root.sit_target_active = true;
         let (pos, _) = seat_pose(&root, false, 2.0);
         // up = (0, 0, 1), offset = 2.0 * 0.02638 = 0.05276.
+        assert!((pos[2] - (1.0 + 0.05276 + 0.4)).abs() < 1.0e-5);
+    }
+
+    /// The explicit target's lift reads the height through the same guard the
+    /// engine seat uses: 3895's `Appearance.AvatarHeight` against the
+    /// `PhysicsActor.Size.Z` chain at 3500-3501, and D210's reason for guarding
+    /// it — the offset returned here is what the seated getter and the camera
+    /// derive from, so a NaN in the height would be a NaN in both. A non-finite
+    /// height therefore seats at the 1.9 default's lift, 1.9 × 0.02638 =
+    /// 0.050122, and a zero height takes the same default the pin takes at
+    /// 5540-5542, so the two seats cannot disagree about either input.
+    #[test]
+    fn the_non_legacy_pose_guards_the_height_the_engine_seat_guards() {
+        let mut root = part(1);
+        root.sit_target_position = [0.0, 0.0, 1.0];
+        root.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        root.sit_target_active = true;
+        for height in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0] {
+            let (pos, _) = seat_pose(&root, false, height);
+            assert!(
+                pos.iter().all(|axis| axis.is_finite()),
+                "a {height} height seated the avatar at {pos:?}"
+            );
+            assert!(
+                (pos[2] - (1.0 + 1.9 * 0.02638 + 0.4)).abs() < 1.0e-5,
+                "a {height} height seated at {}, not the default's 1.450122",
+                pos[2]
+            );
+        }
+        // The guard leaves a finite height alone: 2.0 still lifts 0.05276.
+        let (pos, _) = seat_pose(&root, false, 2.0);
         assert!((pos[2] - (1.0 + 0.05276 + 0.4)).abs() < 1.0e-5);
     }
 
