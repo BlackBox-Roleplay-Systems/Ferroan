@@ -1361,6 +1361,12 @@ impl State {
                 // `UpdateCreateInventoryItemPacket`'s constructor sets both
                 // the reliable flag and zero coding, as the template says.
                 AvatarPacket::CreateUpdate(packet) => encode_payload(packet.as_ref())?,
+                // The walk's packets set `Header.Zerocoded` themselves
+                // (`LLClientView.cs` 2706 and 2748) and go out through
+                // `OutPacket` on the `Asset` category, reliable and
+                // zero-coded as the template marks 281. Ferroan's circuit
+                // carries them on the task outbox, the Q213 deviation.
+                AvatarPacket::BulkUpdate(packet) => encode_payload(packet.as_ref())?,
                 // `SendEconomyData` sets the reliable flag and the packet is
                 // zero-coded (`LLClientView.cs` 3062–3088), as the template
                 // says.
