@@ -54,6 +54,7 @@ field	RestitutionCombine	enum	Max
 field	ScaleCapsWithArea	bool	true
 field	SledContactFriction	f32	41200000	10
 field	SleepVelocityThreshold	f32	3F800000	1
+field	SleepVelocityThresholdSet	bool	true
 field	SpeculativeContactDistance	f32	3F000000	0.5
 field	TerrainFriction	f32	437F0000	255
 field	TerrainRestitution	f32	3F800000	1

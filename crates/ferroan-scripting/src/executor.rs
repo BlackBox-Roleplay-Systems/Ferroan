@@ -4233,7 +4233,7 @@ fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
 
 /// The argument block, mirroring `FerroanSceneArgs` in `executor.cpp`. The
 /// caps are the marker grammar's: at most four text slots (`s` and `k`
-/// between them, a key crossing as its text), four integers, two floats, two
+/// between them, a key crossing as its text), four integers, three floats, two
 /// vectors, two rotations and two lists, in call order within each kind. A
 /// list argument is the flat preorder the engine's own type numbers mark;
 /// the pointers it carries are the shim's for the duration of the call.
@@ -4244,7 +4244,7 @@ pub(crate) struct FerroanSceneArgs {
     pub text_count: c_int,
     pub ints: [c_int; 4],
     pub int_count: c_int,
-    pub floats: [f32; 2],
+    pub floats: [f32; 3],
     pub float_count: c_int,
     pub vectors: [[f32; 3]; 2],
     pub vector_count: c_int,
@@ -4319,6 +4319,12 @@ pub(crate) const SCENE_LIST: c_int = 7;
 pub(crate) const SCENE_THROW: c_int = 8;
 /// An internal error: the shim raises a Lua error with the text in `err`.
 pub(crate) const SCENE_INTERNAL: c_int = 9;
+/// The pin's throw: the script dies with the text in `err` as a kill — the
+/// gate's master-switch denial the OSSL scene arms raise. Unlike [`SCENE_THROW`],
+/// the shim marks the fault (`FaultKind::Unknown`) and this thread's kill
+/// marker before it raises, as the format kill does, so the engine keeps the
+/// text and the drive stops the script with it (Q530).
+pub(crate) const SCENE_KILL: c_int = 10;
 
 /// The list element kinds: the engine's own `LSLIType` numbers (llsl.h), so
 /// a list element crosses as the type the engine gave it.
@@ -6039,6 +6045,29 @@ fn format_gate_check() -> Result<(), String> {
         &caller,
         &crate::ossl_gate::NoWorld,
     ) {
+        Ok(()) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The master-switch test the `ossl` scene bindings run (Q530): the pin's
+/// bare `OsslCheck()` — `OsslGate.Check` (`OsslGate.cs` 115–119), the master
+/// switch alone, no per-function test — against the region's gate the command
+/// loop delivered (the `OSSL_GATE` thread-local above). The generator puts
+/// this in front of every `ossl`-table scene arm, where the pin puts it at
+/// the top of the body: a scene call has no Rust body of its own to run the
+/// test, and the frame answers on another thread with no session facts to
+/// test. `Err` carries the pin's thrown text, `(OWNER)` included; a denial
+/// dies as the pin's throw the tick catch stops the script with, the
+/// [`SCENE_KILL`] status the shim raises the text from as a kill. A thread
+/// that never received a gate runs with the switch on, as the pin's
+/// `OsslGate(null)` does.
+fn ossl_scene_gate_check() -> Result<(), String> {
+    let gate = OSSL_GATE.with(|slot| slot.borrow().clone());
+    let Some(gate) = gate else {
+        return Ok(());
+    };
+    match gate.check() {
         Ok(()) => Ok(()),
         Err(error) => Err(error.to_string()),
     }
@@ -8945,7 +8974,7 @@ seen = 1
             text_count: 0,
             ints: [0; 4],
             int_count: 0,
-            floats: [0.0; 2],
+            floats: [0.0; 3],
             float_count: 0,
             vectors: [[0.0; 3]; 2],
             vector_count: 0,
