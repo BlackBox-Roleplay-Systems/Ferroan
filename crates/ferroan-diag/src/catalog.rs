@@ -196,6 +196,11 @@ pub const OBJECT_MEDIA_WHITELIST_ENTRIES: &str = "region.object-media-whitelist-
 pub const REGION_CHILD_DESTINATIONS: &str = "region.child-destinations";
 pub const REGION_CHILD_NOTICES: &str = "region.child-notices";
 pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
+/// Transport attempts one serve-end Presence logout may make
+/// (`region.presence-logout`, Q269). Only a transport failure retries; a
+/// refused reply is the service's verdict and is returned without one. The
+/// report counts the attempts the exhausted logout spent.
+pub const REGION_PRESENCE_LOGOUT: &str = "region.presence-logout";
 pub const PROBE_SERVICE_ATTEMPT: &str = "probe.service-attempt";
 pub const REGION_PARCELS: &str = "region.parcels";
 pub const REGION_SPAWN_POINTS: &str = "region.spawn-points";
