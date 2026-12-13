@@ -5060,23 +5060,42 @@ impl StoredScene {
     /// cancel a delete. Returning to permanent drops a delete that has not
     /// been written, so a later save is not erased.
     fn note_temporary_storage(&self, parts: &[ObjectPart], edit: &crate::prim_flags::PrimFlagEdit) {
-        let crate::prim_flags::PrimFlagEdit::Flags {
-            temporary, extra, ..
-        } = edit
-        else {
-            return;
+        // The temporary state the storage dance reads: the flag packet's own
+        // bit, or — Q531's root path — the root part's current bit, the value
+        // `UpdatePartFlags` receives from `UpdateFlags(UsesPhysics,
+        // IsTemporary, ...)` (`SceneObjectGroup.cs` 3621-3625 at the pin).
+        // The dance is the pin's own on that path: `UpdatePartFlags`
+        // detaches from the backup and deletes from storage while
+        // `SetTemporary` stands, and attaches a part not backed up again
+        // otherwise (5394-5405), so the root's volume-detect write
+        // re-asserts its temporary state here as the flag packet's does. A
+        // child's volume-detect write runs the part's own `UpdatePrimFlags`
+        // and never reaches the group's dance (`SceneObjectPart.cs`
+        // 5972-5978), so it notes nothing.
+        let temporary = match *edit {
+            crate::prim_flags::PrimFlagEdit::Flags {
+                temporary, extra, ..
+            } => {
+                let ordinary = match extra {
+                    Some(extra) => extra.shape_type == crate::prim_flags::PHYS_INVALID,
+                    None => true,
+                };
+                if !ordinary {
+                    return;
+                }
+                temporary
+            }
+            crate::prim_flags::PrimFlagEdit::ScriptVolumeDetect { local_id, .. }
+                if parts.first().is_some_and(|root| root.local_id == local_id) =>
+            {
+                parts[0].flags & crate::prim_flags::TEMPORARY_ON_REZ != 0
+            }
+            _ => return,
         };
-        let ordinary = match extra {
-            Some(extra) => extra.shape_type == crate::prim_flags::PHYS_INVALID,
-            None => true,
-        };
-        if !ordinary {
-            return;
-        }
         let Some(uuid) = parts.first().map(|part| part.uuid) else {
             return;
         };
-        if *temporary {
+        if temporary {
             self.queue_storage_delete(uuid);
         } else {
             self.cancel_storage_delete(uuid);
@@ -7087,6 +7106,88 @@ mod backup_tests {
         let saved = scene.collect_backup(last + 150, &policy(), false, false, &mut || 0);
         assert_eq!(saved.batch.save.len(), 1);
         assert_eq!(saved.batch.save[0].parts[0].name, "two");
+    }
+
+    /// The pin's `UpdatePartFlags` runs its storage dance on every group
+    /// write — `SetTemporary` detaches from the backup and deletes from
+    /// storage, otherwise a part not backed up attaches again
+    /// (`SceneObjectGroup.cs` 5394-5405 at the pin) — and Q531's root
+    /// volume-detect write goes through that dance (`SceneObjectPart.cs`
+    /// 5972-5978: the root's `UpdatePrimFlags`, then `UpdateFlags` back
+    /// into the group). The arm re-asserts the root's temporary bit: a
+    /// temporary root whose delete has already been taken queues it again,
+    /// a non-temporary root queues nothing, and a child's write — the part's
+    /// own `UpdatePrimFlags`, never the group's dance — notes nothing.
+    #[test]
+    fn a_volume_detect_write_re_asserts_the_root_storage_state() {
+        // The temporary root: the flag packet queues its delete, a backup
+        // pass takes it, and the volume-detect write puts it back — the
+        // pin's DeleteFromStorage re-asserted on the group path.
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(32);
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: id,
+            use_physics: false,
+            temporary: true,
+            phantom: false,
+            extra: None,
+        });
+        assert_eq!(
+            scene.take_pending_deletes(),
+            vec![uuid::Uuid::from_u128(32)]
+        );
+        scene.apply_flag_edit(&PrimFlagEdit::ScriptVolumeDetect {
+            local_id: id,
+            set_volume: true,
+        });
+        assert_eq!(
+            scene.take_pending_deletes(),
+            vec![uuid::Uuid::from_u128(32)],
+            "the root's volume-detect write re-asserts its temporary delete"
+        );
+
+        // The non-temporary root: the write notes nothing to queue.
+        let mut plain = crate::xml::blank_part();
+        plain.uuid = uuid::Uuid::from_u128(33);
+        let scene = admit(vec![plain]);
+        let id = scene.groups[0].parts[0].local_id;
+        scene.apply_flag_edit(&PrimFlagEdit::ScriptVolumeDetect {
+            local_id: id,
+            set_volume: true,
+        });
+        assert!(scene.take_pending_deletes().is_empty());
+
+        // The child's write in a temporary linkset: the part's own
+        // `UpdatePrimFlags`, never the group's dance, so the root's delete
+        // state stands untouched — even with its queue drained.
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(34);
+        let mut child = crate::xml::blank_part();
+        child.uuid = uuid::Uuid::from_u128(35);
+        let scene = admit(vec![root, child]);
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics: false,
+            temporary: true,
+            phantom: false,
+            extra: None,
+        });
+        assert_eq!(
+            scene.take_pending_deletes(),
+            vec![uuid::Uuid::from_u128(34)]
+        );
+        scene.apply_flag_edit(&PrimFlagEdit::ScriptVolumeDetect {
+            local_id: child_id,
+            set_volume: true,
+        });
+        assert!(
+            scene.take_pending_deletes().is_empty(),
+            "a child's volume-detect write never reaches the group's storage dance"
+        );
     }
 }
 
