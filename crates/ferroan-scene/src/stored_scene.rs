@@ -9017,6 +9017,32 @@ mod animation_tests {
     }
 
     #[test]
+    fn an_emptied_set_reuses_its_slots_in_reverse_of_insertion_order() {
+        let mut set = AnimationSet::from_entries(&[anim(1, "a"), anim(2, "b"), anim(3, "c")]);
+        // The pin's `Dictionary` keeps its freed slots across an emptying and
+        // the next inserts take them most recently freed first, so two starts
+        // after a full stop enumerate in reverse of the order they were
+        // started. The histories measured on the runtime the pin ships on are
+        // in docs/found/Q477.md: H2 (insert four, remove all four, start two,
+        // the enumeration reversed) and H6 (insert two, remove both, start
+        // them again, reversed again). A `remove` that cleared `slots` and
+        // `free` once the last live slot went would answer the insertion pair
+        // here and leave every other test, both recordings and the committed
+        // probe histories passing, because nothing else in the tree starts
+        // after an emptying.
+        assert!(set.remove(Uuid::from_u128(1)));
+        assert!(set.remove(Uuid::from_u128(2)));
+        assert!(set.remove(Uuid::from_u128(3)));
+        assert!(set.plays_nothing());
+        assert!(set.add(anim(4, "d")));
+        assert!(set.add(anim(5, "e")));
+        // The free list is [0, 1, 2] with its head at 2, so d takes slot 2 and
+        // e slot 1, and the enumeration walks the slots in array order.
+        let live: Vec<&str> = set.entries().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(live, ["e", "d"]);
+    }
+
+    #[test]
     fn a_duplicate_id_is_refused_and_changes_nothing() {
         let mut set = AnimationSet::from_entries(&[anim(1, "a")]);
         assert!(!set.add(anim(1, "renamed")));
