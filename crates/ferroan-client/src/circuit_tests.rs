@@ -779,7 +779,8 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::EconomyDataRequest
             | SceneCall::MoneyBalance { .. }
             | SceneCall::RequestPayPrice { .. }
-            | SceneCall::ObjectDuplicate { .. } => Ok(SceneReply::Applied),
+            | SceneCall::ObjectDuplicate { .. }
+            | SceneCall::SetRegionInfo(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
@@ -4229,6 +4230,120 @@ async fn object_add_checks_the_session_and_a_rename_does_not() {
     assert!(matches!(seen[1], SceneCall::ObjectName(_)));
 }
 
+/// The 260 `setregioninfo` packet posts the nine converted arguments. A
+/// packet whose AgentData does not name this circuit is dropped before the
+/// handler (the pin's `NeedValidateIDs` check, `LLUDPServer.cs`
+/// 1327–1331), and another method name posts nothing:
+/// `HandleEstateOwnerMessage` (`LLClientView.cs` 11017–11042) switches on
+/// the decoded method name and only `setregioninfo` fires the event.
+#[tokio::test]
+async fn estate_owner_message_set_region_info_posts_converted_arguments() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"setregioninfo".to_vec();
+    for parameter in ["1", "yes", "0", "Y", "100", "1.5", "20", "true", "t"] {
+        message
+            .param_list
+            .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+    }
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Another method name posts nothing, ids and all.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.method_data.method = b"getinfo".to_vec();
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Fewer than nine blocks post nothing: the pin throws
+    // `IndexOutOfRangeException` and the job queue drops it.
+    message.method_data.method = b"setregioninfo".to_vec();
+    message.param_list.pop();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+    // The ninth block goes back and the packet posts.
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"t".to_vec(),
+        });
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), 1);
+    let SceneCall::SetRegionInfo(write) = &seen[0] else {
+        panic!("not a SetRegionInfo post");
+    };
+    assert!(write.block_terraform);
+    assert!(write.no_fly);
+    assert!(!write.allow_damage);
+    // "Y" converts true and the `!` at 11034 flips it; the handler flips
+    // it back into `AllowLandResell`.
+    assert!(!write.block_land_resell);
+    assert_eq!(write.max_agents, 100);
+    assert_eq!(write.object_bonus_factor, 1.5);
+    assert_eq!(write.mature_level, 20);
+    assert!(write.restrict_push_object);
+    assert!(write.allow_parcel_changes);
+}
+
 /// `ObjectSaleInfo` posts every block in packet order, and a packet whose
 /// AgentData does not name this circuit is dropped: the pin's
 /// `NeedValidateIDs` check (`LLUDPServer.cs` 1327–1331) runs on the packet's
@@ -5894,6 +6009,80 @@ async fn the_create_update_reply_rides_reliable_and_zero_coded() {
         state.unacked.len(),
         1,
         "the reliable packet waits for its ack"
+    );
+}
+
+/// `SendAgentAlertMessage` (Q181, `LLClientView.cs` 3232–3243): the feed arm
+/// encodes the alert onto the task outbox behind the kill that is already
+/// there — reliable and not zero-coded, like the chat seat's alert — and the
+/// body carries the receiving viewer's own agent id with the slashed,
+/// NUL-terminated text. The agent id is the frame test's owner: the region
+/// glue stamps the viewer and this arm carries it out.
+#[tokio::test]
+async fn an_agent_alert_leaves_the_task_outbox_reliable_behind_what_is_there() {
+    let source = Arc::new(BlockFeed::default());
+    let agent = Uuid::from_u128(0x6180);
+    {
+        let mut packets = source.packets.lock().unwrap();
+        for kill in crate::kill_packets(&[77]) {
+            packets.push(crate::AvatarPacket::Kill(kill));
+        }
+        packets.push(crate::AvatarPacket::AgentAlert(crate::agent_alert(
+            agent,
+            "Object was too complex to be made physical: (4 of 3 convex hulls)",
+            false,
+        )));
+    }
+    let mut state = State::new(
+        captured_config(),
+        ArrivalConfig {
+            updates: Some(crate::EntityFeed {
+                updates: source,
+                wake: Arc::new(Notify::new()),
+            }),
+            ..ArrivalConfig::default()
+        },
+    );
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    for _ in 0..20 {
+        state.maintain(&io).await.unwrap();
+        if io.sent.lock().unwrap().len() == 2 {
+            break;
+        }
+        state.advance_throttle(Duration::from_millis(200));
+    }
+    let sent = io.sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        parse_packet(&sent[0]).unwrap().id,
+        ferroan_protocol::msgs::KillObject::ID,
+        "the alert queues behind what is already on the task outbox"
+    );
+    let packet = parse_packet(&sent[1]).unwrap();
+    assert_eq!(packet.id, ferroan_protocol::msgs::AgentAlertMessage::ID);
+    assert!(
+        packet.reliable(),
+        "the arm does not clear the reliable flag"
+    );
+    assert_eq!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "`SendAgentAlertMessage` is not zero-coded"
+    );
+    let alert = packet
+        .decode::<ferroan_protocol::msgs::AgentAlertMessage>()
+        .unwrap();
+    assert_eq!(alert.agent_data.agent_id, agent);
+    assert!(!alert.alert_data.modal);
+    assert_eq!(
+        ferroan_protocol::field_str(&alert.alert_data.message),
+        "/Object was too complex to be made physical: (4 of 3 convex hulls)"
+    );
+    assert_eq!(
+        alert.alert_data.message.last(),
+        Some(&0),
+        "the field is NUL-terminated"
     );
 }
 
