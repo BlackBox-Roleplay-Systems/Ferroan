@@ -306,7 +306,7 @@ pub struct InventoryItem {
     /// them. Until then every loaded item carries the zero granter and the
     /// empty mask, and the gated calls answer the pin's fresh-item silence;
     /// the scene-call replay injects a grant the way the pin's own
-    /// `ApiCallRig.Grant` writes it (`AnimationAttachRulesTests.cs` 59-64).
+    /// `ApiCallRig.Grant` writes it (`ApiCallRig.cs` 59-64).
     pub perms_granter: Uuid,
     pub perms_mask: i32,
 }

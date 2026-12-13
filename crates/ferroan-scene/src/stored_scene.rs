@@ -86,7 +86,7 @@ const TEMPORARY_ON_REZ: u32 = 0x2000_0000; // PrimFlags.TemporaryOnRez
 const DESCRIPTION_LIMIT: usize = 127;
 /// `AssetType.LSLText`: the asset type a script's own inventory item carries,
 /// the one check the pin's `GetInventorySelf` makes on the item it finds
-/// (`TaskInventoryItem.Type`, `LSLSystemAPI.cs` 547 at Pin10 — Q476).
+/// (`TaskInventoryItem.Type`, `LSLSystemAPI.cs` 544 at Pin10 — Q476).
 const ASSET_TYPE_LSL_TEXT: i32 = 10;
 
 /// The grant one task-inventory row carries, as the pin's `GetInventorySelf`

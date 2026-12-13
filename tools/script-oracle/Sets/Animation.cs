@@ -404,8 +404,10 @@ internal static partial class Program
     /// <summary>
     /// The pin loader's own animation table first — every name
     /// <c>AnimsUUIDbyName</c> holds, in name order, with the id it answers —
-    /// then the six sections, one harness each: the same script under six
-    /// grant states of its own item. Every section rezzes into the placed
+    /// then the four inventory-type values the stored rows' columns carry,
+    /// read from the assembly the harness links — then the six sections, one
+    /// harness each: the same script under six grant states of its own item.
+    /// Every section rezzes into the placed
     /// part (the harness's RezScriptInto, TaskInventoryHelpers.AddScript plus
     /// the engine's OnRezScript through reflection), writes the grant on the
     /// rezzed item, pumps until the script said its last line and waits, and
@@ -430,6 +432,27 @@ internal static partial class Program
         Require(loaderTable.Count > 0, "the animation loader holds no table");
         foreach (var row in loaderTable.OrderBy(row => row.Key, StringComparer.Ordinal))
             Line(sb, "tbl " + row.Key + " " + row.Value);
+        // The four inventory-type values the replay writes onto its stored
+        // rows, read from the OpenMetaverse assembly the harness links:
+        // TaskInventoryItem declares the two columns (TaskInventoryItem.cs
+        // 105-106 at Pin10), the pin's own rig writes an animation item's
+        // from the enums (AnimationAttachRulesTests.cs 49-57: Type =
+        // (int)AssetType.Animation, InvType = (int)InventoryType.Animation),
+        // and the row's two gates read the Type column — InventoryAnimation
+        // and FindInventoryItem's (int)AssetType.Animation (LSLSystemAPI.cs
+        // 4724 and 4832) and GetInventorySelf's literal 10 (544), which
+        // AssetType.LSLText and InventoryType.LSL spell alike (SLUtil.cs 123
+        // pairs the two). The InvType columns ride along: Scene.Inventory.cs
+        // 384 and 724 gate a script item's InvType on (int)InventoryType.LSL
+        // — the rule shape the region-start fixture records — so a stored
+        // row that carried any other value would not be the row the pin ran. A
+        // constant mistranscribed on either side of the port writes a row
+        // the recorded answers do not match, instead of passing every
+        // section with a column nothing but the port itself reads.
+        Line(sb, "atype animation " + (int)OpenMetaverse.AssetType.Animation);
+        Line(sb, "atype lsltext " + (int)OpenMetaverse.AssetType.LSLText);
+        Line(sb, "itype animation " + (int)OpenMetaverse.InventoryType.Animation);
+        Line(sb, "itype lsl " + (int)OpenMetaverse.InventoryType.LSL);
         string script = AnimationScript;
         string scriptHash = Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script)));
 

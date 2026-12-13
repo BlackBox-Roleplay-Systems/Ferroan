@@ -43,6 +43,13 @@
 //! row through both public lookups, so a mistranscribed name or id fails
 //! even though the sections' runs resolve only a handful of built-ins.
 //!
+//! The head carries the four inventory-type values beside those rows —
+//! `atype animation`, `atype lsltext`, `itype animation` and `itype lsl`,
+//! read from the OpenMetaverse assembly the harness links — and the stored
+//! rows take every column but their ids from these values, so a gate
+//! constant mistranscribed on either side of the port writes a row the
+//! recorded answers do not match instead of passing every section.
+//!
 //! The rules the recording cannot carry are tested beside the replay: the
 //! child granter's silence and the root's answer once the flag drops, the
 //! gone part, the rezzed drive's null item and an item the part does not
@@ -71,18 +78,6 @@ const ANIM_SCRIPT_ITEM: u128 = 0x476_0011;
 /// The inventory animation's item id in the stored part — the replay's own,
 /// distinct from the asset id the recording carries.
 const ANIM_WAVE_ITEM: u128 = 0x476_0021;
-
-/// `AssetType.LSLText` — the pin's `GetInventorySelf` takes the script's own
-/// item only on `item.Type == 10` (`LSLSystemAPI.cs` 544 at Pin10), and the
-/// frame's grant lookup mirrors it, so the stored row carries the column a
-/// real rez writes.
-const ANIM_ASSET_TYPE_LSL: i32 = 10;
-
-/// `AssetType.Animation` and `InventoryType.Animation` — the wave item's two
-/// type columns as the pin's own rig writes them
-/// (`AnimationAttachRulesTests.cs` 47-56 at Pin10).
-const ANIM_ASSET_TYPE_ANIMATION: i32 = 20;
-const ANIM_INV_TYPE_ANIMATION: i32 = 19;
 
 /// An owner no stored part carries: the pin's null host.
 const ANIM_GONE_OWNER: u128 = 0x476_0099;
@@ -164,12 +159,17 @@ struct AnimSection {
 
 /// The recording and its script input, every tie checked: the digest over
 /// the recording, the pin, the engine, the script hash per section, the
-/// loader's table rows, and the shape — six sections in the order the oracle
-/// runs them, each with its say and shout counts, an empty queue, and the
-/// animator and override states the script's last acts leave.
+/// loader's table rows, the head's four inventory-type values, and the
+/// shape — six sections in the order the oracle runs them, each with its
+/// say and shout counts, an empty queue, and the animator and override
+/// states the script's last acts leave.
 struct AnimRecording {
     script: &'static str,
     table: Vec<(String, Uuid)>,
+    atype_animation: i32,
+    atype_lsl_text: i32,
+    itype_animation: i32,
+    itype_lsl: i32,
     sections: Vec<AnimSection>,
 }
 
@@ -195,6 +195,10 @@ fn anim_recording() -> AnimRecording {
 
     let mut sections: Vec<AnimSection> = Vec::new();
     let mut table: Vec<(String, Uuid)> = Vec::new();
+    let mut atype_animation: Option<i32> = None;
+    let mut atype_lsl_text: Option<i32> = None;
+    let mut itype_animation: Option<i32> = None;
+    let mut itype_lsl: Option<i32> = None;
     for line in text.lines() {
         let mut words = line.split(' ');
         match words.next() {
@@ -213,6 +217,49 @@ fn anim_recording() -> AnimRecording {
                 let animation = anim_uuid(&mut words, "a tbl line");
                 assert!(words.next().is_none(), "a tbl line has extra words");
                 table.push((name.to_owned(), animation));
+            }
+            Some(prefix @ ("atype" | "itype")) => {
+                let kind = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an {prefix} line has no enum name"));
+                let value = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an {prefix} line has no value"));
+                let value: i32 = value.parse().unwrap_or_else(|error| {
+                    panic!("an {prefix} value is not a number: {value}: {error}")
+                });
+                assert!(words.next().is_none(), "an {prefix} line has extra words");
+                match (prefix, kind) {
+                    ("atype", "animation") => {
+                        assert!(
+                            atype_animation.is_none(),
+                            "the recording holds two atype animation lines"
+                        );
+                        atype_animation = Some(value);
+                    }
+                    ("atype", "lsltext") => {
+                        assert!(
+                            atype_lsl_text.is_none(),
+                            "the recording holds two atype lsltext lines"
+                        );
+                        atype_lsl_text = Some(value);
+                    }
+                    ("itype", "animation") => {
+                        assert!(
+                            itype_animation.is_none(),
+                            "the recording holds two itype animation lines"
+                        );
+                        itype_animation = Some(value);
+                    }
+                    ("itype", "lsl") => {
+                        assert!(
+                            itype_lsl.is_none(),
+                            "the recording holds two itype lsl lines"
+                        );
+                        itype_lsl = Some(value);
+                    }
+                    (_, other) => panic!("the recording holds an unknown {prefix} {other}"),
+                }
             }
             Some("section") => {
                 let name = words
@@ -439,13 +486,17 @@ fn anim_recording() -> AnimRecording {
     AnimRecording {
         script,
         table,
+        atype_animation: atype_animation.expect("the recording carries no atype animation line"),
+        atype_lsl_text: atype_lsl_text.expect("the recording carries no atype lsltext line"),
+        itype_animation: itype_animation.expect("the recording carries no itype animation line"),
+        itype_lsl: itype_lsl.expect("the recording carries no itype lsl line"),
         sections,
     }
 }
 
 /// The section the parse is filling: every line but `pin` and the head's
-/// `tbl` rows belongs to the section above it, and any other line before a
-/// section fails the test.
+/// `tbl` and type rows belongs to the section above it, and any other line
+/// before a section fails the test.
 fn current_anim_section(sections: &mut [AnimSection]) -> &mut AnimSection {
     sections
         .last_mut()
@@ -455,14 +506,17 @@ fn current_anim_section(sections: &mut [AnimSection]) -> &mut AnimSection {
 /// One stored part for the replay: the recorded part under the recorded
 /// uuid, holding the script item under the replay's own id with the
 /// section's recorded grant, and the inventory animation under the recorded
-/// asset and name.
-fn anim_part(section: &AnimSection) -> ObjectPart {
+/// asset and name. Every type column takes the recording's head value — the
+/// two the gates compare and the two the pin's rig writes beside them — and
+/// the ids are the replay's own because the recording carries none (the
+/// pin's rez posts random item ids); nothing else here restates a pin value.
+fn anim_part(section: &AnimSection, recording: &AnimRecording) -> ObjectPart {
     let mut part = crate::xml::blank_part();
     part.uuid = section.part;
     let mut script = crate::xml::blank_item(1);
     script.item_id = Uuid::from_u128(ANIM_SCRIPT_ITEM);
-    script.inv_type = INV_TYPE_LSL;
-    script.asset_type = ANIM_ASSET_TYPE_LSL;
+    script.inv_type = recording.itype_lsl;
+    script.asset_type = recording.atype_lsl_text;
     script.running = true;
     script.perms_granter = section.grant_granter;
     script.perms_mask = section.grant_mask;
@@ -471,8 +525,8 @@ fn anim_part(section: &AnimSection) -> ObjectPart {
     wave.item_id = Uuid::from_u128(ANIM_WAVE_ITEM);
     wave.asset_id = section.wave_asset;
     wave.name = section.wave_name.clone();
-    wave.inv_type = ANIM_INV_TYPE_ANIMATION;
-    wave.asset_type = ANIM_ASSET_TYPE_ANIMATION;
+    wave.inv_type = recording.itype_animation;
+    wave.asset_type = recording.atype_animation;
     part.items.push(wave);
     part
 }
@@ -566,7 +620,7 @@ fn assert_anim_says(what: &str, got: &[HostSay], recorded: &[Vec<u8>]) {
 /// animator entries and overrides the run left read back through the frame.
 fn run_anim_section(recording: &AnimRecording, name: &str) {
     let section = recording.section(name);
-    let frame = anim_frame(vec![anim_part(section)]);
+    let frame = anim_frame(vec![anim_part(section, recording)]);
     login(&frame, section.granter, pose_at(section.granter_at));
     reuse(&frame, section.granter);
     let (says, notes) = start_anim_script(&frame, section.part, recording.script);
@@ -727,7 +781,7 @@ fn gated_call(func: i32, part: Uuid, item: Option<Uuid>, texts: Vec<Vec<u8>>) ->
 fn a_child_granter_answers_the_pins_silence() {
     let recording = anim_recording();
     let section = recording.section("granted");
-    let frame = anim_frame(vec![anim_part(section)]);
+    let frame = anim_frame(vec![anim_part(section, &recording)]);
     login(&frame, section.granter, pose_at(section.granter_at));
     reuse(&frame, section.granter);
     let item = Uuid::from_u128(ANIM_SCRIPT_ITEM);
@@ -917,7 +971,7 @@ fn a_child_granter_answers_the_pins_silence() {
 fn a_gone_part_a_null_item_and_a_zero_granter_answer_the_pins_silence() {
     let recording = anim_recording();
     let trigger = recording.section("trigger");
-    let frame = anim_frame(vec![anim_part(trigger)]);
+    let frame = anim_frame(vec![anim_part(trigger, &recording)]);
     login(&frame, trigger.granter, pose_at(trigger.granter_at));
     reuse(&frame, trigger.granter);
     let item = Uuid::from_u128(ANIM_SCRIPT_ITEM);
@@ -1051,7 +1105,7 @@ fn a_gone_part_a_null_item_and_a_zero_granter_answer_the_pins_silence() {
     // The zero granter under the trigger bit: the granter-zero check comes
     // first at the pin, so the mask alone plays nothing.
     let masked = recording.section("mask-no-granter");
-    let frame = anim_frame(vec![anim_part(masked)]);
+    let frame = anim_frame(vec![anim_part(masked, &recording)]);
     login(&frame, masked.granter, pose_at(masked.granter_at));
     reuse(&frame, masked.granter);
     assert_eq!(
@@ -1104,13 +1158,13 @@ fn the_name_orders_follow_the_pins_resolutions() {
     // override set both pass their gates and the orders below are the only
     // thing the answers turn on.
     let section = recording.section("granted");
-    let mut part = anim_part(section);
+    let mut part = anim_part(section, &recording);
     let mut decoy = crate::xml::blank_item(1);
     decoy.item_id = Uuid::from_u128(ANIM_DECOY_ITEM);
     decoy.asset_id = Uuid::from_u128(ANIM_DECOY_ASSET);
     decoy.name = "DANCE1".to_owned();
-    decoy.inv_type = ANIM_INV_TYPE_ANIMATION;
-    decoy.asset_type = ANIM_ASSET_TYPE_ANIMATION;
+    decoy.inv_type = recording.itype_animation;
+    decoy.asset_type = recording.atype_animation;
     part.items.push(decoy);
     let frame = anim_frame(vec![part]);
     login(&frame, section.granter, pose_at(section.granter_at));
@@ -1218,7 +1272,7 @@ fn the_name_orders_follow_the_pins_resolutions() {
 fn a_scripted_start_reaches_the_viewer_as_an_avatar_animation_pack() {
     let recording = anim_recording();
     let section = recording.section("trigger");
-    let frame = anim_frame(vec![anim_part(section)]);
+    let frame = anim_frame(vec![anim_part(section, &recording)]);
     let (_, feed, _) = attach(&frame, section.granter);
     login(&frame, section.granter, pose_at(section.granter_at));
     reuse(&frame, section.granter);

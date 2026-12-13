@@ -134,6 +134,10 @@ tbl WINK_HOLLYWOOD c0c4030f-c02b-49de-24ba-2331f43fe41c
 tbl YES_HAPPY b8c8b2a3-9008-1771-3bfc-90924955ab2d
 tbl YES_HEAD 15dd911d-be82-2856-26db-27659b142875
 tbl YOGA_FLOAT 42ecd00b-9947-a97c-400a-bbc9174c7aeb
+atype animation 20
+atype lsltext 10
+itype animation 19
+itype lsl 10
 section fresh
 engine InWorldz.Phlox
 script 297de947ef136befae131157997d0faee9e93d86068fc90f2deac2bbcb573526
