@@ -293,11 +293,14 @@ pub enum RanEvent {
     Timer,
     /// A posted listen event ran to completion.
     Listen,
+    /// A posted `remote_data` event ran to completion (Q443): the module's
+    /// drained inbound request or send answer, or the open's own channel.
+    RemoteData,
 }
 
 impl RanEvent {
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these five). The codes
+    /// (the drive's own completion list only carries these six). The codes
     /// are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
@@ -306,6 +309,7 @@ impl RanEvent {
             3 => Some(Self::Changed),
             4 => Some(Self::Timer),
             5 => Some(Self::Listen),
+            6 => Some(Self::RemoteData),
             _ => None,
         }
     }
@@ -319,6 +323,7 @@ impl fmt::Display for RanEvent {
             Self::Changed => "CHANGED",
             Self::Timer => "TIMER",
             Self::Listen => "LISTEN",
+            Self::RemoteData => "REMOTE_DATA",
         })
     }
 }
@@ -811,7 +816,7 @@ fn read_start(
     report_truncation(trunc_says, trunc_bytes, trunc_observed);
     let mut ran = Vec::with_capacity(ran_codes.len());
     for &code in ran_codes {
-        // The shim writes only the five codes it has; a code outside them is
+        // The shim writes only the six codes it has; a code outside them is
         // the boundary's own bound being crossed, and the event is skipped
         // rather than guessed.
         if let Some(event) = RanEvent::from_code(code) {
@@ -1154,9 +1159,9 @@ pub(crate) fn region_continue(
     let mut lane_parked = 0i32;
     let mut err = [0u8; 512];
     // The posted head: the front of the session's queue, handed to the drive
-    // to deliver. The listen payload stays in the queue for the call's
-    // duration; the shim reads it only while the engine sets up the handler's
-    // arguments.
+    // to deliver. The listen and remote_data payloads stay in the queue for
+    // the call's duration; the shim reads them only while the engine sets up
+    // the handler's arguments.
     let (
         head_kind,
         head_channel,
@@ -1165,6 +1170,14 @@ pub(crate) fn region_continue(
         head_key,
         head_message,
         head_message_len,
+        head_rd_type,
+        head_rd_channel,
+        head_rd_channel_len,
+        head_rd_message,
+        head_rd_message_len,
+        head_rd_idata,
+        head_rd_sdata,
+        head_rd_sdata_len,
     );
     match head {
         Some(crate::events::PostRef::Listen(listen)) => {
@@ -1175,6 +1188,14 @@ pub(crate) fn region_continue(
             head_key = listen.key.as_ptr();
             head_message = listen.message.as_ptr();
             head_message_len = listen.message.len();
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
         }
         Some(crate::events::PostRef::Timer) => {
             head_kind = 1;
@@ -1184,6 +1205,31 @@ pub(crate) fn region_continue(
             head_key = core::ptr::null();
             head_message = core::ptr::null();
             head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+        }
+        Some(crate::events::PostRef::RemoteData(remote)) => {
+            head_kind = 3;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = remote.kind;
+            head_rd_channel = remote.channel.as_ptr();
+            head_rd_channel_len = remote.channel.len();
+            head_rd_message = remote.message_id.as_ptr();
+            head_rd_message_len = remote.message_id.len();
+            head_rd_idata = remote.idata;
+            head_rd_sdata = remote.sdata.as_ptr();
+            head_rd_sdata_len = remote.sdata.len();
         }
         None => {
             head_kind = 0;
@@ -1193,6 +1239,14 @@ pub(crate) fn region_continue(
             head_key = core::ptr::null();
             head_message = core::ptr::null();
             head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
         }
     }
     // SAFETY:
@@ -1210,8 +1264,9 @@ pub(crate) fn region_continue(
     // Bounds: `says.len()` is `SAYS_BUFFER`, the
     // record cap the shim packs into. `err.len()` is the capacity the shim
     // writes. The head's lengths are at the caps the shim refuses a longer
-    // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES`), checked when the
-    // event was posted. `ran_codes` is the ran-event array,
+    // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
+    // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443),
+    // checked when the event was posted. `ran_codes` is the ran-event array,
     // and its length crosses the boundary as the fill capacity
     // (`ran_count`), the way `says_cap` and `err_cap` do.
     let code = unsafe {
@@ -1226,6 +1281,14 @@ pub(crate) fn region_continue(
             head_key,
             head_message,
             head_message_len,
+            head_rd_type,
+            head_rd_channel,
+            head_rd_channel_len,
+            head_rd_message,
+            head_rd_message_len,
+            head_rd_idata,
+            head_rd_sdata,
+            head_rd_sdata_len,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -3337,6 +3400,14 @@ unsafe extern "C" {
         head_key: *const u8,
         head_message: *const u8,
         head_message_len: usize,
+        head_rd_type: i32,
+        head_rd_channel: *const u8,
+        head_rd_channel_len: usize,
+        head_rd_message: *const u8,
+        head_rd_message_len: usize,
+        head_rd_idata: i32,
+        head_rd_sdata: *const u8,
+        head_rd_sdata_len: usize,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,
@@ -4117,6 +4188,11 @@ fn scene_arm(
     match bridge.call(SceneCall {
         func,
         owner,
+        // The calling script's item UUID rides the thread's drive context
+        // (Q443): the arm runs inside the context the drive installed, so
+        // the read is the context's own, and the generated arm's shape is
+        // the one Q432c shipped.
+        item: crate::scene::current_scene_item(),
         args: decoded,
     }) {
         SceneAnswer::Value(value) if value.expect() == expect => Ok(value),
@@ -4359,6 +4435,16 @@ fn encode_scene_result(
 /// [`ferroan_scene_free_result`] after its push copied the bytes.
 fn write_scene_text(bytes: Vec<u8>, result: *mut FerroanSceneResult, status: c_int) -> c_int {
     let mut block = std::mem::ManuallyDrop::new(bytes);
+    if block.is_empty() {
+        // The empty answer still owns a real allocation: the shim hands the
+        // block's pointer and length to the engine's push untouched, and
+        // the free rebuilds a Vec from the recorded pointer, so an empty
+        // Vec's dangling pointer must not cross either boundary. One
+        // reserved byte is the whole difference; the length stays 0, and
+        // the pin's empty-text answers (the send pre-check's refusal,
+        // 15522) ride it.
+        block.reserve(1);
+    }
     // SAFETY: the caller passes a writable result slot for a text-status
     // return, and frees the block with `ferroan_scene_free_result` using
     // the pointer, length and capacity written here. The call runs on the
