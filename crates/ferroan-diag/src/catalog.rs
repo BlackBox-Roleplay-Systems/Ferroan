@@ -400,6 +400,7 @@ pub const XMLRPC_CHANNELS: &str = "xmlrpc.channels";
 pub const XMLRPC_PENDING: &str = "xmlrpc.pending";
 pub const XMLRPC_OUTBOUND: &str = "xmlrpc.outbound";
 pub const SCRIPT_CHUNK_BYTES: &str = "script.chunk-bytes";
+pub const SCRIPT_STAT_DIGITS: &str = "script.stat-digits";
 pub const SCRIPT_THREAD_MAILBOX: &str = "script.thread-mailbox";
 pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
 pub const SCRIPT_SLEEP_HEAP: &str = "script.sleep-heap";
