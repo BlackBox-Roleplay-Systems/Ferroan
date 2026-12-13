@@ -813,8 +813,8 @@ pub fn assemble(inputs: &ReplyInputs<'_>, now: DateTime<Utc>) -> ReplySections {
         // The pin's `foreach` over a null list throws, and 326–333 logs the
         // warning and continues, leaving both lists at the empty ones the
         // parameterless constructor made (228, 230). The pin's second argument
-        // is the exception, which Ferroan has no object for; the cause is the
-        // null list itself.
+        // is the caught exception, whose text is host- and runtime-local;
+        // Ferroan names the cause instead. TB347 records the divergence.
         None => tracing::warn!(
             "[LLLOGIN SERVICE]: Error processing inventory skeleton of agent {} - the folder list is null",
             inputs.agent_id
