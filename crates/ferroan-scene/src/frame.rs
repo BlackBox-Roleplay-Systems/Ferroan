@@ -5542,13 +5542,21 @@ fn answer(
         }
         #[cfg(test)]
         Request::PartFlagRead { local_id, reply } => {
+            // The readback answers the bit the pin's getter masks
+            // (SceneObjectPart.cs 310-317: `primFlagVolumeDetect =
+            // (uint)PrimFlags.JointLP2P`, and the read is the mask alone),
+            // not the loose `volume_on` predicate beside it: production's
+            // `set_volume_detect` writes the field and the bit together, so
+            // every reachable state answers the same under both, and a write
+            // that set one and not the other reads wrong here instead of
+            // hiding behind the predicate (the self-review's finding).
             let flags = scene
                 .objects
                 .script_part(local_id)
                 .map(|part| PartFlagState {
                     physics: part.flags & crate::prim_flags::PHYSICS != 0,
                     phantom: part.flags & crate::prim_flags::PHANTOM != 0,
-                    volume_detect: crate::prim_flags::volume_on(&part),
+                    volume_detect: part.flags & crate::prim_flags::VOLUME_DETECT != 0,
                 });
             let _ = reply.send(flags);
         }

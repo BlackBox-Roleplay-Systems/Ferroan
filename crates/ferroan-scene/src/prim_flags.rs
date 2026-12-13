@@ -711,6 +711,9 @@ mod tests {
         update_prim_flags(&mut part, false, false, false, true);
         assert_ne!(part.flags & PHANTOM, 0);
         assert!(part.volume_detect);
+        // The pin's getter reads only the JointLP2P bit (SceneObjectPart.cs
+        // 310-317), so the set side answers the bit beside the field.
+        assert_ne!(part.flags & VOLUME_DETECT, 0);
         update_prim_flags(&mut part, false, false, true, false);
         assert_eq!(part.flags & (PHANTOM | VOLUME_DETECT), 0);
         assert!(!part.volume_detect);
@@ -752,7 +755,14 @@ mod tests {
         assert_eq!(effect.updated, vec![1]);
         assert_eq!(effect.root, 1);
         assert!(effect.full && effect.stored);
+        // The pin reads the JointLP2P bit and nothing else
+        // (SceneObjectPart.cs 310-317), so the write's observable is the bit
+        // beside the field: a write that set one and not the other would
+        // leave the viewer's and the OAR's read wrong while the loose
+        // `volume_on` predicate still agreed — the self-review's finding,
+        // fixed here and in the frame's test readback.
         assert!(parts[0].volume_detect && parts[0].flags & PHANTOM != 0);
+        assert_ne!(parts[0].flags & VOLUME_DETECT, 0);
 
         // The all-four-flags-standing write: nothing changes, nothing is
         // scheduled, the CRC does not advance.
@@ -761,6 +771,8 @@ mod tests {
         assert_eq!(steps, vec![0, 0]);
         assert!(effect.updated.is_empty());
         assert!(!effect.full && !effect.stored);
+        // The no-op re-assert leaves the bit standing, and the field with it.
+        assert!(parts[0].volume_detect && parts[0].flags & VOLUME_DETECT != 0);
     }
 
     #[test]
