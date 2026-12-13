@@ -51,9 +51,10 @@
 //! check, the archive walk ([`load`]), and the loaded event's log lines.
 //! [`load_iar`] runs the walk alone, as `InventoryArchiveReadRequest` does
 //! without a module, and [`open_load_path`] resolves the command's load path
-//! as `ArchiveHelpers.GetStream` does: a local file, an `http`/`https` fetch
-//! under the `iar.fetch-bytes` cap, and the bare-path shapes through the
-//! .NET `Uri` rules the recorded sources pin. The inventory service and the
+//! as `ArchiveHelpers.GetStream` does: a local file and an `http`/`https`
+//! fetch each under their own byte cap — `iar.local-file-bytes` and
+//! `iar.fetch-bytes` — and the bare-path shapes through the .NET `Uri` rules
+//! the recorded sources pin. The inventory service and the
 //! account and authentication services arrive as [`IarInventory`] and
 //! [`IarAccounts`]; the report carries [`IarReport::loaded_nodes`] for the
 //! viewer push.
@@ -96,7 +97,10 @@ pub use console::{DEFAULT_LOAD_PATH, LoadIarCommand, LoadIarParse, USAGE, parse_
 pub use push::{
     FolderContents, IarFolderContents, PushFolder, PushItem, folder_packets, item_event,
 };
-pub use source::{FetchError, FetchReply, IarFetch, MAX_FETCH_BYTES, SourceError, open_load_path};
+pub use source::{
+    FetchError, FetchReply, IarFetch, MAX_FETCH_BYTES, MAX_LOCAL_FILE_BYTES, SourceError,
+    open_load_path,
+};
 
 use md5::{Digest, Md5};
 use uuid::Uuid;

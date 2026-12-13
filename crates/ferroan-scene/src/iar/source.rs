@@ -53,16 +53,25 @@
 //! is read, and the body streams to the caller. Any other scheme is
 //! `Unsupported URI scheme ({path})`.
 //!
-//! Two bounds are Ferroan's, where the pin has none. The fetched body is
-//! charged against [`MAX_FETCH_BYTES`] (`iar.fetch-bytes` in
-//! `docs/LIMITS.md`): the pin's legacy client caps a buffered response at
-//! 250 MiB but streams this one unbounded, and a fetched archive is kept
-//! whole before the walk reads it. The fetch itself arrives as an
-//! [`IarFetch`] the caller supplies, so the scene crate keeps no HTTP client;
-//! the region's implementation streams under the ceiling, and `open_load_path`
-//! charges the body it keeps once more at the consumption point, so an
-//! implementation that materialises an over-ceiling body cannot hand it to
-//! the walk. Either refusal reports here, once, from the mapped error.
+//! Two bounds are Ferroan's, where the pin has none, and every body
+//! `open_load_path` keeps is charged against one of them before the walk
+//! reads it. The fetched body is charged against [`MAX_FETCH_BYTES`]
+//! (`iar.fetch-bytes` in `docs/LIMITS.md`): the pin's legacy client caps a
+//! buffered response at 250 MiB but streams this one unbounded, and a fetched
+//! archive is kept whole before the walk reads it. The fetch itself arrives as
+//! an [`IarFetch`] the caller supplies, so the scene crate keeps no HTTP
+//! client; the region's implementation streams under the ceiling, and
+//! `open_load_path` charges the body it keeps once more at the consumption
+//! point, so an implementation that materialises an over-ceiling body cannot
+//! hand it to the walk. The two local reads — the `File.Exists` branch and the
+//! `file` scheme's `FileStream` — are charged against
+//! [`MAX_LOCAL_FILE_BYTES`] (`iar.local-file-bytes`): the pin streams a local
+//! archive of any length and caps it nowhere, while Ferroan keeps it whole
+//! before the tar walk's own `iar.member-bytes` cap ever sees a byte, so its
+//! length is read from the file's metadata and refused before any byte is
+//! read, and the read itself is bounded too for a file whose metadata
+//! under-states what it reads. Both refusals report here, once, from the mapped
+//! error.
 //!
 //! The fetcher's transport failures carry Ferroan's text: the pin's ride on
 //! its socket layer's exception, which no port reproduces. Everything with
@@ -70,12 +79,21 @@
 //! `FileNotFoundException`, the status and empty-file messages — is the
 //! pin's word for word, as the oracle fixture records it.
 
-use ferroan_diag::{IAR_FETCH_BYTES, Kind, refuse};
+use std::io::Read as _;
+
+use ferroan_diag::{IAR_FETCH_BYTES, IAR_LOCAL_FILE_BYTES, Kind, refuse};
 
 /// `WebUtil.GetLegacyHttpClient`'s `MaxResponseContentBufferSize = 250 * 1024
 /// * 1024`: the bytes one fetched archive may keep. One row in
 /// `docs/LIMITS.md` (`iar.fetch-bytes`).
 pub const MAX_FETCH_BYTES: u64 = 250 * 1024 * 1024;
+
+/// The bytes one local file an IAR load path names may keep. The same 250 MiB
+/// as [`MAX_FETCH_BYTES`], under its own id: the pin's client buffer size has
+/// nothing to do with a `FileStream`, so the two bounds are reported separately
+/// and a local archive is no smaller than a fetched one. One row in
+/// `docs/LIMITS.md` (`iar.local-file-bytes`).
+pub const MAX_LOCAL_FILE_BYTES: u64 = 250 * 1024 * 1024;
 
 /// The raw GET behind `ArchiveHelpers.URIFetch` → `WebUtil.OpenHttpStream`.
 ///
@@ -134,9 +152,9 @@ pub enum FetchError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SourceError {
     /// `new Uri` threw `UriFormatException`: `Cannot find file {0}` on the
-    /// raw argument (ArchiveHelpers 84-89).
+    /// raw argument (ArchiveHelpers 93-98).
     CannotFindFile { path: String },
-    /// `Unsupported URI scheme ({0})` on the raw argument (ArchiveHelpers 80).
+    /// `Unsupported URI scheme ({0})` on the raw argument (ArchiveHelpers 87).
     UnsupportedScheme { path: String },
     /// The `file` target does not exist and its parent directory does: the
     /// pin's `FileStream` throws `FileNotFoundException`, whose text names
@@ -170,6 +188,19 @@ pub enum SourceError {
     /// the pin has no counterpart to. Reported through ferroan-diag under
     /// `iar.fetch-bytes` before the load sees it.
     FetchTooLarge,
+    /// A local file passed [`MAX_LOCAL_FILE_BYTES`]: Ferroan's refusal, which
+    /// the pin has no counterpart to — `GetStream` hands the walk a
+    /// `FileStream` over a local archive of any length (ArchiveHelpers
+    /// 71-74, 81-82), and the walk reads it member by member. Ferroan keeps
+    /// the whole body, so the length is charged first. Reported through
+    /// ferroan-diag under `iar.local-file-bytes` before any byte is retained.
+    ///
+    /// `bytes` is the count that breached: the file's declared length when the
+    /// length check refused, or one more than the ceiling when the read's own
+    /// count did. The two differ, and carrying the count is what tells them
+    /// apart — a file whose metadata under-states its read reports the ceiling
+    /// plus one, and a file the length check caught reports its own length.
+    LocalFileTooLarge { bytes: u64 },
 }
 
 impl SourceError {
@@ -196,8 +227,59 @@ impl SourceError {
             SourceError::FetchTooLarge => {
                 format!("archive fetch refused past {MAX_FETCH_BYTES} bytes")
             }
+            SourceError::LocalFileTooLarge { bytes } => {
+                format!(
+                    "archive load path refused at {bytes} bytes, past the {MAX_LOCAL_FILE_BYTES} ceiling"
+                )
+            }
         }
     }
+}
+
+/// Read a local file an IAR load path named, under `max_bytes`.
+///
+/// The pin streams this file — `File.Exists`'s `FileStream` at ArchiveHelpers
+/// 71-74, and the `file` scheme's at 81-82 — and caps its length nowhere,
+/// because the gzip decode below reads it member by member. Ferroan keeps the
+/// whole body before the walk starts, so the length is charged first, from the
+/// file's own metadata, and a file past the ceiling is refused before a single
+/// byte is read.
+///
+/// The declared length is not the whole bound. A regular file whose metadata
+/// under-states what it reads — a `/proc` file reports a zero length, and one
+/// being written grows between the metadata call and the read — is stopped by
+/// the read itself, which takes at most one byte past the ceiling so the
+/// refusal's observed count is that one byte past it, the convention
+/// `inventory.rows`'s readout uses.
+fn read_local_file(path: &str, max_bytes: u64) -> Result<Vec<u8>, SourceError> {
+    let declared = std::fs::metadata(path)
+        .map_err(|error| SourceError::Read(error.to_string()))?
+        .len();
+    if declared > max_bytes {
+        refuse(IAR_LOCAL_FILE_BYTES, Kind::Hard, max_bytes, declared, "iar");
+        return Err(SourceError::LocalFileTooLarge { bytes: declared });
+    }
+    let file = std::fs::File::open(path).map_err(|error| SourceError::Read(error.to_string()))?;
+    read_at_most(file, max_bytes)
+}
+
+/// Read `source` to its end, stopping one byte past `max_bytes` so a body that
+/// under-states its length is refused rather than kept whole. The refusal
+/// carries the count the read reached, which is that one byte past the
+/// ceiling.
+fn read_at_most(mut source: impl std::io::Read, max_bytes: u64) -> Result<Vec<u8>, SourceError> {
+    let mut kept = Vec::new();
+    source
+        .by_ref()
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut kept)
+        .map_err(|error| SourceError::Read(error.to_string()))?;
+    let read = kept.len() as u64;
+    if read > max_bytes {
+        refuse(IAR_LOCAL_FILE_BYTES, Kind::Hard, max_bytes, read, "iar");
+        return Err(SourceError::LocalFileTooLarge { bytes: read });
+    }
+    Ok(kept)
 }
 
 /// `ArchiveHelpers.GetStream`: the load path resolved to its bytes. The
@@ -207,13 +289,16 @@ impl SourceError {
 ///
 /// `fetch` answers the `http` and `https` schemes; every other resolution is
 /// the filesystem's. The bytes the fetch keeps are charged against
-/// [`MAX_FETCH_BYTES`], and a refusal reports through ferroan-diag under
-/// `iar.fetch-bytes` before the error surfaces.
+/// [`MAX_FETCH_BYTES`] and the bytes a local file keeps against
+/// [`MAX_LOCAL_FILE_BYTES`], and either refusal reports through ferroan-diag
+/// — under `iar.fetch-bytes` or `iar.local-file-bytes` — before the error
+/// surfaces. The local charge is on the file's length, so an over-ceiling
+/// archive is refused before it is read at all.
 pub fn open_load_path(path: &str, fetch: &mut impl IarFetch) -> Result<Vec<u8>, SourceError> {
     // `File.Exists(path)` on the raw text: an existing file wins over any
     // URI reading of the same text (ArchiveHelpers 71-74).
     if std::path::Path::new(path).is_file() {
-        return std::fs::read(path).map_err(|error| SourceError::Read(error.to_string()));
+        return read_local_file(path, MAX_LOCAL_FILE_BYTES);
     }
     // `new Uri(path)`, whose `UriFormatException` becomes the pin's
     // "Cannot find file" on the raw argument (84-89). The constructor
@@ -229,11 +314,12 @@ pub fn open_load_path(path: &str, fetch: &mut impl IarFetch) -> Result<Vec<u8>, 
     };
     match uri.scheme.as_str() {
         "file" => {
-            // `new FileStream(uri.AbsolutePath, ...)`: the escaped path, any
-            // host dropped (87). The pin's stream tells the absent file from
+            // `new FileStream(uri.AbsolutePath, ...)` (82): the escaped path,
+            // any host dropped. The pin's stream tells the absent file from
             // the absent directory: with the target's parent in place it
             // throws `FileNotFoundException` naming the target, and with a
-            // parent missing it throws `DirectoryNotFoundException`.
+            // parent missing it throws `DirectoryNotFoundException`. The body
+            // is charged against the local ceiling like the branch above.
             let target = uri.file_path.clone().unwrap_or_default();
             if !std::path::Path::new(&target).is_file() {
                 let parent = std::path::Path::new(&target)
@@ -244,7 +330,7 @@ pub fn open_load_path(path: &str, fetch: &mut impl IarFetch) -> Result<Vec<u8>, 
                 }
                 return Err(SourceError::DirectoryNotFound { path: target });
             }
-            std::fs::read(&target).map_err(|error| SourceError::Read(error.to_string()))
+            read_local_file(&target, MAX_LOCAL_FILE_BYTES)
         }
         "http" | "https" => {
             // `URIFetch` → `WebUtil.OpenHttpStream(uri)`: the request line
@@ -847,5 +933,240 @@ mod tests {
             vec!["http://127.0.0.1:1/a%20b%09c%01.iar".to_owned()],
             "the request target carries the escaped path"
         );
+    }
+    /// A scratch directory for the local-read tests, removed on the way out.
+    /// A failing assertion still cleans up: the guard's `Drop` runs on the
+    /// unwind, and the directory is this test's own under the temp root.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("ferroan-iar-local-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir)
+                .unwrap_or_else(|error| panic!("cannot create {}: {error}", dir.display()));
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The count of `iar.local-file-bytes` refusals. The caller holds
+    /// [`crate::parcels::limits_lock`] for the whole test: the counter is
+    /// process-global and several of these tests refuse through it, so a
+    /// before/after pair read without the lock across the refusal would race
+    /// its sibling. This reader does not lock, so holding the guard here would
+    /// deadlock.
+    fn local_refusals() -> u64 {
+        crate::parcels::limit_hits(ferroan_diag::IAR_LOCAL_FILE_BYTES, "refuse")
+    }
+
+    /// A file whose declared length is `length` and which holds no blocks:
+    /// `set_len` extends a sparse file on this host, so the ceiling cases cost
+    /// no disk and — which is the point — no byte of one is ever read, because
+    /// the refusal answers on the length before the file is opened.
+    fn sparse_file(dir: &std::path::Path, name: &str, length: u64) -> String {
+        let path = dir.join(name);
+        let file = std::fs::File::create(&path)
+            .unwrap_or_else(|error| panic!("cannot create {}: {error}", path.display()));
+        file.set_len(length)
+            .unwrap_or_else(|error| panic!("cannot size {}: {error}", path.display()));
+        drop(file);
+        let declared = std::fs::metadata(&path)
+            .unwrap_or_else(|error| panic!("cannot stat {}: {error}", path.display()))
+            .len();
+        assert_eq!(
+            declared,
+            length,
+            "{} does not declare {length} bytes",
+            path.display()
+        );
+        path.to_str().expect("the temp path is UTF-8").to_owned()
+    }
+
+    /// The FIX's case: a load path naming a local file past the ceiling is
+    /// refused on its length, before a byte is read, and the refusal reports
+    /// `iar.local-file-bytes` once. The pin streams the same file with no cap
+    /// (`ArchiveHelpers.cs` 71–74), so this is Ferroan's bound and not the
+    /// pin's behavior.
+    #[test]
+    fn a_local_file_past_the_ceiling_is_refused_on_its_length() {
+        let _lock = crate::parcels::limits_lock();
+        let scratch = Scratch::new("oversized");
+        let path = sparse_file(&scratch.0, "huge.iar", MAX_LOCAL_FILE_BYTES + 1);
+        let before = local_refusals();
+        let error = open_load_path(&path, &mut ok_fetch()).unwrap_err();
+        assert_eq!(
+            error,
+            SourceError::LocalFileTooLarge {
+                bytes: MAX_LOCAL_FILE_BYTES + 1
+            },
+            "the refusal carries the file's own length"
+        );
+        assert_eq!(
+            error.message(),
+            "archive load path refused at 262144001 bytes, past the 262144000 ceiling",
+            "the refusal names the count and the ceiling"
+        );
+        assert_eq!(
+            local_refusals(),
+            before + 1,
+            "the refusal reports `iar.local-file-bytes` once"
+        );
+    }
+
+    /// The same ceiling on the `file` scheme's branch (ArchiveHelpers 82),
+    /// which is a separate `FileStream` in the pin and a separate read in the
+    /// port: charging only the `File.Exists` branch would leave this one
+    /// unbounded.
+    #[test]
+    fn a_file_scheme_target_past_the_ceiling_is_refused_on_its_length() {
+        let _lock = crate::parcels::limits_lock();
+        let scratch = Scratch::new("oversized-file-uri");
+        let path = sparse_file(&scratch.0, "huge.iar", MAX_LOCAL_FILE_BYTES + 1);
+        let before = local_refusals();
+        let error = open_load_path(&format!("file://{path}"), &mut ok_fetch()).unwrap_err();
+        assert_eq!(
+            error,
+            SourceError::LocalFileTooLarge {
+                bytes: MAX_LOCAL_FILE_BYTES + 1
+            },
+            "the `file` branch carries the target's own length"
+        );
+        assert_eq!(
+            local_refusals(),
+            before + 1,
+            "the `file` branch reports the same id once"
+        );
+    }
+
+    /// The two helpers against a small ceiling, which is how the mechanism is
+    /// tested without a 250 MiB file: the length check refuses before the
+    /// open, a file at the ceiling is kept rather than refused — the bound is
+    /// `>`, and an off-by-one that refused the ceiling itself would break an
+    /// archive weighing exactly the cap — and a file under it is read whole.
+    #[test]
+    fn the_local_read_helper_refuses_past_its_ceiling_and_keeps_what_is_under() {
+        let _lock = crate::parcels::limits_lock();
+        let scratch = Scratch::new("helper");
+        let before = local_refusals();
+
+        let big = scratch.0.join("big.iar");
+        std::fs::write(&big, vec![0u8; 64]).unwrap();
+        let text = big.to_str().expect("the temp path is UTF-8").to_owned();
+        // The count is 64, the file's declared length, and not 9, the ceiling
+        // plus one: the two refusals carry different numbers, so this is what
+        // pins that the length check answered *before* the read. Drop the
+        // metadata check and the read bound still refuses — the outcome is the
+        // same — but it refuses at 9, having read a byte it was told not to.
+        assert_eq!(
+            read_local_file(&text, 8).unwrap_err(),
+            SourceError::LocalFileTooLarge { bytes: 64 },
+            "the length check refuses on the declared length, before the read"
+        );
+        assert_eq!(
+            local_refusals(),
+            before + 1,
+            "a file past the ceiling reports the id once"
+        );
+
+        // Exactly at the ceiling: kept, not refused.
+        let exact = scratch.0.join("exact.iar");
+        std::fs::write(&exact, vec![0u8; 8]).unwrap();
+        let text = exact.to_str().expect("the temp path is UTF-8").to_owned();
+        assert_eq!(
+            read_local_file(&text, 8).unwrap().len(),
+            8,
+            "a file at the ceiling is kept whole"
+        );
+        assert_eq!(
+            local_refusals(),
+            before + 1,
+            "the ceiling itself is not a refusal"
+        );
+
+        // Under the ceiling.
+        let small = scratch.0.join("small.iar");
+        std::fs::write(&small, b"iar").unwrap();
+        let text = small.to_str().expect("the temp path is UTF-8").to_owned();
+        assert_eq!(read_local_file(&text, 8).unwrap(), b"iar");
+        assert_eq!(
+            local_refusals(),
+            before + 1,
+            "an under-ceiling file is kept"
+        );
+    }
+
+    /// The bound on the read itself, not only on the declared length: a source
+    /// that under-states what it reads — a `/proc` regular file reports a zero
+    /// length, and a file being written grows between the metadata call and
+    /// the read — is stopped one byte past the ceiling instead of being kept
+    /// whole. A `Cursor` stands in for that source, so the case needs no
+    /// filesystem and no platform, and it fails when the read stops honouring
+    /// its ceiling.
+    #[test]
+    fn a_source_that_under_states_its_length_is_stopped_at_the_ceiling() {
+        let _lock = crate::parcels::limits_lock();
+        let before = local_refusals();
+        let error = read_at_most(std::io::Cursor::new(vec![0u8; 64]), 8).unwrap_err();
+        assert_eq!(
+            error,
+            SourceError::LocalFileTooLarge { bytes: 9 },
+            "the read stops one byte past the ceiling"
+        );
+        assert_eq!(
+            local_refusals(),
+            before + 1,
+            "the read's own count reports the same id"
+        );
+        // Exactly at the ceiling is kept, so the stop is one byte past and not
+        // the ceiling itself.
+        let kept = read_at_most(std::io::Cursor::new(vec![0u8; 8]), 8).unwrap();
+        assert_eq!(kept.len(), 8);
+        assert_eq!(
+            local_refusals(),
+            before + 1,
+            "the ceiling itself is not a refusal"
+        );
+    }
+
+    /// The ceilings the two production calls pass, read out of
+    /// `docs/LIMITS.md` for both ids: an edit that moves a constant off the row
+    /// the refusal reports fails here, in either direction, and so does a row
+    /// whose value no longer matches the code that enforces it.
+    #[test]
+    fn the_local_ceiling_constants_match_their_rows() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/LIMITS.md");
+        let text =
+            std::fs::read_to_string(path).unwrap_or_else(|error| panic!("read {path}: {error}"));
+        for (id, constant) in [
+            (ferroan_diag::IAR_LOCAL_FILE_BYTES, MAX_LOCAL_FILE_BYTES),
+            (ferroan_diag::IAR_FETCH_BYTES, MAX_FETCH_BYTES),
+        ] {
+            let row = text
+                .lines()
+                .find(|line| line.starts_with(&format!("| `{id}`")))
+                .unwrap_or_else(|| panic!("docs/LIMITS.md has no {id} row"));
+            let value = row
+                .split('|')
+                .nth(2)
+                .unwrap_or_default()
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .replace(',', "");
+            let parsed = value.parse::<u64>().unwrap_or_else(|error| {
+                panic!("the {id} row's value {value:?} is not a number: {error}")
+            });
+            assert_eq!(
+                parsed, constant,
+                "the {id} row and the constant that enforces it disagree"
+            );
+        }
     }
 }
