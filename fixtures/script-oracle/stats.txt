@@ -1,0 +1,39 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+script ad9b34f873dc39b54cc369560001d3616ef29a71277b945b2145c53059900e6f
+verdict stat.range 3.000000
+verdict stat.min 1.000000
+verdict stat.max 4.000000
+verdict stat.mean 2.300000
+verdict stat.median 2.000000
+verdict stat.stddev 1.204159
+verdict stat.sum 11.500000
+verdict stat.sumsquares 32.250000
+verdict stat.numcount 5.000000
+verdict stat.geomean 2.047673
+verdict stat.harmonic 1.818182
+verdict stat.unknown 0.000000
+verdict stat.stddevone 0.000000
+verdict stat.geoneg NaN
+verdict stat.stringthree 2.000000
+verdict stat.thousands 1000.000000
+verdict stat.unparsable 2.000000
+verdict key.sum 4.000000
+verdict sort.zero.min 3.141593
+verdict sort.zero.range -3.141593
+verdict sort.zero.median -3.141593
+verdict sort.neg.median -3.141593
+verdict sort.neg.max 3.141593
+verdict sort.nan.min NaN
+verdict sort.nan.max 3.000000
+verdict sort.nan.median 2.000000
+verdict sort.big.min 1.000000
+verdict sort.big.range 19.000000
+verdict sort.big.median 10.500000
+verdict sort.big.max 20.000000
+verdict sort.mixed.min NaN
+verdict sort.mixed.median 6.500000
+verdict sort.mixed.max 19.000000
+verdict sort.zeros.min -3.141593
+verdict rand.nondiv int 5 same
+verdict rand.div int 6 perm
