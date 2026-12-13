@@ -14,8 +14,8 @@
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and
-// register_scene site in executor.cpp, where FerroanSceneArgs, pure_int,
-// scene_arenas_drain and scene_invoke sit above. build.rs scans this directory
+// register_scene site in executor.cpp, where FerroanSceneArgs, pure_int and
+// scene_invoke sit above. build.rs scans this directory
 // and generates the enum, the registration and the Rust dispatch from the
 // marker below, so no shared file lists this binding, and a scene binding's
 // row edits no shared Rust file at all: the answer is the frame's handler.
@@ -24,8 +24,6 @@
 
 int ll_get_link_sit_flags(lua_State *L) {
     FerroanSceneArgs args{};
-    // The registry's per-call clear (D181's closing guard).
-    scene_arenas_drain();
     args.ints[0] = pure_int(L, 1);
     args.int_count = 1;
     return scene_invoke(L, FERROAN_SCENE_GET_LINK_SIT_FLAGS, args);

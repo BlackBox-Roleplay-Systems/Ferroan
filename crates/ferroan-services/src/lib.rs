@@ -39,6 +39,7 @@ pub mod inventory;
 pub mod library;
 pub mod login;
 pub mod mutelist;
+pub mod offlineim;
 pub mod presence;
 pub mod profiles;
 pub mod regions;
@@ -61,10 +62,11 @@ pub use experience::ExperienceHttp;
 pub use friends::FriendsHttp;
 pub use grid::GridHttp;
 pub use griduser::GridUserHttp;
-pub use groups::{GroupData, GroupsHttp, GroupsStore};
+pub use groups::{GroupData, GroupsHttp, GroupsStore, MysqlGroupsStore};
 pub use inventory::{InventoryError, InventoryHttp};
 pub use login::{LoginError, LoginHttp, LoginSetup};
 pub use mutelist::MuteListHttp;
+pub use offlineim::{OfflineImError, OfflineImHttp};
 pub use presence::PresenceHttp;
 
 pub use asset::{

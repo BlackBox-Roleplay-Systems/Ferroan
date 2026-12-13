@@ -12,16 +12,16 @@
 // call (D39): the handler in crates/ferroan-scene/src/frame.rs resolves the
 // link number against the stored scene and runs those rules per part.
 //
-// The list is one of the first a scene binding carries (Q432c shipped the walk
-// ahead of its first runtime test): the trampoline's arena is the registered
-// heap vector D181's closing guard names — drained before every raise the shim
-// controls and cleared at this entry, dropped on the success path below.
+// The list rides the per-call arena registry Q505 settled (D181's Notes, and
+// the walk Q432c shipped ahead of its first runtime test): the trampoline's
+// arena is the registered heap `SceneArena` — drained before every raise the
+// shim controls and cleared at this entry, freed on the success path below.
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and
 // register_scene site in executor.cpp, where FerroanSceneArgs, pure_int,
-// scene_list, scene_arena_new, scene_arenas_drain, scene_arena_drop and
-// scene_invoke sit above. build.rs scans this directory and generates the
+// scene_list, SceneArena, scene_arena_new, scene_arena_drain,
+// scene_arena_free and scene_invoke sit above. build.rs scans this directory and generates the
 // enum, the registration and the Rust dispatch from the marker below, so no
 // shared file lists this binding, and a scene binding's row edits no shared
 // Rust file at all: the answer is the frame's handler.
@@ -29,16 +29,17 @@
 // ferroan-binding id=50605 name=LINK_PARTICLE_SYSTEM args=il result=void lsl=LinkParticleSystem cfn=ll_link_particle_system tables=ll scene=write
 
 int ll_link_particle_system(lua_State *L) {
+    // The registry's per-call clear (D181's Notes): a previous list call's
+    // engine-reader raise may have left an arena for this entry to free.
+    scene_arena_drain();
     FerroanSceneArgs args{};
-    // The registry's per-call clear (D181's closing guard).
-    scene_arenas_drain();
     args.ints[0] = pure_int(L, 1);
     args.int_count = 1;
-    std::vector<FerroanSceneElement> *arena = scene_arena_new();
-    scene_list(L, 2, args, 0, arena);
+    SceneArena *arena = scene_arena_new();
+    scene_list(L, 2, args, 0, *arena);
     int32_t status = scene_invoke(L, FERROAN_SCENE_LINK_PARTICLE_SYSTEM, args);
     // The success path: the frame has answered and the Rust side has read the
     // block, so the arena goes now, and the count reads back to its baseline.
-    scene_arena_drop(arena);
+    scene_arena_free(arena);
     return status;
 }

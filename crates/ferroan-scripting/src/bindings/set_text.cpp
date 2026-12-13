@@ -17,7 +17,7 @@
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and
 // register_scene site in executor.cpp, where FerroanSceneArgs, pure_string,
-// scene_vector, scene_float, scene_arenas_drain and scene_invoke sit above.
+// scene_vector, scene_float and scene_invoke sit above.
 // build.rs scans this directory and generates the enum, the registration and
 // the Rust dispatch from the marker below, so no shared file lists this
 // binding, and a scene binding's row edits no shared Rust file at all: the
@@ -27,10 +27,6 @@
 
 int ll_set_text(lua_State *L) {
     FerroanSceneArgs args{};
-    // The registry's per-call clear (D181's closing guard): a previous
-    // call's engine-reader raise may have left an arena for this entry to
-    // free.
-    scene_arenas_drain();
     args.text[0] = pure_string(L, 1, &args.text_len[0]);
     args.text_count = 1;
     scene_vector(L, 2, args, 0);

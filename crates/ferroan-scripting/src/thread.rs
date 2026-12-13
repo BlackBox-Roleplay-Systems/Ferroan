@@ -121,13 +121,14 @@ use std::time::{Duration, Instant};
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES,
     SCRIPT_COMMAND_QUEUE, SCRIPT_PERMS_SESSIONS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES,
-    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REZZED, SCRIPT_RUN_QUEUE,
-    SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, hit, refuse,
+    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED,
+    SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, hit, refuse,
 };
 use uuid::Uuid;
 
 use crate::events::{
-    ListenPost, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, PostedQueue, SessionPost,
+    ListenPost, POST_DATA_BYTES, POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef,
+    PostedQueue, RemoteDataPost, SessionPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
@@ -138,6 +139,10 @@ use crate::executor::{
 };
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceCase, ConformanceRun, admit_conformance_name, run_conformance};
+use crate::lane::{
+    Lane, LaneClock, LaneCore, LaneFault, LaneMode, LanePark, LaneRegistration, LaneStats,
+    parse_request,
+};
 use crate::ossl_gate::{OsslError, OsslGate};
 use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
 use crate::scene::{SceneBridge, SceneOwner, drive_context};
@@ -261,6 +266,14 @@ const MAILBOX: usize = 1;
 
 /// One reserved eval plus the reserved commands.
 const JOB_SLOTS: usize = MAILBOX + COMMAND_QUEUE;
+
+/// The one slot the lane's wake holds besides [`JOB_SLOTS`]. The wake is not a
+/// reserved command — it occupies no `script.command-queue` slot and is never
+/// refused on one — so the channel carries one more place than the published
+/// bound, and the bound itself stays what `reserve` admits. The lane rouses the
+/// loop through at most one wake at a time (`LaneCore::rouse`), which is what
+/// keeps that extra place enough.
+const LANE_WAKE_SLOT: usize = 1;
 
 /// Why a script was parked.
 ///
@@ -475,6 +488,20 @@ enum Command {
         body: Receiver<ListenBody>,
         reply: Sender<Result<(), ScheduleError>>,
     },
+    /// Post one `remote_data` event to the held region-start session
+    /// `item` (Q443's pump seam: the frame's XML-RPC pump posts the
+    /// module's completed requests and answers, and the open's own body
+    /// posts the channel event). Unlike `PostListen` this carries no reply
+    /// and is never blocked on: the frame posts it while the script thread
+    /// sits inside a scene call whose answer the frame owes, so a wait for
+    /// this command's admission would deadlock the call in flight. An item
+    /// the thread does not hold is dropped, as the pin's `PostScriptEvent`
+    /// answers false and its pump ignores the answer
+    /// (`XmlRequest.cs` 126).
+    PostRemoteData {
+        item: Uuid,
+        post: RemoteDataPost,
+    },
     /// The timer state of the held region-start session `item`, if it is
     /// held (P4.6's observation seam: the recording's engine read-backs).
     SessionState {
@@ -639,6 +666,27 @@ enum Command {
         bridge: Arc<dyn SceneBridge>,
         reply: Sender<bool>,
     },
+    /// Register the body an LSL function's lane call runs (P4.21).
+    LaneRegister {
+        function: String,
+        registration: LaneRegistration,
+        reply: Sender<()>,
+    },
+    /// Step the lane — the deadline sweep and the guarded apply — and report
+    /// its readout. The test seam for the deadline, as the pin's harness
+    /// steps its frozen clock by hand (`Clock.SetSourceForTesting`).
+    LaneStep {
+        reply: Sender<LaneStats>,
+    },
+    /// The lane's readout, without stepping it.
+    LaneStats {
+        reply: Sender<LaneStats>,
+    },
+    /// A posted lane return roused the loop (`PostSyscallReturn` 1116's
+    /// `m_WorkArrived`). Best effort: the loop runs the lane step at the top
+    /// of every pass, so a wake the command queue refuses is picked up on the
+    /// next pass anyway.
+    LaneWake,
     #[cfg(test)]
     Hold {
         entered: Sender<()>,
@@ -1270,6 +1318,16 @@ fn schedule_held(
 ) {
     if paused {
         host.forget(held_id);
+    } else if state.lane_parked {
+        // A service lane host call parked the script (P4.21): the lane owns
+        // the session until the scheduler answers the call, so it is off
+        // the run queue and the sleep heap's plain sleeps. The lane's own
+        // wake brings it back (the answer reschedules it). An armed timer
+        // wake stays, as the pin's heap keeps it while a script is parked
+        // on a call: its event posts to the session's queue and waits there
+        // until the answer resumes the drive, and the fired wake does not
+        // make a lane-held session runnable.
+        host.settle(held_id);
     } else if state.sleep > 0.0 {
         let ready = now.saturating_add(sleep_ms(state.sleep));
         if host.sleep(held_id, ready, Wake::None).is_err() {
@@ -1336,7 +1394,9 @@ fn kill_shout(asset: Uuid, message: &str) -> HostSay {
 /// start leaves nothing held. A drive whose fault is the pin's
 /// `TerminateWithError` kill hands the pin's shout over as the say it is,
 /// then [`RegionNote::Killed`], in the pin's order (Q336).
+#[allow(clippy::too_many_arguments)]
 fn drive_held(
+    lane: &mut Lane,
     started: &mut HashMap<Uuid, RegionHeld>,
     host: &mut Host,
     account: &ScriptAccount,
@@ -1369,10 +1429,13 @@ fn drive_held(
     let head_timer = matches!(held.posted.front(), Some(PostRef::Timer));
     // The drive runs under the session's scene-call context (Q432c): a
     // scene call the drive's script makes is answered by the bridge the
-    // region frame installed, for the part the session belongs to. A
-    // restored session has no owner yet and runs without one.
+    // region frame installed, for the part the session belongs to. The
+    // item is the held session's own key (Q443): the pin's remote-data
+    // bodies post events to `m_itemID`, and the bridge carries it so a
+    // handler can name the script that called. A restored session has no
+    // owner yet and runs without one.
     let continued = {
-        let _context = drive_context(bridge, held.owner);
+        let _context = drive_context(bridge, held.owner, Some(item));
         executor::region_continue(&mut held.session, clock, held.posted.front())
     };
     match continued {
@@ -1396,6 +1459,52 @@ fn drive_held(
             hand_says(&mut held.sink, &state);
             hand_ran(&mut held.sink, &state);
             let now = current_clock(clock_override, epoch);
+            let mut lane_fault: Option<String> = None;
+            let mut handed = false;
+            if state.lane_parked {
+                // The drive stopped in a lane host call (P4.21): hand the
+                // request it packed to the lane before the session goes
+                // anywhere. A call the lane cannot take faults the session,
+                // as a faulted drive leaves nothing held.
+                match hand_parked_call(lane, &mut held.session, item) {
+                    Ok(LanePark::Handed) => handed = true,
+                    Ok(LanePark::Inline(Ok(outcome))) => {
+                        // `LaneMode::Never` ran the body inline: store the
+                        // answer so the next drive resumes the handler. The
+                        // pin's inline path returns the result at once and
+                        // carries no sleep.
+                        let event = outcome
+                            .event
+                            .as_ref()
+                            .map(|e| (e.key.as_slice(), e.data.as_slice()));
+                        match executor::lane_answer(
+                            &mut held.session,
+                            outcome.value.kind(),
+                            outcome.value.bytes(),
+                            event,
+                        ) {
+                            Ok(()) => state.lane_parked = false,
+                            Err(error) => lane_fault = Some(error.to_string()),
+                        }
+                    }
+                    Ok(LanePark::Inline(Err(fault))) | Err(fault) => {
+                        lane_fault = Some(fault.message);
+                    }
+                }
+            }
+            if let Some(message) = lane_fault {
+                host.forget(held_id);
+                if let Some(mut gone) = started.remove(&item) {
+                    (gone.sink)(RegionNote::Fault(message));
+                }
+                lane.forget(item);
+                return;
+            }
+            // The timer request applies after the drive, as the pin's
+            // SetTimer runs on the scheduler's state, and a parked
+            // session's request arms too: its event waits in the posted
+            // queue until the answer resumes the session (P4.21), and the
+            // fired wake does not make a lane-held session runnable.
             apply_timer_request(
                 &mut held.timer,
                 host,
@@ -1405,6 +1514,18 @@ fn drive_held(
                 head_timer && state.head_outcome == HeadOutcome::Delivered,
                 now,
             );
+            if handed {
+                // The lane owns the session until the answer resumes it:
+                // off the run queue and the plain sleeps, as
+                // `schedule_held`'s park branch keeps it, and the armed
+                // timer wake stays with it — the pin's heap keeps a parked
+                // script's timer, and its event waits in the posted queue
+                // until the answer resumes the drive (P4.21). The answer's
+                // apply puts the session back.
+                host.settle(held_id);
+                held.state = state;
+                return;
+            }
             schedule_held(host, held_id, false, &state, now, !held.posted.is_empty());
             held.state = state;
         }
@@ -1426,6 +1547,7 @@ fn drive_held(
                     (gone.sink)(RegionNote::Fault(fault.error.to_string()));
                 }
             }
+            lane.forget(item);
         }
     }
 }
@@ -1443,6 +1565,7 @@ fn drive_held(
 /// the thread's own loop ignores it, and the frozen drain charges it against
 /// [`REGION_PUMP_DRIVES`].
 fn region_work(
+    lane: &mut Lane,
     started: &mut HashMap<Uuid, RegionHeld>,
     host: &mut Host,
     account: &ScriptAccount,
@@ -1462,13 +1585,20 @@ fn region_work(
         if let Some(held) = started.values_mut().find(|held| held.held_id == fired_id) {
             held.timer.armed = false;
             let _ = held.posted.push(SessionPost::Timer);
-            let _ = host.enqueue(fired_id);
+            // A session the lane holds is parked until the answer resumes
+            // it (P4.21): the event waits in its posted queue and the run
+            // queue does not wake it, as the pin's parked script keeps its
+            // queued events until the script runs again.
+            if !held.state.lane_parked {
+                let _ = host.enqueue(fired_id);
+            }
         }
     }
     let runnable = std::mem::take(&mut host.running);
     let drives = runnable.len();
     for held_id in runnable {
         drive_held(
+            lane,
             started,
             host,
             account,
@@ -1479,6 +1609,97 @@ fn region_work(
         );
     }
     drives
+}
+
+/// Hand the request a parked lane call packed to the lane (P4.21): take the
+/// wire the host function recorded, parse it, and defer it under the
+/// registration for its function name. The session is left to the caller:
+/// [`LanePark::Handed`] leaves it to the lane, [`LanePark::Inline`] is the
+/// caller's to store, and the fault is the caller's to close the session
+/// with.
+fn hand_parked_call(
+    lane: &mut Lane,
+    session: &mut RegionSession,
+    item: Uuid,
+) -> Result<LanePark, LaneFault> {
+    let wire = executor::lane_take_request(session).map_err(|error| LaneFault {
+        message: error.to_string(),
+    })?;
+    let (function, args) = parse_request(&wire)?;
+    lane.defer(item, &function, args)
+}
+
+/// The lane step at the top of every pass (P4.21): the deadline sweep
+/// (`ProcessServiceDeadlines` 1199-1217), then every posted return applied
+/// under the guard (`ProcessSyscallReturns` 3033-3078). An answer resumes its
+/// parked session — back on the run queue, or on the sleep heap for the sleep
+/// the answer carries; a body's fault, or an answer the engine refuses,
+/// closes the session with the fault, as a faulted drive leaves nothing held.
+fn lane_step(
+    lane: &mut Lane,
+    started: &mut HashMap<Uuid, RegionHeld>,
+    host: &mut Host,
+    epoch: Instant,
+    clock_override: Option<u64>,
+) {
+    lane.sweep(lane.now());
+    while let Some(ret) = lane.core().dequeue_return() {
+        let held_now = started.contains_key(&ret.item);
+        if !lane.guard_return(&ret, held_now) {
+            // The script is gone, or no longer parked in this call: a late
+            // answer, dropped and counted.
+            continue;
+        }
+        let item = ret.item;
+        let mut fault = ret.fault.clone();
+        if fault.is_none()
+            && let Some(held) = started.get_mut(&item)
+        {
+            let event = ret
+                .event
+                .as_ref()
+                .map(|e| (e.key.as_slice(), e.data.as_slice()));
+            match executor::lane_answer(
+                &mut held.session,
+                ret.value.kind(),
+                ret.value.bytes(),
+                event,
+            ) {
+                Ok(()) => held.state.lane_parked = false,
+                Err(error) => {
+                    fault = Some(LaneFault {
+                        message: error.to_string(),
+                    })
+                }
+            }
+        }
+        let Some(held_id) = started.get(&item).map(|held| held.held_id) else {
+            // Unreachable: the guard just checked the session is held.
+            continue;
+        };
+        match fault {
+            Some(fault) => {
+                host.forget(held_id);
+                if let Some(mut gone) = started.remove(&item) {
+                    (gone.sink)(RegionNote::Fault(fault.message));
+                }
+                lane.forget(item);
+            }
+            None => {
+                let now = current_clock(clock_override, epoch);
+                if ret.delay_ms == 0 {
+                    let _ = host.enqueue(held_id);
+                } else {
+                    // The pin sets `NextWakeup` from `Clock.Now` at the
+                    // sleep itself (`ProcessSyscallReturns` 3068-3077).
+                    let ready = now.saturating_add(u64::from(ret.delay_ms));
+                    if host.sleep(held_id, ready, Wake::None).is_err() {
+                        let _ = host.enqueue(held_id);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn earliest(sleeping: &[Entry]) -> Option<usize> {
@@ -1552,7 +1773,31 @@ pub struct ScriptThread {
 impl ScriptThread {
     /// Start the script thread and wait until it is parked.
     pub fn start() -> Result<Self, ThreadError> {
-        let (tx, rx) = mpsc::sync_channel(JOB_SLOTS);
+        Self::start_with(None)
+    }
+
+    /// Start the thread with the service lane's clock moved by the caller's
+    /// cell (P4.21): the test seam for the deadline sweep, as the pin's
+    /// oracle harness freezes `Clock` and steps it by hand
+    /// (`Clock.SetSourceForTesting`). The lane's mode stays the code default
+    /// `auto`.
+    #[cfg(test)]
+    pub(crate) fn start_with_lane_clock(clock: LaneClock) -> Result<Self, ThreadError> {
+        Self::start_with(Some(clock))
+    }
+
+    fn start_with(lane_clock: Option<LaneClock>) -> Result<Self, ThreadError> {
+        let (tx, rx) = mpsc::sync_channel(JOB_SLOTS + LANE_WAKE_SLOT);
+        // The lane's wake: a posted return rouses the script loop, the pin's
+        // `m_WorkArrived` (`PostSyscallReturn` 1116). Best effort — the
+        // command queue may be full, and the loop runs the lane step at the
+        // top of every pass, so a refused wake is picked up on the next one.
+        // It reports whether the channel took it, which is what
+        // `LaneCore::rouse` gives its pending flag back for.
+        let wake_tx = tx.clone();
+        let core = LaneCore::new(Arc::new(move || {
+            wake_tx.try_send(Command::LaneWake).is_ok()
+        }));
         let (ready_tx, ready_rx) = mpsc::channel();
         let waiting = Arc::new(Mutex::new(Waiting {
             mailbox: 0,
@@ -1561,7 +1806,7 @@ impl ScriptThread {
         let worker_waiting = Arc::clone(&waiting);
         let thread = std::thread::Builder::new()
             .name(THREAD_NAME.to_owned())
-            .spawn(move || script_main(ready_tx, rx, worker_waiting))
+            .spawn(move || script_main(ready_tx, rx, worker_waiting, core, lane_clock))
             .map_err(|_| ThreadError::Spawn)?;
         let ready = match ready_rx.recv() {
             Ok(ready) => ready,
@@ -1915,7 +2160,7 @@ impl ScriptThread {
     /// the pinned suite checks the last value on the stack. `name` is the
     /// case's script file name, which the shim loads the chunk under
     /// (P4.28a4); `case` carries the pinned case whose registrations the run
-    /// adds (P4.28a4). An overlong name is refused on
+    /// adds (P4.28a4, P4.28a5). An overlong name is refused on
     /// `script.conformance-name` before the queued command copies it, as the
     /// source is refused before `submit_source` copies it (P4.28a4
     /// re-review); the worker refuses it again before the native call. This
@@ -2327,6 +2572,42 @@ impl ScriptThread {
         rx.recv().map_err(|_| ScheduleError::Closed)
     }
 
+    /// Register the body an LSL function's lane call runs (P4.21). The body
+    /// is the seam the service wiring sits behind: a lane call to a function
+    /// with no registered body faults the script's session. The registration
+    /// is applied on the script thread, so no later command can park in the
+    /// function before it.
+    pub fn lane_register(
+        &self,
+        function: &str,
+        registration: LaneRegistration,
+    ) -> Result<(), StatsError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit_stats(Command::LaneRegister {
+            function: function.to_owned(),
+            registration,
+            reply,
+        })?;
+        rx.recv().map_err(|_| StatsError::Closed)
+    }
+
+    /// Step the lane and report its readout (P4.21): the deadline sweep runs
+    /// and every posted return is applied before the stats are taken. The
+    /// test seam for the deadline, as the pin's oracle harness steps its
+    /// frozen clock by hand (`Clock.SetSourceForTesting`).
+    pub fn lane_step(&self) -> Result<LaneStats, StatsError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit_stats(Command::LaneStep { reply })?;
+        rx.recv().map_err(|_| StatsError::Closed)
+    }
+
+    /// The lane's readout, without stepping it (P4.21).
+    pub fn lane_stats(&self) -> Result<LaneStats, StatsError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit_stats(Command::LaneStats { reply })?;
+        rx.recv().map_err(|_| StatsError::Closed)
+    }
+
     /// Post one listen event to the held region-start session `item`
     /// (P4.6's stimulus seam): the region's chat delivery posts the events
     /// its listens match, once the wiring rows land, and the recording's
@@ -2383,6 +2664,77 @@ impl ScriptThread {
             .send((channel, name.to_vec(), key, message.to_vec()))
             .map_err(|_| ScheduleError::Closed)?;
         rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Post one `remote_data` event to the held region-start session `item`
+    /// (Q443's pump seam): the frame posts the module's completed inbound
+    /// requests and outbound answers, and the open's own body posts the
+    /// channel event, through here.
+    ///
+    /// Unlike [`ScriptThread::post_listen`] this never waits. The frame
+    /// posts while the script thread sits inside a scene call whose answer
+    /// the frame owes, and the command loop only runs between execute
+    /// calls, so a wait for admission would deadlock the call in flight;
+    /// the send is the queue's own `try_send`, and a full queue is
+    /// [`ScheduleError::Backlog`] the caller can log. An item the thread
+    /// does not hold is dropped on the command loop, as the pin's
+    /// `PostScriptEvent` answers false and its pump ignores the answer
+    /// (`XmlRequest.cs` 121-126).
+    ///
+    /// The caps are Ferroan's own bounds on outside input, not the pin's:
+    /// the channel and message id at most [`POST_KEY_BYTES`] bytes and the
+    /// data at most [`POST_DATA_BYTES`], refused before the command queues
+    /// and reported under `script.remote-data-post-bytes`. The kind must be
+    /// one of the three the pin posts — 1 the channel opened, 2 an inbound
+    /// request, 3 an outbound answer (`LSLSystemAPI.cs` 15497,
+    /// `XmlRequest.cs` 78 and 100); any other value is a caller fault and is
+    /// refused without a readout, the shape of the not-held refusal.
+    pub fn post_remote_data(&self, item: Uuid, post: RemoteDataPost) -> Result<(), ScheduleError> {
+        if !matches!(post.kind, 1..=3) {
+            return Err(ScheduleError::Engine(
+                "remote_data event kind is not one the pin posts".to_owned(),
+            ));
+        }
+        let channel_len = u64::try_from(post.channel.len()).unwrap_or(u64::MAX);
+        if channel_len > count(POST_KEY_BYTES) {
+            refuse(
+                SCRIPT_REMOTE_DATA_POST,
+                Kind::Hard,
+                count(POST_KEY_BYTES),
+                channel_len,
+                "remote-data-post",
+            );
+            return Err(ScheduleError::Engine(
+                "remote_data channel exceeds the cap".to_owned(),
+            ));
+        }
+        let message_len = u64::try_from(post.message_id.len()).unwrap_or(u64::MAX);
+        if message_len > count(POST_KEY_BYTES) {
+            refuse(
+                SCRIPT_REMOTE_DATA_POST,
+                Kind::Hard,
+                count(POST_KEY_BYTES),
+                message_len,
+                "remote-data-post",
+            );
+            return Err(ScheduleError::Engine(
+                "remote_data message id exceeds the cap".to_owned(),
+            ));
+        }
+        let sdata_len = u64::try_from(post.sdata.len()).unwrap_or(u64::MAX);
+        if sdata_len > count(POST_DATA_BYTES) {
+            refuse(
+                SCRIPT_REMOTE_DATA_POST,
+                Kind::Hard,
+                count(POST_DATA_BYTES),
+                sdata_len,
+                "remote-data-post",
+            );
+            return Err(ScheduleError::Engine(
+                "remote_data data exceeds the cap".to_owned(),
+            ));
+        }
+        self.submit(Command::PostRemoteData { item, post })
     }
 
     /// Save every held script's thread, the region stop's save half.
@@ -2864,7 +3216,13 @@ fn release_slot(waiting: &Mutex<Waiting>, mailbox: bool) {
     }
 }
 
-fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mutex<Waiting>>) {
+fn script_main(
+    ready_tx: Sender<Ready>,
+    rx: Receiver<Command>,
+    waiting: Arc<Mutex<Waiting>>,
+    core: Arc<LaneCore>,
+    lane_clock: Option<LaneClock>,
+) {
     let name = std::thread::current()
         .name()
         .unwrap_or(THREAD_NAME)
@@ -2898,6 +3256,15 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
         waiting: Vec::new(),
     };
     let epoch = Instant::now();
+    // The service-call lane's script-thread side (P4.21): the outstanding
+    // service calls, the parked map, the registrations, the mode and the
+    // clock. The mode is the code default `auto`, the pin's configuration
+    // default (`PhloxEngine.cs` 328-335).
+    let mut lane = Lane::new(
+        core,
+        LaneMode::Auto,
+        lane_clock.unwrap_or(LaneClock::Monotonic { epoch }),
+    );
     let mut account = ScriptAccount::new();
     // P4.6's verification seam: the frozen clock
     // [`ScriptThread::set_region_clock`] set, or `None` for the thread's
@@ -2905,11 +3272,22 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
     let mut clock_override: Option<u64> = None;
     loop {
         // The pin's master scheduler loop (`PhloxMasterScheduler.cs`
-        // `WorkLoop`): do the due work, go round again at once while a
-        // session is runnable, otherwise wait for a command or the earliest
-        // wake. A command is taken between passes, so a busy script does not
-        // shut the thread's callers out.
+        // `WorkLoop`): the lane step first — the deadline sweep and the
+        // guarded apply, as `WorkLoop` runs
+        // `ProcessServiceDeadlines`/`ProcessSyscallReturns` before its work
+        // pass — then the due work, then round again at once while a session
+        // is runnable, otherwise wait for a command or the earliest wake. A
+        // command is taken between passes, so a busy script does not shut
+        // the thread's callers out.
+        lane_step(
+            &mut lane,
+            &mut started,
+            &mut region_host,
+            epoch,
+            clock_override,
+        );
         region_work(
+            &mut lane,
             &mut started,
             &mut region_host,
             &account,
@@ -2917,13 +3295,31 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             epoch,
             clock_override,
         );
+        // The pin waits at most the earliest of the next sleep wake and the
+        // earliest service deadline (`PhloxMasterScheduler.cs` 1377,
+        // `EarliestServiceDeadline` 1219-1226). The fold holds only while
+        // the lane clock shares the sessions' clock basis; the
+        // test-injected clock is moved by hand and stepped with `LaneStep`.
+        let deadline_wake = if lane.clock_is_monotonic() {
+            let now = current_clock(clock_override, epoch);
+            lane.earliest_deadline_delta(now)
+                .map(|delta| now.saturating_add(delta))
+        } else {
+            None
+        };
+        let wake = match (region_host.next_wake(), deadline_wake) {
+            (Some(sleep), Some(deadline)) => Some(sleep.min(deadline)),
+            (Some(sleep), None) => Some(sleep),
+            (None, Some(deadline)) => Some(deadline),
+            (None, None) => None,
+        };
         let next = if !region_host.running.is_empty() {
             match rx.try_recv() {
                 Ok(command) => Some(command),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => break,
             }
-        } else if let Some(wake) = region_host.next_wake() {
+        } else if let Some(wake) = wake {
             let wait = Duration::from_millis(wake.saturating_sub(region_clock(epoch)));
             match rx.recv_timeout(wait) {
                 Ok(command) => Some(command),
@@ -2939,7 +3335,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
         let Some(command) = next else {
             continue;
         };
-        if !matches!(command, Command::Stop) {
+        if !matches!(command, Command::Stop | Command::LaneWake) {
             release_slot(&waiting, is_mailbox(&command));
         }
         match command {
@@ -3012,70 +3408,120 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                             // context (Q432c): a `state_entry` that makes a scene
                             // call is answered by the bridge for the part the
                             // item belongs to, and the session keeps the owner
-                            // for its later drives.
+                            // for its later drives. The item is the start's own
+                            // key, which the pin's remote-data bodies name as the
+                            // event target (Q443).
                             let owner = SceneOwner::Part(routing.object);
                             let opened = {
-                                let _context = drive_context(scene_bridge.as_ref(), Some(owner));
+                                let _context =
+                                    drive_context(scene_bridge.as_ref(), Some(owner), Some(item));
                                 executor::region_open(&source, change, run, clock)
                             };
                             match opened {
-                                Ok((session, mut state)) => {
+                                Ok((mut session, mut state)) => {
                                     let held_id = next_held;
                                     next_held = next_held.wrapping_add(1);
                                     state.paused = !run;
                                     hand_says(&mut sink, &state);
                                     hand_ran(&mut sink, &state);
-                                    // A fresh session's posted queue is
-                                    // empty: nothing waits to deliver, and
-                                    // its timer state is the default.
-                                    let mut posted = PostedQueue::new();
-                                    let mut timer = TimerState::default();
-                                    let now = current_clock(clock_override, epoch);
-                                    // The first drive's request applies here,
-                                    // as the pin's SetTimer runs inside the
-                                    // call during state_entry
-                                    // (PhloxExecutionScheduler.cs
-                                    // 1231-1256, reached from
-                                    // LSLSystemAPI's llSetTimerEvent
-                                    // 2802-2819): the next drive's
-                                    // begin_drive clears the recorded request
-                                    // in the shim, so a start that arms its
-                                    // timer in state_entry never gets a
-                                    // second chance. The fresh posted queue
-                                    // holds no timer event to remove, and no
-                                    // head was delivered.
-                                    apply_timer_request(
-                                        &mut timer,
-                                        &mut region_host,
-                                        held_id,
-                                        &mut posted,
-                                        state.timer_request,
-                                        false,
-                                        now,
-                                    );
-                                    schedule_held(
-                                        &mut region_host,
-                                        held_id,
-                                        !run,
-                                        &state,
-                                        now,
-                                        false,
-                                    );
-                                    started.insert(
-                                        item,
-                                        RegionHeld {
-                                            session,
+                                    let mut lane_fault: Option<String> = None;
+                                    if state.lane_parked {
+                                        // The first drive stopped in a lane
+                                        // host call (P4.21): hand the request
+                                        // it packed to the lane before the
+                                        // session is kept. A call the lane
+                                        // cannot take faults the session, as
+                                        // a faulted drive leaves nothing
+                                        // held.
+                                        match hand_parked_call(&mut lane, &mut session, item) {
+                                            Ok(LanePark::Handed) => {}
+                                            Ok(LanePark::Inline(Ok(outcome))) => {
+                                                // `LaneMode::Never` ran the
+                                                // body inline: store the
+                                                // answer so the next drive
+                                                // resumes the handler.
+                                                let event = outcome
+                                                    .event
+                                                    .as_ref()
+                                                    .map(|e| (e.key.as_slice(), e.data.as_slice()));
+                                                match executor::lane_answer(
+                                                    &mut session,
+                                                    outcome.value.kind(),
+                                                    outcome.value.bytes(),
+                                                    event,
+                                                ) {
+                                                    Ok(()) => state.lane_parked = false,
+                                                    Err(error) => {
+                                                        lane_fault = Some(error.to_string())
+                                                    }
+                                                }
+                                            }
+                                            Ok(LanePark::Inline(Err(fault))) | Err(fault) => {
+                                                lane_fault = Some(fault.message);
+                                            }
+                                        }
+                                    }
+                                    if let Some(message) = lane_fault {
+                                        sink(RegionNote::Fault(message.clone()));
+                                        Err(ScheduleError::Engine(message))
+                                    } else {
+                                        // A fresh session's posted queue is
+                                        // empty: nothing waits to deliver, and
+                                        // its timer state is the default.
+                                        let mut posted = PostedQueue::new();
+                                        let mut timer = TimerState::default();
+                                        let now = current_clock(clock_override, epoch);
+                                        // The first drive's request applies here,
+                                        // as the pin's SetTimer runs inside the
+                                        // call during state_entry
+                                        // (PhloxExecutionScheduler.cs
+                                        // 1231-1256, reached from
+                                        // LSLSystemAPI's llSetTimerEvent
+                                        // 2802-2819): the next drive's
+                                        // begin_drive clears the recorded request
+                                        // in the shim, so a start that arms its
+                                        // timer in state_entry never gets a
+                                        // second chance. The fresh posted queue
+                                        // holds no timer event to remove, and no
+                                        // head was delivered.
+                                        // A parked start's request arms too: its event
+                                        // waits in the posted queue until the answer
+                                        // resumes the session (P4.21), and the fired
+                                        // wake does not make a lane-held session
+                                        // runnable.
+                                        apply_timer_request(
+                                            &mut timer,
+                                            &mut region_host,
                                             held_id,
-                                            paused: !run,
-                                            asset,
-                                            owner: Some(owner),
-                                            sink,
-                                            state: state.clone(),
-                                            posted,
-                                            timer,
-                                        },
-                                    );
-                                    Ok(state)
+                                            &mut posted,
+                                            state.timer_request,
+                                            false,
+                                            now,
+                                        );
+                                        schedule_held(
+                                            &mut region_host,
+                                            held_id,
+                                            !run,
+                                            &state,
+                                            now,
+                                            false,
+                                        );
+                                        started.insert(
+                                            item,
+                                            RegionHeld {
+                                                session,
+                                                held_id,
+                                                paused: !run,
+                                                asset,
+                                                owner: Some(owner),
+                                                sink,
+                                                state: state.clone(),
+                                                posted,
+                                                timer,
+                                            },
+                                        );
+                                        Ok(state)
+                                    }
                                 }
                                 Err(fault) => {
                                     // The says the first drive made before
@@ -3276,11 +3722,26 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                 key,
                                 message,
                             }));
-                            if queued {
+                            if queued && !held.state.lane_parked {
                                 // A queued event is what makes the session
                                 // runnable, as the pin's QueueEvent marks
                                 // the script and the scheduler's next
-                                // DoTimeslices drives it.
+                                // DoTimeslices drives it. A session the lane
+                                // holds is parked until the answer resumes it
+                                // (P4.21), so the event waits in its posted
+                                // queue and the run queue does not wake it:
+                                // the pin starts an event only for a script in
+                                // `RuntimeState.Status.Waiting` and queues
+                                // every other state's, including one inside a
+                                // syscall
+                                // (`PhloxExecutionScheduler.cs` 1846-1868).
+                                // Waking a parked session instead gives the
+                                // next drive a lane call the lane already took,
+                                // which the take refuses and the drive then
+                                // faults the session with, losing the pending
+                                // answer and this event together. The fired
+                                // timer's admission makes the same check
+                                // (`region_work`).
                                 let _ = region_host.enqueue(held.held_id);
                             }
                             Ok(())
@@ -3289,6 +3750,23 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                     Err(_) => Err(ScheduleError::Closed),
                 };
                 let _ = reply.send(result);
+            }
+            Command::PostRemoteData { item, post } => {
+                // The pin's pump posts through `PostScriptEvent`, which
+                // answers false when the scheduler is gone or the item is
+                // not registered, and the pump ignores the answer
+                // (`XmlRequest.cs` 121-126): a script removed between the
+                // module's drain and the post loses the event with no
+                // readout, and this does the same. A queued event makes the
+                // session runnable for its next drive, as the listen post
+                // does (`PhloxExecutionScheduler.PostEvent` →
+                // `m_WorkArrived`).
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::RemoteData(post));
+                    if queued {
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
             }
             Command::SessionState { item, reply } => {
                 let state = started.get(&item).map(|held| SessionState {
@@ -3323,6 +3801,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 let mut capped = false;
                 loop {
                     drives += region_work(
+                        &mut lane,
                         &mut started,
                         &mut region_host,
                         &account,
@@ -3384,11 +3863,16 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 // The rezzed script's `state_entry` runs under the scene-call
                 // context of its part (Q432c): `RezRouting.object` is the
                 // part's local id, the `LocalId` the pin's `TriggerRezScript`
-                // posts (`SceneObjectPartInventory.cs` 557-558).
+                // posts (`SceneObjectPartInventory.cs` 557-558). The rez
+                // command carries the script's local id (`u64`), not its item
+                // UUID, so the context names no item (Q443): a remote-data
+                // call from a rez-path script refuses the ways the pin's
+                // bodies need an item id for.
                 let ran_result = {
                     let _context = drive_context(
                         scene_bridge.as_ref(),
                         Some(SceneOwner::Local(routing.object)),
+                        None,
                     );
                     timed_run(&mut account, &source, lsl)
                 };
@@ -3478,6 +3962,33 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 };
                 done(clock);
             }
+            Command::LaneRegister {
+                function,
+                registration,
+                reply,
+            } => {
+                lane.register(function, registration);
+                let _ = reply.send(());
+            }
+            Command::LaneStep { reply } => {
+                lane_step(
+                    &mut lane,
+                    &mut started,
+                    &mut region_host,
+                    epoch,
+                    clock_override,
+                );
+                let _ = reply.send(lane.stats());
+            }
+            Command::LaneStats { reply } => {
+                let _ = reply.send(lane.stats());
+            }
+            // The wake carries nothing: the pass that follows runs the lane
+            // step, which takes every return posted so far. Clearing the flag
+            // here, before that drain, is what lets the next post rouse the
+            // loop again — a return posted while the flag stood is already on
+            // the queue this pass drains, so it needs no wake of its own.
+            Command::LaneWake => lane.core().clear_wake(),
             Command::Grow {
                 requested,
                 source,
@@ -3700,6 +4211,10 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             }
         }
     }
+    // Stop the lane's workers and join them, as the pin's scheduler
+    // teardown waits for its service threads. A worker blocked in a body
+    // is the caller's to release first: the join waits for it.
+    lane.core().stop_and_join();
 }
 
 impl Drop for ScriptThread {
@@ -4019,6 +4534,37 @@ print(ll.UnescapeURL(\"%FF%41\"))
         }
     }
 
+    /// The count `ferroan-diag` carries for one limit id and action, 0 when it
+    /// has not been hit. The tests read the counter and not a log line because
+    /// they share one process and run in parallel, so a count proves more than
+    /// a line's presence does.
+    fn limit_hits(id: &str, action: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"{action}\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix.as_str()))
+            .and_then(|count| count.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+    }
+
+    /// The largest `observed` `ferroan-diag` has logged for one limit id, 0 when
+    /// it has not been hit. Unlike [`limit_hits`], which reads a counter and is
+    /// therefore immune to the shared process, this reads a ring line, and it is
+    /// for the one id whose claim is the readout's *unit* rather than its
+    /// occurrence. The maximum keeps a parallel run's line from deciding it:
+    /// every line this id produces carries the same unit.
+    fn limit_observed(id: &str) -> u64 {
+        let marker = format!("limit {id} ");
+        ferroan_diag::render()
+            .lines()
+            .filter(|line| line.contains(marker.as_str()))
+            .filter_map(|line| line.split("observed=").nth(1))
+            .filter_map(|rest| rest.split(' ').next())
+            .filter_map(|text| text.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The held record once the scheduler loop has finished the start.
     fn wait_finished(thread: &ScriptThread, id: Uuid) -> RegionStart {
         let until = Instant::now() + NOTE_WAIT;
@@ -4094,6 +4640,1518 @@ print(ll.UnescapeURL(\"%FF%41\"))
         assert_eq!(start.says[0].channel, 0);
         assert_eq!(start.says[0].message, b"entered");
         thread.stop().unwrap();
+    }
+
+    /// A service lane host call parks the script (P4.21): the call records its
+    /// request and suspends the handler, so the drive stops with the session
+    /// lane-owned and the says before the call are the drive's whole output.
+    /// The body holds the call until the test releases it, so the parked state
+    /// is observed rather than raced. This is the park half of the lane; the
+    /// answer half (the lane runs the call and the resume pushes the value) is
+    /// exercised by the recording match below.
+    #[test]
+    fn a_lane_call_parks_the_script() {
+        use crate::lane::{LaneAnswer, LaneKind, LaneOutcome};
+        use std::sync::atomic::Ordering;
+        let mut thread = ScriptThread::start().unwrap();
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // A failed assert below unwinds while the body still spins, and
+        // `ScriptThread`'s drop joins the lane workers, so the guard releases
+        // the body first: declared after `thread`, it drops before it. A
+        // regression then fails red instead of hanging the join — the match
+        // harness's `GateGuard` (events.rs) is the same pattern.
+        struct ReleaseOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _release_guard = ReleaseOnDrop(Arc::clone(&released));
+        let body_entered = Arc::clone(&entered);
+        let body_released = Arc::clone(&released);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_args| {
+                        body_entered.store(true, Ordering::SeqCst);
+                        while !body_released.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(b"First User".to_vec()),
+                            delay_ms: 0,
+                            event: None,
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llSay(0, \"ask\");\
+                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llSay(0, \"never\");\
+            }\
+        }";
+        let start = thread
+            .region_start(
+                item(100),
+                asset(100),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+                test_routing(),
+            )
+            .unwrap();
+        assert!(start.lane_parked, "the lane call did not park the script");
+        assert!(!start.finished, "a parked script has not finished");
+        assert_eq!(
+            start.says,
+            vec![HostSay {
+                channel: 0,
+                message: b"ask".to_vec(),
+            }],
+            "the says before the park are the drive's whole output"
+        );
+        // The worker holds the call until the test releases it.
+        let until = Instant::now() + NOTE_WAIT;
+        while !entered.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < until,
+                "the service worker did not take the call"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The session is held but off both lists while the lane owns it.
+        assert!(thread.region_state(item(100)).unwrap().is_some());
+        released.store(true, Ordering::SeqCst);
+        thread.stop().unwrap();
+    }
+
+    /// A service call whose body never returns must not hold region shutdown
+    /// (P4.21). The stop join waits [`LANE_JOIN_WAIT`] for the workers
+    /// together, reports the ones still inside a body on `script.lane-join` and
+    /// abandons them, which detaches the thread instead of leaking it. The pin
+    /// waits for nothing at all — `PhloxExecutionScheduler.Stop()` is an empty
+    /// body whose comment says the lanes "need no stop"
+    /// (`PhloxExecutionScheduler.cs` 1382-1384) — and gives its own thread join
+    /// one 5000 ms (`PhloxMasterScheduler.cs` 97). This drives the real
+    /// shutdown path: `ScriptThread::stop`, whose join is the script thread's
+    /// last act.
+    #[test]
+    fn a_lane_worker_stuck_in_a_body_does_not_hold_the_stop() {
+        use crate::lane::{LANE_JOIN_WAIT, LaneAnswer, LaneKind, LaneOutcome};
+        use std::sync::atomic::Ordering;
+        let mut thread = ScriptThread::start().unwrap();
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // The body holds the call until the test releases it, so a worker is
+        // still inside it when the stop begins. The guard releases it on an
+        // unwind too, declared after `thread` so it drops first.
+        struct ReleaseOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _release_guard = ReleaseOnDrop(Arc::clone(&released));
+        let body_entered = Arc::clone(&entered);
+        let body_released = Arc::clone(&released);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_args| {
+                        body_entered.store(true, Ordering::SeqCst);
+                        while !body_released.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(Vec::new()),
+                            delay_ms: 0,
+                            event: None,
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+            }\
+        }";
+        thread
+            .region_start(
+                item(104),
+                asset(104),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+                test_routing(),
+            )
+            .unwrap();
+        // Wait until a worker is inside the body, so the stop below waits for
+        // a live thread rather than finding an idle lane.
+        let until = Instant::now() + NOTE_WAIT;
+        while !entered.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < until,
+                "the service worker did not take the call"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The bound this test waits for is the one docs/LIMITS.md publishes for
+        // script.lane-join. Pinning the literal is what stops the constant and
+        // the row drifting apart, which an assertion written against the
+        // constant itself could not do.
+        assert_eq!(LANE_JOIN_WAIT, Duration::from_millis(5_000));
+        let before = limit_hits("script.lane-join", "drop");
+        let started = Instant::now();
+        thread.stop().unwrap();
+        let elapsed = started.elapsed();
+        released.store(true, Ordering::SeqCst);
+        // The slack is scheduling jitter only — the wait is deadline-based, so
+        // it returns at the bound — and is small enough that a budget doubled
+        // or tripled here fails rather than staying green.
+        assert!(
+            elapsed < LANE_JOIN_WAIT + Duration::from_secs(2),
+            "the stop waited {elapsed:?} for a worker stuck in a body; the published bound for script.lane-join is 5,000 ms"
+        );
+        assert!(
+            limit_hits("script.lane-join", "drop") > before,
+            "the abandoned worker must report on script.lane-join"
+        );
+        // The bound is a wait, so the readout must carry the wait that crossed
+        // it and not the headcount it abandoned: `configured=5000 observed=1`
+        // pairs a millisecond budget with a count and reads as nowhere near the
+        // limit. `regex.match-timeout`'s row publishes the same convention.
+        let budget =
+            u64::try_from(LANE_JOIN_WAIT.as_millis()).expect("the budget is a count of ms");
+        let observed = limit_observed("script.lane-join");
+        assert!(
+            observed >= budget,
+            "the join reported observed={observed} against a {budget} ms budget: the readout must carry the wait that crossed the bound, not the count of workers it abandoned"
+        );
+    }
+
+    /// A body that panics must not strand the lane (P4.21). The pin catches the
+    /// exception and posts it as the call's fault (`RunServiceCall` 1183-1187,
+    /// 1195); a body that unwound instead would take its worker with it before
+    /// the worker gives its slot back, so four panicking service bodies would
+    /// leave `service_workers` at the cap of four and every later call would
+    /// queue with no worker to take it. Five calls, one past that cap, are the
+    /// probe: all five must fault their session, and the fifth is the one that
+    /// proves the slot came back.
+    #[test]
+    fn a_panicking_lane_body_faults_the_session_and_releases_its_worker() {
+        use crate::lane::{LaneAnswer, LaneFault, LaneKind, LaneOutcome, LaneRegistration};
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(|_args| -> Result<LaneOutcome, LaneFault> {
+                        panic!("the lane body is broken")
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+            }\
+        }";
+        let faults = Arc::new(Mutex::new(Vec::<String>::new()));
+        let collect = {
+            let faults = Arc::clone(&faults);
+            move || -> RegionSink {
+                let faults = Arc::clone(&faults);
+                Box::new(move |note: RegionNote| {
+                    if let RegionNote::Fault(message) = note
+                        && let Ok(mut guard) = faults.lock()
+                    {
+                        guard.push(message);
+                    }
+                })
+            }
+        };
+        for index in 0..5u128 {
+            thread
+                .region_start(
+                    item(200 + index),
+                    asset(200 + index),
+                    source,
+                    executor::CHANGED_REGION_START,
+                    true,
+                    collect(),
+                    test_routing(),
+                )
+                .unwrap();
+        }
+        let until = Instant::now() + NOTE_WAIT;
+        let seen = loop {
+            let count = match faults.lock() {
+                Ok(guard) => guard.len(),
+                Err(poison) => poison.into_inner().len(),
+            };
+            if count >= 5 {
+                break count;
+            }
+            assert!(
+                Instant::now() < until,
+                "only {count} of the five panicking bodies faulted their session; a \
+                 body that unwound strands its worker's slot and the fifth call \
+                 waits for a worker the cap will not start"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(seen, 5, "every panicking body must fault its session");
+        let messages = match faults.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poison) => poison.into_inner().clone(),
+        };
+        assert!(
+            messages
+                .iter()
+                .all(|message| message.contains("the lane body is broken")),
+            "every fault must carry the panic's text: {messages:?}"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// Drives one lane call whose body answers with `value` and posts an event
+    /// whose key and data are `event`, and returns the fault the answer closes
+    /// the session with. The body answers at once, so the test waits on the
+    /// scheduler's apply rather than on a gate.
+    fn lane_answer_fault(value: Vec<u8>, event: Option<(Vec<u8>, Vec<u8>)>, item: Uuid) -> String {
+        use crate::lane::{LaneAnswer, LaneEvent, LaneKind, LaneOutcome, LaneRegistration};
+        let mut thread = ScriptThread::start().unwrap();
+        let body_value = value;
+        let body_event = event;
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_| {
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(body_value.clone()),
+                            delay_ms: 0,
+                            event: body_event.as_ref().map(|(key, data)| LaneEvent {
+                                key: key.clone(),
+                                data: data.clone(),
+                            }),
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llSay(0, \"never\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item,
+                asset(item.as_u128()),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
+            .unwrap();
+        // A refused answer faults the session instead of resuming the handler,
+        // so the `llSay` after the call never runs and the script is not left
+        // parked on an answer that will not land.
+        let until = Instant::now() + NOTE_WAIT;
+        loop {
+            assert!(
+                Instant::now() < until,
+                "a refused lane answer must fault the session"
+            );
+            match notes.recv_timeout(Duration::from_millis(20)) {
+                Ok(RegionNote::Fault(message)) => {
+                    thread.stop().unwrap();
+                    return message;
+                }
+                Ok(RegionNote::Says(says)) => {
+                    panic!("a refused lane answer must not resume the handler: {says:?}");
+                }
+                // The ran trace is not this test's subject, as the region's
+                // own delivery ignores it (P4.6).
+                Ok(RegionNote::Ran(_)) => {}
+                Ok(RegionNote::Killed { message }) => {
+                    panic!("the session was killed instead of faulting: {message}");
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("the session closed without a fault note");
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
+    /// A lane answer whose value is above [`executor::LANE_ANSWER_BYTES`] is
+    /// refused before the shim copies it, reported on `script.lane-answer-bytes`
+    /// and turned into a session fault (P4.21). The pin caps no piece of a
+    /// deferred answer and carries the result by reference, so there is no pin
+    /// bound to inherit; Ferroan copies the pieces into the session record and
+    /// the queued events, and this is the bound on that copy. One byte over is
+    /// the mutation this catches: without the check the answer is stored, the
+    /// handler resumes and says "never".
+    #[test]
+    fn an_oversized_lane_answer_is_refused_before_it_is_copied() {
+        // The published literal, not the constant under test: only it catches
+        // the Rust constant and the C++ macro moving together, which is the
+        // drift `script.lane-answer-bytes` would then report a `configured`
+        // value for that neither side enforces nor docs/LIMITS.md publishes.
+        assert_eq!(executor::LANE_ANSWER_BYTES, 131_072);
+        let before = limit_hits("script.lane-answer-bytes", "refuse");
+        let over = 131_072 + 1;
+        let message = lane_answer_fault(vec![b'x'; over], None, item(105));
+        assert!(
+            message.contains("the lane answer value exceeds the byte cap"),
+            "the fault must name the refused piece, got {message:?}"
+        );
+        assert!(
+            limit_hits("script.lane-answer-bytes", "refuse") > before,
+            "the refused answer must report on script.lane-answer-bytes"
+        );
+    }
+
+    /// The same bound on the query key of the dataserver event an answer
+    /// carries: one byte over is refused before the event is queued.
+    #[test]
+    fn an_oversized_lane_event_key_is_refused_before_it_is_copied() {
+        // The published literal, not the constant under test: only it catches
+        // the Rust constant and the C++ macro moving together, which is the
+        // drift `script.lane-answer-bytes` would then report a `configured`
+        // value for that neither side enforces nor docs/LIMITS.md publishes.
+        assert_eq!(executor::LANE_ANSWER_BYTES, 131_072);
+        let before = limit_hits("script.lane-answer-bytes", "refuse");
+        let over = 131_072 + 1;
+        let message = lane_answer_fault(
+            b"answer".to_vec(),
+            Some((vec![b'k'; over], b"data".to_vec())),
+            item(106),
+        );
+        assert!(
+            message.contains("the lane event key exceeds the byte cap"),
+            "the fault must name the refused piece, got {message:?}"
+        );
+        assert!(
+            limit_hits("script.lane-answer-bytes", "refuse") > before,
+            "the refused event must report on script.lane-answer-bytes"
+        );
+    }
+
+    /// The same bound on the answer text of the dataserver event, with the
+    /// value and the key both inside the cap so the event piece is the one the
+    /// shim refuses.
+    #[test]
+    fn an_oversized_lane_event_data_is_refused_before_it_is_copied() {
+        // The published literal, not the constant under test: only it catches
+        // the Rust constant and the C++ macro moving together, which is the
+        // drift `script.lane-answer-bytes` would then report a `configured`
+        // value for that neither side enforces nor docs/LIMITS.md publishes.
+        assert_eq!(executor::LANE_ANSWER_BYTES, 131_072);
+        let before = limit_hits("script.lane-answer-bytes", "refuse");
+        let over = 131_072 + 1;
+        let message = lane_answer_fault(
+            b"answer".to_vec(),
+            Some((b"key".to_vec(), vec![b'd'; over])),
+            item(107),
+        );
+        assert!(
+            message.contains("the lane event data exceeds the byte cap"),
+            "the fault must name the refused piece, got {message:?}"
+        );
+        assert!(
+            limit_hits("script.lane-answer-bytes", "refuse") > before,
+            "the refused event must report on script.lane-answer-bytes"
+        );
+    }
+
+    /// The bound's other side: a piece at exactly [`executor::LANE_ANSWER_BYTES`]
+    /// is not refused, so the cap is `>` and not `>=`. The answer then reaches
+    /// the engine, which is where it stops: 131072 bytes is the script's whole
+    /// memory budget, so the engine refuses the value with its own "not enough
+    /// memory". That refusal is the engine's bound and not this one — what the
+    /// two texts together prove is that the shim stored the answer instead of
+    /// refusing it, which is the difference `>` and `>=` make.
+    ///
+    /// The test reads the fault text and not the counter, because the counter
+    /// is process-global and the three refusal probes share this limit id: in a
+    /// parallel run another probe's hit lands between this test's two reads, so
+    /// an exact count is not observable from one test. That is why the refusal
+    /// probes assert a delta and this one asserts the text, which only its own
+    /// answer can produce.
+    #[test]
+    fn a_lane_answer_at_the_byte_cap_is_not_refused() {
+        use crate::lane::{LaneAnswer, LaneKind, LaneOutcome};
+        // The published literal, not the constant under test, for the reason
+        // the three refusal probes above give.
+        assert_eq!(executor::LANE_ANSWER_BYTES, 131_072);
+        let mut thread = ScriptThread::start().unwrap();
+        let value = vec![b'x'; 131_072];
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_| {
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(value.clone()),
+                            delay_ms: 0,
+                            event: None,
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llSay(0, \"never\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item(108),
+                asset(108),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
+            .unwrap();
+        let until = Instant::now() + NOTE_WAIT;
+        let mut answered = false;
+        while Instant::now() < until {
+            match notes.recv_timeout(Duration::from_millis(20)) {
+                Ok(RegionNote::Fault(message)) => {
+                    assert!(
+                        !message.contains("exceeds the byte cap"),
+                        "a piece at the cap must not be refused by the bound, got {message:?}"
+                    );
+                    assert!(
+                        message.contains("not enough memory"),
+                        "the shim must have stored the answer for the engine to \
+                         refuse it, got {message:?}"
+                    );
+                    answered = true;
+                    break;
+                }
+                Ok(RegionNote::Says(says)) => {
+                    panic!("the engine must refuse a value at its whole memory budget: {says:?}");
+                }
+                // The ran trace is not this test's subject, as the region's
+                // own delivery ignores it (P4.6).
+                Ok(RegionNote::Ran(_)) => {}
+                Ok(RegionNote::Killed { message }) => {
+                    panic!("the script was killed instead of the engine refusing: {message}");
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("the session closed without a note");
+                }
+            }
+        }
+        assert!(
+            answered,
+            "the session must answer within the wait, got {answered}"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// A lane call's answer resumes the parked handler: the continuation
+    /// pushes the value, the handler runs on, and the says after the call
+    /// reach the sink (P4.21). This is the resume half of the lane without
+    /// the deadline or the gate; the recording match exercises both.
+    #[test]
+    fn a_lane_answer_resumes_the_parked_script() {
+        use crate::lane::{LaneAnswer, LaneKind, LaneOutcome};
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(|_args| {
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(b"First User".to_vec()),
+                            delay_ms: 0,
+                            event: None,
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llSay(0, \"ask\");\
+                string n = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llSay(0, \"got [\" + n + \"]\");\
+                llSay(0, \"done\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item(101),
+                asset(101),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
+            .unwrap();
+        let says = collect_says(&notes, 3);
+        assert_eq!(
+            says,
+            vec![say(0, b"ask"), say(0, b"got [First User]"), say(0, b"done"),],
+            "the answer did not resume the handler with the value"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// A listen posted while the lane owns the session waits in the posted
+    /// queue instead of waking the run queue (P4.21 over P4.6). The pin's
+    /// admission starts an event only for a script in
+    /// `RuntimeState.Status.Waiting`; every other state, including one
+    /// inside a syscall, takes the final `else` and is queued with
+    /// `QueueEvent` (`PhloxExecutionScheduler.cs` 1846-1868), and the event
+    /// runs when the script resumes. Waking a parked session instead gives
+    /// `drive_held` a lane call the lane already took, which the take
+    /// refuses and the drive then faults the session with, losing the
+    /// pending answer and the queued listen together.
+    #[test]
+    fn a_listen_posted_to_a_lane_parked_session_waits_for_the_answer() {
+        use crate::lane::{LaneAnswer, LaneKind, LaneOutcome};
+        use std::sync::atomic::Ordering;
+        let mut thread = ScriptThread::start().unwrap();
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // The body holds the call until the test releases it, so the park
+        // is observed rather than raced. The guard releases it on an unwind
+        // too, declared after `thread` so it drops first: a regression then
+        // fails red instead of hanging the join, as
+        // `a_lane_call_parks_the_script` does.
+        struct ReleaseOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _release_guard = ReleaseOnDrop(Arc::clone(&released));
+        let body_entered = Arc::clone(&entered);
+        let body_released = Arc::clone(&released);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_args| {
+                        body_entered.store(true, Ordering::SeqCst);
+                        while !body_released.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(b"First User".to_vec()),
+                            delay_ms: 0,
+                            event: None,
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llSay(0, \"ask\");\
+                string n = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llSay(0, \"got [\" + n + \"]\");\
+            }\
+            listen(integer channel, string name, key id, string message) {\
+                llSay(0, \"heard \" + message);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(103),
+                asset(103),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
+            .unwrap();
+        assert!(start.lane_parked, "the lane call did not park the script");
+        let until = Instant::now() + NOTE_WAIT;
+        while !entered.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < until,
+                "the service worker did not take the call"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The post lands while the lane owns the session: the event joins
+        // the queue and the session stays parked and held.
+        thread
+            .post_listen(item(103), 7, b"tester", [0x74; 16], b"hello")
+            .unwrap();
+        let state = thread
+            .session_state(item(103))
+            .unwrap()
+            .expect("the parked session must survive the post");
+        assert_eq!(
+            state.queue,
+            vec!["LISTEN"],
+            "the posted listen must wait in the queue while the lane owns the session"
+        );
+        // Releasing the body resumes the handler; the queued listen runs
+        // after it, as the pin runs a queued event on the next drive.
+        released.store(true, Ordering::SeqCst);
+        let says = collect_says(&notes, 3);
+        assert_eq!(
+            says,
+            vec![
+                say(0, b"ask"),
+                say(0, b"got [First User]"),
+                say(0, b"heard hello"),
+            ],
+            "the queued listen must run after the resumed handler"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// One handler makes two lane calls, each answer carrying a dataserver
+    /// event (P4.21): both events arrive, in answer order. The pin queues
+    /// every event the body posts to the script's own event queue; one slot
+    /// on the session record would lose the first event when the handler
+    /// parks on the second call before the first dispatches — the mutation
+    /// that keeps only the newest event fails this test (only the `dsB` say
+    /// arrives).
+    #[test]
+    fn two_lane_calls_keep_both_dataserver_events() {
+        use crate::lane::{LaneAnswer, LaneEvent, LaneKind, LaneOutcome};
+        use std::sync::atomic::Ordering;
+        // The two recorded keys' raw 16 bytes: a270 and b270.
+        let key_a: Vec<u8> = vec![
+            0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xa2, 0x70,
+        ];
+        let key_b: Vec<u8> = vec![
+            0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xb2, 0x70,
+        ];
+        let mut thread = ScriptThread::start().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let body_calls = Arc::clone(&calls);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_args| {
+                        // The calls park one at a time, so the counter is
+                        // the call's own index: the first answers with the
+                        // a270 key and the second with the b270 key, and
+                        // each posts that key's dataserver event.
+                        let (value, event) = if body_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (
+                                LaneAnswer::Key(key_a.clone()),
+                                LaneEvent {
+                                    key: key_a.clone(),
+                                    data: b"one".to_vec(),
+                                },
+                            )
+                        } else {
+                            (
+                                LaneAnswer::Key(key_b.clone()),
+                                LaneEvent {
+                                    key: key_b.clone(),
+                                    data: b"two".to_vec(),
+                                },
+                            )
+                        };
+                        Ok(LaneOutcome {
+                            value,
+                            delay_ms: 0,
+                            event: Some(event),
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"key gA = NULL_KEY;\
+            key gB = NULL_KEY;\
+            default {\
+            state_entry() {\
+                llSay(0, \"ask\");\
+                gA = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                gB = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000b270\");\
+                llSay(0, \"done\");\
+            }\
+            dataserver(key query_id, string data) {\
+                if (query_id == gA) llSay(0, \"dsA [\" + data + \"]\");\
+                if (query_id == gB) llSay(0, \"dsB [\" + data + \"]\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item(102),
+                asset(102),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
+            .unwrap();
+        let says = collect_says(&notes, 4);
+        assert_eq!(
+            says,
+            vec![
+                say(0, b"ask"),
+                say(0, b"done"),
+                say(0, b"dsA [one]"),
+                say(0, b"dsB [two]"),
+            ],
+            "both dataserver events must arrive, in answer order"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// The lane event cap at its boundary: a handler that makes
+    /// [`executor::LANE_EVENTS`] + 1 lane calls, each answer carrying a
+    /// dataserver event, keeps the first 64 events in answer order and
+    /// drops the 65th when its answer arrives — the pin's event queue drops
+    /// an incoming ordinary event when full — and the drop reports on
+    /// `script.lane-events` as a drop, the answer itself landing.
+    #[test]
+    fn the_lane_event_cap_drops_the_sixty_fifth_event() {
+        use crate::lane::{LaneAnswer, LaneEvent, LaneKind, LaneOutcome};
+        use std::sync::atomic::Ordering;
+        let mut thread = ScriptThread::start().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let body_calls = Arc::clone(&calls);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::Void,
+                    body: Arc::new(move |_args| {
+                        // The calls park one at a time, so the counter is
+                        // the call's own index; each answer carries that
+                        // index as the event's data.
+                        let index = body_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::Void,
+                            delay_ms: 0,
+                            event: Some(LaneEvent {
+                                key: vec![
+                                    0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00,
+                                    0x00, 0x00, 0x00, 0x00, 0xa2, 0x70,
+                                ],
+                                data: index.to_string().into_bytes(),
+                            }),
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                integer i;\
+                for (i = 0; i < 65; i++) {\
+                    llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                }\
+                llSay(0, \"done\");\
+            }\
+            dataserver(key query_id, string data) {\
+                llSay(0, \"ds \" + data);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        // The counter is process-global and every test in the binary shares it,
+        // so the drop is read as a delta and not as an exact count: an exact 1
+        // fails the moment a second test exercises the same bound.
+        let drops_before = limit_hits("script.lane-events", "drop");
+        thread
+            .region_start(
+                item(103),
+                asset(103),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
+            .unwrap();
+        // The published cap, not the constant under test: the same shape as the
+        // stop probe pinning LANE_JOIN_WAIT to the 5,000 ms docs/LIMITS.md
+        // publishes. A test that reads its own expectation from the constant
+        // stays green at any cap the Rust constant and the C++ macro are moved
+        // to together, and the shim's queue is the C++ macro, so only the
+        // literal catches that drift end to end.
+        assert_eq!(executor::LANE_EVENTS, 64);
+        let mut expected = vec![say(0, b"done")];
+        for index in 0..64 {
+            expected.push(say(0, format!("ds {index}").as_bytes()));
+        }
+        let says = collect_says(&notes, expected.len());
+        assert_eq!(
+            says, expected,
+            "the cap must keep the first 64 events, in answer order"
+        );
+        // The 65th event was dropped at its answer, never dispatched.
+        assert_quiet(&notes);
+        assert!(
+            limit_hits("script.lane-events", "drop") > drops_before,
+            "the dropped event must report on script.lane-events"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The lane event queue's retained bytes at their boundary (P4.21). The
+    /// per-piece cap does not bound what the queue holds together: 64 queued
+    /// events with two pieces each at [`executor::LANE_ANSWER_BYTES`] are
+    /// 16 MiB for one session and about 1 GiB across the [`REGION_HELD`] held
+    /// sessions. So the shim keeps a running total of every queued event's key
+    /// and data lengths and drops the event that would carry it above
+    /// [`executor::LANE_EVENT_BYTES`], reporting on `script.lane-event-bytes`
+    /// with the total that event would have made.
+    ///
+    /// The bound is the pin's own worst case for its 64-event queue and not one
+    /// script's memory, so the sizes here straddle it. Each event is a 16-byte
+    /// key and 65,536 bytes of data, 65,552 together: 15 of them are 983,280
+    /// and inside the 1,048,576 total, the 16th would carry it to 1,048,832 —
+    /// 256 bytes over — and is dropped, and the 17th would make the same total
+    /// again and is dropped with it. The count cap of 64 is nowhere near, so
+    /// what bites is the byte bound and not the count bound. The mutation that
+    /// drops the aggregate check delivers all seventeen and fails at
+    /// `assert_quiet`, which sees the sixteenth and seventeenth says arrive
+    /// after the sixteen this expects; the mutation that puts the old 131,072
+    /// total back fails the next test at its 32nd say, and the one that removes
+    /// the give-back fails the one after that, whose 17th say never arrives.
+    #[test]
+    fn the_lane_event_byte_cap_drops_the_event_that_crosses_it() {
+        use crate::lane::{LaneAnswer, LaneEvent, LaneKind, LaneOutcome};
+        // The query key's raw 16 bytes, as the pin's dataserver query id is
+        // posted beside the answer (`LSLSystemAPI.cs` 19545).
+        let key: Vec<u8> = vec![
+            0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xa2, 0x70,
+        ];
+        // 65,536 bytes of data. The engine holds that much — a piece at the
+        // whole 131,072 budget faults the session with `not enough memory`, as
+        // the per-piece cap's own boundary test records — so one event is 65,552
+        // and 15 of them are inside the total while the 16th is not.
+        let data = vec![b'x'; 65_536];
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::Void,
+                    body: Arc::new(move |_args| {
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::Void,
+                            delay_ms: 0,
+                            event: Some(LaneEvent {
+                                key: key.clone(),
+                                data: data.clone(),
+                            }),
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        // The handler says a counter and not the answer, so the says stay
+        // inside the drive's 65,536 message-byte outbox (`script.start-says`)
+        // while still naming every event that dispatched, in order.
+        let source = b"integer gSeen;\
+            default {\
+            state_entry() {\
+                integer i;\
+                for (i = 0; i < 17; i++) {\
+                    llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                }\
+                llSay(0, \"done\");\
+            }\
+            dataserver(key query_id, string data) {\
+                gSeen++;\
+                llSay(0, \"ds \" + (string)gSeen);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let drops_before = limit_hits("script.lane-event-bytes", "drop");
+        thread
+            .region_start(
+                item(109),
+                asset(109),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
+            .unwrap();
+        // The published cap, not the constant under test, as the count cap's
+        // probe does: only the literal catches the Rust constant and the C++
+        // macro being moved together.
+        assert_eq!(executor::LANE_EVENT_BYTES, 1_048_576);
+        let mut expected = vec![say(0, b"done")];
+        for index in 1..=15 {
+            expected.push(say(0, format!("ds {index}").as_bytes()));
+        }
+        let says = collect_says(&notes, expected.len());
+        assert_eq!(
+            says, expected,
+            "only the events inside the retained-byte total may dispatch"
+        );
+        // The 16th and 17th events were dropped at their answers, never
+        // dispatched. The answers themselves landed, as the pin's full queue
+        // leaves the call answered.
+        assert_quiet(&notes);
+        assert!(
+            limit_hits("script.lane-event-bytes", "drop") > drops_before,
+            "the dropped event must report on script.lane-event-bytes"
+        );
+        // The readout carries the aggregate that crossed the bound and not the
+        // bound: 983280 bytes retained plus the 65552 the dropped event would
+        // have added. A readout of `configured + 1`, as the count cap's is,
+        // would say nowhere near the limit.
+        assert_eq!(
+            limit_observed("script.lane-event-bytes"),
+            1_048_832,
+            "the readout must carry the retained total the event would have made"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// Every dataserver answer the pin delivers from one script's own key-value
+    /// calls dispatches, at the pin's own maximum answer size (P4.21). The pin
+    /// bounds its event queue by count alone — `MAX_EVENT_QUEUE_SIZE` 64,
+    /// `Source/InWorldz.Phlox/VM/RuntimeState.cs` 23, 477-484 — and sizes a
+    /// script's whole saved state for that queue beside its memory budget
+    /// (`MaxCarriedStateBytes` `(MAX_EVENT_QUEUE_SIZE + 1) * MAX_MEMORY`,
+    /// `Source/Phlox.ScriptEngine/PhloxEngine.cs` 1648-1653), so a total of one
+    /// script's 131,072 bytes is below what the pin's queue holds and drops
+    /// answers the pin delivers.
+    ///
+    /// The script makes [`executor::LANE_EVENTS`] calls, each answered with the
+    /// pin's own key-value answer shape: `"1,"` on a value at the
+    /// `MAX_EXPERIENCE_VALUE_BYTES` 4,095 maximum (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs`
+    /// 20571, 20596), so 4,097 bytes beside the 16-byte query key and 263,232
+    /// for the whole queue. The handler says a counter and not the answer,
+    /// because the drive's outbox stops at 65,536 message bytes
+    /// (`script.start-says`) and 64 says of a 4,100-byte answer would truncate
+    /// it and lose the very events this counts.
+    ///
+    /// 64 says arriving is the proof that nothing was dropped, because a dropped
+    /// event never dispatches and so never says; the drop counter is not
+    /// asserted here, being process-global and shared with the boundary test
+    /// above, which reports on the same id. The sizes are proved by mutation,
+    /// not by the test: putting the old 131,072 total back fails this at the
+    /// 32nd event — 31 answer 127,503 bytes and the 32nd would make 131,616 —
+    /// and an answer smaller than the pin's maximum would not. Order is the
+    /// queue's own FIFO, and `the_lane_event_cap_drops_the_sixty_fifth_event`
+    /// proves it with answers whose data names them.
+    #[test]
+    fn the_lane_event_byte_cap_keeps_every_answer_the_pin_delivers() {
+        use crate::lane::{LaneAnswer, LaneEvent, LaneKind, LaneOutcome};
+        // The query key's raw 16 bytes.
+        let key: Vec<u8> = vec![
+            0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xa2, 0x70,
+        ];
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::Void,
+                    body: Arc::new(move |_args| {
+                        // The pin's answer: "1," on the stored value
+                        // (`LSLSystemAPI.cs` 20596), the value at the 4,095-byte
+                        // maximum the store allows (:20571).
+                        let mut data = Vec::with_capacity(2 + 4_095);
+                        data.extend_from_slice(b"1,");
+                        data.extend(std::iter::repeat_n(b'x', 4_095));
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::Void,
+                            delay_ms: 0,
+                            event: Some(LaneEvent {
+                                key: key.clone(),
+                                data,
+                            }),
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"integer gSeen;\
+            default {\
+            state_entry() {\
+                integer i;\
+                for (i = 0; i < 64; i++) {\
+                    llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                }\
+                llSay(0, \"done\");\
+            }\
+            dataserver(key query_id, string data) {\
+                gSeen++;\
+                llSay(0, \"ds \" + (string)gSeen);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item(113),
+                asset(113),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
+            .unwrap();
+        // The published cap, not the constant under test, as the other two
+        // byte-bound tests do: only the literal catches the Rust constant and
+        // the C++ macro being moved together.
+        assert_eq!(executor::LANE_EVENT_BYTES, 1_048_576);
+        let mut expected = vec![say(0, b"done")];
+        for index in 1..=64 {
+            expected.push(say(0, format!("ds {index}").as_bytes()));
+        }
+        let says = collect_says(&notes, expected.len());
+        assert_eq!(
+            says, expected,
+            "every one of the pin's 64 answers must dispatch, in answer order"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// The retained-byte total goes back down when an event dispatches, so the
+    /// bound is on what the queue holds at once and not on what the session
+    /// ever saw (P4.21). Without that, one session that filled its total would
+    /// keep every later event dropped for the rest of its life, which is not
+    /// the pin's queue and not a bound anyone would publish.
+    ///
+    /// The script fills the total to just under the bound with 15 events of
+    /// 65,552 bytes (983,280 of the 1,048,576), and the first one's dataserver
+    /// handler makes a sixteenth lane call whose answer posts another 65,552-byte
+    /// event while the other 14 are still queued. That sixteenth fits only
+    /// because the first was given back when its handler parked on the call: the
+    /// 14 still queued are 917,728 and the new event makes 983,280, inside the
+    /// bound, while with the first event's bytes still standing the total would
+    /// be 1,048,832 and the event dropped, so the seventeenth say never arrives.
+    #[test]
+    fn a_dispatched_lane_event_gives_its_bytes_back() {
+        use crate::lane::{LaneAnswer, LaneEvent, LaneKind, LaneOutcome};
+        // The two keys' raw 16 bytes: a270 and b270.
+        let key_a: Vec<u8> = vec![
+            0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xa2, 0x70,
+        ];
+        let key_b: Vec<u8> = vec![
+            0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xb2, 0x70,
+        ];
+        let data = vec![b'x'; 65_536];
+        let mut thread = ScriptThread::start().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let body_calls = Arc::clone(&calls);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::Void,
+                    body: Arc::new(move |_args| {
+                        // The calls park one at a time, so the counter is the
+                        // call's own index: the 15 the start makes are 0..14 and
+                        // the handler's own call is 15.
+                        let key =
+                            if body_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 15 {
+                                key_a.clone()
+                            } else {
+                                key_b.clone()
+                            };
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::Void,
+                            delay_ms: 0,
+                            event: Some(LaneEvent {
+                                key,
+                                data: data.clone(),
+                            }),
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"integer gSeen;\
+            default {\
+            state_entry() {\
+                integer i;\
+                for (i = 0; i < 15; i++) {\
+                    llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                }\
+                llSay(0, \"done\");\
+            }\
+            dataserver(key query_id, string data) {\
+                gSeen++;\
+                llSay(0, \"ds \" + (string)gSeen);\
+                if (gSeen == 1) { llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000b270\"); }\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item(110),
+                asset(110),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
+            .unwrap();
+        let mut expected = vec![say(0, b"done")];
+        for index in 1..=16 {
+            expected.push(say(0, format!("ds {index}").as_bytes()));
+        }
+        let says = collect_says(&notes, expected.len());
+        assert_eq!(
+            says, expected,
+            "the event posted after the first dispatched must fit the freed bytes"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// The shipped default path (P4.21): `script_main` builds the lane with no
+    /// registrations, and `populate_start` installs `llReadKeyValue` and
+    /// `llRequestUsername` for every region script, so a production script
+    /// calling either one before the service wiring lands parks and then
+    /// faults with the lane's own message. Every other lane test registers a
+    /// body first, so nothing drove that path. The session closes and no say
+    /// reaches the sink: the handler is not resumed, it is closed with, so the
+    /// `llSay` after the call never runs.
+    #[test]
+    fn a_lane_call_with_no_registered_body_faults_the_session() {
+        for (id, function, key) in [
+            (
+                111u128,
+                "llReadKeyValue",
+                "5a5a5a5a-0000-4000-8000-00000000a270",
+            ),
+            (
+                112,
+                "llRequestUsername",
+                "5a5a5a5a-0000-4000-8000-00000000a270",
+            ),
+        ] {
+            let mut thread = ScriptThread::start().unwrap();
+            let source = format!(
+                "default {{ state_entry() {{ {function}(\"{key}\"); llSay(0, \"never\"); }} }}"
+            );
+            let (sink, notes) = channel_sink();
+            let error = thread
+                .region_start(
+                    item(id),
+                    asset(id),
+                    source.as_bytes(),
+                    executor::CHANGED_REGION_START,
+                    true,
+                    sink,
+                    test_routing(),
+                )
+                .expect_err("a call with no registered body must fault the session");
+            match &error {
+                ScheduleError::Engine(message) => assert!(
+                    message.contains(&format!("no service body is registered for {function}")),
+                    "the fault must be the lane's own, got {message:?}"
+                ),
+                other => panic!("the session must close with the lane's fault, got {other:?}"),
+            }
+            // The one note the sink got is that fault: no say reached it, so
+            // the handler was closed with and not resumed.
+            match notes.recv_timeout(NOTE_WAIT) {
+                Ok(RegionNote::Fault(message)) => assert!(
+                    message.contains(&format!("no service body is registered for {function}")),
+                    "the sink's note must be the lane's own fault, got {message:?}"
+                ),
+                Ok(other) => panic!("no say may reach the sink, got {other:?}"),
+                Err(error) => panic!("the session must close with a fault note: {error}"),
+            }
+            assert_quiet(&notes);
+            // The session is gone, not held with a call nothing will answer.
+            assert!(
+                thread.region_state(item(id)).unwrap().is_none(),
+                "a faulted lane call must leave nothing held"
+            );
+            thread.stop().unwrap();
+        }
+    }
+
+    /// A deadline sweep must not crowd the command channel (P4.21). The lane's
+    /// wake travels the channel the callers' reserved
+    /// commands do and occupies no `script.command-queue` slot, so a sweep that
+    /// answers every expired call at once used to put one uncounted wake ahead
+    /// of the next callers, and a region start behind them was refused on
+    /// `script.command-queue` with no bound reached.
+    ///
+    /// The arithmetic the test turns on is [`REGION_HELD`] against the places
+    /// the channel holds: a script parks in one call at a time, so 64 held
+    /// sessions are 64 outstanding calls and one sweep answers all of them. The
+    /// channel is [`JOB_SLOTS`] places plus its one wake slot, 66, and an
+    /// uncoalesced sweep queues one wake per answered call — 64 of them — so 64
+    /// wakes plus the three reserved commands below are 67 and the last command
+    /// is refused. That is the state this test must not be able to pass in, and
+    /// it is why there are three senders and not two: with two, 64 wakes plus 2
+    /// commands fill the 66 places exactly and the test stays green with the
+    /// coalescing and the sweep's rouse both reverted.
+    ///
+    /// It drives the real path. 64 sessions park in a service call whose body
+    /// holds it, the injected clock passes the deadline, and a sweep answers
+    /// every one of them — the thread's own loop pass may run it before the
+    /// test's step command is taken, which is the shape that used to hang. Each
+    /// resumed script says one message and the sink is a one-place channel the
+    /// test does not read yet, so the script thread stops inside the drive with
+    /// the wakes still queued — the state the first caller meets. The step and
+    /// three reserved commands go in at once under one budget, and all four
+    /// must come back.
+    #[test]
+    fn a_deadline_sweep_does_not_crowd_out_a_reserved_command() {
+        use crate::lane::{LaneAnswer, LaneClock, LaneKind, LaneOutcome, LaneRegistration};
+        use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+        // The held-session bound is the most calls one sweep can answer, and it
+        // is exactly one short of the channel's capacity: the sweep's wakes
+        // fill every place but one. The assert is the canary for that, so a
+        // moved bound fails here rather than quietly voiding the test.
+        assert_eq!(
+            REGION_HELD,
+            JOB_SLOTS - 1,
+            "the held-session bound is what one sweep can answer at once, and \
+             it is one short of the channel's places"
+        );
+        let held = REGION_HELD;
+        let cell = Arc::new(AtomicU64::new(0));
+        let mut thread = ScriptThread::start_with_lane_clock(LaneClock::Injected {
+            cell: Arc::clone(&cell),
+        })
+        .expect("the script thread starts");
+        // Every body holds its call, so all 64 are outstanding and unfinished
+        // when the sweep runs. A failed assert below unwinds while the bodies
+        // still spin, and `ScriptThread`'s drop joins the lane workers, so the
+        // guard releases them first: declared after `thread`, it drops before
+        // it, as the park test's guard does.
+        let released = Arc::new(AtomicBool::new(false));
+        struct ReleaseOnDrop(Arc<AtomicBool>);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _release_guard = ReleaseOnDrop(Arc::clone(&released));
+        let gate = Arc::clone(&released);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_args| {
+                        while !gate.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(Vec::new()),
+                            delay_ms: 0,
+                            event: None,
+                        })
+                    }),
+                },
+            )
+            .expect("the body registers");
+        // A one-place sink. A drive with nothing to say hands over nothing, so
+        // the 64 starts that park before their `llSay` reach no sink; the 64
+        // resumes do, and the second one stops the script thread inside the
+        // drive with the wakes still queued.
+        let (note_tx, note_rx) = mpsc::sync_channel::<RegionNote>(1);
+        // Held in a slot so the drain below can take the receiver out and drop
+        // it: dropping the only receiver is what disconnects the channel and lets
+        // a script thread parked in the one-place send return from it, which is
+        // the only way out of the deadlock the drain's budget reports.
+        let mut note_rx = Some(note_rx);
+        let source = b"default {\
+            state_entry() {\
+                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llSay(0, \"back\");\
+            }\
+        }";
+        for index in 0..held {
+            let note_tx = note_tx.clone();
+            let sink: RegionSink = Box::new(move |note| {
+                let _ = note_tx.send(note);
+            });
+            let id = 400 + u128::try_from(index).expect("the test index fits a u128");
+            thread
+                .region_start(
+                    item(id),
+                    asset(id),
+                    source,
+                    executor::CHANGED_REGION_START,
+                    true,
+                    sink,
+                    test_routing(),
+                )
+                .expect("the parked start opens");
+        }
+        // The deadline the lane publishes and the recording matches: 35 s
+        // (`ServiceCallTimeoutMs` 199), as a literal so a constant moved on both
+        // sides at once does not move the test with it.
+        cell.store(35_000, Ordering::SeqCst);
+        // The step and the three stats commands go in under one budget, and
+        // the step is not unconditional. The thread's loop pass reads the
+        // injected clock every pass - the pin's `WorkLoop` steps the deadlines
+        // every pass (`PhloxMasterScheduler.cs` `WorkLoop`). A thread already
+        // parked in its wait is woken by the step command itself, and the
+        // command arm sweeps before it drives, which is safe; the hang needs
+        // the thread caught mid-pass: preempted after the 64th start's reply
+        // and before its next loop-top clock read, a store landing in that gap
+        // lets the loop-top sweep run first - the resumes drive, the thread
+        // stops inside a resume drive's note send, and every queued command
+        // waits behind that send. A wait outside the budget then never reports:
+        // the receiver is never dropped, the thread never returns, and CI times
+        // out instead of failing - the hang every run carried after the sweep
+        // test landed, and the loaded-runner shape of the thirteen-minute stall
+        // the round's own record first charged to the machine. The drain is
+        // what carries the resumes through; the budget reports instead of
+        // hanging if a command does not come back, and drops the receiver first
+        // so the scope cannot hang on the very deadlock it is reporting.
+        let (drained, wanted, accepted, step, answered_count) = std::thread::scope(|scope| {
+            let mut senders = Vec::new();
+            // A shared reference, so each `move` closure below takes its own copy
+            // of the borrow rather than moving the thread into the first one.
+            let held = &thread;
+            let answered = Arc::new(AtomicUsize::new(0));
+            let (step_tx, step_rx) = mpsc::channel();
+            let step_answered = Arc::clone(&answered);
+            let step_thread = scope.spawn(move || {
+                let result = held.lane_step();
+                step_answered.fetch_add(1, Ordering::SeqCst);
+                let _ = step_tx.send(result);
+            });
+            for _ in 0..3 {
+                let answered = Arc::clone(&answered);
+                senders.push(scope.spawn(move || {
+                    let ok = held.lane_stats().is_ok();
+                    answered.fetch_add(1, Ordering::SeqCst);
+                    ok
+                }));
+            }
+            // The step plus the three reserved commands: four waits the budget
+            // carries. A command comes back with its answer only once the
+            // script thread has finished the drive and reached its command
+            // queue - a refused submit returns at once - so a command still
+            // running is the signal that notes are still to come.
+            let wanted = senders.len() + 1;
+            std::thread::sleep(Duration::from_millis(200));
+            let rx = note_rx.take().expect("the scope holds the note receiver");
+            // Let the drive finish, so an accepted command can be answered. This
+            // is the drain the test has always used - receive until the channel
+            // goes quiet - and in the normal case it is the whole of the wait:
+            // the commands are through by then and the loop below does not run.
+            let mut drained = 0usize;
+            while rx.recv_timeout(Duration::from_millis(50)).is_ok() {
+                drained += 1;
+            }
+            // The quiet gap is also the hole, so carry on while any command is
+            // still waiting, under a budget that reports instead of hanging.
+            let budget = Duration::from_secs(30);
+            let start = Instant::now();
+            while start.elapsed() < budget && answered.load(Ordering::SeqCst) != wanted {
+                if rx.recv_timeout(Duration::from_millis(20)).is_ok() {
+                    drained += 1;
+                }
+            }
+            let stalled = answered.load(Ordering::SeqCst) != wanted;
+            if stalled {
+                // Dropping the only receiver disconnects the channel and the
+                // sink already ignores a failed send, so a parked thread returns
+                // from it and reaches the queued commands rather than holding
+                // the scope open on the deadlock this is reporting.
+                drop(rx);
+            }
+            step_thread.join().expect("the step thread panicked");
+            let accepted = senders
+                .into_iter()
+                .map(|sender| sender.join().expect("the sender thread panicked"))
+                .collect::<Vec<bool>>();
+            let step = step_rx
+                .recv()
+                .expect("the step thread handed its result over");
+            let answered_count = answered.load(Ordering::SeqCst);
+            (drained, wanted, accepted, step, answered_count)
+        });
+        if answered_count != wanted {
+            panic!(
+                "only {} of the {} reserved commands were answered after {} drained \
+                 notes and the 30 s budget: the script thread never reached its \
+                 command queue",
+                answered_count, wanted, drained
+            );
+        }
+        let swept = step.expect("the lane steps");
+        assert_eq!(swept.service_timeout_ms, 35_000);
+        assert_eq!(
+            swept.sweep_posts,
+            u64::try_from(held).expect("the held count fits a u64"),
+            "the sweep did not answer every expired call"
+        );
+        assert_eq!(swept.outstanding, 0, "the sweep left calls outstanding");
+        assert_eq!(
+            accepted,
+            vec![true, true, true],
+            "a reserved command was refused behind the sweep's wakes"
+        );
+        released.store(true, Ordering::SeqCst);
+        thread.stop().expect("the thread stops");
     }
 
     #[test]
@@ -4303,6 +6361,261 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 if text.contains("message exceeds the cap")),
             "the over-long message was not refused by the message cap: {error}"
         );
+        thread.stop().unwrap();
+    }
+
+    /// The remote-data post caps refuse before the queue (Q443): the channel
+    /// and the message id at the key cap and the data at the data cap — the
+    /// bounds the limits table records (`script.remote-data-post-bytes`),
+    /// reported on the `remote-data-post` route — and a kind the pin does not
+    /// post is refused without a readout, as the not-held refusal is. The
+    /// engine boundary refuses the same caps on the drive's read.
+    #[test]
+    fn an_oversize_remote_data_post_is_refused_before_it_is_queued() {
+        let mut thread = ScriptThread::start().unwrap();
+        let long_channel = vec![b'a'; POST_KEY_BYTES + 1];
+        let error = thread
+            .post_remote_data(
+                item(245),
+                RemoteDataPost {
+                    kind: 2,
+                    channel: long_channel,
+                    message_id: b"msg".to_vec(),
+                    idata: 0,
+                    sdata: b"s".to_vec(),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("channel exceeds the cap")),
+            "the over-long channel was not refused by the key cap: {error}"
+        );
+        let long_message = vec![b'b'; POST_KEY_BYTES + 1];
+        let error = thread
+            .post_remote_data(
+                item(245),
+                RemoteDataPost {
+                    kind: 2,
+                    channel: b"ch".to_vec(),
+                    message_id: long_message,
+                    idata: 0,
+                    sdata: b"s".to_vec(),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("message id exceeds the cap")),
+            "the over-long message id was not refused by the key cap: {error}"
+        );
+        let long_sdata = vec![b'c'; POST_DATA_BYTES + 1];
+        let error = thread
+            .post_remote_data(
+                item(245),
+                RemoteDataPost {
+                    kind: 3,
+                    channel: b"ch".to_vec(),
+                    message_id: b"msg".to_vec(),
+                    idata: 0,
+                    sdata: long_sdata,
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("data exceeds the cap")),
+            "the over-long data was not refused by the data cap: {error}"
+        );
+        let error = thread
+            .post_remote_data(
+                item(245),
+                RemoteDataPost {
+                    kind: 4,
+                    channel: b"ch".to_vec(),
+                    message_id: b"msg".to_vec(),
+                    idata: 0,
+                    sdata: b"s".to_vec(),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("kind is not one the pin posts")),
+            "the unknown kind was not refused: {error}"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The caps at their recorded sizes (Q443): docs/LIMITS.md's
+    /// `script.remote-data-post-bytes` row holds 64-byte keys and 8,192-byte
+    /// data, and this test pins those numbers by literal — a bound test
+    /// built from the constant itself follows the constant up and down and
+    /// kills no mutation of it. A post at a cap is accepted (the item is not
+    /// held, so the command loop drops it as the pin's pump drops an
+    /// unregistered item's post, `XmlRequest.cs` 121-126), and one byte past
+    /// each cap is refused on that cap's own text.
+    #[test]
+    fn the_remote_data_post_caps_hold_at_their_recorded_sizes() {
+        let mut thread = ScriptThread::start().unwrap();
+        for (channel, message_id, sdata) in [
+            (vec![b'a'; 64], b"msg".to_vec(), b"s".to_vec()),
+            (b"ch".to_vec(), vec![b'b'; 64], b"s".to_vec()),
+            (b"ch".to_vec(), b"msg".to_vec(), vec![b'c'; 8192]),
+        ] {
+            thread
+                .post_remote_data(
+                    item(245),
+                    RemoteDataPost {
+                        kind: 2,
+                        channel,
+                        message_id,
+                        idata: 0,
+                        sdata,
+                    },
+                )
+                .unwrap_or_else(|error| panic!("a post at the recorded cap was refused: {error}"));
+        }
+        for (channel, message_id, sdata, needle) in [
+            (
+                vec![b'a'; 65],
+                b"msg".to_vec(),
+                b"s".to_vec(),
+                "channel exceeds the cap",
+            ),
+            (
+                b"ch".to_vec(),
+                vec![b'b'; 65],
+                b"s".to_vec(),
+                "message id exceeds the cap",
+            ),
+            (
+                b"ch".to_vec(),
+                b"msg".to_vec(),
+                vec![b'c'; 8193],
+                "data exceeds the cap",
+            ),
+        ] {
+            let error = match thread.post_remote_data(
+                item(245),
+                RemoteDataPost {
+                    kind: 2,
+                    channel,
+                    message_id,
+                    idata: 0,
+                    sdata,
+                },
+            ) {
+                Ok(()) => panic!("the byte-past-cap post was accepted: the cap moved"),
+                Err(error) => error,
+            };
+            assert!(
+                matches!(&error, ScheduleError::Engine(text) if text.contains(needle)),
+                "the byte-past-cap post was not refused on its own cap: {error}"
+            );
+        }
+        thread.stop().unwrap();
+    }
+
+    /// A posted `remote_data` event reaches the held session's handler with
+    /// its arguments (Q443): the pin's pump posts the module's completed
+    /// requests to the one script they are for (`XmlRequest.cs` 55-112 at
+    /// Pin10), and the delivery runs the handler the state declares with the
+    /// six arguments the engine's event carries (`builtins.txt` 1644: type,
+    /// channel, message id, the empty sender, the integer and the data). The
+    /// event makes the session runnable, as the listen post does, and the
+    /// queue empties on the outcome.
+    #[test]
+    fn a_posted_remote_data_event_reaches_its_handler() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"entered\"); }\
+            remote_data(integer event_type, key channel, key message_id, string sender, integer idata, string sdata) {\
+                llSay(0, (string)event_type + \"|\" + (string)channel + \"|\" + (string)message_id + \"|\" + sender + \"|\" + (string)idata + \"|\" + sdata);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(246),
+                asset(246),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
+            .unwrap();
+        assert!(start.finished);
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        thread
+            .post_remote_data(
+                item(246),
+                RemoteDataPost {
+                    kind: 2,
+                    channel: b"ch-1".to_vec(),
+                    message_id: b"msg-1".to_vec(),
+                    idata: 42,
+                    sdata: b"sdata-1".to_vec(),
+                },
+            )
+            .unwrap();
+        // The handler says its six arguments, the empty sender between two
+        // bars. The start's say already left the channel, so this collects
+        // the handler's alone.
+        assert_eq!(
+            collect_says(&notes, 1),
+            vec![say(0, b"2|ch-1|msg-1||42|sdata-1")],
+            "the posted event did not reach its handler with its arguments"
+        );
+        assert_quiet(&notes);
+        let state = thread
+            .session_state(item(246))
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "the delivered event stayed in the posted queue"
+        );
+        assert_eq!(state.runstate, RunState::Waiting);
+        thread.stop().unwrap();
+    }
+
+    /// A post to an item the thread does not hold is dropped, not refused:
+    /// the pin's `PostScriptEvent` answers false when the item is not
+    /// registered and the pump ignores the answer (`XmlRequest.cs` 121-126
+    /// at Pin10), so a script removed between the module's drain and the
+    /// post loses the event with no readout (Q443).
+    #[test]
+    fn a_remote_data_post_to_a_gone_item_is_dropped() {
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .post_remote_data(
+                item(247),
+                RemoteDataPost {
+                    kind: 1,
+                    channel: b"ch".to_vec(),
+                    message_id: b"msg".to_vec(),
+                    idata: 0,
+                    sdata: Vec::new(),
+                },
+            )
+            .unwrap();
+        // The drop is silent: no session was made, and the thread still
+        // serves the next command.
+        assert!(thread.region_state(item(247)).unwrap().is_none());
+        thread
+            .region_start(
+                item(247),
+                asset(247),
+                REGION_START_ENTRY_ONLY,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+                test_routing(),
+            )
+            .unwrap();
+        assert!(thread.region_state(item(247)).unwrap().is_some());
         thread.stop().unwrap();
     }
 
@@ -5009,8 +7322,23 @@ print(ll.UnescapeURL(\"%FF%41\"))
             waiting: Vec::new(),
         };
         let epoch = Instant::now();
+        // No call is deferred on this lane, so no worker is started and the
+        // test has nothing to join.
+        let mut lane = Lane::new(
+            LaneCore::new(Arc::new(|| true)),
+            LaneMode::Auto,
+            LaneClock::Monotonic { epoch },
+        );
         let pass_start = region_clock(epoch);
-        region_work(&mut started, &mut host, &account, None, epoch, None);
+        region_work(
+            &mut lane,
+            &mut started,
+            &mut host,
+            &account,
+            None,
+            epoch,
+            None,
+        );
         let pass_end = region_clock(epoch);
         assert_eq!(collect_says(&notes, 1), vec![say(0, b"a")]);
         let ready = host.next_wake().expect("the second session slept");

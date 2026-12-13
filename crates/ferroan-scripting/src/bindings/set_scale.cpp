@@ -25,10 +25,6 @@
 
 int ll_set_scale(lua_State *L) {
     FerroanSceneArgs args{};
-    // The registry's per-call clear (D181's closing guard, Q506): a previous
-    // list call's engine-reader raise may have left an arena for this entry
-    // to free. Every scene trampoline carries the clear, this one included.
-    scene_arenas_drain();
     scene_vector(L, 1, args, 0);
     return scene_invoke(L, FERROAN_SCENE_SET_SCALE, args);
 }
