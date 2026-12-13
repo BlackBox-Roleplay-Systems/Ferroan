@@ -627,6 +627,17 @@ int ferroan_executor_quanta_resume(FerroanQuanta *script, int *status, int *yiel
 void ferroan_executor_quanta_close(FerroanQuanta *script);
 
 /*
+ * The process-wide limit reporter for the native bounds inside the shim.
+ * The shim calls it on the thread that runs a script when such a bound
+ * refuses; `configured` is the bound and `observed` the value that crossed
+ * it. Null until set; setting it again replaces the pointer. Set it before
+ * the first call that runs a script: a refusal before that is not reported.
+ * The reporter must be thread-safe and must not call back into the shim.
+ */
+typedef void (*FerroanLimitReport)(uint64_t configured, uint64_t observed);
+void ferroan_executor_set_limit_report(FerroanLimitReport report);
+
+/*
  * The conformance cases of P4.28a1 to P4.28a5, each named by its TEST_CASE in
  * tests/SLConformance.test.cpp at the pin. The case selects the test-only
  * registrations the shim makes for it, mirroring what each pinned TEST_CASE's
