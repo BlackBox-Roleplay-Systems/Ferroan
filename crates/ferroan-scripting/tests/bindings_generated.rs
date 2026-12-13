@@ -789,13 +789,13 @@ fn the_gate_handler_marker_omits_the_master_switch_test() {
     let dispatch = bindings_gen::generate_scene_dispatch(&files);
     assert!(
         dispatch.contains(
-            "crate::scene_ids::SCENE_GET_PHYSICS_ENGINE_TYPE => scene_arm(args, owner, &bridge, func, (0, 0, 0, 0, 0, 0), crate::scene::SceneExpect::Text, err, err_cap),"
+            "crate::scene_ids::SCENE_GET_PHYSICS_ENGINE_TYPE => scene_arm(args, owner, item, &bridge, func, (0, 0, 0, 0, 0, 0), crate::scene::SceneExpect::Text, err, err_cap),"
         ),
         "the gate=handler arm grew the master-switch test:\n{dispatch}"
     );
     assert!(
         dispatch.contains(
-            "    crate::scene_ids::SCENE_GET_INERTIA_DATA => {\n        if let Err(text) = ossl_scene_gate_check() {\n            write_err(err, err_cap, &text);\n            return Err(SCENE_KILL);\n        }\n        scene_arm(args, owner, &bridge, func, (0, 0, 0, 0, 0, 0), crate::scene::SceneExpect::List, err, err_cap)\n    },"
+            "    crate::scene_ids::SCENE_GET_INERTIA_DATA => {\n        if let Err(text) = ossl_scene_gate_check() {\n            write_err(err, err_cap, &text);\n            return Err(SCENE_KILL);\n        }\n        scene_arm(args, owner, item, &bridge, func, (0, 0, 0, 0, 0, 0), crate::scene::SceneExpect::List, err, err_cap)\n    },"
         ),
         "the unmarked ossl arm lost its gate:\n{dispatch}"
     );
