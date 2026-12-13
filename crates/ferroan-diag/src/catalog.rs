@@ -168,6 +168,13 @@ pub const NPC_APPEARANCE_BYTES: &str = "region.npc-appearance-bytes";
 /// NameValue is a two-byte length field (`LLClientView.cs` 7560–7561), so
 /// text with no bound would eventually wrap the block it lands in.
 pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
+/// Bytes one outfit name may carry at the bot create door (Q631). The pin reads
+/// no cap: `BotManager.cs` 491-504 folds and hashes the name into the outfit
+/// key (326) and the writes P5.47c ports keep it as a map key. 255 is the class
+/// the pin writes the strings beside it in (`Util.StringToBytes256` truncates
+/// there, `Util.cs` 2880-2883). Charged before the name is folded, hashed or
+/// kept, under the route `bot.create`.
+pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
