@@ -29,7 +29,8 @@
 //      including the engine seat height 3500-3501 and 3516, the zero-height
 //      default of AddToPhysicalScene 5540-5542, HandleAgentSit's
 //      explicit-target seat pose 3817-3919, the seated AbsolutePosition
-//      getter 786-822 and SIT_TARGET_ADJUSTMENT 181)
+//      getter 786-822, SIT_TARGET_ADJUSTMENT 181 and
+//      ScriptedSitOnlyRefusesManualSit 3636-3647)
 //   Source/OpenSim.Framework/AvatarAppearance.cs
 //     (SetSize 488-514 with AVBOXAJUST 44 and AVBOXMINZ 48: the avatar box
 //      the physics actor carries as its Size)
@@ -43,6 +44,10 @@
 //! part of `ScenePresence`'s sit path that does not touch a client or a
 //! physics scene:
 //!
+//! - [`scripted_sit_only_refuses_manual_sit`] is
+//!   `ScriptedSitOnlyRefusesManualSit` (3636-3647): the linkset half of the
+//!   `PRIM_SCRIPTED_SIT_ONLY` refusal, which a sit target on an unflagged
+//!   part cancels for the whole linkset.
 //! - [`find_next_available_sit_target`] is `FindNextAvailableSitTarget`
 //!   (3438-3481): the clicked part when its own sit target is free, else the
 //!   lowest-link-number part of the linkset with a free target, else the
@@ -116,6 +121,31 @@ impl SitPart<'_> {
     fn available(&self) -> bool {
         self.part.sit_target_active && !self.claimed && self.part.sit_active_range >= 0.0
     }
+}
+
+/// `ScenePresence.ScriptedSitOnlyRefusesManualSit` (3636-3647): the
+/// linkset half of the `PRIM_SCRIPTED_SIT_ONLY` refusal.
+///
+/// SL: "If any prim in a linkset has PRIM_SCRIPTED_SIT_ONLY set and no other
+/// prim in the linkset has a sit target then an avatar cannot manually sit on
+/// the object." The walk is the pin's: a flagged part sets the answer and is
+/// not exempted by its own sit target, while the first *unflagged* part that
+/// has one ends the walk with `false`, so a sit target anywhere on an
+/// unflagged part returns the whole linkset.
+///
+/// `parts` is the group's parts, root first, as `SceneObjectGroup.Parts`
+/// reads it. `sit_target_active` stands in for `IsSitTargetSet`
+/// (`SceneObjectPart.cs` 159-171), as [`SitPart::available`] reads it.
+pub fn scripted_sit_only_refuses_manual_sit(parts: &[ObjectPart]) -> bool {
+    let mut any_scripted_sit_only = false;
+    for part in parts {
+        if part.scripted_sit_only {
+            any_scripted_sit_only = true;
+        } else if part.sit_target_active {
+            return false;
+        }
+    }
+    any_scripted_sit_only
 }
 
 /// `ScenePresence.FindNextAvailableSitTarget` (3438-3481).
@@ -382,6 +412,50 @@ mod tests {
     /// A 45 degree yaw about Z.
     fn yaw45() -> [f32; 4] {
         [0.0, 0.0, 0.3826834f32, 0.9238795f32]
+    }
+
+    /// One part of the `ScriptedSitOnlyRefusesManualSit` walk: the two fields
+    /// the walk reads, a flag and whether a sit target is set.
+    fn walk_part(byte: u8, flagged: bool, target: bool) -> ObjectPart {
+        let mut part = part(byte);
+        part.scripted_sit_only = flagged;
+        part.sit_target_active = target;
+        part
+    }
+
+    /// Q198a: `ScriptedSitOnlyRefusesManualSit` (3636-3647) refuses when some
+    /// part is flagged and no unflagged part has a sit target. Each case below
+    /// removes one reading of the walk:
+    ///
+    /// - a flagged part's own sit target does not exempt the linkset, so the
+    ///   first case refuses;
+    /// - an unflagged part's sit target ends the walk with `false` wherever it
+    ///   sits, so the next two cases do not refuse and the answer does not
+    ///   depend on the order;
+    /// - with nothing flagged there is nothing to refuse even when no target is
+    ///   set either, so the last two cases do not refuse — an implementation
+    ///   that dropped the `anyScriptedSitOnly` accumulator and answered on
+    ///   "no unflagged target" would refuse there.
+    #[test]
+    fn the_sit_walk_refuses_only_a_flagged_linkset_without_an_unflagged_target() {
+        // Flagged, and its own target does not exempt it.
+        let flagged_with_target = [walk_part(1, true, true)];
+        assert!(scripted_sit_only_refuses_manual_sit(&flagged_with_target));
+        // Flagged, then an unflagged target: the walk ends at the second part.
+        let flagged_then_target = [walk_part(1, true, false), walk_part(2, false, true)];
+        assert!(!scripted_sit_only_refuses_manual_sit(&flagged_then_target));
+        // An unflagged target first, then a flagged part: the same answer, so
+        // the walk's order does not decide it.
+        let target_then_flagged = [walk_part(1, false, true), walk_part(2, true, true)];
+        assert!(!scripted_sit_only_refuses_manual_sit(&target_then_flagged));
+        // Nothing flagged, and a target that proves the walk reached the end.
+        let unflagged_with_targets = [walk_part(1, false, true), walk_part(2, false, true)];
+        assert!(!scripted_sit_only_refuses_manual_sit(&unflagged_with_targets));
+        // Nothing flagged and nothing set: still no refusal.
+        let unflagged_without_targets = [walk_part(1, false, false), walk_part(2, false, false)];
+        assert!(!scripted_sit_only_refuses_manual_sit(&unflagged_without_targets));
+        // The pin walks an empty group to false as well.
+        assert!(!scripted_sit_only_refuses_manual_sit(&[]));
     }
 
     #[test]

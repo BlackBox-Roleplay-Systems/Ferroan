@@ -7401,14 +7401,26 @@ impl Scene {
         let Some(clicked) = self.objects.local_of_uuid(target) else {
             return;
         };
-        // PRIM_SCRIPTED_SIT_ONLY refuses a manual sit (3579-3583). The experience
-        // half, `ScriptedSitOnlyRefusesManualSit`, has no Ferroan module and
-        // stays false.
-        if self
-            .objects
-            .parts_of(clicked)
+        // PRIM_SCRIPTED_SIT_ONLY refuses a manual sit (3579-3583), in the
+        // pin's two halves: the clicked part's own `ScriptedSitOnly`, or
+        // `ScriptedSitOnlyRefusesManualSit` (3636-3647) over the clicked
+        // part's linkset — some part flagged and no unflagged part with a sit
+        // target. A flagged part's own sit target does not exempt the
+        // linkset; only an unflagged part's sit target does. The experience
+        // half, `ExperienceHoldsSeat` (3613-3629), has no Ferroan module and
+        // stays false, so a manual sit into an experience-held seat is not
+        // this row's refusal.
+        let clicked_group = self.objects.parts_of(clicked);
+        let refuses = clicked_group
+            .as_ref()
             .is_some_and(|(part, _)| part.scripted_sit_only)
-        {
+            || clicked_group
+                .as_ref()
+                .and_then(|(_, root)| self.live_group_parts(root.local_id))
+                .is_some_and(|parts| {
+                    crate::sit::scripted_sit_only_refuses_manual_sit(&parts)
+                });
+        if refuses {
             self.send(
                 &agent,
                 AvatarPacket::AgentAlert(NO_SUITABLE_SURFACE.to_owned()),
@@ -15965,9 +15977,12 @@ mod tests {
 
     /// Q198a: `PRIM_SCRIPTED_SIT_ONLY` refuses the manual sit
     /// (`ScenePresence.cs` 3579-3583) with the "no suitable surface" alert
-    /// (`LLClientView.cs`'s `SendAlertMessage`), and seats nothing. The
-    /// experience half of the refusal, `ScriptedSitOnlyRefusesManualSit`, has
-    /// no Ferroan module and stays false.
+    /// (`LLClientView.cs`'s `SendAlertMessage`), and seats nothing. This is
+    /// the clicked part's own flag, the first half of the pin's `||`. The
+    /// linkset half, `ScriptedSitOnlyRefusesManualSit` (3636-3647), is
+    /// [`a_flagged_linkset_with_no_unflagged_sit_target_refuses_the_sit`] and
+    /// its two companions below. The experience half, `ExperienceHoldsSeat`
+    /// (3613-3629), has no Ferroan module and stays false.
     #[test]
     fn a_scripted_sit_only_part_refuses_the_manual_sit() {
         let seat_uuid = Uuid::from_u128(0x7198_0003);
@@ -16025,6 +16040,203 @@ mod tests {
         let avatar = scene.presences.get(&agent).unwrap();
         assert!(avatar.seat.is_none(), "a refused sit seats nothing");
         assert!(!scene.sit_claims.contains_key(&seat_uuid));
+    }
+
+    /// The two-part linkset the `PRIM_SCRIPTED_SIT_ONLY` refusal tests share: a
+    /// root and one child a metre east of it at the root's group position.
+    /// `ids` is `(root uuid, child uuid, owner, agent)`; each part's pair is
+    /// `(scripted_sit_only, sit target set)`. Both parts always carry a sit
+    /// target position, rotation and zero active range, so `sit target set` is
+    /// the only difference the pair makes. The avatar has arrived and the
+    /// arrival's packets are dropped, so a test sees only what its own
+    /// `SitRequest` answers.
+    fn scripted_sit_linkset(
+        ids: (u128, u128, u128, u128),
+        root: (bool, bool),
+        child: (bool, bool),
+    ) -> (Scene, Arc<ViewerFeed>, Uuid, Uuid, Uuid) {
+        let (root_uuid, child_uuid, owner, agent) = (
+            Uuid::from_u128(ids.0),
+            Uuid::from_u128(ids.1),
+            Uuid::from_u128(ids.2),
+            Uuid::from_u128(ids.3),
+        );
+        let mut root_part = crate::xml::blank_part();
+        root_part.uuid = root_uuid;
+        root_part.name = "Root".to_owned();
+        root_part.owner_id = owner;
+        root_part.group_position = [128.0, 128.0, 25.0];
+        root_part.shape.pcode = 9;
+        root_part.shape.scale = [1.0, 1.0, 1.0];
+        root_part.sit_target_position = [0.0, 0.0, 1.0];
+        root_part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        root_part.sit_target_active = root.1;
+        root_part.sit_active_range = 0.0;
+        root_part.scripted_sit_only = root.0;
+
+        let mut child_part = crate::xml::blank_part();
+        child_part.uuid = child_uuid;
+        child_part.name = "Child".to_owned();
+        child_part.owner_id = owner;
+        child_part.link_num = 2;
+        // One metre east of the root, as `OffsetPosition` reads it.
+        child_part.offset = [1.0, 0.0, 0.0];
+        child_part.shape.pcode = 9;
+        child_part.shape.scale = [1.0, 1.0, 1.0];
+        child_part.sit_target_position = [0.0, 0.0, 1.0];
+        child_part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        child_part.sit_target_active = child.1;
+        child_part.sit_active_range = 0.0;
+        child_part.scripted_sit_only = child.0;
+
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root_part, child_part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+        (scene, feed, agent, root_uuid, child_uuid)
+    }
+
+    /// Q198a, the linkset half of the refusal: `ScriptedSitOnlyRefusesManualSit`
+    /// (`ScenePresence.cs` 3636-3647) walks the clicked part's group and refuses
+    /// when some part is flagged `PRIM_SCRIPTED_SIT_ONLY` and no *unflagged* part
+    /// has a sit target. The review of 12 December 2026 found this half missing:
+    /// a flagged root and an unflagged child with no sit target seated where the
+    /// pin answers the alert, because the clicked child's own flag is false and
+    /// the per-part skip in `FindNextAvailableSitTarget` does not replace the
+    /// early return. The root carries a sit target of its own here, which does
+    /// not exempt the linkset — 3641-3643 returns false only for an *unflagged*
+    /// part's target.
+    #[test]
+    fn a_flagged_linkset_with_no_unflagged_sit_target_refuses_the_sit() {
+        // Root: flagged, with a sit target of its own. Child: unflagged, no target.
+        let (mut scene, feed, agent, root_uuid, child_uuid) = scripted_sit_linkset(
+            (0x7198_0061, 0x7198_0062, 0x7198_0070, 7201),
+            (true, true),
+            (false, false),
+        );
+        // The viewer clicks the unflagged child, whose own flag is false.
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: child_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the refusal alert only");
+        let AvatarPacket::AgentAlert(text) = &packets[0] else {
+            panic!("expected the refusal alert, got {:?}", packets[0]);
+        };
+        assert_eq!(text, NO_SUITABLE_SURFACE);
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert!(
+            avatar.seat.is_none(),
+            "the linkset refusal seats nothing the clicked part's flag does not"
+        );
+        assert!(
+            !scene.sit_claims.contains_key(&child_uuid),
+            "the linkset refusal claims no target"
+        );
+        assert!(
+            !scene.sit_claims.contains_key(&root_uuid),
+            "the flagged root's own target is not claimed either"
+        );
+    }
+
+    /// Q198a: the exemption half of `ScriptedSitOnlyRefusesManualSit`
+    /// (3641-3643). An unflagged part's sit target returns false for the whole
+    /// linkset, so a flagged root does not refuse a sit on an unflagged child
+    /// that has a target of its own. Without this case an implementation that
+    /// only asks "is any part flagged" passes the test above.
+    #[test]
+    fn an_unflagged_sit_target_cancels_the_linksets_flagged_root() {
+        // Root: flagged, with a sit target. Child: unflagged, with a target too.
+        let (mut scene, feed, agent, root_uuid, child_uuid) = scripted_sit_linkset(
+            (0x7198_0063, 0x7198_0064, 0x7198_0071, 7202),
+            (true, true),
+            (false, true),
+        );
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: child_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the sit response, got {:?}", packets[0]);
+        };
+        // 3557: the seated object is the group's uuid, the root's.
+        assert_eq!(response.sit_object.id, root_uuid);
+        assert!(
+            scene.sit_claims.contains_key(&child_uuid),
+            "the exempted child's own target is claimed"
+        );
+        assert!(
+            !scene.sit_claims.contains_key(&root_uuid),
+            "the flagged root's target stays free"
+        );
+    }
+
+    /// Q198a: the clicked part's own flag is the pin's first `||` operand
+    /// (3579), and it refuses on its own. Here the linkset walk returns false —
+    /// the unflagged root has a sit target, so 3642 ends the walk — yet the
+    /// flagged child the viewer clicked still refuses. Without this case an
+    /// implementation that ports only the linkset half passes.
+    #[test]
+    fn the_clicked_parts_own_flag_refuses_when_the_linkset_walk_exempts() {
+        // Root: unflagged, with a sit target, so the walk ends at it. Child:
+        // flagged, which is the clicked part's own refusal.
+        let (mut scene, feed, agent, root_uuid, child_uuid) = scripted_sit_linkset(
+            (0x7198_0065, 0x7198_0066, 0x7198_0072, 7210),
+            (false, true),
+            (true, false),
+        );
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: child_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the refusal alert only");
+        let AvatarPacket::AgentAlert(text) = &packets[0] else {
+            panic!("expected the refusal alert, got {:?}", packets[0]);
+        };
+        assert_eq!(text, NO_SUITABLE_SURFACE);
+        assert!(scene.presences.get(&agent).unwrap().seat.is_none());
+        assert!(!scene.sit_claims.contains_key(&child_uuid));
+        assert!(
+            !scene.sit_claims.contains_key(&root_uuid),
+            "the exempting root's target stays free"
+        );
     }
 
     /// Q198a: a negative sit active range refuses silently
