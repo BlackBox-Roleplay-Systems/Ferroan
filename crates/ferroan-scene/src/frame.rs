@@ -91,9 +91,9 @@ use ferroan_scripting::scene_ids::{
     SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_GET_ANIMATION,
     SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_INERTIA_DATA,
     SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
-    SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_PST_WALLCLOCK,
-    SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GROUND, SCENE_GROUND_CONTOUR,
-    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
+    SCENE_GET_PST_WALLCLOCK, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GROUND,
+    SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL,
     SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
     SCENE_LOADED_CREATION_TIME, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM,
     SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL,
@@ -102,8 +102,8 @@ use ferroan_scripting::scene_ids::{
     SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
     SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
     SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_TEXT,
-    SCENE_SET_TOUCH_TEXT, SCENE_START_ANIMATION, SCENE_STOP_ANIMATION, SCENE_VOLUME_DETECT,
-    SCENE_WATER,
+    SCENE_SET_TOUCH_TEXT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION,
+    SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
     CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, NoWorld, OsslGate,
@@ -11153,6 +11153,9 @@ impl Scene {
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
             SCENE_GROUND_NORMAL => self.scene_ground_normal(call, map),
             SCENE_GROUND_CONTOUR => self.scene_ground_contour(call, map),
+            SCENE_GET_OBJECT_ANIMATION_NAMES => self.scene_get_object_animation_names(call),
+            SCENE_START_OBJECT_ANIMATION => self.scene_start_object_animation(call),
+            SCENE_STOP_OBJECT_ANIMATION => self.scene_stop_object_animation(call),
             SCENE_GET_INERTIA_DATA => self.scene_get_inertia_data(call, physics),
             SCENE_SET_INERTIA => self.scene_set_inertia(call),
             SCENE_SET_INERTIA_AS_BOX => self.scene_set_inertia_as_box(call),
@@ -13165,6 +13168,123 @@ impl Scene {
         SceneAnswer::Value(SceneValue::List(result))
     }
 
+    // ── The Q477 object-animation bindings ─────────────────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 16985-17014 at Pin10
+    // 7dbaf74dd6 (`llGetObjectAnimationNames`, `llStartObjectAnimation`,
+    // `llStopObjectAnimation`), over `SceneObjectPart`'s animation pair
+    // (`SceneObjectPart.cs` 5981-6076: the sequence counter, `AddAnimation`,
+    // `RemoveAnimation(string)`), the inventory resolution
+    // (`ScriptUtils.cs` 45-53 over `SceneObjectPartInventory.cs`
+    // 1174-1188) and the wire half of `ScheduleUpdate`
+    // (`SceneObjectPart.cs` 3471-3500 into `LLClientView.cs` 5196-5244,
+    // 5684-5712). A gone part answers the null host as every scene read and
+    // write does (Q432c): the read the empty list, the writes nothing. The
+    // pin's `DefaultAvatarAnimations` fallback for a name the inventory does
+    // not resolve is not carried — its data is viewer-derived material the
+    // port may not copy (AGENTS.md section 3) — so a miss starts nothing;
+    // docs/found/Q477.md records the divergence and the probes that settled
+    // the dictionary order and the `UUID.TryParse` grammar the stop argument
+    // rides.
+
+    /// The pin's animation asset type: `AssetType.Animation` (20), the type
+    /// `ScriptUtils.GetAssetIdFromItemName` matches against `item.Type`
+    /// (`SceneObjectPartInventory.cs` 1174-1188).
+    const ASSET_TYPE_ANIMATION: i32 = 20;
+
+    /// `ScriptUtils.GetAssetIdFromItemName` (`ScriptUtils.cs` 45-53): the
+    /// asset the part's inventory holds under `name` at the Animation asset
+    /// type, the first match in the part's item order at `StringComparison
+    /// .Ordinal` — case-sensitive, as the pin's (`SceneObjectPartInventory
+    /// .cs` 1174-1188) — and `UUID.Zero` for a miss, which `AddAnimation`
+    /// refuses (6002). The name arrives as the engine's text decoded lossily
+    /// (the callers), as the pin's .NET string is whatever the engine's
+    /// text became; a replacement character matches no stored name.
+    fn animation_asset_id(part: &ObjectPart, name: &str) -> Uuid {
+        part.items
+            .iter()
+            .find(|item| item.asset_type == Self::ASSET_TYPE_ANIMATION && item.name == name)
+            .map(|item| item.asset_id)
+            .unwrap_or_else(Uuid::nil)
+    }
+
+    /// `llGetObjectAnimationNames` (Q477): the names the part plays, in the
+    /// dictionary's enumeration order (`LSLSystemAPI.cs` 16985-16993 over
+    /// `AnimationsNames`, `SceneObjectPart.cs` 5996-5998), and the empty
+    /// list for the null or empty collection and for the gone part — the
+    /// pin's null host reads `m_host?.AnimationsNames` as null and answers
+    /// the empty list (16988-16989).
+    fn scene_get_object_animation_names(&self, call: &SceneCall) -> SceneAnswer {
+        let names = self
+            .scene_owner_local(&call.owner)
+            .and_then(|local_id| self.objects.object_animation_names(local_id))
+            .unwrap_or_default();
+        SceneAnswer::Value(SceneValue::List(
+            names
+                .into_iter()
+                .map(|name| ListValue::Text(name.into_bytes()))
+                .collect(),
+        ))
+    }
+
+    /// `llStartObjectAnimation` (Q477): the name resolves against the part's
+    /// own inventory at the Animation asset type and the asset id goes to
+    /// `AddAnimation` (`LSLSystemAPI.cs` 17000-17008, `SceneObjectPart.cs`
+    /// 6000-6019). A miss resolves to `UUID.Zero`, which `AddAnimation`
+    /// refuses, so nothing plays; Ferroan carries no default-avatar fallback
+    /// (the section header above). The null host returns, and so does every
+    /// refusal — the pin's body answers void either way. A start that lands
+    /// offers the part's `Animations` word to the viewers
+    /// (`ScheduleUpdate`, 3471-3500).
+    fn scene_start_object_animation(&self, call: &SceneCall) -> SceneAnswer {
+        let nothing = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return nothing;
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llStartObjectAnimation arrived without its name".into());
+        };
+        // The name the pin stores and matches is the .NET string the engine's
+        // text became; the lossy decoding is Ferroan's counterpart
+        // (docs/found/Q477.md), and it is what the animation set holds.
+        let name = String::from_utf8_lossy(name);
+        let anim_id = self
+            .objects
+            .view(local_id)
+            .map(|view| Self::animation_asset_id(&view.part, &name))
+            .unwrap_or_else(Uuid::nil);
+        if self.objects.add_object_animation(local_id, anim_id, &name) {
+            self.offer_animations(local_id);
+        }
+        nothing
+    }
+
+    /// `llStopObjectAnimation` (Q477): `RemoveAnimation(string)`
+    /// (`LSLSystemAPI.cs` 17011-17014 over `SceneObjectPart.cs` 6042-6076)
+    /// — the argument parses as the pin's `UUID.TryParse` first, and a
+    /// parsed id the part does not play stops the call without the name
+    /// scan; a miss scans the playing names case-insensitively. A removal
+    /// that lands offers the part's `Animations` word as the start does.
+    fn scene_stop_object_animation(&self, call: &SceneCall) -> SceneAnswer {
+        let nothing = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return nothing;
+        };
+        let Some(arg) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "llStopObjectAnimation arrived without its argument".into(),
+            );
+        };
+        // The pin's argument is a .NET string; the lossy decoding of text the
+        // engine hands over that is not UTF-8 matches no played name or key,
+        // so the call refuses exactly as an unmatched argument does.
+        let arg = String::from_utf8_lossy(arg);
+        if self.objects.remove_object_animation(local_id, &arg) {
+            self.offer_animations(local_id);
+        }
+        nothing
+    }
+
     // ── The Q531 engine-identity and volume-detect bindings ───────────────
     //
     // The pin's bodies are `LSLSystemAPI.cs` 11829-11843, 12317-12321 and
@@ -14193,6 +14313,38 @@ impl Scene {
         }
     }
 
+    /// The wire half of the pin's `ScheduleUpdate(PrimUpdateFlags
+    /// .Animations)` (`SceneObjectPart.cs` 3471-3500 at Pin10), for the part
+    /// a script's animation call landed on (Q477): an attachment's word
+    /// escalates to `FullUpdatewithAnim` (`ParentGroup.IsAttachment`,
+    /// 3491-3495 — the group test [`StoredScene::is_attachment`] answers,
+    /// member to root), and every other word carries `Animations` alone.
+    /// An animations-only word is masked to None in `SendEntityUpdate`
+    /// (`LLClientView.cs` 5239-5244), so no entity update rides it and the
+    /// drain sends only the dequeue reservation and the `ObjectAnimation`
+    /// packet; the mesh-flags entry and the viewer's support gate the packet
+    /// at send time (5196-5203, 5698-5700), as the dequeue's collection read
+    /// does.
+    fn offer_animations(&self, local_id: u32) {
+        let attachment = self.objects.is_attachment(local_id);
+        for (viewer_agent, _) in self.viewer_order() {
+            if !self.is_open(&viewer_agent) {
+                continue;
+            }
+            let Some(priority) = self.offer_priority(viewer_agent, local_id) else {
+                continue;
+            };
+            let Some(viewer) = self.viewers.get(&viewer_agent) else {
+                continue;
+            };
+            if attachment {
+                viewer.link.feed.offer_full_anim(priority, local_id);
+            } else {
+                viewer.link.feed.offer_animation(priority, local_id);
+            }
+        }
+    }
+
     /// `PermissionsModule.CanObjectEntry` with `enteringRegion` false.
     /// A group-member grant is not applied.
     fn can_object_entry(&self, local_id: u32, new_point: [f32; 3]) -> bool {
@@ -15098,6 +15250,7 @@ mod tests {
     mod health_damage;
     mod inertia_replay;
     mod keyframed_replay;
+    mod object_animation_replay;
     mod ossl_info_replay;
     mod probes;
     mod scale_replay;
