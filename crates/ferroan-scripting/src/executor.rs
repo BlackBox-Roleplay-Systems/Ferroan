@@ -175,13 +175,15 @@ pub fn admit_asset_len(len: usize) -> Result<(), ExecError> {
 /// next drive starts with it empty. The outbox stops at either cap and
 /// reports itself truncated; the script's events still ran. The pin caps one
 /// chat message at 1,024 bytes (`LSLSystemAPI.cs` `CapChatBytes`), so the
-/// byte cap holds 128 full messages, and 131,072 bytes is the pin's own
-/// per-script memory budget (`MemoryInfo.MAX_MEMORY` 0x20000,
-/// `Source/InWorldz.Phlox/VM/MemoryInfo.cs` 26). The say count doubled from
-/// 64 at Q476: the pin's own recorded animation script says 95 times inside
-/// one region-start drive, which the pin delivers whole and the 64-say
-/// outbox would have cut, and the bound is Ferroan's own - the pin caps no
-/// say count at a region start. `FERROAN_EXECUTOR_START_SAYS` and
+/// byte cap is 128 full messages at that cap, and both bounds are Ferroan's
+/// own. The pin's per-script memory budget is the same number
+/// (`MemoryInfo.MAX_MEMORY` 0x20000, `Source/InWorldz.Phlox/VM/MemoryInfo.cs`
+/// 26) without being where this one comes from: that budget is the script's
+/// heap, and this outbox is the shim's own packed buffer. The say count
+/// doubled from 64 at Q476: the pin's own recorded animation script says 95
+/// times inside one region-start drive, which the pin delivers whole and the
+/// 64-say outbox would have cut, and the bound is Ferroan's own - the pin
+/// caps no say count at a region start. `FERROAN_EXECUTOR_START_SAYS` and
 /// `FERROAN_EXECUTOR_START_SAY_BYTES` in `ferroan_executor.h` are the same
 /// numbers.
 pub const START_SAYS: usize = 128;
