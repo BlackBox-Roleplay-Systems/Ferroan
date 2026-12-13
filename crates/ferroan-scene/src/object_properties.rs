@@ -97,6 +97,14 @@ const NAME_LIMIT: usize = 63;
 pub(crate) const DESCRIPTION_LIMIT: usize = 127;
 pub(crate) const TOUCH_LIMIT: usize = 36;
 pub(crate) const SIT_LIMIT: usize = 36;
+/// The floating-text cap: `SceneObjectPart.SetText` builds its `osUTF8`
+/// with 254 (`SceneObjectPart.cs` 1183), and `llSetText`'s `PrimSetText`
+/// (Q506, `LSLSystemAPI.cs` 7551-7573) cuts the script's bytes to the same
+/// 254 first, walking back over UTF-8 continuation bytes so a split
+/// character drops whole — the cut `floor_char_boundary` makes. The cap is
+/// not what the wire sends (`fill_prim`'s short-text cap already holds 254);
+/// it is the bound the stored field keeps.
+pub(crate) const TEXT_LIMIT: usize = 254;
 
 /// One waiting property request. A second enqueue for the same local id ORs
 /// the flags and the family request flags. Drain order is the first enqueue.
@@ -168,19 +176,20 @@ impl PropertyQueue {
 ///
 /// `max` is a fixed field-limit constant: the only callers are
 /// `cut_stored_text` and `limited_text`, and they pass `NAME_LIMIT` (63),
-/// `DESCRIPTION_LIMIT` (127), `TOUCH_LIMIT` (36) or `SIT_LIMIT` (36). No
+/// `DESCRIPTION_LIMIT` (127), `TOUCH_LIMIT` (36), `SIT_LIMIT` (36) or —
+/// since Q506's script-written floating text — `TEXT_LIMIT` (254). No
 /// packet, HTTP body, LLSD value, database row, archive member,
 /// configuration value or script string chooses it; those carry the text
-/// only. A clamp to `DESCRIPTION_LIMIT` at the top enforces the bound at
-/// runtime in every profile, so `max + 1` cannot overflow even if a
-/// crate-private caller passes a larger width; every production call
-/// passes 63, 127 or 36, so the clamp never changes a reachable result.
+/// only. A clamp to `TEXT_LIMIT` at the top enforces the bound at runtime
+/// in every profile, so `max + 1` cannot overflow even if a crate-private
+/// caller passes a larger width; every production call passes at most 254,
+/// so the clamp never changes a reachable result.
 /// The pinned C# agrees: the `SceneObjectPart` setters build their
 /// `osUTF8` fields with literal lengths (Name 63, Description 127, SitName
-/// 36, TouchName 36) and `LLClientView.CreateObjectPropertiesBlock` reads
-/// those pre-cut fields.
+/// 36, TouchName 36, Text 254) and `LLClientView.CreateObjectPropertiesBlock`
+/// reads those pre-cut fields.
 pub(crate) fn osutf8_len(text: &str, max: usize) -> usize {
-    let max = max.min(DESCRIPTION_LIMIT);
+    let max = max.min(TEXT_LIMIT);
     let prefix = &text.as_bytes()[..text.len().min(max + 1)];
     if let Some(nul) = prefix.iter().position(|byte| *byte == 0) {
         nul
@@ -196,14 +205,16 @@ pub(crate) fn osutf8_len(text: &str, max: usize) -> usize {
 /// `object.update-field` and the discarded text is not retained.
 ///
 /// The callers are the three prim-row loaders in `objects.rs` (SQLite,
-/// MySQL and PostgreSQL). They pass the field-limit constants
-/// (`DESCRIPTION_LIMIT`, `SIT_LIMIT`, `TOUCH_LIMIT`); the row carries the
-/// text, never the width. The clamp to `DESCRIPTION_LIMIT` runs before the
-/// comparison, so the reported `configured` width is the clamped value and
-/// `osutf8_len` cannot overflow in any profile. See `osutf8_len` for the
-/// reference comparison.
+/// MySQL and PostgreSQL), which pass the field-limit constants
+/// (`DESCRIPTION_LIMIT`, `SIT_LIMIT`, `TOUCH_LIMIT`), and — since Q506's
+/// script writes — the scene's own script-field path, which passes
+/// `TEXT_LIMIT` for the floating text and `TOUCH_LIMIT`/`SIT_LIMIT` for the
+/// two labels. A row or a script string carries the text, never the width.
+/// The clamp to `TEXT_LIMIT` runs before the comparison, so the reported
+/// `configured` width is the clamped value and `osutf8_len` cannot overflow
+/// in any profile. See `osutf8_len` for the reference comparison.
 pub(crate) fn cut_stored_text(field: &'static str, mut text: String, max: usize) -> String {
-    let max = max.min(DESCRIPTION_LIMIT);
+    let max = max.min(TEXT_LIMIT);
     if text.len() > max {
         hit(&Hit {
             id: OBJECT_UPDATE_FIELD,
@@ -702,13 +713,14 @@ mod tests {
     /// `max = usize::MAX`, the text is the first 69 bytes, and
     /// `input[1] = 0x55`, `0x55 % 5 = 0`, keeps that maximum. The generated
     /// test called the crate-private `cut_stored_text` with that maximum;
-    /// with the clamp to `DESCRIPTION_LIMIT` the call returns the 69-byte
-    /// text whole in every profile. The clamped maximum pins the osUTF8
-    /// length 127 of `SceneObjectPart.cs:1157` at Pin10 (Description), and
-    /// the caller widths cut to the osUTF8 lengths of `SceneObjectPart.cs
-    /// :1192` and `:1201` at Pin10 (SitName 36, TouchName 36); the literal
-    /// expectations pin all of them, so a change to `DESCRIPTION_LIMIT`
-    /// fails this test.
+    /// with the clamp the call returns the 69-byte text whole in every
+    /// profile. The clamped maximum pins the osUTF8 length 254 of
+    /// `SceneObjectPart.cs:1183` at Pin10 (Text — the widest stored field,
+    /// which Q506's script-written floating text rides), and the caller
+    /// widths cut to the osUTF8 lengths of `SceneObjectPart.cs:1157`,
+    /// `:1192` and `:1201` at Pin10 (Description 127, SitName 36, TouchName
+    /// 36); the literal expectations pin all of them, so a change to
+    /// `TEXT_LIMIT` fails this test.
     #[test]
     fn f132_cut_stored_text_maximum() {
         const INPUT: &str = "2d55783b465756625867763d6651687340455f4441492d377250232d307d682854546222665d315e7656444831605750232d307d682854546222665d315e7656444831605750";
@@ -724,19 +736,19 @@ mod tests {
         // delegating, so only a direct call distinguishes `osutf8_len`'s
         // clamp: this fails in every profile if that clamp is removed —
         // debug and overflow-check builds panic on `max + 1`, a plain
-        // release build wraps and returns the 200-byte length. The expected
-        // width is the osUTF8 length 127 of `SceneObjectPart.cs:1157` at
-        // Pin10, not the constant, so a wrong `DESCRIPTION_LIMIT` fails.
-        assert_eq!(osutf8_len(&"s".repeat(200), usize::MAX), 127);
+        // release build wraps. The expected width is the osUTF8 length 254
+        // of `SceneObjectPart.cs:1183` at Pin10 (Text, the widest stored
+        // field), not the constant, so a wrong `TEXT_LIMIT` fails.
+        assert_eq!(osutf8_len(&"s".repeat(300), usize::MAX), 254);
         // The same maximum through the caller. `cut_stored_text`'s own clamp
         // is knowingly redundant for the add — `osutf8_len` clamps too — but
-        // it keeps the `object.update-field` readout, `configured = 127`, on
+        // it keeps the `object.update-field` readout, `configured = 254`, on
         // a too-wide width; without it `text.len() > max` is false for
         // `usize::MAX` and the truncation would go unreported. No reachable
         // caller passes such a width.
         assert_eq!(
-            cut_stored_text("SitName", "s".repeat(200), usize::MAX).len(),
-            127
+            cut_stored_text("SitName", "s".repeat(300), usize::MAX).len(),
+            254
         );
         // The caller widths still cut a stored row to the limit: the
         // osUTF8 lengths of `SceneObjectPart.cs:1192` and `:1201` at Pin10.
