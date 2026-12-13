@@ -1455,9 +1455,6 @@ void say_on_debug_channel(lua_State *L, const char *text) {
 // script with the .NET exception message its uncapped decryptor or its strict
 // plaintext encoder left (`PhloxExecutionScheduler.cs` 3452-3476, the bare
 // `e.Message`), the same kill the gate denial and `ll_modpow` take.
-// `scene_invoke`'s THROW branch sets it for the frame's `Failed` answer too
-// (Q531): the scene bridge's refusal is the same pin kill shape, and the
-// region drive reports a kill's text only off the marked fault.
 // `t_host_kill` is that message while a kill is the fault on this thread and
 // empty otherwise: the pure-invoke kill path below sets it, `drive_region_start`
 // clears it at the start of every drive, and `handler_killed` reads it back
