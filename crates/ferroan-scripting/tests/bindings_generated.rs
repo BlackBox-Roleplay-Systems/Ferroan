@@ -268,11 +268,11 @@ fn the_parser_refuses_a_malformed_scene_marker() {
         // An argument letter outside the scene alphabet.
         "// ferroan-binding id=43200 name=X args=q result=void lsl=L cfn=c tables=ll scene=read",
         // Argument counts past FerroanSceneArgs: five vectors, five
-        // integers, three floats, five texts (`s` and `k` between them),
+        // integers, four floats, five texts (`s` and `k` between them),
         // three rotations, three lists.
         "// ferroan-binding id=43200 name=X args=vvvvv result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=iiiii result=void lsl=L cfn=c tables=ll scene=read",
-        "// ferroan-binding id=43200 name=X args=fff result=void lsl=L cfn=c tables=ll scene=read",
+        "// ferroan-binding id=43200 name=X args=ffff result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=skksk result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=rrr result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=lll result=void lsl=L cfn=c tables=ll scene=read",
@@ -291,18 +291,18 @@ fn the_parser_reads_a_scene_marker_at_its_bounds() {
     // them, and the generated arm's counts tuple is what refuses a call that
     // arrives with a different shape. One over each limit is refused above.
     let at_bounds = [
-        "",         // no arguments
-        "s",        // one text
-        "k",        // one key
-        "sk",       // text and key share the text budget
-        "ssss",     // four texts
-        "skks",     // four text and key between them
-        "iiii",     // four integers
-        "ff",       // two floats
-        "vv",       // two vectors
-        "rr",       // two rotations
-        "ll",       // two lists
-        "ffvvrrll", // two of each of the rest
+        "",          // no arguments
+        "s",         // one text
+        "k",         // one key
+        "sk",        // text and key share the text budget
+        "ssss",      // four texts
+        "skks",      // four text and key between them
+        "iiii",      // four integers
+        "fff",       // three floats
+        "vv",        // two vectors
+        "rr",        // two rotations
+        "ll",        // two lists
+        "fffvvrrll", // three floats and two of each of the rest
     ];
     for args in at_bounds {
         let line = format!(
@@ -605,6 +605,58 @@ fn the_scene_generators_emit_the_ids_arms_and_registration() {
     assert!(
         !bindings_gen::generate_dispatch(&files).contains("GET_SCALE"),
         "a scene marker leaked into the pure dispatch"
+    );
+}
+
+#[test]
+fn the_ossl_scene_arms_run_the_master_switch_first() {
+    // Q530: the pin's `os*` bodies open with `OsslCheck()`, and a scene call
+    // has no Rust body to run it in, so the generator puts the master-switch
+    // test in front of every `ossl`-table scene arm — before the count check,
+    // so a denied call dies with the pin's thrown text without decoding the
+    // block or asking the frame. An `ll`-table arm keeps the plain shape.
+    let mut ossl = scene_marker(
+        53001,
+        "SET_INERTIA",
+        SceneMark::Write,
+        vec![
+            SceneArg::Float,
+            SceneArg::Vector,
+            SceneArg::Vector,
+            SceneArg::Rotation,
+        ],
+        SceneResult::Void,
+        "osSetInertia",
+        "os_set_inertia",
+    );
+    ossl.tables = vec!["ossl".to_string()];
+    let files = vec![file(
+        "set_inertia.cpp",
+        vec![
+            ossl,
+            scene_marker(
+                43200,
+                "GET_SCALE",
+                SceneMark::Read,
+                Vec::new(),
+                SceneResult::Vector,
+                "GetScale",
+                "ll_get_scale",
+            ),
+        ],
+    )];
+    let dispatch = bindings_gen::generate_scene_dispatch(&files);
+    assert!(
+        dispatch.contains(
+            "    crate::scene_ids::SCENE_SET_INERTIA => {\n        if let Err(text) = ossl_scene_gate_check() {\n            write_err(err, err_cap, &text);\n            return Err(SCENE_KILL);\n        }\n        scene_arm(args, owner, session, &bridge, func, (0, 0, 1, 2, 1, 0), crate::scene::SceneExpect::Void, err, err_cap)\n    },"
+        ),
+        "the ossl arm does not run the gate first:\n{dispatch}"
+    );
+    assert!(
+        dispatch.contains(
+            "crate::scene_ids::SCENE_GET_SCALE => scene_arm(args, owner, session, &bridge, func, (0, 0, 0, 0, 0, 0), crate::scene::SceneExpect::Vector, err, err_cap),"
+        ),
+        "an ll arm grew a gate or lost its shape:\n{dispatch}"
     );
 }
 

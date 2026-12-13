@@ -496,6 +496,7 @@ fn a_gone_part_answers_the_pins_null_host() {
             func: SCENE_GET_SCALE,
             session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(gone),
+            item: None,
             args: SceneArgs::default(),
         },
     );
@@ -513,6 +514,7 @@ fn a_gone_part_answers_the_pins_null_host() {
             func: SCENE_GET_SCALE,
             session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Local(4242),
+            item: None,
             args: SceneArgs::default(),
         },
     );
@@ -530,6 +532,7 @@ fn a_gone_part_answers_the_pins_null_host() {
             func: SCENE_SET_SCALE,
             session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(gone),
+            item: None,
             args: SceneArgs {
                 vectors: vec![[9.0, 9.0, 9.0]],
                 ..SceneArgs::default()
@@ -566,6 +569,7 @@ fn a_second_concurrent_call_is_refused() {
         func: SCENE_GET_SCALE,
         session: SessionId::Item(Uuid::nil()),
         owner: SceneOwner::Part(Uuid::nil()),
+        item: None,
         args: SceneArgs::default(),
     });
     assert_eq!(

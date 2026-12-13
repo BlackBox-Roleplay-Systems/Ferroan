@@ -128,6 +128,7 @@ pub const CONSOLE_SESSIONS: &str = "console.sessions";
 pub const TERRAIN_EDGE: &str = "terrain.edge";
 pub const TERRAIN_BLOB: &str = "terrain.blob";
 pub const PHYSICS_CONTACTS: &str = "physics.contacts";
+pub const PHYSICS_COMPLEXITY_REFUSALS: &str = "physics.complexity-refusals";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
 pub const PHYSICS_PRIM_POINTS: &str = "physics.prim-points";
 pub const PHYSICS_METRICS_REGIONS: &str = "physics.metrics-regions";
@@ -185,6 +186,8 @@ pub const GROUPS_QUERY_BYTES: &str = "groups.query-bytes";
 pub const GROUPS_REPLY_ROWS: &str = "groups.reply-rows";
 pub const GROUPS_STORE_ROWS: &str = "groups.store-rows";
 pub const GROUPS_STORE_ROW_BYTES: &str = "groups.store-row-bytes";
+pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
+pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
@@ -222,6 +225,12 @@ pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
 /// Text fields of the `RegionInfo` packet, cut to the one-byte length the
 /// template gives them.
 pub const REGION_INFO_TEXT: &str = "region.info-text";
+/// Region-info writes queued for the write worker and not taken yet
+/// (`region.info-writes`, Q616). Both write paths — the `DispatchRegionInfo`
+/// cap and the (260) `setregioninfo` method — queue here; the pin's cap path
+/// writes synchronously on the HTTP thread and its (260) path runs on the
+/// client's 5000-job packet queue, so the bound is Ferroan's own.
+pub const REGION_INFO_WRITES: &str = "region.info-writes";
 /// Entries one damage batch may hold (`region.damage-batch`, Q572). The pin's
 /// `ApplyDamage` takes a `List<DamageEntry>` with no cap; the only batches it
 /// builds are the physics frame's, one entry per contact, which
@@ -391,6 +400,7 @@ pub const XMLRPC_CHANNELS: &str = "xmlrpc.channels";
 pub const XMLRPC_PENDING: &str = "xmlrpc.pending";
 pub const XMLRPC_OUTBOUND: &str = "xmlrpc.outbound";
 pub const SCRIPT_CHUNK_BYTES: &str = "script.chunk-bytes";
+pub const SCRIPT_STAT_DIGITS: &str = "script.stat-digits";
 pub const SCRIPT_THREAD_MAILBOX: &str = "script.thread-mailbox";
 pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
 pub const SCRIPT_SLEEP_HEAP: &str = "script.sleep-heap";
@@ -416,6 +426,11 @@ pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
 pub const SCRIPT_EVENT_RETAIN: &str = "script.event-retain";
 pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
+/// The bytes a posted `remote_data` event's texts may carry (Q443): the
+/// channel and the message id under the scene-call key cap's number, the
+/// data under the module's own member-value cap. Ferroan's own bound — the
+/// pin's pump passes all three uncapped — refused before the copy.
+pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
@@ -521,6 +536,13 @@ pub const OSSL_FUNCTIONS: &str = "ossl.functions";
 
 /// Comma entries one OSSL `Allow_` or `Creators_` line may hold.
 pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
+
+/// Bytes in one stored offline IM `Message` column that `METHOD=GET` reads back.
+pub const OFFLINEIM_MESSAGE_BYTES: &str = "offlineim.message-bytes";
+/// Rows one offline IM principal holds when `METHOD=GET` reads the set.
+pub const OFFLINEIM_ROWS: &str = "offlineim.rows";
+/// Stored bytes one `METHOD=GET` returns for one offline IM principal.
+pub const OFFLINEIM_GET_BYTES: &str = "offlineim.get-bytes";
 
 /// Rows in one Robust Experience store read.
 pub const EXPERIENCE_LIST_ROWS: &str = "experience.list-rows";

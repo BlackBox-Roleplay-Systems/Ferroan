@@ -36,7 +36,7 @@
 //   that many), and the counts are the `checked(strs, ints)` the generated
 //   arm runs. A scene marker takes `s` text, `i` integer, `k` key, `f`
 //   float, `v` vector, `r` rotation and `l` list arguments (at most four
-//   `s` and `k` between them, four `i`, two `f`, two `v`, two `r` and two
+//   `s` and `k` between them, four `i`, three `f`, two `v`, two `r` and two
 //   `l`: `FerroanSceneArgs` holds that many), and the counts are the tuple
 //   the generated arm checks.
 // - `result` — what the binding answers. A pure body answers `int` or `str`,
@@ -81,8 +81,10 @@ const MAX_SCENE_TEXT_ARGS: usize = 4;
 // The most integer slots `FerroanSceneArgs` holds.
 const MAX_SCENE_INT_ARGS: usize = 4;
 
-// The most float slots `FerroanSceneArgs` holds.
-const MAX_SCENE_FLOAT_ARGS: usize = 2;
+// The most float slots `FerroanSceneArgs` holds. Q530's
+// `osSetInertiaAsCylinder` takes three (mass, radius, length), so the block
+// holds three; the cap stayed at two until that row named the first consumer.
+const MAX_SCENE_FLOAT_ARGS: usize = 3;
 
 // The most vector slots `FerroanSceneArgs` holds.
 const MAX_SCENE_VECTOR_ARGS: usize = 2;
@@ -869,12 +871,28 @@ pub fn generate_scene_dispatch(files: &[BindingFile]) -> String {
             continue;
         };
         let counts = scene_counts(args);
-        out.push_str(&format!(
-            "    crate::scene_ids::SCENE_{name} => scene_arm(args, owner, session, &bridge, func, {counts:?}, crate::scene::SceneExpect::{expect}, err, err_cap),\n",
-            name = marker.name,
-            counts = counts,
-            expect = scene_expect(result),
-        ));
+        // The pin's `os*` bodies open with their gate test (`OsslCheck()`),
+        // and a scene call has no Rust body to run it in: an `ossl`-table
+        // scene marker gets the master-switch test here, in front of the
+        // count check, so a denied call dies with the pin's thrown text
+        // before the block is decoded or the frame is asked (Q530).
+        let arm = if marker.tables.iter().any(|table| table == "ossl") {
+            format!(
+                "    crate::scene_ids::SCENE_{name} => {{\n        if let Err(text) = ossl_scene_gate_check() {{\n            write_err(err, err_cap, &text);\n            return Err(SCENE_KILL);\n        }}\n        scene_arm(args, owner, session, &bridge, func, {counts:?}, crate::scene::SceneExpect::{expect}, err, err_cap)\n    }},",
+                name = marker.name,
+                counts = counts,
+                expect = scene_expect(result),
+            )
+        } else {
+            format!(
+                "    crate::scene_ids::SCENE_{name} => scene_arm(args, owner, session, &bridge, func, {counts:?}, crate::scene::SceneExpect::{expect}, err, err_cap),",
+                name = marker.name,
+                counts = counts,
+                expect = scene_expect(result),
+            )
+        };
+        out.push_str(&arm);
+        out.push('\n');
     }
     out.push_str("    _ => {\n");
     out.push_str("        write_err(err, err_cap, \"scene call without a function id\");\n");
