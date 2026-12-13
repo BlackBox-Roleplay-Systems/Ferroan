@@ -239,8 +239,79 @@ pub const POST_NAME_BYTES: usize = 255;
 /// bound, the same value `script.chat-bytes` reports.
 pub const POST_MESSAGE_BYTES: usize = 1024;
 
-/// One event posted to a held session's queue: a fired timer's `TIMER`, or a
-/// listen event with its four arguments.
+/// The five values one posted `remote_data` event carries beside the script
+/// item it belongs to: the event's type, the channel, the message id and the
+/// data, as the module's pump posts them to the one script they are for
+/// (`XmlRequest.CheckXMLRPCRequests`,
+/// `Source/Phlox.ScriptEngine/AsyncCommand/Plugins/XmlRequest.cs` 55-112 at
+/// Pin10 `7dbaf74dd6`), and as the open's own body posts them (`LSLSystemAPI.cs`
+/// 15484-15510). The `sender` argument the pin passes is `String.Empty` on all
+/// three kinds (the open's `string.Empty` at 15497, `XmlRequest.cs` 81 and 103),
+/// so the delivery pushes the empty string and the payload does not carry it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteDataPost {
+    /// The event's type: 1 the channel opened (`LSLSystemAPI.cs` 15497's
+    /// `1`), 2 an inbound request (`XmlRequest.cs` 78), 3 an outbound send's
+    /// answer (`XmlRequest.cs` 100).
+    pub kind: i32,
+    /// The channel's text: the opened channel for kinds 1 and 2, and the
+    /// `llSendRemoteData` channel argument as the script passed it for kind 3
+    /// (`srdInfo.Channel`, `XmlRequest.cs` 101 — the raw text, which is the
+    /// method name when it is not a UUID, `XMLRPCModule.cs` 706-711). At most
+    /// [`POST_KEY_BYTES`] bytes.
+    pub channel: Vec<u8>,
+    /// The message id's text: the zero key for the open, the request's random
+    /// message id for the inbound (`RPCRequestInfo`'s `UUID.Random()`,
+    /// `XMLRPCModule.cs` 537), and the send's request id for the answer. At
+    /// most [`POST_KEY_BYTES`] bytes.
+    pub message_id: Vec<u8>,
+    /// The data's integer: the inbound request's `IntValue`, the answer's
+    /// reply integer or the fault code, and 0 for the open.
+    pub idata: i32,
+    /// The data's text: the inbound request's `StringValue`, the answer's
+    /// reply string or the failure's message, and the empty text for the open.
+    /// At most [`POST_DATA_BYTES`] bytes.
+    pub sdata: Vec<u8>,
+}
+
+/// The cap on a posted `remote_data` event's channel and message-id bytes.
+/// Ferroan's own bound, not the pin's: the pin's pump passes both as strings
+/// with no cap (`XmlRequest.cs` 79-80 and 101-102, every bare `XmlRequest.cs`
+/// citation in this file naming the Phlox pump the header above cites). A
+/// kind-1 or kind-2 channel and both message ids are UUID text on every path
+/// that posts them, and 64 is the cap the scene-call keys already ride under
+/// (`script.scene-key-bytes`, `crates/ferroan-scripting/src/scene.rs`). A
+/// kind-3 channel is the one slot that need not be a UUID: it is the script's
+/// own `llSendRemoteData` channel argument, the raw text the module puts on
+/// the wire as the method name when it is not a UUID (`XMLRPCModule.cs`
+/// 706-711), and the pin carries it at any length — the body takes it as a
+/// `string` and passes it on whole (`LSLSystemAPI.cs` 15511-15534, the call at
+/// 15525), `SendRemoteData` stores it in the request with no length test
+/// (`XMLRPCModule.cs` 383-400, the field at 637 and its assignment at 678),
+/// and the pump posts it back (`XmlRequest.cs` 101). Ferroan bounds the slot
+/// at this same 64 twice instead: the scene-call key reader refuses the
+/// argument past it and stops the script (`FERROAN_SCENE_KEY_BYTES`,
+/// `executor.cpp`, reported under `script.scene-key-bytes`), and this cap
+/// refuses the answer past it. A channel text over 64 bytes therefore runs at
+/// the pin and is refused here. That is a divergence, not a cap no pinned path
+/// reaches, and `docs/found/Q443.md` records it with its evidence.
+pub const POST_KEY_BYTES: usize = 64;
+
+/// The cap on a posted `remote_data` event's data bytes. Ferroan's own bound,
+/// not the pin's: the module bounds the inbound request's members at 8,192
+/// bytes when it parses them (`xmlrpc.value-bytes`,
+/// `crates/ferroan-region/src/xmlrpc.rs`) and bounds an answer's members the
+/// same way, but the send's failure text is the transport's own exception
+/// message with no cap at the pin (`SendRequest`'s catch, `XMLRPCModule.cs`
+/// 783-788, stores `we.Message` whole). 8,192 is that same number reused, so
+/// every text the module itself bounds rides through and only an unbounded
+/// transport failure text is refused, reported under
+/// `script.remote-data-post-bytes` before the copy.
+pub const POST_DATA_BYTES: usize = 8192;
+
+/// One event posted to a held session's queue: a fired timer's `TIMER`, a
+/// listen event with its four arguments, or a `remote_data` event with the
+/// module's five (Q443).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -248,17 +319,31 @@ pub enum SessionPost {
     Timer,
     /// A listen event, with the arguments its `listen()` handler reads.
     Listen(ListenPost),
+    /// A `remote_data` event, with the values its `remote_data()` handler
+    /// reads (Q443): the module's pump posts the drained requests and answers,
+    /// and the open's own body posts the opened channel.
+    RemoteData(RemoteDataPost),
 }
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
-    /// overflow kind, a listen event an ordinary one.
+    /// overflow kind, a listen event and a `remote_data` event ordinary ones.
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
-            Self::Listen(_) => Posted::Ordinary,
+            Self::Listen(_) | Self::RemoteData(_) => Posted::Ordinary,
         }
     }
+}
+
+/// The payload beside a [`PostedQueue`] kind, in the queue's parallel deque.
+/// A timer's slot holds none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PostPayload {
+    /// A listen event's four arguments.
+    Listen(ListenPost),
+    /// A `remote_data` event's five values (Q443).
+    Remote(RemoteDataPost),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -269,23 +354,26 @@ pub enum PostRef<'a> {
     Timer,
     /// A listen event, with its four arguments.
     Listen(&'a ListenPost),
+    /// A `remote_data` event, with its five values (Q443).
+    RemoteData(&'a RemoteDataPost),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
 /// one owner of the pin's `RuntimeState.EventQueue` admission rules
 /// ([`EVENT_QUEUE_DEPTH`], [`EVENT_RETAIN`], the `script.event-queue` and
-/// `script.event-retain` readouts), and a listen event's arguments ride a
+/// `script.event-retain` readouts), and a posted event's arguments ride a
 /// parallel deque kept in lockstep, so every operation moves both or neither:
-/// a `Timer` kind's slot holds no payload and a `Listen` kind's holds its
-/// arguments.
+/// a `Timer` kind's slot holds no payload, a `Listen` kind's holds the
+/// listen's arguments and a `RemoteData` kind's holds the event's values.
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
-/// and a listen event waits in while its script is busy (P4.6). Delivery
-/// takes the front, as that queue runs.
+/// and a listen event waits in while its script is busy (P4.6), and the queue
+/// a `remote_data` event waits in the same way (Q443). Delivery takes the
+/// front, as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
-    payloads: VecDeque<Option<ListenPost>>,
+    payloads: VecDeque<Option<PostPayload>>,
 }
 
 impl PostedQueue {
@@ -311,7 +399,8 @@ impl PostedQueue {
     pub fn front(&self) -> Option<PostRef<'_>> {
         match self.payloads.front() {
             Some(None) => Some(PostRef::Timer),
-            Some(Some(listen)) => Some(PostRef::Listen(listen)),
+            Some(Some(PostPayload::Listen(listen))) => Some(PostRef::Listen(listen)),
+            Some(Some(PostPayload::Remote(remote))) => Some(PostRef::RemoteData(remote)),
             None => None,
         }
     }
@@ -324,7 +413,8 @@ impl PostedQueue {
         }
         let payload = match event {
             SessionPost::Timer => None,
-            SessionPost::Listen(listen) => Some(listen),
+            SessionPost::Listen(listen) => Some(PostPayload::Listen(listen)),
+            SessionPost::RemoteData(remote) => Some(PostPayload::Remote(remote)),
         };
         self.payloads.push_back(payload);
         true
@@ -336,7 +426,8 @@ impl PostedQueue {
         self.kinds.pop()?;
         match self.payloads.pop_front()? {
             None => Some(SessionPost::Timer),
-            Some(listen) => Some(SessionPost::Listen(listen)),
+            Some(PostPayload::Listen(listen)) => Some(SessionPost::Listen(listen)),
+            Some(PostPayload::Remote(remote)) => Some(SessionPost::RemoteData(remote)),
         }
     }
 
@@ -353,12 +444,14 @@ impl PostedQueue {
     }
 
     /// The waiting kinds' names, front first, for the recorded queue phrase:
-    /// `TIMER` for a fired timer's event and `LISTEN` for a listen event, as
-    /// the harness's `QueueText` spells the event types.
+    /// `TIMER` for a fired timer's event, `LISTEN` for a listen event and
+    /// `REMOTE_DATA` for a remote-data event (Q443), as the harness's
+    /// `QueueText` spells the event types.
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
-            Some(_) => "LISTEN",
+            Some(PostPayload::Listen(_)) => "LISTEN",
+            Some(PostPayload::Remote(_)) => "REMOTE_DATA",
         })
     }
 }
@@ -1767,6 +1860,20 @@ mod tests {
         })
     }
 
+    fn remote_data(tag: u8, kind: i32) -> SessionPost {
+        // `tag` is an ASCII digit byte: the fields carry the digit the way
+        // the test's literals read (`remote_data(b'1', 1)` posts
+        // "ch-1", idata 1), not the byte's value.
+        let digit = char::from(tag);
+        SessionPost::RemoteData(RemoteDataPost {
+            kind,
+            channel: format!("ch-{digit}").into_bytes(),
+            message_id: format!("msg-{digit}").into_bytes(),
+            idata: i32::from(digit as u8 - b'0'),
+            sdata: format!("s-{digit}").into_bytes(),
+        })
+    }
+
     /// The posted queue keeps arrival order with its arguments, takes the
     /// front, and reports the recorded phrase.
     #[test]
@@ -1796,6 +1903,51 @@ mod tests {
             Some(listen(b'a')),
             "the listen event lost its arguments"
         );
+        assert_eq!(queue.pop(), None);
+        assert!(queue.is_empty());
+    }
+
+    /// The `remote_data` events join the posted queue with their arguments,
+    /// as the pin's pump posts them (`XmlRequest.cs` 76-84 and 98-106 at
+    /// Pin10), report their recorded phrase beside the timer's and the
+    /// listen's, and the front ref names the payload the drive reads
+    /// (Q443).
+    #[test]
+    fn the_posted_queue_keeps_remote_data_events() {
+        let mut queue = PostedQueue::new();
+        assert!(queue.push(SessionPost::Timer));
+        assert!(queue.push(listen(b'a')));
+        assert!(queue.push(remote_data(b'1', 1)));
+        assert!(queue.push(remote_data(b'2', 2)));
+        assert!(queue.push(remote_data(b'3', 3)));
+        assert_eq!(queue.len(), 5);
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            [
+                "TIMER",
+                "LISTEN",
+                "REMOTE_DATA",
+                "REMOTE_DATA",
+                "REMOTE_DATA"
+            ],
+            "the recorded phrase is not the waiting kinds in order"
+        );
+        assert_eq!(queue.pop(), Some(SessionPost::Timer));
+        assert_eq!(queue.pop(), Some(listen(b'a')));
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::RemoteData(&RemoteDataPost {
+                kind: 1,
+                channel: b"ch-1".to_vec(),
+                message_id: b"msg-1".to_vec(),
+                idata: 1,
+                sdata: b"s-1".to_vec(),
+            })),
+            "the front is not the queued open event with its arguments"
+        );
+        assert_eq!(queue.pop(), Some(remote_data(b'1', 1)));
+        assert_eq!(queue.pop(), Some(remote_data(b'2', 2)));
+        assert_eq!(queue.pop(), Some(remote_data(b'3', 3)));
         assert_eq!(queue.pop(), None);
         assert!(queue.is_empty());
     }
