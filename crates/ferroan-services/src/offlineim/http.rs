@@ -169,7 +169,16 @@ async fn handle_store(service: &OfflineImService, fields: &FieldMap) -> Option<V
 
 /// `HandleGet`.
 async fn handle_get(service: &OfflineImService, fields: &FieldMap) -> Option<Vec<u8>> {
-    let Some(text) = string(fields, "PrincipalID") else {
+    // `HandleGet` 142-143 answers `NullResult` only when the key is absent. A
+    // key that is present but not text — which a `PrincipalID[]` term parses
+    // to, a `List<string>` — is present, so the pin reaches
+    // `new UUID(request["PrincipalID"].ToString())` at 146; a list's
+    // `ToString()` is the type name and not a UUID, the constructor throws
+    // into the handler's catch (110-115), and the failure result (186-215) is
+    // the answer. The two outcomes are recorded apart in
+    // `fixtures/offlineim/service.json`: `get without principal` is the NULL
+    // document and `get list principal` the failure document.
+    if !fields.contains_key("PrincipalID") {
         let mut map = FieldMap::new();
         map.insert("RESULT".to_string(), Field::Str("NULL".to_string()));
         map.insert(
@@ -177,7 +186,11 @@ async fn handle_get(service: &OfflineImService, fields: &FieldMap) -> Option<Vec
             Field::Str(BAD_NETWORK_DATA.to_string()),
         );
         return document(&map);
-    };
+    }
+    // Present: the pin reads the value as text, so a field that is not text —
+    // the list above — fails here, and the post path answers the failure
+    // document, which is what the pin's catch answers for it.
+    let text = string(fields, "PrincipalID")?;
     let principal = parse_uuid(&text)?;
     let messages = service.get_messages(principal).await.ok()?;
     let mut list = FieldMap::new();

@@ -216,6 +216,86 @@ async fn the_absent_cap_key_falls_back_to_the_recorded_default() {
     http.closer().close().await;
 }
 
+/// The review's FIX, driven through the real router and not only through the
+/// replay loop: `HandleGet` answers the NULL document only when the
+/// `PrincipalID` key is absent (`OfflineIMServiceRobustConnector.cs`
+/// 142-143 at Pin10). A `PrincipalID[]` term parses to a list, so the key is
+/// present, the pin reaches `new UUID(request["PrincipalID"].ToString())` at
+/// 146, a list's `ToString()` is the type name and not a UUID, the
+/// constructor throws into the handler's catch (110-115), and the failure
+/// result (186-215) is the answer. The fixture records both outcomes apart —
+/// `get without principal` is the NULL document and `get list principal` the
+/// failure document — and this test compares the port with those two
+/// recordings, checks the two-term list and the `DELETE` form the pin folds
+/// into the same failure document, and reads a hyphenated id, so the failure
+/// is the list's and not a refusal of the route. The cap is the pin's default
+/// and its value is immaterial: no body here stores.
+#[tokio::test]
+async fn a_get_whose_principal_is_present_and_not_a_text_is_the_failure_document() {
+    let doc = fixture();
+    let reply_of = |label: &str| -> Vec<u8> {
+        let step = doc["steps"]
+            .as_array()
+            .expect("steps")
+            .iter()
+            .find(|step| step["label"].as_str() == Some(label))
+            .unwrap_or_else(|| panic!("the {label} step"));
+        hex(step["reply"].as_str().expect("reply"))
+    };
+    let failure = reply_of("get list principal");
+    let null_document = reply_of("get without principal");
+    assert_ne!(failure, null_document, "the two recordings are the two outcomes");
+    assert!(
+        String::from_utf8_lossy(&failure).contains("<RESULT>False</RESULT>"),
+        "the recorded list reply is the failure document"
+    );
+    let (_dir, pool, _path) = open_sqlite().await;
+    let service = OfflineImService::new(OfflineImStore::new(pool, REALM).expect("store"), 25);
+    let app = OfflineImHttp::new(service, true).into_router();
+    for body in [
+        format!("METHOD=GET&PrincipalID[]={RECIPIENT}"),
+        format!("METHOD=GET&PrincipalID[]={RECIPIENT}&PrincipalID[]={SENDER}"),
+        format!("METHOD=DELETE&UserID[]={SENDER}"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(post("/offlineim", &body, false))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK, "{body} status");
+        assert_eq!(
+            bytes(response).await.as_ref(),
+            failure.as_slice(),
+            "{body} reply"
+        );
+    }
+    // The absent key is still the NULL document the pin records for it...
+    let response = app
+        .clone()
+        .oneshot(post("/offlineim", "METHOD=GET", false))
+        .await
+        .expect("response");
+    assert_eq!(
+        bytes(response).await.as_ref(),
+        null_document.as_slice(),
+        "the absent key"
+    );
+    // ...and a hyphenated id still reads, so the failure above is the list's.
+    let response = app
+        .oneshot(post(
+            "/offlineim",
+            &format!("METHOD=GET&PrincipalID={RECIPIENT}"),
+            false,
+        ))
+        .await
+        .expect("response");
+    let text = String::from_utf8_lossy(&bytes(response).await).to_string();
+    assert!(
+        text.contains("<RESULT type=\"List\" />"),
+        "the hyphenated id read: {text}"
+    );
+}
+
 async fn replay_post(
     app: &Router,
     sqlite: &sqlx::sqlite::SqlitePool,
