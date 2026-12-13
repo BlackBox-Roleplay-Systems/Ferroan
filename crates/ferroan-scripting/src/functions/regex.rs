@@ -2019,4 +2019,43 @@ mod tests {
             "one U+FFFD for the lone surrogate, not one per byte"
         );
     }
+
+    /// **Characterization, not conformance.** This test guards the asymmetry
+    /// D217 books inside `os_replace_string`: the out-of-range-start path at
+    /// 597 and the timeout path at 608 answer `src.to_vec()`, the engine's own
+    /// bytes, while the match path at 604 answers `result.into_bytes()`,
+    /// rebuilt from the lossy read — so one subject holding a lone surrogate
+    /// answers the three-byte form `ED A0 80` from the former and `EF BF BD`
+    /// from the latter, where the pin answers a single value throughout
+    /// (`src` at `LSLSystemAPI.cs` 13114 and 13116, the `Replace` result at
+    /// 13115, the .NET string preserving the unit). The unit-preserving
+    /// refresh is the decline D217 records: it needs `ferroan_regex::captures`
+    /// to match over UTF-16 units, which is D131's crate API and not this
+    /// row's to change. What this test adds is the observability the
+    /// thirtieth round's first-pass review asked for — both forms pinned on
+    /// one subject, so a change to either return path reddens it and the
+    /// record must follow. The timeout path shares the out-of-range path's
+    /// expression and its shape is held by the existing timeout test over an
+    /// ASCII subject.
+    ///
+    /// The engine's byte form is asserted first, as the sibling test above
+    /// does: the three bytes are the one unit, not three characters.
+    #[test]
+    fn a_lone_surrogate_replace_characterizes_the_d217_divergence() {
+        let src = b"a\xED\xA0\x80b";
+        assert_eq!(units(src), vec![0x61, 0xD800, 0x62]);
+        // The out-of-range start answers the engine's own bytes, the lone
+        // unit preserved as its three-byte form (regex.rs 597).
+        assert_eq!(
+            text(os_replace_string(src, b"b", b"X", 1, 99)),
+            b"a\xED\xA0\x80b"
+        );
+        // The match path rebuilds from the lossy read, so the same lone unit
+        // before the match answers U+FFFD's three bytes (regex.rs 604) — the
+        // other form, on the same subject.
+        assert_eq!(
+            text(os_replace_string(src, b"b", b"X", 1, 0)),
+            b"a\xEF\xBF\xBDX"
+        );
+    }
 }
