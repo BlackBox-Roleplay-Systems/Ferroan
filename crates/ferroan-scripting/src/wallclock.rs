@@ -1,4 +1,65 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Cite LSLSystemAPI.cs 1–7 and 9–37. The full Halcyon terms are also in
+// licenses/Halcyon.txt.
+//
+// Source/Phlox.ScriptEngine/WallclockZone.cs 1-5 carries (c) 2026 Legion Builds
+// under the Mozilla Public License, v. 2.0 (the full text is in
+// licenses/MPL-2.0.txt); the port keeps its notice:
+//
+// Copyright (c) 2026 Legion Builds
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// This port remains available under MPL-2.0 and forms part of Ferroan's
+// MIT-licensed work.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs 1883-1884 (llGetDate,
+//     llGetTimestamp), 1886 (the WallclockUtcNow seam), 1891-1914
+//     (WallclockTimeZone, llGetWallclock, llGetGMTclock, llGetUnixTime)
+//   Source/Phlox.ScriptEngine/WallclockZone.cs 18-50 (the zone cache, Resolve
+//     and SecondsSinceMidnight)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// This file was changed: it keeps the five getters' answers and the zone's
+// resolve-once, unknown-is-UTC rules, carries the zone as chrono-tz's IANA
+// database where the pin reads the system's, and derives each answer from one
+// reading per call. It is not the script engine. Ferroan changes: Copyright
+// (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The wall-clock answers of the Time row (Q510, P4.G12.13): the five

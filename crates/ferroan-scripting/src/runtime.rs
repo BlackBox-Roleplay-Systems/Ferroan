@@ -1,4 +1,18 @@
-// Copyright (c) 2026 Ferroan contributors
+// From HalcyonGrid/phlox (Source/Halcyon.Phlox/VM/RuntimeState.cs, commit e805a56).
+// Licence: Apache License 2.0, see ThirdPartyLicenses/Phlox.txt and licenses/Phlox.txt.
+// Modified 2026 by Legion Builds. This file was changed: it keeps TotalRuntime's
+// formula in the pin's own float order and ResetRuntime's two assignments, and
+// carries them as per-session marks that the script thread publishes and the
+// region frame answers from, because the frame answers a run-time call while
+// the thread that owns the session is blocked inside it. It is not the VM's
+// state.
+//
+// Ported to Rust for Ferroan from
+//   Source/InWorldz.Phlox/VM/RuntimeState.cs 284-302 (StartTimeOnSimulator,
+//     OtherRuntime and TotalRuntime), 403 (the constructor's Reset call) and
+//     565-569 (ResetRuntime)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The script-time state behind the Time row's three script functions
