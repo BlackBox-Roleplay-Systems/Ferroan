@@ -99,12 +99,27 @@ fn the_list_text_matches_the_phlox_recording() {
 
 /// The same five functions in SLua mode, on the `ll` and `llcompat` tables:
 /// a joined-text pair, a trimmed CSV split, and the empty token dropped or
-/// kept. The joined texts are string elements only: an SLua script's number
-/// literals are stored as doubles, so the engine's element cast writes
-/// `{7}` as `7.000000` in this mode, and the six-digit form of a script
-/// number belongs to the LSL recording's cases instead. The verdicts are
-/// computed in the script, so no float text is compared here; the element
-/// order is 1-based as an SLua list is.
+/// kept — then the four nil answers. The pin's own bodies give them:
+/// `llList2CSV` and `llDumpList2String` answer `""` for a null list
+/// (`src == null || src.Length == 0`, 16142 and 16446), `llCSV2List` answers
+/// an empty list for a null or empty source (`string.IsNullOrEmpty`, 16153),
+/// and the shared `ParseString2List` answers an empty list for a null source
+/// (19492) with nil separator and spacer lists as no list at all
+/// (19497-19498). The 13 December 2026 first-pass review found the four nil
+/// branches unexercised — the recording's LSL script uses literals
+/// throughout and every SLua case in this file passed non-nil arguments — and
+/// these cases are that round's fix (docs/found/Q359.md). Each nil call
+/// rides `pcall` so a regression to an error answers the bad line naming
+/// which call raised, and the two list answers are checked by type as well
+/// as length, because `#` of `""` is 0 too. The nil dump goes through `ll`,
+/// as the review named it: `register_list_text` puts the same five C
+/// functions on both tables, and the nil-separator test below already proves
+/// the `ll` route. The joined texts are string elements only: an SLua
+/// script's number literals are stored as doubles, so the engine's element
+/// cast writes `{7}` as `7.000000` in this mode, and the six-digit form of a
+/// script number belongs to the LSL recording's cases instead. The verdicts
+/// are computed in the script, so no float text is compared here; the
+/// element order is 1-based as an SLua list is.
 #[test]
 fn the_slua_mode_functions_answer_the_same_values() {
     const SLUA: &[u8] = b"local csv = ll.List2CSV({\"a\", \"b\"})\n\
@@ -112,14 +127,22 @@ fn the_slua_mode_functions_answer_the_same_values() {
         local c2 = ll.CSV2List(\"a, b\")\n\
         local p = ll.ParseString2List(\"a,,b\", {\",\"}, {})\n\
         local k = llcompat.ParseStringKeepNulls(\"a,,b\", {\",\"}, {})\n\
+        local a1, n1 = pcall(ll.List2CSV, nil)\n\
+        local a2, n2 = pcall(ll.DumpList2String, nil, \"|\")\n\
+        local a3, n3 = pcall(ll.CSV2List, nil)\n\
+        local a4, n4 = pcall(ll.ParseString2List, nil, nil, nil)\n\
         local ok = csv == \"a, b\" and dump == \"a|b\"\n\
             and #c2 == 2 and c2[1] == \"a\" and c2[2] == \"b\"\n\
             and #p == 2 and p[1] == \"a\" and p[2] == \"b\"\n\
             and #k == 3 and k[1] == \"a\" and k[2] == \"\" and k[3] == \"b\"\n\
+            and a1 and a2 and a3 and a4\n\
+            and n1 == \"\" and n2 == \"\"\n\
+            and type(n3) == \"table\" and #n3 == 0\n\
+            and type(n4) == \"table\" and #n4 == 0\n\
         if ok then\n\
             ll.Say(0, \"slua-ok\")\n\
         else\n\
-            ll.Say(0, \"slua-bad \" .. tostring(csv) .. \" \" .. tostring(dump) .. \" \" .. tostring(#c2) .. \" \" .. tostring(#p) .. \" \" .. tostring(#k))\n\
+            ll.Say(0, \"slua-bad \" .. tostring(csv) .. \" \" .. tostring(dump) .. \" \" .. tostring(#c2) .. \" \" .. tostring(#p) .. \" \" .. tostring(#k) .. \" \" .. tostring(a1) .. \" \" .. tostring(a2) .. \" \" .. tostring(a3) .. \" \" .. tostring(a4) .. \" \" .. tostring(n1) .. \" \" .. tostring(n2) .. \" \" .. type(n3) .. \" \" .. type(n4))\n\
         end";
     let mut worker = ScriptThread::start().unwrap();
     let (said, _) = worker.run_script(SLUA, false).expect("the SLua script ran");
