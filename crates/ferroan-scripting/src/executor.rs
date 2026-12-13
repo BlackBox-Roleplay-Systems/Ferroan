@@ -45,8 +45,8 @@ use ferroan_diag::{
     SCRIPT_LANE_EVENT_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS,
     SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES,
     SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SNAPSHOT_BYTES,
-    SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STATE_BYTES,
-    drop_bound, hit, refuse,
+    SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STAT_DIGITS,
+    SCRIPT_STATE_BYTES, drop_bound, hit, refuse,
 };
 #[cfg(feature = "conformance")]
 use ferroan_diag::{
@@ -440,6 +440,45 @@ pub fn admit_memory_grow(bytes: u64) -> Result<(), ExecError> {
 /// stuck script from spinning the script thread.
 pub const QUANTA_RESUMES: u32 = 32;
 
+/// The native limit reporter: the shim calls it on the thread that runs the
+/// script when a bound inside the shim refuses. Today that is the statistics
+/// digit budget, reported on `script.stat-digits`; the route names the LSL
+/// function the bound guards.
+unsafe extern "C" fn native_limit_report(configured: u64, observed: u64) {
+    // SAFETY:
+    // Ownership: the two integers are values the shim computed; this function
+    // borrows and keeps nothing.
+    // Lifetime: no reference crosses the boundary in either direction.
+    // Threading: the shim calls this on the thread that runs the script.
+    // `ferroan_diag::refuse` takes its own mutex and writes through tracing,
+    // and it never calls back into the shim, so there is no re-entry.
+    // Bounds: both values are plain integers; `refuse` dereferences nothing
+    // they name.
+    refuse(
+        SCRIPT_STAT_DIGITS,
+        Kind::Hard,
+        configured,
+        observed,
+        "llListStatistics",
+    );
+}
+
+/// Install the limit reporter before the first shim call that can run a
+/// script. The shim stores the pointer in an atomic, so this is idempotent
+/// and every wrapper may call it.
+fn install_limit_report() {
+    // SAFETY:
+    // Ownership: the shim stores the code pointer and calls it later; it owns
+    // nothing and never frees the pointer.
+    // Lifetime: `native_limit_report` is a code pointer, valid for the
+    // process.
+    // Threading: the shim loads the pointer on the thread that runs the
+    // script; the atomic store makes the handoff defined even if a store and
+    // a load ever overlap.
+    // Bounds: the call takes no buffer.
+    unsafe { ferroan_executor_set_limit_report(Some(native_limit_report)) };
+}
+
 /// Say lines one recorded run keeps. Phlox has no cap on how many lines one
 /// script says. This stops a say loop from filling the script thread's
 /// memory, and reports through `script.say-list`.
@@ -516,6 +555,7 @@ pub(crate) fn run_script(
     lsl: bool,
     clock: crate::stats::RegionClock,
 ) -> Result<HostSay, ExecError> {
+    install_limit_report();
     let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
     if len > CHUNK_BYTES {
         refuse(
@@ -605,6 +645,7 @@ pub(crate) fn run_snapshot_script(
     blob: &[u8],
     clock: crate::stats::RegionClock,
 ) -> Result<HostSay, ExecError> {
+    install_limit_report();
     let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
     if len > CHUNK_BYTES {
         refuse(
@@ -993,6 +1034,7 @@ pub(crate) fn region_open(
     run: bool,
     clock: crate::stats::RegionClock,
 ) -> Result<(RegionSession, RegionStart), RegionFault> {
+    install_limit_report();
     admit_source_len(source.len())?;
     let text = asset_text(source);
     let mut says = says_buffer();
@@ -1454,6 +1496,7 @@ pub(crate) fn region_restore(
     state: &[u8],
     clock: crate::stats::RegionClock,
 ) -> Result<(RegionSession, RegionStart), RegionFault> {
+    install_limit_report();
     admit_source_len(source.len())?;
     admit_state_len(state.len())?;
     let mut sleep = 0f32;
@@ -1652,6 +1695,7 @@ impl SavedThread {
     /// `script.restored-memory`, as the region restore entry refuses it. The
     /// reply is the restored registers.
     pub fn open(asset: &[u8], state: &[u8]) -> Result<(Self, SavedRegisters), ExecError> {
+        install_limit_report();
         admit_asset_len(asset.len())?;
         admit_state_len(state.len())?;
         let mut current_handler = 0i64;
@@ -2184,6 +2228,7 @@ pub(crate) fn run_script_says(
     lsl: bool,
     clock: crate::stats::RegionClock,
 ) -> Result<HostScriptRun, ExecError> {
+    install_limit_report();
     let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
     if len > CHUNK_BYTES {
         refuse(
@@ -2499,6 +2544,7 @@ pub struct MemoryPair {
 ///
 /// The script thread is the caller. A public entry point does not call this.
 pub(crate) fn memory_grow(requested: u64, source: &[u8]) -> Result<MemoryGrow, ExecError> {
+    install_limit_report();
     admit_memory_grow(requested)?;
     bound_source(source)?;
     let mut grew = 0;
@@ -2546,6 +2592,7 @@ pub(crate) fn memory_grow(requested: u64, source: &[u8]) -> Result<MemoryGrow, E
 ///
 /// The script thread is the caller. A public entry point does not call this.
 pub(crate) fn memory_host(source: &[u8]) -> Result<MemoryHost, ExecError> {
+    install_limit_report();
     bound_source(source)?;
     let mut limit = 0;
     let mut same = 0;
@@ -2602,6 +2649,7 @@ pub(crate) fn memory_host(source: &[u8]) -> Result<MemoryHost, ExecError> {
 ///
 /// The script thread is the caller. A public entry point does not call this.
 pub(crate) fn memory_fault(source: &[u8]) -> Result<MemoryFault, ExecError> {
+    install_limit_report();
     bound_source(source)?;
     let mut seen = 0;
     let mut fault = [0u8; 512];
@@ -2641,6 +2689,7 @@ pub(crate) fn memory_fault(source: &[u8]) -> Result<MemoryFault, ExecError> {
 ///
 /// The script thread is the caller. A public entry point does not call this.
 pub(crate) fn memory_pair(source: &[u8]) -> Result<MemoryPair, ExecError> {
+    install_limit_report();
     bound_source(source)?;
     let mut first_base = 0;
     let mut second_base = 0;
@@ -2713,6 +2762,7 @@ pub struct Executor {
 impl Executor {
     /// Open one environment. The script thread is the caller.
     pub(crate) fn open() -> Result<Self, ExecError> {
+        install_limit_report();
         // SAFETY:
         // Ownership: the pointer is the one `ferroan_executor_open` allocated.
         // This value frees it in `Drop`, and nowhere else stores it.
@@ -2817,6 +2867,7 @@ pub(crate) fn run_quanta(
     clock_step: f64,
     quanta: f64,
 ) -> Result<QuantaRun, ExecError> {
+    install_limit_report();
     if !clock_step.is_finite() || !quanta.is_finite() || clock_step < 0.0 || quanta <= 0.0 {
         return Err(ExecError::Clock);
     }
@@ -3187,6 +3238,7 @@ pub(crate) fn run_conformance(
     name: &str,
     case: ConformanceCase,
 ) -> Result<ConformanceRun, ExecError> {
+    install_limit_report();
     bound_source(source)?;
     admit_conformance_name(name)?;
     let mut result = vec![0u8; CONFORMANCE_RESULT_BYTES];
@@ -3338,6 +3390,7 @@ struct FerroanExecutor {
 unsafe extern "C" {
     fn ferroan_executor_open() -> *mut FerroanExecutor;
     fn ferroan_executor_close(vm: *mut FerroanExecutor);
+    fn ferroan_executor_set_limit_report(report: Option<unsafe extern "C" fn(u64, u64)>);
     fn ferroan_executor_eval(
         vm: *mut FerroanExecutor,
         chunk: *const u8,
@@ -6063,6 +6116,7 @@ pub(crate) fn open_session(
     clock_step: f64,
     quanta: f64,
 ) -> Result<(QuantaSession, QuantaSlice), ExecError> {
+    install_limit_report();
     if !clock_step.is_finite() || !quanta.is_finite() || clock_step < 0.0 || quanta <= 0.0 {
         return Err(ExecError::Clock);
     }
