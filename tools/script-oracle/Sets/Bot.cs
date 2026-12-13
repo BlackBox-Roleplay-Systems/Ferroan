@@ -7,8 +7,12 @@
 // is whether the pin's compiler accepts one call of each declared signature:
 // the 58 signatures of Defaults.cs RawMethods in table order, each one call
 // with an argument of every declared parameter type and the answer assigned to
-// a variable of the declared return type, then the cases a wrong routing or a
-// wrong declaration would answer differently. bot-cases.txt holds the same
+// a variable of the declared return type, then the cases a wrong declaration or a
+// wrong name shape would answer differently. The two name cases pin a whole-table
+// verdict — the pin's compiler shares all of Defaults.cs RawMethods, `os*` and
+// `iw*` included — and a call compiled against a declaration in the wrong table
+// still compiles, so the Rust replay's `the_bot_table_holds_the_full_names` pins
+// the table at run time. bot-cases.txt holds the same
 // case names and bodies, tab separated, which the Rust replay reads, and
 // bot.sha256 is the SHA-256 of bot.txt alone, which the tool writes beside
 // every set (Q432).
@@ -98,7 +102,11 @@ internal static partial class Program
         ("botIsPersistent", "integer v = botIsPersistent(\"\");"),
         ("botGetPersistentData", "string v = botGetPersistentData(\"\", \"\");"),
         ("botSetPersistentData", "integer v = botSetPersistentData(\"\", \"\", \"\");"),
-        // The cases that tell a wrong routing or a wrong declaration apart.
+        // The cases that tell a wrong declaration or a wrong name shape apart.
+        // The last two pin a whole-table verdict — the pin's compiler shares all of
+        // RawMethods, `os*` and `iw*` included — and a call compiled against a
+        // declaration in the wrong table still compiles, so the Rust replay's table
+        // test pins the table at run time.
         // LSL widens an integer to a float and a key to a string or back and
         // nothing else (Defaults.cs CanWiden, 7127-7130), so these are its
         // edges: an arity the declaration does not have, a conversion it does

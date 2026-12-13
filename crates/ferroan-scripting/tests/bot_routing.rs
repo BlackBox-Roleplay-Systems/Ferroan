@@ -13,8 +13,8 @@
 //!
 //! The recording is `fixtures/script-oracle/bot.txt`, written by
 //! `tools/script-oracle` from the pin's own Phlox compiler: whether it accepts
-//! one call of each declared signature, and the cases a wrong routing or a
-//! wrong declaration would answer differently. `bot.sha256` is that file's
+//! one call of each declared signature, and the cases a wrong declaration or a
+//! wrong name shape would answer differently. `bot.sha256` is that file's
 //! SHA-256, the per-set digest the oracle tool writes beside every recording
 //! (Q432), and `bot-cases.txt` the case names and bodies beside it.
 //!
@@ -236,11 +236,15 @@ fn recording() -> Vec<(String, bool)> {
 }
 
 /// Which sources compile, against the pin's compiler: one call of each of the
-/// 58 declared `bot*` signatures, and the cases a wrong routing or a wrong
-/// declaration would answer differently — an arity the declaration does not
-/// have, a conversion LSL does not allow and one it does, a return type that
-/// does not assign, a name the table does not declare, and a name with the
-/// `bot` prefix cut. Each body compiles on Ferroan exactly when it compiled on
+/// 58 declared `bot*` signatures, and the cases a wrong declaration or a
+/// wrong name shape would answer differently — an arity the declaration does
+/// not have, a conversion LSL does not allow and one it does, a return type
+/// that does not assign, a name the table does not declare, and a name with
+/// the `bot` prefix cut. The last two pin a whole-table verdict: the pin's
+/// compiler answers against all of `Defaults.cs` `RawMethods`, `os*` and
+/// `iw*` included, and a call compiled against a declaration in the wrong
+/// table still compiles — `the_bot_table_holds_the_full_names` below pins
+/// which table holds the names. Each body compiles on Ferroan exactly when it compiled on
 /// Phlox, and each case the pin refused is refused by Ferroan with a parse
 /// error on the body's own line.
 #[test]
