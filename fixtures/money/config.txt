@@ -5,6 +5,8 @@ openmetaverse 1.2.0.0
 source Source/OpenSim.Region.OptionalModules/World/MoneyModule/SampleMoneyModule.cs
 source Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
 source Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
+source Source/OpenSim.Framework/GridInfo.cs
+source Source/OpenSim.Region.Framework/Scenes/Scene.cs
 sender SampleMoneyModule.Initialise ReadConfigAndPopulate SendMoneyBalance EconomyDataRequestHandler ApplyUploadCharge
 sender LLClientView.SendEconomyData LLClientView.SendMoneyBalance LLClientView.SendAlertMessage
 sender SampleMoneyModule.requestPayPrice LocateSceneClientIn
@@ -274,6 +276,40 @@ initialise threw FormatException The input string 'abc' was not in a correct for
 === variant bad-bool
 section [Economy]\nSellEnabled = maybe\n
 initialise threw ArgumentException Alias value not found: maybe. Add it to the Alias property.
+=== economy
+case neither-section
+section [Network]\nbind_ip_address=127.0.0.1\n
+verdict null
+case economy-only
+section [Economy]\neconomy = http://economy.example/\n
+verdict http://economy.example/
+case gridinfo-only
+section [GridInfo]\neconomy = http://gridinfo.example/\n
+verdict http://gridinfo.example/
+case both-sections
+section [Economy]\neconomy = http://economy.example/\n[GridInfo]\neconomy = http://gridinfo.example/\n
+verdict http://gridinfo.example/
+case later-key-absent
+section [Economy]\neconomy = http://economy.example/\n[GridInfo]\nMaptileStaticUUID = 00000000-0000-0000-0000-000000000000\n
+verdict http://economy.example/
+case other-key-only
+section [GridInfo]\nMaptileStaticUUID = 00000000-0000-0000-0000-000000000000\n
+verdict null
+case empty-value
+section [Economy]\neconomy =\n
+verdict 
+case empty-override
+section [Economy]\neconomy = http://economy.example/\n[GridInfo]\neconomy =\n
+verdict 
+case upper-key-miss
+section [Economy]\nEconomy = http://economy.example/\n
+verdict null
+case lower-section-miss
+section [economy]\neconomy = http://economy.example/\n
+verdict null
+case spaces-value
+section [Economy]\neconomy =    \n
+verdict 
 === packets
 money_balance_request need_validate_ids true
 money_balance_request validids_both true
