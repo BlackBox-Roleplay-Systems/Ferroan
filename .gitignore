@@ -77,3 +77,5 @@ tools/linkset-data-oracle/bin/
 tools/linkset-data-oracle/obj/
 tools/parcel-id-oracle/bin/
 tools/parcel-id-oracle/obj/
+tools/world-map-oracle/bin/
+tools/world-map-oracle/obj/

@@ -49,5 +49,6 @@ pub mod status;
 pub mod take_drive;
 pub mod url_host;
 pub mod viewer_bakes;
+pub mod world_map;
 pub mod xmlrpc;
 pub mod xmlrpc_door;
