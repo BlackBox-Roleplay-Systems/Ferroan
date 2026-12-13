@@ -13,6 +13,7 @@ pub mod caps_policy;
 pub mod child_drive;
 pub mod children;
 pub mod config;
+pub mod currency;
 pub mod email;
 pub mod experience;
 pub mod fetch_caps;
