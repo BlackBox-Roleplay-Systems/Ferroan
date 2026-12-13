@@ -100,6 +100,9 @@ mod omv;
 // The four `osAES` bodies of P4.F1.15 (Q353), beside the string bodies they
 // read the engine's bytes through.
 mod ossl_aes;
+// The six deprecated host calls of Q492 (P4.G10.6): the four particle bursts
+// and the prim URL pair, all six stubs at the pin.
+mod prim_url;
 // The two RSA bodies of P4.F1.10 (Q344), `llSignRSA` and `llVerifyRSA`.
 mod rsa;
 // The merge of origin/main into this branch met the two `functions` modules:
@@ -125,6 +128,11 @@ pub(crate) use numeric::{is_uuid, unix_time_to_timestamp, verify_type};
 pub(crate) use ossl_aes::{
     ossl_aes_decrypt_entry, ossl_aes_decrypt_from_entry, ossl_aes_encrypt_entry,
     ossl_aes_encrypt_to_entry,
+};
+// The six Q492 bodies, re-exported for the generated dispatch as every
+// binding row's body is.
+pub(crate) use prim_url::{
+    make_explosion, make_fire, make_fountain, make_smoke, refresh_prim_url, set_prim_url,
 };
 pub(crate) use rsa::{sign_rsa, verify_rsa};
 pub(crate) use strings::{

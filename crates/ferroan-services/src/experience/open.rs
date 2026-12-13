@@ -71,41 +71,65 @@ impl ExperienceHttp {
                 "No section {SECTION} in config file"
             )));
         }
-        let module = connector::nonempty(config, SECTION, "LocalServiceModule").ok_or_else(|| {
-            ExperienceError::Config(
-                "LocalServiceModule not present in ExperienceService config file ExperienceService section"
-                    .into(),
-            )
-        })?;
-        if !matches!(
-            module,
-            "ExperienceService" | "OpenSim.Services.ExperienceService.dll:ExperienceService"
-        ) {
-            return Err(ExperienceError::Config(
-                "only OpenSim.Services.ExperienceService.dll:ExperienceService is served".into(),
-            ));
-        }
+        require_service_module(config)?;
         connector::require_http(config).map_err(ExperienceError::Config)?;
         connector::require_no_auth(config, SECTION).map_err(ExperienceError::Config)?;
-        let (provider, connection) = store_settings(config);
-        if provider.is_empty() {
-            return Err(ExperienceError::Config(
-                "No StorageProvider configured".into(),
-            ));
-        }
-        if !provider.contains("MySQL") {
-            return Err(ExperienceError::Config(
-                "the pin has an Experience store for MySQL only".into(),
-            ));
-        }
-        let pool = Pool::open(Backend::Mysql, connection, &["Experience"]).await?;
+        let store = open_store(config).await?;
         let reject =
             connector::reject_shard_header(config, SECTION).map_err(ExperienceError::Config)?;
-        Ok(Self::new(
-            ExperienceService::new(ExperienceStore::new(pool)),
-            reject,
-        ))
+        Ok(Self::new(ExperienceService::new(store), reject))
     }
+}
+
+/// The region's local connector (`LocalExperienceServiceConnector.cs`
+/// 38–54) loads the in-process service instead of calling over HTTP: the
+/// `ExperienceServiceBase` store settings and the pin's MySQL-only
+/// Experience store, with none of the served service's HTTP-side checks.
+/// `LocalExperienceServicesConnector.Initialise` answers a load that throws
+/// here by logging and staying disabled; the region connector logs the error
+/// and leaves the client off.
+pub async fn open_local_service(config: &Config) -> Result<ExperienceService, ExperienceError> {
+    require_service_module(config)?;
+    Ok(ExperienceService::new(open_store(config).await?))
+}
+
+/// `LoadPlugin<IExperienceService>` of the name `[ExperienceService]`
+/// `LocalServiceModule` carries: only the service this build serves loads.
+fn require_service_module(config: &Config) -> Result<(), ExperienceError> {
+    let module = connector::nonempty(config, SECTION, "LocalServiceModule").ok_or_else(|| {
+        ExperienceError::Config(
+            "LocalServiceModule not present in ExperienceService config file ExperienceService section"
+                .into(),
+        )
+    })?;
+    if !matches!(
+        module,
+        "ExperienceService" | "OpenSim.Services.ExperienceService.dll:ExperienceService"
+    ) {
+        return Err(ExperienceError::Config(
+            "only OpenSim.Services.ExperienceService.dll:ExperienceService is served".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// `ExperienceServiceBase`'s store: the settings it reads, and the pin's
+/// MySQL-only Experience data plugin (`LoadPlugin<IExperienceData>` throws
+/// on a provider without one).
+async fn open_store(config: &Config) -> Result<ExperienceStore, ExperienceError> {
+    let (provider, connection) = store_settings(config);
+    if provider.is_empty() {
+        return Err(ExperienceError::Config(
+            "No StorageProvider configured".into(),
+        ));
+    }
+    if !provider.contains("MySQL") {
+        return Err(ExperienceError::Config(
+            "the pin has an Experience store for MySQL only".into(),
+        ));
+    }
+    let pool = Pool::open(Backend::Mysql, connection, &["Experience"]).await?;
+    Ok(ExperienceStore::new(pool))
 }
 
 /// `ExperienceServiceBase`'s constructor: a key that is present wins, even
