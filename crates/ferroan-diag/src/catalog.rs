@@ -428,6 +428,11 @@ pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
 pub const SCRIPT_EVENT_RETAIN: &str = "script.event-retain";
 pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
+/// The bytes a posted `remote_data` event's texts may carry (Q443): the
+/// channel and the message id under the scene-call key cap's number, the
+/// data under the module's own member-value cap. Ferroan's own bound — the
+/// pin's pump passes all three uncapped — refused before the copy.
+pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
@@ -533,6 +538,13 @@ pub const OSSL_FUNCTIONS: &str = "ossl.functions";
 
 /// Comma entries one OSSL `Allow_` or `Creators_` line may hold.
 pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
+
+/// Bytes in one stored offline IM `Message` column that `METHOD=GET` reads back.
+pub const OFFLINEIM_MESSAGE_BYTES: &str = "offlineim.message-bytes";
+/// Rows one offline IM principal holds when `METHOD=GET` reads the set.
+pub const OFFLINEIM_ROWS: &str = "offlineim.rows";
+/// Stored bytes one `METHOD=GET` returns for one offline IM principal.
+pub const OFFLINEIM_GET_BYTES: &str = "offlineim.get-bytes";
 
 /// Rows in one Robust Experience store read.
 pub const EXPERIENCE_LIST_ROWS: &str = "experience.list-rows";
