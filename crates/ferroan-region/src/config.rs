@@ -139,8 +139,33 @@ pub struct RegionConfig {
     /// Remote user aliases. Disabled unless `[Modules] UserAliasServices` is
     /// `RemoteUserAliasServicesConnector` and `[UserAliasService]` is present.
     pub alias: crate::alias::AliasClient,
+    /// The region's experience connector, as the shipped includes select it:
+    /// `Grid.ini` 29 and `GridHypergrid.ini` 35 load the remote connector a
+    /// grid region uses, `Standalone.ini` 26 and 134–135 the local connector
+    /// and its in-process MySQL service a standalone region uses. The field
+    /// starts [`ExperienceClient::off`](crate::experience::ExperienceClient::off);
+    /// [`resolve_experience`](Self::resolve_experience) opens it during
+    /// startup, before the terrain loads, and the opened client is held here
+    /// for the caps module Q643 ports: a selected remote connector that
+    /// cannot name its service stops startup, as the pin's constructor
+    /// throws, and a local load that fails logs and leaves the connector off,
+    /// as the pin's `Initialise` returns.
+    pub experience: crate::experience::ExperienceClient,
     pub control_plane: ControlPlaneAccess,
     pub estate_owner: Uuid,
+    /// `IgnoreEstateMinorAccessControl` under `[EstateManagement]`, as
+    /// `EstateManagementModule.Initialise` reads it (EstateManagementModule.cs
+    /// 94): true when the section is present and the key is absent, false
+    /// without the section (the field initializer, 60). `RegionLoaded`
+    /// (122-123) sets `EstateSettings.DoDenyMinors` to its negation, and
+    /// `DenyMinors` is `DoDenyMinors && m_DenyMinors` (EstateSettings.cs
+    /// 236-239), so the estate row's stored bit is enforced only when this is
+    /// false. The shipped `RegionServerDefaults.ini` 636-645 carries the
+    /// section with the key commented out, so a stock region does not enforce.
+    pub estate_ignore_minors: bool,
+    /// `IgnoreEstatePaymentAccessControl`, the same shape for
+    /// `DenyAnonymous` (EstateSettings.cs 156-159, 308).
+    pub estate_ignore_anonymous: bool,
     pub staff_permissions: StaffPermissions,
     /// The region's `Permissions.PropagatePermissions()` for a copy to
     /// inventory: the `propagate_permissions` key (code default true) under
@@ -195,6 +220,12 @@ pub struct RegionConfig {
     /// `GetBoolean` parse does. The region passes this to the frame
     /// (`TerrainFrame::set_allow_god_functions`) before logins.
     pub allow_god_functions: bool,
+    /// `[Startup] LegacySitOffsets`: the seated pose lifts the seat by the
+    /// fixed 0.05 with it, or by the avatar's height times 0.02638 without.
+    /// True unless the ini says false — the pin's scene field default
+    /// (`Scene.cs` 236, read at 985). The region passes this to the frame
+    /// (`TerrainFrame::set_legacy_sit_offsets`) before logins.
+    pub legacy_sit_offsets: bool,
     /// `[Startup] UseSceneBackup`, `UpdateStorageEveryNFrames` and the two
     /// persistence windows. `PeriodicBackup` starts true. It is not an ini key.
     pub backup: ferroan_scene::BackupPolicy,
@@ -356,6 +387,17 @@ impl RegionConfig {
 
     pub async fn resolve_control_plane(&mut self) -> Result<(), RegionConfigError> {
         self.control_plane.resolve().await?;
+        Ok(())
+    }
+
+    /// The startup open of the experience connector
+    /// ([`ExperienceClient::open`](crate::experience::ExperienceClient::open)):
+    /// the `[Modules]` gates are read and the local connector's in-process
+    /// MySQL service loads where the config selects it. A remote gate that
+    /// cannot name its service is an error and stops startup; a local load
+    /// that fails leaves the connector off, as the pin's module system does.
+    pub async fn resolve_experience(&mut self) -> Result<(), RegionConfigError> {
+        self.experience = crate::experience::ExperienceClient::open(&self.server).await?;
         Ok(())
     }
 
@@ -535,6 +577,7 @@ impl RegionConfig {
             "DefaultEstateOwnerUUID",
             Some(Uuid::nil()),
         )?;
+        let (estate_ignore_minors, estate_ignore_anonymous) = estate_access_ignores(server)?;
         let product_name = regions.get(name, "RegionType").unwrap_or("");
         if product_name.len() > 4096 {
             return Err(value(name, "RegionType", "exceeds 4096 bytes"));
@@ -593,6 +636,8 @@ impl RegionConfig {
             grid_user_server_uri: grid_user_server_uri.to_owned(),
             control_plane: ControlPlaneAccess::from_config(server)?,
             estate_owner,
+            estate_ignore_minors,
+            estate_ignore_anonymous,
             staff_permissions,
             propagate_permissions,
             allow_grid_gods,
@@ -603,6 +648,7 @@ impl RegionConfig {
             user_account_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
             alias: crate::alias::AliasClient::from_config(server)?,
+            experience: crate::experience::ExperienceClient::off(),
             grid_home,
             estate_store: estate_connection(server),
             estate_kind: estate_provider(server),
@@ -612,6 +658,7 @@ impl RegionConfig {
             login_connect_wait: login_connect_wait(server)?,
             fly_slow: boolean(server, "Startup", "enableflyslow")?,
             allow_god_functions: allow_god_functions(server)?,
+            legacy_sit_offsets: boolean_or(server, "Startup", "LegacySitOffsets", true)?,
             backup: backup_policy(server)?,
             channel_version: concat!("Ferroan ", env!("CARGO_PKG_VERSION")).to_owned(),
             region_secret: Uuid::new_v4(),
@@ -1334,6 +1381,41 @@ impl StaffPermissions {
     }
 }
 
+/// The two `[EstateManagement]` ignore keys, as
+/// `EstateManagementModule.Initialise` reads them (EstateManagementModule.cs
+/// 88-97): with the section present each key defaults to true, and without it
+/// the module's fields keep their initializer, false (60-61). `RegionLoaded`
+/// (118-124) sets `EstateSettings.DoDenyMinors`/`DoDenyAnonymous` to their
+/// negations, and the estate row's stored bits answer through the getters
+/// `DoDenyMinors && m_DenyMinors` (EstateSettings.cs 236-239, 156-159), so the
+/// region enforces a stored bit only when its ignore is false. The section is
+/// read under its own name only — no `[Startup]` or `[Permissions]` fallback,
+/// which `permission_flag` below models for the keys the module reads through
+/// `GetConfigVarFromSections`. Only `true` and `false` are accepted, as the
+/// other ini booleans here are.
+fn estate_access_ignores(config: &Config) -> Result<(bool, bool), RegionConfigError> {
+    if !config
+        .section_names()
+        .any(|name| name == "EstateManagement")
+    {
+        return Ok((false, false));
+    }
+    let minors = estate_ignore_key(config, "IgnoreEstateMinorAccessControl")?;
+    let anonymous = estate_ignore_key(config, "IgnoreEstatePaymentAccessControl")?;
+    Ok((minors, anonymous))
+}
+
+fn estate_ignore_key(config: &Config, key: &'static str) -> Result<bool, RegionConfigError> {
+    match nonempty(config, "EstateManagement", key) {
+        None => Ok(true),
+        Some(text) => match text.to_ascii_lowercase().as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(value("EstateManagement", key, "expected true or false")),
+        },
+    }
+}
+
 /// `[Permissions]` overwrites `[Startup]`, as `GetConfigVarFromSections` does.
 /// A missing key keeps `default`. Only `true` and `false` are accepted.
 fn permission_flag(
@@ -1846,6 +1928,22 @@ mod tests {
         server.set("InWorldz.Phlox", "AllowGodFunctions", "false");
         server.set("Startup", "AllowGodFunctions", "true");
         assert!(!read(&server).unwrap().allow_god_functions);
+    }
+
+    /// `[Startup] LegacySitOffsets` reads true unless the ini says false, the
+    /// pin's scene field default (`Scene.cs` 236, read at 985), and a value
+    /// other than true or false stops startup as the other boolean readers do.
+    #[test]
+    fn legacy_sit_offsets_is_read_from_startup_and_true_by_default() {
+        let mut server = server();
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        assert!(read(&server).unwrap().legacy_sit_offsets);
+        server.set("Startup", "LegacySitOffsets", "False");
+        assert!(!read(&server).unwrap().legacy_sit_offsets);
+        server.set("Startup", "LegacySitOffsets", "True");
+        assert!(read(&server).unwrap().legacy_sit_offsets);
+        server.set("Startup", "LegacySitOffsets", "maybe");
+        assert!(read(&server).is_err());
     }
 
     #[test]

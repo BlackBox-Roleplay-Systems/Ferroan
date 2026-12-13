@@ -59,9 +59,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionData};
 use ferroan_protocol::msgs::{
-    AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, CameraConstraint,
-    CoarseLocationUpdate, EconomyData, ImprovedInstantMessage, ImprovedTerseObjectUpdate,
-    KillObject, MoneyBalanceReply, ObjectUpdate, PayPriceReply, avatar_animation, kill_object,
+    AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, AvatarSitResponse,
+    CameraConstraint, CoarseLocationUpdate, EconomyData, ImprovedInstantMessage,
+    ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply, ObjectUpdate, PayPriceReply,
+    avatar_animation, kill_object,
 };
 use ferroan_protocol::str_field;
 use tokio::sync::Notify;
@@ -116,6 +117,12 @@ pub enum AvatarPacket {
     /// throttle category; Ferroan's circuit carries it with the other avatar
     /// packets on the task outbox (docs/found/Q213.md).
     CreateUpdate(Box<ferroan_protocol::msgs::UpdateCreateInventoryItem>),
+    /// `SendBulkUpdateInventory`'s folder packet (Q683): one packet of the
+    /// walk `LLClientView.SendBulkUpdateInventoryFolder` runs over a folder
+    /// `load iar` placed. C# writes it on the `Asset` throttle category;
+    /// Ferroan's circuit carries it with the other avatar packets on the
+    /// task outbox, the Q213 deviation (docs/found/Q683.md).
+    BulkUpdate(Box<ferroan_protocol::msgs::BulkUpdateInventory>),
     /// `SendEconomyData` (Q614): the money module's answer to an
     /// `EconomyDataRequest`. `LLClientView.SendEconomyData` sets the reliable
     /// flag; the packet class is zero-coded (3062–3088).
@@ -147,6 +154,10 @@ pub enum AvatarPacket {
     /// the damage door hand the presence's own viewer. Reliable, and zero-coded
     /// as the template declares it (`LLClientView.cs` 3439–3445).
     Health(f32),
+    /// `SendSitResponse` (Q198a): the sit response the frame builds for a viewer
+    /// that asked to sit. `LLClientView.SendSitResponse` (3498–3512) writes it on
+    /// the task throttle; the packet class is zero-coded and trusted.
+    SitResponse(AvatarSitResponse),
     /// `SendBlueBoxMessage` (Q711): the money module's buy refusal. The pin
     /// hand-builds the packet with a header that sets the reliable flag only —
     /// "not doing spec zeroencode on this" (`LLClientView.cs` 1160–1165) — so
@@ -156,6 +167,12 @@ pub enum AvatarPacket {
     /// worker's folder read-back, addressed to the buyer. Reliable and
     /// zero-coded as the template declares it (`LLClientView.cs` 2432–2495).
     Descendents(Box<ferroan_protocol::msgs::InventoryDescendents>),
+    /// `SendParcelOverlay` (Q647): one 1024-cell chunk of the region's parcel
+    /// map for this recipient, `LandManagementModule.SendParcelOverlay`
+    /// (1429+). C# writes it on the task category as a reliable, zero-coded
+    /// `ParcelOverlay`; the circuit encodes the chunk the way the arrival
+    /// path stages its copies.
+    ParcelOverlay { sequence_id: i32, data: Vec<u8> },
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty

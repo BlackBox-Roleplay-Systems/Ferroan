@@ -83,26 +83,30 @@ use ferroan_diag::{
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
-    HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
-    console_physics, statistics_fps_factor,
+    ENGINE_NAME, ENGINE_TYPE, HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply,
+    Refusal, StepView, console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_GET_BOUNDING_BOX,
+    SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_GET_BOUNDING_BOX,
     SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_INERTIA_DATA, SCENE_GET_LINK_GLTF_OVERRIDES,
-    SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
-    SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GROUND, SCENE_GROUND_CONTOUR,
-    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL,
-    SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION,
-    SCENE_RENDER_MATERIAL, SCENE_SEND_REMOTE_DATA, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
+    SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_OBJECT_DETAILS,
+    SCENE_GET_OBJECT_PERM_MASK, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
+    SCENE_GET_PST_WALLCLOCK, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GROUND,
+    SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
+    SCENE_LOADED_CREATION_TIME, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM,
+    SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL,
+    SCENE_SEND_REMOTE_DATA, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
     SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
-    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_OBJECT_PERM_MASK,
-    SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_WATER,
+    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
+    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT,
+    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
-    EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, OsslGate, RegionClock,
-    RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall,
-    SceneOwner, SceneValue, ScriptThread,
+    CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, NoWorld, OsslGate,
+    RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge,
+    SceneCall, SceneOwner, SceneValue, ScriptThread, ThreatLevel,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -132,14 +136,18 @@ use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, P
 use crate::prim_appearance::number_of_sides;
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
-use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide_async, stored_item};
+use crate::region_start::{
+    RegionScriptItem, RegionScriptOutcome, decide_async, gate_facts, stored_item,
+};
 use crate::remote_data::{DoorError, RemoteDataDoor, ReplyOutcome};
 use crate::rez::{self, RezRequest, clean_string};
 use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
-use crate::stored_scene::{LinkMember, MediaFacts, StoredScene};
+use crate::stored_scene::{
+    LinkMember, MediaFacts, ScriptFieldEdit, ScriptWriteEffect, StoredScene,
+};
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
 };
@@ -429,6 +437,13 @@ const SOURCE_OBJECT: u8 = 2;
 const CHAT_SAY: u8 = 1;
 /// `ChatAudibleLevel.Fully`.
 const AUDIBLE_FULLY: u8 = 1;
+/// The click actions (`SlConst.cs` 43-45, `DefaultConstants.cs` 669-677).
+/// `llSetClickAction` (Q506) stores the int's low byte with no range check,
+/// and `PrimSetClickAction` reverts PAY to NONE unless a declared money
+/// event keeps it — Ferroan carries no declared-event mask, so it always
+/// reverts (docs/found/Q506.md records the divergence).
+const CLICK_ACTION_NONE: i32 = 0;
+const CLICK_ACTION_PAY: i32 = 3;
 /// The refusal `BuySellModule.ObjectSaleInfo` sends when
 /// `CanSellObject` refuses (`BuySellModule.cs` 93). `SendAgentAlertMessage`
 /// adds the leading slash the pin adds for a non-modal alert.
@@ -659,6 +674,17 @@ const NPC_LOOK_AT: [f32; 3] = [0.99, 0.042, 0.0];
 /// the landing point `CompleteMovement` substitutes for the (128, 128, 22.5)
 /// sentinel (`ScenePresence.cs` 2371–2373) on an NPC create's position (Q628).
 const DEFAULT_NPC_LANDING: [f32; 3] = [128.0, 128.0, 30.0];
+/// `LLClientView.SendCantSitBecauseChildAgentResponse` (9511-9514): a child
+/// agent that asks to sit gets this modal alert (`SendAlertMessage`).
+const CANT_SIT_CHILD_AGENT: &str =
+    "Can't sit on object because it is not in the same region as you.";
+/// `ScenePresence.HandleAgentRequestSit` 3581: PRIM_SCRIPTED_SIT_ONLY refuses a
+/// manual sit with this non-modal alert (`SendAgentAlertMessage`).
+const NO_SUITABLE_SURFACE: &str = "There is no suitable surface to sit on, try another spot.";
+/// `Quaternion.Identity` (X, Y, Z, W), the orientation `HandleAgentRequestSit`
+/// passes to `SendSitResponse` (3604). The explicit branch replaces it with the
+/// part's sit target; the engine branch keeps it.
+const IDENTITY_QUAT: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// Which neighbour pass the region task should run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1137,6 +1163,17 @@ enum Request {
         agent: Uuid,
         reply: oneshot::Sender<()>,
     },
+    /// `sendClientInitialLandInfo`'s overlay for an arrival, built from the
+    /// map the frame holds now (Q647): the pin's `SendParcelOverlay` reads the
+    /// live `LandData`, so an arrival after a parcel edit must see the edited
+    /// bits, which the load-time handle [`TerrainFrame::parcels`] cannot show.
+    ArrivalOverlay {
+        agent: Uuid,
+        position: [f32; 3],
+        child: bool,
+        members: std::collections::BTreeSet<Uuid>,
+        reply: oneshot::Sender<Vec<crate::parcels::OverlayPacket>>,
+    },
     /// A hop away reached its destination.
     MovedAway {
         agent: Uuid,
@@ -1217,6 +1254,13 @@ enum Request {
         allow: bool,
         reply: oneshot::Sender<()>,
     },
+    /// `Scene.LegacySitOffsets` (`Scene.cs` 236, `[Startup] LegacySitOffsets`,
+    /// checked by the region's config): the seated pose lifts the seat by the
+    /// fixed 0.05 with it, or by the avatar's height times 0.02638 without.
+    LegacySitOffsets {
+        legacy_sit_offsets: bool,
+        reply: oneshot::Sender<()>,
+    },
     /// `Scene.m_useTrashOnDelete` (`Scene.cs` 272, `[Startup] UseTrashOnDelete`).
     UseTrashOnDelete {
         use_trash: bool,
@@ -1231,6 +1275,22 @@ enum Request {
     InventoryCreateUpdate {
         deleter: Uuid,
         item: crate::create_update::CreateUpdateItem,
+    },
+    /// The IAR drive's presence gate for one agent (Q683): the pin's
+    /// `UpdateClientWithLoadedNodes` asks `GetScenePresence` and checks
+    /// `!IsChildAgent` before it pushes, so the drive asks the same before
+    /// it reads folder contents.
+    IarPresent {
+        agent: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
+    /// The walk's bulk-update packets for one loaded owner (Q683), posted
+    /// by the region's IAR drive. No answer: the drive does not wait on
+    /// the delivery, as the copy worker does not on its create-update. The
+    /// frame re-checks the pin's presence gate at delivery.
+    IarBulkUpdate {
+        agent: Uuid,
+        packets: Vec<ferroan_protocol::msgs::BulkUpdateInventory>,
     },
     /// The module's own refusal of an offered bucket, and a refused give's
     /// text: `SendAgentAlertMessage(text, false)` to the sender
@@ -1333,6 +1393,20 @@ enum Request {
         caller: ThreadId,
         reply: oneshot::Sender<Option<DamageOutcome>>,
     },
+    /// `RegionSettings.AllowLandResell` for `LandObject.CanResell` (737-742).
+    /// A missing row leaves the pin's initializer, true. `Some` installs the
+    /// value and `None` reads the stored one back, as `AllowDamage` does.
+    AllowLandResell {
+        allow: Option<bool>,
+        reply: oneshot::Sender<bool>,
+    },
+    /// The permissions module's mode the parcel edit gate reads (Q647), which
+    /// the region folds from `StaffPermissions`. `Some` installs the mode and
+    /// `None` reads the stored one back, as `AllowLandResell` does.
+    EditPermissions {
+        mode: Option<PermissionMode>,
+        reply: oneshot::Sender<PermissionMode>,
+    },
     ParcelRegion {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
@@ -1422,6 +1496,37 @@ enum Request {
         attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
         reply: oneshot::Sender<()>,
     },
+    /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
+    /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
+    /// The answer is the bot's id, or `None` on a refusal — the NPC module off,
+    /// an outfit name past the bound the door charges, or a `CreateNPC`
+    /// refusal, which is the pin's one failure reason (535–539).
+    CreateBot {
+        input: crate::bot::BotCreate,
+        reply: oneshot::Sender<Option<Uuid>>,
+    },
+    /// `BotManager.RemoveBot` (`BotManager.cs` 558–574): the session's remove
+    /// door (Q631). The answer is whether the remove ran — the session held the
+    /// bot and the caller passed its gate — the pin's method answering void.
+    RemoveBot {
+        bot: Uuid,
+        caller: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
+    /// The session's record for one bot (Q631): `BotManager.IsBot` (576–580)
+    /// and `GetBotOwner` (590–594) read it, and so does the pin's
+    /// `GetBotWithPermission` (276–282). The answer is `None` for an id the
+    /// session does not hold.
+    BotState {
+        bot: Uuid,
+        reply: oneshot::Sender<Option<crate::bot::BotRecord>>,
+    },
+    /// The outfit names saved under one owner from the session's reverse map
+    /// (`BotManager.cs` 149–151, read at 1693–1702), sorted (Q631).
+    BotOutfits {
+        owner: Uuid,
+        reply: oneshot::Sender<Vec<String>>,
+    },
     /// `ParcelPropertiesRequest`. The answer follows the queued elements.
     ParcelProperties {
         agent: Uuid,
@@ -1505,6 +1610,13 @@ enum Request {
         local_id: u32,
         reply: oneshot::Sender<Option<[f32; 3]>>,
     },
+    /// The stored fields of one part Q506's recording compares, for the
+    /// scene-call replay test. Test-only.
+    #[cfg(test)]
+    PartState {
+        local_id: u32,
+        reply: oneshot::Sender<Option<crate::stored_scene::PartState>>,
+    },
     /// The keyframed motion one part carries, for the scene-call replay test
     /// (Q470). Test-only.
     #[cfg(test)]
@@ -1518,6 +1630,13 @@ enum Request {
     PartMaterials {
         local_id: u32,
         reply: oneshot::Sender<Option<PartMaterialsState>>,
+    },
+    /// The stored flag state of one part, for the osVolumeDetect replay
+    /// test (Q531). Test-only.
+    #[cfg(test)]
+    PartFlagRead {
+        local_id: u32,
+        reply: oneshot::Sender<Option<PartFlagState>>,
     },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
@@ -1555,6 +1674,25 @@ pub(crate) struct PartMaterialsState {
     pub entries: Vec<(u8, Uuid)>,
     pub overrides: Option<Vec<(u8, String)>>,
     pub mat_ovrd: Option<Vec<u8>>,
+}
+
+/// One part's flag state as the recording's flags lines carry it (Q531):
+/// the physics, phantom and volume-detect bits the pin's
+/// `SceneObjectGroup.UsesPhysics`, `IsPhantom` and `IsVolumeDetect` read
+/// (`SceneObjectGroup.cs` 498-535). The volume-detect field carries the
+/// pin's `JointLP2P` mask bit alone — `IsVolumeDetect` delegates to the
+/// part's `VolumeDetectActive`, which masks the flags and reads the bit
+/// only (`SceneObjectPart.cs` 310-317) — the same bit the
+/// `Request::PartFlagRead` arm answers, not the loose `volume_on`
+/// field-or-bit predicate beside it. Tests only: the osVolumeDetect
+/// replay reads the part's state back through the frame after the write
+/// the script made landed.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PartFlagState {
+    pub physics: bool,
+    pub phantom: bool,
+    pub volume_detect: bool,
 }
 
 /// Posts with no answer. These share the bounded inbound queue.
@@ -1632,6 +1770,21 @@ enum Inbound {
     ObjectName {
         agent: Uuid,
         edits: Vec<(u32, String)>,
+    },
+    /// `ParcelPropertiesUpdate` (Q647). The frame stores the edit's fields,
+    /// sends the parcel's properties to every presence and re-sends the
+    /// overlay when SoundLocal moved (`LandManagementModule.cs` 1648-1695).
+    ParcelPropertiesUpdate {
+        agent: Uuid,
+        local_id: i32,
+        args: crate::parcels::edit::LandUpdateArgs,
+    },
+    /// `ParcelSetOtherCleanTime` (Q647): the one field, behind the
+    /// LandOptions gate, with no send (`LandManagementModule.cs` 2375-2390).
+    ParcelCleanTime {
+        agent: Uuid,
+        local_id: i32,
+        seconds: i32,
     },
     /// `ObjectDescription`. A later properties reply carries the text.
     ObjectDescription {
@@ -1746,6 +1899,21 @@ enum Inbound {
     RequestPayPrice {
         agent: Uuid,
         object_id: Uuid,
+    },
+    /// `AgentRequestSit`: the viewer asks to sit on the part `target` at
+    /// `offset`. The frame runs `HandleAgentRequestSit` (3569-3605),
+    /// `SendSitResponse` (3483-3567) and the `HandleAgentSit` (3795-3941) that
+    /// call ends with (Q198a).
+    SitRequest {
+        agent: Uuid,
+        target: Uuid,
+        offset: [f32; 3],
+    },
+    /// `AgentSit`: the viewer confirms the sit. `SendSitResponse` already
+    /// seated the avatar inline, so this is the child and already-seated guards
+    /// and nothing else (`HandleAgentSit` 3797-3801).
+    AgentSit {
+        agent: Uuid,
     },
 }
 
@@ -1892,6 +2060,10 @@ struct Avatar {
     /// Circuit generation that seated this presence. A later generation's
     /// remove leaves it in place.
     owner: Uuid,
+    /// `ScenePresence.ParentPart`, `ParentID` and the seat offset `m_pos`, when
+    /// the avatar sits on a prim's sit target (Q198a). `None` stands, or sits
+    /// on the ground (`Body::seated`), which is not an object seat.
+    seat: Option<crate::sit::ObjectSeat>,
     #[cfg_attr(not(test), allow(dead_code))]
     /// `ScenePresence.m_attachments`, the groups this presence wears (Q571a).
     attachments: AttachmentList,
@@ -1986,6 +2158,14 @@ struct Scene {
     /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
     /// and replaced when a write lands.
     region_info: crate::region_info::RegionInfoModel,
+    /// The region's OSSL gate (Q418, D167), the one built from the region ini
+    /// at the start and given to the script thread for its pure `os*` bodies.
+    /// The frame's scene-call handler reads this same gate for the gated
+    /// `os*` calls it answers (Q546), because the pin runs `OsslCheck` inside
+    /// the engine before the body reaches `World` and a scene binding's body
+    /// is the handler. The gate is immutable, so the two holders are one
+    /// object.
+    ossl: Arc<OsslGate>,
     /// The region's NPC module (`NPCModule`), installed from the resolved
     /// `[NPC]` section before logins (Q627). The default is the shipped
     /// region: the section exists with every key commented, so the module is
@@ -2005,6 +2185,15 @@ struct Scene {
     /// then run the pin's null-module case (`NPCModule.cs` 132–133,
     /// 142–143; `ScenePresence.cs` 2531–2546).
     npc_attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
+    /// The region's bot session (`BotManager.m_bots` and the two outfit maps,
+    /// `BotManager.cs` 144–151), by bot id (Q631). A bot is an NPC plus this
+    /// record: the seat each record describes rides the presence's
+    /// [`Avatar::npc`] as an NPC's does (Q628), and the scene the pin's record
+    /// carries (`BotData.BotScene`) is this frame, one region per frame. Nothing
+    /// here is persisted — the pin's `CreateBotIn` and `RemoveBot` contain no
+    /// persistence call, and the remove's one persistence statement
+    /// (`m_persistence?.OnBotRemoved`, 573) reaches a manager P5.45a builds.
+    bots: crate::bot::BotSession,
     /// `RegionInfo.DefaultLandingPoint` (`RegionInfo.cs` 117), the landing
     /// point `CompleteMovement` substitutes for the (128, 128, 22.5) sentinel
     /// (`ScenePresence.cs` 2371–2373) — on an NPC create's position too, as
@@ -2031,6 +2220,18 @@ struct Scene {
     /// installs it, as the engine's own default is false and the shipped ini
     /// carries neither key uncommented.
     allow_god_functions: bool,
+    /// `ScenePresence.LegacySitOffsets` (182), read from the scene at 1205: the
+    /// legacy sit pose lifts the seat by a fixed 0.05, the other by the avatar's
+    /// height. The pin reads `[Startup] LegacySitOffsets` into its scene field
+    /// (`Scene.cs` 985) over a true default (236), and the region installs the
+    /// configured value here before logins (`set_legacy_sit_offsets`), the
+    /// shape the `fly_slow` flag rides; `seat_avatar` reads it at the seat.
+    legacy_sit_offsets: bool,
+    /// Each part UUID whose sit target an avatar claimed
+    /// (`SceneObjectPart.SitTargetAvatar`, set by `AddSittingAvatar`
+    /// 5867-5868), mapped to the claiming agent, so
+    /// `FindNextAvailableSitTarget` skips a full target. Cleared on a stand.
+    sit_claims: HashMap<Uuid, Uuid>,
     /// `Scene.m_useTrashOnDelete`, `[Startup] UseTrashOnDelete`, true by
     /// default (`Scene.cs` 272). A `Delete` joins the deleter queue with
     /// trash on, or when a god deletes another owner's object
@@ -2041,6 +2242,18 @@ struct Scene {
     interest: CullSettings,
     /// `RegionInfo.RegionSettings.WaterHeight`. Twenty until a stored row is installed.
     water_height: f32,
+    /// `RegionInfo.RegionSettings.AllowLandResell`, which
+    /// `LandObject.CanResell` (737-742) reads on every sale edit. True until
+    /// a stored row is installed: the pin's field initializer is true
+    /// (`RegionSettings.cs` 162).
+    allow_land_resell: bool,
+    /// The permissions module's mode the parcel edit gate reads (Q647), which
+    /// the region installs from `StaffPermissions`: enforcement keeps the
+    /// folded rules, bypass and no module answer through the edit's mode arms
+    /// (`PermissionsModule.cs` 1407-1408, 641-643; the handler-less
+    /// `Scene.Permissions.cs` 911-923, 942-953). Enforcement is the default,
+    /// as the module's own initializer is.
+    permission_mode: PermissionMode,
     /// A water height a `WaterHeight` request stored that the worker has not
     /// taken yet. The hand-off pushes it, as `SetWaterLevel`
     /// (`JoltScene.cs` 3691-3695) pushes the backend.
@@ -2621,15 +2834,19 @@ impl TerrainFrame {
             stats_region_flags: 0,
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            ossl: Arc::clone(&ossl),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
+            bots: crate::bot::BotSession::new(),
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
             objects: Arc::clone(&objects),
             fly_slow: false,
             allow_god_functions: false,
+            legacy_sit_offsets: true,
+            sit_claims: HashMap::new(),
             use_trash_on_delete: true,
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
@@ -2639,6 +2856,8 @@ impl TerrainFrame {
             inertia_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
+            allow_land_resell: true,
+            permission_mode: PermissionMode::Enforce,
             remote_data: None,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -2860,6 +3079,16 @@ impl TerrainFrame {
         self.request(Request::ChildKnown { agent, others })
     }
 
+    /// The **load-time** parcel map: the copy the frame started with. A parcel
+    /// edit replaces the frame's own map (`apply_parcel_properties`,
+    /// `apply_parcel_clean_time`), and this handle keeps the startup one, so a
+    /// reader here sees what an edit never moves — the parcel identities and
+    /// geometry (`default_parcel_identity`) — or writes the estate row, which
+    /// is shared with every copy through the map's `EstateBan` (the region's
+    /// estate installs). Anything that reads a field an edit stores, the
+    /// arrival overlay above all, goes through the frame thread instead
+    /// ([`arrival_overlay`](Self::arrival_overlay)), as the pin's
+    /// `sendClientInitialLandInfo` reads the live `LandData` (Q647).
     pub fn parcels(&self) -> Option<&crate::parcels::ParcelMap> {
         self.parcels.as_deref()
     }
@@ -2895,6 +3124,26 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `Scene.LegacySitOffsets`: `startupConfig.GetBoolean("LegacySitOffsets",
+    /// LegacySitOffsets)` (`Scene.cs` 985) over the true field default (236),
+    /// as `RegionConfig` checked it. The seated pose then lifts the seat by the
+    /// fixed 0.05 with it, or by the avatar's height times 0.02638 without
+    /// (`ScenePresence.cs` 3835-3897). The region calls this once at startup,
+    /// before logins — the pin copies the scene's value into each presence at
+    /// its login (`ScenePresence.cs` 1205) — and it is true until then, the
+    /// field default.
+    pub fn set_legacy_sit_offsets(
+        &self,
+        legacy_sit_offsets: bool,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::LegacySitOffsets {
+            legacy_sit_offsets,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// `Scene.m_useTrashOnDelete`: `startupConfig.GetBoolean("UseTrashOnDelete",
     /// true)` (`Scene.cs` 1069), as `RegionConfig` checked it. With it, a
     /// `Delete` joins the deleter queue; without it, only a god deleting
@@ -2917,6 +3166,28 @@ impl TerrainFrame {
         item: crate::create_update::CreateUpdateItem,
     ) -> Result<(), TerrainError> {
         self.request(Request::InventoryCreateUpdate { deleter, item })
+    }
+
+    /// `UpdateClientWithLoadedNodes`' gate for one agent (Q683): the
+    /// owner's presence exists and is not a child agent. The region's IAR
+    /// drive asks before it reads folder contents, so an absent owner
+    /// costs no inventory reads. A stopped frame refuses the question.
+    pub fn iar_present(&self, agent: Uuid) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::IarPresent { agent, reply })?;
+        Ok(answer)
+    }
+
+    /// The walk's packets for one loaded folder's owner (Q683), posted
+    /// fire-and-forget like the copy worker's create-update: the frame
+    /// re-checks the pin's presence gate at delivery and seats the packets
+    /// on the owner's feed. A stopped frame refuses the post.
+    pub fn iar_bulk_update(
+        &self,
+        agent: Uuid,
+        packets: Vec<ferroan_protocol::msgs::BulkUpdateInventory>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::IarBulkUpdate { agent, packets })
     }
 
     /// The buy worker's delivery post (Q711): the alerts and the
@@ -3110,6 +3381,56 @@ impl TerrainFrame {
             caller,
             reply,
         })?;
+        Ok(answer)
+    }
+
+    /// `LandObject.CanResell` (737-742) reads
+    /// `RegionInfo.RegionSettings.AllowLandResell` on every sale edit. The
+    /// region calls this when a settings row was loaded; a missing row keeps
+    /// the pin's initializer, true.
+    pub fn set_allow_land_resell(&self, allow: bool) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AllowLandResell {
+            allow: Some(allow),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// The `AllowLandResell` the scene holds, read back through the door
+    /// [`set_allow_land_resell`](Self::set_allow_land_resell) installs with,
+    /// as [`allow_damage`](Self::allow_damage) reads its own. The region's
+    /// stored-row install test reads the flag back through this.
+    pub fn allow_land_resell(&self) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AllowLandResell { allow: None, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the permissions module's mode the parcel edit gate reads
+    /// (Q647). The region folds `StaffPermissions` into it: enforcement keeps
+    /// the folded rules, and bypass (`serverside_object_permissions = false`)
+    /// or no module answers through the edit's mode arms, as the pin's
+    /// `CanEditParcelProperties` (PermissionsModule.cs 1407-1408) and the
+    /// handler-less `Scene.Permissions` (942-953) do.
+    pub fn set_edit_permissions(
+        &self,
+        mode: PermissionMode,
+    ) -> Result<Pending<PermissionMode>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EditPermissions {
+            mode: Some(mode),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// The mode the scene holds, read back through the door
+    /// [`set_edit_permissions`](Self::set_edit_permissions) installs with, as
+    /// [`allow_land_resell`](Self::allow_land_resell) reads its own.
+    pub fn edit_permissions(&self) -> Result<Pending<PermissionMode>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EditPermissions { mode: None, reply })?;
         Ok(answer)
     }
 
@@ -3669,6 +3990,34 @@ impl TerrainFrame {
         })
     }
 
+    /// `ParcelPropertiesUpdate`. One inbound slot, no answer.
+    pub fn parcel_properties_update(
+        &self,
+        agent: Uuid,
+        local_id: i32,
+        args: crate::parcels::edit::LandUpdateArgs,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelPropertiesUpdate {
+            agent,
+            local_id,
+            args,
+        })
+    }
+
+    /// `ParcelSetOtherCleanTime`. One inbound slot, no answer.
+    pub fn parcel_clean_time(
+        &self,
+        agent: Uuid,
+        local_id: i32,
+        seconds: i32,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelCleanTime {
+            agent,
+            local_id,
+            seconds,
+        })
+    }
+
     /// `ObjectDeselect`. One inbound slot, no answer.
     pub fn object_deselect(&self, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectDeselect { local_ids })
@@ -3913,6 +4262,88 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
+    /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
+    ///
+    /// The answer is the bot's id — the agent id `CreateNPC` drew, since the
+    /// pin passes `UUID.Zero` at 444 and 486 — or `None` on a refusal: the NPC
+    /// module off (438, and `AddRegion` 78–82), an outfit name past the bound
+    /// the door charges (`region.bot-outfit-name-bytes`), or a `CreateNPC`
+    /// refusal, which is the pin's one failure reason at 535–539 — the cap
+    /// (`NPCModule.cs` 162–166), a caller-chosen id a presence holds, or an
+    /// appearance or a name past the NPC create's two bounds.
+    ///
+    /// An admitted create seats the NPC through [`TerrainFrame::create_npc`] —
+    /// the same seat, arrival and announcement Q628's door makes — and keeps
+    /// the session's record beside it (541–550). The appearance the create used
+    /// is resolved in the pin's order (491–528): a saved outfit from the two
+    /// outfit maps when the door names one and the owner holds it, otherwise
+    /// the owner's own look where the frame holds one for a root presence,
+    /// otherwise the pin's own `new AvatarAppearance()`, which the avatar-service
+    /// step (515–527) never reaches here because Ferroan holds no door for it; that
+    /// last one Ferroan stands in for with a zeroed `NpcAppearance`, and the two are
+    /// not the same appearance — at the pin it carries default visual parameters, a
+    /// default texture entry and a height of 1.9
+    /// ([docs/found/Q631.md](../../../docs/found/Q631.md)). The `bot*` door registers
+    /// the creating script for
+    /// `bot_update` beside the create (427–429); the `osNpcCreate` door does
+    /// not. Nothing is written to the region store.
+    pub fn create_bot(
+        &self,
+        input: crate::bot::BotCreate,
+    ) -> Result<Pending<Option<Uuid>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::CreateBot { input, reply })?;
+        Ok(answer)
+    }
+
+    /// `BotManager.RemoveBot` (`BotManager.cs` 558–574): the session's remove
+    /// door (Q631). The answer is whether the remove ran — the session held the
+    /// bot and the caller passed the pin's permission predicate
+    /// (`NPCModule.cs` 451–467 and 482–486, read through `GetBotWithPermission` 276–282) —
+    /// the pin's method answering void.
+    ///
+    /// An admitted remove closes the NPC through [`TerrainFrame::delete_npc`]
+    /// (565–567) and drops the record after it (569–570). The pin's
+    /// `StopAllMovement` (329–343) and `UnsubscribeBotCollision` (864–870) run
+    /// before them and reach nothing yet: the navigation fields are P5.46's,
+    /// the move P5.42's and the collision bridge P5.47b's, so a bot this row
+    /// created has no move to stop and no bridge subscribed. The remove's one
+    /// persistence statement (573) reaches a manager P5.45a builds. Nothing is
+    /// written to the region store.
+    pub fn remove_bot(&self, bot: Uuid, caller: Uuid) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RemoveBot { bot, caller, reply })?;
+        Ok(answer)
+    }
+
+    /// The session's record for one bot (Q631): the answer is `None` for an id
+    /// the session does not hold, which is `BotManager.IsBot` (576–580)
+    /// answering false, and the record's `owner` is `BotManager.GetBotOwner`
+    /// (590–594). The record carries the script item the create stored and the
+    /// path-event list the `bot*` door registered (427–429, 1782–1791); the
+    /// event itself is P5.47b and nothing reads the list until then.
+    pub fn bot_state(
+        &self,
+        bot: Uuid,
+    ) -> Result<Pending<Option<crate::bot::BotRecord>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::BotState { bot, reply })?;
+        Ok(answer)
+    }
+
+    /// The outfit names saved under one owner (Q631), sorted:
+    /// `BotManager.GetBotOutfitsByOwner` (1693–1702) answers the reverse map's
+    /// values, which .NET does not order, so Ferroan sorts them and the row
+    /// that lists outfits (P5.47c) compares against the recording. Empty until
+    /// P5.47c's writes land: this row ports the maps and the create's read of
+    /// them, and no production caller stores an outfit yet.
+    pub fn bot_outfit_names(&self, owner: Uuid) -> Result<Pending<Vec<String>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::BotOutfits { owner, reply })?;
+        Ok(answer)
+    }
+
     /// Seat a neighbour view child at `pose` before `CreateAgent` returns.
     /// The child flag is set and the physics actor is not. `SendInitialData`
     /// is not suppressed.
@@ -3991,6 +4422,32 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The overlay `sendClientInitialLandInfo` sends an arriving viewer
+    /// (`LandManagementModule.SendParcelOverlay`), built on the frame thread
+    /// from the map the frame holds **now**: a parcel edit replaces the
+    /// frame's map, and the pin's arrival reads the live `LandData`, so an
+    /// arrival after an edit sees the edited bits (Q647). A root with no
+    /// parcel under them gets nothing, and a child skips that lookup; the
+    /// frame answers before every request it has seen, so an edit posted
+    /// before this call is already stored.
+    pub fn arrival_overlay(
+        &self,
+        agent: Uuid,
+        position: [f32; 3],
+        child: bool,
+        members: &std::collections::BTreeSet<Uuid>,
+    ) -> Result<Pending<Vec<crate::parcels::OverlayPacket>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ArrivalOverlay {
+            agent,
+            position,
+            child,
+            members: members.clone(),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// A hop away reached its destination: the kills C# sends then. The
     /// child flag was already set before the update. A missing viewer is
     /// left alone.
@@ -4056,6 +4513,27 @@ impl TerrainFrame {
     /// slot, no answer.
     pub fn agent_update(&self, agent: Uuid, update: MotionUpdate) -> Result<(), TerrainError> {
         self.push(Inbound::Agent { agent, update })
+    }
+
+    /// One forwarded `AgentRequestSit` (Q198a): sit on the part `target` at
+    /// `offset`. A missing avatar is dropped. One inbound slot, no answer.
+    pub fn sit_request(
+        &self,
+        agent: Uuid,
+        target: Uuid,
+        offset: [f32; 3],
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::SitRequest {
+            agent,
+            target,
+            offset,
+        })
+    }
+
+    /// One forwarded `AgentSit` (Q198a). A missing avatar is dropped. One
+    /// inbound slot, no answer.
+    pub fn agent_sit(&self, agent: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::AgentSit { agent })
     }
 
     /// One forwarded `AgentAnimation`: each block's id and `StartAnim`. A
@@ -4490,6 +4968,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The fields one part reports to Q506's recording, read the way a
+    /// scene call reads them. Tests only: the scene-call replay drives the
+    /// script through the real path and reads the part's fields back
+    /// through the frame, on the frame thread, after the writes the script
+    /// made landed in frame order.
+    #[cfg(test)]
+    pub(crate) fn part_state(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<crate::stored_scene::PartState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartState { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// The keyframed motion one part carries, for the Q470 scene-call replay:
     /// the stored scene's own read, on the frame thread, after the write the
     /// script made landed in frame order. `None` is a part with no motion; the
@@ -4517,6 +5010,21 @@ impl TerrainFrame {
     ) -> Result<Pending<Option<PartMaterialsState>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::PartMaterials { local_id, reply })?;
+        Ok(answer)
+    }
+
+    /// One part's flag state, read the way the recording's flags lines carry
+    /// it (Q531). Tests only: the osVolumeDetect replay drives the script
+    /// through the real path and reads the part's flags back through the
+    /// frame, on the frame thread, after the write the script made landed in
+    /// frame order.
+    #[cfg(test)]
+    pub(crate) fn part_flag_state(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<PartFlagState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartFlagRead { local_id, reply })?;
         Ok(answer)
     }
 
@@ -4671,9 +5179,22 @@ fn apply(post: Inbound, scene: &mut Scene) {
             }
         }
         Inbound::Agent { agent, update } => {
-            let applied = presences
+            let applied = scene
+                .presences
                 .get_mut(&agent)
                 .map(|avatar| avatar.body.apply(&update, &mut avatar.pose));
+            // `HandleAgentUpdate` (2831-2843): the STAND_UP control runs the
+            // pin's full `StandUp`, which releases the object seat and its
+            // claim and broadcasts the corrected block (3420-3426). The body's
+            // CONTROL_STAND_UP branch clears only the body's flags, so a
+            // stand-up that left the seat reference bound is reconciled here —
+            // after `apply`, whose drop and movement-significance gates decide
+            // whether the branch ran at all. A ground sitter, a dropped
+            // update and a standing avatar all match the seat state, and the
+            // reconciliation does nothing for them.
+            if update.control_flags & crate::motion::CONTROL_STAND_UP != 0 {
+                scene.release_object_seat_after_stand(agent);
+            }
             // `HandleAgentUpdate` (2842–2843) checks when only the movement
             // half was kept, and `HandleAgentCameraUpdate` (3053–3054) when
             // the camera half was: `NeedsCameraCollision` is set on both
@@ -4737,6 +5258,16 @@ fn apply(post: Inbound, scene: &mut Scene) {
             category,
             blocks,
         } => scene.buy_object(agent, category, &blocks),
+        Inbound::ParcelPropertiesUpdate {
+            agent,
+            local_id,
+            args,
+        } => scene.apply_parcel_properties(agent, local_id, &args),
+        Inbound::ParcelCleanTime {
+            agent,
+            local_id,
+            seconds,
+        } => scene.apply_parcel_clean_time(agent, local_id, seconds),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
@@ -4835,6 +5366,12 @@ fn apply(post: Inbound, scene: &mut Scene) {
                 }
             }
         }
+        Inbound::SitRequest {
+            agent,
+            target,
+            offset,
+        } => scene.sit_request(agent, target, offset),
+        Inbound::AgentSit { agent } => scene.agent_sit(agent),
     }
 }
 
@@ -4979,6 +5516,15 @@ fn answer(
                 }
             }
             scene.appearance.remove(&agent);
+            // The departure releases the sitter's claim with the presence, as
+            // the pin's `RemoveClient` stands a seated avatar up (`Scene.cs`
+            // 4060-4062) and `StandUp` releases the part (`ScenePresence.cs`
+            // 3420-3423, `SceneObjectPart.cs` 5896-5897): the map then holds
+            // at most one entry per live presence, bounded by the region's
+            // own avatar count, and sit-and-depart churn accumulates no
+            // entries (D203). The read side still treats a departed owner as
+            // free for any path that removes a presence without evicting.
+            scene.sit_claims.retain(|_, owner| owner != &agent);
             let presences = &mut scene.presences;
             let leaving = presences.remove(&agent).map(|avatar| Leaving {
                 position: avatar.pose.position,
@@ -5155,6 +5701,23 @@ fn answer(
             scene.send_parcel_at(agent);
             let _ = reply.send(());
         }
+        Request::ArrivalOverlay {
+            agent,
+            position,
+            child,
+            members,
+            reply,
+        } => {
+            // The map the frame holds now, after every edit drained before
+            // this request (the loop drains the inbound channel first).
+            let packets = match scene.parcels.as_ref() {
+                Some(map) => {
+                    map.arrival_overlay(agent, position, child, |group| members.contains(&group))
+                }
+                None => Vec::new(),
+            };
+            let _ = reply.send(packets);
+        }
         Request::MovedAway { agent, away, reply } => {
             // `MakeChildAgent` resets the animations.
             if let Some(avatar) = presences.get_mut(&agent) {
@@ -5194,17 +5757,31 @@ fn answer(
         } => {
             let position = place_teleport(map, &request);
             let look_at = flatten_look(request.look_at);
-            let avatar = presences
-                .entry(agent)
-                .or_insert_with(|| Avatar::new(agent, fresh(position, culling_on), fly_slow));
             let mut flags = request.flags;
-            if avatar.body.flying() {
+            if let Some(avatar) = scene.presences.get(&agent)
+                && avatar.body.flying()
+            {
                 flags |= TELEPORT_IS_FLYING;
             }
-            // `TeleportWithMomentum` stands a sitter up first (`StandUp(false)`).
-            if avatar.body.is_sitting() {
-                avatar.body.stand_up();
+            // `TeleportWithMomentum` stands a sitter up first (`StandUp(false)`,
+            // `ScenePresence.cs` 1877-1878), and the pin's `StandUp` releases
+            // the object seat and its claim and broadcasts the corrected block
+            // (3420-3426). A bare `Body::stand_up` clears only the body's
+            // flags, leaving `full_of` the dead parent and the group-relative
+            // offset while the claim still bound the part, so the teleport
+            // rides the same helper the re-sit path uses. The broadcast lands
+            // before the landing position, as the pin's does.
+            if scene
+                .presences
+                .get(&agent)
+                .is_some_and(|avatar| avatar.body.is_sitting())
+            {
+                scene.clear_seat(agent);
             }
+            let avatar = scene
+                .presences
+                .entry(agent)
+                .or_insert_with(|| Avatar::new(agent, fresh(position, culling_on), fly_slow));
             avatar.pose.position = position;
             avatar
                 .body
@@ -5365,6 +5942,29 @@ fn answer(
             scene.npc_attachments = attachments;
             let _ = reply.send(());
         }
+        Request::CreateBot { input, reply } => {
+            // `BotManager.CreateBot` (`BotManager.cs` 423–431, 434–446) with
+            // `CreateBotIn` (486–556) (Q631). The refusals answer `None`, the
+            // pin's `return UUID.Zero` (438, 442, 534); the admitted create
+            // answers the bot's id (555).
+            let answer = scene.create_bot(&input);
+            let _ = reply.send(answer);
+        }
+        Request::RemoveBot { bot, caller, reply } => {
+            // `BotManager.RemoveBot` (`BotManager.cs` 558–574) (Q631).
+            let answer = scene.remove_bot(bot, caller);
+            let _ = reply.send(answer);
+        }
+        Request::BotState { bot, reply } => {
+            // The session's record (Q631), read by `IsBot` and `GetBotOwner`.
+            let answer = scene.bot_state(bot);
+            let _ = reply.send(answer);
+        }
+        Request::BotOutfits { owner, reply } => {
+            // The reverse map's names for one owner (Q631), sorted.
+            let answer = scene.bot_outfit_names(owner);
+            let _ = reply.send(answer);
+        }
         Request::FlySlow { fly_slow, reply } => {
             scene.fly_slow = fly_slow;
             for avatar in scene.presences.values_mut() {
@@ -5376,12 +5976,28 @@ fn answer(
             scene.allow_god_functions = allow;
             let _ = reply.send(());
         }
+        Request::LegacySitOffsets {
+            legacy_sit_offsets,
+            reply,
+        } => {
+            // No per-presence copy to update: the region installs this before
+            // logins and `seat_avatar` reads the scene's value at the seat,
+            // which is the pin's per-presence copy taken at login (1205).
+            scene.legacy_sit_offsets = legacy_sit_offsets;
+            let _ = reply.send(());
+        }
         Request::UseTrashOnDelete { use_trash, reply } => {
             scene.use_trash_on_delete = use_trash;
             let _ = reply.send(());
         }
         Request::InventoryCreateUpdate { deleter, item } => {
             scene.deliver_create_update(deleter, &item);
+        }
+        Request::IarPresent { agent, reply } => {
+            let _ = reply.send(scene.iar_present_gate(agent));
+        }
+        Request::IarBulkUpdate { agent, packets } => {
+            scene.deliver_iar_bulk(&agent, packets);
         }
         Request::GiveAlert { agent, text } => {
             scene.send(&agent, AvatarPacket::AgentAlert(text));
@@ -5468,6 +6084,18 @@ fn answer(
         } => {
             let outcome = scene.apply_damage(agent, batch, announce, caller);
             let _ = reply.send(outcome);
+        }
+        Request::AllowLandResell { allow, reply } => {
+            if let Some(allow) = allow {
+                scene.allow_land_resell = allow;
+            }
+            let _ = reply.send(scene.allow_land_resell);
+        }
+        Request::EditPermissions { mode, reply } => {
+            if let Some(mode) = mode {
+                scene.permission_mode = mode;
+            }
+            let _ = reply.send(scene.permission_mode);
         }
         Request::ParcelProperties {
             agent,
@@ -5565,6 +6193,11 @@ fn answer(
             let _ = reply.send(scale);
         }
         #[cfg(test)]
+        Request::PartState { local_id, reply } => {
+            let state = scene.objects.part_state(local_id);
+            let _ = reply.send(state);
+        }
+        #[cfg(test)]
         Request::PartKeyframe { local_id, reply } => {
             let motion = scene.objects.part_keyframe(local_id);
             let _ = reply.send(motion);
@@ -5591,6 +6224,26 @@ fn answer(
                     mat_ovrd: part.raw.mat_ovrd.clone(),
                 });
             let _ = reply.send(materials);
+        }
+        #[cfg(test)]
+        Request::PartFlagRead { local_id, reply } => {
+            // The readback answers the bit the pin's getter masks
+            // (SceneObjectPart.cs 310-317: `primFlagVolumeDetect =
+            // (uint)PrimFlags.JointLP2P`, and the read is the mask alone),
+            // not the loose `volume_on` predicate beside it: production's
+            // `set_volume_detect` writes the field and the bit together, so
+            // every reachable state answers the same under both, and a write
+            // that set one and not the other reads wrong here instead of
+            // hiding behind the predicate (the self-review's finding).
+            let flags = scene
+                .objects
+                .script_part(local_id)
+                .map(|part| PartFlagState {
+                    physics: part.flags & crate::prim_flags::PHYSICS != 0,
+                    phantom: part.flags & crate::prim_flags::PHANTOM != 0,
+                    volume_detect: part.flags & crate::prim_flags::VOLUME_DETECT != 0,
+                });
+            let _ = reply.send(flags);
         }
         Request::RezScript {
             id,
@@ -5704,9 +6357,11 @@ fn answer(
                             }
                         }
                         // The stored item's flags carry its saved engine
-                        // choice, read with the source and the layout. A
-                        // refused admission never reaches the script thread,
-                        // so the frame answers the hold with the refusal.
+                        // choice, read with the source and the layout, its
+                        // part and row carrying the OSSL gate's host and item
+                        // facts for the session (Q347). A refused admission
+                        // never reaches the script thread, so the frame
+                        // answers the hold with the refusal.
                         Some(stored) => {
                             let item_id = item.item_id;
                             let done = Arc::clone(&held);
@@ -5718,6 +6373,7 @@ fn answer(
                                 sink,
                                 stored.flags,
                                 layout,
+                                gate_facts(&scene.objects.groups, item.part_id, stored),
                                 Box::new(move |outcome| {
                                     if let Some(reply) = take_reply(&done) {
                                         let _ = reply.send(outcome);
@@ -5790,6 +6446,7 @@ impl Avatar {
             last_move: pose.position,
             interest,
             owner: Uuid::nil(),
+            seat: None,
             attachments: AttachmentList::default(),
             got_attachments_data: false,
         }
@@ -7698,6 +8355,170 @@ impl Scene {
         true
     }
 
+    /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
+    /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
+    fn create_bot(&mut self, input: &crate::bot::BotCreate) -> Option<Uuid> {
+        // `m_npcModule == null` (438), the door's first statement. On the pin
+        // `RegionLoaded` leaves the module null and turns the manager off when
+        // the scene registers no `INPCModule` (209–215), and `AddRegion`
+        // registers none when the `[NPC]` section is missing or false
+        // (`NPCModule.cs` 78–82). Ferroan's frame holds the module itself, so
+        // the two cases are one: the section off means no create path.
+        if !self.npc.enabled() {
+            return None;
+        }
+        // The outfit name is charged before it is folded, hashed or looked up
+        // (326, 491–504), as the NPC create's own two bounds are charged before
+        // the seat is built. A refusal reports `region.bot-outfit-name-bytes`.
+        if !crate::bot::outfit_name_within_bound(&input.outfit_name, crate::bot::CREATE_ROUTE) {
+            return None;
+        }
+        // `FindSceneForRootAgent` (298–314) walks the scenes this manager holds
+        // for the owner's root presence and answers null only when it holds
+        // none, which is what makes 442's "Owner not found in any region"
+        // reachable at all. Ferroan's frame is one region and is always the
+        // owner's scene once the region is up, so the lookup has no null case
+        // here; the refusal is recorded in docs/found/Q631.md rather than
+        // reproduced.
+        let appearance = self.bot_appearance(input.owner, &input.outfit_name);
+        // `npcOwner` (531): the `bot*` door is always owned and the
+        // `osNpcCreate` door's `OS_NPC_NOT_OWNED` chooses. The record stores
+        // this value, not the door's `ownerID` (544), so an unowned bot's
+        // record owner is the zero id and the remove gate reads it that way.
+        let npc_owner = if input.owned {
+            input.owner
+        } else {
+            Uuid::nil()
+        };
+        // `m_npcModule.CreateNPC(...)` (532–533) with the door's `UUID.Zero`
+        // agent id (444, 486), the empty group title and the zero group id the
+        // seven-argument overload passes (`NPCModule.cs` 151–156): the NPC
+        // module draws the id, and Q628's door is the whole create.
+        let bot_id = self.create_npc(&crate::bot::npc_create_input(
+            npc_owner,
+            &input.first_name,
+            &input.last_name,
+            input.position,
+            input.sense_as_agent,
+            appearance,
+        ))?;
+        // The record (541–550). `BotScene` is this frame and is not a field.
+        self.bots.store(crate::bot::BotRecord {
+            bot_id,
+            owner: npc_owner,
+            script_item: input.script_item,
+            path_scripts: Vec::new(),
+        });
+        // 427–429: the `bot*` door registers the creating script for
+        // `bot_update`, as Halcyon's `BotManager.CreateBot` did. The
+        // registration is 1782–1791, which adds the script at most once; the
+        // event itself is P5.47b and nothing reads the list until then.
+        if input.bot_door && bot_id != Uuid::nil() && input.script_item != Uuid::nil() {
+            self.bots.register_path_script(bot_id, input.script_item);
+        }
+        Some(bot_id)
+    }
+
+    /// `BotManager.RemoveBot` (`BotManager.cs` 558–574): the session's remove
+    /// door (Q631).
+    fn remove_bot(&mut self, bot: Uuid, caller: Uuid) -> bool {
+        // `GetBotWithPermission` (276–282): an id the session does not hold
+        // answers nothing, one the NPC module does not hold answers nothing,
+        // and one the caller has no permission for answers nothing.
+        let Some(record) = self.bots.record(bot).cloned() else {
+            return false;
+        };
+        // The membership step, `NPCModule.cs` 453–465: `CheckPermissions` reads
+        // `m_avatars`, and an id it does not hold answers false at 462–465
+        // before any permission clause runs — the `npcID == callerID` test at
+        // 458 sits inside the found branch, so a zero caller is refused too.
+        // `DeleteNPC` (436–439) removes from `m_avatars` and leaves `m_bots`,
+        // so a bot deleted through Q628's door is refused here as at the pin:
+        // the gate answers null and `RemoveBot` returns at 561 with the record
+        // in place. `create_bot` stores the record only after `create_npc`
+        // succeeds, so every record this frame holds has an NPC entry until
+        // that door removes one.
+        if !self.npcs.contains_key(&bot) {
+            return false;
+        }
+        if !crate::bot::permits(bot, record.owner, caller) {
+            return false;
+        }
+        // `StopAllMovement` (329–343) clears the navigation state and calls
+        // `m_npcModule.StopMoveToTarget`; the navigation fields are P5.46's and
+        // the move P5.42's, and neither exists yet, so a bot this row created
+        // has no move to stop and no velocity to zero.
+        // `UnsubscribeBotCollision` (564, 864–870) unsubscribes a bridge nothing
+        // subscribed: the collision doors are P5.47b's and P4.G26.8's, and a
+        // bot this row created has `CollisionHandler` null, so the pin's call
+        // is a no-op on it too.
+        // `DeleteNPC` (565–567), in the scene the record was created in — this
+        // frame, the pin's `GetBotScene(data)`.
+        self.delete_npc(bot);
+        // 569–570: the record goes after the close, as the pin's does.
+        self.bots.drop_bot(bot);
+        // 573: `m_persistence?.OnBotRemoved(botID)`. P5.45a builds the manager;
+        // with none the pin's null-conditional runs and nothing happens.
+        true
+    }
+
+    /// The session's record for one bot (Q631), read by `IsBot` (576–580) and
+    /// `GetBotOwner` (590–594).
+    fn bot_state(&self, bot: Uuid) -> Option<crate::bot::BotRecord> {
+        self.bots.record(bot).cloned()
+    }
+
+    /// The outfit names saved under one owner from the reverse map (149–151),
+    /// read as `GetBotOutfitsByOwner` (1693–1702) reads it. Sorted: the pin's
+    /// dictionary order is not defined, so the recording compares Ferroan's
+    /// order against itself and P5.47c's listing row against the fixture.
+    fn bot_outfit_names(&self, owner: Uuid) -> Vec<String> {
+        self.bots.outfits().names(owner)
+    }
+
+    /// `CreateBotIn` 491–528's appearance resolution: a saved outfit from the
+    /// session's maps, else the owner's own appearance where the frame holds
+    /// one for a root presence, else an empty one.
+    fn bot_appearance(&self, owner: Uuid, outfit_name: &str) -> crate::npc::NpcAppearance {
+        // 494–505: the saved outfit, when the door names one. The pin tests
+        // `!string.IsNullOrEmpty(outfitName)` first, so an empty name never
+        // reaches the maps, and an owner with no entries answers nothing.
+        if !outfit_name.is_empty()
+            && let Some(saved) = self.bots.outfits().appearance(owner, outfit_name)
+        {
+            return saved.clone();
+        }
+        // 507–514: the owner's own appearance, cloned. The pin reads
+        // `ownerSP.Appearance` when the owner is seated as a root agent
+        // (`!ownerSP.IsChildAgent`); Ferroan's look rides the viewer's link or
+        // the NPC seat, and `root_look` applies the same root test.
+        if let Some(look) = self.root_look(owner) {
+            return crate::bot::look_appearance(&look);
+        }
+        // 515–527: the avatar service, for an owner who is a child agent or not
+        // present. Ferroan holds no `IAvatarService` door yet, so the pin's
+        // null-service case runs and the create completes with the appearance
+        // 525–526 builds — which at the pin is a default, not an empty one, and
+        // which `empty_appearance` stands in for with all four fields zeroed.
+        // The divergence is measured and recorded in docs/found/Q631.md. A row
+        // that installs the service replaces this branch.
+        crate::bot::empty_appearance()
+    }
+
+    /// The look the frame holds for a root presence: an open viewer's link look
+    /// or a seated NPC's. `None` for an id that is not seated and for a child
+    /// presence, the pin's `!ownerSP.IsChildAgent` test (510–511).
+    fn root_look(&self, owner: Uuid) -> Option<Arc<AvatarLook>> {
+        let avatar = self.presences.get(&owner)?;
+        if avatar.body.is_child() {
+            return None;
+        }
+        if let Some(viewer) = self.viewers.get(&owner) {
+            return Some(Arc::clone(&viewer.link.look));
+        }
+        avatar.npc.as_ref().map(|seat| Arc::clone(&seat.look))
+    }
+
     /// The name the collision refusal logs (`NPCModule.cs` 173–174's
     /// `existing.Name`): the seat's look or the viewer's look, as the pin's
     /// `ScenePresence.Name` is the client's first and last
@@ -7717,11 +8538,14 @@ impl Scene {
         String::new()
     }
 
-    /// What `CreateAvatarUpdateBlock` reads now. The stand-in sets no
-    /// collision plane and never sits on an object. An NPC (Q628) reads its
-    /// seat: the look and the local id ride the presence, as
+    /// What `CreateAvatarUpdateBlock` reads now. The stand-in sets no collision
+    /// plane. An avatar seated on a prim carries the group-relative seat offset
+    /// (`m_pos`) and the root's local id as its block parent; a standing one
+    /// carries the world position and no parent. An NPC (Q628) reads its seat:
+    /// the look and the local id ride the presence, as
     /// `ScenePresence.Appearance` and `ScenePresence.LocalId` do for every
-    /// presence.
+    /// presence. An NPC carries no object-seat block field: a scripted NPC sit
+    /// is Q479's, and no circuit can ask for one today.
     fn full_of(&self, agent: Uuid) -> Option<AvatarFull> {
         let avatar = self.presences.get(&agent)?;
         if let Some(seat) = &avatar.npc {
@@ -7733,17 +8557,28 @@ impl Scene {
                 position: avatar.pose.position,
                 velocity: avatar.pose.velocity,
                 rotation: block_rotation(avatar.pose.rotation, avatar.body.flying()),
+                parent: 0,
             });
         }
         let viewer = self.viewers.get(&agent)?;
+        let (position, parent) = match &avatar.seat {
+            Some(seat) => (seat.offset, seat.root_local),
+            None => (avatar.pose.position, 0),
+        };
         Some(AvatarFull {
             agent,
             local_id: viewer.local_id,
             look: Arc::clone(&viewer.link.look),
             collision_plane: UNIT_W,
-            position: avatar.pose.position,
+            position,
             velocity: avatar.pose.velocity,
-            rotation: block_rotation(avatar.pose.rotation, avatar.body.flying()),
+            // X and Y survive only while the avatar flies or sits on an object
+            // (`CreateAvatarUpdateBlock` 7438 and 7511).
+            rotation: block_rotation(
+                avatar.pose.rotation,
+                avatar.body.flying() || avatar.body.sits_on_object(),
+            ),
+            parent,
         })
     }
 
@@ -7751,6 +8586,401 @@ impl Scene {
         if let Some(viewer) = self.viewers.get(to) {
             viewer.link.feed.send_avatar_packet(packet);
         }
+    }
+
+    /// `ScenePresence.HandleAgentRequestSit` (3569-3605): the viewer asks to sit
+    /// on the part `target` at `offset`. The child guard, the part lookup, the
+    /// scripted-sit-only refusal and the already-seated stand run in the pin's
+    /// order, then [`Self::send_sit_response`], which ends with the
+    /// `HandleAgentSit` (3795-3941) the pin calls inline at 3561 (Q198a).
+    fn sit_request(&mut self, agent: Uuid, target: Uuid, offset: [f32; 3]) {
+        // `LLClientView.HandleAgentRequestSit` (9482-9486) answers a child with
+        // the modal alert before it invokes the scene handler, whose own
+        // `IsChildAgent` check (3571-3572) then returns. Ferroan collapses the
+        // two layers into this one alert.
+        if !self.presences.contains_key(&agent) {
+            return;
+        }
+        if self.presences[&agent].body.child_agent() {
+            self.send(&agent, AvatarPacket::Alert(CANT_SIT_CHILD_AGENT.to_owned()));
+            return;
+        }
+        // `GetSceneObjectPart(targetID)` (3574): a missing part is a silent no-op.
+        let Some(clicked) = self.objects.local_of_uuid(target) else {
+            return;
+        };
+        // PRIM_SCRIPTED_SIT_ONLY refuses a manual sit (3579-3583), in the
+        // pin's two halves: the clicked part's own `ScriptedSitOnly`, or
+        // `ScriptedSitOnlyRefusesManualSit` (3636-3647) over the clicked
+        // part's linkset — some part flagged and no unflagged part with a sit
+        // target. A flagged part's own sit target does not exempt the
+        // linkset; only an unflagged part's sit target does. The experience
+        // half, `ExperienceHoldsSeat` (3613-3629), has no Ferroan module and
+        // stays false, so a manual sit into an experience-held seat is not
+        // this row's refusal.
+        let clicked_group = self.objects.parts_of(clicked);
+        let refuses = clicked_group
+            .as_ref()
+            .is_some_and(|(part, _)| part.scripted_sit_only)
+            || clicked_group
+                .as_ref()
+                .and_then(|(_, root)| self.live_group_parts(root.local_id))
+                .is_some_and(|parts| crate::sit::scripted_sit_only_refuses_manual_sit(&parts));
+        if refuses {
+            self.send(
+                &agent,
+                AvatarPacket::AgentAlert(NO_SUITABLE_SURFACE.to_owned()),
+            );
+            return;
+        }
+        // Already seated (3585-3600): the same part is a no-op, another part
+        // stands first and a ground sitter stands. The stand pose is Q199;
+        // `clear_seat` releases the seat so the response seats afresh.
+        let seated_part = self.presences[&agent].seat.as_ref().map(|seat| seat.part);
+        if let Some(part) = seated_part {
+            if part == target {
+                return;
+            }
+            self.clear_seat(agent);
+        } else if self.presences[&agent].body.is_sitting() {
+            self.clear_seat(agent);
+        }
+        // The clicked part's linkset, root first, as
+        // `GetSceneObjectPart(targetID).ParentGroup.Parts` reads it.
+        let Some((_, root)) = self.objects.parts_of(clicked) else {
+            return;
+        };
+        let Some(linkset) = self.live_group_parts(root.local_id) else {
+            return;
+        };
+        self.send_sit_response(agent, &linkset, clicked, offset);
+    }
+
+    /// Whether this part's seat claim still binds. The pin's explicit-sit
+    /// condition reads the part's live sit-target owner (`ScenePresence.cs`
+    /// 3503, `part.IsSitTargetSet && part.SitTargetAvatar.IsZero()`), and a
+    /// departing sitter's owner goes with the departure: `Scene.RemoveClient`
+    /// stands a seated avatar up (`Scene.cs` 4060-4062), `StandUp` releases
+    /// the part (`ScenePresence.cs` 3420-3423) and `RemoveSittingAvatar`
+    /// zeroes `SitTargetAvatar` (`SceneObjectPart.cs` 5896-5897). A Ferroan
+    /// claim whose owner is no longer a presence is the same stale state, so
+    /// this read treats it as free; the entry itself leaves with the part
+    /// when the group is deRez'd or taken, and with the owner at the
+    /// departure (D203). The read-side guard is what the removal paths that
+    /// do not evict — the NPC removal among them — still rely on.
+    fn sit_claim_active(&self, part: Uuid) -> bool {
+        self.sit_claims
+            .get(&part)
+            .is_some_and(|owner| self.presences.contains_key(owner))
+    }
+
+    /// `SendSitResponse` (3483-3567): find the seat in the clicked part's
+    /// linkset, check the sit active range, answer the viewer with the
+    /// `AvatarSitResponse`, then run [`Self::seat_avatar`], the `HandleAgentSit`
+    /// (3795-3941) body the pin calls inline at 3561 (Q198a).
+    fn send_sit_response(
+        &mut self,
+        agent: Uuid,
+        linkset: &[ObjectPart],
+        clicked: u32,
+        offset: [f32; 3],
+    ) {
+        // `FindNextAvailableSitTarget` (3438-3481): the linkset root first, then
+        // the children, each marked claimed from the scene's sit-target table.
+        let mut parts: Vec<crate::sit::SitPart<'_>> = Vec::new();
+        for part in linkset {
+            parts.push(crate::sit::SitPart {
+                part,
+                claimed: self.sit_claim_active(part.uuid),
+            });
+        }
+        let Some(target) = parts.iter().position(|part| part.part.local_id == clicked) else {
+            return;
+        };
+        let Some(found) = crate::sit::find_next_available_sit_target(&parts, target, true) else {
+            return;
+        };
+        // `live_group_parts` keeps the root first, so the group root is the
+        // linkset's head (3555 composes through `ParentGroup.RootPart`).
+        let root = &linkset[0];
+        let part = found.part;
+        // 3489-3498: a negative range refuses, a positive one keeps the sitter
+        // inside it. `pos` is the part's world position plus the viewer's offset.
+        let range = part.sit_active_range;
+        if range < 0.0 {
+            return;
+        }
+        let seat_world = Self::add3(Self::part_world(part, root), offset);
+        let Some(sitter) = self
+            .presences
+            .get(&agent)
+            .map(|avatar| avatar.pose.position)
+        else {
+            return;
+        };
+        if range > 1e-5 && Self::dist_sq(sitter, seat_world) > range * range {
+            return;
+        }
+        // The explicit branch (3503-3507) takes the part's sit target when it is
+        // set and free. Otherwise the engine branch (3508-3517), whose
+        // `PhysicsSit` has no Ferroan host (reserved P3.78/P3.79) and answers
+        // false — as the pin's BasicPhysics run does, the base
+        // `PhysicsScene.SitAvatar` returning 0 (380-383) — leaving the 10 m
+        // check (3513) and the height fallback (3516).
+        let explicit = part.sit_target_active && !self.sit_claim_active(part.uuid);
+        let engine_world = if explicit {
+            None
+        } else {
+            if Self::dist_sq(sitter, seat_world) > 100.0 {
+                return;
+            }
+            // 3500-3501: `m_sitAvatarHeight = PhysicsActor.Size.Z * 0.5`, the
+            // avatar box the factory gave the actor. The stand-in carries no
+            // physics actor, so `sit_seat_height` computes that box from the
+            // stored appearance height the pin reads (the look's height is
+            // `AvatarAppearance.AvatarHeight`); a viewer without a look takes
+            // the pin's 1.9 default, and the default avatar sits 1.05 up.
+            let look_height = self
+                .viewers
+                .get(&agent)
+                .map(|viewer| viewer.link.look.height)
+                .unwrap_or(0.0);
+            Some([
+                seat_world[0],
+                seat_world[1],
+                seat_world[2] + crate::sit::sit_seat_height(look_height),
+            ])
+        };
+        // The response (3530-3558): the camera offsets and the child/root
+        // composition, then the packet. `SendSitResponse` names the linkset root
+        // (`part.ParentGroup.UUID`, 3557) as the seated object.
+        let values = crate::sit::sit_response_values(part, root, explicit, offset, IDENTITY_QUAT);
+        let response = ferroan_protocol::msgs::AvatarSitResponse {
+            sit_object: ferroan_protocol::msgs::avatar_sit_response::SitObject { id: root.uuid },
+            sit_transform: ferroan_protocol::msgs::avatar_sit_response::SitTransform {
+                auto_pilot: true,
+                sit_position: values.position.into(),
+                sit_rotation: glam::Quat::from_array(values.rotation),
+                camera_eye_offset: values.camera_eye.into(),
+                camera_at_offset: values.camera_at.into(),
+                force_mouselook: values.force_mouselook,
+            },
+        };
+        self.send(&agent, AvatarPacket::SitResponse(response));
+        self.seat_avatar(agent, part, root, explicit, engine_world);
+    }
+
+    /// The `HandleAgentSit` seat (3817-3939): the pose an explicit target writes
+    /// (`seat_pose`) or the engine fallback's world-minus-group offset, then the
+    /// parent, the zeroed velocities, the claim and the broadcast.
+    fn seat_avatar(
+        &mut self,
+        agent: Uuid,
+        part: &ObjectPart,
+        root: &ObjectPart,
+        explicit: bool,
+        engine_world: Option<[f32; 3]>,
+    ) {
+        // `RemoveFromPhysicalScene` and the zeroed velocities (3519-3527,
+        // 3926-3927) happen through the body's object-seat flag and `halt`.
+        let legacy = self.legacy_sit_offsets;
+        let height = self
+            .viewers
+            .get(&agent)
+            .map(|viewer| viewer.link.look.height)
+            .unwrap_or(0.0);
+        // The seat offset (`m_pos`) and rotation. The explicit branch lifts the
+        // seat off the target (3819-3911); the engine branch keeps the world
+        // point `SendSitResponse`'s fallback wrote (3516), subtracts the group
+        // position (3919-3920) and leaves `Rotation` as it was — and the
+        // tracked world position is the one the seated getter derives from
+        // the offset, `rootPart.AbsolutePosition + (m_pos *
+        // rootPart.GetWorldRotation())` (786-822), not the raw fallback
+        // point: an identity-rotation root agrees with both, a rotated one
+        // tracks the turned offset, as the explicit branch derives its own
+        // the same way.
+        let (seat_offset, world, new_rotation) = match engine_world {
+            Some(world) => {
+                let offset = Self::sub3(world, root.group_position);
+                (
+                    offset,
+                    crate::sit::seated_world_position(root, offset),
+                    None,
+                )
+            }
+            None => {
+                let (offset, rotation) = crate::sit::seat_pose(part, legacy, height);
+                (
+                    offset,
+                    crate::sit::seated_world_position(root, offset),
+                    Some(rotation),
+                )
+            }
+        };
+        let Some(avatar) = self.presences.get_mut(&agent) else {
+            return;
+        };
+        avatar.seat = Some(crate::sit::ObjectSeat {
+            part: part.uuid,
+            root_local: root.local_id,
+            offset: seat_offset,
+        });
+        avatar.pose.position = world;
+        if let Some(rotation) = new_rotation {
+            avatar.pose.rotation = rotation;
+        }
+        avatar.pose.velocity = [0.0, 0.0, 0.0];
+        avatar.body.set_object_seat(true);
+        avatar.body.halt_command();
+        if explicit {
+            // `AddSittingAvatar` (5867-5868) records the claim on the part.
+            self.sit_claims.insert(part.uuid, agent);
+        }
+        // The presence borrow ends with `halt_command`; the claim above and the
+        // broadcast below take the scene afresh.
+        // `SendAvatarDataToAllAgents` (3929, 4455-4472).
+        self.send_avatar_data_to_all(agent);
+    }
+
+    /// `ScenePresence.HandleAgentSit` (3795-3801) for the viewer's `AgentSit`.
+    /// `SendSitResponse` already seated the avatar inline, so `IsSitting` holds
+    /// and this returns. A child gets the alert the circuit layer raises, which
+    /// Ferroan collapses here. An agent that never asked has no requested
+    /// target, so `GetSceneObjectPart` (3803) finds nothing and nothing seats.
+    fn agent_sit(&mut self, agent: Uuid) {
+        if !self.presences.contains_key(&agent) {
+            return;
+        }
+        if self.presences[&agent].body.child_agent() {
+            self.send(&agent, AvatarPacket::Alert(CANT_SIT_CHILD_AGENT.to_owned()));
+        }
+        // Otherwise `IsSitting` (3800) holds — the seat already ran on
+        // `AgentRequestSit` — or the agent never asked and has no requested
+        // target, so `GetSceneObjectPart` (3803) finds nothing. Either way the
+        // confirmation changes nothing.
+    }
+
+    /// `ScenePresence.SendAvatarDataToAllAgents` (4455-4472): the seated
+    /// avatar's full update to every presence as `SendEntityFullUpdateImmediate`.
+    /// A child sends nothing (4459-4460). `ForEachScenePresence` reaches the
+    /// sitter's own viewer too, so the response and the seated block both land
+    /// on the circuit that asked (Q198a).
+    fn send_avatar_data_to_all(&self, agent: Uuid) {
+        if self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.body.child_agent())
+        {
+            return;
+        }
+        let Some(full) = self.full_of(agent) else {
+            return;
+        };
+        let recipients: Vec<Uuid> = self
+            .viewer_order()
+            .into_iter()
+            .map(|(viewer, _)| viewer)
+            .filter(|viewer| self.is_open(viewer))
+            .collect();
+        let count = recipients.len();
+        for viewer in &recipients {
+            self.send(viewer, AvatarPacket::Full(full.clone()));
+        }
+        self.count_agent_updates(count);
+    }
+
+    /// Releases an object seat or a ground sit so a re-sit, a teleport or a
+    /// stand-up control starts fresh. The stand pose (`StandUp` 3334-3430) is
+    /// Q199; this drops the claim, the parent and the body's sit flags and
+    /// leaves the avatar at its current world position.
+    ///
+    /// An object sitter's stand-up ends with the pin's
+    /// `SendAvatarDataToAllAgents()` (`StandUp` 3426): the corrected block —
+    /// the parent released, the world position — goes to every open viewer,
+    /// the sitter's own included. A re-sit runs this before
+    /// [`Self::send_sit_response`]'s refusals (the negative range, the range
+    /// distance and the ten-metre engine check), so without the broadcast a
+    /// refused re-sit would leave every viewer holding the seated block whose
+    /// parent names the part the avatar no longer sits on — the stale-block
+    /// case [`Self::stand_up_sitter`] already fixes for the eviction. A
+    /// ground sit has no parent block to correct, and the pin's ground
+    /// stand-up sends nothing (3426 sits inside the sat-on-object branch), so
+    /// the broadcast follows the object seat.
+    fn clear_seat(&mut self, agent: Uuid) {
+        let seated_part = self
+            .presences
+            .get(&agent)
+            .and_then(|avatar| avatar.seat.as_ref())
+            .map(|seat| seat.part);
+        if let Some(part) = seated_part {
+            self.sit_claims.remove(&part);
+        }
+        if let Some(avatar) = self.presences.get_mut(&agent) {
+            avatar.seat = None;
+            avatar.body.stand_up();
+            avatar.pose.velocity = [0.0, 0.0, 0.0];
+        }
+        if seated_part.is_some() {
+            self.send_avatar_data_to_all(agent);
+        }
+    }
+
+    /// Releases the seat reference and the claim a stand-up the body ran on
+    /// its own left behind — the `CONTROL_STAND_UP` control, which the pin's
+    /// `HandleAgentUpdate` (2831-2843) answers with the full `StandUp`:
+    /// `RemoveSittingAvatar` (3420-3423) releases the part and
+    /// `SendAvatarDataToAllAgents()` (3426) sends the corrected block. The
+    /// body's flags are already clear when this runs, so this only drops the
+    /// seat and the claim and sends the block; a body that never stood — a
+    /// dropped or movement-quiet update, which `Body::apply` answers without
+    /// reaching the stand-up branch — still matches the seat state, and
+    /// nothing runs.
+    fn release_object_seat_after_stand(&mut self, agent: Uuid) {
+        let seated_part = self
+            .presences
+            .get(&agent)
+            .and_then(|avatar| avatar.seat.as_ref())
+            .map(|seat| seat.part);
+        let Some(part) = seated_part else {
+            return;
+        };
+        if self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.body.is_sitting())
+        {
+            return;
+        }
+        self.sit_claims.remove(&part);
+        if let Some(avatar) = self.presences.get_mut(&agent) {
+            avatar.seat = None;
+        }
+        self.send_avatar_data_to_all(agent);
+    }
+
+    /// A part's world position against its linkset root: the root's group
+    /// position for the root itself, the root position plus the root-turned
+    /// offset for a member (the seated `AbsolutePosition` getter's root term,
+    /// 814-818).
+    fn part_world(part: &ObjectPart, root: &ObjectPart) -> [f32; 3] {
+        if part.local_id == root.local_id {
+            root.group_position
+        } else {
+            crate::sit::seated_world_position(root, part.offset)
+        }
+    }
+
+    fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+        [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+    }
+
+    fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+        [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    }
+
+    fn dist_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
+        let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        dx * dx + dy * dy + dz * dz
     }
 
     /// `ScenePresence.ApplyDamage` (5818–5855) for one presence, with the scene's
@@ -8089,6 +9319,33 @@ impl Scene {
         );
     }
 
+    /// `UpdateClientWithLoadedNodes`' gate (`InventoryArchiverModule.cs`
+    /// 601–604): the owner's presence exists and is not a child agent. The
+    /// pin asks per scene and breaks at the first seat that answers; the
+    /// frame holds one seat per agent.
+    fn iar_present_gate(&self, agent: Uuid) -> bool {
+        self.presences
+            .get(&agent)
+            .is_some_and(|avatar| !avatar.body.is_child())
+    }
+
+    /// The walk's packets for one owner, behind the pin's gate: a child
+    /// agent or no presence gets nothing, even though the drive already
+    /// read the folder contents. The packets go out in walk order, each on
+    /// the owner's own feed through [`Self::send`].
+    fn deliver_iar_bulk(
+        &self,
+        agent: &Uuid,
+        packets: Vec<ferroan_protocol::msgs::BulkUpdateInventory>,
+    ) {
+        if !self.iar_present_gate(*agent) {
+            return;
+        }
+        for packet in packets {
+            self.send(agent, AvatarPacket::BulkUpdate(Box::new(packet)));
+        }
+    }
+
     /// One admitted offer's answer (Q625). `Scene.GetScenePresence(recipientID)`
     /// decides the branch (`InventoryTransferModule.cs` 167 and 241-262): a
     /// recipient in the region gets the bulk-update element on their own event
@@ -8255,6 +9512,222 @@ impl Scene {
         if let Some(send) = &self.parcel_out {
             send(agent, element);
         }
+    }
+
+    /// The region's answers `EditContext` folds in: the staff gate, the
+    /// estate staff rule, the three estate flags and
+    /// `RegionSettings.AllowLandResell`.
+    fn edit_answers(
+        &self,
+        map: &crate::parcels::ParcelMap,
+        agent: Uuid,
+    ) -> (bool, bool, crate::parcels::EstateFlags, bool) {
+        (
+            self.is_administrator(agent),
+            map.is_estate_staff(agent),
+            map.estate_flags(),
+            self.allow_land_resell,
+        )
+    }
+
+    /// `ClientOnParcelPropertiesUpdateRequest` (LandManagementModule.cs
+    /// 1682-1695) into `LandObject.UpdateLandProperties` (528-722) and the
+    /// wrapper's sends (1648-1680). An unknown local id stores nothing and
+    /// triggers nothing, as `m_landList.TryGetValue`'s false branch does.
+    fn apply_parcel_properties(
+        &mut self,
+        agent: Uuid,
+        local_id: i32,
+        args: &crate::parcels::edit::LandUpdateArgs,
+    ) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        let Some(current) = map.by_local_id(local_id) else {
+            return;
+        };
+        // Key presence is membership: `LandObject.IsMemberOf` (744-745) asks
+        // `GetMembershipData(group, user) is not null`, and the groups
+        // connector answers a record for every membership row whatever its
+        // powers (docs/found/Q647.md).
+        let groups = self.login_groups(agent);
+        let (administrator, estate_staff, estate, resell) = self.edit_answers(&map, agent);
+        let outcome = crate::parcels::edit::update_land_properties(
+            current,
+            args,
+            &crate::parcels::edit::EditContext {
+                agent,
+                memberships: &|group| groups.get(&group).copied(),
+                administrator,
+                permissions: self.permission_mode,
+                estate_staff,
+                allow_land_resell: resell,
+                tax_free: estate.tax_free,
+                deny_minors: estate.deny_minors,
+                deny_anonymous: estate.deny_anonymous,
+                contains: &|x, y| map.contains_point(local_id, x, y),
+            },
+        );
+        if !outcome.stored {
+            return;
+        }
+        let Some(updated) = outcome.parcel.clone() else {
+            return;
+        };
+        let Some(next) = map.replaced(local_id, updated) else {
+            return;
+        };
+        self.parcels = Some(Arc::new(next));
+        self.send_land_update(local_id, outcome.need_overlay);
+    }
+
+    /// `SetParcelOtherCleanTime` (LandManagementModule.cs 2375-2390): the
+    /// LandOptions gate, then the one field, then the land object update. No
+    /// packet goes out on this path: the update only triggers
+    /// `TriggerLandObjectUpdated`, and the pin's only subscriber of the
+    /// property event is the optional DataSnapshot module.
+    fn apply_parcel_clean_time(&mut self, agent: Uuid, local_id: i32, seconds: i32) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        let Some(current) = map.by_local_id(local_id) else {
+            return;
+        };
+        let groups = self.login_groups(agent);
+        let (administrator, estate_staff, estate, resell) = self.edit_answers(&map, agent);
+        let allowed = crate::parcels::edit::can_edit_parcel_properties(
+            &crate::parcels::edit::EditContext {
+                agent,
+                memberships: &|group| groups.get(&group).copied(),
+                administrator,
+                permissions: self.permission_mode,
+                estate_staff,
+                allow_land_resell: resell,
+                tax_free: estate.tax_free,
+                deny_minors: estate.deny_minors,
+                deny_anonymous: estate.deny_anonymous,
+                contains: &|x, y| map.contains_point(local_id, x, y),
+            },
+            current,
+            crate::parcels::edit::powers::LAND_OPTIONS,
+            false,
+        );
+        if !allowed {
+            return;
+        }
+        let mut updated = current.clone();
+        updated.other_clean_time = seconds;
+        if let Some(next) = map.replaced(local_id, updated) {
+            self.parcels = Some(Arc::new(next));
+        }
+    }
+
+    /// `LandManagementModule.UpdateLandProperties` (1648-1680): to every
+    /// presence, the overlay first when SoundLocal or SeeAVs moved (1660),
+    /// then the edited parcel's properties. A child agent (1664) and a root
+    /// over another parcel (1672) get sequence -10000 with no snap; a root
+    /// over the edited parcel (1674) gets sequence 0 with the pin's
+    /// hardcoded snap flag, which reuses the parcel's stored sequence; a
+    /// root with no parcel under it gets nothing. The wrapper ignores the
+    /// edit's `snap_selection` out parameter: 1664, 1672 and 1674 pass
+    /// `false, false`, `false, false` and `0, true` whatever the edit
+    /// answered. The pin walks a dictionary whose order is unspecified;
+    /// Ferroan walks the viewers by local id so a replay is deterministic,
+    /// and the parcel's sequence clock (`parcel_seq`) absorbs the ordering
+    /// the same way it absorbs any later request.
+    fn send_land_update(&mut self, local_id: i32, need_overlay: bool) {
+        let order = self.viewer_order();
+        for (agent, _local) in order {
+            let Some(avatar) = self.presences.get(&agent) else {
+                continue;
+            };
+            let child = avatar.body.is_child();
+            let position = avatar.pose.position;
+            // The pin skips a deleted or NPC presence here and in
+            // `SendParcelOverlay` (1654-1655); the viewer walk needs no such
+            // test — a departure removes the viewer and the presence together,
+            // and an NPC (Q627) seats a presence with no viewer circuit, so
+            // neither kind is ever walked.
+            if need_overlay {
+                self.send_parcel_overlay(agent);
+            }
+            let send = if child {
+                Some((local_id, -10000, false))
+            } else {
+                let at = self
+                    .parcels
+                    .as_ref()
+                    .and_then(|map| map.at_metres(position[0], position[1]))
+                    .map(|parcel| parcel.local_id);
+                match at {
+                    None => None,
+                    // The pin's 1674 hardcodes the snap flag; the edit's own
+                    // snap_selection answers nothing on this path.
+                    Some(id) if id == local_id => Some((local_id, 0, true)),
+                    Some(_) => Some((local_id, -10000, false)),
+                }
+            };
+            let Some((id, sequence, snap)) = send else {
+                continue;
+            };
+            let seq = self.land_sequence(id, sequence, snap);
+            if let Some(element) = self.parcel_element_with(id, seq, snap) {
+                self.emit_parcel(agent, &element);
+            }
+        }
+    }
+
+    /// `SendParcelOverlay` (LandManagementModule.cs 1429+): the region's
+    /// whole cell map for this recipient, 1024 cells per packet, rebuilt from
+    /// the current map. A parcel edit never moves a parcel, so what changes
+    /// in the bytes is the per-recipient type and the SoundLocal and SeeAVs
+    /// bits of the edited parcel. A root with no parcel under it still
+    /// receives the overlay: the pin's loop calls this before any position
+    /// lookup; only the arrival path's `sendClientInitialLandInfo` has the
+    /// no-parcel-root rule.
+    fn send_parcel_overlay(&mut self, agent: Uuid) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        let groups = self.login_groups(agent);
+        let chunks: Vec<_> = map
+            .overlay(agent, |group| groups.contains_key(&group))
+            .collect();
+        for chunk in chunks {
+            self.send(
+                &agent,
+                AvatarPacket::ParcelOverlay {
+                    sequence_id: chunk.sequence_id,
+                    data: Box::new(chunk.data),
+                },
+            );
+        }
+    }
+
+    /// `LandObject.SendLandProperties` 509-519: a snap send at sequence 0
+    /// reuses the sequence the parcel holds and stores nothing; every other
+    /// send stores its own sequence. `parcel_seq` is `m_lastSeqId`.
+    fn land_sequence(&mut self, local_id: i32, sequence: i32, snap: bool) -> i32 {
+        if snap && sequence == 0 {
+            *self.parcel_seq.entry(local_id).or_insert(0)
+        } else {
+            self.parcel_seq.insert(local_id, sequence);
+            sequence
+        }
+    }
+
+    /// The element `SendLandProperties` builds at one sequence and snap.
+    /// `request_result` stays `LAND_RESULT_SINGLE` (0), the value every send
+    /// in 1648-1680 passes.
+    fn parcel_element_with(&self, local_id: i32, sequence: i32, snap: bool) -> Option<Vec<u8>> {
+        let parcels = Arc::clone(self.parcels.as_ref()?);
+        let parcel_id = parcels.by_local_id(local_id)?.id;
+        let counts = self.prim_tally();
+        let prims = counts.get(&parcel_id).copied().unwrap_or_default();
+        let mut send = self.parcel_region.element(prims);
+        send.sequence_id = sequence;
+        send.snap_selection = snap;
+        parcels.parcel_properties(local_id, &send)
     }
 
     /// `ClientOnParcelPropertiesRequest`. A child is not special: the packet
@@ -9594,6 +11067,14 @@ impl Scene {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
+            SCENE_SET_TEXT => self.scene_set_text(call),
+            SCENE_SET_TOUCH_TEXT => self.scene_set_touch_text(call),
+            SCENE_SET_SIT_TEXT => self.scene_set_sit_text(call),
+            SCENE_SET_CLICK_ACTION => self.scene_set_click_action(call),
+            SCENE_PARTICLE_SYSTEM => self.scene_particle_system(call),
+            SCENE_LINK_PARTICLE_SYSTEM => self.scene_link_particle_system(call),
+            SCENE_GET_LINK_SIT_FLAGS => self.scene_get_link_sit_flags(call),
+            SCENE_SET_LINK_SIT_FLAGS => self.scene_set_link_sit_flags(call),
             SCENE_OPEN_REMOTE_DATA_CHANNEL => self.scene_open_remote_data_channel(call),
             SCENE_SEND_REMOTE_DATA => self.scene_send_remote_data(call),
             SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
@@ -9608,6 +11089,10 @@ impl Scene {
             SCENE_GET_MATERIAL_OVERRIDE => self.scene_get_material_override(call),
             SCENE_SET_LINK_RENDER_MATERIAL => self.scene_set_link_render_material(call),
             SCENE_GET_LINK_GLTF_OVERRIDES => self.scene_get_link_gltf_overrides(call),
+            SCENE_GET_PHYSICS_ENGINE_TYPE => self.scene_get_physics_engine_type(call),
+            SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
+            SCENE_CHECK_ODE => self.scene_check_ode(),
+            SCENE_VOLUME_DETECT => self.scene_volume_detect(call),
             SCENE_GROUND => self.scene_ground(call, map),
             SCENE_WATER => self.scene_water(),
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
@@ -9624,8 +11109,130 @@ impl Scene {
             SCENE_GET_OBJECT_PERM_MASK => self.scene_get_object_perm_mask(call),
             SCENE_SET_OBJECT_PERM_MASK => self.scene_set_object_perm_mask(call),
             SCENE_GET_OBJECT_DETAILS => self.scene_get_object_details(call),
+            // The three creation stamps are gated and `osGetPSTWallclock` is
+            // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
+            // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
+            // clock's reaches neither the gate nor a helper that does
+            // (14144-14148), which the row's plan gate column reads the same
+            // way ("Low; estate form" against "no `OsslCheck`"). The check runs
+            // here, before the read, as the pin runs it in the engine before
+            // the body reaches `World`. The generator's master-switch test in
+            // front of every gated `ossl` arm (Q530) runs first — under the
+            // recording's `switch-off-stamps` stance it is that test that stops
+            // the stamp script, with the master switch's text the pin's bare
+            // `Check` throws (`OsslGate.cs` 115-119) — so under the switch-on
+            // stances the refusals that reach this arm are the full-check ones
+            // the pin's bodies throw.
+            SCENE_LOADED_CREATION_DATE => {
+                self.scene_gated(ThreatLevel::Low, "osLoadedCreationDate", || {
+                    self.scene_loaded_creation_date()
+                })
+            }
+            SCENE_LOADED_CREATION_TIME => {
+                self.scene_gated(ThreatLevel::Low, "osLoadedCreationTime", || {
+                    self.scene_loaded_creation_time()
+                })
+            }
+            SCENE_LOADED_CREATION_ID => {
+                self.scene_gated(ThreatLevel::Low, "osLoadedCreationID", || {
+                    self.scene_loaded_creation_id()
+                })
+            }
+            SCENE_GET_PST_WALLCLOCK => self.scene_get_pst_wallclock(),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
+    }
+
+    /// One gated `os*` scene call (Q546): the pin's `OsslCheck` before the
+    /// body — `OsslGate.Check(level, function, world, host, item)`
+    /// (`OsslGate.cs` 121-128), the master switch and the per-function test
+    /// together — and the body when the gate allows it. The stop's text is the
+    /// one the pin throws, and [`SceneAnswer::Failed`] stops the script with it
+    /// the way the pin's kill does (D181).
+    ///
+    /// The caller carries no session facts — the host owner is nil, the
+    /// position is the origin and the world is [`NoWorld`] — so a grant that
+    /// reads the owner, the creator or a role fails closed. That is the stance
+    /// the gate row itself records (`ossl_gate.rs`: "a later row passes a
+    /// world backed by the scene", the Phase 5 estate and parcel data), and it
+    /// is the one Q348's `osFormatString` takes; the master switch and the
+    /// threat-level test, the two a region's own configuration can turn, read
+    /// no facts. The row's shipped lines are estate forms
+    /// (`osslDefaultEnable.ini` 119-121, which expand to
+    /// `ESTATE_MANAGER,ESTATE_OWNER` because `osslParcelOG` is empty at 63), so
+    /// with no world every caller is refused and the recording holds that
+    /// refusal beside one the line allows. That refusal where the pin would
+    /// serve an estate manager or owner is the recorded decision D229, whose
+    /// found-note half is docs/found/Q546.md.
+    fn scene_gated(
+        &self,
+        level: ThreatLevel,
+        function: &'static str,
+        body: impl FnOnce() -> SceneAnswer,
+    ) -> SceneAnswer {
+        let caller = CallContext {
+            host_owner: Uuid::nil(),
+            host_position: [0.0; 3],
+            item: None,
+        };
+        match self.ossl.check_call(level, function, &caller, &NoWorld) {
+            Ok(()) => body(),
+            Err(error) => SceneAnswer::Failed(error.to_string().into()),
+        }
+    }
+
+    /// `osLoadedCreationDate` (Q546): `World?.RegionInfo?.RegionSettings?
+    /// .LoadedCreationDate ?? string.Empty` (`LSLSystemAPI.cs` 11939 at
+    /// Pin10), the region's own settings and not the part's, so the pin's
+    /// null-host rule does not apply here. The installed model answers, and a
+    /// region whose store gave no row keeps the C# fresh defaults
+    /// ([`RegionInfoSettings::default`]), which is the pin's fresh
+    /// `RegionSettings`: the epoch, so the long date of 1970-01-01.
+    fn scene_loaded_creation_date(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(
+            self.region_info.settings.loaded_creation_date(),
+        ))
+    }
+
+    /// `osLoadedCreationTime` (Q546): the same stored stamp as the long time
+    /// (`LSLSystemAPI.cs` 11946), for the reason above.
+    fn scene_loaded_creation_time(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(
+            self.region_info.settings.loaded_creation_time(),
+        ))
+    }
+
+    /// `osLoadedCreationID` (Q546): `World?.RegionInfo?.RegionSettings?
+    /// .LoadedCreationID ?? string.Empty` (`LSLSystemAPI.cs` 11953). The id is
+    /// stored text, formatted by nothing; a fresh `RegionSettings` holds null
+    /// and the pin's null-conditional answers the empty string, which
+    /// [`RegionInfoSettings::loaded_creation_id`] already is.
+    fn scene_loaded_creation_id(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(
+            self.region_info
+                .settings
+                .loaded_creation_id
+                .as_bytes()
+                .to_vec(),
+        ))
+    }
+
+    /// `osGetPSTWallclock` (Q546): `(float)TimeZoneInfo.ConvertTime(
+    /// DateTime.UtcNow, OsslPstZone).TimeOfDay.TotalSeconds`
+    /// (`LSLSystemAPI.cs` 14147), ungated at every layer — the binding
+    /// marker carries `gate=none`, so the generated arm runs no
+    /// master-switch test the pin's body never runs (the review round's fix:
+    /// under `AllowOSFunctions = false` the pin answers the reading, and the
+    /// recording's `switch-off-wallclock` section holds that), and reading no
+    /// scene state at all — so neither the pin's null-host rule nor the
+    /// gone-part rule applies, and only the bridge's host-context refusal does
+    /// (D181: a script the region did not start on a part). The conversion is
+    /// [`ferroan_scripting::pst_wallclock_now`], which carries the zone's
+    /// 2007-onward daylight rule; the pin's null-zone branch, the host's own
+    /// local reading, is a property of a host that resolves neither Pacific id
+    /// and this one resolves the first (`docs/found/Q546.md`).
+    fn scene_get_pst_wallclock(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Float(ferroan_scripting::pst_wallclock_now()))
     }
 
     /// `llGetScale` (Q432c): `m_host?.Scale ?? Vector3.One`
@@ -9705,6 +11312,290 @@ impl Scene {
         );
         self.offer_edit(&applied.offers);
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetText` (Q506): the pin's body at `LSLSystemAPI.cs` 9658-9661,
+    /// its `PrimSetText` at 7559-7573 and `SceneObjectPart.SetText` at
+    /// 4307-4338, which the stored write carries. The null host returns;
+    /// each color component and the alpha clamp into [0, 1] as `Math.Clamp`
+    /// does, passing a NaN through; the ARGB packs the way `SetText` packs
+    /// it — the alpha product in double, as the widened `double` parameter
+    /// computes it, and the color products in float — each truncated as
+    /// C#'s `(int)` casts, which .NET 9 saturates and Rust's `as` answers
+    /// the same. The write cuts to the 254-byte cap and schedules the full
+    /// update only when the color or the text changed (4321/4330).
+    fn scene_set_text(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(text) = call.args.texts.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its text is the shape that check
+            // cannot produce.
+            return SceneAnswer::Failed("llSetText arrived without its text".into());
+        };
+        let Some([x, y, z]) = call.args.vectors.first() else {
+            return SceneAnswer::Failed("llSetText arrived without its color".into());
+        };
+        let Some(alpha) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llSetText arrived without its alpha".into());
+        };
+        let clamped = [
+            x.clamp(0.0, 1.0),
+            y.clamp(0.0, 1.0),
+            z.clamp(0.0, 1.0),
+            alpha.clamp(0.0, 1.0),
+        ];
+        let argb = ((clamped[3] as f64 * 255.0) as u32) << 24
+            | ((clamped[0] * 255.0) as u32) << 16
+            | ((clamped[1] * 255.0) as u32) << 8
+            | ((clamped[2] * 255.0) as u32);
+        let effect = self.objects.apply_script_field(
+            local_id,
+            &ScriptFieldEdit::Text {
+                text: String::from_utf8_lossy(text).into_owned(),
+                color: argb,
+            },
+        );
+        self.offer_script_effect(&effect);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetTouchText` (Q506): the pin's body at `LSLSystemAPI.cs`
+    /// 4140-4159 — the label, the group-changed mark, the scheduled full
+    /// update and the properties push, which carry the name (the
+    /// `ObjectProperties` block reads the stored field). The null host
+    /// returns; the write cuts to the 36-byte cap.
+    fn scene_set_touch_text(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(text) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llSetTouchText arrived without its text".into());
+        };
+        let effect = self.objects.apply_script_field(
+            local_id,
+            &ScriptFieldEdit::TouchText {
+                text: String::from_utf8_lossy(text).into_owned(),
+            },
+        );
+        self.offer_script_effect(&effect);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetSitText` (Q506): the pin's body at `LSLSystemAPI.cs`
+    /// 4128-4138 — the label, the group-changed mark and the properties
+    /// push, and **no** `ScheduleFullUpdate`: the sit label rides the same
+    /// wire as the touch label, and the pin schedules nothing for it. The
+    /// null host returns; the write cuts to the 36-byte cap.
+    fn scene_set_sit_text(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(text) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llSetSitText arrived without its text".into());
+        };
+        let effect = self.objects.apply_script_field(
+            local_id,
+            &ScriptFieldEdit::SitText {
+                text: String::from_utf8_lossy(text).into_owned(),
+            },
+        );
+        self.offer_script_effect(&effect);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetClickAction` (Q506): the pin's body at `LSLSystemAPI.cs`
+    /// 4161-4165 and `PrimSetClickAction` at 4175-4182. The null host
+    /// returns; the action stores as the int's low byte with no range
+    /// check. The PAY fallback reverts `CLICK_ACTION_PAY` to
+    /// `CLICK_ACTION_NONE` unconditionally: the pin keeps PAY only when a
+    /// script in the part or its root declares a money event
+    /// (`HasMoneyEvent`, 4184-4186, over the aggregated `scriptEvents`
+    /// mask), and Ferroan's scene carries no declared-event mask — money
+    /// event delivery is a later row. docs/found/Q506.md records the
+    /// divergence.
+    fn scene_set_click_action(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(action) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetClickAction arrived without its action".into());
+        };
+        let action = if *action == CLICK_ACTION_PAY {
+            CLICK_ACTION_NONE
+        } else {
+            *action
+        };
+        let effect = self.objects.apply_script_field(
+            local_id,
+            &ScriptFieldEdit::ClickAction {
+                action: action as u8,
+            },
+        );
+        self.offer_script_effect(&effect);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llParticleSystem` (Q506): the pin's body at `LSLSystemAPI.cs` 9919
+    /// and `PrimParticleSystem` at 9961-10094. The null host returns; the
+    /// empty rules list clears the blob (`RemoveParticleSystem`), and any
+    /// rules build the SL-default system, apply the pairs and serialize it
+    /// (`crate::particles`). The schedule runs on both branches (10093).
+    fn scene_particle_system(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(rules) = call.args.lists.first() else {
+            return SceneAnswer::Failed("llParticleSystem arrived without its rules".into());
+        };
+        let Some(uuid) = self.objects.part_uuid(local_id) else {
+            // The part the owner named answers no UUID; the write would
+            // land nowhere either.
+            return gone;
+        };
+        let effect = self.objects.apply_script_field(
+            local_id,
+            &ScriptFieldEdit::Particles {
+                blob: Self::particle_blob(rules, uuid),
+            },
+        );
+        self.offer_script_effect(&effect);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llLinkParticleSystem` (Q506): the pin's body at `LSLSystemAPI.cs`
+    /// 9920-9924 — `PrimParticleSystem` on every part `GetLinkParts`
+    /// selects, each with its own UUID as the `SRC_TARGET_KEY` fallback
+    /// (10055-10060). Each part schedules its own full update (10093); an
+    /// empty selection runs nothing, as the pin's foreach does.
+    fn scene_link_particle_system(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llLinkParticleSystem arrived without its link number".into(),
+            );
+        };
+        let Some(rules) = call.args.lists.first() else {
+            return SceneAnswer::Failed("llLinkParticleSystem arrived without its rules".into());
+        };
+        let mut crc_delta = Vec::new();
+        for &local_id in &self.objects.link_parts(host, *link) {
+            let Some(uuid) = self.objects.part_uuid(local_id) else {
+                continue;
+            };
+            let written = self.objects.apply_script_field(
+                local_id,
+                &ScriptFieldEdit::Particles {
+                    blob: Self::particle_blob(rules, uuid),
+                },
+            );
+            crc_delta.extend(written.crc_delta);
+        }
+        self.offer_script_effect(&ScriptWriteEffect {
+            crc_delta,
+            properties: Vec::new(),
+        });
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llGetLinkSitFlags` (Q506): the pin's body at `LSLSystemAPI.cs`
+    /// 17023-17027 — the first part `GetLinkParts` selects answers
+    /// `PartSitFlags` (17034-17041), and no part answers 0, as the null
+    /// host's empty selection does. The read is the stored scene's own,
+    /// runtime first as every live-state read is (Q71).
+    fn scene_get_link_sit_flags(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetLinkSitFlags arrived without its link number".into());
+        };
+        let flags = self
+            .objects
+            .link_parts(host, *link)
+            .first()
+            .and_then(|&local_id| self.objects.part_sit_flags(local_id))
+            .unwrap_or(0);
+        SceneAnswer::Value(SceneValue::Int(flags))
+    }
+
+    /// `llSetLinkSitFlags` (Q506): the pin's body at `LSLSystemAPI.cs`
+    /// 17063-17067 — `PartSetSitFlags` (17048-17054) on every part
+    /// `GetLinkParts` selects. The property setters mark the group changed;
+    /// nothing schedules and no properties push runs. An empty selection
+    /// runs nothing.
+    fn scene_set_link_sit_flags(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetLinkSitFlags arrived without its link number".into());
+        };
+        let Some(flags) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("llSetLinkSitFlags arrived without its flags".into());
+        };
+        for &local_id in &self.objects.link_parts(host, *link) {
+            let _ = self
+                .objects
+                .apply_script_field(local_id, &ScriptFieldEdit::SitFlags { flags: *flags });
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `PrimParticleSystem`'s blob for one part: the empty rules list stores
+    /// the empty vector (`RemoveParticleSystem`, 9963-9967), and the rules
+    /// build the system and serialize it (9968-10092). `host_uuid` is the
+    /// part's own UUID, the `SRC_TARGET_KEY` fallback.
+    fn particle_blob(rules: &[ListValue], host_uuid: Uuid) -> Vec<u8> {
+        if rules.is_empty() {
+            Vec::new()
+        } else {
+            crate::particles::particle_system_bytes(rules, host_uuid)
+        }
+    }
+
+    /// The frame's half of one script field write: the full updates the
+    /// pin's `ScheduleFullUpdate` counts schedule, as `offer_flag_effect`
+    /// offers them for the flag path, and the `SendPropertiesToAllClients`
+    /// pushes the two labels make.
+    fn offer_script_effect(&self, effect: &ScriptWriteEffect) {
+        let offers: Vec<Offer> = effect
+            .crc_delta
+            .iter()
+            .filter(|(_, steps)| *steps > 0)
+            .map(|(id, _)| Offer::Full(*id))
+            .collect();
+        if !offers.is_empty() {
+            self.offer_edit(&offers);
+        }
+        for &local_id in &effect.properties {
+            self.offer_properties_all(local_id);
+        }
+    }
+
+    /// `SendPropertiesToAllClients` (SceneObjectPart.cs 2113): the part's
+    /// object properties to every open viewer's feed, as `offer_properties`
+    /// queues them for the one client that sent an edit.
+    fn offer_properties_all(&self, local_id: u32) {
+        for (viewer_agent, _) in self.viewer_order() {
+            if !self.is_open(&viewer_agent) {
+                continue;
+            }
+            let Some(viewer) = self.viewers.get(&viewer_agent) else {
+                continue;
+            };
+            viewer.link.feed.enqueue_object(local_id);
+        }
     }
 
     /// `llOpenRemoteDataChannel` (Q443): the pin's body at
@@ -11554,6 +13445,142 @@ impl Scene {
             .collect()
     }
 
+    // ── The Q531 engine-identity and volume-detect bindings ───────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 11829-11843, 12317-12321 and
+    // 12696-12701 at Pin10 7dbaf74dd6 (the same bodies at Pin9), and the
+    // flag write is `SceneObjectPart.ScriptSetVolumeDetect`
+    // (`SceneObjectPart.cs` 5957-5978). The engine strings are the pin's
+    // Jolt module's own, carried by `ferroan_physics::{ENGINE_TYPE,
+    // ENGINE_NAME}`. The gate runs here, on the frame's answer, where the
+    // pin's bodies run it: the three bare `OsslCheck()` calls stop the
+    // script with the gate's text through the bridge's refusal, and
+    // `osGetPhysicsEngineType`'s two refusals answer as empty text.
+
+    /// `osGetPhysicsEngineType` (Q531, P4.G18.2): the pin's body at
+    /// `LSLSystemAPI.cs` 11829-11835. Both refusals answer as empty text
+    /// rather than stopping the script — the master switch off, and the
+    /// `High` threat test refused, which the shipped `VeryLow` ceiling
+    /// refuses by default, so a shipped region answers `""` here — and the
+    /// pin's last line reads `World.PhysicsScene?.EngineType ?? "unknown"`.
+    /// The frame's physics scene always starts as Jolt, so the null-scene
+    /// branch has no counterpart and the answer is [`ENGINE_TYPE`].
+    ///
+    /// The gate test carries the calling part's owner, as the pin's `Test`
+    /// reads `m_host.OwnerID` through an `OWNERUUID` grant line. The
+    /// position is `[0.0; 3]`: this row's [`NoWorld`] answers no land, so
+    /// the parcel tokens fail closed whatever the position holds, and a
+    /// later scene-backed world line supplies the part's `AbsolutePosition`
+    /// with the scene's own facts (Q418's stance, as the gate row in
+    /// `ossl_gate.rs` records). The script's inventory item is not plumbed
+    /// through the scene bridge, so a `Creators_` grant fails closed where
+    /// the pin's `OsslItem` would read it.
+    fn scene_get_physics_engine_type(&self, call: &SceneCall) -> SceneAnswer {
+        if !self.ossl.enabled() {
+            return SceneAnswer::Value(SceneValue::Text(Vec::new()));
+        }
+        let host_owner = self
+            .scene_owner_local(&call.owner)
+            .and_then(|local_id| self.with_target(local_id, |target| target.part.owner_id))
+            .unwrap_or_else(Uuid::nil);
+        let caller = CallContext {
+            host_owner,
+            host_position: [0.0; 3],
+            item: None,
+        };
+        if self
+            .ossl
+            .test(
+                ThreatLevel::High,
+                "osGetPhysicsEngineType",
+                &caller,
+                &NoWorld,
+            )
+            .is_err()
+        {
+            return SceneAnswer::Value(SceneValue::Text(Vec::new()));
+        }
+        SceneAnswer::Value(SceneValue::Text(ENGINE_TYPE.as_bytes().to_vec()))
+    }
+
+    /// `osGetPhysicsEngineName` (Q531): the pin's body at
+    /// `LSLSystemAPI.cs` 11838-11843 — the bare `OsslCheck()` (the gate's
+    /// master switch only, `OsslGate.cs` 115-119), whose denial stops the
+    /// script with the gate's text — then `World.PhysicsScene == null →
+    /// "NoEngine"`, else `EngineName ?? "UnknownEngine"`. The frame's
+    /// physics scene always starts as Jolt, so the null-scene branch has no
+    /// counterpart and the answer is [`ENGINE_NAME`] (`"Jolt 5.x"`, the
+    /// pin's Jolt backend's own name and version joined).
+    fn scene_get_physics_engine_name(&self) -> SceneAnswer {
+        if let Err(error) = self.ossl.check() {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        SceneAnswer::Value(SceneValue::Text(ENGINE_NAME.as_bytes().to_vec()))
+    }
+
+    /// `osCheckODE` (Q531): the pin's body at `LSLSystemAPI.cs`
+    /// 12317-12321 — the bare `OsslCheck()`, then
+    /// `World?.PhysicsScene?.EngineType == "OpenDynamicsEngine" ? 1 : 0`.
+    /// The frame's engine is Jolt ([`ENGINE_TYPE`]), so the pin's own test
+    /// answers 0; Ferroan links no ODE module, and the row keeps the test
+    /// so a later engine identity reads through it.
+    fn scene_check_ode(&self) -> SceneAnswer {
+        if let Err(error) = self.ossl.check() {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        SceneAnswer::Value(SceneValue::Int(i32::from(
+            ENGINE_TYPE == "OpenDynamicsEngine",
+        )))
+    }
+
+    /// `osVolumeDetect` (Q531): the pin's body at `LSLSystemAPI.cs`
+    /// 12696-12701 — the bare `OsslCheck()`, whose denial stops the script
+    /// with the gate's text; then the null host, deleted group and attachment
+    /// group all return with nothing run; then
+    /// `m_host.ScriptSetVolumeDetect(detect != 0)`.
+    ///
+    /// The flag write runs through the stored scene's own
+    /// [`crate::PrimFlagEdit::ScriptVolumeDetect`] path, which cites the
+    /// pin's root and child rules; the change reaches the viewers with the
+    /// frame's next offer, in frame order (D39). The pin checks no
+    /// permission here, so no edit decision gates the write, as `llSetScale`
+    /// does not. Unlike `llVolumeDetect` the flag is not recorded in the
+    /// script's state, and the capacity and actor work `UpdatePrimFlags`
+    /// hangs off the write stay on the physics row (D147).
+    fn scene_volume_detect(&self, call: &SceneCall) -> SceneAnswer {
+        if let Err(error) = self.ossl.check() {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        // The pin's null host, deleted group and attachment group all
+        // return: a gone part and a hidden one are the null host here, as
+        // every scene read and write answers it (Q432c).
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        if facts.attachment {
+            return gone;
+        }
+        let Some(&detect) = call.args.ints.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its integer is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("osVolumeDetect arrived without its integer".into());
+        };
+        let effect = self
+            .objects
+            .apply_flag_edit(&crate::PrimFlagEdit::ScriptVolumeDetect {
+                local_id,
+                set_volume: detect != 0,
+            });
+        self.offer_flag_effect(&effect);
+        self.flush_storage_deletes();
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
     /// The `AbsolutePosition` setter's crossing (`SceneObjectGroup.cs`
     /// 931–957 at Pin10), then `CrossAsyncCore`'s riderless path up to the
     /// send (1186–1328). A group already in transit ignores a second one. A
@@ -12716,7 +14743,7 @@ impl Scene {
     /// (`AsyncSceneObjectGroupDeleter.cs` 131–135), as a trashed delete's row
     /// goes. The snapshot comes from `StoredScene::take_copy_prepare`.
     fn derez_objects(
-        &self,
+        &mut self,
         agent: Uuid,
         action: crate::take::DerezAction,
         destination: Uuid,
@@ -12794,7 +14821,7 @@ impl Scene {
     /// viewer. A refused send leaves the prims in the world; the slot frees on
     /// the return.
     fn enqueue_derez_copies(
-        &self,
+        &mut self,
         agent: Uuid,
         action: crate::take::DerezAction,
         destination: Uuid,
@@ -12880,7 +14907,20 @@ impl Scene {
                     .objects
                     .parts_of(root)
                     .map(|(_, root_part)| root_part.uuid);
+                let claims = self.claims_of_group(root);
+                let sitters = self.sitters_of_group(root);
                 if self.objects.remove_group(root) {
+                    // The sitters stand up with the group, as
+                    // `DeleteGroupFromScene` forcibly stands every avatar
+                    // sitting on it (`SceneObjectGroup.cs` 3014-3032) — every
+                    // one of them, sit-targeted or not, so this reads the
+                    // presences' own seats and not the claim map.
+                    for (agent, part) in &sitters {
+                        self.stand_up_sitter(*agent, *part);
+                    }
+                    // The claims leave with the parts, as the pin's sit
+                    // state dies with the part it sits in (D203).
+                    self.sit_claims.retain(|part, _| !claims.contains(part));
                     if let Some(root_uuid) = root_uuid {
                         self.wind.on_object_being_removed_from_scene(root_uuid);
                     }
@@ -12926,6 +14966,100 @@ impl Scene {
         .unwrap_or(false)
     }
 
+    /// The sit claims of a group's parts, read before the group leaves. The
+    /// pin's sit state lives in the part (`m_sittingAvatars`, added and
+    /// removed at `SceneObjectPart.cs` 5863-5897) and dies with it, and the
+    /// group's deletion stands its sitters up: `DeleteGroupFromScene`
+    /// (`SceneObjectGroup.cs` 3014-3032) forcibly stands every presence
+    /// whose parent is one of the group's parts, and both deRez routes
+    /// reach it — `DeleteSceneObject` (`Scene.cs` 2977) and the async
+    /// deleter (`AsyncSceneObjectGroupDeleter.cs` 88). The edge and crossing
+    /// deletion routes stand them up first as well, and keep them inside the
+    /// region (`StandSittersUpInsideRegion`, `SceneObjectGroup.cs`
+    /// 1042-1056, callers 1199, 1215, 1299). So a Ferroan claim must not
+    /// outlive its part, and its sitter stands up with the group (D203).
+    ///
+    /// This reads the claim map, which [`Self::seat_avatar`] writes only on its
+    /// explicit branch, so it drives the claim eviction alone. The stand-up is
+    /// [`Self::sitters_of_group`]'s, because the pin stands up sitters the claim
+    /// map does not know.
+    fn claims_of_group(&self, root: u32) -> Vec<Uuid> {
+        self.sit_claims
+            .keys()
+            .copied()
+            .filter(|part| self.objects.root_of_uuid(*part) == Some(root))
+            .collect()
+    }
+
+    /// Every presence seated on a part of the group `root`, reported with the
+    /// part it sits on, as the pin's `DeleteGroupFromScene` stands them up: it
+    /// walks the group's parts (`SceneObjectGroup.cs` 3024-3032) and stands
+    /// each presence whose parent is one of them — `!avatar.IsChildAgent &&
+    /// avatar.ParentID == part.LocalId && avatar.ParentUUID.IsZero()` (3031).
+    /// The pin records a sitting avatar on the part **whether or not the part
+    /// carries a sit target**: `AddSittingAvatar`'s own remarks say so
+    /// (`SceneObjectPart.cs` 5858, "This is called for all the sitting avatars
+    /// whether there is a sit target set or not"), its `m_sittingAvatars` add
+    /// is unconditional (5870-5875), and only the `IsSitTargetSet &&
+    /// SitTargetAvatar.IsZero()` term writes the part's `SitTargetAvatar`
+    /// (5867-5868). The presence's own parent is written on both branches too
+    /// (3750, 3924).
+    ///
+    /// Ferroan's claim map mirrors that second record, and [`Self::seat_avatar`]
+    /// writes it only under its `if explicit`, so the map knows the
+    /// sit-targeted sitters and not the engine branch's. The removal stand-up
+    /// therefore reads the presence's own seat — which [`Self::seat_avatar`]
+    /// writes unconditionally — rather than the claim map, and a sitter the map
+    /// does not know is still a sitter the pin stands up. Without it an
+    /// engine-branch sitter's presence stays on `object_seat` holding a seat
+    /// reference to a part that has left, and its viewer keeps the seated block
+    /// whose parent names the dead part.
+    fn sitters_of_group(&self, root: u32) -> Vec<(Uuid, Uuid)> {
+        self.presences
+            .iter()
+            .filter(|(_, avatar)| !avatar.body.child_agent())
+            .filter_map(|(agent, avatar)| {
+                let part = avatar.seat.as_ref()?.part;
+                (self.objects.root_of_uuid(part) == Some(root)).then_some((*agent, part))
+            })
+            .collect()
+    }
+
+    /// Stands up a presence seated on a part that is leaving the world, as
+    /// the pin's `DeleteGroupFromScene` forcibly stands every avatar sitting
+    /// on the group (`SceneObjectGroup.cs` 3014-3032). The stand pose
+    /// (`StandUp` 3334-3430) is Q199, as [`Self::clear_seat`]'s doc says:
+    /// this drops the seat reference and the body's sit flags and leaves the
+    /// avatar at its current world position. The pin's `StandUp` ends its
+    /// sat-on-object branch with `SendAvatarDataToAllAgents()`
+    /// (`ScenePresence.cs` 3426), so the corrected full block — the parent
+    /// released, the world position — goes to every open viewer here too;
+    /// without it the other viewers keep the seated block, whose parent
+    /// names the part that just left. The `Changed.LINK` (3424) and the
+    /// parcel-count taint (3427) on that path stay Q199.
+    ///
+    /// `part` is the part [`Self::sitters_of_group`] reported the presence as
+    /// seated on, and the seat is released only while it still names that part,
+    /// as the claim-driven stand-up this replaces did.
+    fn stand_up_sitter(&mut self, agent: Uuid, part: Uuid) {
+        let stood = match self.presences.get_mut(&agent) {
+            Some(avatar) if avatar.seat.as_ref().is_some_and(|seat| seat.part == part) => {
+                avatar.seat = None;
+                avatar.body.stand_up();
+                avatar.pose.velocity = [0.0, 0.0, 0.0];
+                true
+            }
+            _ => false,
+        };
+        if !stood {
+            return;
+        }
+        // The presence borrow ends with the match; the broadcast takes the
+        // scene afresh, as the sit path's trailing `send_avatar_data_to_all`
+        // does after seating.
+        self.send_avatar_data_to_all(agent);
+    }
+
     /// `DeleteSceneObject(g, false)` for a Delete without trash (3027–3030):
     /// `UnlinkSceneObject` takes the group out of the scene graph and
     /// `SimulationDataService.RemoveObject` its store row with it, then
@@ -12935,14 +15069,27 @@ impl Scene {
     /// ([`Self::flush_storage_deletes`]: `DeleteFromStorage` does not wait for
     /// the backup frame), and the row stays gone because a removed group is
     /// hidden from every later backup.
-    fn delete_without_trash(&self, root: u32) {
+    fn delete_without_trash(&mut self, root: u32) {
         let Some((_, root_part)) = self.objects.parts_of(root) else {
             return;
         };
         let uuid = root_part.uuid;
+        let claims = self.claims_of_group(root);
+        let sitters = self.sitters_of_group(root);
         if !self.objects.remove_group(root) {
             return;
         }
+        // The sitters stand up with the group, as `DeleteGroupFromScene`
+        // forcibly stands every avatar sitting on it
+        // (`SceneObjectGroup.cs` 3014-3032) — every one of them,
+        // sit-targeted or not, so this reads the presences' own seats and not
+        // the claim map.
+        for (agent, part) in &sitters {
+            self.stand_up_sitter(*agent, *part);
+        }
+        // The claims leave with the parts, as the pin's sit state dies with
+        // the part it sits in (D203).
+        self.sit_claims.retain(|part, _| !claims.contains(part));
         // The wind volumes end with the group, as `DeleteSceneObject`'s
         // removal event ends them, keyed by the root's UUID.
         self.wind.on_object_being_removed_from_scene(uuid);
@@ -13224,15 +15371,18 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 #[cfg(test)]
 mod tests {
     mod cache_states;
+    mod creation_replay;
     mod gltf_replay;
     mod ground_replay;
     mod health_damage;
     mod inertia_replay;
     mod keyframed_replay;
     mod object_details_replay;
+    mod ossl_info_replay;
     mod probes;
     mod scale_replay;
     mod stored_arrival;
+    mod text_replay;
     mod viewer_cache_fixture;
     use std::time::Duration;
 
@@ -13294,15 +15444,19 @@ mod tests {
             stats_region_flags: 0,
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
+            bots: crate::bot::BotSession::new(),
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
             objects,
             fly_slow: false,
             allow_god_functions: false,
+            legacy_sit_offsets: true,
+            sit_claims: HashMap::new(),
             use_trash_on_delete: true,
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
@@ -13311,6 +15465,8 @@ mod tests {
             inertia_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
+            allow_land_resell: true,
+            permission_mode: PermissionMode::Enforce,
             remote_data: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
@@ -14681,6 +16837,186 @@ mod tests {
         }
     }
 
+    /// The frame's own supply of the gate facts, on a drive after the first (Q347).
+    /// The start says on its own drive and sleeps, and the gated call runs on the
+    /// drive the script thread's scheduler resumes it with, so the facts the frame
+    /// read off the stored part and its group's root have to survive into the
+    /// continuation. The gate allows `osRegexIsMatch` to one owner and no one else,
+    /// so the answer is 1 when the part the item sits in is the owner's, and the
+    /// gate's denial when it is not. That is the difference
+    /// `the_gate_facts_come_off_the_part_and_its_root` holds for the read and
+    /// `the_frame_wiring_carries_the_owner_the_gate_grants` holds for a start
+    /// drive, held here for a continuation drive and through the frame's own call:
+    /// a frame that passed `None`, read a collection that did not yet hold the
+    /// rezzed part, or dropped the facts on the way into `region_continue` would
+    /// answer the nil host's refusal on both halves and pass.
+    #[test]
+    fn the_frame_carries_the_gate_facts_onto_a_later_drive() {
+        let owner = Uuid::from_u128(0x4347_00aa);
+        let other = Uuid::from_u128(0x4347_00bb);
+        let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osRegexIsMatch = {owner}\n");
+        let source =
+            b"default { state_entry() { llSay(0, \"a\"); llSleep(0.02); llSay(1, (string)osRegexIsMatch(\"abc\", \"b\")); } }";
+
+        // One frame per half, because the grant is a property of the part the item
+        // sits in and the two halves must not share a script thread.
+        let frame_for = |part_owner: Uuid| {
+            let mut root = crate::xml::blank_part();
+            root.uuid = Uuid::from_u128(61);
+            root.parent_id = 0;
+            root.owner_id = other;
+            root.group_position = [100.0, 200.0, 300.0];
+            root.rotation = [0.0, 0.0, 0.0, 1.0];
+            let mut part = crate::xml::blank_part();
+            part.uuid = Uuid::from_u128(62);
+            part.parent_id = 1;
+            part.owner_id = part_owner;
+            let mut item_row = crate::xml::blank_item(1);
+            item_row.item_id = Uuid::from_u128(63);
+            item_row.inv_type = INV_TYPE_LSL;
+            item_row.running = true;
+            item_row.owner_id = part_owner;
+            part.items.push(item_row);
+            TerrainFrame::with_object_settings(
+                None,
+                None,
+                Arc::new(vec![crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root, part],
+                }]),
+                None,
+                crate::PhysicsScaleLimits::default(),
+                true,
+                true,
+                String::new(),
+                ferroan_config::Config::parse(&ini).expect("the ini parses"),
+            )
+            .expect("the frame opens on the region's ini")
+        };
+        let start = |frame: &TerrainFrame| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let outcome = frame
+                .start_region_script(
+                    RegionScriptItem {
+                        item_id: Uuid::from_u128(63),
+                        part_id: Uuid::from_u128(62),
+                        asset_id: Uuid::nil(),
+                    },
+                    source,
+                    true,
+                    Box::new(move |note| {
+                        let _ = tx.send(note);
+                    }),
+                    shipped_layout(),
+                )
+                .expect("the frame takes the start")
+                .blocking_wait()
+                .expect("the frame answers the start");
+            (outcome, rx)
+        };
+
+        // The owner's part: the grant answers on the drive after the sleep, which
+        // is the drive that carries the facts the frame read.
+        let owned = frame_for(owner);
+        let (outcome, notes) = start(&owned);
+        assert!(
+            matches!(
+                outcome,
+                RegionScriptOutcome::Started {
+                    finished: false,
+                    ..
+                }
+            ),
+            "the start did not leave the script held for a later drive: {outcome:?}"
+        );
+        let mut said = Vec::new();
+        while said.len() < 2 {
+            match notes
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the later drive said nothing")
+            {
+                ferroan_scripting::RegionNote::Says(says) => said.extend(says),
+                // The ran-event trace (P4.6): RegionNote::Ran carries the
+                // events this drive ran to completion, in order — the pin's
+                // completion list, which the recording holds, and the region's
+                // delivery ignores them; a verification harness collects them.
+                // This test carries the says of the granted drive and rules a
+                // fault or a kill out by panicking on either below, so the
+                // trace rides along and is dropped.
+                ferroan_scripting::RegionNote::Ran(_) => {}
+                ferroan_scripting::RegionNote::Fault(fault) => {
+                    panic!("the granted drive faulted: {fault}")
+                }
+                ferroan_scripting::RegionNote::Killed { message } => {
+                    panic!("the granted drive was killed: {message}")
+                }
+            }
+        }
+        assert_eq!(
+            said,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"a".to_vec(),
+                },
+                HostSay {
+                    channel: 1,
+                    message: b"1".to_vec(),
+                },
+            ],
+            "the drive after the sleep did not answer the gated call with the owner's grant"
+        );
+        drop(owned);
+
+        // Another owner's part, the same gate and the same source: the grant is the
+        // owner's and no one else's, so the later drive ends in the gate's denial
+        // instead of an answer. The first drive's say is the same on both halves,
+        // which is what makes the second half the observation.
+        let denied = frame_for(other);
+        let (outcome, notes) = start(&denied);
+        assert!(
+            matches!(
+                outcome,
+                RegionScriptOutcome::Started {
+                    finished: false,
+                    ..
+                }
+            ),
+            "the other owner's start did not leave the script held either: {outcome:?}"
+        );
+        let mut said = Vec::new();
+        let mut denial: Option<String> = None;
+        while denial.is_none() {
+            match notes
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the denied drive sent no note at all")
+            {
+                ferroan_scripting::RegionNote::Says(says) => said.extend(says),
+                // The ran-event trace (P4.6): RegionNote::Ran carries the
+                // events this drive ran to completion, in order — the pin's
+                // completion list, which the recording holds, and the region's
+                // delivery ignores them; a verification harness collects them.
+                // This test carries the says and the gate's denial, which the
+                // Fault and Killed arms below capture rather than refuse, so
+                // the trace rides along and is dropped.
+                ferroan_scripting::RegionNote::Ran(_) => {}
+                ferroan_scripting::RegionNote::Fault(fault) => denial = Some(fault.to_string()),
+                ferroan_scripting::RegionNote::Killed { message } => denial = Some(message),
+            }
+        }
+        assert!(
+            said.iter().all(|say| say.channel != 1),
+            "the refused script answered the gated call: {said:?}"
+        );
+        let denial = denial.expect("the later drive ended without a denial");
+        assert!(
+            denial.contains("osRegexIsMatch permission denied"),
+            "the denial is not the gate's: {denial}"
+        );
+        drop(denied);
+    }
+
     /// The script-start API answers a YEngine-routed compile failure with
     /// the refusal: the script is not started, and the answer names the
     /// object, the item and the reason (D125, Q294). The region's fresh
@@ -15079,29 +17415,45 @@ mod tests {
         while let Ok(note) = rx.recv_timeout(Duration::from_millis(500)) {
             notes.push(note);
         }
-        // The region-start drive reads the engine's short fault string, so
-        // a runtime death is classified there by its kind and the handler's
-        // text does not ride the outcome — the extended-message extraction
-        // is the asset runner's, in `run_asset` (`executor.cpp`). The exact
-        // refusal text is the rez path's proof above; what this pins is the
-        // arm itself: the script dies at the door's bound instead of
-        // surviving it, the door received the script's own arguments, and
-        // the say before the call is the drive's. The local id is the
-        // scene's random allocator's, so the record is matched by its parts.
+        // The outcome carries the handler's refusal text, not the engine's
+        // generic "runtime error": Q546's fix marks the scene throw's fault
+        // with the handler text and the thread's kill (`FERROAN_SCENE_THROW`
+        // in `executor.cpp`), so the region start answers the text, the
+        // engine shouts the pin's stop on the debug channel carrying it, and
+        // the drive reports the kill — the shape every other refusal path in
+        // the tree carries, and the one the stamps' replay tests pin from
+        // the pin's recording side. The pin bounds nothing here, so the text
+        // carries no pin-fidelity claim; what this test pins is the arm
+        // itself: the script dies at the door's bound instead of surviving
+        // it, the door received the script's own arguments, and the say
+        // before the call is the drive's. The shout's UUID is the fixture's
+        // nil asset id, and the door record below is matched by its parts,
+        // the local id being the scene's random allocator's.
+        let bound_text =
+            "llSendRemoteData was refused: the module refused the call on one of its bounds";
         assert!(
             matches!(
                 started,
-                RegionScriptOutcome::Refused(ref text) if text == "runtime error"
+                RegionScriptOutcome::Refused(ref text) if text == bound_text
             ),
             "the refused send did not stop the script: {started:?}"
         );
         assert_eq!(
             notes,
-            vec![ferroan_scripting::RegionNote::Says(vec![HostSay {
-                channel: 0,
-                message: b"entered".to_vec(),
-            }])],
-            "the drive's notes are not the entry say alone: {notes:?}"
+            vec![
+                ferroan_scripting::RegionNote::Says(vec![HostSay {
+                    channel: 0,
+                    message: b"entered".to_vec(),
+                }]),
+                ferroan_scripting::RegionNote::Says(vec![HostSay {
+                    channel: 2147483647,
+                    message: b"Script error: Script 00000000-0000-0000-0000-000000000000 encountered a problem and was stopped: llSendRemoteData was refused: the module refused the call on one of its bounds".to_vec(),
+                }]),
+                ferroan_scripting::RegionNote::Killed {
+                    message: bound_text.to_string(),
+                },
+            ],
+            "the drive's notes are not the entry say, the pin-shaped stop and the kill: {notes:?}"
         );
         let calls = door.calls.lock().unwrap();
         assert!(
@@ -18007,6 +20359,2941 @@ mod tests {
         }
     }
 
+    /// Q198a: a root prim with an explicit sit target. The viewer asks to sit on
+    /// it; `HandleAgentRequestSit` (3569-3605) runs `SendSitResponse`
+    /// (3483-3567), which answers with the `AvatarSitResponse` carrying the
+    /// prim's sit target, then the `HandleAgentSit` (3795-3941) seat parents the
+    /// avatar to the prim, writes the explicit-target pose into `m_pos` and
+    /// broadcasts the seated block. The block's parent is the linkset root and
+    /// its `OffsetPosition` the group-relative seat offset, not the world
+    /// position. The viewer's `AgentSit` confirms a seat that already ran, so it
+    /// changes nothing.
+    #[test]
+    fn a_sit_request_seats_the_avatar_and_answers_the_viewer() {
+        let seat_uuid = Uuid::from_u128(0x7198_0001);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        // An explicit sit target one metre above the prim's centre, identity
+        // orientation, no range limit.
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7198);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let root_local = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        // The arrival's packets are not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+
+        // The response names the linkset root and carries the prim's sit target,
+        // not the offset the viewer asked for (the explicit branch, 3503-3507).
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the sit response, got {:?}", packets[0]);
+        };
+        assert_eq!(response.sit_object.id, seat_uuid);
+        assert!(response.sit_transform.auto_pilot);
+        assert_eq!(
+            response.sit_transform.sit_position.to_array(),
+            [0.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            response.sit_transform.sit_rotation.to_array(),
+            [0.0, 0.0, 0.0, 1.0]
+        );
+        assert!(!response.sit_transform.force_mouselook);
+
+        // The seated block: the group-relative seat offset and the root as its
+        // parent. The legacy pose lifts the seat 0.05 below the target plus the
+        // 0.4 adjustment: 1.0 - 0.05 + 0.4 = 1.35 (3852-3866).
+        let AvatarPacket::Full(full) = &packets[1] else {
+            panic!("expected the seated block, got {:?}", packets[1]);
+        };
+        assert_eq!(full.parent, root_local);
+        assert_eq!(full.velocity, [0.0, 0.0, 0.0]);
+        for (value, expected) in full.position.iter().zip([0.0, 0.0, 1.35]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "seat offset {value}, expected {expected}"
+            );
+        }
+
+        // The seat state: the parent, the world position (the root plus the
+        // rotated offset, 814-818) and the claim on the part.
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert_eq!(
+            avatar.seat,
+            Some(crate::sit::ObjectSeat {
+                part: seat_uuid,
+                root_local,
+                offset: [0.0, 0.0, 1.35],
+            })
+        );
+        for (value, expected) in avatar.pose.position.iter().zip([128.0, 128.0, 26.35]) {
+            assert!(
+                (value - expected).abs() < 1.0e-3,
+                "world position {value}, expected {expected}"
+            );
+        }
+        assert!(avatar.body.sits_on_object());
+        assert!(scene.sit_claims.contains_key(&seat_uuid));
+
+        // The viewer's `AgentSit` confirms a seat that already ran: `IsSitting`
+        // (3800) holds, so nothing more goes out.
+        apply(Inbound::AgentSit { agent }, &mut scene);
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "the confirmation after the seat sends nothing"
+        );
+    }
+
+    /// Q198a self-review: the linkset root first is a production assumption no
+    /// single-part sit test exercises. A viewer sits on the CHILD of a
+    /// two-part linkset whose root is turned 90° in yaw, so `SendSitResponse`
+    /// (3483-3565) has to name the group root and not the part clicked
+    /// (`part.ParentGroup.UUID`, 3557), turn the seat through the child's own
+    /// rotation and add its offset (3535-3541), compose the child's non-zero
+    /// camera eye through the child's rotation and offset (3544-3552 — the
+    /// branch runs when EITHER offset is non-zero, and the child's zero
+    /// `camera_at` composes to the plain offset, so the root's values stay a
+    /// distinguishable wrong answer), and finish with the root's rotation
+    /// (3555). The root-first read is `live_group_parts`'s own guard — the
+    /// parts must start at the root — and the seated block's parent is the
+    /// root's local id, not the clicked part's. The review round gave the
+    /// child the non-zero camera eye: the composed answer is one the pure
+    /// `sit.rs` maths cannot produce at the call site, because a frame that
+    /// passed the root in the child's place — or dropped the composition —
+    /// answers the root's raw offsets or the unturned eye instead.
+    #[test]
+    fn a_sit_on_a_child_of_a_turned_linkset_names_the_root() {
+        // The pin composes the child's rotation into the seat (3535) and then the
+        // root's (3555). The test turns the child 45° and the root 90°, so the seat
+        // answers 135°: sin and cos of the half angles, in f32. The literals carry
+        // seven significant digits, the precision `sit.rs`'s own composition test
+        // uses and far more than the assertions' 1e-5 and 1e-4 tolerances need; f32
+        // holds about seven decimal digits, so an eighth is not representable and
+        // `clippy::excessive_precision` says so.
+        const SIN_22_5: f32 = 0.382_683_4;
+        const COS_22_5: f32 = 0.923_879_5;
+        const SIN_67_5: f32 = 0.923_879_5;
+        const COS_67_5: f32 = 0.382_683_4;
+        let root_uuid = Uuid::from_u128(0x7198_0031);
+        let child_uuid = Uuid::from_u128(0x7198_0032);
+        let owner = Uuid::from_u128(0x7198_0040);
+        let mut root = crate::xml::blank_part();
+        root.uuid = root_uuid;
+        root.name = "Root".to_owned();
+        root.owner_id = owner;
+        root.group_position = [128.0, 128.0, 25.0];
+        root.shape.pcode = 9;
+        root.shape.scale = [1.0, 1.0, 1.0];
+        root.link_num = 1;
+        // 90° yaw: the root's turn has to reach the response's rotation.
+        root.rotation = [
+            0.0,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ];
+        root.camera_at = [1.0, 2.0, 3.0];
+        root.camera_eye = [4.0, 5.0, 6.0];
+        // The root carries no sit target, so only the child can be sat on.
+        root.sit_target_active = false;
+
+        let mut child = crate::xml::blank_part();
+        child.uuid = child_uuid;
+        child.name = "Child".to_owned();
+        child.owner_id = owner;
+        child.link_num = 2;
+        // One metre east of the root, as `OffsetPosition` reads it.
+        child.offset = [1.0, 0.0, 0.0];
+        // 45° yaw, so the child's own turn is load-bearing too: 3535 turns the
+        // target through it and 3555 finishes with the root's, giving 135°.
+        child.rotation = [0.0, 0.0, SIN_22_5, COS_22_5];
+        child.shape.pcode = 9;
+        child.shape.scale = [1.0, 1.0, 1.0];
+        // An explicit sit target one metre above the child's own centre,
+        // identity orientation, no range limit.
+        child.sit_target_position = [0.0, 0.0, 1.0];
+        child.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        child.sit_target_active = true;
+        child.sit_active_range = 0.0;
+        // A non-zero camera eye, one metre east in the child's own frame: the
+        // pin's branch runs when EITHER offset is non-zero (3541), so the
+        // child's zero `camera_at` composes to the plain offset and the
+        // root's raw values stay a distinguishable wrong answer.
+        child.camera_eye = [1.0, 0.0, 0.0];
+
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root, child],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7230);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let root_local = scene.objects.root_of_uuid(root_uuid).unwrap();
+        let child_local = scene.objects.local_id_of_uuid(child_uuid).unwrap();
+        assert_ne!(root_local, child_local, "the two parts are distinct");
+        // The arrival's packets are not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        // The viewer clicks the child, not the root.
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: child_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the sit response, got {:?}", packets[0]);
+        };
+        // 3557: the seated object is the group's uuid, the root's — never the
+        // part the viewer clicked.
+        assert_eq!(response.sit_object.id, root_uuid);
+        assert_ne!(response.sit_object.id, child_uuid);
+        assert!(response.sit_transform.auto_pilot);
+        // 3535-3541: the child's identity rotation turns the target's up axis
+        // into itself and its own offset adds, so the seat is one metre east
+        // and one metre up.
+        for (value, expected) in response
+            .sit_transform
+            .sit_position
+            .to_array()
+            .iter()
+            .zip([1.0, 0.0, 1.0])
+        {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "seat offset {value}, expected {expected}"
+            );
+        }
+        // 3535 turns the seat through the child's 45° yaw and 3555 finishes
+        // with the root's 90°, so the answer is a 135° yaw: the two Z components
+        // of that quaternion, the same rule `sit.rs`'s
+        // `a_child_seat_composes_through_the_part_and_the_root` pins for 45° +
+        // 45°. Neither rotation dropped, and neither the identity the clicked
+        // part carries alone, gives it.
+        for (value, expected) in response
+            .sit_transform
+            .sit_rotation
+            .to_array()
+            .iter()
+            .zip([0.0, 0.0, SIN_67_5, COS_67_5])
+        {
+            assert!(
+                (value - expected).abs() < 1.0e-5,
+                "seat rotation {value}, expected {expected}"
+            );
+        }
+        // 3544-3552: the child's eye is non-zero, so the composition branch
+        // runs for BOTH offsets — turned through the child's 45° yaw, then
+        // the child's one-metre offset added. The eye answers
+        // [cos45 + 1, sin45, 0]; the zero `camera_at` composes to the offset
+        // alone. The fallback would answer the root's raw [1, 2, 3] /
+        // [4, 5, 6], a dropped turn [2, 0, 0], and a dropped offset
+        // [0.7071068, 0.7071068, 0] — none of them this.
+        for (value, expected) in response
+            .sit_transform
+            .camera_eye_offset
+            .to_array()
+            .iter()
+            .zip([
+                std::f32::consts::FRAC_1_SQRT_2 + 1.0,
+                std::f32::consts::FRAC_1_SQRT_2,
+                0.0,
+            ])
+        {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "camera eye offset {value}, expected {expected}"
+            );
+        }
+        for (value, expected) in response
+            .sit_transform
+            .camera_at_offset
+            .to_array()
+            .iter()
+            .zip([1.0, 0.0, 0.0])
+        {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "camera at offset {value}, expected {expected}"
+            );
+        }
+        assert!(!response.sit_transform.force_mouselook);
+
+        // The seated block's parent is the linkset root, not the clicked part.
+        let AvatarPacket::Full(full) = &packets[1] else {
+            panic!("expected the seated block, got {:?}", packets[1]);
+        };
+        assert_eq!(full.parent, root_local);
+        assert_ne!(full.parent, child_local);
+
+        // The seat names the root as its parent and the claim binds to the part
+        // that was clicked.
+        let avatar = scene.presences.get(&agent).unwrap();
+        let seat = avatar.seat.as_ref().expect("the avatar is seated");
+        assert_eq!(seat.part, child_uuid);
+        assert_eq!(seat.root_local, root_local);
+        assert!(scene.sit_claims.contains_key(&child_uuid));
+    }
+
+    /// Q198a first-pass fix: a region that installs `LegacySitOffsets = false`
+    /// gets the pin's non-legacy seat lift — the avatar's height times 0.02638
+    /// added along the target's up axis (`ScenePresence.cs` 3868-3897) — where
+    /// the legacy pose subtracts the fixed 0.05 (3835-3867). The flag rides the
+    /// `fly_slow` install shape: the region's config reads
+    /// `[Startup] LegacySitOffsets` (`Scene.cs` 985 over the true default 236)
+    /// and the region installs it through this request before logins. The look
+    /// height is 1.9 (`look_of`), so the seat sits at
+    /// 1.0 + 1.9 × 0.02638 + 0.4 = 1.450122; a lost install leaves the flag at
+    /// its true default and this reads the legacy 1.35 the test above pins.
+    #[test]
+    fn a_region_setting_legacy_sit_offsets_false_gets_the_height_lift() {
+        let seat_uuid = Uuid::from_u128(0x7198_0005);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        // An explicit sit target one metre above the prim's centre, identity
+        // orientation, no range limit.
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7200);
+        let feed = open_stored_viewer(&mut scene, agent);
+        // The region's install, before the login: the request the configured
+        // value rides into the frame (`main.rs`'s `set_legacy_sit_offsets`).
+        let (reply, _installed) = pending();
+        assert!(answer(
+            Request::LegacySitOffsets {
+                legacy_sit_offsets: false,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let root_local = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        // The arrival's packets are not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+
+        // The response carries the prim's sit target as the legacy pose does:
+        // the flag moves the seat, not the response (the explicit branch,
+        // 3503-3507).
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the sit response, got {:?}", packets[0]);
+        };
+        assert_eq!(response.sit_object.id, seat_uuid);
+        assert_eq!(
+            response.sit_transform.sit_position.to_array(),
+            [0.0, 0.0, 1.0]
+        );
+
+        // The seated block: the non-legacy lift adds the avatar's height times
+        // 0.02638 along the target's up axis plus the 0.4 adjustment:
+        // 1.0 + 1.9 * 0.02638 + 0.4 = 1.450122 (3868-3897).
+        let AvatarPacket::Full(full) = &packets[1] else {
+            panic!("expected the seated block, got {:?}", packets[1]);
+        };
+        for (value, expected) in full.position.iter().zip([0.0, 0.0, 1.450122]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "seat offset {value}, expected {expected}"
+            );
+        }
+
+        // The seat state: the parent, the world position (the root plus the
+        // rotated offset, 814-818) and the claim on the part.
+        let avatar = scene.presences.get(&agent).unwrap();
+        let seat = avatar.seat.as_ref().expect("the avatar is seated");
+        assert_eq!(seat.part, seat_uuid);
+        assert_eq!(seat.root_local, root_local);
+        for (value, expected) in seat.offset.iter().zip([0.0, 0.0, 1.450122]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "seat offset {value}, expected {expected}"
+            );
+        }
+        for (value, expected) in avatar.pose.position.iter().zip([128.0, 128.0, 26.450122]) {
+            assert!(
+                (value - expected).abs() < 1.0e-3,
+                "world position {value}, expected {expected}"
+            );
+        }
+        assert!(avatar.body.sits_on_object());
+        assert!(scene.sit_claims.contains_key(&seat_uuid));
+    }
+
+    /// Q198a self-review, the deRez side of the claim bound: a Delete without
+    /// trash evicts the sitting part's claim with the group, because the
+    /// pin's sit state lives in the part and dies with it
+    /// (`m_sittingAvatars`, `SceneObjectPart.cs` 5863-5897; the deletion
+    /// paths stand the sitters up where they must,
+    /// `StandSittersUpInsideRegion`, `SceneObjectGroup.cs` 1042-1056).
+    /// Without the eviction the part-keyed map keeps one entry per dead part
+    /// over sit/deRez cycles — unbounded inbound growth (D203).
+    #[test]
+    fn a_de_rez_of_a_seated_part_evicts_its_sit_claim() {
+        let seat_uuid = Uuid::from_u128(0x7198_0021);
+        let agent = Uuid::from_u128(7301);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        // The derez agent owns the prim, as `CanDeleteObject` reads the
+        // owner (`PermissionsModule.cs` 1256-1292).
+        part.owner_id = agent;
+        part.last_owner_id = agent;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let root_local = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        // The arrival's packets are not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        assert!(
+            scene.sit_claims.contains_key(&seat_uuid),
+            "the claim binds the seat before the deRez"
+        );
+
+        // A plain delete — the trash setting off, as the no-trash path needs
+        // — rides `delete_without_trash`.
+        scene.use_trash_on_delete = false;
+        apply(
+            Inbound::DeRezDelete {
+                agent,
+                destination_id: Uuid::nil(),
+                local_ids: vec![root_local],
+            },
+            &mut scene,
+        );
+        assert!(scene.objects.view(root_local).is_none(), "the group left");
+        assert!(
+            !scene.sit_claims.contains_key(&seat_uuid),
+            "the claim left with the part"
+        );
+        let presence = &scene.presences[&agent];
+        assert!(presence.seat.is_none(), "the seat reference left too");
+        assert!(
+            !presence.body.is_sitting(),
+            "the sitter stands up with the group"
+        );
+
+        // The pin's `StandUp` ends its sat-on-object branch with
+        // `SendAvatarDataToAllAgents` (`ScenePresence.cs` 3426): the
+        // corrected block reaches every open viewer — the sitter's own
+        // included — with the parent released and the avatar's world
+        // position. Without the broadcast the sitter's own viewer keeps the
+        // seated block, whose parent names the dead part.
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let fulls: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fulls.len(),
+            2,
+            "the seated block, then the stand-up's corrected block"
+        );
+        assert_eq!(
+            fulls[0].parent, root_local,
+            "the seated block names the part that is about to leave"
+        );
+        assert_eq!(fulls[1].parent, 0, "the stand-up releases the parent");
+        let world = scene.presences[&agent].pose.position;
+        for (value, expected) in fulls[1].position.iter().zip(world) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the stand-up block carries the world position {value}, expected {expected}"
+            );
+        }
+    }
+
+    /// Q198a self-review, the deletion side of the claim bound's **second**
+    /// record: an engine-branch sitter stands up with the group too, although
+    /// no claim was ever written for it.
+    ///
+    /// The pin's `DeleteGroupFromScene` walks the group's parts and stands up
+    /// every presence whose parent is one of them (`SceneObjectGroup.cs`
+    /// 3024-3032, the condition at 3031), and the pin records a sitting avatar
+    /// on the part **whether or not the part carries a sit target**:
+    /// `AddSittingAvatar`'s own remarks say so (`SceneObjectPart.cs` 5858,
+    /// "This is called for all the sitting avatars whether there is a sit
+    /// target set or not"), its `m_sittingAvatars` add is unconditional
+    /// (5870-5875), and only the `IsSitTargetSet && SitTargetAvatar.IsZero()`
+    /// term writes the part's `SitTargetAvatar` (5867-5868). The presence's own
+    /// parent is written on both branches (3750, 3924).
+    ///
+    /// Ferroan's claim map mirrors that second record and `seat_avatar` writes
+    /// it only under its `if explicit`, so a sit on a part with no sit target
+    /// leaves no claim. The three eviction tests above each build the part with
+    /// `sit_target_active = true` and so never reach that branch. Before the
+    /// fix the removal stand-up read the claim map alone, and this presence
+    /// stayed on `object_seat` holding a seat reference to a part that had
+    /// left, its viewer keeping the seated block whose parent names the dead
+    /// part.
+    #[test]
+    fn an_engine_branch_sitter_stands_up_when_its_part_is_deleted() {
+        let seat_uuid = Uuid::from_u128(0x7198_0025);
+        let agent = Uuid::from_u128(7304);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        // No sit target, so the sit takes the engine branch (3508-3517), whose
+        // `PhysicsSit` has no Ferroan host and answers false — as the pin's
+        // BasicPhysics run does, the base `PhysicsScene.SitAvatar` returning 0
+        // (380-383).
+        part.sit_target_position = [0.0, 0.0, 0.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = false;
+        part.sit_active_range = 0.0;
+        part.owner_id = agent;
+        part.last_owner_id = agent;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let root_local = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        // The premise, asserted rather than assumed: the presence is seated and
+        // the claim map does not know it.
+        let seated = scene.presences.get(&agent).unwrap();
+        assert!(
+            seated.seat.is_some(),
+            "the engine branch seated the avatar and wrote the presence's seat"
+        );
+        assert_eq!(seated.seat.as_ref().unwrap().part, seat_uuid);
+        assert!(
+            seated.body.sits_on_object(),
+            "and put the body on the object seat"
+        );
+        assert!(
+            !scene.sit_claims.contains_key(&seat_uuid),
+            "a part with no sit target records no claim, as seat_avatar's `if explicit` says"
+        );
+
+        // A plain delete — the trash setting off, as the no-trash path needs —
+        // rides `delete_without_trash`.
+        scene.use_trash_on_delete = false;
+        apply(
+            Inbound::DeRezDelete {
+                agent,
+                destination_id: Uuid::nil(),
+                local_ids: vec![root_local],
+            },
+            &mut scene,
+        );
+        assert!(scene.objects.view(root_local).is_none(), "the group left");
+        let presence = &scene.presences[&agent];
+        assert!(
+            presence.seat.is_none(),
+            "the seat reference left with the part although no claim named it"
+        );
+        assert!(
+            !presence.body.is_sitting(),
+            "the engine-branch sitter stands up with the group, as the pin stands every sitter up"
+        );
+
+        // The pin's `StandUp` ends its sat-on-object branch with
+        // `SendAvatarDataToAllAgents()` (`ScenePresence.cs` 3426): the
+        // corrected block reaches every open viewer — the sitter's own included
+        // — with the parent released and the avatar's world position.
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let fulls: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fulls.len(),
+            2,
+            "the seated block, then the stand-up's corrected block"
+        );
+        assert_eq!(
+            fulls[0].parent, root_local,
+            "the seated block names the part that is about to leave"
+        );
+        assert_eq!(fulls[1].parent, 0, "the stand-up releases the parent");
+        let world = scene.presences[&agent].pose.position;
+        for (value, expected) in fulls[1].position.iter().zip(world) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the stand-up block carries the world position {value}, expected {expected}"
+            );
+        }
+    }
+
+    /// The same on the job path: a Take without a copy removes the group in
+    /// `enqueue_derez_copies`'s deletion loop, as `DeleteToInventory`'s
+    /// `DeleteGroupFromScene` does, and an engine-branch sitter stands up with
+    /// it although no claim named it.
+    #[test]
+    fn an_engine_branch_sitter_stands_up_when_its_part_is_taken() {
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+        let seat_uuid = Uuid::from_u128(0x7198_0026);
+        let agent = Uuid::from_u128(7305);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 0.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = false;
+        part.sit_active_range = 0.0;
+        part.owner_id = agent;
+        part.last_owner_id = agent;
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let root_local = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        assert!(
+            !scene.sit_claims.contains_key(&seat_uuid),
+            "the engine branch records no claim to evict"
+        );
+        assert!(
+            scene.presences[&agent].seat.is_some(),
+            "and still seats the avatar"
+        );
+
+        apply(
+            Inbound::DeRezTake {
+                agent,
+                take_copy: false,
+                destination_id: Uuid::nil(),
+                local_ids: vec![root_local],
+            },
+            &mut scene,
+        );
+        assert!(scene.objects.view(root_local).is_none(), "the group left");
+        let presence = &scene.presences[&agent];
+        assert!(
+            presence.seat.is_none(),
+            "the seat reference left with the part although no claim named it"
+        );
+        assert!(
+            !presence.body.is_sitting(),
+            "the engine-branch sitter stands up with the group"
+        );
+
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let fulls: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fulls.len(),
+            2,
+            "the seated block, then the stand-up's corrected block"
+        );
+        assert_eq!(fulls[0].parent, root_local);
+        assert_eq!(fulls[1].parent, 0, "the stand-up releases the parent");
+    }
+
+    /// The same eviction on the job path: a Take without a copy removes the
+    /// group in `enqueue_derez_copies`'s deletion loop, as
+    /// `DeleteToInventory`'s `DeleteGroupFromScene` does, and the claim
+    /// leaves with it (D203).
+    #[test]
+    fn a_take_of_a_seated_part_evicts_its_sit_claim() {
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+        let seat_uuid = Uuid::from_u128(0x7198_0022);
+        let agent = Uuid::from_u128(7302);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        part.owner_id = agent;
+        part.last_owner_id = agent;
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let root_local = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        assert!(
+            scene.sit_claims.contains_key(&seat_uuid),
+            "the claim binds the seat before the take"
+        );
+
+        apply(
+            Inbound::DeRezTake {
+                agent,
+                take_copy: false,
+                destination_id: Uuid::nil(),
+                local_ids: vec![root_local],
+            },
+            &mut scene,
+        );
+        assert!(scene.objects.view(root_local).is_none(), "the group left");
+        assert!(
+            !scene.sit_claims.contains_key(&seat_uuid),
+            "the claim left with the part"
+        );
+        let presence = &scene.presences[&agent];
+        assert!(presence.seat.is_none(), "the seat reference left too");
+        assert!(
+            !presence.body.is_sitting(),
+            "the sitter stands up with the group"
+        );
+
+        // The job path stands the sitter up and corrects the block the same
+        // way the delete path does: `SendAvatarDataToAllAgents` at the end of
+        // the pin's sat-on-object branch (`ScenePresence.cs` 3426).
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let fulls: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fulls.len(),
+            2,
+            "the seated block, then the stand-up's corrected block"
+        );
+        assert_eq!(
+            fulls[0].parent, root_local,
+            "the seated block names the part that is about to leave"
+        );
+        assert_eq!(fulls[1].parent, 0, "the stand-up releases the parent");
+        let world = scene.presences[&agent].pose.position;
+        for (value, expected) in fulls[1].position.iter().zip(world) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the stand-up block carries the world position {value}, expected {expected}"
+            );
+        }
+    }
+
+    /// The bound the eviction buys, over the shape the self-review found: two
+    /// sit/deRez cycles by one agent leave the map empty, where the
+    /// pre-eviction shape kept one entry per dead part (D203). The second
+    /// sit asks from a stand: the first group's deRez stood the avatar up,
+    /// as the pin's `DeleteGroupFromScene` stands the group's sitters, and
+    /// `clear_seat` still runs on the way in.
+    #[test]
+    fn two_sit_and_de_rez_cycles_leave_the_claim_map_empty() {
+        let first_uuid = Uuid::from_u128(0x7198_0023);
+        let second_uuid = Uuid::from_u128(0x7198_0024);
+        let agent = Uuid::from_u128(7303);
+        let seated_part = |uuid: Uuid| {
+            let mut part = crate::xml::blank_part();
+            part.uuid = uuid;
+            part.group_position = [128.0, 128.0, 25.0];
+            part.shape.pcode = 9;
+            part.shape.scale = [1.0, 1.0, 1.0];
+            part.sit_target_position = [0.0, 0.0, 1.0];
+            part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+            part.sit_target_active = true;
+            part.sit_active_range = 0.0;
+            part.owner_id = agent;
+            part.last_owner_id = agent;
+            part
+        };
+        let groups = vec![
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seated_part(first_uuid)],
+            },
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seated_part(second_uuid)],
+            },
+        ];
+        let mut scene = object_scene(groups, crate::culling::settings(false, false, 5000.0, 32.0));
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let first_root = scene.objects.root_of_uuid(first_uuid).unwrap();
+        let second_root = scene.objects.root_of_uuid(second_uuid).unwrap();
+        let _ = feed.take_avatar_packets(usize::MAX);
+        scene.use_trash_on_delete = false;
+
+        for (target, root) in [(first_uuid, first_root), (second_uuid, second_root)] {
+            apply(
+                Inbound::SitRequest {
+                    agent,
+                    target,
+                    offset: [0.0, 0.0, 0.0],
+                },
+                &mut scene,
+            );
+            assert!(
+                scene.sit_claims.contains_key(&target),
+                "the claim binds {target:?} before the deRez"
+            );
+            apply(
+                Inbound::DeRezDelete {
+                    agent,
+                    destination_id: Uuid::nil(),
+                    local_ids: vec![root],
+                },
+                &mut scene,
+            );
+            assert!(scene.objects.view(root).is_none(), "the group left");
+            assert!(
+                !scene.sit_claims.contains_key(&target),
+                "the claim left with {target:?}"
+            );
+            assert!(
+                !scene.presences[&agent].body.is_sitting(),
+                "the sitter stands up with {target:?}"
+            );
+        }
+        assert!(
+            scene.sit_claims.is_empty(),
+            "the cycles accumulated nothing: {:?}",
+            scene.sit_claims.len()
+        );
+    }
+
+    /// Q198a: a child agent that asks to sit gets the modal alert
+    /// (`SendCantSitBecauseChildAgentResponse`, 9511-9514) and seats nothing, as
+    /// `LLClientView.HandleAgentRequestSit` (9482-9486) and the scene handler's
+    /// own `IsChildAgent` check (3571-3572) both return before the seat.
+    #[test]
+    fn a_child_sit_request_alerts_and_seats_nothing() {
+        let seat_uuid = Uuid::from_u128(0x7198_0002);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7199);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+        apply(Inbound::Child { agent, child: true }, &mut scene);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the child alert only");
+        let AvatarPacket::Alert(text) = &packets[0] else {
+            panic!("expected the child alert, got {:?}", packets[0]);
+        };
+        assert_eq!(text, CANT_SIT_CHILD_AGENT);
+        assert!(
+            scene.presences.get(&agent).unwrap().seat.is_none(),
+            "a child seats nothing"
+        );
+
+        // The child's `AgentSit` confirmation raises the same circuit-layer
+        // alert, which Ferroan collapses into `agent_sit`: the pin's
+        // `IsChildAgent` layer answers every inbound sit packet from a child.
+        apply(Inbound::AgentSit { agent }, &mut scene);
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the child's confirmation alerts again");
+        let AvatarPacket::Alert(text) = &packets[0] else {
+            panic!("expected the child alert, got {:?}", packets[0]);
+        };
+        assert_eq!(text, CANT_SIT_CHILD_AGENT);
+        assert!(
+            scene.presences.get(&agent).unwrap().seat.is_none(),
+            "the confirmation seats nothing"
+        );
+    }
+
+    /// Q198a: `PRIM_SCRIPTED_SIT_ONLY` refuses the manual sit
+    /// (`ScenePresence.cs` 3579-3583) with the "no suitable surface" alert
+    /// (`LLClientView.cs`'s `SendAlertMessage`), and seats nothing. This is
+    /// the clicked part's own flag, the first half of the pin's `||`. The
+    /// linkset half, `ScriptedSitOnlyRefusesManualSit` (3636-3647), is
+    /// [`a_flagged_linkset_with_no_unflagged_sit_target_refuses_the_sit`] and
+    /// its two companions below. The experience half, `ExperienceHoldsSeat`
+    /// (3613-3629), has no Ferroan module and stays false.
+    #[test]
+    fn a_scripted_sit_only_part_refuses_the_manual_sit() {
+        let seat_uuid = Uuid::from_u128(0x7198_0003);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        part.scripted_sit_only = true;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7203);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the refusal alert only");
+        let AvatarPacket::AgentAlert(text) = &packets[0] else {
+            panic!("expected the refusal alert, got {:?}", packets[0]);
+        };
+        assert_eq!(text, NO_SUITABLE_SURFACE);
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert!(avatar.seat.is_none(), "a refused sit seats nothing");
+        assert!(!scene.sit_claims.contains_key(&seat_uuid));
+    }
+
+    /// The two-part linkset the `PRIM_SCRIPTED_SIT_ONLY` refusal tests share: a
+    /// root and one child a metre east of it at the root's group position.
+    /// `ids` is `(root uuid, child uuid, owner, agent)`; each part's pair is
+    /// `(scripted_sit_only, sit target set)`. Both parts always carry a sit
+    /// target position, rotation and zero active range, so `sit target set` is
+    /// the only difference the pair makes. The avatar has arrived and the
+    /// arrival's packets are dropped, so a test sees only what its own
+    /// `SitRequest` answers.
+    fn scripted_sit_linkset(
+        ids: (u128, u128, u128, u128),
+        root: (bool, bool),
+        child: (bool, bool),
+    ) -> (Scene, Arc<ViewerFeed>, Uuid, Uuid, Uuid) {
+        let (root_uuid, child_uuid, owner, agent) = (
+            Uuid::from_u128(ids.0),
+            Uuid::from_u128(ids.1),
+            Uuid::from_u128(ids.2),
+            Uuid::from_u128(ids.3),
+        );
+        let mut root_part = crate::xml::blank_part();
+        root_part.uuid = root_uuid;
+        root_part.name = "Root".to_owned();
+        root_part.owner_id = owner;
+        root_part.group_position = [128.0, 128.0, 25.0];
+        root_part.shape.pcode = 9;
+        root_part.shape.scale = [1.0, 1.0, 1.0];
+        root_part.sit_target_position = [0.0, 0.0, 1.0];
+        root_part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        root_part.sit_target_active = root.1;
+        root_part.sit_active_range = 0.0;
+        root_part.scripted_sit_only = root.0;
+
+        let mut child_part = crate::xml::blank_part();
+        child_part.uuid = child_uuid;
+        child_part.name = "Child".to_owned();
+        child_part.owner_id = owner;
+        child_part.link_num = 2;
+        // One metre east of the root, as `OffsetPosition` reads it.
+        child_part.offset = [1.0, 0.0, 0.0];
+        child_part.shape.pcode = 9;
+        child_part.shape.scale = [1.0, 1.0, 1.0];
+        child_part.sit_target_position = [0.0, 0.0, 1.0];
+        child_part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        child_part.sit_target_active = child.1;
+        child_part.sit_active_range = 0.0;
+        child_part.scripted_sit_only = child.0;
+
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root_part, child_part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+        (scene, feed, agent, root_uuid, child_uuid)
+    }
+
+    /// Q198a, the linkset half of the refusal: `ScriptedSitOnlyRefusesManualSit`
+    /// (`ScenePresence.cs` 3636-3647) walks the clicked part's group and refuses
+    /// when some part is flagged `PRIM_SCRIPTED_SIT_ONLY` and no *unflagged* part
+    /// has a sit target. The review of 12 December 2026 found this half missing:
+    /// a flagged root and an unflagged child with no sit target seated where the
+    /// pin answers the alert, because the clicked child's own flag is false and
+    /// the per-part skip in `FindNextAvailableSitTarget` does not replace the
+    /// early return. The root carries a sit target of its own here, which does
+    /// not exempt the linkset — 3643-3644 returns false only for an *unflagged*
+    /// part's target.
+    #[test]
+    fn a_flagged_linkset_with_no_unflagged_sit_target_refuses_the_sit() {
+        // Root: flagged, with a sit target of its own. Child: unflagged, no target.
+        let (mut scene, feed, agent, root_uuid, child_uuid) = scripted_sit_linkset(
+            (0x7198_0061, 0x7198_0062, 0x7198_0070, 7201),
+            (true, true),
+            (false, false),
+        );
+        // The viewer clicks the unflagged child, whose own flag is false.
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: child_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the refusal alert only");
+        let AvatarPacket::AgentAlert(text) = &packets[0] else {
+            panic!("expected the refusal alert, got {:?}", packets[0]);
+        };
+        assert_eq!(text, NO_SUITABLE_SURFACE);
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert!(
+            avatar.seat.is_none(),
+            "the linkset refusal seats nothing the clicked part's flag does not"
+        );
+        assert!(
+            !scene.sit_claims.contains_key(&child_uuid),
+            "the linkset refusal claims no target"
+        );
+        assert!(
+            !scene.sit_claims.contains_key(&root_uuid),
+            "the flagged root's own target is not claimed either"
+        );
+    }
+
+    /// Q198a: the exemption half of `ScriptedSitOnlyRefusesManualSit`
+    /// (3643-3644). An unflagged part's sit target returns false for the whole
+    /// linkset, so a flagged root does not refuse a sit on an unflagged child
+    /// that has a target of its own. Without this case an implementation that
+    /// only asks "is any part flagged" passes the test above.
+    #[test]
+    fn an_unflagged_sit_target_cancels_the_linksets_flagged_root() {
+        // Root: flagged, with a sit target. Child: unflagged, with a target too.
+        let (mut scene, feed, agent, root_uuid, child_uuid) = scripted_sit_linkset(
+            (0x7198_0063, 0x7198_0064, 0x7198_0071, 7202),
+            (true, true),
+            (false, true),
+        );
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: child_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the sit response, got {:?}", packets[0]);
+        };
+        // 3557: the seated object is the group's uuid, the root's.
+        assert_eq!(response.sit_object.id, root_uuid);
+        assert!(
+            scene.sit_claims.contains_key(&child_uuid),
+            "the exempted child's own target is claimed"
+        );
+        assert!(
+            !scene.sit_claims.contains_key(&root_uuid),
+            "the flagged root's target stays free"
+        );
+    }
+
+    /// Q198a: the clicked part's own flag is the pin's first `||` operand
+    /// (3579), and it refuses on its own. Here the linkset walk returns false —
+    /// the unflagged root has a sit target, so 3643-3644 ends the walk — yet
+    /// the flagged child the viewer clicked still refuses. Without this case
+    /// an implementation that ports only the linkset half passes.
+    #[test]
+    fn the_clicked_parts_own_flag_refuses_when_the_linkset_walk_exempts() {
+        // Root: unflagged, with a sit target, so the walk ends at it. Child:
+        // flagged, which is the clicked part's own refusal.
+        let (mut scene, feed, agent, root_uuid, child_uuid) = scripted_sit_linkset(
+            (0x7198_0065, 0x7198_0066, 0x7198_0072, 7210),
+            (false, true),
+            (true, false),
+        );
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: child_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the refusal alert only");
+        let AvatarPacket::AgentAlert(text) = &packets[0] else {
+            panic!("expected the refusal alert, got {:?}", packets[0]);
+        };
+        assert_eq!(text, NO_SUITABLE_SURFACE);
+        assert!(scene.presences.get(&agent).unwrap().seat.is_none());
+        assert!(!scene.sit_claims.contains_key(&child_uuid));
+        assert!(
+            !scene.sit_claims.contains_key(&root_uuid),
+            "the exempting root's target stays free"
+        );
+    }
+
+    /// Q198a: a negative sit active range refuses silently
+    /// (`SendSitResponse`'s `range < 0` return, `ScenePresence.cs` 3489-3491):
+    /// no response, no seat, no claim.
+    #[test]
+    fn a_negative_sit_active_range_refuses_silently() {
+        let seat_uuid = Uuid::from_u128(0x7198_0004);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = -1.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7204);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "the negative range refuses without a reply"
+        );
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert!(avatar.seat.is_none());
+        assert!(!scene.sit_claims.contains_key(&seat_uuid));
+    }
+
+    /// Q198a: a positive sit active range keeps the sitter inside it
+    /// (`ScenePresence.cs` 3493-3497): a request from outside the range is
+    /// refused silently, and the same part answers once the sitter stands
+    /// inside it.
+    #[test]
+    fn a_positive_sit_active_range_keeps_the_sitter_inside() {
+        let seat_uuid = Uuid::from_u128(0x7198_0005);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 2.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7205);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([140.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        // Twelve metres out, the two-metre range refuses.
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "outside the range the sit is refused without a reply"
+        );
+        assert!(scene.presences.get(&agent).unwrap().seat.is_none());
+
+        // One metre out, the same part answers.
+        scene.presences.get_mut(&agent).unwrap().pose.position = [129.0, 128.0, 25.0];
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+        assert!(matches!(packets[0], AvatarPacket::SitResponse(_)));
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert_eq!(avatar.seat.as_ref().map(|seat| seat.part), Some(seat_uuid));
+        assert!(scene.sit_claims.contains_key(&seat_uuid));
+    }
+
+    /// Q198a: the engine branch's ten-metre check (`ScenePresence.cs` 3513,
+    /// the distance-squared against 100) refuses a sitter too far from the
+    /// seat, silently, before the height fallback (3516) runs.
+    #[test]
+    fn the_ten_metre_engine_check_refuses_a_distant_sitter() {
+        let seat_uuid = Uuid::from_u128(0x7198_0006);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        // No sit target: the engine branch, whose ten-metre check this pins.
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7206);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([140.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "beyond ten metres the engine sit is refused without a reply"
+        );
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert!(avatar.seat.is_none());
+        assert!(!scene.sit_claims.contains_key(&seat_uuid));
+    }
+
+    /// Q198a: a sitter already on one part who asks for another stands first
+    /// (`ScenePresence.cs` 3586-3598, the `StandUp()` at 3598): `clear_seat`
+    /// releases the first claim —
+    /// the map's only release on this path, the one D203 names — sends the
+    /// stand-up's corrected block (`StandUp` 3426), and the response seats the
+    /// avatar on the new part.
+    #[test]
+    fn a_sit_on_another_part_releases_the_first_claim() {
+        let first_uuid = Uuid::from_u128(0x7198_0007);
+        let second_uuid = Uuid::from_u128(0x7198_0008);
+        let seat_part = |uuid: Uuid, x: f32| {
+            let mut part = crate::xml::blank_part();
+            part.uuid = uuid;
+            part.group_position = [x, 128.0, 25.0];
+            part.shape.pcode = 9;
+            part.shape.scale = [1.0, 1.0, 1.0];
+            part.sit_target_position = [0.0, 0.0, 1.0];
+            part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+            part.sit_target_active = true;
+            part.sit_active_range = 0.0;
+            part
+        };
+        let groups = vec![
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seat_part(first_uuid, 128.0)],
+            },
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seat_part(second_uuid, 132.0)],
+            },
+        ];
+        let mut scene = object_scene(groups, crate::culling::settings(false, false, 5000.0, 32.0));
+        let agent = Uuid::from_u128(7207);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: first_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the first sit answers and seats");
+        assert!(scene.sit_claims.contains_key(&first_uuid));
+        assert!(!scene.sit_claims.contains_key(&second_uuid));
+
+        // The request on the other part stands first: the first claim is gone
+        // before the new seat is chosen, the stand-up's corrected block
+        // reaches the viewer before the response (`StandUp` 3426), and the new
+        // response names the new root.
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: second_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(
+            packets.len(),
+            3,
+            "the stand-up's corrected block, then the re-sit response and the seated block"
+        );
+        let AvatarPacket::Full(standing) = &packets[0] else {
+            panic!("expected the stand-up block, got {:?}", packets[0]);
+        };
+        assert_eq!(
+            standing.parent, 0,
+            "the re-sit's stand-up releases the first part's parent (StandUp 3426)"
+        );
+        let AvatarPacket::SitResponse(response) = &packets[1] else {
+            panic!("expected the re-sit response, got {:?}", packets[1]);
+        };
+        assert_eq!(response.sit_object.id, second_uuid);
+        assert!(
+            !scene.sit_claims.contains_key(&first_uuid),
+            "the re-sit released the first claim"
+        );
+        assert!(scene.sit_claims.contains_key(&second_uuid));
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert_eq!(
+            avatar.seat.as_ref().map(|seat| seat.part),
+            Some(second_uuid)
+        );
+        assert!(avatar.body.sits_on_object());
+    }
+
+    /// Q198a review round: a re-sit the range check refuses still sends the
+    /// stand-up's corrected block. The pin stands the sitter up inside
+    /// `HandleAgentRequestSit` (3597) — before `SendSitResponse` runs its
+    /// checks — and the pin's `StandUp` ends its sat-on-object branch with
+    /// `SendAvatarDataToAllAgents()` (3426), so a viewer never keeps the
+    /// seated block whose parent names the part the avatar no longer sits on.
+    /// Twelve metres from a two-metre range seat, the refusal (3493-3497)
+    /// answers after the stand-up already ran.
+    #[test]
+    fn a_refused_resit_still_sends_the_standing_block() {
+        let first_uuid = Uuid::from_u128(0x7198_0051);
+        let second_uuid = Uuid::from_u128(0x7198_0052);
+        let seat_part = |uuid: Uuid, x: f32, range: f32| {
+            let mut part = crate::xml::blank_part();
+            part.uuid = uuid;
+            part.group_position = [x, 128.0, 25.0];
+            part.shape.pcode = 9;
+            part.shape.scale = [1.0, 1.0, 1.0];
+            part.sit_target_position = [0.0, 0.0, 1.0];
+            part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+            part.sit_target_active = true;
+            part.sit_active_range = range;
+            part
+        };
+        let groups = vec![
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seat_part(first_uuid, 128.0, 0.0)],
+            },
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seat_part(second_uuid, 140.0, 2.0)],
+            },
+        ];
+        let mut scene = object_scene(groups, crate::culling::settings(false, false, 5000.0, 32.0));
+        let agent = Uuid::from_u128(7241);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        // The first sit: the zero range skips the distance check.
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: first_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the first sit answers and seats");
+        assert!(scene.sit_claims.contains_key(&first_uuid));
+
+        // The re-sit onto the two-metre seat twelve metres away: the range
+        // check refuses, and the stand-up already ran.
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: second_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let fulls: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fulls.len(),
+            1,
+            "the stand-up's corrected block only, the refusal is silent, got {:?}",
+            packets
+        );
+        assert_eq!(
+            fulls[0].parent, 0,
+            "the refused re-sit releases the first part's parent"
+        );
+        let world = scene.presences[&agent].pose.position;
+        for (value, expected) in fulls[0].position.iter().zip(world) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the stand-up block carries the world position {value}, expected {expected}"
+            );
+        }
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert!(avatar.seat.is_none(), "the refused re-sit leaves no seat");
+        assert!(!avatar.body.is_sitting(), "the sitter stands up");
+        assert!(
+            !scene.sit_claims.contains_key(&first_uuid),
+            "the refused re-sit released the first claim"
+        );
+        assert!(!scene.sit_claims.contains_key(&second_uuid));
+    }
+
+    /// Q198a review round: a teleport stands an object sitter up through the
+    /// helper, as the pin's `TeleportWithMomentum` does (`StandUp(false)`,
+    /// `ScenePresence.cs` 1877-1878): the seat reference and the claim leave
+    /// with the stand-up, and the corrected block — parent 0, the position the
+    /// sitter stood up at — reaches every open viewer before the landing
+    /// position, as the pin's `StandUp` broadcast (3426) does. A bare
+    /// `Body::stand_up` would clear only the body's flags and leave `full_of`
+    /// the dead parent and the group-relative offset while the claim still
+    /// bound the part.
+    #[test]
+    fn a_teleport_of_an_object_sitter_releases_the_seat_and_claim() {
+        let seat_uuid = Uuid::from_u128(0x7198_0053);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7242);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the sit answers and seats");
+        assert!(scene.sit_claims.contains_key(&seat_uuid));
+
+        // The teleport: the sitter stands up first, at the seat's world
+        // position, and the landing follows.
+        let stood_at = scene.presences[&agent].pose.position;
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::Teleport {
+                agent,
+                request: local([200.0, 200.0, 200.0], [1.0, 0.0, 0.0]),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let teleported = stored.blocking_wait().unwrap();
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert!(avatar.seat.is_none(), "the teleport released the seat");
+        assert!(
+            !avatar.body.is_sitting(),
+            "the teleport stood the sitter up"
+        );
+        assert!(
+            !scene.sit_claims.contains_key(&seat_uuid),
+            "the teleport released the claim"
+        );
+        for (value, expected) in teleported.pose.position.iter().zip([200.0, 200.0, 200.0]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the teleport lands at {value}, expected {expected}"
+            );
+        }
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let fulls: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fulls.len(),
+            1,
+            "the stand-up's corrected block only, got {:?}",
+            packets
+        );
+        assert_eq!(
+            fulls[0].parent, 0,
+            "the teleport stand-up releases the parent"
+        );
+        for (value, expected) in fulls[0].position.iter().zip(stood_at) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the corrected block carries the stood-up position {value}, not the landing, expected {expected}"
+            );
+        }
+    }
+
+    /// Q198a review round: the STAND_UP control on an object sitter runs the
+    /// pin's full `StandUp` (`HandleAgentUpdate` 2831-2843): the seat
+    /// reference and the claim leave, and the corrected block — parent 0 —
+    /// reaches every open viewer. The body's own CONTROL_STAND_UP branch
+    /// clears only the body's flags; the frame reconciles the seat state after
+    /// `apply`, whose gates decide whether the branch ran at all.
+    #[test]
+    fn a_stand_up_control_on_an_object_sitter_releases_the_seat_and_claim() {
+        let seat_uuid = Uuid::from_u128(0x7198_0054);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7243);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the sit answers and seats");
+        assert!(scene.sit_claims.contains_key(&seat_uuid));
+
+        // The stand-up control.
+        apply(
+            Inbound::Agent {
+                agent,
+                update: walking_update(2_000, 1, crate::motion::CONTROL_STAND_UP),
+            },
+            &mut scene,
+        );
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert!(!avatar.body.is_sitting(), "the control stood the sitter up");
+        assert!(avatar.seat.is_none(), "the control released the seat");
+        assert!(
+            !scene.sit_claims.contains_key(&seat_uuid),
+            "the control released the claim"
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let fulls: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fulls.len(),
+            1,
+            "the stand-up's corrected block only, got {:?}",
+            packets
+        );
+        assert_eq!(
+            fulls[0].parent, 0,
+            "the control stand-up releases the parent"
+        );
+    }
+
+    /// Q198a: a claim whose owner departed does not bind the next sitter. The
+    /// pin releases the sit-target owner with the departure (`Scene.cs`
+    /// 4060-4062 stands a seated avatar up, `ScenePresence.cs` 3420-3423 and
+    /// `SceneObjectPart.cs` 5896-5897 release the part), so the explicit-sit
+    /// read at `ScenePresence.cs` 3503 never sees a departed owner. Ferroan
+    /// evicts the claim with the presence on this path, and
+    /// [`Scene::sit_claim_active`] still reads a departed owner as free for
+    /// any path that leaves one behind: the next sitter takes the explicit
+    /// branch — the response names the part's sit target, not the requested
+    /// offset — and the claim is the new owner's.
+    #[test]
+    fn a_departed_sitters_claim_does_not_bind_the_next_sitter() {
+        let seat_uuid = Uuid::from_u128(0x7198_000e);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let first = Uuid::from_u128(7215);
+        let second = Uuid::from_u128(7216);
+        let first_feed = open_stored_viewer(&mut scene, first);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent: first,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = first_feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent: first,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = first_feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the first sit answers and seats");
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the first sit response, got {:?}", packets[0]);
+        };
+        for (value, expected) in response
+            .sit_transform
+            .sit_position
+            .to_array()
+            .iter()
+            .zip([0.0, 0.0, 1.0])
+        {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the free target seats on the sit target, {value}, expected {expected}"
+            );
+        }
+        assert_eq!(scene.sit_claims.get(&seat_uuid), Some(&first));
+
+        // The departure: the pin's `RemoveClient` path. The claim goes with
+        // the presence, as the pin's release does (D203).
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Remove {
+                agent: first,
+                owner: None,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert!(!scene.presences.contains_key(&first));
+        assert!(
+            !scene.sit_claims.contains_key(&seat_uuid),
+            "the departure evicts the claim with the presence (D203)"
+        );
+
+        // The next sitter takes the explicit branch: the response names the
+        // part's sit target. A stale claim would divert to the engine branch,
+        // whose response keeps the requested offset [0, 0, 0].
+        let second_feed = open_stored_viewer(&mut scene, second);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent: second,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = second_feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent: second,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = second_feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the second sit answers and seats");
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the second sit response, got {:?}", packets[0]);
+        };
+        for (value, expected) in response
+            .sit_transform
+            .sit_position
+            .to_array()
+            .iter()
+            .zip([0.0, 0.0, 1.0])
+        {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the departed claim must not divert the explicit branch, {value}, expected {expected}"
+            );
+        }
+        assert_eq!(
+            scene.sit_claims.get(&seat_uuid),
+            Some(&second),
+            "the seat is claimed by the sitter who holds it"
+        );
+        let avatar = scene.presences.get(&second).unwrap();
+        assert_eq!(avatar.seat.as_ref().map(|seat| seat.part), Some(seat_uuid));
+    }
+
+    /// Q198a: the read side treats a claim whose owner is not a presence as
+    /// free. The departure path evicts the claim with the presence
+    /// (`Request::Remove`), so a stale entry can only come from a path that
+    /// removes a presence without evicting — the NPC removal does not, and an
+    /// NPC cannot sit today (Q479's scripted sit would carry the same
+    /// eviction). [`Scene::sit_claim_active`] keeps such an entry from
+    /// diverting the next sitter, as the pin's live-owner read at
+    /// `ScenePresence.cs` 3503 never sees a departed owner.
+    #[test]
+    fn a_stale_claim_whose_owner_is_gone_reads_as_free() {
+        let seat_uuid = Uuid::from_u128(0x7198_0010);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7218);
+        let ghost = Uuid::from_u128(7219);
+        // A claim whose owner is not a presence, as a non-evicting removal
+        // path would leave it.
+        scene.sit_claims.insert(seat_uuid, ghost);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the sit answers and seats");
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the sit response, got {:?}", packets[0]);
+        };
+        for (value, expected) in response
+            .sit_transform
+            .sit_position
+            .to_array()
+            .iter()
+            .zip([0.0, 0.0, 1.0])
+        {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the stale claim must not divert the explicit branch, {value}, expected {expected}"
+            );
+        }
+        assert_eq!(
+            scene.sit_claims.get(&seat_uuid),
+            Some(&agent),
+            "the seat is claimed by the sitter who holds it"
+        );
+        assert!(scene.presences.get(&agent).unwrap().body.sits_on_object());
+    }
+
+    /// Q198a: a request on the part the avatar already sits on is the pin's
+    /// no-op (`ScenePresence.cs` 3588-3589): nothing goes out and the seat is
+    /// untouched.
+    #[test]
+    fn a_request_on_the_seated_part_changes_nothing() {
+        let seat_uuid = Uuid::from_u128(0x7198_0009);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7208);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the first sit answers and seats");
+        let seated = scene
+            .presences
+            .get(&agent)
+            .unwrap()
+            .seat
+            .as_ref()
+            .map(|seat| seat.part);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "the same part again sends nothing"
+        );
+        assert_eq!(
+            scene
+                .presences
+                .get(&agent)
+                .unwrap()
+                .seat
+                .as_ref()
+                .map(|seat| seat.part),
+            seated
+        );
+        assert!(scene.sit_claims.contains_key(&seat_uuid));
+    }
+
+    /// Q198a: a ground sitter who requests an object seat stands first
+    /// (`ScenePresence.cs` 3601-3602, `else if (SitGround) StandUp()`): the
+    /// `CONTROL_SIT_ON_GROUND`
+    /// state (`motion.rs` 675-682) is released by `clear_seat` and the object
+    /// seat takes over. The stand pose itself is Q199; this pins that the
+    /// ground state does not survive the request.
+    #[test]
+    fn a_ground_sitter_requesting_an_object_seat_stands_first() {
+        let seat_uuid = Uuid::from_u128(0x7198_000a);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7209);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        apply(
+            Inbound::Agent {
+                agent,
+                update: walking_update(1_000, 1, crate::motion::CONTROL_SIT_ON_GROUND),
+            },
+            &mut scene,
+        );
+        let _ = feed.take_avatar_packets(usize::MAX);
+        assert!(
+            scene.presences.get(&agent).unwrap().body.view().sit_ground,
+            "the ground sit holds before the request"
+        );
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+        let avatar = scene.presences.get(&agent).unwrap();
+        assert!(avatar.body.sits_on_object());
+        assert!(
+            !avatar.body.view().sit_ground,
+            "clear_seat released the ground sit (StandUp, 3601-3602)"
+        );
+        assert_eq!(avatar.seat.as_ref().map(|seat| seat.part), Some(seat_uuid));
+        assert!(scene.sit_claims.contains_key(&seat_uuid));
+    }
+
+    /// Q198a: the seated block reaches every open viewer, not only the
+    /// sitter. `SendAvatarDataToAllAgents` (4455-4472) walks every presence
+    /// and sends each a full update; `send_avatar_data_to_all` takes its
+    /// recipients from the open circuits, the sitter's own included. A second
+    /// open viewer receives the same seated `Full` block.
+    #[test]
+    fn the_seated_block_reaches_every_open_viewer() {
+        let seat_uuid = Uuid::from_u128(0x7198_000b);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let sitter = Uuid::from_u128(7211);
+        let observer = Uuid::from_u128(7212);
+        let sitter_feed = open_stored_viewer(&mut scene, sitter);
+        let observer_feed = open_stored_viewer(&mut scene, observer);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent: sitter,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        // The arrival's packets are not this test's subject.
+        let _ = sitter_feed.take_avatar_packets(usize::MAX);
+        let _ = observer_feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent: sitter,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let mine = sitter_feed.take_avatar_packets(usize::MAX);
+        assert_eq!(mine.len(), 2, "the response and the seated block");
+        let theirs = observer_feed.take_avatar_packets(usize::MAX);
+        assert_eq!(
+            theirs.len(),
+            1,
+            "the observer receives the seated block too"
+        );
+        let AvatarPacket::Full(full) = &theirs[0] else {
+            panic!("expected the seated block, got {:?}", theirs[0]);
+        };
+        let root_local = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        assert_eq!(full.parent, root_local);
+        for (value, expected) in full.position.iter().zip([0.0, 0.0, 1.35]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "seat offset {value}, expected {expected}"
+            );
+        }
+    }
+
+    /// Q198a: the seated block keeps the tilted seat rotation. The
+    /// `CreateAvatarUpdateBlock` rotation keeps X and Y only while the avatar
+    /// flies or sits on an object (7438 and 7511), and `block_rotation`
+    /// zeroes them for a standing avatar; a 90° pitch sit target makes the
+    /// seated block's X term visible, so the keep-term is the difference
+    /// between the target's tilt and a yaw-only block.
+    #[test]
+    fn the_seated_block_keeps_the_tilted_seat_rotation() {
+        let seat_uuid = Uuid::from_u128(0x7198_000f);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        // 90° pitch: X survives the block only while the seat holds it.
+        part.sit_target_rotation = [
+            std::f32::consts::FRAC_1_SQRT_2,
+            0.0,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7217);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+        let AvatarPacket::Full(full) = &packets[1] else {
+            panic!("expected the seated block, got {:?}", packets[1]);
+        };
+        for (value, expected) in full.rotation.iter().zip([
+            std::f32::consts::FRAC_1_SQRT_2,
+            0.0,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the seated block keeps the seat tilt, {value}, expected {expected}"
+            );
+        }
+        assert!(scene.presences.get(&agent).unwrap().body.sits_on_object());
+    }
+
+    /// Q198a: a refused sit reaches nobody else. The scripted-sit-only
+    /// refusal answers the asker with the alert and returns (3579-3583); the
+    /// broadcast never runs, so the other open viewers stay empty.
+    #[test]
+    fn a_refused_sit_sends_nothing_to_the_other_viewers() {
+        let seat_uuid = Uuid::from_u128(0x7198_000d);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        part.scripted_sit_only = true;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let sitter = Uuid::from_u128(7213);
+        let observer = Uuid::from_u128(7214);
+        let sitter_feed = open_stored_viewer(&mut scene, sitter);
+        let observer_feed = open_stored_viewer(&mut scene, observer);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent: sitter,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = sitter_feed.take_avatar_packets(usize::MAX);
+        let _ = observer_feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent: sitter,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let mine = sitter_feed.take_avatar_packets(usize::MAX);
+        assert_eq!(mine.len(), 1, "the refusal alert only");
+        assert!(matches!(mine[0], AvatarPacket::AgentAlert(_)));
+        assert!(
+            observer_feed.take_avatar_packets(usize::MAX).is_empty(),
+            "a refused sit reaches no other viewer"
+        );
+        assert!(
+            scene.presences.get(&sitter).unwrap().seat.is_none(),
+            "the refusal seats nothing"
+        );
+    }
+
+    /// Q198a: the engine seat against the captured sit exchange.
+    /// `fixtures/seated-cross/rider-home.cap` keeps the real wire bytes of the
+    /// seated-crossing run (Pin9 BasicPhysics,
+    /// `fixtures/seated-cross/README.md`): the rider's `AgentRequestSit` on
+    /// the seeded linkset root — which carries no sit target —, the
+    /// `AvatarSitResponse` C# answered it with, and the rider's `AgentSit`.
+    /// This drives the capture's own request through the real frame path over
+    /// the root part the capture describes (the README's home group position,
+    /// identity rotation, zero camera offsets, no mouselook flag, no sit
+    /// target) and compares the response Ferroan composes with the response
+    /// C# wrote, field by field. The engine fallback then seats the avatar at
+    /// the fallback point plus `m_sitAvatarHeight` (3500-3501, 3516): half
+    /// the Z of the avatar box, 1.05 for the default 1.9 avatar the look
+    /// carries — not the 2.0 field default (370) the pin's made actor never
+    /// kept.
+    #[test]
+    fn an_engine_seat_matches_the_captured_sit_exchange() {
+        use ferroan_protocol::msgs::{AgentRequestSit, AvatarSitResponse};
+        use ferroan_protocol::{Msg, parse_packet};
+
+        let capture = ferroan_capture::read_capture(include_bytes!(
+            "../../../fixtures/seated-cross/rider-home.cap"
+        ))
+        .unwrap();
+        let request_record = capture
+            .iter()
+            .find(|r| {
+                r.kind == ferroan_capture::Kind::UdpIn
+                    && parse_packet(&r.bytes).is_ok_and(|p| p.id == AgentRequestSit::ID)
+            })
+            .expect("the capture keeps the rider's AgentRequestSit");
+        let response_record = capture
+            .iter()
+            .find(|r| {
+                r.kind == ferroan_capture::Kind::UdpOut
+                    && parse_packet(&r.bytes).is_ok_and(|p| p.id == AvatarSitResponse::ID)
+            })
+            .expect("the capture keeps C#'s AvatarSitResponse");
+        let request = parse_packet(&request_record.bytes)
+            .unwrap()
+            .decode::<AgentRequestSit>()
+            .unwrap();
+        let captured = parse_packet(&response_record.bytes)
+            .unwrap()
+            .decode::<AvatarSitResponse>()
+            .unwrap();
+        // The rider clicked the linkset root, and `SendSitResponse` names
+        // `part.ParentGroup.UUID` (3557): the request's target and the
+        // response's seated object are the same uuid in the capture.
+        assert_eq!(request.target_object.target_id, captured.sit_object.id);
+
+        let root_uuid = request.target_object.target_id;
+        let mut part = crate::xml::blank_part();
+        part.uuid = root_uuid;
+        part.group_position = [130.0, 128.0, 27.94];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7198_0003);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([130.0, 128.0, 27.94]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let root_local = scene.objects.root_of_uuid(root_uuid).unwrap();
+        // The arrival's packets are not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: request.target_object.target_id,
+                offset: request.target_object.offset.to_array(),
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+
+        // The response C# wrote, field by field: the linkset root as the
+        // seated object, autopilot, the requested offset kept (the engine
+        // branch never takes a sit target, 3503-3507), the root's rotation
+        // composed with the identity orientation (3555, 3604), and the
+        // part's camera offsets and mouselook flag (3530-3533).
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the sit response, got {:?}", packets[0]);
+        };
+        assert_eq!(response.sit_object.id, captured.sit_object.id);
+        let (mine, theirs) = (&response.sit_transform, &captured.sit_transform);
+        assert_eq!(mine.auto_pilot, theirs.auto_pilot);
+        assert_eq!(mine.force_mouselook, theirs.force_mouselook);
+        assert_eq!(mine.sit_position.to_array(), theirs.sit_position.to_array());
+        assert_eq!(mine.sit_rotation.to_array(), theirs.sit_rotation.to_array());
+        assert_eq!(
+            mine.camera_eye_offset.to_array(),
+            theirs.camera_eye_offset.to_array()
+        );
+        assert_eq!(
+            mine.camera_at_offset.to_array(),
+            theirs.camera_at_offset.to_array()
+        );
+
+        // The engine fallback's seat (3516): the fallback point plus
+        // m_sitAvatarHeight. The look carries the default 1.9 height, whose
+        // box is 1.9 + 0.2 = 2.1, so the avatar sits 1.05 up — the
+        // group-relative block position and the world pose alike. The 2.0
+        // field default would put the pose at 29.94 instead of 28.99. The
+        // offset is a subtraction of the group position in f32, so it is
+        // compared with a tolerance.
+        let AvatarPacket::Full(full) = &packets[1] else {
+            panic!("expected the seated block, got {:?}", packets[1]);
+        };
+        assert_eq!(full.parent, root_local);
+        for (value, expected) in full.position.iter().zip([0.0, 0.0, 1.05]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "block position {value}, expected {expected}"
+            );
+        }
+        let avatar = scene.presences.get(&agent).unwrap();
+        let Some(seat) = &avatar.seat else {
+            panic!("the avatar is seated");
+        };
+        assert_eq!(seat.part, root_uuid);
+        assert_eq!(seat.root_local, root_local);
+        for (value, expected) in seat.offset.iter().zip([0.0, 0.0, 1.05]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "seat offset {value}, expected {expected}"
+            );
+        }
+        for (value, expected) in avatar.pose.position.iter().zip([130.0, 128.0, 28.99]) {
+            assert!(
+                (value - expected).abs() < 1.0e-3,
+                "world position {value}, expected {expected}"
+            );
+        }
+
+        // The rider's `AgentSit` confirms a seat that already ran: `IsSitting`
+        // (3800) holds, so nothing more goes out.
+        apply(Inbound::AgentSit { agent }, &mut scene);
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "the confirmation after the seat sends nothing"
+        );
+    }
+
+    /// Q198a: the engine seat on a rotated root tracks the position the
+    /// pin's seated getter derives. The pin's `HandleAgentSit` engine branch
+    /// keeps the group-relative offset (`m_pos -= part.GroupPosition`,
+    /// 3919-3920), and its seated `AbsolutePosition` getter (786-822) returns
+    /// the root's position plus that offset turned by the root's world
+    /// rotation, so the tracked world position is the turned offset — not
+    /// the raw fallback point `SendSitResponse` composed (3492, 3516). A
+    /// 90° yaw root with a 1 m east click offset tracks 1 m north; the
+    /// identity-rotation capture cannot tell the two apart, the identity
+    /// turn leaving both unchanged.
+    #[test]
+    fn the_engine_seat_on_a_rotated_root_tracks_the_derived_position() {
+        let seat_uuid = Uuid::from_u128(0x7198_0011);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        // 90° yaw: the tracked position turns the group-relative offset.
+        part.rotation = [
+            0.0,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ];
+        // No sit target: the engine branch's seat, and range 0 keeps the
+        // sitter inside (the ten-metre check still applies).
+        part.sit_target_active = false;
+        part.sit_active_range = 0.0;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(7220);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        // The one-metre east click offset on the 90° yaw root.
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [1.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the sit response, got {:?}", packets[0]);
+        };
+        // The engine branch keeps the offset the viewer asked for.
+        for (value, expected) in response
+            .sit_transform
+            .sit_position
+            .to_array()
+            .iter()
+            .zip([1.0, 0.0, 0.0])
+        {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the engine branch keeps the requested offset, {value}, expected {expected}"
+            );
+        }
+        // The tracked world position is the derived one: the group position
+        // plus the group-relative offset — [1, 0, 1.05], the stored look's
+        // 1.05 box height — turned by the root's 90° yaw, so one metre east
+        // tracks one metre north at [128, 129, 26.05]. The raw fallback
+        // point would be [129, 128, 26.05].
+        let avatar = scene.presences.get(&agent).unwrap();
+        for (value, expected) in avatar.pose.position.iter().zip([128.0, 129.0, 26.05]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the seated getter derives the tracked position, {value}, expected {expected}"
+            );
+        }
+        // The seated block carries the group-relative offset, unturned.
+        let AvatarPacket::Full(full) = &packets[1] else {
+            panic!("expected the seated block, got {:?}", packets[1]);
+        };
+        for (value, expected) in full.position.iter().zip([1.0, 0.0, 1.05]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the block carries the group-relative offset, {value}, expected {expected}"
+            );
+        }
+    }
+
     /// Q615: the pay price answer rides the frame queue. `requestPayPrice`
     /// (667–680) answers a `RequestPayPrice` with the root part's pay price:
     /// the default five −2s, a priced part's values, or a child part's
@@ -20017,6 +25304,1388 @@ mod tests {
         }
     }
 
+    /// The oracle's Q631 session fixture, one row per scenario block.
+    fn session_fixture() -> HashMap<String, HashMap<String, String>> {
+        let table = include_str!("../../../fixtures/npc/session.txt");
+        let mut rows: HashMap<String, HashMap<String, String>> = HashMap::new();
+        let mut block: Option<String> = None;
+        for line in table.lines() {
+            if let Some(name) = line.strip_prefix("scenario ") {
+                block = Some(name.to_owned());
+                rows.entry(name.to_owned()).or_default();
+                continue;
+            }
+            let Some(name) = block.as_deref() else {
+                continue;
+            };
+            let Some((key, value)) = line.split_once(' ') else {
+                continue;
+            };
+            rows.get_mut(name)
+                .unwrap()
+                .insert(key.to_owned(), value.to_owned());
+        }
+        for required in [
+            "outfit-key",
+            "create-bot-door",
+            "create-osnpc-door-flags",
+            "create-osnpc-door-unowned",
+            "create-outfit-used",
+            "create-outfit-empty-and-missing",
+            "create-outfit-other-owner",
+            "create-child-owner-service",
+            "create-child-owner-no-service",
+            "create-owner-absent",
+            "create-no-scene",
+            "create-no-npc-module",
+            "create-at-cap",
+            "create-two-bots",
+            "remove-owner",
+            "remove-other-caller",
+            "remove-self",
+            "remove-zero-caller",
+            "remove-unknown",
+            "remove-npc-not-a-bot",
+            "remove-after-npc-door",
+        ] {
+            assert!(rows.contains_key(required), "the fixture lost {required}");
+        }
+        rows
+    }
+
+    /// The frame door of `BotManager.CreateBot` (423–431, 434–446).
+    fn create_bot(scene: &mut Scene, input: crate::bot::BotCreate) -> Option<Uuid> {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::CreateBot { input, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    /// The frame door of `BotManager.RemoveBot` (558–574).
+    fn remove_bot(scene: &mut Scene, bot: Uuid, caller: Uuid) -> bool {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::RemoveBot { bot, caller, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    /// The session's record for one bot (`IsBot` 576–580, `GetBotOwner`
+    /// 590–594).
+    fn bot_state(scene: &mut Scene, bot: Uuid) -> Option<crate::bot::BotRecord> {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::BotState { bot, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    /// The reverse map's names for one owner (`GetBotOutfitsByOwner`
+    /// 1693–1702), sorted.
+    fn bot_outfit_names(scene: &mut Scene, owner: Uuid) -> Vec<String> {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::BotOutfits { owner, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    /// The resolved `[NPC]` section, installed before the doors run.
+    fn install_npc_config(scene: &mut Scene, config: crate::npc::NpcModuleConfig) {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::NpcConfig { config, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        done.blocking_wait().unwrap();
+    }
+
+    /// `MakeChildAgent` (`Scene.cs`): the presence stays, the actor goes.
+    fn demote(scene: &mut Scene, agent: Uuid) {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::MakeChild { agent, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        done.blocking_wait().unwrap();
+    }
+
+    /// A root owner presence with a marked look, seated the way the fixture's
+    /// scenarios seat one.
+    fn seat_owner(scene: &mut Scene, agent: Uuid, marker: u8) {
+        open_viewer(scene, agent, true);
+        seat_viewer_root(scene, agent, [128.0, 128.0, 25.0]);
+        let look = Arc::new(AvatarLook {
+            first_name: "Owner".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![marker],
+            texture: Vec::new(),
+            height: 1.8,
+            hover: 0.0,
+        });
+        scene.viewers.get_mut(&agent).unwrap().link.look = look;
+    }
+
+    /// The marker of the look a bot's seat carries, read back as the fixture's
+    /// tag so the two are compared as the same word. An empty marker is the
+    /// fixture's `<untagged>`, the appearance Ferroan's zeroed stand-in carries
+    /// for the pin's 525–526 fallback.
+    fn seat_tag(scene: &mut Scene, bot: Uuid) -> String {
+        let avatar = scene.presences.get(&bot).expect("the seat");
+        let seat = avatar.npc.as_ref().expect("the NPC seat");
+        match seat.look.visual_params.as_slice() {
+            [1] => "owner-look".to_owned(),
+            [2] => "winter-look".to_owned(),
+            [3] => "spring-look".to_owned(),
+            [4] => "first-look".to_owned(),
+            [5] => "second-look".to_owned(),
+            [] => "<untagged>".to_owned(),
+            other => panic!("the seat's look carries the untagged marker {other:?}"),
+        }
+    }
+
+    /// A marked appearance for the outfit store, the fixture's tag as the bytes.
+    fn marked(marker: u8) -> crate::npc::NpcAppearance {
+        crate::npc::NpcAppearance {
+            visual_params: vec![marker],
+            texture: Vec::new(),
+            height: 1.8,
+            hover: 0.0,
+        }
+    }
+
+    /// A `BotCreate` with the fixture's shape: the `bot*` door unless
+    /// `bot_door` says otherwise.
+    fn bot_input(owner: Uuid, script: Uuid, outfit: &str, bot_door: bool) -> crate::bot::BotCreate {
+        crate::bot::BotCreate {
+            first_name: "Probe".to_owned(),
+            last_name: "Bot".to_owned(),
+            position: [128.0, 128.0, 25.0],
+            outfit_name: outfit.to_owned(),
+            script_item: script,
+            owner,
+            owned: true,
+            sense_as_agent: true,
+            bot_door,
+        }
+    }
+
+    /// Q631: the oracle's bot-session scenarios through the frame's doors.
+    ///
+    /// Two of the fixture's twenty-one scenarios are not reproduced here and are
+    /// named in [docs/found/Q631.md](../../../docs/found/Q631.md):
+    /// `create-child-owner-service` needs an avatar-service door Ferroan does
+    /// not hold, and `create-no-scene` needs a manager holding no region, which
+    /// one frame per region cannot be. Both stay in `session_fixture`'s required
+    /// list, so the fixture cannot lose a scenario the row's claims name.
+    ///
+    /// Ten keys of the nineteen that run are the pin's alone, and each is
+    /// skipped where it sits with the reason:
+    ///
+    /// * `reason` (the three refusals) — the pin's `out string reason` (442,
+    ///   438, 537). Ferroan's door answers `None` beside the state it left and
+    ///   the bound it reported under `bot.create`, and the three strings are the
+    ///   pin's own wording, which no Ferroan channel carries until P4.G26's
+    ///   `bot*` bodies land.
+    /// * `circuits` (`create-at-cap`) — the doubled scene's circuit count, the
+    ///   owner's included, which is not Ferroan's NPC-record count. The
+    ///   refusal's counterpart is the empty record map, asserted under its own
+    ///   name beside the untouched seat.
+    /// * `record_scene_is_the_region` (the two creates) — `BotData.BotScene`
+    ///   (66) is the frame itself and Ferroan's record carries no scene field;
+    ///   the finding is in docs/found/Q631.md.
+    /// * `persistence_notified`,
+    ///   `persistence_notified_this_bot` and
+    ///   `persistence_notified_after_zero_caller_remove` — the doubled
+    ///   `BotPersistenceManager`'s counter (157, 218, 573); P5.45a builds the
+    ///   manager this row's session will notify. The last two of those keys are
+    ///   recorded as 0 by `remove-after-npc-door`, which is what a refused
+    ///   remove leaves, but Ferroan has no persistence call to compare yet.
+    /// * `velocity_zeroed`, `velocity_untouched` and `reset_move_calls` —
+    ///   `StopAllMovement`'s `StopMoveToTarget` (`NPCModule.cs` 274–292), which
+    ///   is P5.42's move door and has no Ferroan counterpart yet.
+    /// * `kill_calls` — Q628's `DeleteNPC` close, which
+    ///   `delete_verdicts_match_the_create_oracle` already compares.
+    #[test]
+    fn session_verdicts_match_the_session_oracle() {
+        let rows = session_fixture();
+        let flag = |scenario: &str, key: &str| fixture_flag(&rows, scenario, key);
+        let text = |scenario: &str, key: &str| fixture_text(&rows, scenario, key);
+        let number = |scenario: &str, key: &str| fixture_number(&rows, scenario, key);
+
+        // `OutfitKey` (323–327): the six literals the pinned `Utils.MD5String`
+        // and `UUID.Parse` answer, and the seven relations that tell the
+        // derivation apart from one that drops the owner, drops the name, skips
+        // the fold, hashes ASCII, expands U+0130 or applies the final sigma.
+        {
+            let s = "outfit-key";
+            let owner = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+            let other = Uuid::parse_str("22222222-3333-4444-5555-666666666666").unwrap();
+            let accented = Uuid::parse_str("abcdefab-cdef-abcd-efef-0123456789ab").unwrap();
+            let summer = crate::bot::outfit_key(owner, "summer");
+            assert_eq!(text(s, "key_summer"), summer.to_string(), "{s}: key_summer");
+            assert_eq!(
+                text(s, "key_upper"),
+                crate::bot::outfit_key(owner, "SUMMER").to_string(),
+                "{s}: key_upper"
+            );
+            assert_eq!(
+                text(s, "key_nil_owner"),
+                crate::bot::outfit_key(Uuid::nil(), "").to_string(),
+                "{s}: key_nil_owner"
+            );
+            assert_eq!(
+                text(s, "key_accent"),
+                crate::bot::outfit_key(accented, "café").to_string(),
+                "{s}: key_accent"
+            );
+            // The two characters that part the pin's `ToLowerInvariant` (326) from
+            // Rust's full special casing: U+0130, and a final-position U+03A3.
+            // The fixture holds the pin's answers, so these two are the ones that
+            // go red if `outfit_key` folds with `str::to_lowercase`.
+            assert_eq!(
+                text(s, "key_dotted_i"),
+                crate::bot::outfit_key(owner, "\u{130}").to_string(),
+                "{s}: key_dotted_i"
+            );
+            assert_eq!(
+                text(s, "key_final_sigma"),
+                crate::bot::outfit_key(owner, "\u{391}\u{3A3}").to_string(),
+                "{s}: key_final_sigma"
+            );
+            assert_eq!(
+                flag(s, "fold_is_case_insensitive"),
+                summer == crate::bot::outfit_key(owner, "SUMMER"),
+                "{s}: fold_is_case_insensitive"
+            );
+            assert_eq!(
+                flag(s, "owner_is_in_the_key"),
+                summer != crate::bot::outfit_key(other, "summer"),
+                "{s}: owner_is_in_the_key"
+            );
+            assert_eq!(
+                flag(s, "name_is_in_the_key"),
+                summer != crate::bot::outfit_key(owner, "winter"),
+                "{s}: name_is_in_the_key"
+            );
+            assert_eq!(
+                flag(s, "stable"),
+                summer == crate::bot::outfit_key(owner, "summer"),
+                "{s}: stable"
+            );
+            assert_eq!(
+                flag(s, "accent_is_not_ascii"),
+                crate::bot::outfit_key(accented, "café")
+                    != crate::bot::outfit_key(accented, "cafe"),
+                "{s}: accent_is_not_ascii"
+            );
+            // The pin applies no context to either character, which is what the
+            // two relations below record: U+0130 does not fold to `i`, and a
+            // word-final capital sigma folds like any other rather than to the
+            // final sigma `str::to_lowercase` answers there.
+            assert_eq!(
+                flag(s, "dotted_i_is_not_folded_to_i"),
+                crate::bot::outfit_key(owner, "\u{130}") != crate::bot::outfit_key(owner, "i"),
+                "{s}: dotted_i_is_not_folded_to_i"
+            );
+            assert_eq!(
+                flag(s, "sigma_is_not_contextual"),
+                crate::bot::outfit_key(owner, "\u{391}\u{3A3}")
+                    == crate::bot::outfit_key(owner, "\u{3b1}\u{3c3}")
+                    && crate::bot::outfit_key(owner, "\u{391}\u{3A3}")
+                        != crate::bot::outfit_key(owner, "\u{3b1}\u{3c2}"),
+                "{s}: sigma_is_not_contextual"
+            );
+        }
+
+        // The `bot*` door onto `CreateBotIn` (486–556): the seat, the record and
+        // the registration the creating script gets.
+        {
+            let s = "create-bot-door";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63101);
+            let script = Uuid::from_u128(63102);
+            seat_owner(&mut scene, owner, 1);
+            let returned = create_bot(&mut scene, bot_input(owner, script, "", true));
+            assert_eq!(
+                flag(s, "reason_null"),
+                returned.is_some(),
+                "{s}: reason_null"
+            );
+            assert_eq!(
+                flag(s, "returned_nonzero"),
+                returned.is_some_and(|id| id != Uuid::nil()),
+                "{s}: returned_nonzero"
+            );
+            let bot = returned.expect("the create");
+            assert_eq!(
+                flag(s, "npc_seated"),
+                scene.presences.contains_key(&bot),
+                "{s}: npc_seated"
+            );
+            assert_eq!(
+                flag(s, "npc_root"),
+                !scene.presences[&bot].body.is_child(),
+                "{s}: npc_root"
+            );
+            assert_eq!(
+                flag(s, "npc_is_npc"),
+                scene.presences[&bot].presence == crate::npc::PresenceType::Npc,
+                "{s}: npc_is_npc"
+            );
+            let record = bot_state(&mut scene, bot).expect("the record");
+            assert_eq!(
+                flag(s, "is_bot"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: is_bot"
+            );
+            assert_eq!(
+                flag(s, "record_present"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: record_present"
+            );
+            assert_eq!(
+                flag(s, "record_bot_id_matches"),
+                record.bot_id == bot,
+                "{s}: record_bot_id_matches"
+            );
+            assert_eq!(
+                flag(s, "record_owner_matches"),
+                record.owner == owner,
+                "{s}: record_owner_matches"
+            );
+            assert_eq!(
+                flag(s, "sense_as_agent"),
+                scene.npcs[&bot].sense_as_agent,
+                "{s}: sense_as_agent"
+            );
+            assert_eq!(
+                flag(s, "npc_owner_matches"),
+                scene.npcs[&bot].owner == owner,
+                "{s}: npc_owner_matches"
+            );
+            assert_eq!(
+                flag(s, "name_matches"),
+                format!(
+                    "{} {}",
+                    scene.npcs[&bot].first_name, scene.npcs[&bot].last_name
+                ) == "Probe Bot",
+                "{s}: name_matches"
+            );
+            assert_eq!(
+                flag(s, "record_script_item_matches"),
+                record.script_item == script,
+                "{s}: record_script_item_matches"
+            );
+            assert_eq!(
+                number(s, "path_scripts"),
+                record.path_scripts.len() as i64,
+                "{s}: path_scripts"
+            );
+            assert_eq!(
+                flag(s, "creating_script_registered"),
+                record.path_scripts.contains(&script),
+                "{s}: creating_script_registered"
+            );
+            assert_eq!(
+                text(s, "appearance_tag"),
+                seat_tag(&mut scene, bot),
+                "{s}: appearance_tag"
+            );
+            assert_eq!(
+                flag(s, "appearance_is_a_copy_of_the_owner_look"),
+                seat_tag(&mut scene, bot) == "owner-look",
+                "{s}: appearance_is_a_copy_of_the_owner_look"
+            );
+            assert_eq!(
+                flag(s, "owner_still_seated"),
+                scene.presences.contains_key(&owner),
+                "{s}: owner_still_seated"
+            );
+        }
+
+        // The `osNpcCreate` door with the sense flag false: the flag the door
+        // chose is stored, and the script item is kept on the record but
+        // registered for nothing, because 427–429 is the `bot*` door's own.
+        {
+            let s = "create-osnpc-door-flags";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63103);
+            let script = Uuid::from_u128(63104);
+            seat_owner(&mut scene, owner, 1);
+            let mut input = bot_input(owner, script, "", false);
+            input.sense_as_agent = false;
+            let bot = create_bot(&mut scene, input).expect("the create");
+            assert!(flag(s, "reason_null"), "{s}: reason_null");
+            assert_eq!(
+                flag(s, "sense_as_agent"),
+                !scene.npcs[&bot].sense_as_agent,
+                "{s}: sense_as_agent"
+            );
+            let record = bot_state(&mut scene, bot).expect("the record");
+            assert_eq!(
+                number(s, "path_scripts"),
+                record.path_scripts.len() as i64,
+                "{s}: path_scripts"
+            );
+        }
+
+        // `OS_NPC_NOT_OWNED` (435, 538): the record's owner and the NPC's are
+        // both the zero id, and the remove gate then admits a stranger.
+        {
+            let s = "create-osnpc-door-unowned";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63105);
+            seat_owner(&mut scene, owner, 1);
+            let mut input = bot_input(owner, Uuid::nil(), "", false);
+            input.owned = false;
+            let bot = create_bot(&mut scene, input).expect("the create");
+            assert_eq!(
+                flag(s, "record_owner_zero"),
+                bot_state(&mut scene, bot).unwrap().owner == Uuid::nil(),
+                "{s}: record_owner_zero"
+            );
+            assert_eq!(
+                flag(s, "npc_owner_zero"),
+                scene.npcs[&bot].owner == Uuid::nil(),
+                "{s}: npc_owner_zero"
+            );
+            assert_eq!(
+                flag(s, "is_bot"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: is_bot"
+            );
+            assert!(remove_bot(&mut scene, bot, Uuid::from_u128(63106)));
+            assert_eq!(
+                flag(s, "stranger_may_remove"),
+                !scene.presences.contains_key(&bot) && bot_state(&mut scene, bot).is_none(),
+                "{s}: stranger_may_remove"
+            );
+        }
+
+        // The saved-outfit branch (494–505): the stored appearance is the one
+        // the create used, and the owner's current look is not. The store is
+        // written through the door P5.47c's saves will use, because this row
+        // ports the maps and the read and no production caller writes them.
+        {
+            let s = "create-outfit-used";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63107);
+            seat_owner(&mut scene, owner, 1);
+            assert!(
+                scene
+                    .bots
+                    .outfits_mut()
+                    .store_outfit(owner, "Winter", marked(2))
+            );
+            assert!(flag(s, "save_reason_null"), "{s}: save_reason_null");
+            // The owner's own look changes after the save.
+            scene.viewers.get_mut(&owner).unwrap().link.look = Arc::new(AvatarLook {
+                first_name: "Owner".to_owned(),
+                last_name: "Resident".to_owned(),
+                title: String::new(),
+                visual_params: vec![3],
+                texture: Vec::new(),
+                height: 1.8,
+                hover: 0.0,
+            });
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "winter", true))
+                .expect("the create");
+            assert!(flag(s, "reason_null"), "{s}: reason_null");
+            assert_eq!(
+                text(s, "appearance_tag"),
+                seat_tag(&mut scene, bot),
+                "{s}: appearance_tag"
+            );
+            assert_eq!(
+                flag(s, "appearance_is_not_the_owner_current_look"),
+                seat_tag(&mut scene, bot) != "spring-look",
+                "{s}: appearance_is_not_the_owner_current_look"
+            );
+            let second = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "WINTER", true))
+                .expect("the second create");
+            assert_eq!(
+                flag(s, "second_uses_the_same_outfit"),
+                seat_tag(&mut scene, second) == "winter-look",
+                "{s}: second_uses_the_same_outfit"
+            );
+            assert_eq!(flag(s, "ids_differ"), bot != second, "{s}: ids_differ");
+        }
+
+        // An empty name never reaches the maps (492), and a name the owner does
+        // not hold answers nothing (497–504): all three take the owner's look.
+        {
+            let s = "create-outfit-empty-and-missing";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63108);
+            seat_owner(&mut scene, owner, 1);
+            assert!(
+                scene
+                    .bots
+                    .outfits_mut()
+                    .store_outfit(owner, "Winter", marked(2))
+            );
+            let null_name = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the null-name create");
+            let empty_name = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the empty-name create");
+            let missing_name =
+                create_bot(&mut scene, bot_input(owner, Uuid::nil(), "Summer", true))
+                    .expect("the missing-name create");
+            assert_eq!(
+                text(s, "null_name_tag"),
+                seat_tag(&mut scene, null_name),
+                "{s}: null_name_tag"
+            );
+            assert_eq!(
+                text(s, "empty_name_tag"),
+                seat_tag(&mut scene, empty_name),
+                "{s}: empty_name_tag"
+            );
+            assert_eq!(
+                text(s, "missing_name_tag"),
+                seat_tag(&mut scene, missing_name),
+                "{s}: missing_name_tag"
+            );
+            assert_eq!(
+                flag(s, "all_three_took_the_owner_look"),
+                seat_tag(&mut scene, null_name) == "owner-look"
+                    && seat_tag(&mut scene, empty_name) == "owner-look"
+                    && seat_tag(&mut scene, missing_name) == "owner-look",
+                "{s}: all_three_took_the_owner_look"
+            );
+            assert_eq!(
+                flag(s, "ids_differ"),
+                null_name != empty_name && empty_name != missing_name,
+                "{s}: ids_differ"
+            );
+        }
+
+        // The outer key is the owner (496–504).
+        {
+            let s = "create-outfit-other-owner";
+            let mut scene = bare_scene();
+            let first = Uuid::from_u128(63109);
+            let second = Uuid::from_u128(63110);
+            seat_owner(&mut scene, first, 4);
+            seat_owner(&mut scene, second, 5);
+            // The pin's save stores a copy of the owner's own look
+            // (`SaveOutfitToDatabase` 1610), so the entry carries the first
+            // owner's marker, not a new one.
+            assert!(
+                scene
+                    .bots
+                    .outfits_mut()
+                    .store_outfit(first, "Winter", marked(4)),
+                "the name is inside the bound"
+            );
+            let bot = create_bot(&mut scene, bot_input(second, Uuid::nil(), "winter", true))
+                .expect("the create");
+            assert_eq!(
+                text(s, "appearance_tag"),
+                seat_tag(&mut scene, bot),
+                "{s}: appearance_tag"
+            );
+            assert_eq!(
+                flag(s, "second_owner_took_its_own_look"),
+                seat_tag(&mut scene, bot) == "second-look",
+                "{s}: second_owner_took_its_own_look"
+            );
+            let saved = create_bot(&mut scene, bot_input(first, Uuid::nil(), "Winter", true))
+                .expect("the saved create");
+            assert_eq!(
+                flag(s, "first_owner_took_the_saved_look"),
+                seat_tag(&mut scene, saved) == "first-look",
+                "{s}: first_owner_took_the_saved_look"
+            );
+        }
+
+        // No avatar service and the owner seated as a child: the pin's null
+        // service case (515–527) builds an appearance and the create still
+        // completes. Ferroan's stand-in for it is zeroed where the pin's is a
+        // default; the fixture records only the tag, so the two agree on that
+        // and differ on the fields (docs/found/Q631.md).
+        {
+            let s = "create-child-owner-no-service";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63111);
+            seat_owner(&mut scene, owner, 1);
+            // `MakeChildAgent` on the seated owner: a child presence, the
+            // pin's `ownerSP.IsChildAgent` at 508, which sends the create past
+            // the clone to the service and then to the fallback appearance, which
+            // Ferroan zeroes (docs/found/Q631.md).
+            demote(&mut scene, owner);
+            let seated = scene.presences.get(&owner).expect("the owner's seat");
+            assert!(seated.body.is_child(), "the owner is seated as a child");
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            assert_eq!(
+                flag(s, "returned_nonzero"),
+                bot != Uuid::nil(),
+                "{s}: returned_nonzero"
+            );
+            assert_eq!(
+                text(s, "appearance_tag"),
+                seat_tag(&mut scene, bot),
+                "{s}: appearance_tag"
+            );
+            assert_eq!(
+                flag(s, "is_bot"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: is_bot"
+            );
+        }
+
+        // The owner is not in the region at all: the pin's scene lookup falls
+        // back to the first region it holds (298–314), so the create completes
+        // with the fallback appearance and the record's owner is the absent
+        // owner. As above, Ferroan's stand-in is zeroed where the pin's is a
+        // default and the fixture records only the tag.
+        {
+            let s = "create-owner-absent";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63112);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            assert_eq!(
+                flag(s, "owner_never_seated"),
+                !scene.presences.contains_key(&owner),
+                "{s}: owner_never_seated"
+            );
+            assert_eq!(
+                text(s, "appearance_tag"),
+                seat_tag(&mut scene, bot),
+                "{s}: appearance_tag"
+            );
+            assert_eq!(
+                flag(s, "record_owner_is_the_absent_owner"),
+                bot_state(&mut scene, bot).unwrap().owner == owner,
+                "{s}: record_owner_is_the_absent_owner"
+            );
+        }
+
+        // The NPC module off (438, and `NPCModule.cs` 78–82): no create path.
+        {
+            let s = "create-no-npc-module";
+            let mut scene = bare_scene();
+            install_npc_config(&mut scene, crate::npc::NpcModuleConfig::disabled());
+            let owner = Uuid::from_u128(63113);
+            seat_owner(&mut scene, owner, 1);
+            let returned = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true));
+            assert_eq!(
+                flag(s, "returned_zero"),
+                returned.is_none(),
+                "{s}: returned_zero"
+            );
+            // The pin's `IsBot(UUID.Zero)` (576–580) over an empty session.
+            assert_eq!(
+                flag(s, "is_bot"),
+                bot_state(&mut scene, Uuid::nil()).is_some(),
+                "{s}: is_bot"
+            );
+            // The fixture counts the doubled scene's seated presences after the
+            // refusal: the owner alone, so the refused create seated nothing.
+            assert_eq!(
+                number(s, "presences_seated"),
+                scene.presences.len() as i64,
+                "{s}: presences_seated"
+            );
+            assert_eq!(
+                number(s, "records"),
+                scene.bots.record_count() as i64,
+                "{s}: records"
+            );
+        }
+
+        // The cap (NPCModule.cs 162–166 through 532–533): the refusal is the
+        // pin's one failure reason and nothing is stored.
+        {
+            let s = "create-at-cap";
+            let mut scene = bare_scene();
+            install_npc_config(
+                &mut scene,
+                crate::npc::NpcModuleConfig {
+                    max_npcs_per_scene: 1,
+                    ..crate::npc::NpcModuleConfig::default()
+                },
+            );
+            let owner = Uuid::from_u128(63114);
+            seat_owner(&mut scene, owner, 1);
+            let returned = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true));
+            assert_eq!(
+                flag(s, "returned_zero"),
+                returned.is_none(),
+                "{s}: returned_zero"
+            );
+            assert_eq!(
+                flag(s, "is_bot"),
+                bot_state(&mut scene, Uuid::nil()).is_some(),
+                "{s}: is_bot"
+            );
+            assert_eq!(
+                number(s, "records"),
+                scene.bots.record_count() as i64,
+                "{s}: records"
+            );
+            // The fixture's `circuits` counts the doubled scene's circuits, the
+            // owner viewer's included, so 1 is the owner's and the refused
+            // create registered none. Ferroan's equivalent is the NPC record.
+            assert!(
+                scene.npcs.is_empty(),
+                "{s}: the refusal registered no NPC record"
+            );
+        }
+
+        // Two creates are two bots.
+        {
+            let s = "create-two-bots";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63115);
+            seat_owner(&mut scene, owner, 1);
+            let first =
+                create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the first");
+            let second = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the second");
+            assert_eq!(
+                flag(s, "ids_differ"),
+                first != second && first != Uuid::nil() && second != Uuid::nil(),
+                "{s}: ids_differ"
+            );
+            assert_eq!(
+                flag(s, "both_seated"),
+                scene.presences.contains_key(&first) && scene.presences.contains_key(&second),
+                "{s}: both_seated"
+            );
+            assert_eq!(
+                flag(s, "both_bots"),
+                bot_state(&mut scene, first).is_some() && bot_state(&mut scene, second).is_some(),
+                "{s}: both_bots"
+            );
+            assert_eq!(
+                flag(s, "both_owned_by_the_owner"),
+                bot_state(&mut scene, first).unwrap().owner == owner
+                    && bot_state(&mut scene, second).unwrap().owner == owner,
+                "{s}: both_owned_by_the_owner"
+            );
+            assert_eq!(
+                number(s, "records"),
+                scene.bots.record_count() as i64,
+                "{s}: records"
+            );
+        }
+
+        // The remove doors: the gate, the close and the record's removal.
+        // `velocity_zeroed` and `reset_move_calls` are the pin's stop-move
+        // (329–343, NPCModule.cs 274–292), which is P5.42's and has no
+        // Ferroan counterpart yet; `kill_calls` is Q628's delete, already
+        // recorded by `delete_verdicts_match_the_create_oracle`.
+        {
+            let s = "remove-owner";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63117);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            assert!(remove_bot(&mut scene, bot, owner));
+            assert_eq!(
+                flag(s, "npc_gone"),
+                !scene.presences.contains_key(&bot),
+                "{s}: npc_gone"
+            );
+            assert_eq!(
+                flag(s, "is_bot_after"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: is_bot_after"
+            );
+            assert_eq!(
+                flag(s, "owner_zero_after"),
+                bot_state(&mut scene, bot).is_none(),
+                "{s}: owner_zero_after"
+            );
+            assert_eq!(
+                flag(s, "record_absent"),
+                bot_state(&mut scene, bot).is_none(),
+                "{s}: record_absent"
+            );
+            assert_eq!(
+                number(s, "records"),
+                scene.bots.record_count() as i64,
+                "{s}: records"
+            );
+            assert_eq!(
+                flag(s, "owner_still_seated"),
+                scene.presences.contains_key(&owner),
+                "{s}: owner_still_seated"
+            );
+        }
+
+        {
+            let s = "remove-other-caller";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63118);
+            let stranger = Uuid::from_u128(63119);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            assert!(!remove_bot(&mut scene, bot, stranger));
+            assert_eq!(
+                flag(s, "npc_present"),
+                scene.presences.contains_key(&bot),
+                "{s}: npc_present"
+            );
+            assert_eq!(
+                flag(s, "is_bot_after"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: is_bot_after"
+            );
+            assert_eq!(
+                flag(s, "owner_matches_after"),
+                bot_state(&mut scene, bot).unwrap().owner == owner,
+                "{s}: owner_matches_after"
+            );
+            assert_eq!(
+                flag(s, "record_present"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: record_present"
+            );
+        }
+
+        // The caller id equal to the bot's own (NPCModule.cs 458–459) and a
+        // zero caller (484).
+        for (s, caller) in [
+            ("remove-self", Uuid::from_u128(63120)),
+            ("remove-zero-caller", Uuid::nil()),
+        ] {
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63121);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let caller = if s == "remove-self" { bot } else { caller };
+            assert!(remove_bot(&mut scene, bot, caller), "{s}: the gate admits");
+            assert_eq!(
+                flag(s, "npc_gone"),
+                !scene.presences.contains_key(&bot),
+                "{s}: npc_gone"
+            );
+            assert_eq!(
+                flag(s, "is_bot_after"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: is_bot_after"
+            );
+        }
+
+        // An id the session does not hold: nothing runs.
+        {
+            let s = "remove-unknown";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63122);
+            seat_owner(&mut scene, owner, 1);
+            let before = scene.presences.len();
+            assert!(!remove_bot(&mut scene, Uuid::from_u128(63123), owner));
+            assert_eq!(
+                number(s, "presences_added"),
+                (scene.presences.len() - before) as i64,
+                "{s}: presences_added"
+            );
+            assert_eq!(
+                flag(s, "owner_still_seated"),
+                scene.presences.contains_key(&owner),
+                "{s}: owner_still_seated"
+            );
+        }
+
+        // An NPC the session does not hold but the NPC module does: the gate
+        // reads the session's map (267–282), not the module's.
+        {
+            let s = "remove-npc-not-a-bot";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63124);
+            seat_owner(&mut scene, owner, 1);
+            let mut input = npc_input(None, "Plain", "Npc", [128.0, 128.0, 25.0]);
+            input.owner = owner;
+            input.appearance = marked(1);
+            let npc = create_npc(&mut scene, input).expect("the NPC create");
+            assert_eq!(
+                flag(s, "npc_seated"),
+                scene.presences.contains_key(&npc),
+                "{s}: npc_seated"
+            );
+            assert!(!remove_bot(&mut scene, npc, owner));
+            assert_eq!(
+                flag(s, "npc_survives"),
+                scene.presences.contains_key(&npc),
+                "{s}: npc_survives"
+            );
+            assert_eq!(
+                flag(s, "is_bot"),
+                bot_state(&mut scene, npc).is_some(),
+                "{s}: is_bot"
+            );
+        }
+
+        // A bot whose NPC the module already closed. `CheckPermissions`'s lookup
+        // (NPCModule.cs 453–465) misses and answers false at 462–465, the
+        // `npcID == callerID` clause at 458 sitting inside the found branch, so
+        // `GetBotWithPermission` (276–282) answers null and `RemoveBot` returns
+        // at 561 with the record in place. Both removes are recorded, the
+        // owner's and the zero caller's. `persistence_notified` and its
+        // zero-caller twin are the doubled `BotPersistenceManager`'s counter,
+        // which P5.45a builds, and are skipped with the other eight.
+        {
+            let s = "remove-after-npc-door";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63134);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            assert_eq!(
+                flag(s, "npc_seated_before"),
+                scene.presences.contains_key(&bot),
+                "{s}: npc_seated_before"
+            );
+            assert!(delete_npc(&mut scene, bot), "{s}: npc_door_deleted");
+            assert_eq!(
+                flag(s, "npc_gone"),
+                !scene.presences.contains_key(&bot),
+                "{s}: npc_gone"
+            );
+            assert_eq!(
+                flag(s, "record_survives_the_npc_door"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: record_survives_the_npc_door"
+            );
+            assert!(
+                !remove_bot(&mut scene, bot, owner),
+                "{s}: the owner's remove is refused"
+            );
+            assert_eq!(
+                flag(s, "is_bot_after_owner_remove"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: is_bot_after_owner_remove"
+            );
+            assert_eq!(
+                flag(s, "owner_still_answers"),
+                bot_state(&mut scene, bot).is_some_and(|r| r.owner == owner),
+                "{s}: owner_still_answers"
+            );
+            assert_eq!(
+                number(s, "records"),
+                scene.bots.record_count() as i64,
+                "{s}: records"
+            );
+            assert!(
+                !remove_bot(&mut scene, bot, Uuid::nil()),
+                "{s}: the zero caller is refused too"
+            );
+            assert_eq!(
+                flag(s, "is_bot_after_zero_caller_remove"),
+                bot_state(&mut scene, bot).is_some(),
+                "{s}: is_bot_after_zero_caller_remove"
+            );
+            assert_eq!(
+                flag(s, "owner_still_answers_after_zero"),
+                bot_state(&mut scene, bot).is_some_and(|r| r.owner == owner),
+                "{s}: owner_still_answers_after_zero"
+            );
+            assert_eq!(
+                number(s, "records_after_zero_caller_remove"),
+                scene.bots.record_count() as i64,
+                "{s}: records_after_zero_caller_remove"
+            );
+        }
+
+        // The reverse map's listing, which is empty until P5.47c's saves land.
+        {
+            let owner = Uuid::from_u128(63125);
+            let mut scene = bare_scene();
+            assert!(bot_outfit_names(&mut scene, owner).is_empty());
+            assert!(
+                scene
+                    .bots
+                    .outfits_mut()
+                    .store_outfit(owner, "Winter", marked(2))
+            );
+            assert!(
+                scene
+                    .bots
+                    .outfits_mut()
+                    .store_outfit(owner, "Summer", marked(3))
+            );
+            assert_eq!(
+                bot_outfit_names(&mut scene, owner),
+                vec!["Summer".to_owned(), "Winter".to_owned()],
+                "the listing is sorted"
+            );
+            assert_eq!(
+                scene.bots.outfits().names(Uuid::from_u128(63126)),
+                Vec::<String>::new(),
+                "another owner's listing is empty"
+            );
+        }
+    }
+
+    /// The row's "nothing is written": a whole bot life — the create through the
+    /// `bot*` door and the remove — touches no store channel and rezzes no
+    /// prim. The pin's `CreateBotIn` (486–556) and `RemoveBot` (558–574) hold no
+    /// persistence call either; the remove's one persistence statement (573)
+    /// reaches a manager P5.45a builds, and Ferroan's session holds none.
+    #[test]
+    fn create_and_remove_a_bot_writes_nothing_to_the_region_store() {
+        let mut scene = bare_scene();
+        let owner = Uuid::from_u128(63127);
+        seat_owner(&mut scene, owner, 1);
+        let prim_count = scene.objects.live_prim_count();
+        let bot =
+            create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the create");
+        assert_eq!(scene.bots.record_count(), 1, "the create stored a record");
+        assert!(
+            remove_bot(&mut scene, bot, owner),
+            "the owner may remove it"
+        );
+        assert_eq!(scene.bots.record_count(), 0, "the remove dropped it");
+        assert_eq!(scene.objects.live_prim_count(), prim_count);
+        let backup = scene._backup_hold.as_mut().expect("the hold channel");
+        let take = scene._take_hold.as_mut().expect("the hold channel");
+        assert!(backup.try_recv().is_err(), "no backup batch queued");
+        assert!(take.try_recv().is_err(), "no take job queued");
+    }
+
+    /// Q631 and TB342: a bot deleted through the NPC door keeps its record, as
+    /// it does at the pin, where `NPCModule.DeleteNPC` (417–449) removes from
+    /// `m_avatars` alone and `m_bots` has only the two removals at 570
+    /// (`RemoveBot`) and 244 (`RemoveRegion`). So `IsBot` (576–580) still answers
+    /// true for the deleted id, `GetBotOwner` (590–594) still answers the owner
+    /// the create stored, and the record's count does not fall while the cap at
+    /// 162–166 stops counting the presence. This test is what stops a later row
+    /// retiring the record here by accident: retiring it would answer false for
+    /// a deleted bot, which is a script result the pin answers true. The growth
+    /// is the pin's own and TB342 carries it upstream.
+    #[test]
+    fn a_bot_deleted_through_the_npc_door_keeps_its_record() {
+        let mut scene = bare_scene();
+        let owner = Uuid::from_u128(63132);
+        seat_owner(&mut scene, owner, 1);
+        let bot =
+            create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the create");
+        assert_eq!(scene.bots.record_count(), 1, "the create stored a record");
+        assert!(delete_npc(&mut scene, bot), "the NPC door deleted it");
+        assert!(!scene.presences.contains_key(&bot), "the seat is gone");
+        assert!(!scene.npcs.contains_key(&bot), "the NPC record is gone");
+        assert!(
+            bot_state(&mut scene, bot).is_some(),
+            "the bot record survives the NPC door, as at the pin"
+        );
+        assert_eq!(
+            scene.bots.record_count(),
+            1,
+            "the record count does not fall"
+        );
+        assert_eq!(
+            scene.bots.owner(bot),
+            owner,
+            "GetBotOwner still answers the owner the create stored"
+        );
+    }
+
+    /// Q631: the remove gate's membership step. `CheckPermissions` reads
+    /// `m_avatars` and answers false for an id it does not hold
+    /// (`NPCModule.cs` 453–465), so a bot deleted through Q628's `delete_npc`
+    /// door — which removes from `m_avatars` alone (436–439) and leaves
+    /// `m_bots` — is refused here as at the pin, and its record stays. The
+    /// fixture's `remove-after-npc-door` scenario records both removes.
+    #[test]
+    fn the_remove_door_refuses_a_bot_whose_npc_is_already_gone() {
+        let mut scene = bare_scene();
+        let owner = Uuid::from_u128(63133);
+        seat_owner(&mut scene, owner, 1);
+        let bot =
+            create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the create");
+        assert!(delete_npc(&mut scene, bot), "the NPC door deleted it");
+        assert_eq!(scene.bots.record_count(), 1, "the record survived the door");
+        assert!(
+            !remove_bot(&mut scene, bot, owner),
+            "the owner's remove is refused, as at the pin"
+        );
+        assert!(
+            !remove_bot(&mut scene, bot, Uuid::nil()),
+            "a zero caller is refused too: the `npcID == callerID` clause at 458 sits inside the found branch"
+        );
+        assert_eq!(
+            scene.bots.record_count(),
+            1,
+            "the record is still there after both removes"
+        );
+        assert!(
+            bot_state(&mut scene, bot).is_some_and(|r| r.owner == owner),
+            "GetBotOwner still answers the owner the create stored"
+        );
+    }
+
+    /// Q631, first-pass review: the bound the create door charges is reached
+    /// from the door, and not only from the helper. A name one byte past
+    /// `region.bot-outfit-name-bytes` refuses before the seat is built — the
+    /// answer is `None`, no record is stored and no presence appears — and the
+    /// refusal reports exactly once. A name at the bound is admitted, so the
+    /// gate is the byte count and not the refusal's side effects.
+    #[test]
+    fn an_outfit_name_past_the_bound_is_refused_at_the_create_door() {
+        let _lock = crate::parcels::limits_lock();
+        let mut scene = bare_scene();
+        let owner = Uuid::from_u128(63130);
+        let script = Uuid::from_u128(63131);
+        seat_owner(&mut scene, owner, 1);
+        let bound = crate::bot::OUTFIT_NAME_BYTES;
+        let before = crate::parcels::limit_hits(ferroan_diag::BOT_OUTFIT_NAME_BYTES, "refuse");
+        let presences = scene.presences.len();
+        let mut over = bot_input(owner, script, "", true);
+        over.outfit_name = "x".repeat(bound + 1);
+        assert_eq!(create_bot(&mut scene, over), None, "the door refuses");
+        assert_eq!(scene.bots.record_count(), 0, "no record was stored");
+        assert_eq!(scene.presences.len(), presences, "no seat was built");
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::BOT_OUTFIT_NAME_BYTES, "refuse"),
+            before + 1,
+            "the refusal reports once"
+        );
+        let mut at = bot_input(owner, script, "", true);
+        at.outfit_name = "x".repeat(bound);
+        let bot = create_bot(&mut scene, at).expect("the bound admits");
+        assert_eq!(scene.bots.record_count(), 1, "the create stored a record");
+        assert!(scene.presences.contains_key(&bot), "the seat was built");
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::BOT_OUTFIT_NAME_BYTES, "refuse"),
+            before + 1,
+            "a name at the bound is silent"
+        );
+    }
+
+    /// Q631: the `bot*` door's registration gate, `BotManager.cs` 428, which
+    /// reads `if (botID != UUID.Zero && scriptItemID != UUID.Zero)` before it
+    /// calls `BotRegisterForPathUpdateEvents` (1782–1791). A create that names no
+    /// script is still admitted and still stores the zero id at 545; what 428
+    /// refuses is the registration, so the path-event list stays empty.
+    ///
+    /// This is the one assertion the creates in this module that pass
+    /// `Uuid::nil()` as the script item with the `bot*` door flag do not make.
+    /// Without it a mutant that drops the nil clause from `create_bot` pushes a
+    /// zero id into the list and still passes the crate's whole lib binary, at
+    /// 1235 passed and 0 failed: the fixture compares `path_scripts` for
+    /// `create-bot-door`, whose script is a real id, and for
+    /// `create-osnpc-door-flags`, which is not the `bot*` door and registers
+    /// nothing either way. The clause is the pin's own, so this is coverage of a
+    /// port and not a record of a divergence.
+    #[test]
+    fn a_bot_door_create_naming_no_script_registers_no_path_event() {
+        let mut scene = bare_scene();
+        let owner = Uuid::from_u128(63181);
+        seat_owner(&mut scene, owner, 1);
+        let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+            .expect("a create naming no script is still admitted");
+        let record = bot_state(&mut scene, bot).expect("the record");
+        assert_eq!(
+            record.script_item,
+            Uuid::nil(),
+            "545 stores the script item the door named, zero or not"
+        );
+        assert!(
+            record.path_scripts.is_empty(),
+            "428 refuses the zero script item, so the path-event list stays empty"
+        );
+    }
+
+    /// Q631: the four session doors answer back through the frame thread, as the
+    /// region's callers will drive them. Q628's `the_frame_thread_runs_a_whole_npc_life`
+    /// holds this shape for the NPC doors, and this is the bot session's. Each
+    /// door posts a `Request` and hands back the `Pending` its oneshot answers;
+    /// the frame thread runs `answer` over it and the caller blocks on the reply.
+    /// The scenario tests above call `answer` directly with these same `Request`
+    /// values, so what only this one covers is the door itself: a door that
+    /// posted another variant, dropped its reply, or was refused by a full
+    /// inbound queue fails here and nowhere else.
+    #[test]
+    fn the_frame_thread_runs_a_whole_bot_life() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let owner = Uuid::from_u128(63170);
+        let script = Uuid::from_u128(63171);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+
+        // `BotManager.CreateBot` (423–431, 434–446): the admitted create answers
+        // the bot's id (555), drawn by the NPC module the create delegates to.
+        let mut input = bot_input(owner, script, "Winter", true);
+        input.position = [130.0, 166.0, 25.0];
+        let bot = frame
+            .create_bot(input)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the create through the door");
+
+        // `IsBot` (576–580) and `GetBotOwner` (590–594), through `bot_state`.
+        let record = frame
+            .bot_state(bot)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the record through the door");
+        assert_eq!(
+            record.bot_id, bot,
+            "the record is keyed by the id the create answered (543)"
+        );
+        assert_eq!(
+            record.owner, owner,
+            "the record's owner is the door's ownerID (544)"
+        );
+        assert_eq!(
+            record.script_item, script,
+            "the record holds the script (545)"
+        );
+        assert_eq!(
+            record.path_scripts,
+            vec![script],
+            "the `bot*` door registered the creating script (427–429, 1782–1791)"
+        );
+
+        // `GetBotOutfitsByOwner` (1693–1702), empty and honestly so: the create
+        // reads the reverse map, and P5.47c's writes are the only thing that
+        // fills it, with no door of their own yet.
+        assert!(
+            frame
+                .bot_outfit_names(owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .is_empty()
+        );
+
+        // `RemoveBot` (558–574) answers whether the remove ran, where the pin's
+        // method answers void. Admitted once, then refused: the seat closes
+        // (565–567) and the record goes after it (569–570).
+        assert!(
+            frame
+                .remove_bot(bot, owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the owner's remove is admitted"
+        );
+        assert!(
+            !frame
+                .remove_bot(bot, owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "a second remove finds no record"
+        );
+        assert!(
+            frame
+                .bot_state(bot)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .is_none(),
+            "the session no longer holds the bot"
+        );
+    }
+
+    /// The four fields the create's fallback answers, read at the seat the
+    /// create built rather than from the helper that supplies them.
+    ///
+    /// `empty_appearance()` zeroes all four where the pin's `CreateBotIn`
+    /// 525–526 builds a default: `AvatarAppearance.cs` 180–191 calls
+    /// `SetDefaultParams()` (352–355, a 218-byte array whose length is
+    /// `VISUALPARAM_COUNT` at 54), `SetDefaultTexture()` (366–369,
+    /// `AppearanceManager.DEFAULT_AVATAR_TEXTURE`) and
+    /// `SetSize(new Vector3(0.45f, 0.6f, 1.9f))` (488–505, so `AvatarSize.Z`,
+    /// which `npc.rs` reads as the look's height, is 1.9), and leaves
+    /// `AvatarPreferencesHoverZ` (178) at its auto-property default of zero.
+    /// Ferroan answers the pin on `hover` alone.
+    ///
+    /// The two recorded scenarios cannot see three of those four fields:
+    /// `create-owner-absent` and `create-child-owner-no-service` compare
+    /// `appearance_tag`, and the tag is the seat's `visual_params` marker. This
+    /// reads all four. What it proves is narrow and is stated as such: it fails
+    /// when Ferroan's stand-in changes, and it is not a proof that the stand-in
+    /// matches the pin. No oracle on this host can record the pin's values —
+    /// `AvatarAppearance` is a double (`Stubs.cs` 236, `BotStubs.cs` 636) and
+    /// `NpcOracle.csproj` compiles nine pinned files, none of them
+    /// `AvatarAppearance.cs` — so a test that asserted the pin's numbers would
+    /// be a transcription of a reading, which is the defect D193 records and the
+    /// reason the thirteenth round's test was deleted.
+    /// [docs/found/Q631.md](../../../docs/found/Q631.md) records the divergence
+    /// and the rows that must settle it: Q549 (P4.G26.1, `botCreateBot`) makes
+    /// the create reachable from a script and so makes this answer observable,
+    /// Q638 (P5.47c) makes the saved-outfit branch reachable ahead of the
+    /// fallback, and Q637 (P5.47a) is the appearance row beside them.
+    #[test]
+    fn the_fallback_create_answers_a_zeroed_appearance_at_the_seat() {
+        let mut scene = bare_scene();
+        // An owner the region does not hold and an empty outfit name, so the
+        // saved-outfit branch is skipped and `root_look` answers nothing: 525–526
+        // runs and the seat is built from the fallback.
+        let owner = Uuid::from_u128(63180);
+        let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+            .expect("the create completes with the fallback appearance");
+        assert!(
+            !scene.presences.contains_key(&owner),
+            "the owner is not seated, so the fallback is the branch that ran"
+        );
+        let avatar = scene.presences.get(&bot).expect("the seat");
+        let seat = avatar.npc.as_ref().expect("the NPC seat");
+        assert!(
+            seat.look.visual_params.is_empty(),
+            "the pin's SetDefaultParams (352-355) is a 218-byte array"
+        );
+        assert!(
+            seat.look.texture.is_empty(),
+            "the pin's SetDefaultTexture (366-369) is DEFAULT_AVATAR_TEXTURE"
+        );
+        assert_eq!(
+            seat.look.height, 0.0,
+            "the pin's SetSize (488-505) makes AvatarSize.Z 1.9"
+        );
+        assert_eq!(
+            seat.look.hover, 0.0,
+            "the pin leaves AvatarPreferencesHoverZ (178) at its default"
+        );
+    }
+
     /// Q628: the oracle's `SetNPCAppearance` scenarios (121–149) through the
     /// door. The pin's `SendAppearance` (145–146) reaches the avatar factory
     /// module, whose `SendAppearance(ScenePresence)` (274–282) runs the
@@ -20452,7 +27121,8 @@ mod tests {
     }
 
     /// The agent ids of the full updates, appearances, animations, kills,
-    /// create-update and region-info replies, in the order a feed holds them.
+    /// create-update and region-info replies, in the order a feed holds them. A
+    /// parcel overlay chunk reports its sequence number under `O`.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -20467,12 +27137,17 @@ mod tests {
                 AvatarPacket::RegionInfo(packet) => {
                     Some(('R', packet.agent_data.agent_id.as_u128()))
                 }
+                AvatarPacket::ParcelOverlay { sequence_id, .. } => {
+                    Some(('O', u128::try_from(sequence_id).unwrap_or(u128::MAX)))
+                }
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
-                // The money answers (Q614, Q615) fall on a viewer's own
-                // request, never on an arrival, and neither does a buy
-                // refusal's blue box (Q711).
-                AvatarPacket::CameraConstraint(_)
+                // The money answers (Q614, Q615), the sit response (Q198a)
+                // and a buy refusal's blue box (Q711) fall on a viewer's own
+                // request, never on an arrival. The Q683 inventory push
+                // falls on a drive's request, not on an arrival either.
+                AvatarPacket::BulkUpdate(_)
+                | AvatarPacket::CameraConstraint(_)
                 | AvatarPacket::Coarse(_)
                 | AvatarPacket::Alert(_)
                 | AvatarPacket::AgentAlert(_)
@@ -20484,6 +27159,7 @@ mod tests {
                 | AvatarPacket::InstantMessage(_)
                 | AvatarPacket::Health(_)
                 | AvatarPacket::PayPriceReply(_)
+                | AvatarPacket::SitResponse(_)
                 | AvatarPacket::BlueBox(_)
                 | AvatarPacket::Descendents(_) => None,
             })
@@ -20961,6 +27637,15 @@ mod tests {
         assert_eq!(frame.layers().unwrap().blocking_wait().unwrap().len(), 1);
     }
 
+    /// The gate a scene driven by hand carries: the region ini's `[OSSL]`
+    /// section empty, so the master switch is on and the threat maximum is the
+    /// pin's own default `VeryLow` (`OsslGate.cs` 93-107) — the stance a
+    /// region with no `[OSSL]` keys runs under, and the one Q546's recording
+    /// reads first.
+    fn bare_gate() -> Arc<OsslGate> {
+        Arc::new(OsslGate::new(&Config::default()).expect("an empty config reads an OSSL gate"))
+    }
+
     /// A scene driven by hand, without the frame thread, so the frame count
     /// is exact.
     fn bare_scene() -> Scene {
@@ -20983,15 +27668,19 @@ mod tests {
             stats_region_flags: 0,
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
+            bots: crate::bot::BotSession::new(),
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::default(),
             parcel_seq: HashMap::new(),
             objects: Arc::default(),
             fly_slow: false,
             allow_god_functions: false,
+            legacy_sit_offsets: true,
+            sit_claims: HashMap::new(),
             use_trash_on_delete: true,
             interest: crate::culling::CullSettings {
                 enabled: false,
@@ -21007,6 +27696,8 @@ mod tests {
             inertia_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
+            allow_land_resell: true,
+            permission_mode: PermissionMode::Enforce,
             remote_data: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
@@ -21814,6 +28505,1013 @@ mod tests {
         assert!(
             !snap.contains("<key>SequenceID</key><integer>8</integer>"),
             "{snap}"
+        );
+    }
+
+    type ParcelRecords = Arc<std::sync::Mutex<Vec<(Uuid, Vec<u8>)>>>;
+
+    /// The parcel elements per recipient: what `record_parcels` keeps, with
+    /// the agent too, because the per-presence sends differ by it.
+    fn record_parcels_by_agent(scene: &mut Scene) -> ParcelRecords {
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = Arc::clone(&sent);
+        scene.parcel_out = Some(Arc::new(move |agent, element| {
+            record.lock().unwrap().push((agent, element.to_vec()));
+        }));
+        sent
+    }
+
+    /// The packet's arguments echoing the stored parcel for every field the
+    /// edit does not move, as the viewer's cached copy does (LLClientView.cs
+    /// 10908-10930).
+    fn echo_args(
+        current: &crate::parcels::Parcel,
+        parcel_flags: u32,
+    ) -> crate::parcels::edit::LandUpdateArgs {
+        crate::parcels::edit::LandUpdateArgs {
+            name: current.name.clone(),
+            desc: current.description.clone(),
+            parcel_flags,
+            sale_price: current.sale_price,
+            auth_buyer: current.auth_buyer,
+            group: current.group,
+            category: current.category as u8,
+            user_location: current.location,
+            user_look_at: current.look_at,
+            landing_type: current.landing_type,
+            music_url: current.music_url.clone(),
+            media_url: current.media_url.clone(),
+            media_id: current.media_id,
+            media_auto_scale: current.media_auto_scale,
+            pass_price: current.pass_price,
+            pass_hours: current.pass_hours,
+            snapshot: current.snapshot,
+            without_media_details: true,
+            ..Default::default()
+        }
+    }
+
+    /// The parcel overlay chunks a feed holds, in arrival order.
+    fn overlays(feed: &ViewerFeed) -> Vec<(i32, [u8; 1024])> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::ParcelOverlay { sequence_id, data } => Some((sequence_id, *data)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn chunk_sequences(chunks: &[(i32, [u8; 1024])]) -> Vec<i32> {
+        chunks.iter().map(|(sequence, _)| *sequence).collect()
+    }
+
+    /// The estate agent `region_parcel_map` installs, which is the default
+    /// parcel's owner.
+    fn default_parcel_owner() -> Uuid {
+        uuid::uuid!("4f0c8d2e-7a51-4b8e-9c3d-2e6f1a0b7c55")
+    }
+
+    /// An owner's edit over UDP stores the parcel and sends it the way the
+    /// pin's wrapper does (LandManagementModule.cs 1648-1680): the root over
+    /// the edited parcel gets the stored sequence with the hardcoded snap
+    /// flag (1674), a root over another parcel (1672) and a child (1664) get
+    /// sequence -10000 with no snap, and a root over no parcel gets nothing.
+    #[tokio::test]
+    async fn an_owner_edit_stores_and_sends_the_pin_s_way() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        let owner = default_parcel_owner();
+        let stranger = Uuid::from_u128(31);
+        let ghost = Uuid::from_u128(32);
+        let child = Uuid::from_u128(33);
+        let _ = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let _ = open_viewer_flags(&mut scene, stranger, true, 1 << 7);
+        let _ = open_viewer_flags(&mut scene, ghost, true, 1 << 7);
+        let _ = open_viewer_flags(&mut scene, child, true, 0);
+        arrive_in(&mut scene, owner, [128.0, 128.0, 25.0]);
+        arrive_in(&mut scene, stranger, [6.0, 2.0, 30.0]);
+        // Out of the region: `at_metres` answers nothing there.
+        arrive_in(&mut scene, ghost, [-56.0, 128.0, 25.0]);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ViewChild {
+                agent: child,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                owner,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+
+        // A request first, so the parcel's sequence clock holds 8: the edit's
+        // same-parcel send is a snap send at sequence 0, which reuses the
+        // stored sequence instead of writing 0 (LandObject.cs 509-519).
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ParcelProperties {
+                agent: owner,
+                query: crate::parcels::PropertiesRequest {
+                    west: 128.0,
+                    south: 128.0,
+                    east: 132.0,
+                    north: 132.0,
+                    sequence_id: 8,
+                    snap_selection: false,
+                },
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        sent.lock().unwrap().clear();
+
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        let mut args = echo_args(&current, current.flags);
+        args.name = "Edited Name".into();
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(stored.name, "Edited Name");
+        assert_eq!(
+            stored.flags, current.flags,
+            "the echoed flags store unchanged"
+        );
+
+        let queued = sent.lock().unwrap();
+        let elements = |agent: Uuid| -> Vec<String> {
+            queued
+                .iter()
+                .filter(|(to, _)| *to == agent)
+                .map(|(_, element)| String::from_utf8(element.clone()).unwrap())
+                .collect()
+        };
+        let owner_elements = elements(owner);
+        assert_eq!(owner_elements.len(), 1, "the editor hears one send");
+        assert!(
+            owner_elements[0].contains("<key>Name</key><string>Edited Name</string>"),
+            "{}",
+            owner_elements[0]
+        );
+        assert!(
+            owner_elements[0].contains("<key>SequenceID</key><integer>8</integer>"),
+            "{}",
+            owner_elements[0]
+        );
+        assert!(
+            owner_elements[0].contains("<key>SnapSelection</key><boolean>1</boolean>"),
+            "{}",
+            owner_elements[0]
+        );
+        // The root over West hears the edited parcel at -10000, no snap.
+        let stranger_elements = elements(stranger);
+        assert_eq!(stranger_elements.len(), 1);
+        assert!(
+            stranger_elements[0].contains("<key>SequenceID</key><integer>-10000</integer>")
+                && stranger_elements[0].contains("<key>SnapSelection</key><boolean>0</boolean>"),
+            "{}",
+            stranger_elements[0]
+        );
+        // The child hears it too, at -10000.
+        let child_elements = elements(child);
+        assert_eq!(child_elements.len(), 1);
+        assert!(
+            child_elements[0].contains("<key>SequenceID</key><integer>-10000</integer>"),
+            "{}",
+            child_elements[0]
+        );
+        // The root over no parcel hears nothing.
+        assert!(elements(ghost).is_empty());
+    }
+
+    /// A SoundLocal edit resends the overlay to every presence — the pin's
+    /// 1660 runs before the child and position branches — and only a
+    /// SoundLocal or SeeAVs move does: a name-only edit sends no overlay.
+    #[tokio::test]
+    async fn a_sound_local_edit_resends_the_overlay_to_every_presence() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let _sent = record_parcels(&mut scene);
+        let owner = default_parcel_owner();
+        let stranger = Uuid::from_u128(34);
+        let child = Uuid::from_u128(35);
+        let (owner_feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let (stranger_feed, _) = open_viewer_flags(&mut scene, stranger, true, 1 << 7);
+        let (child_feed, _) = open_viewer_flags(&mut scene, child, true, 0);
+        arrive_in(&mut scene, owner, [128.0, 128.0, 25.0]);
+        arrive_in(&mut scene, stranger, [6.0, 2.0, 30.0]);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ViewChild {
+                agent: child,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                owner,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let sound = crate::parcels::edit::flags::SOUND_LOCAL;
+        let toggle_sound = |scene: &mut Scene| {
+            let current = scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap();
+            apply(
+                Inbound::ParcelPropertiesUpdate {
+                    agent: owner,
+                    local_id,
+                    args: echo_args(&current, current.flags ^ sound),
+                },
+                scene,
+            );
+        };
+
+        // The bit on: every feed holds the region's four 1024-cell chunks.
+        // The editor stands at (128, 128): cell (32, 32), the 2080th from the
+        // southwest, in the third chunk at offset 32.
+        toggle_sound(&mut scene);
+        let on = overlays(&owner_feed);
+        assert_eq!(
+            chunk_sequences(&on),
+            (0..4).collect::<Vec<_>>(),
+            "a 256 m region is four chunks"
+        );
+        assert_ne!(on[2].1[32] & 0x20, 0, "the editor's cell shows SoundLocal");
+        assert_eq!(
+            chunk_sequences(&overlays(&stranger_feed)),
+            (0..4).collect::<Vec<_>>(),
+            "the overlay reaches the other root"
+        );
+        assert_eq!(
+            chunk_sequences(&overlays(&child_feed)),
+            (0..4).collect::<Vec<_>>(),
+            "the overlay reaches the child"
+        );
+
+        // The bit off: the same cells, the SoundLocal bit cleared and nothing
+        // else moved.
+        toggle_sound(&mut scene);
+        let off = overlays(&owner_feed);
+        assert_eq!(off[2].1[32] & 0x20, 0, "the bit clears");
+        assert_eq!(
+            off[2].1[32] & !0x20_u8,
+            on[2].1[32] & !0x20_u8,
+            "nothing else in the editor's cell moved"
+        );
+        assert_eq!(
+            off[0].1[1], on[0].1[1],
+            "the byte over West is untouched by the edit"
+        );
+
+        // A name-only edit stores and sends the properties but no overlay.
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        let mut args = echo_args(&current, current.flags);
+        args.name = "Named Again".into();
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        assert!(
+            overlays(&owner_feed).is_empty(),
+            "no overlay without a SoundLocal move"
+        );
+    }
+
+    /// The pin's loop sends the overlay (1659-1660) before the child and
+    /// position branches, so a root over no parcel — the pin's `aland is
+    /// null` skip at 1669 — hears the overlay chunks and no
+    /// `ParcelProperties` element. The ghost stands outside the region at
+    /// (-56, 128), where `at_metres` answers nothing, as the owner-edit
+    /// test's ghost does.
+    #[tokio::test]
+    async fn a_root_over_no_parcel_hears_the_overlay_but_no_parcel_element() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        let owner = default_parcel_owner();
+        let ghost = Uuid::from_u128(36);
+        let (_owner_feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let (ghost_feed, _) = open_viewer_flags(&mut scene, ghost, true, 1 << 7);
+        arrive_in(&mut scene, owner, [128.0, 128.0, 25.0]);
+        arrive_in(&mut scene, ghost, [-56.0, 128.0, 25.0]);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let sound = crate::parcels::edit::flags::SOUND_LOCAL;
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        // A SoundLocal toggle answers needOverlay (713-717): the edit whose
+        // overlay the pin's 1659-1660 resends inside the walk.
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args: echo_args(&current, current.flags ^ sound),
+            },
+            &mut scene,
+        );
+        assert_eq!(
+            chunk_sequences(&overlays(&ghost_feed)),
+            (0..4).collect::<Vec<_>>(),
+            "the overlay reaches the root over no parcel"
+        );
+        let queued = sent.lock().unwrap();
+        let count = |agent: Uuid| queued.iter().filter(|(to, _)| *to == agent).count();
+        assert_eq!(
+            count(ghost),
+            0,
+            "the root over no parcel hears no ParcelProperties element"
+        );
+        assert_eq!(count(owner), 1, "the editor hears one send");
+    }
+
+    /// `SetParcelOtherCleanTime` (LandManagementModule.cs 2375-2390): the
+    /// LandOptions gate, the one stored field, and no send. An estate manager
+    /// is refused — the gate drops the allow-manager argument (TB233) — and
+    /// so is a stranger, until the administrator rule answers yes.
+    #[tokio::test]
+    async fn the_clean_time_gate_stores_only_what_the_pin_stores() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels(&mut scene);
+        let owner = default_parcel_owner();
+        let manager = Uuid::from_u128(41);
+        let stranger = Uuid::from_u128(42);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let clean_time = |scene: &Scene| {
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .unwrap()
+                .other_clean_time
+        };
+
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: owner,
+                local_id,
+                seconds: 45,
+            },
+            &mut scene,
+        );
+        assert_eq!(clean_time(&scene), 45, "the owner's field stores");
+
+        scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .set_estate(None, vec![manager], false);
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: manager,
+                local_id,
+                seconds: 50,
+            },
+            &mut scene,
+        );
+        assert_eq!(clean_time(&scene), 45, "the estate manager is refused");
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: stranger,
+                local_id,
+                seconds: 55,
+            },
+            &mut scene,
+        );
+        assert_eq!(clean_time(&scene), 45, "the stranger is refused");
+
+        scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .set_administrator(Arc::new(move |agent| agent == stranger));
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: stranger,
+                local_id,
+                seconds: 60,
+            },
+            &mut scene,
+        );
+        assert_eq!(clean_time(&scene), 60, "the administrator's field stores");
+        assert!(sent.lock().unwrap().is_empty(), "the path sends nothing");
+    }
+
+    /// An unknown local id stores and sends nothing, as
+    /// `m_landList.TryGetValue`'s false branch does (LandManagementModule.cs
+    /// 1685-1688 and 2377-2380).
+    #[tokio::test]
+    async fn an_unknown_local_id_stores_and_sends_nothing() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels(&mut scene);
+        let owner = default_parcel_owner();
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: 9999,
+                args: echo_args(
+                    &current,
+                    current.flags ^ crate::parcels::edit::flags::SOUND_LOCAL,
+                ),
+            },
+            &mut scene,
+        );
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: owner,
+                local_id: 9999,
+                seconds: 9,
+            },
+            &mut scene,
+        );
+        assert!(sent.lock().unwrap().is_empty());
+        let after = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(after.flags, current.flags);
+        assert_eq!(after.other_clean_time, current.other_clean_time);
+    }
+
+    /// The fixture replay answers `contains` from the case's own `cells`
+    /// string, so this drives the production `ParcelMap::contains_point`
+    /// through the real edit path — the closure `apply_parcel_properties`
+    /// builds — with a point inside the edited parcel, one inside the
+    /// neighbouring West parcel, one past the region and one negative. Only
+    /// the inside point moves the stored landing (LandObject.cs 619-632: a
+    /// landing point is a place on the parcel; one elsewhere or not a number
+    /// would send arriving visitors there).
+    #[tokio::test]
+    async fn a_landing_edit_stores_the_point_only_inside_the_edited_parcel() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let west = parcels.at_metres(6.0, 2.0).unwrap().local_id;
+        assert_ne!(local_id, west, "the fixture holds two parcels");
+        let read = |scene: &Scene| {
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap()
+        };
+        let current = read(&scene);
+        let inside = [120.0f32, 128.0, 25.0];
+        assert_ne!(current.location, inside, "the stored landing must move");
+        let look = [9.0f32, 8.0, 7.0];
+        let landing_type = current.landing_type.wrapping_add(1);
+
+        // Inside the edited parcel: the point, the look-at and the type store.
+        let mut args = echo_args(&current, current.flags);
+        args.user_location = inside;
+        args.user_look_at = look;
+        args.landing_type = landing_type;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored = read(&scene);
+        assert_eq!(stored.location, inside, "a point on the parcel stores");
+        assert_eq!(stored.look_at, look);
+        assert_eq!(stored.landing_type, landing_type);
+        assert_eq!(stored.flags, current.flags, "an echo edit stores no flags");
+
+        // Inside West: the cell belongs to another parcel, so the production
+        // ContainsPoint is false and nothing about the landing moves.
+        let mut args = echo_args(&stored, stored.flags);
+        args.user_location = [6.0, 2.0, 30.0];
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored = read(&scene);
+        assert_eq!(
+            stored.location, inside,
+            "a neighbouring parcel's point stores nothing"
+        );
+        assert_eq!(stored.look_at, look);
+        assert_eq!(stored.landing_type, landing_type);
+
+        // Past the region, and negative: both refuse the same way.
+        for outside in [[300.0f32, 300.0, 25.0], [-4.0, -4.0, 25.0]] {
+            let mut args = echo_args(&stored, stored.flags);
+            args.user_location = outside;
+            apply(
+                Inbound::ParcelPropertiesUpdate {
+                    agent: owner,
+                    local_id,
+                    args,
+                },
+                &mut scene,
+            );
+            let stored = read(&scene);
+            assert_eq!(
+                stored.location, inside,
+                "the point {outside:?} is not on the parcel"
+            );
+        }
+    }
+
+    /// The estate row's production wiring, which the fixture replay answers
+    /// from hand-built context fields: the region installs `DenyMinors` and
+    /// `DenyAnonymous` through `set_estate_deny` and `AllowLandResell`
+    /// through the frame request, and this drives both setters and then a
+    /// real edit. The deny bits force onto whatever the edit stores
+    /// (LandObject.cs 688-699) for any actor; the sale fields stay out while
+    /// resell is off and the actor is not estate staff — the estate has moved
+    /// off the parcel's owner, so `can_resell` is the settings flag alone
+    /// (566-599, 738-743).
+    #[tokio::test]
+    async fn the_estate_wiring_forces_the_deny_bits_and_gates_the_sale() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        // Move the estate off the parcel's owner so the owner is not estate
+        // staff and the administrator gate is empty: can_resell then reads
+        // the settings flag alone.
+        parcels.set_estate(Some(Uuid::from_u128(77)), Vec::new(), false);
+        parcels.set_estate_deny(true, true);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::AllowLandResell {
+                allow: Some(false),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert!(
+            current.flags & crate::parcels::edit::flags::DENY_AGE_UNVERIFIED == 0
+                || current.flags & crate::parcels::edit::flags::DENY_ANONYMOUS == 0,
+            "the fixture parcel must not already hold both deny bits, or the \
+             forcing assert proves nothing"
+        );
+        let mut args = echo_args(&current, current.flags);
+        let buyer = Uuid::from_u128(88);
+        let price = current.sale_price.wrapping_add(100);
+        assert_ne!(buyer, current.auth_buyer, "the fixture's buyer must differ");
+        assert_ne!(price, current.sale_price, "the fixture's price must differ");
+        args.auth_buyer = buyer;
+        args.sale_price = price;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored.auth_buyer, current.auth_buyer,
+            "resell off keeps the buyer"
+        );
+        assert_eq!(
+            stored.sale_price, current.sale_price,
+            "resell off keeps the price"
+        );
+        assert_eq!(
+            stored.flags,
+            current.flags
+                | crate::parcels::edit::flags::DENY_AGE_UNVERIFIED
+                | crate::parcels::edit::flags::DENY_ANONYMOUS,
+            "the estate's deny row forces onto the stored flags"
+        );
+    }
+
+    /// The permissions mode the region installs reaches the edit gate:
+    /// `Scene.permission_mode` rides into every `EditContext`, and where the
+    /// pin answers before any rule a stranger stores. Under bypass
+    /// `CanEditParcelProperties` returns `m_bypassPermissionsValue`
+    /// (PermissionsModule.cs 1407-1408) and `IsGridAdministrator` answers the
+    /// same for a non-nil user (641-643); with no module registered the
+    /// handler-less `Scene.Permissions` answers true for both (911-923,
+    /// 942-953). Enforcement keeps the folded rules and stores nothing. The
+    /// fixture's `bypass-stranger-*` and `no-module-stranger-*` cases record
+    /// the pin's answers and `stranger-no-change` its refusal, but the replay
+    /// builds its own context fields, so this drives the frame's field into the
+    /// production edit. Resale stays off for every mode: only the mode's
+    /// `IsAdministrator` term can admit the sale under bypass and with no
+    /// module (LandObject.cs 742).
+    #[tokio::test]
+    async fn the_permissions_mode_admits_the_stranger_where_enforcement_refuses() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        scene.allow_land_resell = false;
+        let stranger = Uuid::from_u128(62);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let read = |scene: &Scene| {
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap()
+        };
+        // Each mode asks for its own name and price, so a mode that refuses
+        // cannot pass on a value an earlier mode stored.
+        for (mode, name, price) in [
+            (PermissionMode::Enforce, "Enforce refuses", 700),
+            (PermissionMode::Bypass, "Bypass stores", 800),
+            (PermissionMode::NoModule, "No module stores", 900),
+        ] {
+            scene.permission_mode = mode;
+            let current = read(&scene);
+            let mut args = echo_args(
+                &current,
+                current.flags | crate::parcels::edit::flags::FOR_SALE,
+            );
+            args.name = name.to_owned();
+            args.sale_price = price;
+            args.auth_buyer = stranger;
+            apply(
+                Inbound::ParcelPropertiesUpdate {
+                    agent: stranger,
+                    local_id,
+                    args,
+                },
+                &mut scene,
+            );
+            let stored = read(&scene);
+            if mode == PermissionMode::Enforce {
+                assert_eq!(
+                    stored, current,
+                    "enforcement stores nothing for a stranger, resale off"
+                );
+            } else {
+                assert_eq!(
+                    stored.name, name,
+                    "{mode:?} admits the stranger's edit (CanEditParcelProperties)"
+                );
+                assert_eq!(
+                    stored.sale_price, price,
+                    "{mode:?} admits the resale (CanResell's IsAdministrator term)"
+                );
+                assert_eq!(
+                    stored.auth_buyer, stranger,
+                    "{mode:?} stores the buyer with the price"
+                );
+                assert!(
+                    stored.flags & crate::parcels::edit::flags::FOR_SALE != 0,
+                    "{mode:?} marks the parcel for sale"
+                );
+            }
+        }
+    }
+
+    /// The group-owned parcel's member edit rides the production membership
+    /// wiring: `login_groups` answers `EditContext::memberships`
+    /// (LandObject.cs's `IsMemberOf`, 745-746, is key presence), and the
+    /// fixture replay builds its own closure, so this is the only test that
+    /// drives the frame's map into the edit. A member holding
+    /// `LandChangeIdentity` stores the name on the fixture's group-owned East
+    /// parcel; a stranger whose viewer holds no membership stores nothing.
+    #[tokio::test]
+    async fn a_group_member_edits_the_group_owned_parcel_and_a_stranger_does_not() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let east = parcels.at_metres(10.0, 2.0).unwrap();
+        let east_id = east.local_id;
+        assert!(east.group_owned, "the fixture's East parcel is group-owned");
+        let group = east.group;
+        let member = Uuid::from_u128(61);
+        let stranger = Uuid::from_u128(62);
+        let _ = open_viewer_flags(&mut scene, member, true, 1 << 7);
+        let _ = open_viewer_flags(&mut scene, stranger, true, 1 << 7);
+        arrive_in(&mut scene, member, [10.0, 2.0, 25.0]);
+        let mut rights = DeleteRights::default();
+        rights
+            .groups
+            .insert(group, crate::parcels::edit::powers::LAND_CHANGE_IDENTITY);
+        apply(
+            Inbound::DeleteRights {
+                agent: member,
+                rights,
+            },
+            &mut scene,
+        );
+
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(east_id)
+            .cloned()
+            .unwrap();
+        let mut args = echo_args(&current, current.flags);
+        args.name = "Renamed by the role".to_owned();
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: member,
+                local_id: east_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(east_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored.name, "Renamed by the role",
+            "the member's identity edit stores"
+        );
+        assert!(stored.group_owned, "the parcel stays group-owned");
+
+        // The stranger's viewer holds no membership: every gate refuses and
+        // nothing stores, the name stays the member's.
+        let mut args = echo_args(&stored, stored.flags);
+        args.name = "The stranger's attempt".to_owned();
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: stranger,
+                local_id: east_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored_again = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(east_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored_again.name, "Renamed by the role",
+            "the stranger's edit stores nothing"
+        );
+    }
+
+    /// The group rule's member half (LandObject.cs 583-588) on the production
+    /// path: the owner sends a group the login membership map holds and the
+    /// stored group moves to it; a group the map does not hold stays out. The
+    /// replay drives `is_member_of` through its own closure — this is the
+    /// frame's `login_groups` wiring into `EditContext::memberships`.
+    #[tokio::test]
+    async fn the_group_rule_reads_the_login_groups_on_the_production_path() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let _ = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let held = Uuid::from_u128(0x51);
+        let absent = Uuid::from_u128(0x52);
+        let mut rights = DeleteRights::default();
+        rights.groups.insert(held, 1);
+        apply(
+            Inbound::DeleteRights {
+                agent: owner,
+                rights,
+            },
+            &mut scene,
+        );
+
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert!(
+            !current.group_owned,
+            "the rule sits inside the !group_owned guard"
+        );
+        assert_ne!(current.group, held);
+
+        let mut args = echo_args(&current, current.flags);
+        args.group = held;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored.group, held,
+            "a group the login map holds is admitted (586-588)"
+        );
+
+        // A group the map does not hold is none of the four the rule admits.
+        let mut args = echo_args(&stored, stored.flags);
+        args.group = absent;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored_again = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored_again.group, held,
+            "a group the login map does not hold stays out"
+        );
+    }
+
+    /// The `estate_staff` term of `can_resell` (LandObject.cs 738-743) on the
+    /// production path, with the region's resell flag off: the estate owner
+    /// stores the sale fields, so does a listed manager, and a non-staff
+    /// editor is refused. The wiring test moves the estate off the parcel
+    /// owner so its refusal reads the flag alone, and the clean-time test's
+    /// manager is refused at the edit gate first — nothing else ever makes
+    /// the term decide anything.
+    #[tokio::test]
+    async fn the_estate_staff_term_of_the_sale_gate_stores_on_the_production_path() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let _ = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::AllowLandResell {
+                allow: Some(false),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let stored_of = |scene: &Scene| {
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap()
+        };
+        let send_sale = |scene: &mut Scene, price: i32| {
+            let current = stored_of(scene);
+            let mut args = echo_args(&current, current.flags);
+            args.sale_price = price;
+            apply(
+                Inbound::ParcelPropertiesUpdate {
+                    agent: owner,
+                    local_id,
+                    args,
+                },
+                scene,
+            );
+        };
+
+        // The estate the region installed makes the parcel's owner its owner,
+        // so the staff term is already true for this editor.
+        let base = stored_of(&scene).sale_price;
+        let first = base.wrapping_add(100);
+        send_sale(&mut scene, first);
+        assert_eq!(
+            stored_of(&scene).sale_price,
+            first,
+            "the estate owner stores the sale with resell off"
+        );
+
+        // A listed manager rather than the owner: the managers term decides.
+        scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .set_estate(Some(Uuid::from_u128(77)), vec![owner], false);
+        let second = first.wrapping_add(100);
+        send_sale(&mut scene, second);
+        assert_eq!(
+            stored_of(&scene).sale_price,
+            second,
+            "a listed manager stores the sale with resell off"
+        );
+
+        // The control: the estate off everyone, resell off, the refusal.
+        scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .set_estate(Some(Uuid::from_u128(77)), Vec::new(), false);
+        send_sale(&mut scene, second.wrapping_add(100));
+        assert_eq!(
+            stored_of(&scene).sale_price,
+            second,
+            "a non-staff editor is refused with resell off"
         );
     }
 

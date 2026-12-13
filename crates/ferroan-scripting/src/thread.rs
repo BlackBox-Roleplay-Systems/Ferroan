@@ -143,7 +143,7 @@ use crate::lane::{
     Lane, LaneClock, LaneCore, LaneFault, LaneMode, LanePark, LaneRegistration, LaneStats,
     parse_request,
 };
-use crate::ossl_gate::{OsslError, OsslGate};
+use crate::ossl_gate::{CallContext, GateFacts, NoWorld, OsslError, OsslGate, ThreatLevel};
 use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
 use crate::scene::{SceneBridge, SceneOwner, drive_context};
 use crate::snapshot::SNAPSHOT_BYTES;
@@ -152,6 +152,19 @@ use crate::throttles::EngineThrottles;
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
+
+/// The names whose bodies gate on a key of their own, and the key each passes
+/// to the pin's gate (Q345). `osMax` is the only one of the row's eleven:
+/// `LSLSystemAPI.cs` 12406-12410 calls
+/// `OsslCheck(ThreatLevel.None, "osGetRezzingObject")`, the key upstream
+/// copy-pastes there and the pin honours (TB288), so `Allow_osMax` is not the
+/// line that is read and the recording's `max-other-key` section proves it.
+/// The threat level is `None`, which sits below every configured maximum but
+/// `NoAccess` (`OsslGate.cs` 96-108 defaults to `VeryLow`), so the only denial
+/// this name reaches is a key the operator turned off. A name the shim's
+/// bodies do not ask about is not here, and a name here the shim does not ask
+/// about is never read.
+const NAMED_GATE_KEYS: [(&str, &str); 1] = [("osMax", "osGetRezzingObject")];
 
 /// Pending wakes the script thread will hold.
 ///
@@ -443,6 +456,9 @@ enum Command {
         /// The part, flags and engine layout the YEngine-only refusal names
         /// and reads when the compile refuses.
         routing: StartRouting,
+        /// The host and item facts the OSSL gate reads for this session's
+        /// gated calls (Q347). `None` drives with the nil host and no item.
+        facts: Option<GateFacts>,
         /// Runs on this worker with the record, after the start ran or was
         /// refused. A completion, not a reply channel (Q432c): the region
         /// frame answers its own request loop while the start runs, so a
@@ -632,14 +648,20 @@ enum Command {
         sim_fps: Option<f32>,
         publish: Box<dyn FnOnce(ScriptWire) + Send>,
     },
-    /// The OSSL gate's master switch for the scripts this thread runs from
-    /// now on (Q418): `None` on, `Some` the gate's denial text. The reply is
-    /// whether the shim took it. Since Q348 the command also carries the
-    /// gate itself: the bound `os*` bodies (`osFormatString`, P4.F1.13b) run
-    /// the whole [`OsslGate::check_call`], master switch and per-function
-    /// test, against it.
+    /// The OSSL gate for the scripts this thread runs from now on (Q418,
+    /// Q345, Q348): `denial` is the master switch, `None` on and `Some` the
+    /// gate's denial text, `named` the verdicts for the names whose bodies
+    /// pass a key of their own to the pin's gate — Q345's `osMax`, which
+    /// `LSLSystemAPI.cs` 12406-12410 gates on `osGetRezzingObject` (TB288).
+    /// Each entry is the name the shim asks about and the gate's denial text
+    /// for it; a name the gate allows is left out. Since Q348 the command
+    /// also carries the gate itself: the bound `os*` bodies (`osFormatString`,
+    /// P4.F1.13b) run the whole [`OsslGate::check_call`], master switch and
+    /// per-function test, against it. The reply is whether the shim took
+    /// both.
     Ossl {
         denial: Option<String>,
+        named: Vec<(String, String)>,
         gate: Option<Arc<OsslGate>>,
         reply: Sender<bool>,
     },
@@ -1089,6 +1111,12 @@ struct RegionHeld {
     owner: Option<SceneOwner>,
     sink: RegionSink,
     state: RegionStart,
+    /// The host and item facts the OSSL gate reads for this session's gated
+    /// calls (Q347), set around every drive. `None` is a restored thread,
+    /// whose payload carries no facts: it drives with the nil host and no
+    /// item, which refuses the owner and creator grants those reads would
+    /// have answered.
+    facts: Option<GateFacts>,
     posted: PostedQueue,
     timer: TimerState,
 }
@@ -1436,7 +1464,7 @@ fn drive_held(
     // owner yet and runs without one.
     let continued = {
         let _context = drive_context(bridge, held.owner, Some(item));
-        executor::region_continue(&mut held.session, clock, held.posted.front())
+        executor::region_continue(&mut held.session, clock, held.facts, held.posted.front())
     };
     match continued {
         Ok(mut state) => {
@@ -2499,6 +2527,48 @@ impl ScriptThread {
             run,
             sink,
             routing,
+            None,
+            Box::new(move |result| {
+                let _ = reply.send(result);
+            }),
+        )?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// [`Self::region_start`] with the OSSL gate facts (Q347).
+    ///
+    /// `facts` are the host and item the pin's gate reads for this session's
+    /// gated `os*` calls (`OsslGate.cs` 121): the prim's owner, its position
+    /// and the item's identity. The thread holds them for the session and
+    /// sets them around every drive; `None` — a caller that holds no facts —
+    /// drives with the nil host and no item, which refuses the owner and
+    /// creator grants those reads would have answered and leaves the threat
+    /// test and the `Allow_` lines standing. The region frame builds them
+    /// from the part and the item as it rezzes.
+    /// Q432c made the start itself asynchronous, so this synchronous form
+    /// rides the same completion and waits for it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn region_start_with(
+        &self,
+        item: Uuid,
+        asset: Uuid,
+        source: &[u8],
+        change: i32,
+        run: bool,
+        sink: RegionSink,
+        routing: StartRouting,
+        facts: Option<GateFacts>,
+    ) -> Result<RegionStart, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.region_start_async(
+            item,
+            asset,
+            source,
+            change,
+            run,
+            sink,
+            routing,
+            facts,
             Box::new(move |result| {
                 let _ = reply.send(result);
             }),
@@ -2515,6 +2585,10 @@ impl ScriptThread {
     /// a full command queue, a stopped thread) comes back as the `Err` of
     /// this call and `done` does not run; once the command is queued,
     /// `done` runs whichever way the start goes.
+    ///
+    /// `facts` are the OSSL gate's host and item facts for the session
+    /// (Q347), which the thread holds for every drive; `None` drives with
+    /// the nil host and no item, as [`Self::region_start`] does.
     #[allow(clippy::too_many_arguments)]
     pub fn region_start_async(
         &self,
@@ -2525,6 +2599,7 @@ impl ScriptThread {
         run: bool,
         sink: RegionSink,
         routing: StartRouting,
+        facts: Option<GateFacts>,
         done: Box<dyn FnOnce(Result<RegionStart, ScheduleError>) + Send>,
     ) -> Result<(), ScheduleError> {
         let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
@@ -2547,6 +2622,7 @@ impl ScriptThread {
             run,
             sink,
             routing,
+            facts,
             done,
         })?;
         // The send fails only once the receiver — which rides inside the
@@ -2860,30 +2936,66 @@ impl ScriptThread {
         self.submit_stats(Command::Derez { id, done })
     }
 
-    /// Puts `gate`'s master switch in front of every `os*` name the scripts
-    /// on this thread call from now on (Q418, D167). While
-    /// `AllowOSFunctions` is false ([`OsslGate::check`] refuses), a call of
-    /// an `os*` name that no row has bound yet kills the script with the
-    /// gate's exact text, the pin's `TerminateWithError` stop, through the
-    /// same path as any other kill. While it is true, that call answers as
-    /// Phlox answers a function it does not implement. Since Q348 the
-    /// command carries the gate itself as well: the bound `os*` bodies run
-    /// the whole [`OsslGate::check_call`], master switch and per-function
-    /// test, against it. A thread that never
-    /// gets a gate runs with the switch on, as the pin's `OsslGate(null)`
-    /// does. Commands run in order, so a script started after this returns
-    /// sees it. The region frame (`ferroan-scene`) calls this with the gate
-    /// read from the region ini as soon as it starts the thread.
+    /// Puts `gate` in front of every `os*` name the scripts on this thread
+    /// call from now on (Q418, D167, Q345). While `AllowOSFunctions` is false
+    /// ([`OsslGate::check`] refuses), a call of an `os*` name that no row has
+    /// bound yet kills the script with the gate's exact text, the pin's
+    /// `TerminateWithError` stop, through the same path as any other kill.
+    /// While it is true, that call answers as Phlox answers a function it does
+    /// not implement. Since Q348 the command carries the gate itself as
+    /// well: the bound `os*` bodies run the whole [`OsslGate::check_call`],
+    /// master switch and per-function test, against it.
+    ///
+    /// A name whose own body passes a key to the pin's gate is checked here
+    /// too, through [`NAMED_GATE_KEYS`], and its verdict goes across beside
+    /// the master switch: `osMax` gates on `osGetRezzingObject`
+    /// (`LSLSystemAPI.cs` 12406-12410), so `Allow_osGetRezzingObject = false`
+    /// stops a script that calls `osMax` with the pin's text and `Allow_osMax`
+    /// does not (TB288, and the recording's `max-other-key` section shows it).
+    /// The threat levels and `Allow_` lines are each function's own row. A
+    /// thread that never gets a gate runs with the switch on, as the pin's
+    /// `OsslGate(null)` does. Commands run in order, so a script started after
+    /// this returns sees it. The region frame (`ferroan-scene`) calls this with
+    /// the gate read from the region ini as soon as it starts the thread.
+    ///
+    /// A named verdict is computed once, for the thread, with no caller: the
+    /// pin reads `host.OwnerID`, the land at the host position and the estate
+    /// and god roles per call ([`OsslGate::test`]), and none of those reach the
+    /// script thread. A key the operator set to `false`, to `true` or left out
+    /// is therefore exact, and a key listing role tokens or UUIDs is refused
+    /// with the pin's text where the pin would allow it. [`NoWorld`] is the
+    /// same stub Q418 shipped for every other `os*` name; `docs/found/Q345.md`
+    /// records the gap and the row that closes it.
     pub fn set_ossl_gate(&self, gate: Arc<OsslGate>) -> Result<(), ScheduleError> {
         let denial = match gate.check() {
             Ok(()) => None,
             Err(OsslError::Denied { message }) => Some(message),
             Err(other) => return Err(ScheduleError::Engine(other.to_string())),
         };
+        // With the master switch off every gated body stops on it first, so no
+        // named verdict is read and none is computed.
+        let mut named: Vec<(String, String)> = Vec::new();
+        if denial.is_none() {
+            let caller = CallContext {
+                host_owner: Uuid::nil(),
+                host_position: [0.0; 3],
+                item: None,
+            };
+            for &(name, key) in &NAMED_GATE_KEYS {
+                match gate.check_call(ThreatLevel::None, key, &caller, &NoWorld) {
+                    Ok(()) => {}
+                    Err(OsslError::Denied { message }) => {
+                        named.push((name.to_owned(), message));
+                    }
+                    Err(other) => return Err(ScheduleError::Engine(other.to_string())),
+                }
+            }
+        }
         let (reply, rx) = mpsc::channel();
         match self.send_reserved(
             Command::Ossl {
                 denial,
+                named,
                 gate: Some(Arc::clone(&gate)),
                 reply,
             },
@@ -2896,7 +3008,8 @@ impl ScriptThread {
         match rx.recv() {
             Ok(true) => Ok(()),
             Ok(false) => Err(ScheduleError::Engine(
-                "the OSSL gate's denial text is longer than the shim takes".to_owned(),
+                "the OSSL gate's denial text or a named verdict is longer than the shim takes"
+                    .to_owned(),
             )),
             Err(_) => Err(ScheduleError::Closed),
         }
@@ -3382,6 +3495,7 @@ fn script_main(
                 run,
                 mut sink,
                 routing,
+                facts,
                 done,
             } => {
                 let result = match source.recv() {
@@ -3415,7 +3529,7 @@ fn script_main(
                             let opened = {
                                 let _context =
                                     drive_context(scene_bridge.as_ref(), Some(owner), Some(item));
-                                executor::region_open(&source, change, run, clock)
+                                executor::region_open(&source, change, run, clock, facts)
                             };
                             match opened {
                                 Ok((mut session, mut state)) => {
@@ -3516,6 +3630,7 @@ fn script_main(
                                                 owner: Some(owner),
                                                 sink,
                                                 state: state.clone(),
+                                                facts,
                                                 posted,
                                                 timer,
                                             },
@@ -3670,6 +3785,11 @@ fn script_main(
                                             owner: None,
                                             sink,
                                             state: state.clone(),
+                                            // A restored thread carries no
+                                            // facts: its payload holds the
+                                            // engine state, not the prim's
+                                            // identity (Q347).
+                                            facts: None,
                                             posted: PostedQueue::new(),
                                             timer: TimerState::default(),
                                         },
@@ -3934,12 +4054,22 @@ fn script_main(
             }
             Command::Ossl {
                 denial,
+                named,
                 gate,
                 reply,
             } => {
                 note(&ran);
+                // The gate itself for the per-function checks the `os*` rows
+                // make (Q347), then the master switch's text for the
+                // shim's placeholders (Q418).
                 executor::set_ossl_gate_state(gate);
-                let _ = reply.send(executor::set_ossl_denial(denial.as_deref()));
+                let verdicts: Vec<(&str, &str)> = named
+                    .iter()
+                    .map(|(name, text)| (name.as_str(), text.as_str()))
+                    .collect();
+                let verdicts = executor::set_ossl_named_verdicts(&verdicts);
+                let denial = executor::set_ossl_denial(denial.as_deref());
+                let _ = reply.send(verdicts && denial);
             }
             Command::Throttles { throttles, reply } => {
                 note(&ran);
@@ -7270,7 +7400,8 @@ print(ll.UnescapeURL(\"%FF%41\"))
         };
         let open = |source: &[u8]| {
             let (session, state) =
-                executor::region_open(source, executor::CHANGED_REGION_START, true, clock).unwrap();
+                executor::region_open(source, executor::CHANGED_REGION_START, true, clock, None)
+                    .unwrap();
             assert!(state.sleep > 0.0, "the first drive did not sleep");
             (session, state)
         };
@@ -7296,6 +7427,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 owner: None,
                 sink: slow_sink,
                 state: slow_state,
+                facts: None,
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
             },
@@ -7310,6 +7442,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 owner: None,
                 sink,
                 state,
+                facts: None,
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
             },

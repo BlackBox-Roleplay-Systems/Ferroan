@@ -97,6 +97,7 @@ jobs:
           cargo xtask vector-render verify
           cargo xtask linkset-data verify
           cargo xtask oar-parcels verify
+          cargo xtask parcel-props verify
           cargo xtask oar-assets verify
           cargo xtask oar-settings verify
           cargo xtask raw32 verify
@@ -113,6 +114,8 @@ jobs:
           cargo xtask wind verify
           cargo xtask region-write verify
           cargo xtask offlineim parsers-verify
+          cargo xtask sit-oracle verify
+          cargo xtask sit-height verify
       - name: Run the live harness
         run: |
           set -euo pipefail

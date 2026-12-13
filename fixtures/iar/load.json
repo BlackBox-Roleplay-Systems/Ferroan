@@ -41,6 +41,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -69,11 +70,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 3,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -343,6 +346,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -387,11 +391,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 6,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -916,6 +922,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -936,11 +943,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -1089,6 +1098,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -1109,11 +1119,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -1254,6 +1266,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -1274,11 +1287,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -1423,6 +1438,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -1439,11 +1455,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": false,
           "load_count": 0,
           "exception": "StartIndex cannot be less than zero. (Parameter \u0027startIndex\u0027)"
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -1517,6 +1535,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -1541,11 +1560,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -1697,6 +1718,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -1709,7 +1731,9 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": null,
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -1809,6 +1833,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -1821,7 +1846,9 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": null,
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -1921,6 +1948,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -1933,7 +1961,9 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": null,
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -2004,6 +2034,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -2024,11 +2055,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -2158,6 +2191,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -2190,11 +2224,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 5,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -2522,6 +2558,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -2542,11 +2579,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": false,
           "load_count": 0,
           "exception": "Object reference not set to an instance of an object."
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -2638,6 +2677,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -2658,11 +2698,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 2,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -2834,6 +2876,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -2854,11 +2897,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 0,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -2927,6 +2972,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -2947,11 +2993,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -3081,6 +3129,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -3101,11 +3150,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 2,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -3283,6 +3334,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -3299,11 +3351,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": false,
           "load_count": 0,
           "exception": "The IAR you are trying to load does not list all inventory/ before assets/.  Aborting load"
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -3368,6 +3422,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -3396,11 +3451,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": false,
           "load_count": 0,
           "exception": "The IAR you are trying to load does not list all inventory/ before assets/.  Aborting load"
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -3548,6 +3605,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -3588,11 +3646,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -3736,6 +3796,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -3760,11 +3821,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -3842,6 +3905,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -3854,11 +3918,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": false,
           "load_count": 0,
           "exception": "The IAR you are trying to load has major version number of 2 but this version of OpenSim can only load IARs with major version number 1 and below"
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -3918,6 +3984,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -3930,11 +3997,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": false,
           "load_count": 0,
           "exception": "Object reference not set to an instance of an object."
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -3994,6 +4063,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -4006,11 +4076,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": false,
           "load_count": 0,
           "exception": "Object reference not set to an instance of an object."
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -4070,6 +4142,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -4082,11 +4155,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": false,
           "load_count": 0,
           "exception": "The input string \u0027x\u0027 was not in a correct format."
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -4146,6 +4221,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -4158,11 +4234,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": false,
           "load_count": 0,
           "exception": "Value was either too large or too small for an Int32."
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -4222,6 +4300,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -4234,11 +4313,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": false,
           "load_count": 0,
           "exception": "Unexpected end of file has occurred. The following elements are not closed:  Line 2, position 27."
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -4298,6 +4379,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -4314,11 +4396,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -4438,6 +4522,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -4454,11 +4539,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 0,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -4523,6 +4610,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -4535,11 +4623,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": false,
           "load_count": 0,
           "exception": "The archive entry was compressed using an unsupported compression method."
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -4599,6 +4689,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -4627,11 +4718,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -4763,6 +4856,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -4783,11 +4877,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -4911,6 +5007,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -4971,11 +5068,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -5139,6 +5238,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -5159,11 +5259,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": false,
           "load_count": 0,
           "exception": "\u0027Text\u0027 is an invalid XmlNodeType. Line 1, position 25."
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -5232,6 +5334,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -5244,11 +5347,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": false,
           "load_count": 0,
           "exception": "Element \u0027InventoryItem\u0027 was not found. Line 1, position 2."
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -5308,6 +5413,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -5340,11 +5446,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 2,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -5606,6 +5714,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -5658,11 +5767,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 3,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -6013,6 +6124,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -6057,11 +6169,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 3,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -6416,6 +6530,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -6424,7 +6539,9 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": null,
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -6478,10 +6595,13 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [],
         "option_exception": "Cannot bundle unregistered option \u0027-q\u0027.",
+        "escaped": null,
         "event": null,
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -6534,6 +6654,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -6546,7 +6667,9 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": null,
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -6609,6 +6732,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -6629,11 +6753,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -6774,6 +6900,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -6794,11 +6921,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -6939,6 +7068,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -6959,11 +7089,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -7104,6 +7236,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -7124,11 +7257,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -7269,6 +7404,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -7289,11 +7425,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -7434,6 +7572,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -7454,11 +7593,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -7599,6 +7740,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -7619,11 +7761,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -7764,6 +7908,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -7784,11 +7929,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -7930,6 +8077,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -7954,11 +8102,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -8120,6 +8270,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -8144,11 +8295,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -8300,10 +8453,13 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [],
         "option_exception": "Cannot bundle unregistered option \u0027-1\u0027.",
+        "escaped": null,
         "event": null,
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -8357,10 +8513,13 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [],
         "option_exception": "Cannot bundle unregistered option \u0027--\u0027.",
+        "escaped": null,
         "event": null,
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -8414,6 +8573,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -8426,7 +8586,9 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": null,
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -8480,6 +8642,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -8492,7 +8655,9 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": null,
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -8547,6 +8712,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -8559,7 +8725,9 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": null,
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -8613,6 +8781,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -8625,7 +8794,9 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": null,
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -8679,6 +8850,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -8703,11 +8875,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 0,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -8769,6 +8943,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -8825,11 +9000,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": false,
           "load_count": 0,
           "exception": "\u0027Element\u0027 is an invalid XmlNodeType. Line 1, position 408."
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -8934,6 +9111,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -8994,11 +9172,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": true,
           "load_count": 1,
           "exception": null
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -9162,6 +9342,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -9218,11 +9399,13 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": {
           "succeeded": false,
           "load_count": 0,
           "exception": "\u0027Element\u0027 is an invalid XmlNodeType. Line 1, position 399."
         },
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -9327,6 +9510,7 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [
           {
@@ -9339,7 +9523,9 @@
           }
         ],
         "option_exception": null,
+        "escaped": null,
         "event": null,
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -9404,10 +9590,13 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [],
         "option_exception": "Cannot bundle unregistered option \u0027-=\u0027.",
+        "escaped": null,
         "event": null,
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -9461,10 +9650,13 @@
           }
         ]
       },
+      "presence": "none",
       "part_a": {
         "logs": [],
         "option_exception": "Cannot bundle unregistered option \u0027-:\u0027.",
+        "escaped": null,
         "event": null,
+        "push": [],
         "tree": [
           {
             "kind": "folder",
@@ -9477,6 +9669,2138 @@
         ]
       },
       "part_b": null
+    },
+    {
+      "name": "uri-file-load",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "file://{scratch}/archive.iar"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByX32/bIBDHec5fgfxOODD\u002B8UBpp0WVLEXTpK3PlpXQjjWGynaz9r\u002BfsOPIaR9SRctaq/48gDlxh\u002B27L4KiWv0yWz1/KjfoXAAAJEnS9bE46D2chYgxYAmESRhyBAx4yBEGNCKgY9\u002BPBHn5VG7wVle1cfYiYHMIsLYrtzb27iJ4bG5JGlyqmSy6OsFl8dtV\u002BX4\u002BBLg0dmgJAzXDWBZ1rZs6N3a1eVzrtbouNrWW9KV5Jukuspq996/4lBi71bZx1TNdOtfkebSDxHEcE5EkCUnTNCVdVQvfMPqP9e/lcqj/CDhHOEIjAsap/zmd06uls3dLY\u002B/PtMax/DMRvdz/WcwQXqIRAePMvzlF/99dY5zN83AHEUIIIrxb6t2Gk896spgYQ/6P6V8AO9Q/51E0nf/\u002BCzLrCyBrdKlktlBvyaqk2ULJb0WpVVcMkrYD\u002BcUf8LKF8r6d/75JfXMYpJ/duf18ftCqt7YD/3a9tX\u002BUXytdNK66uckWqi\u002BhNi7xYUnaD3fLgKRDjzbQ4IvR5\u002BYk/f/446r1m\u002BTP/fZ/XP/wWv9iuv99XP3zgf7bYjhB/nyS/8TExAR6P/4CAAD//wMAe\u002BpfxwAWAAA=",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000400000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000400000",
+            "owner": "00000000-0000-4000-8000-000000400000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "presence": "none",
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive file://{scratch}/archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-000000400001/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 2 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "escaped": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 2,
+          "exception": null
+        },
+        "push": [],
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000400000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:1\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000400000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:2\u003E",
+            "folder": "\u003Cuuid:1\u003E",
+            "name": "Potion",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000400001",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000400000",
+            "creator_data": ""
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:3\u003E",
+            "folder": "\u003Cuuid:1\u003E",
+            "name": "Sword",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000400002",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000400000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:0\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000400000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "\u003Cuuid:0\u003E",
+            "name": "Potion",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000400001",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000400000",
+            "creator_data": ""
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:2\u003E",
+            "folder": "\u003Cuuid:0\u003E",
+            "name": "Sword",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000400002",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000400000",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-000000400001/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "\u003Cuuid:0\u003E",
+            "kind": "folder",
+            "name": "Loot"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "uri-http-load",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "http://{http-host}/case"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByWy27jIBRAWecrkPcOF4wfC0o7mqiSpWg0Utu1ZSU0wzSGynbT9u8r7Dhy2kWqaDKtFZ8FGMQF29yDyMvFH71R05dijU4FAEAcx20d8b3awWiAKAUaQxAHAUNAgQUMYUADAlp29UAQly/FGm9UWWlrLjw6BQ8rs7BLbVYX3lN97yfepZyIvM0TXOR/bZntxoOHC236PYEnJxiLvKpUXWXaLNZPS7WU1/m6UoK8754Isp1ZTr76V5wl2myUqW35SubW1lkWbvGjKIp8HsexnyRJ4rdZzSkAUPKP/Xe67PsfAgsQDtGAgGH6PyVTcjW3ZjXX5uFEaxzaf8rD9\u002Bc/jSjCczQgYJj7r4/x/7ettTVZFmzxOefc5y4scWH9wSe9WYwMYf8P\u002Bc\u002BB7vvPWBjy8f73PxBplwBprQop0pn8zK4Kks6k\u002BJUXSrbJIEjTED/cBS\u002BdSRfbxu\u002BKxBX7k3Sj27Db10clu96m4d6u6\u002B0exc9S5bUt7\u002B7SmexSqJnX565IuuZ2GRCkH9FM1PtidN4c5f/Nsy2Xn9KfueP/sP/w0f9o9P/7\u002Bs96/jfJcIT\u002BbNR/ZGRkBH0dbwAAAP//AwAT1c2LABYAAA==",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000410000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000410000",
+            "owner": "00000000-0000-4000-8000-000000410000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "presence": "none",
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive http://{http-host}/case to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-000000410001/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 2 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "escaped": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 2,
+          "exception": null
+        },
+        "push": [],
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000410000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:1\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000410000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:2\u003E",
+            "folder": "\u003Cuuid:1\u003E",
+            "name": "Potion",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000410001",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000410000",
+            "creator_data": ""
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:3\u003E",
+            "folder": "\u003Cuuid:1\u003E",
+            "name": "Sword",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000410002",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000410000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:0\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000410000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "\u003Cuuid:0\u003E",
+            "name": "Potion",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000410001",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000410000",
+            "creator_data": ""
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:2\u003E",
+            "folder": "\u003Cuuid:0\u003E",
+            "name": "Sword",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000410002",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000410000",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-000000410001/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "\u003Cuuid:0\u003E",
+            "kind": "folder",
+            "name": "Loot"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "uri-http-404",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "http://{http-host}/404"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByWTW\u002BjMBCGfc6vsLgTj435OLjuVo1WQopWK7U9I5S4qbvBXgHNtv9\u002BZQgRySVV1LRF4TnYeOQZAzOvNXm5eNIbNX0t1uhcAADEcdzOEd\u002BbHYwGiFKgMQRxEDAEFFjAEAY0IKBlNw8Ecf1arPFGlZW25sqjU/CwMgu71GZ15b3Uj37iXcuJyNs6wUX\u002BbMtstx88XGjTtwSenGAs8qpSdZVps1i/LNVS/szXlRLk0DwRZBtZTr76V1wk2myUqW35RubW1lkWbvGjKIp8HsexnyRJ4rdVzRkAUPLB\u002Bndy2dd/CIwjHKIBAcPU/5RMyY\u002B5Nau5Nn/OdMax/FMeHt7/NKIIz9GAgGHmX5\u002Bi/9\u002B21tZkWbDF55xznzu3xLn1N5\u002B1sxgZQv6P6Z8D3dc/Y2EYjf3fZyDSrgDSWhVSpDP5nqwKks6k\u002BJUXSrbFIEizEDeuwUtn0vm2/rshccN\u002BkG5363b/9lfJztos3Nt11u5R3JYqr2358JDOZFdCTVyfuyHplttjQJC\u002BRxOo98XosjlJ/3f/bLl8l/yZu/6P6/\u002Bg/2MsjGDU//fVP\u002BvpvymGE\u002BTPRvmPjIyMoK/jPwAAAP//AwCXPDrNABYAAA==",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000420000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000420000",
+            "owner": "00000000-0000-4000-8000-000000420000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "presence": "none",
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive http://{http-host}/404 to inventory path  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "escaped": {
+          "type": "System.Net.Http.HttpRequestException",
+          "message": "Response status code does not indicate success: 404 (Not Found)."
+        },
+        "event": null,
+        "push": [],
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000420000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          }
+        ]
+      },
+      "part_b": null
+    },
+    {
+      "name": "push-present",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByXTW\u002BjMBCGfc6vsLgTj435OLhuVxtVQopWK7U9I5S4WW\u002BDXQFN239fGUJE2kOqaLMtCs/BxiPPGJh5LTsvF3/0Rk1fijU6FQAAcRy3fcT3egejAaIUaAxBHAQMAQUWMIQBDQho2fUDQVy\u002BFGu8UWWlrbnw6BQ8rMzCLrVZXXhP9b2feJdyIvK2TnCR/7VltpsPHi606VsCT04wFnlVqbrKtFmsn5ZqKa/zdaUEeW\u002BeCLKNLCdf/SvOEm02ytS2fCVza\u002BssC7f4URRFPo/j2E\u002BSJPHbquYBAFDyj/Xv5LKv/xBYiHCIBgQMU/9TMiVXc2tWc20eTrTGofxTHr7f/2lEEZ6jAQHDzL8\u002BRv\u002B/ba2tybJgi8855z53bolz608\u002B6cliZAj5P6R/DnRf/4yFEYznv/\u002BBSLsCSGtVSJHO5GeyKkg6k\u002BJXXijZFoMgzUD8cAe8dCadb\u002Bu/axLX7AfpZrdut6\u002BPSnbWZuDerrN2j\u002BJnqfLalnd36Ux2JdTE9blrkm64XQYE6Xs0gXpfjM6bo/R/82zL5afkz9z2f1j/8FH/4/3vG\u002Buf9fTfFMMR8mej/EdGRkbQ1/EGAAD//wMAqmQ4CwAWAAA=",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000430000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000430000",
+            "owner": "00000000-0000-4000-8000-000000430000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "presence": "plain",
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-000000430001/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 2 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "escaped": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 2,
+          "exception": null
+        },
+        "push": [
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:0\u003E",
+            "name": "Loot"
+          }
+        ],
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000430000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:1\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:0\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000430000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:2\u003E",
+            "folder": "\u003Cuuid:0\u003E",
+            "name": "Potion",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000430001",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000430000",
+            "creator_data": ""
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:3\u003E",
+            "folder": "\u003Cuuid:0\u003E",
+            "name": "Sword",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000430002",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000430000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:0\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000430000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "\u003Cuuid:0\u003E",
+            "name": "Potion",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000430001",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000430000",
+            "creator_data": ""
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:2\u003E",
+            "folder": "\u003Cuuid:0\u003E",
+            "name": "Sword",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000430002",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000430000",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-000000430001/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "\u003Cuuid:0\u003E",
+            "kind": "folder",
+            "name": "Loot"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "push-child",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByX32/bIBDHec5fgfxOODD\u002B8UBpp0WVLEXTpK3PlpXQjjWGynaz9r\u002BfsOPIaR9SRctaq/48gDlxh\u002B27L4KiWv0yWz1/KjfoXAAAJEnS9bE46D2chYgxYAmESRhyBAx4yBEGNCKgY9\u002BPBHn5VG7wVle1cfYiYHMIsLYrtzb27iJ4bG5JGlyqmSy6OsFl8dtV\u002BX4\u002BBLg0dmgJAzXDWBZ1rZs6N3a1eVzrtbouNrWW9KV5Jukuspq996/4lBi71bZx1TNdOtfkebSDxHEcE5EkCUnTNCVdVQsBAIz\u002BY/17uRzqPwIeIxyhEQHj1P\u002BczunV0tm7pbH3Z1rjWP6ZiF7u/yxmCC/RiIBx5t\u002Bcov/vrjHO5nm4gwghBBHeLfVuw8lnPVlMjCH/x/QvgB3qn/Mons5//wWZ9QWQNbpUMluot2RV0myh5Lei1KorBknbgfziD3jZQnnfzn/fpL45DNLP7tx\u002BPj9o1VvbgX\u002B73to/yq\u002BVLhpX3dxkC9WXUBuX\u002BKgk7Ye7ZUDSoUcbaPDF6HNzkv5//HHV\u002Bk3y5377P65/eK1/Md3/Pq7\u002B\u002BUD/bTGcIH8\u002ByX9iYmICvR9/AQAA//8DAFEO3jEAFgAA",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000440000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000440000",
+            "owner": "00000000-0000-4000-8000-000000440000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "presence": "child",
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-000000440001/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 2 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "escaped": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 2,
+          "exception": null
+        },
+        "push": [],
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000440000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:1\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000440000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:2\u003E",
+            "folder": "\u003Cuuid:1\u003E",
+            "name": "Potion",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000440001",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000440000",
+            "creator_data": ""
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:3\u003E",
+            "folder": "\u003Cuuid:1\u003E",
+            "name": "Sword",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000440002",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000440000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:0\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000440000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "\u003Cuuid:0\u003E",
+            "name": "Potion",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000440001",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000440000",
+            "creator_data": ""
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:2\u003E",
+            "folder": "\u003Cuuid:0\u003E",
+            "name": "Sword",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000440002",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000440000",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-000000440001/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "\u003Cuuid:0\u003E",
+            "kind": "folder",
+            "name": "Loot"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
+    }
+  ],
+  "sources": [
+    {
+      "name": "plain-existing",
+      "path": "{scratch}/source-existing.iar",
+      "kind": "FileStream",
+      "target": "{scratch}/source-existing.iar",
+      "content": "ZXhpc3Rpbmcgc291cmNlIGJ5dGVzCg==",
+      "server": []
+    },
+    {
+      "name": "colon-named-file",
+      "path": "{scratch}/http:colon",
+      "kind": "FileStream",
+      "target": "{scratch}/http:colon",
+      "content": "Y29sb24gbmFtZSBieXRlcwo=",
+      "server": []
+    },
+    {
+      "name": "padded-path",
+      "path": " {scratch}/source-existing.iar ",
+      "kind": "FileStream",
+      "target": "{scratch}/source-existing.iar",
+      "content": "ZXhpc3Rpbmcgc291cmNlIGJ5dGVzCg==",
+      "server": []
+    },
+    {
+      "name": "plain-missing",
+      "path": "no-such-file.iar",
+      "kind": "error",
+      "error_type": "System.Exception",
+      "error_message": "Cannot find file no-such-file.iar",
+      "server": []
+    },
+    {
+      "name": "rooted-missing",
+      "path": "/no-such-rooted-file.iar",
+      "kind": "error",
+      "error_type": "System.IO.FileNotFoundException",
+      "error_message": "Could not find file \u0027/no-such-rooted-file.iar\u0027.",
+      "server": []
+    },
+    {
+      "name": "empty-path",
+      "path": "",
+      "kind": "error",
+      "error_type": "System.Exception",
+      "error_message": "Cannot find file ",
+      "server": []
+    },
+    {
+      "name": "windows-path",
+      "path": "C:\\Users\\example\\x.iar",
+      "kind": "error",
+      "error_type": "System.IO.DirectoryNotFoundException",
+      "error_message": "Could not find a part of the path \u0027{scratch}/C:/Users/example/x.iar\u0027.",
+      "server": []
+    },
+    {
+      "name": "file-uri-existing",
+      "path": "file://{scratch}/source-existing.iar",
+      "kind": "FileStream",
+      "target": "{scratch}/source-existing.iar",
+      "content": "ZXhpc3Rpbmcgc291cmNlIGJ5dGVzCg==",
+      "server": []
+    },
+    {
+      "name": "file-uri-escaped-name",
+      "path": "file://{scratch}/a%20b.iar",
+      "kind": "FileStream",
+      "target": "{scratch}/a%20b.iar",
+      "content": "ZXNjYXBlZCBuYW1lIGJ5dGVzCg==",
+      "server": []
+    },
+    {
+      "name": "file-uri-missing",
+      "path": "file://{scratch}/no-such-file-uri.iar",
+      "kind": "error",
+      "error_type": "System.IO.FileNotFoundException",
+      "error_message": "Could not find file \u0027{scratch}/no-such-file-uri.iar\u0027.",
+      "server": []
+    },
+    {
+      "name": "file-uri-host",
+      "path": "file://localhost{scratch}/source-existing.iar",
+      "kind": "FileStream",
+      "target": "{scratch}/source-existing.iar",
+      "content": "ZXhpc3Rpbmcgc291cmNlIGJ5dGVzCg==",
+      "server": []
+    },
+    {
+      "name": "file-uri-query",
+      "path": "file://{scratch}/source-existing.iar?ignored=1",
+      "kind": "FileStream",
+      "target": "{scratch}/source-existing.iar",
+      "content": "ZXhpc3Rpbmcgc291cmNlIGJ5dGVzCg==",
+      "server": []
+    },
+    {
+      "name": "file-uri-opaque",
+      "path": "file:source-existing.iar",
+      "kind": "error",
+      "error_type": "System.Exception",
+      "error_message": "Cannot find file file:source-existing.iar",
+      "server": []
+    },
+    {
+      "name": "http-plain",
+      "path": "http://{http-host}/case",
+      "kind": "BufferedStream",
+      "content": "c291cmNlIGZldGNoIGJ5dGVzCg==",
+      "server": [
+        "GET /case {http-host}"
+      ]
+    },
+    {
+      "name": "http-query",
+      "path": "http://{http-host}/case?x=1",
+      "kind": "BufferedStream",
+      "content": "c291cmNlIGZldGNoIGJ5dGVzCg==",
+      "server": [
+        "GET /case?x=1 {http-host}"
+      ]
+    },
+    {
+      "name": "http-upper-scheme",
+      "path": "HTTP://{http-host}/case",
+      "kind": "BufferedStream",
+      "content": "c291cmNlIGZldGNoIGJ5dGVzCg==",
+      "server": [
+        "GET /case {http-host}"
+      ]
+    },
+    {
+      "name": "http-404",
+      "path": "http://{http-host}/404",
+      "kind": "error",
+      "error_type": "System.Net.Http.HttpRequestException",
+      "error_message": "Response status code does not indicate success: 404 (Not Found).",
+      "server": [
+        "GET /404 {http-host}"
+      ]
+    },
+    {
+      "name": "http-zero",
+      "path": "http://{http-host}/zero",
+      "kind": "error",
+      "error_type": "System.IO.IOException",
+      "error_message": "http://{http-host}/zero returned an empty file",
+      "server": [
+        "GET /zero {http-host}"
+      ]
+    },
+    {
+      "name": "http-redirect",
+      "path": "http://{http-host}/redirect",
+      "kind": "BufferedStream",
+      "content": "c291cmNlIGZldGNoIGJ5dGVzCg==",
+      "server": [
+        "GET /redirect {http-host}",
+        "GET /case {http-host}"
+      ]
+    },
+    {
+      "name": "http-userinfo",
+      "path": "http://user:pass@{http-host}/case",
+      "kind": "BufferedStream",
+      "content": "c291cmNlIGZldGNoIGJ5dGVzCg==",
+      "server": [
+        "GET /case {http-host}"
+      ]
+    },
+    {
+      "name": "http-empty-host",
+      "path": "http:///case",
+      "kind": "error",
+      "error_type": "System.Exception",
+      "error_message": "Cannot find file http:///case",
+      "server": []
+    },
+    {
+      "name": "http-bad-port",
+      "path": "http://127.0.0.1:99999/case",
+      "kind": "error",
+      "error_type": "System.Exception",
+      "error_message": "Cannot find file http://127.0.0.1:99999/case",
+      "server": []
+    },
+    {
+      "name": "http-dead-port",
+      "path": "http://127.0.0.1:1/case",
+      "kind": "error",
+      "error_type": "System.Net.Http.HttpRequestException",
+      "error_message": "Connection refused (127.0.0.1:1)",
+      "server": []
+    },
+    {
+      "name": "ftp-scheme",
+      "path": "ftp://127.0.0.1/source-existing.iar",
+      "kind": "error",
+      "error_type": "System.Exception",
+      "error_message": "Unsupported URI scheme (ftp://127.0.0.1/source-existing.iar)",
+      "server": []
+    },
+    {
+      "name": "garbage-scheme",
+      "path": "gopher://127.0.0.1/x",
+      "kind": "error",
+      "error_type": "System.Exception",
+      "error_message": "Unsupported URI scheme (gopher://127.0.0.1/x)",
+      "server": []
+    }
+  ],
+  "items": [
+    {
+      "name": "item-plain",
+      "avatar": "77777777-8888-4999-9aaa-000000000001",
+      "transaction": "11111111-2222-4333-8444-000000000001",
+      "item": {
+        "item_id": "33333333-4444-4555-8666-000003200000",
+        "asset_id": "44444444-4444-4444-8444-000003200000",
+        "creator_id": "77777777-8888-4999-9aaa-000000000002",
+        "folder": "00000000-0000-4000-8001-000003200000",
+        "owner": "77777777-8888-4999-9aaa-000000000002",
+        "group_id": "00000000-0000-0000-0000-000000000000",
+        "group_owned": false,
+        "name": "Potion",
+        "description": "A red potion",
+        "inv_type": 1,
+        "asset_type": 1,
+        "sale_type": 0,
+        "sale_price": 0,
+        "base_permissions": 439041101,
+        "current_permissions": 1584364171,
+        "everyone_permissions": 252645135,
+        "next_permissions": 2779054080,
+        "group_permissions": 305419896,
+        "flags": 2097408,
+        "creation_date": 1700000000,
+        "experience_id": "00000000-0000-0000-0000-000000000000"
+      },
+      "event": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkJ1bGtVcGRhdGVJbnZlbnRvcnk8L3N0cmluZz48a2V5PmJvZHk8L2tleT48bWFwPjxrZXk\u002BQWdlbnREYXRhPC9rZXk\u002BPGFycmF5PjxtYXA\u002BPGtleT5BZ2VudElEPC9rZXk\u002BPHV1aWQ\u002BNzc3Nzc3NzctODg4OC00OTk5LTlhYWEtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BVHJhbnNhY3Rpb25JRDwva2V5Pjx1dWlkPjExMTExMTExLTIyMjItNDMzMy04NDQ0LTAwMDAwMDAwMDAwMTwvdXVpZD48L21hcD48L2FycmF5PjxrZXk\u002BRm9sZGVyRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDA8L3V1aWQ\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz48L3N0cmluZz48a2V5PlBhcmVudElEPC9rZXk\u002BPHV1aWQ\u002BMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwPC91dWlkID48a2V5PlR5cGU8L2tleSA\u002BPGludGVnZXI\u002BLTE8L2ludGVnZXI\u002BPC9tYXAgPjwvYXJyYXk\u002BPGtleT5JdGVtRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BSXRlbUlEPC9rZXk\u002BPHV1aWQ\u002BMzMzMzMzMzMtNDQ0NC00NTU1LTg2NjYtMDAwMDAzMjAwMDAwPC91dWlkPjxrZXk\u002BQXNzZXRJRDwva2V5Pjx1dWlkPjQ0NDQ0NDQ0LTQ0NDQtNDQ0NC04NDQ0LTAwMDAwMzIwMDAwMDwvdXVpZD48a2V5PkNyZWF0b3JJRDwva2V5Pjx1dWlkPjc3Nzc3Nzc3LTg4ODgtNDk5OS05YWFhLTAwMDAwMDAwMDAwMjwvdXVpZD48a2V5PkJhc2VNYXNrPC9rZXk\u002BPGJpbmFyeT5HaXM4VFE9PTwvYmluYXJ5PjxrZXk\u002BQ3JlYXRpb25EYXRlPC9rZXk\u002BPGludGVnZXI\u002BMTcwMDAwMDAwMDwvaW50ZWdlcj48a2V5PkRlc2NyaXB0aW9uPC9rZXk\u002BPHN0cmluZz5BIHJlZCBwb3Rpb248L3N0cmluZz48a2V5PkV2ZXJ5b25lTWFzazwva2V5PjxiaW5hcnk\u002BRHc4UER3PT08L2JpbmFyeT48a2V5PkZvbGRlcklEPC9rZXk\u002BPHV1aWQ\u002BMDAwMDAwMDAtMDAwMC00MDAwLTgwMDEtMDAwMDAzMjAwMDAwPC91dWlkPjxrZXk\u002BSW52VHlwZTwva2V5PjxpbnRlZ2VyPjE8L2ludGVnZXI\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz5Qb3Rpb248L3N0cmluZz48a2V5Pk5leHRPd25lck1hc2s8L2tleT48YmluYXJ5PnBhVUFBQT09PC9iaW5hcnk\u002BPGtleT5Hcm91cElEPC9rZXk\u002BPHV1aWQgLz48a2V5Pkdyb3VwTWFzazwva2V5PjxiaW5hcnk\u002BRWpSV2VBPT08L2JpbmFyeT48a2V5Pkdyb3VwT3duZWQ8L2tleT48Ym9vbGVhbj4wPC9ib29sZWFuPjxrZXk\u002BT3duZXJJRDwva2V5Pjx1dWlkPjc3Nzc3Nzc3LTg4ODgtNDk5OS05YWFhLTAwMDAwMDAwMDAwMjwvdXVpZD48a2V5Pk93bmVyTWFzazwva2V5PjxiaW5hcnk\u002BWG05Nml3PT08L2JpbmFyeT48a2V5PlNhbGVQcmljZTwva2V5PjxpbnRlZ2VyIC8\u002BPGtleT5TYWxlVHlwZTwva2V5PjxpbnRlZ2VyIC8\u002BPGtleT5UeXBlPC9rZXk\u002BPGludGVnZXI\u002BMTwvaW50ZWdlcj48a2V5PkNhbGxiYWNrSUQ8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5GbGFnczwva2V5PjxiaW5hcnk\u002BQUNBQUFBPT08L2JpbmFyeT48a2V5PkNSQzwva2V5PjxiaW5hcnk\u002BNXpWbUR3PT08L2JpbmFyeT48L21hcD48L2FycmF5PjwvbWFwPjwvbWFwPg=="
+    },
+    {
+      "name": "item-empty-names",
+      "avatar": "77777777-8888-4999-9aaa-000000000001",
+      "transaction": "11111111-2222-4333-8444-000000000002",
+      "item": {
+        "item_id": "33333333-4444-4555-8666-000003200001",
+        "asset_id": "44444444-4444-4444-8444-000003200001",
+        "creator_id": "77777777-8888-4999-9aaa-000000000002",
+        "folder": "00000000-0000-4000-8001-000003200000",
+        "owner": "77777777-8888-4999-9aaa-000000000002",
+        "group_id": "00000000-0000-0000-0000-000000000000",
+        "group_owned": false,
+        "name": "",
+        "description": "",
+        "inv_type": 1,
+        "asset_type": 1,
+        "sale_type": 0,
+        "sale_price": 0,
+        "base_permissions": 0,
+        "current_permissions": 0,
+        "everyone_permissions": 0,
+        "next_permissions": 0,
+        "group_permissions": 0,
+        "flags": 0,
+        "creation_date": 1700000000,
+        "experience_id": "00000000-0000-0000-0000-000000000000"
+      },
+      "event": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkJ1bGtVcGRhdGVJbnZlbnRvcnk8L3N0cmluZz48a2V5PmJvZHk8L2tleT48bWFwPjxrZXk\u002BQWdlbnREYXRhPC9rZXk\u002BPGFycmF5PjxtYXA\u002BPGtleT5BZ2VudElEPC9rZXk\u002BPHV1aWQ\u002BNzc3Nzc3NzctODg4OC00OTk5LTlhYWEtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BVHJhbnNhY3Rpb25JRDwva2V5Pjx1dWlkPjExMTExMTExLTIyMjItNDMzMy04NDQ0LTAwMDAwMDAwMDAwMjwvdXVpZD48L21hcD48L2FycmF5PjxrZXk\u002BRm9sZGVyRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDA8L3V1aWQ\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz48L3N0cmluZz48a2V5PlBhcmVudElEPC9rZXk\u002BPHV1aWQ\u002BMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwPC91dWlkID48a2V5PlR5cGU8L2tleSA\u002BPGludGVnZXI\u002BLTE8L2ludGVnZXI\u002BPC9tYXAgPjwvYXJyYXk\u002BPGtleT5JdGVtRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BSXRlbUlEPC9rZXk\u002BPHV1aWQ\u002BMzMzMzMzMzMtNDQ0NC00NTU1LTg2NjYtMDAwMDAzMjAwMDAxPC91dWlkPjxrZXk\u002BQXNzZXRJRDwva2V5Pjx1dWlkPjQ0NDQ0NDQ0LTQ0NDQtNDQ0NC04NDQ0LTAwMDAwMzIwMDAwMTwvdXVpZD48a2V5PkNyZWF0b3JJRDwva2V5Pjx1dWlkPjc3Nzc3Nzc3LTg4ODgtNDk5OS05YWFhLTAwMDAwMDAwMDAwMjwvdXVpZD48a2V5PkJhc2VNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BQ3JlYXRpb25EYXRlPC9rZXk\u002BPGludGVnZXI\u002BMTcwMDAwMDAwMDwvaW50ZWdlcj48a2V5PkRlc2NyaXB0aW9uPC9rZXk\u002BPHN0cmluZyAvPjxrZXk\u002BRXZlcnlvbmVNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTQwMDAtODAwMS0wMDAwMDMyMDAwMDA8L3V1aWQ\u002BPGtleT5JbnZUeXBlPC9rZXk\u002BPGludGVnZXI\u002BMTwvaW50ZWdlcj48a2V5Pk5hbWU8L2tleT48c3RyaW5nIC8\u002BPGtleT5OZXh0T3duZXJNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BR3JvdXBJRDwva2V5Pjx1dWlkIC8\u002BPGtleT5Hcm91cE1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5Hcm91cE93bmVkPC9rZXk\u002BPGJvb2xlYW4\u002BMDwvYm9vbGVhbj48a2V5Pk93bmVySUQ8L2tleT48dXVpZD43Nzc3Nzc3Ny04ODg4LTQ5OTktOWFhYS0wMDAwMDAwMDAwMDI8L3V1aWQ\u002BPGtleT5Pd25lck1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5TYWxlUHJpY2U8L2tleT48aW50ZWdlciAvPjxrZXk\u002BU2FsZVR5cGU8L2tleT48aW50ZWdlciAvPjxrZXk\u002BVHlwZTwva2V5PjxpbnRlZ2VyPjE8L2ludGVnZXI\u002BPGtleT5DYWxsYmFja0lEPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BRmxhZ3M8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5DUkM8L2tleT48YmluYXJ5PjZUVm1Edz09PC9iaW5hcnk\u002BPC9tYXA\u002BPC9hcnJheT48L21hcD48L21hcD4="
+    },
+    {
+      "name": "item-escapes",
+      "avatar": "77777777-8888-4999-9aaa-000000000001",
+      "transaction": "11111111-2222-4333-8444-000000000003",
+      "item": {
+        "item_id": "33333333-4444-4555-8666-000003200002",
+        "asset_id": "44444444-4444-4444-8444-000003200002",
+        "creator_id": "77777777-8888-4999-9aaa-000000000002",
+        "folder": "00000000-0000-4000-8001-000003200000",
+        "owner": "77777777-8888-4999-9aaa-000000000002",
+        "group_id": "00000000-0000-0000-0000-000000000000",
+        "group_owned": false,
+        "name": "A \u0026 B \u003CC\u003E \u0022D\u0022 \u0027E\u0027",
+        "description": "amp\u0026 lt\u003C gt\u003E apos\u0027 quot\u0022",
+        "inv_type": 1,
+        "asset_type": 1,
+        "sale_type": 0,
+        "sale_price": 0,
+        "base_permissions": 0,
+        "current_permissions": 0,
+        "everyone_permissions": 0,
+        "next_permissions": 0,
+        "group_permissions": 0,
+        "flags": 0,
+        "creation_date": 1700000000,
+        "experience_id": "00000000-0000-0000-0000-000000000000"
+      },
+      "event": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkJ1bGtVcGRhdGVJbnZlbnRvcnk8L3N0cmluZz48a2V5PmJvZHk8L2tleT48bWFwPjxrZXk\u002BQWdlbnREYXRhPC9rZXk\u002BPGFycmF5PjxtYXA\u002BPGtleT5BZ2VudElEPC9rZXk\u002BPHV1aWQ\u002BNzc3Nzc3NzctODg4OC00OTk5LTlhYWEtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BVHJhbnNhY3Rpb25JRDwva2V5Pjx1dWlkPjExMTExMTExLTIyMjItNDMzMy04NDQ0LTAwMDAwMDAwMDAwMzwvdXVpZD48L21hcD48L2FycmF5PjxrZXk\u002BRm9sZGVyRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDA8L3V1aWQ\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz48L3N0cmluZz48a2V5PlBhcmVudElEPC9rZXk\u002BPHV1aWQ\u002BMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwPC91dWlkID48a2V5PlR5cGU8L2tleSA\u002BPGludGVnZXI\u002BLTE8L2ludGVnZXI\u002BPC9tYXAgPjwvYXJyYXk\u002BPGtleT5JdGVtRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BSXRlbUlEPC9rZXk\u002BPHV1aWQ\u002BMzMzMzMzMzMtNDQ0NC00NTU1LTg2NjYtMDAwMDAzMjAwMDAyPC91dWlkPjxrZXk\u002BQXNzZXRJRDwva2V5Pjx1dWlkPjQ0NDQ0NDQ0LTQ0NDQtNDQ0NC04NDQ0LTAwMDAwMzIwMDAwMjwvdXVpZD48a2V5PkNyZWF0b3JJRDwva2V5Pjx1dWlkPjc3Nzc3Nzc3LTg4ODgtNDk5OS05YWFhLTAwMDAwMDAwMDAwMjwvdXVpZD48a2V5PkJhc2VNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BQ3JlYXRpb25EYXRlPC9rZXk\u002BPGludGVnZXI\u002BMTcwMDAwMDAwMDwvaW50ZWdlcj48a2V5PkRlc2NyaXB0aW9uPC9rZXk\u002BPHN0cmluZz5hbXAmYW1wOyBsdCZsdDsgZ3QmZ3Q7IGFwb3MmYXBvczsgcXVvdCZxdW90Ozwvc3RyaW5nPjxrZXk\u002BRXZlcnlvbmVNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTQwMDAtODAwMS0wMDAwMDMyMDAwMDA8L3V1aWQ\u002BPGtleT5JbnZUeXBlPC9rZXk\u002BPGludGVnZXI\u002BMTwvaW50ZWdlcj48a2V5Pk5hbWU8L2tleT48c3RyaW5nPkEgJmFtcDsgQiAmbHQ7QyZndDsgJnF1b3Q7RCZxdW90OyAmYXBvcztFJmFwb3M7PC9zdHJpbmc\u002BPGtleT5OZXh0T3duZXJNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BR3JvdXBJRDwva2V5Pjx1dWlkIC8\u002BPGtleT5Hcm91cE1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5Hcm91cE93bmVkPC9rZXk\u002BPGJvb2xlYW4\u002BMDwvYm9vbGVhbj48a2V5Pk93bmVySUQ8L2tleT48dXVpZD43Nzc3Nzc3Ny04ODg4LTQ5OTktOWFhYS0wMDAwMDAwMDAwMDI8L3V1aWQ\u002BPGtleT5Pd25lck1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5TYWxlUHJpY2U8L2tleT48aW50ZWdlciAvPjxrZXk\u002BU2FsZVR5cGU8L2tleT48aW50ZWdlciAvPjxrZXk\u002BVHlwZTwva2V5PjxpbnRlZ2VyPjE8L2ludGVnZXI\u002BPGtleT5DYWxsYmFja0lEPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BRmxhZ3M8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5DUkM8L2tleT48YmluYXJ5PjZ6Vm1Edz09PC9iaW5hcnk\u002BPC9tYXA\u002BPC9hcnJheT48L21hcD48L21hcD4="
+    },
+    {
+      "name": "item-long-name",
+      "avatar": "77777777-8888-4999-9aaa-000000000001",
+      "transaction": "11111111-2222-4333-8444-000000000004",
+      "item": {
+        "item_id": "33333333-4444-4555-8666-000003200003",
+        "asset_id": "44444444-4444-4444-8444-000003200003",
+        "creator_id": "77777777-8888-4999-9aaa-000000000002",
+        "folder": "00000000-0000-4000-8001-000003200000",
+        "owner": "77777777-8888-4999-9aaa-000000000002",
+        "group_id": "00000000-0000-0000-0000-000000000000",
+        "group_owned": false,
+        "name": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+        "description": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "inv_type": 1,
+        "asset_type": 1,
+        "sale_type": 0,
+        "sale_price": 0,
+        "base_permissions": 0,
+        "current_permissions": 0,
+        "everyone_permissions": 0,
+        "next_permissions": 0,
+        "group_permissions": 0,
+        "flags": 0,
+        "creation_date": 1700000000,
+        "experience_id": "00000000-0000-0000-0000-000000000000"
+      },
+      "event": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkJ1bGtVcGRhdGVJbnZlbnRvcnk8L3N0cmluZz48a2V5PmJvZHk8L2tleT48bWFwPjxrZXk\u002BQWdlbnREYXRhPC9rZXk\u002BPGFycmF5PjxtYXA\u002BPGtleT5BZ2VudElEPC9rZXk\u002BPHV1aWQ\u002BNzc3Nzc3NzctODg4OC00OTk5LTlhYWEtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BVHJhbnNhY3Rpb25JRDwva2V5Pjx1dWlkPjExMTExMTExLTIyMjItNDMzMy04NDQ0LTAwMDAwMDAwMDAwNDwvdXVpZD48L21hcD48L2FycmF5PjxrZXk\u002BRm9sZGVyRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDA8L3V1aWQ\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz48L3N0cmluZz48a2V5PlBhcmVudElEPC9rZXk\u002BPHV1aWQ\u002BMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwPC91dWlkID48a2V5PlR5cGU8L2tleSA\u002BPGludGVnZXI\u002BLTE8L2ludGVnZXI\u002BPC9tYXAgPjwvYXJyYXk\u002BPGtleT5JdGVtRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BSXRlbUlEPC9rZXk\u002BPHV1aWQ\u002BMzMzMzMzMzMtNDQ0NC00NTU1LTg2NjYtMDAwMDAzMjAwMDAzPC91dWlkPjxrZXk\u002BQXNzZXRJRDwva2V5Pjx1dWlkPjQ0NDQ0NDQ0LTQ0NDQtNDQ0NC04NDQ0LTAwMDAwMzIwMDAwMzwvdXVpZD48a2V5PkNyZWF0b3JJRDwva2V5Pjx1dWlkPjc3Nzc3Nzc3LTg4ODgtNDk5OS05YWFhLTAwMDAwMDAwMDAwMjwvdXVpZD48a2V5PkJhc2VNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BQ3JlYXRpb25EYXRlPC9rZXk\u002BPGludGVnZXI\u002BMTcwMDAwMDAwMDwvaW50ZWdlcj48a2V5PkRlc2NyaXB0aW9uPC9rZXk\u002BPHN0cmluZz5kZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQ8L3N0cmluZz48a2V5PkV2ZXJ5b25lTWFzazwva2V5PjxiaW5hcnk\u002BQUFBQUFBPT08L2JpbmFyeT48a2V5PkZvbGRlcklEPC9rZXk\u002BPHV1aWQ\u002BMDAwMDAwMDAtMDAwMC00MDAwLTgwMDEtMDAwMDAzMjAwMDAwPC91dWlkPjxrZXk\u002BSW52VHlwZTwva2V5PjxpbnRlZ2VyPjE8L2ludGVnZXI\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz5MTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEw8L3N0cmluZz48a2V5Pk5leHRPd25lck1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5Hcm91cElEPC9rZXk\u002BPHV1aWQgLz48a2V5Pkdyb3VwTWFzazwva2V5PjxiaW5hcnk\u002BQUFBQUFBPT08L2JpbmFyeT48a2V5Pkdyb3VwT3duZWQ8L2tleT48Ym9vbGVhbj4wPC9ib29sZWFuPjxrZXk\u002BT3duZXJJRDwva2V5Pjx1dWlkPjc3Nzc3Nzc3LTg4ODgtNDk5OS05YWFhLTAwMDAwMDAwMDAwMjwvdXVpZD48a2V5Pk93bmVyTWFzazwva2V5PjxiaW5hcnk\u002BQUFBQUFBPT08L2JpbmFyeT48a2V5PlNhbGVQcmljZTwva2V5PjxpbnRlZ2VyIC8\u002BPGtleT5TYWxlVHlwZTwva2V5PjxpbnRlZ2VyIC8\u002BPGtleT5UeXBlPC9rZXk\u002BPGludGVnZXI\u002BMTwvaW50ZWdlcj48a2V5PkNhbGxiYWNrSUQ8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5GbGFnczwva2V5PjxiaW5hcnk\u002BQUFBQUFBPT08L2JpbmFyeT48a2V5PkNSQzwva2V5PjxiaW5hcnk\u002BN1RWbUR3PT08L2JpbmFyeT48L21hcD48L2FycmF5PjwvbWFwPjwvbWFwPg=="
+    },
+    {
+      "name": "item-multibyte-boundary",
+      "avatar": "77777777-8888-4999-9aaa-000000000001",
+      "transaction": "11111111-2222-4333-8444-000000000005",
+      "item": {
+        "item_id": "33333333-4444-4555-8666-000003200004",
+        "asset_id": "44444444-4444-4444-8444-000003200004",
+        "creator_id": "77777777-8888-4999-9aaa-000000000002",
+        "folder": "00000000-0000-4000-8001-000003200000",
+        "owner": "77777777-8888-4999-9aaa-000000000002",
+        "group_id": "00000000-0000-0000-0000-000000000000",
+        "group_owned": false,
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u00E9",
+        "description": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "inv_type": 1,
+        "asset_type": 1,
+        "sale_type": 0,
+        "sale_price": 0,
+        "base_permissions": 0,
+        "current_permissions": 0,
+        "everyone_permissions": 0,
+        "next_permissions": 0,
+        "group_permissions": 0,
+        "flags": 0,
+        "creation_date": 1700000000,
+        "experience_id": "00000000-0000-0000-0000-000000000000"
+      },
+      "event": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkJ1bGtVcGRhdGVJbnZlbnRvcnk8L3N0cmluZz48a2V5PmJvZHk8L2tleT48bWFwPjxrZXk\u002BQWdlbnREYXRhPC9rZXk\u002BPGFycmF5PjxtYXA\u002BPGtleT5BZ2VudElEPC9rZXk\u002BPHV1aWQ\u002BNzc3Nzc3NzctODg4OC00OTk5LTlhYWEtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BVHJhbnNhY3Rpb25JRDwva2V5Pjx1dWlkPjExMTExMTExLTIyMjItNDMzMy04NDQ0LTAwMDAwMDAwMDAwNTwvdXVpZD48L21hcD48L2FycmF5PjxrZXk\u002BRm9sZGVyRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDA8L3V1aWQ\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz48L3N0cmluZz48a2V5PlBhcmVudElEPC9rZXk\u002BPHV1aWQ\u002BMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwPC91dWlkID48a2V5PlR5cGU8L2tleSA\u002BPGludGVnZXI\u002BLTE8L2ludGVnZXI\u002BPC9tYXAgPjwvYXJyYXk\u002BPGtleT5JdGVtRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BSXRlbUlEPC9rZXk\u002BPHV1aWQ\u002BMzMzMzMzMzMtNDQ0NC00NTU1LTg2NjYtMDAwMDAzMjAwMDA0PC91dWlkPjxrZXk\u002BQXNzZXRJRDwva2V5Pjx1dWlkPjQ0NDQ0NDQ0LTQ0NDQtNDQ0NC04NDQ0LTAwMDAwMzIwMDAwNDwvdXVpZD48a2V5PkNyZWF0b3JJRDwva2V5Pjx1dWlkPjc3Nzc3Nzc3LTg4ODgtNDk5OS05YWFhLTAwMDAwMDAwMDAwMjwvdXVpZD48a2V5PkJhc2VNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BQ3JlYXRpb25EYXRlPC9rZXk\u002BPGludGVnZXI\u002BMTcwMDAwMDAwMDwvaW50ZWdlcj48a2V5PkRlc2NyaXB0aW9uPC9rZXk\u002BPHN0cmluZz5iYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI8L3N0cmluZz48a2V5PkV2ZXJ5b25lTWFzazwva2V5PjxiaW5hcnk\u002BQUFBQUFBPT08L2JpbmFyeT48a2V5PkZvbGRlcklEPC9rZXk\u002BPHV1aWQ\u002BMDAwMDAwMDAtMDAwMC00MDAwLTgwMDEtMDAwMDAzMjAwMDAwPC91dWlkPjxrZXk\u002BSW52VHlwZTwva2V5PjxpbnRlZ2VyPjE8L2ludGVnZXI\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz5hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYTwvc3RyaW5nPjxrZXk\u002BTmV4dE93bmVyTWFzazwva2V5PjxiaW5hcnk\u002BQUFBQUFBPT08L2JpbmFyeT48a2V5Pkdyb3VwSUQ8L2tleT48dXVpZCAvPjxrZXk\u002BR3JvdXBNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BR3JvdXBPd25lZDwva2V5Pjxib29sZWFuPjA8L2Jvb2xlYW4\u002BPGtleT5Pd25lcklEPC9rZXk\u002BPHV1aWQ\u002BNzc3Nzc3NzctODg4OC00OTk5LTlhYWEtMDAwMDAwMDAwMDAyPC91dWlkPjxrZXk\u002BT3duZXJNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BU2FsZVByaWNlPC9rZXk\u002BPGludGVnZXIgLz48a2V5PlNhbGVUeXBlPC9rZXk\u002BPGludGVnZXIgLz48a2V5PlR5cGU8L2tleT48aW50ZWdlcj4xPC9pbnRlZ2VyPjxrZXk\u002BQ2FsbGJhY2tJRDwva2V5PjxiaW5hcnk\u002BQUFBQUFBPT08L2JpbmFyeT48a2V5PkZsYWdzPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BQ1JDPC9rZXk\u002BPGJpbmFyeT43elZtRHc9PTwvYmluYXJ5PjwvbWFwPjwvYXJyYXk\u002BPC9tYXA\u002BPC9tYXA\u002B"
+    },
+    {
+      "name": "item-zero-uuids",
+      "avatar": "77777777-8888-4999-9aaa-000000000001",
+      "transaction": "11111111-2222-4333-8444-000000000006",
+      "item": {
+        "item_id": "00000000-0000-0000-0000-000000000000",
+        "asset_id": "00000000-0000-0000-0000-000000000000",
+        "creator_id": "00000000-0000-0000-0000-000000000000",
+        "folder": "00000000-0000-0000-0000-000000000000",
+        "owner": "00000000-0000-0000-0000-000000000000",
+        "group_id": "00000000-0000-0000-0000-000000000000",
+        "group_owned": false,
+        "name": "Zeroed",
+        "description": "",
+        "inv_type": 1,
+        "asset_type": 1,
+        "sale_type": 0,
+        "sale_price": 0,
+        "base_permissions": 0,
+        "current_permissions": 0,
+        "everyone_permissions": 0,
+        "next_permissions": 0,
+        "group_permissions": 0,
+        "flags": 0,
+        "creation_date": 1700000000,
+        "experience_id": "00000000-0000-0000-0000-000000000000"
+      },
+      "event": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkJ1bGtVcGRhdGVJbnZlbnRvcnk8L3N0cmluZz48a2V5PmJvZHk8L2tleT48bWFwPjxrZXk\u002BQWdlbnREYXRhPC9rZXk\u002BPGFycmF5PjxtYXA\u002BPGtleT5BZ2VudElEPC9rZXk\u002BPHV1aWQ\u002BNzc3Nzc3NzctODg4OC00OTk5LTlhYWEtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BVHJhbnNhY3Rpb25JRDwva2V5Pjx1dWlkPjExMTExMTExLTIyMjItNDMzMy04NDQ0LTAwMDAwMDAwMDAwNjwvdXVpZD48L21hcD48L2FycmF5PjxrZXk\u002BRm9sZGVyRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDA8L3V1aWQ\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz48L3N0cmluZz48a2V5PlBhcmVudElEPC9rZXk\u002BPHV1aWQ\u002BMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwPC91dWlkID48a2V5PlR5cGU8L2tleSA\u002BPGludGVnZXI\u002BLTE8L2ludGVnZXI\u002BPC9tYXAgPjwvYXJyYXk\u002BPGtleT5JdGVtRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BSXRlbUlEPC9rZXk\u002BPHV1aWQgLz48a2V5PkFzc2V0SUQ8L2tleT48dXVpZCAvPjxrZXk\u002BQ3JlYXRvcklEPC9rZXk\u002BPHV1aWQgLz48a2V5PkJhc2VNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BQ3JlYXRpb25EYXRlPC9rZXk\u002BPGludGVnZXI\u002BMTcwMDAwMDAwMDwvaW50ZWdlcj48a2V5PkRlc2NyaXB0aW9uPC9rZXk\u002BPHN0cmluZyAvPjxrZXk\u002BRXZlcnlvbmVNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZCAvPjxrZXk\u002BSW52VHlwZTwva2V5PjxpbnRlZ2VyPjE8L2ludGVnZXI\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz5aZXJvZWQ8L3N0cmluZz48a2V5Pk5leHRPd25lck1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5Hcm91cElEPC9rZXk\u002BPHV1aWQgLz48a2V5Pkdyb3VwTWFzazwva2V5PjxiaW5hcnk\u002BQUFBQUFBPT08L2JpbmFyeT48a2V5Pkdyb3VwT3duZWQ8L2tleT48Ym9vbGVhbj4wPC9ib29sZWFuPjxrZXk\u002BT3duZXJJRDwva2V5Pjx1dWlkIC8\u002BPGtleT5Pd25lck1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5TYWxlUHJpY2U8L2tleT48aW50ZWdlciAvPjxrZXk\u002BU2FsZVR5cGU8L2tleT48aW50ZWdlciAvPjxrZXk\u002BVHlwZTwva2V5PjxpbnRlZ2VyPjE8L2ludGVnZXI\u002BPGtleT5DYWxsYmFja0lEPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BRmxhZ3M8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5DUkM8L2tleT48YmluYXJ5PklBQUVTdz09PC9iaW5hcnk\u002BPC9tYXA\u002BPC9hcnJheT48L21hcD48L21hcD4="
+    },
+    {
+      "name": "item-full-masks",
+      "avatar": "77777777-8888-4999-9aaa-000000000001",
+      "transaction": "11111111-2222-4333-8444-000000000007",
+      "item": {
+        "item_id": "33333333-4444-4555-8666-000003200005",
+        "asset_id": "44444444-4444-4444-8444-000003200005",
+        "creator_id": "77777777-8888-4999-9aaa-000000000002",
+        "folder": "00000000-0000-4000-8001-000003200000",
+        "owner": "77777777-8888-4999-9aaa-000000000002",
+        "group_id": "00000000-0000-0000-0000-000000000000",
+        "group_owned": false,
+        "name": "Masked",
+        "description": "",
+        "inv_type": 1,
+        "asset_type": 1,
+        "sale_type": 0,
+        "sale_price": 0,
+        "base_permissions": 4294967295,
+        "current_permissions": 4294967295,
+        "everyone_permissions": 4294967295,
+        "next_permissions": 4294967295,
+        "group_permissions": 4294967295,
+        "flags": 0,
+        "creation_date": 1700000000,
+        "experience_id": "00000000-0000-0000-0000-000000000000"
+      },
+      "event": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkJ1bGtVcGRhdGVJbnZlbnRvcnk8L3N0cmluZz48a2V5PmJvZHk8L2tleT48bWFwPjxrZXk\u002BQWdlbnREYXRhPC9rZXk\u002BPGFycmF5PjxtYXA\u002BPGtleT5BZ2VudElEPC9rZXk\u002BPHV1aWQ\u002BNzc3Nzc3NzctODg4OC00OTk5LTlhYWEtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BVHJhbnNhY3Rpb25JRDwva2V5Pjx1dWlkPjExMTExMTExLTIyMjItNDMzMy04NDQ0LTAwMDAwMDAwMDAwNzwvdXVpZD48L21hcD48L2FycmF5PjxrZXk\u002BRm9sZGVyRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDA8L3V1aWQ\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz48L3N0cmluZz48a2V5PlBhcmVudElEPC9rZXk\u002BPHV1aWQ\u002BMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwPC91dWlkID48a2V5PlR5cGU8L2tleSA\u002BPGludGVnZXI\u002BLTE8L2ludGVnZXI\u002BPC9tYXAgPjwvYXJyYXk\u002BPGtleT5JdGVtRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BSXRlbUlEPC9rZXk\u002BPHV1aWQ\u002BMzMzMzMzMzMtNDQ0NC00NTU1LTg2NjYtMDAwMDAzMjAwMDA1PC91dWlkPjxrZXk\u002BQXNzZXRJRDwva2V5Pjx1dWlkPjQ0NDQ0NDQ0LTQ0NDQtNDQ0NC04NDQ0LTAwMDAwMzIwMDAwNTwvdXVpZD48a2V5PkNyZWF0b3JJRDwva2V5Pjx1dWlkPjc3Nzc3Nzc3LTg4ODgtNDk5OS05YWFhLTAwMDAwMDAwMDAwMjwvdXVpZD48a2V5PkJhc2VNYXNrPC9rZXk\u002BPGJpbmFyeT4vLy8vL3c9PTwvYmluYXJ5PjxrZXk\u002BQ3JlYXRpb25EYXRlPC9rZXk\u002BPGludGVnZXI\u002BMTcwMDAwMDAwMDwvaW50ZWdlcj48a2V5PkRlc2NyaXB0aW9uPC9rZXk\u002BPHN0cmluZyAvPjxrZXk\u002BRXZlcnlvbmVNYXNrPC9rZXk\u002BPGJpbmFyeT4vLy8vL3c9PTwvYmluYXJ5PjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTQwMDAtODAwMS0wMDAwMDMyMDAwMDA8L3V1aWQ\u002BPGtleT5JbnZUeXBlPC9rZXk\u002BPGludGVnZXI\u002BMTwvaW50ZWdlcj48a2V5Pk5hbWU8L2tleT48c3RyaW5nPk1hc2tlZDwvc3RyaW5nPjxrZXk\u002BTmV4dE93bmVyTWFzazwva2V5PjxiaW5hcnk\u002BLy8vLy93PT08L2JpbmFyeT48a2V5Pkdyb3VwSUQ8L2tleT48dXVpZCAvPjxrZXk\u002BR3JvdXBNYXNrPC9rZXk\u002BPGJpbmFyeT4vLy8vL3c9PTwvYmluYXJ5PjxrZXk\u002BR3JvdXBPd25lZDwva2V5Pjxib29sZWFuPjA8L2Jvb2xlYW4\u002BPGtleT5Pd25lcklEPC9rZXk\u002BPHV1aWQ\u002BNzc3Nzc3NzctODg4OC00OTk5LTlhYWEtMDAwMDAwMDAwMDAyPC91dWlkPjxrZXk\u002BT3duZXJNYXNrPC9rZXk\u002BPGJpbmFyeT4vLy8vL3c9PTwvYmluYXJ5PjxrZXk\u002BU2FsZVByaWNlPC9rZXk\u002BPGludGVnZXIgLz48a2V5PlNhbGVUeXBlPC9rZXk\u002BPGludGVnZXIgLz48a2V5PlR5cGU8L2tleT48aW50ZWdlcj4xPC9pbnRlZ2VyPjxrZXk\u002BQ2FsbGJhY2tJRDwva2V5PjxiaW5hcnk\u002BQUFBQUFBPT08L2JpbmFyeT48a2V5PkZsYWdzPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BQ1JDPC9rZXk\u002BPGJpbmFyeT44VFZtRHc9PTwvYmluYXJ5PjwvbWFwPjwvYXJyYXk\u002BPC9tYXA\u002BPC9tYXA\u002B"
+    },
+    {
+      "name": "item-negative-sbyte",
+      "avatar": "77777777-8888-4999-9aaa-000000000001",
+      "transaction": "11111111-2222-4333-8444-000000000008",
+      "item": {
+        "item_id": "33333333-4444-4555-8666-000003200006",
+        "asset_id": "44444444-4444-4444-8444-000003200006",
+        "creator_id": "77777777-8888-4999-9aaa-000000000002",
+        "folder": "00000000-0000-4000-8001-000003200000",
+        "owner": "77777777-8888-4999-9aaa-000000000002",
+        "group_id": "00000000-0000-0000-0000-000000000000",
+        "group_owned": false,
+        "name": "Signed",
+        "description": "",
+        "inv_type": 200,
+        "asset_type": 201,
+        "sale_type": 0,
+        "sale_price": 0,
+        "base_permissions": 0,
+        "current_permissions": 0,
+        "everyone_permissions": 0,
+        "next_permissions": 0,
+        "group_permissions": 0,
+        "flags": 0,
+        "creation_date": 1700000000,
+        "experience_id": "00000000-0000-0000-0000-000000000000"
+      },
+      "event": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkJ1bGtVcGRhdGVJbnZlbnRvcnk8L3N0cmluZz48a2V5PmJvZHk8L2tleT48bWFwPjxrZXk\u002BQWdlbnREYXRhPC9rZXk\u002BPGFycmF5PjxtYXA\u002BPGtleT5BZ2VudElEPC9rZXk\u002BPHV1aWQ\u002BNzc3Nzc3NzctODg4OC00OTk5LTlhYWEtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BVHJhbnNhY3Rpb25JRDwva2V5Pjx1dWlkPjExMTExMTExLTIyMjItNDMzMy04NDQ0LTAwMDAwMDAwMDAwODwvdXVpZD48L21hcD48L2FycmF5PjxrZXk\u002BRm9sZGVyRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDA8L3V1aWQ\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz48L3N0cmluZz48a2V5PlBhcmVudElEPC9rZXk\u002BPHV1aWQ\u002BMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwPC91dWlkID48a2V5PlR5cGU8L2tleSA\u002BPGludGVnZXI\u002BLTE8L2ludGVnZXI\u002BPC9tYXAgPjwvYXJyYXk\u002BPGtleT5JdGVtRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BSXRlbUlEPC9rZXk\u002BPHV1aWQ\u002BMzMzMzMzMzMtNDQ0NC00NTU1LTg2NjYtMDAwMDAzMjAwMDA2PC91dWlkPjxrZXk\u002BQXNzZXRJRDwva2V5Pjx1dWlkPjQ0NDQ0NDQ0LTQ0NDQtNDQ0NC04NDQ0LTAwMDAwMzIwMDAwNjwvdXVpZD48a2V5PkNyZWF0b3JJRDwva2V5Pjx1dWlkPjc3Nzc3Nzc3LTg4ODgtNDk5OS05YWFhLTAwMDAwMDAwMDAwMjwvdXVpZD48a2V5PkJhc2VNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BQ3JlYXRpb25EYXRlPC9rZXk\u002BPGludGVnZXI\u002BMTcwMDAwMDAwMDwvaW50ZWdlcj48a2V5PkRlc2NyaXB0aW9uPC9rZXk\u002BPHN0cmluZyAvPjxrZXk\u002BRXZlcnlvbmVNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTQwMDAtODAwMS0wMDAwMDMyMDAwMDA8L3V1aWQ\u002BPGtleT5JbnZUeXBlPC9rZXk\u002BPGludGVnZXI\u002BLTU2PC9pbnRlZ2VyPjxrZXk\u002BTmFtZTwva2V5PjxzdHJpbmc\u002BU2lnbmVkPC9zdHJpbmc\u002BPGtleT5OZXh0T3duZXJNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BR3JvdXBJRDwva2V5Pjx1dWlkIC8\u002BPGtleT5Hcm91cE1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5Hcm91cE93bmVkPC9rZXk\u002BPGJvb2xlYW4\u002BMDwvYm9vbGVhbj48a2V5Pk93bmVySUQ8L2tleT48dXVpZD43Nzc3Nzc3Ny04ODg4LTQ5OTktOWFhYS0wMDAwMDAwMDAwMDI8L3V1aWQ\u002BPGtleT5Pd25lck1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5TYWxlUHJpY2U8L2tleT48aW50ZWdlciAvPjxrZXk\u002BU2FsZVR5cGU8L2tleT48aW50ZWdlciAvPjxrZXk\u002BVHlwZTwva2V5PjxpbnRlZ2VyPi01NTwvaW50ZWdlcj48a2V5PkNhbGxiYWNrSUQ8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5GbGFnczwva2V5PjxiaW5hcnk\u002BQUFBQUFBPT08L2JpbmFyeT48a2V5PkNSQzwva2V5PjxiaW5hcnk\u002BOHpWbG5nPT08L2JpbmFyeT48L21hcD48L2FycmF5PjwvbWFwPjwvbWFwPg=="
+    },
+    {
+      "name": "item-flags-high",
+      "avatar": "77777777-8888-4999-9aaa-000000000001",
+      "transaction": "11111111-2222-4333-8444-000000000009",
+      "item": {
+        "item_id": "33333333-4444-4555-8666-000003200007",
+        "asset_id": "44444444-4444-4444-8444-000003200007",
+        "creator_id": "77777777-8888-4999-9aaa-000000000002",
+        "folder": "00000000-0000-4000-8001-000003200000",
+        "owner": "77777777-8888-4999-9aaa-000000000002",
+        "group_id": "00000000-0000-0000-0000-000000000000",
+        "group_owned": false,
+        "name": "Flagged",
+        "description": "",
+        "inv_type": 1,
+        "asset_type": 1,
+        "sale_type": 0,
+        "sale_price": 0,
+        "base_permissions": 0,
+        "current_permissions": 0,
+        "everyone_permissions": 0,
+        "next_permissions": 0,
+        "group_permissions": 0,
+        "flags": 4294967295,
+        "creation_date": 1700000000,
+        "experience_id": "00000000-0000-0000-0000-000000000000"
+      },
+      "event": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkJ1bGtVcGRhdGVJbnZlbnRvcnk8L3N0cmluZz48a2V5PmJvZHk8L2tleT48bWFwPjxrZXk\u002BQWdlbnREYXRhPC9rZXk\u002BPGFycmF5PjxtYXA\u002BPGtleT5BZ2VudElEPC9rZXk\u002BPHV1aWQ\u002BNzc3Nzc3NzctODg4OC00OTk5LTlhYWEtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BVHJhbnNhY3Rpb25JRDwva2V5Pjx1dWlkPjExMTExMTExLTIyMjItNDMzMy04NDQ0LTAwMDAwMDAwMDAwOTwvdXVpZD48L21hcD48L2FycmF5PjxrZXk\u002BRm9sZGVyRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDA8L3V1aWQ\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz48L3N0cmluZz48a2V5PlBhcmVudElEPC9rZXk\u002BPHV1aWQ\u002BMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwPC91dWlkID48a2V5PlR5cGU8L2tleSA\u002BPGludGVnZXI\u002BLTE8L2ludGVnZXI\u002BPC9tYXAgPjwvYXJyYXk\u002BPGtleT5JdGVtRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BSXRlbUlEPC9rZXk\u002BPHV1aWQ\u002BMzMzMzMzMzMtNDQ0NC00NTU1LTg2NjYtMDAwMDAzMjAwMDA3PC91dWlkPjxrZXk\u002BQXNzZXRJRDwva2V5Pjx1dWlkPjQ0NDQ0NDQ0LTQ0NDQtNDQ0NC04NDQ0LTAwMDAwMzIwMDAwNzwvdXVpZD48a2V5PkNyZWF0b3JJRDwva2V5Pjx1dWlkPjc3Nzc3Nzc3LTg4ODgtNDk5OS05YWFhLTAwMDAwMDAwMDAwMjwvdXVpZD48a2V5PkJhc2VNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BQ3JlYXRpb25EYXRlPC9rZXk\u002BPGludGVnZXI\u002BMTcwMDAwMDAwMDwvaW50ZWdlcj48a2V5PkRlc2NyaXB0aW9uPC9rZXk\u002BPHN0cmluZyAvPjxrZXk\u002BRXZlcnlvbmVNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTQwMDAtODAwMS0wMDAwMDMyMDAwMDA8L3V1aWQ\u002BPGtleT5JbnZUeXBlPC9rZXk\u002BPGludGVnZXI\u002BMTwvaW50ZWdlcj48a2V5Pk5hbWU8L2tleT48c3RyaW5nPkZsYWdnZWQ8L3N0cmluZz48a2V5Pk5leHRPd25lck1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5Hcm91cElEPC9rZXk\u002BPHV1aWQgLz48a2V5Pkdyb3VwTWFzazwva2V5PjxiaW5hcnk\u002BQUFBQUFBPT08L2JpbmFyeT48a2V5Pkdyb3VwT3duZWQ8L2tleT48Ym9vbGVhbj4wPC9ib29sZWFuPjxrZXk\u002BT3duZXJJRDwva2V5Pjx1dWlkPjc3Nzc3Nzc3LTg4ODgtNDk5OS05YWFhLTAwMDAwMDAwMDAwMjwvdXVpZD48a2V5Pk93bmVyTWFzazwva2V5PjxiaW5hcnk\u002BQUFBQUFBPT08L2JpbmFyeT48a2V5PlNhbGVQcmljZTwva2V5PjxpbnRlZ2VyIC8\u002BPGtleT5TYWxlVHlwZTwva2V5PjxpbnRlZ2VyIC8\u002BPGtleT5UeXBlPC9rZXk\u002BPGludGVnZXI\u002BMTwvaW50ZWdlcj48a2V5PkNhbGxiYWNrSUQ8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5GbGFnczwva2V5PjxiaW5hcnk\u002BQUNBQS93PT08L2JpbmFyeT48a2V5PkNSQzwva2V5PjxiaW5hcnk\u002BOVRWbUR3PT08L2JpbmFyeT48L21hcD48L2FycmF5PjwvbWFwPjwvbWFwPg=="
+    },
+    {
+      "name": "item-epoch-date",
+      "avatar": "77777777-8888-4999-9aaa-000000000001",
+      "transaction": "11111111-2222-4333-8444-00000000000a",
+      "item": {
+        "item_id": "33333333-4444-4555-8666-000003200008",
+        "asset_id": "44444444-4444-4444-8444-000003200008",
+        "creator_id": "77777777-8888-4999-9aaa-000000000002",
+        "folder": "00000000-0000-4000-8001-000003200000",
+        "owner": "77777777-8888-4999-9aaa-000000000002",
+        "group_id": "00000000-0000-0000-0000-000000000000",
+        "group_owned": false,
+        "name": "Epoch",
+        "description": "",
+        "inv_type": 1,
+        "asset_type": 1,
+        "sale_type": 0,
+        "sale_price": 0,
+        "base_permissions": 0,
+        "current_permissions": 0,
+        "everyone_permissions": 0,
+        "next_permissions": 0,
+        "group_permissions": 0,
+        "flags": 0,
+        "creation_date": 0,
+        "experience_id": "00000000-0000-0000-0000-000000000000"
+      },
+      "event": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkJ1bGtVcGRhdGVJbnZlbnRvcnk8L3N0cmluZz48a2V5PmJvZHk8L2tleT48bWFwPjxrZXk\u002BQWdlbnREYXRhPC9rZXk\u002BPGFycmF5PjxtYXA\u002BPGtleT5BZ2VudElEPC9rZXk\u002BPHV1aWQ\u002BNzc3Nzc3NzctODg4OC00OTk5LTlhYWEtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BVHJhbnNhY3Rpb25JRDwva2V5Pjx1dWlkPjExMTExMTExLTIyMjItNDMzMy04NDQ0LTAwMDAwMDAwMDAwYTwvdXVpZD48L21hcD48L2FycmF5PjxrZXk\u002BRm9sZGVyRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDA8L3V1aWQ\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz48L3N0cmluZz48a2V5PlBhcmVudElEPC9rZXk\u002BPHV1aWQ\u002BMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwPC91dWlkID48a2V5PlR5cGU8L2tleSA\u002BPGludGVnZXI\u002BLTE8L2ludGVnZXI\u002BPC9tYXAgPjwvYXJyYXk\u002BPGtleT5JdGVtRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BSXRlbUlEPC9rZXk\u002BPHV1aWQ\u002BMzMzMzMzMzMtNDQ0NC00NTU1LTg2NjYtMDAwMDAzMjAwMDA4PC91dWlkPjxrZXk\u002BQXNzZXRJRDwva2V5Pjx1dWlkPjQ0NDQ0NDQ0LTQ0NDQtNDQ0NC04NDQ0LTAwMDAwMzIwMDAwODwvdXVpZD48a2V5PkNyZWF0b3JJRDwva2V5Pjx1dWlkPjc3Nzc3Nzc3LTg4ODgtNDk5OS05YWFhLTAwMDAwMDAwMDAwMjwvdXVpZD48a2V5PkJhc2VNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BQ3JlYXRpb25EYXRlPC9rZXk\u002BPGludGVnZXIgLz48a2V5PkRlc2NyaXB0aW9uPC9rZXk\u002BPHN0cmluZyAvPjxrZXk\u002BRXZlcnlvbmVNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTQwMDAtODAwMS0wMDAwMDMyMDAwMDA8L3V1aWQ\u002BPGtleT5JbnZUeXBlPC9rZXk\u002BPGludGVnZXI\u002BMTwvaW50ZWdlcj48a2V5Pk5hbWU8L2tleT48c3RyaW5nPkVwb2NoPC9zdHJpbmc\u002BPGtleT5OZXh0T3duZXJNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BR3JvdXBJRDwva2V5Pjx1dWlkIC8\u002BPGtleT5Hcm91cE1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5Hcm91cE93bmVkPC9rZXk\u002BPGJvb2xlYW4\u002BMDwvYm9vbGVhbj48a2V5Pk93bmVySUQ8L2tleT48dXVpZD43Nzc3Nzc3Ny04ODg4LTQ5OTktOWFhYS0wMDAwMDAwMDAwMDI8L3V1aWQ\u002BPGtleT5Pd25lck1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5TYWxlUHJpY2U8L2tleT48aW50ZWdlciAvPjxrZXk\u002BU2FsZVR5cGU8L2tleT48aW50ZWdlciAvPjxrZXk\u002BVHlwZTwva2V5PjxpbnRlZ2VyPjE8L2ludGVnZXI\u002BPGtleT5DYWxsYmFja0lEPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BRmxhZ3M8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5DUkM8L2tleT48YmluYXJ5Pjl6Vm1Edz09PC9iaW5hcnk\u002BPC9tYXA\u002BPC9hcnJheT48L21hcD48L21hcD4="
+    },
+    {
+      "name": "item-group-owned",
+      "avatar": "77777777-8888-4999-9aaa-000000000001",
+      "transaction": "11111111-2222-4333-8444-00000000000b",
+      "item": {
+        "item_id": "33333333-4444-4555-8666-000003200009",
+        "asset_id": "44444444-4444-4444-8444-000003200009",
+        "creator_id": "77777777-8888-4999-9aaa-000000000002",
+        "folder": "00000000-0000-4000-8001-000003200000",
+        "owner": "77777777-8888-4999-9aaa-000000000002",
+        "group_id": "44444444-4444-4444-8444-00000320000a",
+        "group_owned": true,
+        "name": "Grouped",
+        "description": "",
+        "inv_type": 1,
+        "asset_type": 1,
+        "sale_type": 0,
+        "sale_price": 0,
+        "base_permissions": 0,
+        "current_permissions": 0,
+        "everyone_permissions": 0,
+        "next_permissions": 0,
+        "group_permissions": 0,
+        "flags": 0,
+        "creation_date": 1700000000,
+        "experience_id": "00000000-0000-0000-0000-000000000000"
+      },
+      "event": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkJ1bGtVcGRhdGVJbnZlbnRvcnk8L3N0cmluZz48a2V5PmJvZHk8L2tleT48bWFwPjxrZXk\u002BQWdlbnREYXRhPC9rZXk\u002BPGFycmF5PjxtYXA\u002BPGtleT5BZ2VudElEPC9rZXk\u002BPHV1aWQ\u002BNzc3Nzc3NzctODg4OC00OTk5LTlhYWEtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BVHJhbnNhY3Rpb25JRDwva2V5Pjx1dWlkPjExMTExMTExLTIyMjItNDMzMy04NDQ0LTAwMDAwMDAwMDAwYjwvdXVpZD48L21hcD48L2FycmF5PjxrZXk\u002BRm9sZGVyRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDA8L3V1aWQ\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz48L3N0cmluZz48a2V5PlBhcmVudElEPC9rZXk\u002BPHV1aWQ\u002BMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwPC91dWlkID48a2V5PlR5cGU8L2tleSA\u002BPGludGVnZXI\u002BLTE8L2ludGVnZXI\u002BPC9tYXAgPjwvYXJyYXk\u002BPGtleT5JdGVtRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BSXRlbUlEPC9rZXk\u002BPHV1aWQ\u002BMzMzMzMzMzMtNDQ0NC00NTU1LTg2NjYtMDAwMDAzMjAwMDA5PC91dWlkPjxrZXk\u002BQXNzZXRJRDwva2V5Pjx1dWlkPjQ0NDQ0NDQ0LTQ0NDQtNDQ0NC04NDQ0LTAwMDAwMzIwMDAwOTwvdXVpZD48a2V5PkNyZWF0b3JJRDwva2V5Pjx1dWlkPjc3Nzc3Nzc3LTg4ODgtNDk5OS05YWFhLTAwMDAwMDAwMDAwMjwvdXVpZD48a2V5PkJhc2VNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BQ3JlYXRpb25EYXRlPC9rZXk\u002BPGludGVnZXI\u002BMTcwMDAwMDAwMDwvaW50ZWdlcj48a2V5PkRlc2NyaXB0aW9uPC9rZXk\u002BPHN0cmluZyAvPjxrZXk\u002BRXZlcnlvbmVNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTQwMDAtODAwMS0wMDAwMDMyMDAwMDA8L3V1aWQ\u002BPGtleT5JbnZUeXBlPC9rZXk\u002BPGludGVnZXI\u002BMTwvaW50ZWdlcj48a2V5Pk5hbWU8L2tleT48c3RyaW5nPkdyb3VwZWQ8L3N0cmluZz48a2V5Pk5leHRPd25lck1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5Hcm91cElEPC9rZXk\u002BPHV1aWQ\u002BNDQ0NDQ0NDQtNDQ0NC00NDQ0LTg0NDQtMDAwMDAzMjAwMDBhPC91dWlkPjxrZXk\u002BR3JvdXBNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BR3JvdXBPd25lZDwva2V5Pjxib29sZWFuPjE8L2Jvb2xlYW4\u002BPGtleT5Pd25lcklEPC9rZXk\u002BPHV1aWQ\u002BNzc3Nzc3NzctODg4OC00OTk5LTlhYWEtMDAwMDAwMDAwMDAyPC91dWlkPjxrZXk\u002BT3duZXJNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BU2FsZVByaWNlPC9rZXk\u002BPGludGVnZXIgLz48a2V5PlNhbGVUeXBlPC9rZXk\u002BPGludGVnZXIgLz48a2V5PlR5cGU8L2tleT48aW50ZWdlcj4xPC9pbnRlZ2VyPjxrZXk\u002BQ2FsbGJhY2tJRDwva2V5PjxiaW5hcnk\u002BQUFBQUFBPT08L2JpbmFyeT48a2V5PkZsYWdzPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BQ1JDPC9rZXk\u002BPGJpbmFyeT5pNzVUSGc9PTwvYmluYXJ5PjwvbWFwPjwvYXJyYXk\u002BPC9tYXA\u002BPC9tYXA\u002B"
+    },
+    {
+      "name": "item-sale",
+      "avatar": "77777777-8888-4999-9aaa-000000000001",
+      "transaction": "11111111-2222-4333-8444-00000000000c",
+      "item": {
+        "item_id": "33333333-4444-4555-8666-00000320000a",
+        "asset_id": "44444444-4444-4444-8444-00000320000b",
+        "creator_id": "77777777-8888-4999-9aaa-000000000002",
+        "folder": "00000000-0000-4000-8001-000003200000",
+        "owner": "77777777-8888-4999-9aaa-000000000002",
+        "group_id": "00000000-0000-0000-0000-000000000000",
+        "group_owned": false,
+        "name": "Sold Thing",
+        "description": "",
+        "inv_type": 1,
+        "asset_type": 1,
+        "sale_type": 3,
+        "sale_price": 999999,
+        "base_permissions": 0,
+        "current_permissions": 0,
+        "everyone_permissions": 0,
+        "next_permissions": 0,
+        "group_permissions": 0,
+        "flags": 0,
+        "creation_date": 1700000000,
+        "experience_id": "00000000-0000-0000-0000-000000000000"
+      },
+      "event": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkJ1bGtVcGRhdGVJbnZlbnRvcnk8L3N0cmluZz48a2V5PmJvZHk8L2tleT48bWFwPjxrZXk\u002BQWdlbnREYXRhPC9rZXk\u002BPGFycmF5PjxtYXA\u002BPGtleT5BZ2VudElEPC9rZXk\u002BPHV1aWQ\u002BNzc3Nzc3NzctODg4OC00OTk5LTlhYWEtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BVHJhbnNhY3Rpb25JRDwva2V5Pjx1dWlkPjExMTExMTExLTIyMjItNDMzMy04NDQ0LTAwMDAwMDAwMDAwYzwvdXVpZD48L21hcD48L2FycmF5PjxrZXk\u002BRm9sZGVyRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDA8L3V1aWQ\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz48L3N0cmluZz48a2V5PlBhcmVudElEPC9rZXk\u002BPHV1aWQ\u002BMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwPC91dWlkID48a2V5PlR5cGU8L2tleSA\u002BPGludGVnZXI\u002BLTE8L2ludGVnZXI\u002BPC9tYXAgPjwvYXJyYXk\u002BPGtleT5JdGVtRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BSXRlbUlEPC9rZXk\u002BPHV1aWQ\u002BMzMzMzMzMzMtNDQ0NC00NTU1LTg2NjYtMDAwMDAzMjAwMDBhPC91dWlkPjxrZXk\u002BQXNzZXRJRDwva2V5Pjx1dWlkPjQ0NDQ0NDQ0LTQ0NDQtNDQ0NC04NDQ0LTAwMDAwMzIwMDAwYjwvdXVpZD48a2V5PkNyZWF0b3JJRDwva2V5Pjx1dWlkPjc3Nzc3Nzc3LTg4ODgtNDk5OS05YWFhLTAwMDAwMDAwMDAwMjwvdXVpZD48a2V5PkJhc2VNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BQ3JlYXRpb25EYXRlPC9rZXk\u002BPGludGVnZXI\u002BMTcwMDAwMDAwMDwvaW50ZWdlcj48a2V5PkRlc2NyaXB0aW9uPC9rZXk\u002BPHN0cmluZyAvPjxrZXk\u002BRXZlcnlvbmVNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTQwMDAtODAwMS0wMDAwMDMyMDAwMDA8L3V1aWQ\u002BPGtleT5JbnZUeXBlPC9rZXk\u002BPGludGVnZXI\u002BMTwvaW50ZWdlcj48a2V5Pk5hbWU8L2tleT48c3RyaW5nPlNvbGQgVGhpbmc8L3N0cmluZz48a2V5Pk5leHRPd25lck1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5Hcm91cElEPC9rZXk\u002BPHV1aWQgLz48a2V5Pkdyb3VwTWFzazwva2V5PjxiaW5hcnk\u002BQUFBQUFBPT08L2JpbmFyeT48a2V5Pkdyb3VwT3duZWQ8L2tleT48Ym9vbGVhbj4wPC9ib29sZWFuPjxrZXk\u002BT3duZXJJRDwva2V5Pjx1dWlkPjc3Nzc3Nzc3LTg4ODgtNDk5OS05YWFhLTAwMDAwMDAwMDAwMjwvdXVpZD48a2V5Pk93bmVyTWFzazwva2V5PjxiaW5hcnk\u002BQUFBQUFBPT08L2JpbmFyeT48a2V5PlNhbGVQcmljZTwva2V5PjxpbnRlZ2VyPjk5OTk5OTwvaW50ZWdlcj48a2V5PlNhbGVUeXBlPC9rZXk\u002BPGludGVnZXI\u002BMzwvaW50ZWdlcj48a2V5PlR5cGU8L2tleT48aW50ZWdlcj4xPC9pbnRlZ2VyPjxrZXk\u002BQ2FsbGJhY2tJRDwva2V5PjxiaW5hcnk\u002BQUFBQUFBPT08L2JpbmFyeT48a2V5PkZsYWdzPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BQ1JDPC9rZXk\u002BPGJpbmFyeT4vRFZtRHc9PTwvYmluYXJ5PjwvbWFwPjwvYXJyYXk\u002BPC9tYXA\u002BPC9tYXA\u002B"
+    },
+    {
+      "name": "item-unicode",
+      "avatar": "77777777-8888-4999-9aaa-000000000001",
+      "transaction": "11111111-2222-4333-8444-00000000000d",
+      "item": {
+        "item_id": "33333333-4444-4555-8666-00000320000b",
+        "asset_id": "44444444-4444-4444-8444-00000320000c",
+        "creator_id": "77777777-8888-4999-9aaa-000000000002",
+        "folder": "00000000-0000-4000-8001-000003200000",
+        "owner": "77777777-8888-4999-9aaa-000000000002",
+        "group_id": "00000000-0000-0000-0000-000000000000",
+        "group_owned": false,
+        "name": "Caf\u00E9 \u2014 \u65E5\u672C\u8A9E \uD83C\uDFB8",
+        "description": "\u00FCn\u00EFc\u00F6d\u00E9 \u003Cb\u003E \u0026 \u0022q\u0022 \u0027s\u0027",
+        "inv_type": 1,
+        "asset_type": 1,
+        "sale_type": 0,
+        "sale_price": 0,
+        "base_permissions": 0,
+        "current_permissions": 0,
+        "everyone_permissions": 0,
+        "next_permissions": 0,
+        "group_permissions": 0,
+        "flags": 0,
+        "creation_date": 1700000000,
+        "experience_id": "00000000-0000-0000-0000-000000000000"
+      },
+      "event": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkJ1bGtVcGRhdGVJbnZlbnRvcnk8L3N0cmluZz48a2V5PmJvZHk8L2tleT48bWFwPjxrZXk\u002BQWdlbnREYXRhPC9rZXk\u002BPGFycmF5PjxtYXA\u002BPGtleT5BZ2VudElEPC9rZXk\u002BPHV1aWQ\u002BNzc3Nzc3NzctODg4OC00OTk5LTlhYWEtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BVHJhbnNhY3Rpb25JRDwva2V5Pjx1dWlkPjExMTExMTExLTIyMjItNDMzMy04NDQ0LTAwMDAwMDAwMDAwZDwvdXVpZD48L21hcD48L2FycmF5PjxrZXk\u002BRm9sZGVyRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BRm9sZGVySUQ8L2tleT48dXVpZD4wMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDA8L3V1aWQ\u002BPGtleT5OYW1lPC9rZXk\u002BPHN0cmluZz48L3N0cmluZz48a2V5PlBhcmVudElEPC9rZXk\u002BPHV1aWQ\u002BMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwPC91dWlkID48a2V5PlR5cGU8L2tleSA\u002BPGludGVnZXI\u002BLTE8L2ludGVnZXI\u002BPC9tYXAgPjwvYXJyYXk\u002BPGtleT5JdGVtRGF0YTwva2V5PjxhcnJheT48bWFwPjxrZXk\u002BSXRlbUlEPC9rZXk\u002BPHV1aWQ\u002BMzMzMzMzMzMtNDQ0NC00NTU1LTg2NjYtMDAwMDAzMjAwMDBiPC91dWlkPjxrZXk\u002BQXNzZXRJRDwva2V5Pjx1dWlkPjQ0NDQ0NDQ0LTQ0NDQtNDQ0NC04NDQ0LTAwMDAwMzIwMDAwYzwvdXVpZD48a2V5PkNyZWF0b3JJRDwva2V5Pjx1dWlkPjc3Nzc3Nzc3LTg4ODgtNDk5OS05YWFhLTAwMDAwMDAwMDAwMjwvdXVpZD48a2V5PkJhc2VNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BQ3JlYXRpb25EYXRlPC9rZXk\u002BPGludGVnZXI\u002BMTcwMDAwMDAwMDwvaW50ZWdlcj48a2V5PkRlc2NyaXB0aW9uPC9rZXk\u002BPHN0cmluZz7DvG7Dr2PDtmTDqSAmbHQ7YiZndDsgJmFtcDsgJnF1b3Q7cSZxdW90OyAmYXBvcztzJmFwb3M7PC9zdHJpbmc\u002BPGtleT5FdmVyeW9uZU1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5Gb2xkZXJJRDwva2V5Pjx1dWlkPjAwMDAwMDAwLTAwMDAtNDAwMC04MDAxLTAwMDAwMzIwMDAwMDwvdXVpZD48a2V5PkludlR5cGU8L2tleT48aW50ZWdlcj4xPC9pbnRlZ2VyPjxrZXk\u002BTmFtZTwva2V5PjxzdHJpbmc\u002BQ2Fmw6kg4oCUIOaXpeacrOiqniDwn464PC9zdHJpbmc\u002BPGtleT5OZXh0T3duZXJNYXNrPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BR3JvdXBJRDwva2V5Pjx1dWlkIC8\u002BPGtleT5Hcm91cE1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5Hcm91cE93bmVkPC9rZXk\u002BPGJvb2xlYW4\u002BMDwvYm9vbGVhbj48a2V5Pk93bmVySUQ8L2tleT48dXVpZD43Nzc3Nzc3Ny04ODg4LTQ5OTktOWFhYS0wMDAwMDAwMDAwMDI8L3V1aWQ\u002BPGtleT5Pd25lck1hc2s8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5TYWxlUHJpY2U8L2tleT48aW50ZWdlciAvPjxrZXk\u002BU2FsZVR5cGU8L2tleT48aW50ZWdlciAvPjxrZXk\u002BVHlwZTwva2V5PjxpbnRlZ2VyPjE8L2ludGVnZXI\u002BPGtleT5DYWxsYmFja0lEPC9rZXk\u002BPGJpbmFyeT5BQUFBQUE9PTwvYmluYXJ5PjxrZXk\u002BRmxhZ3M8L2tleT48YmluYXJ5PkFBQUFBQT09PC9iaW5hcnk\u002BPGtleT5DUkM8L2tleT48YmluYXJ5Pi9qVm1Edz09PC9iaW5hcnk\u002BPC9tYXA\u002BPC9hcnJheT48L21hcD48L21hcD4="
+    }
+  ],
+  "packets": [
+    {
+      "walker": "00000000-0000-4000-8000-000003840000",
+      "transaction": "99999999-8888-4777-8666-000000000900",
+      "folders": [
+        {
+          "kind": "folder",
+          "id": "00000000-0000-4000-8001-000003840000",
+          "name": "My Inventory",
+          "parent": "00000000-0000-0000-0000-000000000000",
+          "type": -1,
+          "owner": "00000000-0000-4000-8000-000003840000"
+        },
+        {
+          "kind": "folder",
+          "id": "00000000-0000-4000-8001-000003840001",
+          "name": "Loot",
+          "parent": "00000000-0000-4000-8001-000003840000",
+          "type": -1,
+          "owner": "00000000-0000-4000-8000-000003840000"
+        },
+        {
+          "kind": "folder",
+          "id": "00000000-0000-4000-8001-000003840002",
+          "name": "Deep",
+          "parent": "00000000-0000-4000-8001-000003840001",
+          "type": -1,
+          "owner": "00000000-0000-4000-8000-000003840000"
+        },
+        {
+          "kind": "folder",
+          "id": "00000000-0000-4000-8001-000003840003",
+          "name": "Empty",
+          "parent": "00000000-0000-4000-8001-000003840000",
+          "type": -1,
+          "owner": "00000000-0000-4000-8000-000003840000"
+        }
+      ],
+      "inputs": [
+        {
+          "item_id": "33333333-4444-4555-8666-000003840000",
+          "asset_id": "44444444-4444-4444-8444-000003840000",
+          "creator_id": "00000000-0000-4000-8000-0000038e0000",
+          "folder": "00000000-0000-4000-8001-000003840001",
+          "owner": "00000000-0000-4000-8000-000003840000",
+          "group_id": "00000000-0000-0000-0000-000000000000",
+          "group_owned": false,
+          "name": "LootItem0",
+          "description": "desc 0",
+          "inv_type": 1,
+          "asset_type": 1,
+          "sale_type": 0,
+          "sale_price": 0,
+          "base_mask": 16777216,
+          "owner_mask": 33554432,
+          "everyone_mask": 50331648,
+          "next_mask": 67108864,
+          "group_mask": 83886080,
+          "flags": 2097152,
+          "creation_date": 1700000000
+        },
+        {
+          "item_id": "33333333-4444-4555-8666-000003840001",
+          "asset_id": "44444444-4444-4444-8444-000003840001",
+          "creator_id": "00000000-0000-4000-8000-0000038f0000",
+          "folder": "00000000-0000-4000-8001-000003840001",
+          "owner": "00000000-0000-4000-8000-000003840000",
+          "group_id": "00000000-0000-0000-0000-000000000000",
+          "group_owned": false,
+          "name": "LootItem1",
+          "description": "desc 1",
+          "inv_type": 200,
+          "asset_type": 201,
+          "sale_type": 0,
+          "sale_price": 0,
+          "base_mask": 16777217,
+          "owner_mask": 33624337,
+          "everyone_mask": 50331649,
+          "next_mask": 67121971,
+          "group_mask": 83886081,
+          "flags": 2097153,
+          "creation_date": 1700000001
+        },
+        {
+          "item_id": "33333333-4444-4555-8666-000003840002",
+          "asset_id": "44444444-4444-4444-8444-000003840002",
+          "creator_id": "00000000-0000-4000-8000-000003900000",
+          "folder": "00000000-0000-4000-8001-000003840001",
+          "owner": "00000000-0000-4000-8000-000003840000",
+          "group_id": "00000000-0000-4000-8000-000003b60000",
+          "group_owned": true,
+          "name": "LootItem2",
+          "description": "desc 2",
+          "inv_type": 1,
+          "asset_type": 1,
+          "sale_type": 0,
+          "sale_price": 0,
+          "base_mask": 16777218,
+          "owner_mask": 33694242,
+          "everyone_mask": 50331650,
+          "next_mask": 67135078,
+          "group_mask": 83886082,
+          "flags": 2097154,
+          "creation_date": 1700000002
+        },
+        {
+          "item_id": "33333333-4444-4555-8666-000003840003",
+          "asset_id": "44444444-4444-4444-8444-000003840003",
+          "creator_id": "00000000-0000-4000-8000-000003910000",
+          "folder": "00000000-0000-4000-8001-000003840001",
+          "owner": "00000000-0000-4000-8000-000003840000",
+          "group_id": "00000000-0000-0000-0000-000000000000",
+          "group_owned": false,
+          "name": "LootItem3",
+          "description": "desc 3",
+          "inv_type": 1,
+          "asset_type": 1,
+          "sale_type": 2,
+          "sale_price": 12345,
+          "base_mask": 16777219,
+          "owner_mask": 33764147,
+          "everyone_mask": 50331651,
+          "next_mask": 67148185,
+          "group_mask": 83886083,
+          "flags": 2097155,
+          "creation_date": 1700000003
+        },
+        {
+          "item_id": "33333333-4444-4555-8666-000003840004",
+          "asset_id": "44444444-4444-4444-8444-000003840004",
+          "creator_id": "00000000-0000-4000-8000-000003920000",
+          "folder": "00000000-0000-4000-8001-000003840001",
+          "owner": "00000000-0000-4000-8000-000003840000",
+          "group_id": "00000000-0000-0000-0000-000000000000",
+          "group_owned": false,
+          "name": "LootItem4",
+          "description": "desc 4",
+          "inv_type": 1,
+          "asset_type": 1,
+          "sale_type": 0,
+          "sale_price": 0,
+          "base_mask": 16777220,
+          "owner_mask": 33834052,
+          "everyone_mask": 50331652,
+          "next_mask": 67161292,
+          "group_mask": 83886084,
+          "flags": 2097408,
+          "creation_date": 1700000004
+        },
+        {
+          "item_id": "33333333-4444-4555-8666-000003840005",
+          "asset_id": "44444444-4444-4444-8444-000003840005",
+          "creator_id": "00000000-0000-4000-8000-000003930000",
+          "folder": "00000000-0000-4000-8001-000003840001",
+          "owner": "00000000-0000-4000-8000-000003840000",
+          "group_id": "00000000-0000-0000-0000-000000000000",
+          "group_owned": false,
+          "name": "A \u0026 B \u003CC\u003E \u0022D\u0022 \u0027E\u0027",
+          "description": "the \u003Cdesc\u003E \u0026 \u0022quotes\u0022",
+          "inv_type": 1,
+          "asset_type": 1,
+          "sale_type": 0,
+          "sale_price": 0,
+          "base_mask": 16777221,
+          "owner_mask": 33903957,
+          "everyone_mask": 50331653,
+          "next_mask": 67174399,
+          "group_mask": 83886085,
+          "flags": 4294967295,
+          "creation_date": 1700000005
+        },
+        {
+          "item_id": "33333333-4444-4555-8666-000003840006",
+          "asset_id": "44444444-4444-4444-8444-000003840006",
+          "creator_id": "00000000-0000-4000-8000-000003940000",
+          "folder": "00000000-0000-4000-8001-000003840001",
+          "owner": "00000000-0000-4000-8000-000003840000",
+          "group_id": "00000000-0000-0000-0000-000000000000",
+          "group_owned": false,
+          "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "description": "desc 6",
+          "inv_type": 1,
+          "asset_type": 1,
+          "sale_type": 0,
+          "sale_price": 0,
+          "base_mask": 16777222,
+          "owner_mask": 33973862,
+          "everyone_mask": 50331654,
+          "next_mask": 67187506,
+          "group_mask": 83886086,
+          "flags": 2097158,
+          "creation_date": 1700000006
+        },
+        {
+          "item_id": "33333333-4444-4555-8666-00000384000a",
+          "asset_id": "44444444-4444-4444-8444-00000384000a",
+          "creator_id": "00000000-0000-4000-8000-000003980000",
+          "folder": "00000000-0000-4000-8001-000003840002",
+          "owner": "00000000-0000-4000-8000-000003840000",
+          "group_id": "00000000-0000-0000-0000-000000000000",
+          "group_owned": false,
+          "name": "DeepItem",
+          "description": "deep desc",
+          "inv_type": 1,
+          "asset_type": 1,
+          "sale_type": 0,
+          "sale_price": 0,
+          "base_mask": 1610612746,
+          "owner_mask": 1879048203,
+          "everyone_mask": 252645135,
+          "next_mask": 2779054080,
+          "group_mask": 305419896,
+          "flags": 2097162,
+          "creation_date": 1700000010
+        },
+        {
+          "item_id": "33333333-4444-4555-8666-00000384000b",
+          "asset_id": "44444444-4444-4444-8444-00000384000b",
+          "creator_id": "00000000-0000-4000-8000-000003990000",
+          "folder": "00000000-0000-4000-8001-000003840002",
+          "owner": "00000000-0000-4000-8000-000003840000",
+          "group_id": "00000000-0000-0000-0000-000000000000",
+          "group_owned": false,
+          "name": "DeepItem2",
+          "description": "",
+          "inv_type": 1,
+          "asset_type": 1,
+          "sale_type": 0,
+          "sale_price": 0,
+          "base_mask": 195948557,
+          "owner_mask": 305419896,
+          "everyone_mask": 2147483648,
+          "next_mask": 0,
+          "group_mask": 3735928559,
+          "flags": 2097407,
+          "creation_date": 0
+        }
+      ],
+      "content_order": [
+        {
+          "folder": "00000000-0000-4000-8001-000003840000",
+          "items": [],
+          "subfolders": [
+            "00000000-0000-4000-8001-000003840001",
+            "00000000-0000-4000-8001-000003840003"
+          ]
+        },
+        {
+          "folder": "00000000-0000-4000-8001-000003840001",
+          "items": [
+            "33333333-4444-4555-8666-000003840000",
+            "33333333-4444-4555-8666-000003840001",
+            "33333333-4444-4555-8666-000003840002",
+            "33333333-4444-4555-8666-000003840003",
+            "33333333-4444-4555-8666-000003840004",
+            "33333333-4444-4555-8666-000003840005",
+            "33333333-4444-4555-8666-000003840006"
+          ],
+          "subfolders": [
+            "00000000-0000-4000-8001-000003840002"
+          ]
+        },
+        {
+          "folder": "00000000-0000-4000-8001-000003840002",
+          "items": [
+            "33333333-4444-4555-8666-00000384000a",
+            "33333333-4444-4555-8666-00000384000b"
+          ],
+          "subfolders": []
+        },
+        {
+          "folder": "00000000-0000-4000-8001-000003840003",
+          "items": [],
+          "subfolders": []
+        }
+      ],
+      "packets": [
+        {
+          "agent": "00000000-0000-4000-8000-000003840000",
+          "transaction": "99999999-8888-4777-8666-000000000900",
+          "folders": [
+            {
+              "id": "00000000-0000-4000-8001-000003840000",
+              "parent": "00000000-0000-0000-0000-000000000000",
+              "type": -1,
+              "name": "TXkgSW52ZW50b3J5AA==",
+              "name_len": 13
+            },
+            {
+              "id": "00000000-0000-4000-8001-000003840001",
+              "parent": "00000000-0000-4000-8001-000003840000",
+              "type": -1,
+              "name": "TG9vdAA=",
+              "name_len": 5
+            }
+          ],
+          "items": [
+            {
+              "item_id": "33333333-4444-4555-8666-000003840006",
+              "asset_id": "44444444-4444-4444-8444-000003840006",
+              "creator_id": "00000000-0000-4000-8000-000003940000",
+              "folder": "00000000-0000-4000-8001-000003840001",
+              "owner": "00000000-0000-4000-8000-000003840000",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "group_owned": false,
+              "name": "eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHgA",
+              "name_len": 255,
+              "description": "ZGVzYyA2AA==",
+              "description_len": 7,
+              "inv_type": 1,
+              "asset_type": 1,
+              "sale_type": 0,
+              "sale_price": 0,
+              "base_mask": 16777222,
+              "owner_mask": 33973862,
+              "everyone_mask": 50331654,
+              "next_mask": 67187506,
+              "group_mask": 83886086,
+              "flags": 2097158,
+              "creation_date": 1700000006,
+              "crc": 3459765735
+            },
+            {
+              "item_id": "33333333-4444-4555-8666-000003840005",
+              "asset_id": "44444444-4444-4444-8444-000003840005",
+              "creator_id": "00000000-0000-4000-8000-000003930000",
+              "folder": "00000000-0000-4000-8001-000003840001",
+              "owner": "00000000-0000-4000-8000-000003840000",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "group_owned": false,
+              "name": "QSAmIEIgPEM\u002BICJEIiAnRScA",
+              "name_len": 18,
+              "description": "dGhlIDxkZXNjPiAmICJxdW90ZXMiAA==",
+              "description_len": 22,
+              "inv_type": 1,
+              "asset_type": 1,
+              "sale_type": 0,
+              "sale_price": 0,
+              "base_mask": 16777221,
+              "owner_mask": 33903957,
+              "everyone_mask": 50331653,
+              "next_mask": 67174399,
+              "group_mask": 83886085,
+              "flags": 2097407,
+              "creation_date": 1700000005,
+              "crc": 3426211047
+            },
+            {
+              "item_id": "33333333-4444-4555-8666-000003840004",
+              "asset_id": "44444444-4444-4444-8444-000003840004",
+              "creator_id": "00000000-0000-4000-8000-000003920000",
+              "folder": "00000000-0000-4000-8001-000003840001",
+              "owner": "00000000-0000-4000-8000-000003840000",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "group_owned": false,
+              "name": "TG9vdEl0ZW00AA==",
+              "name_len": 10,
+              "description": "ZGVzYyA0AA==",
+              "description_len": 7,
+              "inv_type": 1,
+              "asset_type": 1,
+              "sale_type": 0,
+              "sale_price": 0,
+              "base_mask": 16777220,
+              "owner_mask": 33834052,
+              "everyone_mask": 50331652,
+              "next_mask": 67161292,
+              "group_mask": 83886084,
+              "flags": 2097152,
+              "creation_date": 1700000004,
+              "crc": 3392656359
+            },
+            {
+              "item_id": "33333333-4444-4555-8666-000003840003",
+              "asset_id": "44444444-4444-4444-8444-000003840003",
+              "creator_id": "00000000-0000-4000-8000-000003910000",
+              "folder": "00000000-0000-4000-8001-000003840001",
+              "owner": "00000000-0000-4000-8000-000003840000",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "group_owned": false,
+              "name": "TG9vdEl0ZW0zAA==",
+              "name_len": 10,
+              "description": "ZGVzYyAzAA==",
+              "description_len": 7,
+              "inv_type": 1,
+              "asset_type": 1,
+              "sale_type": 2,
+              "sale_price": 12345,
+              "base_mask": 16777219,
+              "owner_mask": 33764147,
+              "everyone_mask": 50331651,
+              "next_mask": 67148185,
+              "group_mask": 83886083,
+              "flags": 2097155,
+              "creation_date": 1700000003,
+              "crc": 3359101671
+            },
+            {
+              "item_id": "33333333-4444-4555-8666-000003840002",
+              "asset_id": "44444444-4444-4444-8444-000003840002",
+              "creator_id": "00000000-0000-4000-8000-000003900000",
+              "folder": "00000000-0000-4000-8001-000003840001",
+              "owner": "00000000-0000-4000-8000-000003840000",
+              "group_id": "00000000-0000-4000-8000-000003b60000",
+              "group_owned": true,
+              "name": "TG9vdEl0ZW0yAA==",
+              "name_len": 10,
+              "description": "ZGVzYyAyAA==",
+              "description_len": 7,
+              "inv_type": 1,
+              "asset_type": 1,
+              "sale_type": 0,
+              "sale_price": 0,
+              "base_mask": 16777218,
+              "owner_mask": 33694242,
+              "everyone_mask": 50331650,
+              "next_mask": 67135078,
+              "group_mask": 83886082,
+              "flags": 2097154,
+              "creation_date": 1700000002,
+              "crc": 104368234
+            }
+          ],
+          "b64": "wAAAAAAA//8BGQAAAAAAAEAAgAAAAAOEAACZmZmZiIhHd4ZmAAAAAAkAAgAAAAAAAEAAgAEAAAOEAAAAAAAAAAAAAAAAAAAAAAAA/w1NeSBJbnZlbnRvcnkAAAAAAAAAQACAAQAAA4QAAQAAAAAAAEAAgAEAAAOEAAD/BUxvb3QABTMzMzNEREVVhmYAAAOEAAYAAAAAAAAAAAAAQACAAQAAA4QAAQAAAAAAAEAAgAAAAAOUAAAAAAAAAABAAIAAAAADhAAAAAAAAAAAAAAAAAAAAAAAAAYAAAFmZgYCBgAABQYAAAMyMwEEAEREREREREREhEQAAAOEAAYBAQYAIAAAAAAAAP94eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eAAHZGVzYyA2AAbxU2Xn1TfOMzMzM0RERVWGZgAAA4QABQAAAAAAAAAAAABAAIABAAADhAABAAAAAAAAQACAAAAAA5MAAAAAAAAAAEAAgAAAAAOEAAAAAAAAAAAAAAAAAAAAAAAABQAAAVVVBQIFAAAFBQAAA///AAQARERERERERESERAAAA4QABQEB/wAgAAAAAAAAEkEgJiBCIDxDPiAiRCIgJ0UnABZ0aGUgPGRlc2M\u002BICYgInF1b3RlcyIABfFTZefUN8wzMzMzRERFVYZmAAADhAAEAAAAAAAAAAAAAEAAgAEAAAOEAAEAAAAAAABAAIAAAAADkgAAAAAAAAAAQACAAAAAA4QAAAAAAAAAAAAAAAAAAAAAAAAEAAABREQEAgQAAAUEAAADzMwABABERERERERERIREAAADhAAEAQEAACAAAAAAAAAKTG9vdEl0ZW00AAdkZXNjIDQABPFTZefTN8ozMzMzRERFVYZmAAADhAADAAAAAAAAAAAAAEAAgAEAAAOEAAEAAAAAAABAAIAAAAADkQAAAAAAAAAAQACAAAAAA4QAAAAAAAAAAAAAAAAAAAAAAAADAAABMzMDAgMAAAUDAAADmZkABABERERERERERIREAAADhAADAQEDACAAAjkwAAAKTG9vdEl0ZW0zAAdkZXNjIDMAA/FTZefSN8gzMzMzRERFVYZmAAADhAACAAAAAAAAAAAAAEAAgAEAAAOEAAEAAAAAAABAAIAAAAADkAAAAAAAAAAAQACAAAAAA4QAAAAAAAAAAEAAgAAAAAO2AAACAAABIiICAgIAAAUCAAADZmYABAFERERERERERIREAAADhAACAQECACAAAAAAAAAKTG9vdEl0ZW0yAAdkZXNjIDIAAvFTZWqIOAY="
+        },
+        {
+          "agent": "00000000-0000-4000-8000-000003840000",
+          "transaction": "99999999-8888-4777-8666-000000000900",
+          "folders": [
+            {
+              "id": "00000000-0000-4000-8001-000003840001",
+              "parent": "00000000-0000-4000-8001-000003840000",
+              "type": -1,
+              "name": "TG9vdAA=",
+              "name_len": 5
+            }
+          ],
+          "items": [
+            {
+              "item_id": "33333333-4444-4555-8666-000003840001",
+              "asset_id": "44444444-4444-4444-8444-000003840001",
+              "creator_id": "00000000-0000-4000-8000-0000038f0000",
+              "folder": "00000000-0000-4000-8001-000003840001",
+              "owner": "00000000-0000-4000-8000-000003840000",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "group_owned": false,
+              "name": "TG9vdEl0ZW0xAA==",
+              "name_len": 10,
+              "description": "ZGVzYyAxAA==",
+              "description_len": 7,
+              "inv_type": -56,
+              "asset_type": -55,
+              "sale_type": 0,
+              "sale_price": 0,
+              "base_mask": 16777217,
+              "owner_mask": 33624337,
+              "everyone_mask": 50331649,
+              "next_mask": 67121971,
+              "group_mask": 83886081,
+              "flags": 2097153,
+              "creation_date": 1700000001,
+              "crc": 3291992182
+            },
+            {
+              "item_id": "33333333-4444-4555-8666-000003840000",
+              "asset_id": "44444444-4444-4444-8444-000003840000",
+              "creator_id": "00000000-0000-4000-8000-0000038e0000",
+              "folder": "00000000-0000-4000-8001-000003840001",
+              "owner": "00000000-0000-4000-8000-000003840000",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "group_owned": false,
+              "name": "TG9vdEl0ZW0wAA==",
+              "name_len": 10,
+              "description": "ZGVzYyAwAA==",
+              "description_len": 7,
+              "inv_type": 1,
+              "asset_type": 1,
+              "sale_type": 0,
+              "sale_price": 0,
+              "base_mask": 16777216,
+              "owner_mask": 33554432,
+              "everyone_mask": 50331648,
+              "next_mask": 67108864,
+              "group_mask": 83886080,
+              "flags": 2097152,
+              "creation_date": 1700000000,
+              "crc": 3258437607
+            }
+          ],
+          "b64": "wAAAAAAA//8BGQAAAAAAAEAAgAAAAAOEAACZmZmZiIhHd4ZmAAAAAAkAAQAAAAAAAEAAgAEAAAOEAAEAAAAAAABAAIABAAADhAAA/wVMb290AAIzMzMzRERFVYZmAAADhAABAAAAAAAAAAAAAEAAgAEAAAOEAAEAAAAAAABAAIAAAAADjwAAAAAAAAAAQACAAAAAA4QAAAAAAAAAAAAAAAAAAAAAAAABAAABEREBAgEAAAUBAAADMzMABABERERERERERIREAAADhAABycgBACAAAAAAAAAKTG9vdEl0ZW0xAAdkZXNjIDEAAfFTZXbQN8QzMzMzRERFVYZmAAADhAAAAAAAAAAAAAAAAEAAgAEAAAOEAAEAAAAAAABAAIAAAAADjgAAAAAAAAAAQACAAAAAA4QAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAgAAAAUAAAADAAAABABERERERERERIREAAADhAAAAQEAACAAAAAAAAAKTG9vdEl0ZW0wAAdkZXNjIDAAAPFTZefPN8I="
+        },
+        {
+          "agent": "00000000-0000-4000-8000-000003840000",
+          "transaction": "99999999-8888-4777-8666-000000000900",
+          "folders": [
+            {
+              "id": "00000000-0000-4000-8001-000003840002",
+              "parent": "00000000-0000-4000-8001-000003840001",
+              "type": -1,
+              "name": "RGVlcAA=",
+              "name_len": 5
+            }
+          ],
+          "items": [
+            {
+              "item_id": "33333333-4444-4555-8666-00000384000b",
+              "asset_id": "44444444-4444-4444-8444-00000384000b",
+              "creator_id": "00000000-0000-4000-8000-000003990000",
+              "folder": "00000000-0000-4000-8001-000003840002",
+              "owner": "00000000-0000-4000-8000-000003840000",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "group_owned": false,
+              "name": "RGVlcEl0ZW0yAA==",
+              "name_len": 10,
+              "description": "",
+              "description_len": 0,
+              "inv_type": 1,
+              "asset_type": 1,
+              "sale_type": 0,
+              "sale_price": 0,
+              "base_mask": 195948557,
+              "owner_mask": 305419896,
+              "everyone_mask": 2147483648,
+              "next_mask": 0,
+              "group_mask": 3735928559,
+              "flags": 2097407,
+              "creation_date": 0,
+              "crc": 3644316391
+            },
+            {
+              "item_id": "33333333-4444-4555-8666-00000384000a",
+              "asset_id": "44444444-4444-4444-8444-00000384000a",
+              "creator_id": "00000000-0000-4000-8000-000003980000",
+              "folder": "00000000-0000-4000-8001-000003840002",
+              "owner": "00000000-0000-4000-8000-000003840000",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "group_owned": false,
+              "name": "RGVlcEl0ZW0A",
+              "name_len": 9,
+              "description": "ZGVlcCBkZXNjAA==",
+              "description_len": 10,
+              "inv_type": 1,
+              "asset_type": 1,
+              "sale_type": 0,
+              "sale_price": 0,
+              "base_mask": 1610612746,
+              "owner_mask": 1879048203,
+              "everyone_mask": 252645135,
+              "next_mask": 2779054080,
+              "group_mask": 305419896,
+              "flags": 2097162,
+              "creation_date": 1700000010,
+              "crc": 3610761703
+            }
+          ],
+          "b64": "wAAAAAAA//8BGQAAAAAAAEAAgAAAAAOEAACZmZmZiIhHd4ZmAAAAAAkAAQAAAAAAAEAAgAEAAAOEAAIAAAAAAABAAIABAAADhAAB/wVEZWVwAAIzMzMzRERFVYZmAAADhAALAAAAAAAAAAAAAEAAgAEAAAOEAAIAAAAAAABAAIAAAAADmQAAAAAAAAAAQACAAAAAA4QAAAAAAAAAAAAAAAAAAAAAAAAN8K0LeFY0Eu\u002B\u002Brd4AAACAAAAAAABERERERERERIREAAADhAALAQH/ACAAAAAAAAAKRGVlcEl0ZW0yAAAAAAAA59o32TMzMzNEREVVhmYAAAOEAAoAAAAAAAAAAAAAQACAAQAAA4QAAgAAAAAAAEAAgAAAAAOYAAAAAAAAAABAAIAAAAADhAAAAAAAAAAAAAAAAAAAAAAAAAoAAGALAABweFY0Eg8PDw8AAKWlAEREREREREREhEQAAAOEAAoBAQoAIAAAAAAAAAlEZWVwSXRlbQAKZGVlcCBkZXNjAArxU2Xn2TfX"
+        },
+        {
+          "agent": "00000000-0000-4000-8000-000003840000",
+          "transaction": "99999999-8888-4777-8666-000000000900",
+          "folders": [
+            {
+              "id": "00000000-0000-4000-8001-000003840003",
+              "parent": "00000000-0000-4000-8001-000003840000",
+              "type": -1,
+              "name": "RW1wdHkA",
+              "name_len": 6
+            }
+          ],
+          "items": [],
+          "b64": "wAAAAAAA//8BGQAAAAAAAEAAgAAAAAOEAACZmZmZiIhHd4ZmAAAAAAkAAQAAAAAAAEAAgAEAAAOEAAMAAAAAAABAAIABAAADhAAA/wZFbXB0eQAA"
+        }
+      ]
     }
   ]
 }

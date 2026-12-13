@@ -225,6 +225,92 @@ int32_t ferroan_pure_call(int32_t func, const FerroanPureArgs *args, int32_t *in
                           uint8_t **out, size_t *out_len, size_t *out_cap, char *err, size_t err_cap);
 /// Frees a string block a call wrote. A null pointer does nothing.
 void ferroan_pure_free_string(uint8_t *ptr, size_t len, size_t cap);
+/// A Ferroan bound the shim refused from inside a running script (Q345). The Rust side maps
+/// the id onto its own ferroan-diag constant, so the catalog stays the one source of the ids,
+/// and drops an id it does not know rather than report the crossing under another row's name.
+/// Both strings are NUL terminated and live for the duration of the call.
+void ferroan_limit_refuse(const char *id, unsigned long long configured,
+                          unsigned long long observed, const char *route);
+}
+
+// ---------------------------------------------------------------------------
+// The four regex calls of P4.F1.13 (Q347): `osMatchString`,
+// `osRegexIsMatch`, `osReplaceString` and `iwMatchString`. The bodies are
+// Rust, in crates/ferroan-scripting/src/functions/regex.rs, and the C entry
+// the trampolines below call is in crates/ferroan-scripting/src/executor.rs.
+// The ids, the status codes and the shout kinds match the constants in that
+// file. The gate line each `os*` body opens with is checked on the Rust side,
+// against the gate and the session's facts the script thread holds; a denial
+// comes back as FERROAN_REGEX_KILL with the pin's text in `err`.
+// ---------------------------------------------------------------------------
+
+/// One `osMatchString` list element, mirroring `FerroanRegexElement` in
+/// executor.rs. A string element's bytes live in the block's strings arena.
+struct FerroanRegexElement {
+    int32_t tag;
+    int32_t int_value;
+    const uint8_t *str;
+    size_t str_len;
+};
+
+/// The list block a `ferroan_regex_call` returns, mirroring `FerroanRegexList`
+/// in executor.rs: the elements pointing into one strings arena, with both
+/// vectors' counts and capacities so the block can be freed once the table is
+/// pushed.
+struct FerroanRegexList {
+    const FerroanRegexElement *elements;
+    size_t element_count;
+    size_t element_cap;
+    const uint8_t *strings;
+    size_t strings_len;
+    size_t strings_cap;
+};
+
+/// The element tags, matching `REGEX_LIST_*` in executor.rs.
+enum : int32_t {
+    FERROAN_REGEX_LIST_STR = 0,
+    FERROAN_REGEX_LIST_INT = 1,
+};
+
+/// The function ids, matching `REGEX_*` in executor.rs.
+enum : int32_t {
+    FERROAN_REGEX_OS_MATCH_STRING = 0,
+    FERROAN_REGEX_OS_REGEX_IS_MATCH = 1,
+    FERROAN_REGEX_OS_REPLACE_STRING = 2,
+    FERROAN_REGEX_IW_MATCH_STRING = 3,
+};
+
+/// The status codes `ferroan_regex_call` returns, matching `REGEX_*` in
+/// executor.rs. A kill or an internal error carries its text in `err`.
+enum : int32_t {
+    FERROAN_REGEX_OK_INT = 0,
+    FERROAN_REGEX_OK_STR = 1,
+    FERROAN_REGEX_OK_LIST = 2,
+    FERROAN_REGEX_KILL = 3,
+    FERROAN_REGEX_INTERNAL = 4,
+};
+
+/// The shout kinds, matching `REGEX_SHOUT_*` in executor.rs: the pin raises
+/// the shout inside the call, before the value exists, so the shim speaks it
+/// first and pushes the result after.
+enum : int32_t {
+    FERROAN_REGEX_SHOUT_NONE = 0,
+    FERROAN_REGEX_SHOUT_TIMEOUT = 1,
+    FERROAN_REGEX_SHOUT_INVALID = 2,
+};
+
+extern "C" {
+/// One regex call. The Rust side reads the argument block for the duration of
+/// the call and writes at most one result, the shout kind, and — for a kill —
+/// the text. A string result is a heap block the shim frees with
+/// `ferroan_pure_free_string`, the same `Vec<u8>` layout the pure call's
+/// block is; a list result is a block the shim reads, pushes and frees with
+/// `ferroan_regex_list_free`.
+int32_t ferroan_regex_call(int32_t func, const FerroanPureArgs *args, int32_t *int_result,
+                           uint8_t **out, size_t *out_len, size_t *out_cap,
+                           FerroanRegexList **list, int32_t *shout, char *err, size_t err_cap);
+/// Frees a list block a call wrote. A null pointer does nothing.
+void ferroan_regex_list_free(FerroanRegexList *list);
 }
 
 namespace Tailslide {
@@ -1692,6 +1778,11 @@ extern "C" {
 /// after the push copied its bytes.
 int32_t ferroan_scene_call(int32_t func, const FerroanSceneArgs *args,
                            FerroanSceneResult *result, char *err, size_t err_cap);
+/// The list arenas this thread's registry holds: the calls' in-flight arenas
+/// plus any the engine's own raises left for a later entry's clear. A test
+/// reads it back to its baseline to prove a refused or raised call freed what
+/// its walk built (docs/LIMITS.md, `script.scene-list-bytes`).
+size_t ferroan_scene_arenas_in_flight();
 /// Frees the blocks a call wrote: a text block, the boxed list, or neither.
 /// A null slot does nothing.
 void ferroan_scene_free_result(FerroanSceneResult *result);
@@ -1899,6 +1990,10 @@ void scene_arena_free(SceneArena *arena) {
             return;
         }
     }
+}
+
+extern "C" size_t ferroan_scene_arenas_in_flight() {
+    return scene_arenas.size();
 }
 
 // Refuses a scene list and stops the script with the refusal's text. The
@@ -2359,6 +2454,47 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
         luaL_error(L, "%s", msg[0] != '\0' ? msg : "scene result push failed");
         return 0;
     }
+    case FERROAN_SCENE_THROW:
+        // The pin's kill (D181): the scene answer failed and the script dies
+        // with the text, the way `TerminateWithError` stops it
+        // (`PhloxExecutionScheduler.cs` 3452-3476). Mark the fault first so
+        // the engine keeps it — `Script.cpp setLuaFaultFromStatus` does not
+        // clobber an existing fault — as `ll_modpow`, the gate denial and
+        // `pure_invoke`'s kill do, record it as this thread's kill so
+        // `handler_killed` reports the kill code (3) and the region start
+        // answers this text and not the engine's generic "runtime error",
+        // then unwind with the same text. The engine's `luaL_error` is a void
+        // longjmp (lualib.h 7). The slot carries no block on this status and
+        // the free is a no-op there; the drain below is not, and Q505 added it
+        // to the arm this branch had not yet split.
+        //
+        // Q546 is the first scene binding the OSSL gate refuses and so the
+        // first this branch runs: every scene answer in the tree before it was
+        // a value, and an unmarked raise left the region pair reporting
+        // "runtime error" where the pin's recording carries the gate's text
+        // (`fixtures/script-oracle/ossl.txt`'s stop is the shape).
+        //
+        // This merge brought Q530's six inertia calls in from main: their
+        // gate refusal is the generated arm's master-switch test, which dies
+        // as the `FERROAN_SCENE_KILL` case below, and this arm keeps the
+        // frame's full-check refusals — the stamps' `OsslCheck(TlLow, ...)` —
+        // and every other `SceneAnswer::Failed`. `handler_killed` reads both
+        // kill markers, so the two cases answer the region pair alike.
+        ferroan_scene_free_result(&result);
+        // The drain covers a list argument's arena the raise would
+        // otherwise cross. This arm is Q546's: the gate refuses the three
+        // stamps, so this is the first raise the scene bridge reaches, and
+        // Q505's eight bindings are the first whose arguments carry a list.
+        scene_arena_drain();
+        {
+            Script *script = Script::fromLuaState(L);
+            if (script != nullptr) {
+                script->setFault(Luau::Executor::FaultKind::Unknown, err);
+            }
+            t_host_kill.assign(err);
+        }
+        luaL_error(L, "%s", err[0] != '\0' ? err : "scene function failed");
+        return 0;
     case FERROAN_SCENE_KILL: {
         // The pin's throw: the OSSL gate's master-switch denial, which a
         // generated arm returns before the block is decoded or the frame is
@@ -2381,12 +2517,37 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
         return 0;
     }
     default:
-        // THROW and INTERNAL: the script dies with the text. The slot
-        // carries no block on these statuses; the free is the shape's
-        // defense, as it is a no-op there. The drain covers a list
-        // argument's arena the raise would otherwise cross.
+        // INTERNAL: the shim's own failure and not a pin behaviour, so no kill
+        // marker is set and the engine keeps its generic short string; the
+        // text still travels, as `err` carries it. The slot carries no block
+        // on this status either.
+        // The drain covers a list argument's arena the raise would
+        // otherwise cross, and Q505 is the first row whose bindings
+        // carry one.
         ferroan_scene_free_result(&result);
         scene_arena_drain();
+        // THROW — the frame's `Failed` answer — raises the text bare, the
+        // way it has since Q432c and INTERNAL below does: the engine marks
+        // the death a runtime fault, the region-start drive reports its
+        // short "runtime error", and the exact text rides the rez path's
+        // extended-message extraction (Script.cpp 515-527) — which is what
+        // Q443's `a_remote_data_send_refused_by_a_module_bound_stops_the_script`
+        // pins: the script dies at the door's bound, and the handler's text
+        // does not ride the drive's outcome. The pin's kill-with-text shape
+        // is `FERROAN_SCENE_KILL` above, which marks the fault Unknown so
+        // the drive stops the script with the pin's text — and every OSSL
+        // gate refusal, this row's recording's kill sections among them,
+        // comes back on that status, so nothing this row records rides the
+        // THROW branch. The merge round of 2026-12-13 removed the marking
+        // an earlier round put here: marking every `Failed` answer Unknown
+        // turned Q443's door-bound refusal into a kill whose text the drive
+        // reported instead of the engine's short string. `t_host_kill`
+        // stays the pure path's.
+        // INTERNAL is the host's own refusal — no bridge context, a count
+        // the marker refuses, a slot that contradicts it, an answer the
+        // binding does not name — not the pin's kill shape: the bare raise
+        // stands, and the drive reports the engine's generic fault text
+        // the way it has since Q432c (the scene refusals' test pins it).
         luaL_error(L, "%s", err[0] != '\0' ? err : "scene function failed");
         return 0;
     }
@@ -2486,6 +2647,57 @@ const char kIndexOutOfRange[] = "Index was outside the bounds of the array.";
 // is on; `ferroan_executor_set_ossl_denial` sets it between drives.
 thread_local std::string t_ossl_denial;
 
+// A gated body can pass a level and a key of its own, and then the verdict is
+// the gate's named check and not the master switch (Q345). `osMax` is the one
+// this row's names: `OsslCheck(ThreatLevel.None, "osGetRezzingObject")`
+// (LSLSystemAPI.cs 12406-12410), the key upstream copy-pastes there (TB288).
+// The gate is Rust's (`src/ossl_gate.rs`, from OsslGate.cs 121-247), so the
+// Rust side computes each named verdict and hands the shim this table through
+// `ferroan_executor_set_ossl_named_verdicts`; an empty denial is "allowed".
+//
+// The caller facts the gate's owner, parcel, estate and god arms read
+// (`CallContext` and `OsslWorld`) are not plumbed to the script thread, so a
+// verdict is computed with none of them: a key set to `false`, to `true` or
+// left out is exact, because those three answers read no caller, and a key
+// listing role tokens or UUIDs is refused with the pin's text where the pin
+// would allow it. `NoWorld` is the stub Q418 shipped for every other `os*`
+// name. docs/found/Q345.md records the gap and the row that closes it.
+struct OsslNamedVerdict {
+    std::string name;
+    std::string denial;
+};
+thread_local std::vector<OsslNamedVerdict> t_ossl_named;
+
+// The master switch's text while it is off, else null: the check every gated
+// body makes first (`OsslGate.Check` 115-119, and the bare `OsslCheck()`).
+const char *ossl_master_stop() {
+    return t_ossl_denial.empty() ? nullptr : t_ossl_denial.c_str();
+}
+
+// The named verdict's denial for one function, else null: the second half of
+// `OsslCheck(level, key)` (121-128), which only a body that passes a key of
+// its own reaches.
+const char *ossl_named_stop(const char *name) {
+    for (const OsslNamedVerdict &verdict : t_ossl_named) {
+        if (verdict.name == name && !verdict.denial.empty()) {
+            return verdict.denial.c_str();
+        }
+    }
+    return nullptr;
+}
+
+// The pin's stop (Q336, Q418): mark the fault so the engine keeps it —
+// `setLuaFaultFromStatus` does not clobber an existing fault — then unwind
+// the handler with the same text. `luaL_error` is a void longjmp
+// (lualib.h 7), as the engine's own builtins raise (lll.cpp 32).
+void ossl_gate_stop_script(lua_State *L, const char *text) {
+    Script *script = Script::fromLuaState(L);
+    if (script != nullptr) {
+        script->setFault(Luau::Executor::FaultKind::Unknown, text);
+    }
+    luaL_error(L, "%s", text);
+}
+
 // The format row's kill marker (Q348): the text of the last pin throw a
 // bound format body raised on this thread — the gate's denial
 // (`OsslGate.cs` 121-128) or the composite format's `FormatException`
@@ -2496,19 +2708,53 @@ thread_local std::string t_ossl_denial;
 // raise.
 thread_local std::string t_format_kill;
 
+// The regex row's stop text (Q347): whatever `ferroan_regex_call` returned
+// as FERROAN_REGEX_KILL — the engine's message an uncaught regex exception
+// carries, the gate's denial text, or a bound's refusal. `regex_invoke` sets
+// this before it raises, and `handler_killed` reads it back off the fault the
+// way it reads the denial's. The `osAES` row (Q353) writes the same marker
+// from `pure_invoke`, and `drive_region_start` clears it at the start of
+// every drive, so a value left from an earlier drive cannot claim a later
+// fault; the region drive reads the marker while the fault it raised is the
+// fault on the script.
 // `t_host_kill` is declared above `pure_invoke`, which sets it on the `osAES`
 // kill (Q353); `handler_killed` below reads it back off the fault beside the
-// divide-by-zero constant and the gate denial.
+// divide-by-zero constant and the gate denial. (`scene_invoke`'s THROW branch
+// set it on the frame's `Failed` answer until the merge round of 2026-12-13
+// returned that status to the bare raise — a `Failed` answer is a runtime
+// death, and the pin's kill shape is `FERROAN_SCENE_KILL`.)
+
 bool handler_killed(Script *script) {
     if (script == nullptr || script->getFaultKind() != Luau::Executor::FaultKind::Unknown) {
         return false;
     }
     const auto &fault = script->getFaultString();
-    return fault == kModPowDivideByZero || fault == kIndexOutOfRange ||
-           (!t_ossl_denial.empty() && fault == t_ossl_denial) ||
-           (!t_format_kill.empty() && fault == t_format_kill) ||
-           (!t_scene_kill.empty() && fault == t_scene_kill) ||
-           (!t_host_kill.empty() && fault == t_host_kill);
+    if (fault == kModPowDivideByZero) {
+        return true;
+    }
+    if (fault == kIndexOutOfRange) {
+        return true;
+    }
+    if (!t_ossl_denial.empty() && fault == t_ossl_denial) {
+        return true;
+    }
+    // A named verdict's denial is a gate stop too (Q345), and the master
+    // switch is on when one fires, so the test above does not reach it.
+    for (const OsslNamedVerdict &verdict : t_ossl_named) {
+        if (!verdict.denial.empty() && fault == verdict.denial) {
+            return true;
+        }
+    }
+    if (!t_format_kill.empty() && fault == t_format_kill) {
+        return true;
+    }
+    if (!t_scene_kill.empty() && fault == t_scene_kill) {
+        return true;
+    }
+    if (!t_host_kill.empty() && fault == t_host_kill) {
+        return true;
+    }
+    return false;
 }
 
 int ll_modpow(lua_State *L) {
@@ -2564,12 +2810,15 @@ void register_intconv(lua_State *L, const char *table) {
 }
 
 // The `iw` table of D124. The engine does not create it; this makes it, with
-// the four `iw` functions of P4.F1.7 and the three local-time functions of
-// P4.G27.11, each under two keys: the cut name SLua scripts call
-// (`iw.ReverseString`, `iw.FormatTime`), and the full name the patched LSL
-// compiler imports (`iw.iwReverseString`, `iw.iwFormatTime`, D167), so an
-// LSL call reaches the body and not register_ossl's placeholder.
-// `SubStringIndex` is the same arity-dispatch entry the `ll` table carries.
+// the four `iw` functions of P4.F1.7, the three local-time functions of
+// P4.G27.11 and the one of P4.F1.11 whose marker carries the `IW_` prefix,
+// each under two keys: the cut name SLua scripts call (`iw.ReverseString`,
+// `iw.FormatTime`), and the full name the patched LSL compiler imports
+// (`iw.iwReverseString`, `iw.iwFormatTime`, D167), so an LSL call reaches the
+// body and not register_ossl's placeholder. `SubStringIndex` is the same
+// arity-dispatch entry the `ll` table carries. Q345's other two `iw*` names,
+// `iwClampInt` and `iwClampFloat`, are arithmetic bodies with no marker, so
+// `register_numeric` carries their two keys.
 void register_iw(lua_State *L) {
     lua_getglobal(L, "iw");
     if (!lua_istable(L, -1)) {
@@ -2592,6 +2841,8 @@ void register_iw(lua_State *L) {
     pure_set(L, "iwGetLocalTime", ll_get_local_time);
     pure_set(L, "iwGetLocalTimeOffset", ll_get_local_time_offset);
     pure_set(L, "iwFormatTime", ll_format_time);
+    pure_set(L, "VerifyType", iw_verify_type);
+    pure_set(L, "iwVerifyType", iw_verify_type);
     lua_setglobal(L, "iw");
 }
 
@@ -2968,13 +3219,13 @@ int ossl_unported(lua_State *L) {
         return 0;
     }
     const OsslForm &named = kOsslForms[index];
-    if (!t_ossl_denial.empty() && std::strcmp(named.table, "ossl") == 0) {
-        Script *script = Script::fromLuaState(L);
-        if (script != nullptr) {
-            script->setFault(Luau::Executor::FaultKind::Unknown, t_ossl_denial.c_str());
+    if (std::strcmp(named.table, "ossl") == 0) {
+        // A placeholder body calls the bare `OsslCheck()`, so the master
+        // switch is the only gate it meets (Q418).
+        if (const char *stop = ossl_master_stop(); stop != nullptr) {
+            ossl_gate_stop_script(L, stop);
+            return 0;
         }
-        luaL_error(L, "%s", t_ossl_denial.c_str());
-        return 0;
     }
     int args = lua_gettop(L);
     const OsslForm *form = nullptr;
@@ -3031,6 +3282,263 @@ void register_ossl(lua_State *L) {
         }
         lua_pop(L, 1);
     }
+}
+
+// ── The four regex calls of P4.F1.13 (Q347) ───────────────────────────────
+//
+// The entries marshal the documented signature and hand the call to Rust;
+// the result, the shout and the stop come back as the status, the kind and
+// the block. The two shouted texts are the pin's: `ScriptRegex.TimedOutMessage`
+// (ScriptRegex.cs 23) and osRegexIsMatch's bare catch's wording
+// (LSLSystemAPI.cs 12422), each under `ShoutError`'s `Script error: ` prefix
+// on the debug channel (LSLSystemAPI.cs 658-662), spoken through this
+// environment's own `ll.Say` the way the placeholder's shout is — an
+// environment without one drops it.
+
+// The two texts, past `ShoutError`'s prefix.
+const char kRegexTimeoutShout[] = "Script error: regex timed out";
+const char kRegexInvalidShout[] =
+    "Script error: Possible invalid regular expression detected.";
+
+// The say-and-push holder: the status, the integer result, the string block,
+// the list block and the shout kind, on `regex_invoke`'s frame for the
+// duration of the guarded call.
+struct RegexResultHolder {
+    int32_t status;
+    int32_t int_value;
+    uint8_t *str;
+    size_t str_len;
+    size_t str_cap;
+    const FerroanRegexList *list;
+    int32_t shout;
+};
+
+// The guarded say-and-push. The closure runs inside a protected call, so a
+// refusal of any of its allocations — the shout's string, the result's table
+// or one of its elements — is the VM's longjmp, caught by `regex_invoke`,
+// and every Rust-owned block is released before the VM's own error is
+// re-raised: the discipline `pure_invoke` holds for one push, over a whole
+// answer. The shout goes first, as the pin raises it inside the call, and
+// through this environment's `ll.Say`; a table without one drops it, as the
+// quanta print record does.
+int regex_result_entry(lua_State *L) {
+    auto *holder = static_cast<RegexResultHolder *>(lua_touserdata(L, 1));
+    if (holder->shout == FERROAN_REGEX_SHOUT_TIMEOUT ||
+        holder->shout == FERROAN_REGEX_SHOUT_INVALID) {
+        const char *text = holder->shout == FERROAN_REGEX_SHOUT_TIMEOUT
+                               ? kRegexTimeoutShout
+                               : kRegexInvalidShout;
+        lua_getglobal(L, "ll");
+        if (lua_istable(L, -1)) {
+            lua_rawgetfield(L, -1, "Say");
+            if (lua_isfunction(L, -1)) {
+                luaSL_pushnativeinteger(L, kDebugChannel);
+                lua_pushlstring(L, text, std::strlen(text));
+                lua_call(L, 2, 0);
+                lua_pop(L, 1); // the ll table; Say went into the call
+            } else {
+                lua_pop(L, 2); // the non-function and the ll table
+            }
+        } else {
+            lua_pop(L, 1); // no ll table
+        }
+    }
+    switch (holder->status) {
+    case FERROAN_REGEX_OK_INT:
+        luaSL_pushnativeinteger(L, holder->int_value);
+        return 1;
+    case FERROAN_REGEX_OK_STR:
+        lua_pushlstring(L, reinterpret_cast<const char *>(holder->str), holder->str_len);
+        return 1;
+    case FERROAN_REGEX_OK_LIST: {
+        const FerroanRegexList *list = holder->list;
+        // The count fits an int: the engine's capture-record bound is 65,536
+        // records and the list carries one entry per group per match, so the
+        // guard is here for the cast, not for a reachable shape.
+        if (list->element_count > static_cast<size_t>(INT32_MAX)) {
+            luaL_error(L, "%s", "regex list past the index cap");
+            return 0;
+        }
+        luaL_checkstack(L, 3, "regex list");
+        lua_createtable(L, static_cast<int>(list->element_count), 0);
+        for (size_t i = 0; i < list->element_count; i++) {
+            const FerroanRegexElement &element = list->elements[i];
+            if (element.tag == FERROAN_REGEX_LIST_INT) {
+                // An int element is pushed the way the engine's own list
+                // builders push one (luaSL_pushnativeinteger, llsl.cpp
+                // 1374-1385), as `ll_json_2_list` does.
+                luaSL_pushnativeinteger(L, element.int_value);
+            } else {
+                lua_pushlstring(L, element.str_len == 0
+                                        ? ""
+                                        : reinterpret_cast<const char *>(element.str),
+                                element.str_len);
+            }
+            lua_rawseti(L, -2, static_cast<int32_t>(i + 1));
+        }
+        return 1;
+    }
+    default:
+        return 0;
+    }
+}
+
+// Calls one Rust regex entry and pushes the result. A kill marks the fault
+// and raises its text — the `ll_modpow` path (Q336), widened for the regex
+// row's variable text by `t_host_kill` above; an internal error raises the
+// shim's own. The result and the shout ride one guarded call, and every
+// Rust-owned block is released on the VM's refusal of it.
+int regex_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
+    int32_t int_result = 0;
+    uint8_t *out = nullptr;
+    size_t out_len = 0;
+    size_t out_cap = 0;
+    FerroanRegexList *list = nullptr;
+    int32_t shout = FERROAN_REGEX_SHOUT_NONE;
+    char err[512];
+    err[0] = '\0';
+    // The closure goes on before the Rust call, as `pure_invoke`'s does: its
+    // own allocation is the VM's, and a refusal of it is a longjmp no C++
+    // catch sees, so nothing Rust-owned may exist when it fires.
+    int top = lua_gettop(L);
+    lua_pushcfunction(L, regex_result_entry, "regex_result_entry");
+    int32_t status = ferroan_regex_call(func, &args, &int_result, &out, &out_len, &out_cap,
+                                        &list, &shout, err, sizeof(err));
+    if (status == FERROAN_REGEX_KILL) {
+        // The pin's uncaught exception or the gate's denial. Mark the fault
+        // first so the engine keeps it (Script.cpp setLuaFaultFromStatus does
+        // not clobber an existing fault), then unwind with the same text.
+        t_host_kill = err[0] != '\0' ? err : "regex call failed";
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setFault(Luau::Executor::FaultKind::Unknown, t_host_kill.c_str());
+        }
+        lua_settop(L, top);
+        luaL_error(L, "%s", t_host_kill.c_str());
+        return 0;
+    }
+    if (status == FERROAN_REGEX_INTERNAL) {
+        lua_settop(L, top);
+        luaL_error(L, "%s", err[0] != '\0' ? err : "regex call failed");
+        return 0;
+    }
+    RegexResultHolder holder{status, int_result, out, out_len, out_cap, list, shout};
+    lua_pushlightuserdata(L, &holder);
+    int pushed = lua_pcall(L, 1, 1, 0);
+    if (pushed == 0) {
+        // The Lua values own their copies; the blocks are free.
+        if (status == FERROAN_REGEX_OK_STR) {
+            ferroan_pure_free_string(out, out_len, out_cap);
+        } else if (status == FERROAN_REGEX_OK_LIST) {
+            ferroan_regex_list_free(list);
+        }
+        return 1;
+    }
+    // The refusal left the VM's error object on the stack. Read its text,
+    // drop it, free the blocks, and re-raise the VM's own error, so the
+    // script dies as the engine's memory error kills it and not as a new
+    // failure of the shim's.
+    char msg[512];
+    msg[0] = '\0';
+    if (lua_type(L, -1) == LUA_TSTRING) {
+        size_t msg_len = 0;
+        const char *text = lua_tolstring(L, -1, &msg_len);
+        if (text != nullptr) {
+            size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
+            std::memcpy(msg, text, n);
+            msg[n] = '\0';
+        }
+    }
+    lua_settop(L, top);
+    if (status == FERROAN_REGEX_OK_STR) {
+        ferroan_pure_free_string(out, out_len, out_cap);
+    } else if (status == FERROAN_REGEX_OK_LIST) {
+        ferroan_regex_list_free(list);
+    }
+    luaL_error(L, "%s", msg[0] != '\0' ? msg : "regex result push failed");
+    return 0;
+}
+
+// One entry per LSL function, each marshalling its documented signature. The
+// ids match `REGEX_*` in executor.rs.
+
+int os_match_string(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    size_t pattern_len = 0;
+    args.str[1] = pure_string(L, 2, &pattern_len);
+    args.str_len[1] = pattern_len;
+    args.str_count = 2;
+    args.ints[0] = pure_int(L, 3);
+    args.int_count = 1;
+    return regex_invoke(L, FERROAN_REGEX_OS_MATCH_STRING, args);
+}
+
+int os_regex_is_match(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    size_t pattern_len = 0;
+    args.str[1] = pure_string(L, 2, &pattern_len);
+    args.str_len[1] = pattern_len;
+    args.str_count = 2;
+    return regex_invoke(L, FERROAN_REGEX_OS_REGEX_IS_MATCH, args);
+}
+
+int os_replace_string(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    size_t pattern_len = 0;
+    args.str[1] = pure_string(L, 2, &pattern_len);
+    args.str_len[1] = pattern_len;
+    size_t replace_len = 0;
+    args.str[2] = pure_string(L, 3, &replace_len);
+    args.str_len[2] = replace_len;
+    args.str_count = 3;
+    args.ints[0] = pure_int(L, 4);
+    args.ints[1] = pure_int(L, 5);
+    args.int_count = 2;
+    return regex_invoke(L, FERROAN_REGEX_OS_REPLACE_STRING, args);
+}
+
+int iw_match_string(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    size_t pattern_len = 0;
+    args.str[1] = pure_string(L, 2, &pattern_len);
+    args.str_len[1] = pattern_len;
+    args.str_count = 2;
+    args.ints[0] = pure_int(L, 3);
+    args.int_count = 1;
+    return regex_invoke(L, FERROAN_REGEX_IW_MATCH_STRING, args);
+}
+
+// Binds the four under their full names in the two tables the patched
+// compiler imports them from (Q418, D167): `ossl.osMatchString`,
+// `ossl.osRegexIsMatch`, `ossl.osReplaceString` and `iw.iwMatchString`. No
+// cut name is bound — Q418's routing test holds `ossl.MatchString` and
+// `iw.MatchString` nil. This runs after `register_ossl` at the same three
+// sites, so the four replace their placeholders there.
+void register_regex(lua_State *L) {
+    lua_getglobal(L, "ossl");
+    if (lua_istable(L, -1)) {
+        pure_set(L, "osMatchString", os_match_string);
+        pure_set(L, "osRegexIsMatch", os_regex_is_match);
+        pure_set(L, "osReplaceString", os_replace_string);
+    }
+    lua_pop(L, 1);
+    lua_getglobal(L, "iw");
+    if (lua_istable(L, -1)) {
+        pure_set(L, "iwMatchString", iw_match_string);
+    }
+    lua_pop(L, 1);
 }
 
 // ── The format strings of P4.F1.13b (Q348) ─────────────────────────────────
@@ -3678,6 +4186,531 @@ void populate_vector(IEnvironment &, lua_State *L) {
     register_vector(L, "llcompat");
     register_rotation(L, "ll");
     register_rotation(L, "llcompat");
+}
+
+// ── The P4.F1.11 numeric helpers (Q345) ────────────────────────────────────
+//
+// Phlox at Pin10 7dbaf74dd6 has the row's eleven names at LSLSystemAPI.cs
+// 12188-12192 (osPerlinNoise2D), 12284-12306 (osApproxEquals: six forms over
+// the three helpers at 12308-12314), 12331-12337 (osIsNotValidNumber),
+// 12406-12410 (osMax) and 12413-12416 (osMin), 12428-12433 (osRound),
+// 12568-12571 (osUnixTimeToTimestamp), 18350-18377 (iwVerifyType, whose type
+// numbers are SlConst.cs 409-415) and 18472-18477 with 18478-18483
+// (iwClampInt and iwClampFloat), with TerrainUtil.cs 71-122 for the noise.
+//
+// The split follows P4.F1.7: a body whose answer is .NET's own rule — a
+// parser, a culture, a format — is Rust, in `src/functions/numeric.rs`, and
+// reaches the script through the pure boundary above; a body that is
+// arithmetic is here. The three Rust ones are osIsUUID, iwVerifyType and
+// osUnixTimeToTimestamp, and since Q432b their three trampolines are not in
+// this file either: each is its own file under `src/bindings/` with one
+// marker line carrying the id (34500, 34501 and 34502, this row's block),
+// and build.rs generates the enum, the registration and the Rust dispatch
+// from the scan, so this row lists no id here. The eight arithmetic bodies
+// stay below: a marker describes a body that crosses into Rust, and these do
+// not. The recording is `fixtures/script-oracle/numeric.txt`, and the rules
+// the probe against the runtime the pin runs on settled — the saturating
+// `(int)` cast, the NaN bits `Math.Max` and `Math.Min` answer, and
+// `Math.Round`'s scale-round-unscale — are in `docs/found/Q345.md`.
+//
+// Two widths the row's floats cross are kept as the pin writes them. The
+// scalar `osApproxEquals` compares in double, because `1.0e-6` is a C# double
+// literal and `b + 1.0e-6` widens the float beside it (12284-12294), while the
+// vector and rotation forms compare in float, because `Off` takes three
+// floats (12314). Contraction is off for this file (build.rs), as
+// RyuJIT does not contract either.
+
+// One argument read as the float the form's parameter is: an LSL integer
+// widens through its own value, and the engine holds an LSL float as one
+// widened to a lua_Number (llsl.cpp 202-233).
+float ossl_float_arg(lua_State *L, int index) {
+    if (luaSL_lsl_type(L, index) == static_cast<uint8_t>(LSLIType::LST_INTEGER)) {
+        int is_integer = 0;
+        lua_Integer value = lua_tointegerx(L, index, &is_integer);
+        return static_cast<float>(static_cast<int32_t>(value));
+    }
+    return static_cast<float>(luaL_checknumber(L, index));
+}
+
+// One argument read as the LSL integer the form's parameter is. The compiler
+// types every LSL argument, so an LSL script passes an integer; a float with
+// an exact integer value converts the way `lua_tointegerx` reads one.
+int32_t ossl_int_arg(lua_State *L, int index) {
+    int is_integer = 0;
+    lua_Integer value = lua_tointegerx(L, index, &is_integer);
+    if (is_integer == 0) {
+        luaL_error(L, "numeric helper: argument %d is not an integer", index);
+    }
+    return static_cast<int32_t>(value);
+}
+
+// `Off(a, b, e)` (LSLSystemAPI.cs 12314): `a` is outside `b`'s margin. The
+// vector and rotation forms call it with three floats, so the sum and the
+// difference are float sums.
+bool ossl_off(float a, float b, float e) {
+    return a > b + e || a < b - e;
+}
+
+// The scalar form's test (12284-12294), which runs on the two floats the
+// parameters hold widened to double: `1.0e-6` is a double literal and the
+// passed margin is assigned to a `double` (12292).
+bool ossl_off_double(double a, double b, double e) {
+    return a > b + e || a < b - e;
+}
+
+// The bits .NET 10's `Math.Max` and `Math.Min` answer when either argument is
+// NaN: `0xFFC00000`, the negative quiet NaN an invalid operation leaves, for
+// every pair of NaN operands the probe tried (docs/found/Q345.md). `F()` and
+// `(string)` print every NaN as `nan`, so no script sees the sign; the
+// constant is here so the bits match too.
+float net_nan() {
+    uint32_t bits = 0xFFC00000u;
+    float value = 0.0f;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+// `Math.Max(float, float)`: NaN when either argument is NaN, else the larger.
+// The two zeros are where a plain `a > b ? a : b` differs from it, and the
+// recording says which way: `osMax(0.0, -0.0)` and `osMax(-0.0, 0.0)` both
+// answer `+0` (`max_zero_signs`, `max_zero_signs_reversed`), so the larger of
+// two equal zeros is `+0` unless both are `-0`.
+float net_max(float a, float b) {
+    if (std::isnan(a) || std::isnan(b)) {
+        return net_nan();
+    }
+    if (a > b) {
+        return a;
+    }
+    if (b > a) {
+        return b;
+    }
+    if (a == 0.0f) {
+        return (std::signbit(a) && std::signbit(b)) ? -0.0f : 0.0f;
+    }
+    return a;
+}
+
+// `Math.Min(float, float)`: the same with the smaller, and the mirror rule for
+// the two zeros — the smaller is `-0` when either argument is `-0`
+// (`min_zero_signs` answers `-0` for `osMin(0.0, -0.0)`), and `+0` when both
+// are `+0`.
+float net_min(float a, float b) {
+    if (std::isnan(a) || std::isnan(b)) {
+        return net_nan();
+    }
+    if (a < b) {
+        return a;
+    }
+    if (b < a) {
+        return b;
+    }
+    if (a == 0.0f) {
+        return (std::signbit(a) || std::signbit(b)) ? -0.0f : 0.0f;
+    }
+    return a;
+}
+
+// C#'s unchecked `double`-to-`int` cast on .NET 10 x64, which the probe read
+// as saturating and as answering 0 for a NaN (docs/found/Q345.md): the value
+// truncates toward zero inside the range, and `int.MaxValue` or `int.MinValue`
+// outside it. C++ has no rule for the out-of-range cast, so the guard is here.
+int32_t net_trunc_int(double value) {
+    if (std::isnan(value)) {
+        return 0;
+    }
+    if (value >= 2147483648.0) {
+        return std::numeric_limits<int32_t>::max();
+    }
+    if (value < -2147483648.0) {
+        return std::numeric_limits<int32_t>::min();
+    }
+    return static_cast<int32_t>(value);
+}
+
+// `osApproxEquals`, all six forms (LSLSystemAPI.cs 12284-12306). The compiler
+// picked the form from the argument types (D167's rule), so the shim reads
+// which one it was from the first two: a vector pair, a rotation pair, or the
+// scalar pair, where an integer widens to the float the parameters are. The
+// margin of the three-argument forms is the caller's by its absolute value
+// (12292, 12300, 12306), and the two-argument forms use `1.0e-6` — the double
+// literal on the scalar form and the float literal on the other two.
+int os_approx_equals(lua_State *L) {
+    int args = lua_gettop(L);
+    if (args != 2 && args != 3) {
+        luaL_error(L, "osApproxEquals takes two or three arguments, not %d", args);
+        return 0;
+    }
+    uint8_t first = luaSL_lsl_type(L, 1);
+    uint8_t second = luaSL_lsl_type(L, 2);
+    if (first == static_cast<uint8_t>(LSLIType::LST_VECTOR) &&
+        second == static_cast<uint8_t>(LSLIType::LST_VECTOR)) {
+        const float *a = luaL_checkvector(L, 1);
+        const float *b = luaL_checkvector(L, 2);
+        float margin = 1.0e-6f;
+        if (args == 3) {
+            margin = std::fabs(ossl_float_arg(L, 3));
+        }
+        // Each component, not the length (12308-12309).
+        bool off = ossl_off(a[0], b[0], margin) || ossl_off(a[1], b[1], margin) ||
+                   ossl_off(a[2], b[2], margin);
+        luaSL_pushnativeinteger(L, off ? 0 : 1);
+        return 1;
+    }
+    if (first == static_cast<uint8_t>(LSLIType::LST_QUATERNION) &&
+        second == static_cast<uint8_t>(LSLIType::LST_QUATERNION)) {
+        const float *a = luaSL_checkquaternion(L, 1);
+        const float *b = luaSL_checkquaternion(L, 2);
+        float margin = 1.0e-6f;
+        if (args == 3) {
+            margin = std::fabs(ossl_float_arg(L, 3));
+        }
+        // All four components, W included (12311-12312).
+        bool off = ossl_off(a[0], b[0], margin) || ossl_off(a[1], b[1], margin) ||
+                   ossl_off(a[2], b[2], margin) || ossl_off(a[3], b[3], margin);
+        luaSL_pushnativeinteger(L, off ? 0 : 1);
+        return 1;
+    }
+    if (first != static_cast<uint8_t>(LSLIType::LST_INTEGER) &&
+        first != static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT)) {
+        luaL_error(L, "osApproxEquals: argument 1 is not a float or a vector or a rotation");
+        return 0;
+    }
+    double a = ossl_float_arg(L, 1);
+    double b = ossl_float_arg(L, 2);
+    double margin = 1.0e-6;
+    if (args == 3) {
+        // `double e = Math.Abs(margin);` (12292): the float's absolute value
+        // widened, which is the same as widening then taking the absolute
+        // value.
+        margin = std::fabs(static_cast<double>(ossl_float_arg(L, 3)));
+    }
+    luaSL_pushnativeinteger(L, ossl_off_double(a, b, margin) ? 0 : 1);
+    return 1;
+}
+
+// `osMax` (12406-12410). The body's first statement is the gate, and the key
+// it passes is `osGetRezzingObject`, not `osMax` — upstream copy-pastes it
+// there and the pin honours that (TB288), so `Allow_osMax` is not the line
+// that is read and the recording's `max-other-key` section proves it. Threat
+// `None` cannot fail the threat test at any configured maximum, so the only
+// denial this name reaches is `AllowedControl` 0.
+int os_max(lua_State *L) {
+    if (const char *stop = ossl_master_stop(); stop != nullptr) {
+        ossl_gate_stop_script(L, stop);
+        return 0;
+    }
+    if (const char *stop = ossl_named_stop("osMax"); stop != nullptr) {
+        ossl_gate_stop_script(L, stop);
+        return 0;
+    }
+    luaSL_pushfloat(L, net_max(ossl_float_arg(L, 1), ossl_float_arg(L, 2)));
+    return 1;
+}
+
+// `osMin` (12413-12416): ungated upstream, and the body is `Math.Min`.
+int os_min(lua_State *L) {
+    luaSL_pushfloat(L, net_min(ossl_float_arg(L, 1), ossl_float_arg(L, 2)));
+    return 1;
+}
+
+// The sixteen exact powers of ten `Math.Round`'s digit count scales by
+// (LSLSystemAPI.cs 12432). Every one is exactly representable as a double.
+const double kPowersOfTen[16] = {
+    1e0,   1e1,   1e2,   1e3,   1e4,   1e5,   1e6,   1e7,
+    1e8,   1e9,   1e10,  1e11,  1e12,  1e13,  1e14,  1e15,
+};
+
+// `Math.Round(value, digits, MidpointRounding.AwayFromZero)` for 0 <= digits
+// <= 15: scale by 10^digits, round half away from zero, unscale. The probe
+// checked that against .NET 10's three-argument form on 320 pairs of values
+// and digit counts and found no difference (docs/found/Q345.md). .NET throws
+// `ArgumentOutOfRangeException` outside 0..15, which is why `osRound` clamps
+// a larger count first and sends 0 or less to the two-argument form.
+double net_round_digits(double value, int digits) {
+    double scale = kPowersOfTen[digits];
+    return std::round(value * scale) / scale;
+}
+
+// `osRound` (12428-12433): `ndigits <= 0` rounds to an integer with
+// `AwayFromZero`, a larger count is clamped to 15 first, and both then narrow
+// the double back to a float. `std::round` rounds halfway cases away from
+// zero, the pin's rule.
+int os_round(lua_State *L) {
+    double value = static_cast<double>(ossl_float_arg(L, 1));
+    int32_t ndigits = ossl_int_arg(L, 2);
+    if (ndigits <= 0) {
+        luaSL_pushfloat(L, static_cast<float>(std::round(value)));
+        return 1;
+    }
+    if (ndigits > 15) {
+        ndigits = 15;
+    }
+    luaSL_pushfloat(L, static_cast<float>(net_round_digits(value, ndigits)));
+    return 1;
+}
+
+// `osIsNotValidNumber` (12331-12337): 1 for NaN, 2 for negative infinity,
+// 3 for positive infinity, 0 otherwise.
+int os_is_not_valid_number(lua_State *L) {
+    float v = ossl_float_arg(L, 1);
+    int32_t answer = 0;
+    if (std::isnan(v)) {
+        answer = 1;
+    } else if (v < 0.0f && std::isinf(v)) {
+        answer = 2;
+    } else if (std::isinf(v)) {
+        answer = 3;
+    }
+    luaSL_pushnativeinteger(L, answer);
+    return 1;
+}
+
+// ── The noise of `osPerlinNoise2D` (TerrainUtil.cs 71-122) ─────────────────
+//
+// The chain is the pin's, in doubles: `Noise` hashes the two integer cells,
+// `SmoothedNoise1` averages the nine cells around one, `InterpolatedNoise`
+// interpolates the four corners and `PerlinNoise2D` sums the octaves. No
+// project in the pin sets `CheckForOverflowUnderflow`, so the chain's `int`
+// arithmetic is unchecked and wraps; every sum here is computed in `uint32_t`,
+// which the standard defines as modulo 2^32 and which carries the same bits,
+// and the two `(int)` casts saturate as `net_trunc_int` states. `Math.Pow` is
+// libm's `pow` on this host, bit for bit over the bases and exponents the
+// probe tried (docs/found/Q345.md), so `std::pow` stands for it.
+
+// One `int` sum the pin leaves unchecked. The two operands go across as their
+// bits, are added modulo 2^32 and come back as an `int32_t`.
+int32_t net_wrap_add(int32_t a, int32_t b) {
+    uint32_t sum = static_cast<uint32_t>(a) + static_cast<uint32_t>(b);
+    int32_t out = 0;
+    std::memcpy(&out, &sum, sizeof(out));
+    return out;
+}
+
+// `Noise(x, y)` (TerrainUtil.cs 71-76). Both arguments are the integer cell or
+// one of its neighbours widened to double, so the two `(int)` casts are exact
+// except where `net_trunc_int` saturated one; `y * 749` is the double product
+// the C# widens the literal to.
+double terrain_noise(double x, double y) {
+    uint32_t n = static_cast<uint32_t>(net_trunc_int(x)) +
+                 static_cast<uint32_t>(net_trunc_int(y * 749.0));
+    n = (n << 13) ^ n;
+    uint32_t hashed = n * (n * n * 15731u + 789221u) + 1376312589u;
+    return 1.0 - static_cast<double>(hashed & 0x7fffffffu) / 1073741824.0;
+}
+
+// `SmoothedNoise1(x, y)` (78-84). The four corners over 16, the four sides
+// over 8 and the centre over 4, summed in that order. The C# parameters are
+// doubles and the ±1 is double arithmetic on the widened cell (78-84), so a
+// cell at either end of the int range steps out of it and `Noise`'s `(int)`
+// casts saturate the step back (71-76): the pin answers the cell's own end of
+// the range, not the opposite end as a wrapping int would. The saturating
+// cast is `net_trunc_int` inside `terrain_noise`; the one int `+1` the chain
+// does, `integer_X + 1` in `InterpolatedNoise` (101-102), is the wrapping sum
+// and keeps `net_wrap_add`.
+double terrain_smoothed_noise1(int32_t x, int32_t y) {
+    double left = static_cast<double>(x) - 1.0;
+    double right = static_cast<double>(x) + 1.0;
+    double down = static_cast<double>(y) - 1.0;
+    double up = static_cast<double>(y) + 1.0;
+    double centre_x = static_cast<double>(x);
+    double centre_y = static_cast<double>(y);
+    double corners =
+        (terrain_noise(left, down) + terrain_noise(right, down) + terrain_noise(left, up) +
+         terrain_noise(right, up)) /
+        16;
+    double sides =
+        (terrain_noise(left, centre_y) + terrain_noise(right, centre_y) +
+         terrain_noise(centre_x, down) + terrain_noise(centre_x, up)) /
+        8;
+    double centre = terrain_noise(centre_x, centre_y) / 4;
+    return corners + sides + centre;
+}
+
+// `Interpolate(x, y, z)` (86-89).
+double terrain_interpolate(double x, double y, double z) {
+    return (x * (1.0 - z)) + (y * z);
+}
+
+// `InterpolatedNoise(x, y)` (91-108). The two fractions are the doubles the
+// saturated cells leave, and the four smoothed cells are the integer cell and
+// its neighbours, the +1 the C# int wraps.
+double terrain_interpolated_noise(double x, double y) {
+    int32_t integer_x = net_trunc_int(x);
+    double fractional_x = x - static_cast<double>(integer_x);
+    int32_t integer_y = net_trunc_int(y);
+    double fractional_y = y - static_cast<double>(integer_y);
+    int32_t next_x = net_wrap_add(integer_x, 1);
+    int32_t next_y = net_wrap_add(integer_y, 1);
+    double v1 = terrain_smoothed_noise1(integer_x, integer_y);
+    double v2 = terrain_smoothed_noise1(next_x, integer_y);
+    double v3 = terrain_smoothed_noise1(integer_x, next_y);
+    double v4 = terrain_smoothed_noise1(next_x, next_y);
+    double i1 = terrain_interpolate(v1, v2, fractional_x);
+    double i2 = terrain_interpolate(v3, v4, fractional_x);
+    return terrain_interpolate(i1, i2, fractional_y);
+}
+
+// `PerlinNoise2D(x, y, octaves, persistence)` (110-122). A count of 0 or less
+// skips the loop and answers 0; it does not read the heightmap.
+double terrain_perlin_noise2d(double x, double y, int32_t octaves, double persistence) {
+    double total = 0.0;
+    for (int32_t i = 0; i < octaves; i++) {
+        double frequency = std::pow(2.0, static_cast<double>(i));
+        double amplitude = std::pow(persistence, static_cast<double>(i));
+        total += terrain_interpolated_noise(x * frequency, y * frequency) * amplitude;
+    }
+    return total;
+}
+
+// The count `osPerlinNoise2D` will run for (Q345). The pin's loop has no bound
+// (`TerrainUtil.cs` 110-122) and the count is the script's own, so without this
+// a script asks for 2^31-1 octaves and the noise chain runs about two billion
+// times over on the one thread every region's scripts share. 1024 is the
+// largest count whose every `Math.Pow(2, i)` is finite on the runtime the pin
+// runs on — 1023 is 8.98846567431158E+307 and 1024 is Infinity, probed on
+// .NET 10.0.15 — and past it the pin's own answer is an overflow artifact
+// rather than terrain noise. The crossing is reported as `script.perlin-octaves`
+// and the script dies with the refusal text below, the way the pin's exception
+// stops it (docs/found/Q345.md).
+constexpr int32_t PERLIN_OCTAVES_MAX = 1024;
+
+// `osPerlinNoise2D` (LSLSystemAPI.cs 12188-12192). The body's first statement
+// is the bare `OsslCheck()`, the master switch, so this name is gated by it
+// alone; the answer is the double narrowed to a float.
+int os_perlin_noise2d(lua_State *L) {
+    if (const char *stop = ossl_master_stop(); stop != nullptr) {
+        ossl_gate_stop_script(L, stop);
+        return 0;
+    }
+    float x = ossl_float_arg(L, 1);
+    float y = ossl_float_arg(L, 2);
+    int32_t octaves = ossl_int_arg(L, 3);
+    float persistence = ossl_float_arg(L, 4);
+    if (octaves > PERLIN_OCTAVES_MAX) {
+        // The bound is Ferroan's: the pin runs whatever count it is handed.
+        ferroan_limit_refuse("script.perlin-octaves",
+                             static_cast<unsigned long long>(PERLIN_OCTAVES_MAX),
+                             static_cast<unsigned long long>(octaves), "script.perlin");
+        luaL_error(L, "osPerlinNoise2D: %d octaves is over the %d cap (script.perlin-octaves)",
+                   static_cast<int>(octaves), static_cast<int>(PERLIN_OCTAVES_MAX));
+    }
+    luaSL_pushfloat(L, static_cast<float>(
+                           terrain_perlin_noise2d(static_cast<double>(x), static_cast<double>(y),
+                                                  octaves, static_cast<double>(persistence))));
+    return 1;
+}
+
+// `iwClampInt` and `iwClampFloat` (18472-18483), one body each: equal bounds
+// answer that bound whatever the value is, reversed bounds still clamp into
+// the interval, and otherwise the value is clamped. The float form goes
+// through `net_max` and `net_min`, so a NaN value or bound answers a NaN and
+// the two zeros keep the IEEE rule.
+int32_t iw_clamp_int(int32_t value, int32_t min, int32_t max) {
+    if (min == max) {
+        return min;
+    }
+    if (max < min) {
+        return std::min(min, std::max(value, max));
+    }
+    return std::min(max, std::max(value, min));
+}
+
+float iw_clamp_float(float value, float min, float max) {
+    if (min == max) {
+        return min;
+    }
+    if (max < min) {
+        return net_min(min, net_max(value, max));
+    }
+    return net_min(max, net_max(value, min));
+}
+
+int iw_clamp_int_entry(lua_State *L) {
+    luaSL_pushnativeinteger(
+        L, iw_clamp_int(ossl_int_arg(L, 1), ossl_int_arg(L, 2), ossl_int_arg(L, 3)));
+    return 1;
+}
+
+int iw_clamp_float_entry(lua_State *L) {
+    luaSL_pushfloat(L,
+                    iw_clamp_float(ossl_float_arg(L, 1), ossl_float_arg(L, 2),
+                                   ossl_float_arg(L, 3)));
+    return 1;
+}
+
+// The three bodies whose answers are .NET's own rules — `osIsUUID`
+// (12340-12343), `iwVerifyType` (the type switch at 18350-18377) and
+// `osUnixTimeToTimestamp` (`Util.ToDateTime(time).ToString(
+// "yyyy-MM-ddTHH:mm:ss.fffffffZ")`, 12568-12571) — have their trampolines in
+// `src/bindings/is_uuid.cpp`, `src/bindings/verify_type.cpp` and
+// `src/bindings/unix_time_to_timestamp.cpp`, each with the marker line that
+// generates its id. None of the three is gated. They are named here only
+// because `register_numeric` below binds them.
+//
+// The row's eleven names into the two tables the patched compiler imports
+// from (D167, Q418): the `os*` names on `ossl` and the `iw*` names on `iw`,
+// each under its full name. `register_ossl` runs after these and keeps a name
+// a row has already bound, so the eleven keep their bodies and every other
+// declared name keeps its placeholder.
+//
+// The two `iw*` arithmetic names also go on under the cut name SLua scripts
+// call, the two keys per body Q341's four carry (D124, D167): a compiled LSL
+// call reaches `iw.iwClampInt`, a scheduled script written in SLua reaches
+// `iw.ClampInt`, and both must find the body rather than nil. The `iw` table
+// is Ferroan's own — the engine does not create it, `register_iw` does — so
+// these two keys are additive and no compiled call reads them. The third,
+// `iwVerifyType`, is not here: its marker carries the `IW_` prefix, so
+// `register_iw` carries both of its keys beside Q341's four, and
+// `tests/bindings_generated.rs` ties that hand-written list to the markers.
+//
+// `osApproxEquals` is one entry for its six forms: the compiler picked the
+// form and the call reaches the name, so the body reads the form off the
+// arguments.
+void bind_numeric(lua_State *L, const char *table, const char *name, int (*fn)(lua_State *)) {
+    // The global's table, made when it is not there yet. `ossl` is the one
+    // `register_ossl` would make, and this runs before it so the placeholder
+    // pass sees a bound name and keeps it; `iw` is already there, carried by
+    // `register_iw`, and is not made twice — making it again would drop the
+    // four names that carried it.
+    lua_getglobal(L, table);
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        lua_createtable(L, 0, 0);
+        lua_setglobal(L, table);
+        lua_getglobal(L, table);
+    }
+    pure_set(L, name, fn);
+    lua_pop(L, 1);
+}
+
+void register_numeric(lua_State *L) {
+    bind_numeric(L, "ossl", "osApproxEquals", os_approx_equals);
+    bind_numeric(L, "ossl", "osMax", os_max);
+    bind_numeric(L, "ossl", "osMin", os_min);
+    bind_numeric(L, "ossl", "osRound", os_round);
+    bind_numeric(L, "ossl", "osIsNotValidNumber", os_is_not_valid_number);
+    bind_numeric(L, "ossl", "osIsUUID", os_is_uuid);
+    bind_numeric(L, "ossl", "osPerlinNoise2D", os_perlin_noise2d);
+    bind_numeric(L, "ossl", "osUnixTimeToTimestamp", os_unix_time_to_timestamp);
+    bind_numeric(L, "iw", "iwClampInt", iw_clamp_int_entry);
+    bind_numeric(L, "iw", "iwClampFloat", iw_clamp_float_entry);
+    // The same two bodies under the cut name an SLua script calls them by,
+    // beside the full name the patched compiler imports (D124, D167). Without
+    // these a scheduled script's `iw.ClampInt(1, 0, 2)` reads nil and the call
+    // faults, which is what Q341's four keys already prevent. `iwVerifyType`
+    // carries both of its keys in `register_iw`, beside those four.
+    bind_numeric(L, "iw", "ClampInt", iw_clamp_int_entry);
+    bind_numeric(L, "iw", "ClampFloat", iw_clamp_float_entry);
+}
+
+// The F1.11 family installs where the other families do: at the
+// default-script run, the region start and the quanta sessions, so a scheduled
+// script and a default script resolve the eleven the same way. It runs after
+// `register_iw`, which makes the `iw` table, and before `register_ossl`, which
+// would give every declared name its placeholder.
+void populate_numeric(IEnvironment &, lua_State *L) {
+    register_numeric(L);
 }
 
 // ── Game control, floaters and point-at (P4.G9.7, Q481) ───────────────────
@@ -5804,7 +6837,7 @@ void register_list_stats(lua_State *L, const char *table) {
 }
 
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7, the F1.2, F1.3, F1.5, F1.6, F1.9, structural list and search families, the five
+// P4.F1.7, the F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and structural list and search families, the five
 // JSON functions of P4.F2.6 and P4.F2.7 (Q360, Q361) and the list statistics and
 // randomize of P4.F2.4b (Q358) too, so LSL `llGetMemoryLimit` and SLua
 // `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
@@ -5823,6 +6856,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_iw(L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_numeric(environment, L);
     populate_game_control(environment, L);
     populate_json(L);
     populate_listedit(environment, L);
@@ -5833,10 +6867,17 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_list_stats(L, "ll");
     register_list_stats(L, "llcompat");
     register_ossl(L);
+    register_regex(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
-    // Q530's six inertia calls: the `ossl` scene entries, replacing the
-    // placeholders `register_ossl` wrote for the six names this row binds.
+    // The scene-call entries the patched compiler imports from `ossl` under
+    // their full names (D167): Q530's six inertia calls, Q531's four
+    // engine-identity and volume detect calls (P4.G18.2) and Q546's three
+    // creation stamps and `osGetPSTWallclock`. They replace the placeholders
+    // `register_ossl` wrote the way the pure ones do, and a script the region
+    // did not start on a part is refused by the Rust entry with its own text,
+    // so the registration is the same here as it is on `ll` (D181). The frame
+    // thread answers them (D39), like the `ll` scene calls registered above.
     register_scene(L, "ossl");
 }
 
@@ -6996,7 +8037,7 @@ void register_start_timer(lua_State *L, const char *table) {
 
 // A region-start script sees the say pair, the sleep binding, the memory
 // functions, the region clock pair, the P4.F1.7 string bindings, the F1.2,
-// F1.3, F1.5, F1.6, F1.9, structural list and search families, the five JSON functions of P4.F2.6 and
+// F1.3, F1.5, F1.6, F1.9, F1.11 and structural list and search families, the five JSON functions of P4.F2.6 and
 // P4.F2.7 and the scene-call bindings of Q432c — the same bindings the
 // default-script run installs beside the sleep — plus the timer row's two
 // bindings the region-start environment adds and the service-call lane's
@@ -7032,6 +8073,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_start_timer(L, "llcompat");
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_numeric(environment, L);
     populate_game_control(environment, L);
     populate_json(L);
     populate_listedit(environment, L);
@@ -7042,10 +8084,17 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_list_stats(L, "ll");
     register_list_stats(L, "llcompat");
     register_ossl(L);
+    register_regex(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
-    // Q530's six inertia calls: the `ossl` scene entries, replacing the
-    // placeholders `register_ossl` wrote for the six names this row binds.
+    // The scene-call entries the patched compiler imports from `ossl` under
+    // their full names (D167): Q530's six inertia calls, Q531's four
+    // engine-identity and volume detect calls (P4.G18.2) and Q546's three
+    // creation stamps and `osGetPSTWallclock`. They replace the placeholders
+    // `register_ossl` wrote the way the pure ones do, and a script the region
+    // did not start on a part is refused by the Rust entry with its own text,
+    // so the registration is the same here as it is on `ll` (D181). The frame
+    // thread answers them (D39), like the `ll` scene calls registered above.
     register_scene(L, "ossl");
     register_lane(L, "ll", "llReadKeyValue", "ReadKeyValue");
     register_lane(L, "llcompat", "llReadKeyValue", "ReadKeyValue");
@@ -9046,6 +10095,47 @@ extern "C" int ferroan_executor_set_ossl_denial(const char *text, size_t len) {
     return 0;
 }
 
+extern "C" int ferroan_executor_set_ossl_named_verdicts(const FerroanOsslNamedVerdict *entries,
+                                                        int count) {
+    if (count < 0 || count > FERROAN_EXECUTOR_OSSL_NAMED_MAX) {
+        return 1;
+    }
+    if (count > 0 && entries == nullptr) {
+        return 2;
+    }
+    // Built whole and swapped in last, so a refusal leaves the table the
+    // thread already had.
+    std::vector<OsslNamedVerdict> next;
+    next.reserve(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        const FerroanOsslNamedVerdict &entry = entries[i];
+        if (entry.name_len > FERROAN_EXECUTOR_OSSL_NAME_BYTES ||
+            (entry.name_len > 0 && entry.name == nullptr) ||
+            entry.denial_len > FERROAN_EXECUTOR_OSSL_DENIAL_BYTES ||
+            (entry.denial_len > 0 && entry.denial == nullptr)) {
+            return 2;
+        }
+        std::string name(entry.name_len > 0 ? entry.name : "", entry.name_len);
+        // Two entries for one name would leave `ossl_named_stop` answering
+        // whichever came first. That is a bug on the Rust side rather than a
+        // verdict, so it is refused.
+        for (const OsslNamedVerdict &seen : next) {
+            if (seen.name == name) {
+                return 3;
+            }
+        }
+        // A name the gate allows carries no denial and `ossl_named_stop` reads
+        // an empty one as allowed, so it is dropped rather than carried.
+        if (entry.denial_len == 0) {
+            continue;
+        }
+        std::string denial(entry.denial_len > 0 ? entry.denial : "", entry.denial_len);
+        next.emplace_back(OsslNamedVerdict{name, std::move(denial)});
+    }
+    t_ossl_named.swap(next);
+    return 0;
+}
+
 extern "C" void ferroan_executor_region_close(FerroanRegion *handle) {
     if (handle == nullptr) {
         return;
@@ -10265,29 +11355,30 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions, the F1.2, F1.3, F1.5, F1.6, F1.9,
+// A quanta script sees the memory functions, the F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and
 // structural list and search families, the P4.F1.7 pure string bindings, the nine base64 and URL
 // functions of P4.F1.8 and the five JSON functions of P4.F2.6 and
 // P4.F2.7 (Q360, Q361), and the scene-call bindings of Q432c too: the
-// scheduled scripts run the same functions on `ll` and the four `iw`
-// names the default script's environment carries (populate_say) — the
-// nine of P4.F1.8 installed by the generated `register_pure` below like
-// the rest — resolve `ll.Floor`, `ll.VecMag`, `ll.Rot2Axis` and the rest
-// the same way (Q336, Q337, Q339), and resolve every JSON getter and
-// setter the same way. Both quanta entries (`ferroan_executor_run_quanta`
-// and `ferroan_executor_quanta_open`, which the scheduled
-// `begin_script`/`resume_script` sessions build on) cover the scheduled
-// entry from this one install. The say functions stay out: the quanta host
-// context is the print record, not the say record `ll.Say` reads, and the
-// hash family's shout path drops there the same way — a quanta script has
-// no chat to shout into. A scene call there is refused with the entry's own
-// text: a scheduled session has no part to answer from.
+// scheduled scripts run the same pure functions on `ll` and the `iw` names
+// the default script's environment carries (populate_say) — the nine of
+// P4.F1.8 installed by the generated `register_pure` below like the rest —
+// resolve `ll.Floor`, `ll.VecMag`, `ll.Rot2Axis` and the rest the same way
+// (Q336, Q337, Q339), and resolve every JSON getter and setter the same way.
+// Both quanta entries (`ferroan_executor_run_quanta` and
+// `ferroan_executor_quanta_open`, which the scheduled `begin_script`/
+// `resume_script` sessions build on) cover the scheduled entry from this one
+// install. The say functions stay out: the quanta host context is the print
+// record, not the say record `ll.Say` reads, and the hash family's shout path
+// drops there the same way — a quanta script has no chat to shout into. A
+// scene call there is refused with the entry's own text: a scheduled session
+// has no part to answer from.
 // The quanta environment is SLua's, so the list and search families land in
 // `llcompat`, the compat table.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_numeric(environment, L);
     populate_listedit(environment, L);
     populate_listsearch(environment, L);
     populate_game_control(environment, L);
@@ -10303,10 +11394,17 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     populate_json(L);
     register_formatstrings(L);
     register_ossl(L);
+    register_regex(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
-    // Q530's six inertia calls: the `ossl` scene entries, replacing the
-    // placeholders `register_ossl` wrote for the six names this row binds.
+    // The scene-call entries the patched compiler imports from `ossl` under
+    // their full names (D167): Q530's six inertia calls, Q531's four
+    // engine-identity and volume detect calls (P4.G18.2) and Q546's three
+    // creation stamps and `osGetPSTWallclock`. They replace the placeholders
+    // `register_ossl` wrote the way the pure ones do, and a script the region
+    // did not start on a part is refused by the Rust entry with its own text,
+    // so the registration is the same here as it is on `ll` (D181). The frame
+    // thread answers them (D39), like the `ll` scene calls registered above.
     register_scene(L, "ossl");
 }
 

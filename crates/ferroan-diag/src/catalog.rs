@@ -46,6 +46,11 @@ pub const UDP_PENDING_TELEPORTS: &str = "udp.pending-teleports";
 pub const UDP_DEREZ_TRANSACTIONS: &str = "udp.derez-transactions";
 pub const UDP_IMAGE_SEQUENCES: &str = "udp.image-sequences";
 pub const UDP_WEARABLES_PENDING: &str = "udp.wearables-pending";
+/// Queued world-map block requests for one agent (`WorldMapModule.cs` 975).
+pub const UDP_MAP_BLOCK_QUEUE: &str = "udp.map-block-queue";
+/// A world-map block request dropped for an agent inside its 30 second spam
+/// block (`WorldMapModule.cs` 901 and 979).
+pub const UDP_MAP_BLOCK_SPAM: &str = "udp.map-block-spam";
 pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
@@ -94,6 +99,14 @@ pub const IAR_CONTROL_BYTES: &str = "iar.control-bytes";
 pub const IAR_ITEM_BYTES: &str = "iar.item-bytes";
 /// The deferred-link buffer one IAR load retains.
 pub const IAR_LINK_BYTES: &str = "iar.link-bytes";
+/// The bytes one `http` or `https` fetch of an IAR load path retains.
+pub const IAR_FETCH_BYTES: &str = "iar.fetch-bytes";
+/// The bytes one local file an IAR load path names retains.
+pub const IAR_LOCAL_FILE_BYTES: &str = "iar.local-file-bytes";
+/// The folders one client-update walk collects from the inventory service.
+pub const IAR_WALK_FOLDERS: &str = "iar.walk-folders";
+/// The items one client-update walk collects from the inventory service.
+pub const IAR_WALK_ITEMS: &str = "iar.walk-items";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";
@@ -163,6 +176,13 @@ pub const NPC_APPEARANCE_BYTES: &str = "region.npc-appearance-bytes";
 /// NameValue is a two-byte length field (`LLClientView.cs` 7560–7561), so
 /// text with no bound would eventually wrap the block it lands in.
 pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
+/// Bytes one outfit name may carry at the bot create door (Q631). The pin reads
+/// no cap: `BotManager.cs` 491-504 folds and hashes the name into the outfit
+/// key (326) and the writes P5.47c ports keep it as a map key. 255 is the class
+/// the pin writes the strings beside it in (`Util.StringToBytes256` truncates
+/// there, `Util.cs` 2880-2883). Charged before the name is folded, hashed or
+/// kept, under the route `bot.create`.
+pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
@@ -214,6 +234,9 @@ pub const OBJECT_XML_BYTES: &str = "object.xml-bytes";
 pub const OBJECT_TASK_ITEMS: &str = "object.task-items";
 pub const OBJECT_MATERIAL_NOTATION_BYTES: &str = "object.material-notation-bytes";
 pub const OBJECT_CREATE_UPDATE_TEXT: &str = "object.create-update-text";
+/// The bulk-update packet's text fields, cut the way
+/// `object.create-update-text` cuts them (Q683).
+pub const OBJECT_BULK_UPDATE_TEXT: &str = "object.bulk-update-text";
 /// One `InventoryDescendents` item block's text fields (`object.descendents-text`,
 /// Q711): `Util.StringToBytes256` cuts the Name and Description the same way
 /// the create-update reply's are cut, and the cut reports here.
@@ -244,6 +267,8 @@ pub const REGION_NAME_LOOKUPS: &str = "region.name-lookups";
 pub const REGION_NAME_CIRCUIT_LOOKUPS: &str = "region.name-circuit-lookups";
 pub const REGION_NAME_CACHE: &str = "region.name-cache";
 pub const REGION_NAME_REPLIES: &str = "region.name-replies";
+/// Finished world-map reply batches one circuit may hold.
+pub const REGION_MAP_BLOCK_REPLIES: &str = "region.map-block-replies";
 pub const PRESENCE_AGENT_IDS: &str = "presence.agent-ids";
 pub const PRESENCE_CACHE: &str = "presence.cache-entries";
 pub const PRESENCE_NULL_SESSIONS: &str = "presence.null-sessions";
@@ -251,6 +276,16 @@ pub const PRESENCE_FIELDS: &str = "presence.fields";
 pub const PRESENCE_ROW_BYTES: &str = "presence.row-bytes";
 pub const PRESENCE_RESULTS: &str = "presence.results";
 pub const GRIDUSER_CACHE_ENTRIES: &str = "griduser.cache-entries";
+
+/// Bytes in the `NAME` field of a grid name lookup, measured before the
+/// `RegionURI` parse and before the `LIKE` pattern is built from it. C# reads
+/// any length the request body carries.
+pub const GRID_NAME_BYTES: &str = "grid.name-bytes";
+
+/// The `MAX` field of `get_regions_by_name`. C# reads any `Int32`; Ferroan
+/// refuses past the rows one regions lookup can return, because a larger value
+/// cannot answer more rows than `regions.results` allows.
+pub const GRID_SEARCH_MAX: &str = "grid.search-max";
 
 /// Rows one `Friends` read may return. C#'s plugins return every row the query
 /// finds; Ferroan refuses past this, because the reply copies every row.
@@ -300,6 +335,9 @@ pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";
 pub const PARCEL_REPLY: &str = "parcel.reply";
 pub const PARCEL_TEXT: &str = "parcel.text";
+/// Bytes one `Variable` string of an inbound `ParcelPropertiesUpdate` may
+/// carry before the update is refused (Q647).
+pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";
@@ -462,6 +500,8 @@ pub const SCRIPT_MEMORY_GROW: &str = "script.memory-grow";
 pub const SCRIPT_CLOCK_FINITE: &str = "script.clock-finite";
 /// Binary operations the `script-fuzz` eval case will run in one chunk.
 pub const SCRIPT_EVAL_OPS: &str = "script.eval-ops";
+/// Octaves `osPerlinNoise2D` runs for one call (Q345).
+pub const SCRIPT_PERLIN_OCTAVES: &str = "script.perlin-octaves";
 
 /// UTF-16 code units in an `iwParseString2List` source.
 pub const SCRIPT_PARSE_SOURCE_UNITS: &str = "script.parse-source-units";
@@ -473,6 +513,13 @@ pub const SCRIPT_PARSE_DELIMITER_UNITS: &str = "script.parse-delimiter-units";
 pub const SCRIPT_PARSE_RESULT_ITEMS: &str = "script.parse-result-items";
 /// Code points the `iwParseString2List` delimiter searches decode or compare in one call.
 pub const SCRIPT_PARSE_SEARCH_STEPS: &str = "script.parse-search-steps";
+/// Code points one `iwMatchString` culture-aware comparison decodes or compares.
+pub const SCRIPT_MATCH_SEARCH_STEPS: &str = "script.match-search-steps";
+/// Bytes one of the four regex calls' incoming subject, pattern or replacement may hold.
+pub const SCRIPT_REGEX_BYTES: &str = "script.regex-bytes";
+/// Bytes a regex call's kill text may hold before the shim's fixed error buffer
+/// cuts it; the cut reports with the observed length.
+pub const SCRIPT_REGEX_KILL_BYTES: &str = "script.regex-kill-bytes";
 /// Estimated heap bytes a list match and edit result may hold.
 pub const SCRIPT_LISTEDIT_HEAP_BYTES: &str = "script.listedit-heap-bytes";
 pub const SCRIPT_REGION_PUMP_PASSES: &str = "script.region-pump-passes";

@@ -25,9 +25,12 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Services.Connectors/Grid/GridServicesConnector.cs
-//   Source/OpenSim.Services.Interfaces/IGridService.cs (GridRegion.ToKeyValuePairs)
+//     (GetRegionRange 425-474)
+//   Source/OpenSim.Services.Interfaces/IGridService.cs
+//     (GridRegion.ToKeyValuePairs 411-439, the dictionary constructor 326-409)
 //   Source/OpenSim.Server.Base/ProtocolVersions.cs
 //   Read with Source/OpenSim.Server.Handlers/Grid/GridServerPostHandler.cs
+//     (GetRegionRange 414-461, which answers the range)
 //   and Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Grid/RegionGridServiceConnector.cs
 //   Source/OpenSim.Services.Connectors/Presence/PresenceServicesConnector.cs
 //   Source/OpenSim.Services.Connectors/GridUser/GridUserServicesConnector.cs
@@ -43,6 +46,9 @@
 //   (account names and the GridUser UserID read at c401bceecd1684832ae8ba86a31b5ee01a4ded7b)
 // The getaccount locality field follows Source/OpenSim.Services.Interfaces/IUserAccountService.cs
 // at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
+// The grid range read and the dictionary constructor it mirrors follow
+// OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// (Pin10, docs/REFERENCES.md).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -58,6 +64,7 @@ use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
+use ferroan_client::{MapBlockRow, REGION_SIZE};
 use ferroan_diag::{Kind, NEIGHBOUR_DNS};
 use ferroan_http::{Field, FieldMap};
 use uuid::Uuid;
@@ -67,6 +74,11 @@ use uuid::Uuid;
 const NEIGHBOUR_DNS_WAIT: Duration = Duration::from_secs(2);
 
 use crate::config::RegionConfig;
+// The pin's number readers trim ASCII whitespace only, measured over seventeen
+// code points and recorded with `crate::xmlrpc::trim_pin_whitespace` (Q568).
+// `IGridService.cs` 331-352 reads these cells through the same `Convert`
+// methods, and one cell it refuses empties the whole range.
+use crate::xmlrpc::trim_pin_whitespace;
 
 const MAX_SERVICE_REPLY: usize = 1024 * 1024;
 /// Account level lookup during admission. A miss or a timeout is not a god.
@@ -491,6 +503,188 @@ impl GridClient {
         let port = located.endpoint.port();
         located.endpoint = endpoint_for(&host, port).await;
         Ok(Some(located))
+    }
+
+    /// `GetRegionRange` (GridServicesConnector.cs 425-474): every grid region
+    /// whose cell falls in the rectangle, in the order the service listed them.
+    ///
+    /// The handler answers one `region<i>` map per region, or `result` = "null"
+    /// for none (GridServerPostHandler.cs 444-457), so a value that is not a map
+    /// is not a row. One row that cannot be read empties the whole answer: the
+    /// connector's `try` wraps the loop and its catch answers `[]`
+    /// (GridServicesConnector.cs 438-473), which is what the world map sees as
+    /// an empty range.
+    pub async fn region_range(
+        &self,
+        scope: Uuid,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+    ) -> Result<Vec<MapBlockRow>, GridError> {
+        let mut fields = FieldMap::new();
+        for (key, value) in [
+            ("SCOPEID", scope.to_string()),
+            ("XMIN", min_x.to_string()),
+            ("XMAX", max_x.to_string()),
+            ("YMIN", min_y.to_string()),
+            ("YMAX", max_y.to_string()),
+            ("METHOD", "get_region_range".to_string()),
+        ] {
+            fields.insert(key.to_owned(), Field::Str(value));
+        }
+        let reply = grid_form(&self.endpoint, &fields).await?;
+        let mut rows = Vec::new();
+        for value in reply.values() {
+            let Field::Map(map) = value else {
+                continue;
+            };
+            let Some(row) = parse_range_row(map) else {
+                // The connector's catch logs before it answers `[]`
+                // (GridServicesConnector.cs 468-473, `m_log.LogDebug` naming the
+                // grid URI and the exception), and the sibling `Err` arm in
+                // `world_map.rs` 90-102 logs the transport case with
+                // `tracing::warn!` and cites the same lines. A row that cannot
+                // be read empties the whole range and the world map answers
+                // every click with `NonExistent`, so the refusal has to be
+                // visible or the map simply goes quiet.
+                // The pin's level is debug; this warns, because a reply that
+                // arrived and was refused is a different case from one that
+                // never did, and because the sibling already set that level for
+                // the grid's other refusal. No bound is reported here: the pin
+                // counts nothing on this path and there is no cap to report
+                // against, so this is a log line and not a `ferroan_diag` id.
+                tracing::warn!(
+                    scope = %scope,
+                    min_x,
+                    max_x,
+                    min_y,
+                    max_y,
+                    rows_read = rows.len(),
+                    "grid region range row refused: the range is empty"
+                );
+                return Ok(Vec::new());
+            };
+            rows.push(row);
+        }
+        Ok(rows)
+    }
+}
+
+/// `new GridRegion(Dictionary)` (IGridService.cs 326-409), read for the fields
+/// `MapBlockFromGridRegion` (WorldMapModule.cs 1110-1140) copies.
+///
+/// A key that is present but cannot be read is `None`, which empties the range
+/// as the connector's catch does. A key that is absent takes the constructor's
+/// own default. `uuid` is read and dropped: a block carries no region id.
+/// The eight keys the constructor hard-reads and can throw on are `uuid`,
+/// `locX`, `locY`, `sizeX`, `sizeY`, `access`, `flags` (357-358) and
+/// `owner_uuid` (396-397); `flags` and `owner_uuid` are read and dropped like
+/// `uuid`, because a block carries neither. What the constructor reads
+/// leniently is not validated: `serverPort` and `serverHttpPort` go through
+/// `TryParse` (370-383), the two textures through `UUID.TryParse` (388, 391),
+/// and `serverIP`, `serverURI`, `regionSecret`, `Token` and
+/// `viewerLocalAddress` are string values the reply's parser only ever yields
+/// as strings, so none of them can throw here.
+fn parse_range_row(map: &FieldMap) -> Option<MapBlockRow> {
+    match map.get("uuid") {
+        // `new UUID((string)kvp["uuid"])` (328-329): a malformed id throws.
+        // The acceptance is the constructor's and not `Uuid::parse_str`'s: the
+        // constructor reads a leading id out of a longer text and refuses a
+        // braced or `urn:uuid:` cell outright, where `parse_str` reads both
+        // (IGridService.cs 329; the probe behind `omv_uuid_ctor` records the
+        // two apart over 78 spellings). A cell the pin throws on empties the
+        // whole range through the connector's catch, so this refuses it too.
+        None => {}
+        Some(Field::Str(text)) => {
+            ferroan_services::groups::omv_uuid_ctor(text).ok()?;
+        }
+        _ => return None,
+    }
+    let loc_x = taken_i32(map, "locX", 0)?;
+    let loc_y = taken_i32(map, "locY", 0)?;
+    let mut size_x = taken_i32(map, "sizeX", REGION_SIZE)?;
+    // 342-345: the `else` branch assigns RegionSizeX, not RegionSizeY, so a row
+    // with no sizeY overwrites a parsed sizeX with 256 and leaves RegionSizeY at
+    // its zero default. The fixture's `sizeX-512-without-sizeY` row records it.
+    let size_y = if map.contains_key("sizeY") {
+        taken_i32(map, "sizeY", 0)?
+    } else {
+        size_x = REGION_SIZE;
+        0
+    };
+    let name = match map.get("regionName") {
+        None => String::new(),
+        Some(Field::Str(text)) => text.clone(),
+        _ => return None,
+    };
+    // `Convert.ToByte` (352): decimal, and a value outside 0..=255 is refused.
+    let access = match map.get("access") {
+        None => 0,
+        Some(Field::Str(text)) => {
+            u8::try_from(trim_pin_whitespace(text).parse::<i64>().ok()?).ok()?
+        }
+        _ => return None,
+    };
+    // `Convert.ToInt32` (357-358), behind the constructor's null test: a
+    // malformed flags cell throws, and the connector's catch empties the
+    // range, so the row is refused like the other throws. The block copy
+    // never carries the flags, and the pin reads them anyway.
+    match map.get("flags") {
+        None => {}
+        Some(Field::Str(text)) => {
+            trim_pin_whitespace(text).parse::<i32>().ok()?;
+        }
+        _ => return None,
+    }
+    // `new UUID(kvp["owner_uuid"].ToString())` (396-397): the throw the
+    // `uuid` key makes on the same malformed id, refused the same way, and by
+    // the same constructor acceptance the braced and `urn:uuid:` spellings
+    // refuse here as they do there.
+    match map.get("owner_uuid") {
+        None => {}
+        Some(Field::Str(text)) => {
+            ferroan_services::groups::omv_uuid_ctor(text).ok()?;
+        }
+        _ => return None,
+    }
+    Some(MapBlockRow {
+        region_name: name,
+        loc_x,
+        loc_y,
+        size_x,
+        size_y,
+        access,
+        // `UUID.TryParse` (387-391) leaves the field at zero when it fails.
+        terrain_image: image(map, "regionMapTexture"),
+        parcel_image: image(map, "parcelMapTexture"),
+    })
+}
+
+/// One map image key. A missing or malformed id is the zero uuid: the pin
+/// reads both through `UUID.TryParse` (IGridService.cs 388, 391), which
+/// leaves the field at zero on any cell it refuses rather than reading an id
+/// out of it. A braced or `urn:uuid:` spelling is one it refuses and
+/// `Uuid::parse_str` does not, so a cell the pin leaves at zero would
+/// otherwise be copied into the block's map-image id.
+/// [`ferroan_scene::omv_uuid`] is the pin's acceptance.
+fn image(map: &FieldMap, key: &str) -> Uuid {
+    match map.get(key) {
+        Some(Field::Str(text)) => ferroan_scene::omv_uuid(text),
+        _ => Uuid::nil(),
+    }
+}
+
+/// `Convert.ToInt32` with the constructor's own default for an absent key
+/// (IGridService.cs 331-340). Unlike [`taken_u32`], a negative position is
+/// readable: a region west of the origin is a real row. The trim is the pin's
+/// five ASCII whitespace code points, not `str::trim`'s seventeen.
+fn taken_i32(map: &FieldMap, key: &str, default: i32) -> Option<i32> {
+    match map.get(key) {
+        None => Some(default),
+        Some(Field::Str(text)) => trim_pin_whitespace(text).parse::<i32>().ok(),
+        Some(Field::Int(number)) => Some(*number),
+        _ => None,
     }
 }
 
@@ -1648,6 +1842,169 @@ mod tests {
                 .is_none()
         );
         serving.abort();
+    }
+
+    /// `GetRegionRange` over the wire: the form the connector posts and the
+    /// rows read back out of the XML Robust answers, both taken from
+    /// `fixtures/world-map`'s recorded envelope. One row the pin's constructor
+    /// refuses empties the whole answer, as the connector's catch does.
+    #[tokio::test]
+    async fn region_range_reads_the_recorded_envelope() {
+        use std::sync::{Arc, Mutex};
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/world-map/blocks.json")).unwrap();
+        let envelopes: Vec<serde_json::Value> = fixture["envelopes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["query"].is_string())
+            .cloned()
+            .collect();
+        assert!(
+            envelopes.len() >= 5,
+            "only {} recorded envelopes",
+            envelopes.len()
+        );
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let recorded = Arc::clone(&seen);
+        let bodies = Arc::new(Mutex::new(
+            envelopes
+                .iter()
+                .map(|entry| entry["xml"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>(),
+        ));
+        let queued = Arc::clone(&bodies);
+        let app = axum::Router::new().fallback(move |body: String| {
+            recorded.lock().unwrap().push(body);
+            let next = queued.lock().unwrap().remove(0);
+            async move {
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                    next,
+                )
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let client = GridClient {
+            endpoint: format!("{base}/grid"),
+        };
+        for entry in &envelopes {
+            let request = entry["request"].as_object().unwrap();
+            let scope = Uuid::parse_str(request["SCOPEID"].as_str().unwrap()).unwrap();
+            let number = |key: &str| request[key].as_str().unwrap().parse::<i32>().unwrap();
+            let rows = client
+                .region_range(
+                    scope,
+                    number("XMIN"),
+                    number("XMAX"),
+                    number("YMIN"),
+                    number("YMAX"),
+                )
+                .await
+                .unwrap();
+            let want: Vec<MapBlockRow> = entry["regions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|region| MapBlockRow {
+                    region_name: region["region_name"].as_str().unwrap().to_owned(),
+                    loc_x: region["loc_x"].as_i64().unwrap() as i32,
+                    loc_y: region["loc_y"].as_i64().unwrap() as i32,
+                    size_x: region["size_x"].as_i64().unwrap() as i32,
+                    size_y: region["size_y"].as_i64().unwrap() as i32,
+                    access: region["access"].as_u64().unwrap() as u8,
+                    terrain_image: Uuid::parse_str(region["terrain_image"].as_str().unwrap())
+                        .unwrap(),
+                    parcel_image: Uuid::parse_str(region["parcel_image"].as_str().unwrap())
+                        .unwrap(),
+                })
+                .collect();
+            assert_eq!(rows, want, "{}", entry["note"].as_str().unwrap());
+        }
+        let posted = seen.lock().unwrap().clone();
+        assert_eq!(posted.len(), envelopes.len());
+        for (body, entry) in posted.iter().zip(&envelopes) {
+            assert_eq!(body, entry["query"].as_str().unwrap(), "the posted form");
+        }
+        serving.abort();
+    }
+
+    /// Every key set `fixtures/world-map` recorded, read the way the connector
+    /// reads one: a row of strings out of the XML reply. Two of them carry no
+    /// `sizeY`, and `IGridService.cs` 342-345 assigns `RegionSizeX` in that
+    /// `else`, so a 512-wide row without a `sizeY` reads back 256 x 0 and the
+    /// same row with one reads back 512 x 256; the pair is what tells the
+    /// overwrite apart from a plain default. Ten key sets throw in the
+    /// constructor and a throw empties the whole range: four malformed cells,
+    /// two carrying a leading U+00A0 that `Convert.ToInt32` and
+    /// `Convert.ToByte` refuse because they trim the five ASCII whitespace code
+    /// points and no more, the two keys the block copy never carries — a
+    /// malformed `flags` cell and a malformed `owner_uuid` — and the braced
+    /// `uuid` and `owner_uuid` cells, which `new UUID(string)` (329, 397)
+    /// refuses where a parser reading the braced form accepts. The braced
+    /// `regionMapTexture` and `urn:uuid:` `parcelMapTexture` rows are the other
+    /// half and do not throw: `UUID.TryParse` (388, 391) leaves the image at
+    /// zero, so a reader that took either spelling would copy an id the pin
+    /// never read into the block's map-image field. `tailed-uuid` is the
+    /// constructor's other face and the one row that tells it apart from
+    /// `TryParse`: a valid id followed by a tail is constructed, the tail
+    /// ignored and the region read back as the leading id, where `TryParse`'s
+    /// whole-text acceptance would refuse the same cell and empty the range.
+    #[test]
+    fn a_recorded_key_set_reads_the_row_the_pin_read() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/world-map/blocks.json")).unwrap();
+        let mut read = 0;
+        let mut refused = 0;
+        for entry in fixture["rows"].as_array().unwrap() {
+            let Some(pairs) = entry["pairs"].as_object() else {
+                continue; // `null-region` is a null region, not a key set
+            };
+            let mut map = FieldMap::new();
+            for (key, value) in pairs {
+                map.insert(key.clone(), Field::Str(value.as_str().unwrap().to_owned()));
+            }
+            let id = entry["id"].as_str().unwrap();
+            if entry["parsed"].is_null() {
+                assert!(
+                    entry["thrown"].is_string(),
+                    "{id} was refused with nothing thrown"
+                );
+                assert!(parse_range_row(&map).is_none(), "{id} threw at the pin");
+                refused += 1;
+                continue;
+            }
+            let row = parse_range_row(&map).unwrap_or_else(|| panic!("{id} read at the pin"));
+            let parsed = &entry["parsed"];
+            let field = |key: &str| parsed[key].as_str().unwrap();
+            let number = |key: &str| parsed[key].as_i64().unwrap() as i32;
+            assert_eq!(row.region_name, field("region_name"), "{id} name");
+            assert_eq!(row.loc_x, number("loc_x"), "{id} locX");
+            assert_eq!(row.loc_y, number("loc_y"), "{id} locY");
+            assert_eq!(row.size_x, number("size_x"), "{id} sizeX");
+            assert_eq!(row.size_y, number("size_y"), "{id} sizeY");
+            assert_eq!(
+                row.access,
+                parsed["access"].as_u64().unwrap() as u8,
+                "{id} access"
+            );
+            assert_eq!(
+                row.terrain_image.to_string(),
+                field("terrain_image"),
+                "{id} terrain"
+            );
+            assert_eq!(
+                row.parcel_image.to_string(),
+                field("parcel_image"),
+                "{id} parcel"
+            );
+            read += 1;
+        }
+        assert!(read >= 22, "only {read} key sets read");
+        assert_eq!(refused, 10, "the key sets the constructor throws on");
     }
 
     #[tokio::test]

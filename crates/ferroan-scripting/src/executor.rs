@@ -34,7 +34,8 @@ use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::ossl_gate::OsslGate;
+use crate::ossl_gate::{GateFacts, NoWorld, OsslGate, ThreatLevel};
+
 use crate::scene::{
     EncodedElement, ListValue, RawElement, SceneAnswer, SceneArgs, SceneBridge, SceneCall,
     SceneExpect, SceneOwner, SceneValue,
@@ -42,11 +43,12 @@ use crate::scene::{
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
     SCRIPT_CLOCK_FINITE, SCRIPT_FORMAT_BYTES, SCRIPT_JSON_BYTES, SCRIPT_LANE_ANSWER_BYTES,
-    SCRIPT_LANE_EVENT_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS,
-    SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES,
-    SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SNAPSHOT_BYTES,
-    SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STAT_DIGITS,
-    SCRIPT_STATE_BYTES, drop_bound, hit, refuse,
+    SCRIPT_LANE_EVENT_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_MEMORY_GROW, SCRIPT_PERLIN_OCTAVES,
+    SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES,
+    SCRIPT_QUANTA_RESUMES, SCRIPT_REGEX_KILL_BYTES, SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST,
+    SCRIPT_SCENE_KEY_BYTES, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
+    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STAT_DIGITS, SCRIPT_STATE_BYTES,
+    drop_bound, hit, refuse,
 };
 #[cfg(feature = "conformance")]
 use ferroan_diag::{
@@ -955,6 +957,87 @@ pub(crate) fn set_ossl_denial(denial: Option<&str>) -> bool {
     code == 0
 }
 
+/// The longest count of named OSSL verdicts the shim takes, in entries, and
+/// the longest a verdict's name is, in bytes. Keep these equal to
+/// `FERROAN_EXECUTOR_OSSL_NAMED_MAX` and `FERROAN_EXECUTOR_OSSL_NAME_BYTES` in
+/// `src/ferroan_executor.h`. A row gates on a key of its own only where the
+/// pin's body passes one, which is one name in this row's eleven; eight leaves
+/// room for a family to grow. A name is an LSL function name, far under 64
+/// bytes. Neither cap bounds outside input, so neither carries a limit id in
+/// `docs/LIMITS.md`: the table is built here from `NAMED_GATE_KEYS` in
+/// `thread.rs`, a compile-time constant, and the denial text is the gate's own,
+/// capped the way `OSSL_DENIAL_BYTES` caps the master switch's.
+pub(crate) const OSSL_NAMED_MAX: usize = 8;
+pub(crate) const OSSL_NAMED_NAME_BYTES: usize = 64;
+
+/// One named OSSL verdict across the boundary: the name the patched compiler
+/// imports a call of from, and the gate's denial text for it. Mirrors
+/// `FerroanOsslNamedVerdict` in `ferroan_executor.h`.
+#[repr(C)]
+struct FerroanOsslNamedVerdict {
+    name: *const c_char,
+    name_len: usize,
+    denial: *const c_char,
+    denial_len: usize,
+}
+
+/// Installs the named OSSL verdicts for every script the calling thread runs
+/// from now on (Q345), replacing whatever was there. Each entry is a name the
+/// shim asks about and the gate's denial text for it; a name the gate allows
+/// is left out, and an empty denial is one the shim reads as allowed. A body
+/// the pin gates on a key of its own — `osMax`, which the pin gates on
+/// `osGetRezzingObject` (`LSLSystemAPI.cs` 12406-12410, TB288) — asks for its
+/// name and kills the script with the text when the table carries one, as the
+/// pin's gate throws a `VMException` the tick catch stops the script on
+/// (`OsslGate.cs` 121-128).
+///
+/// Returns false, and changes nothing, when `verdicts` is longer than
+/// [`OSSL_NAMED_MAX`], a name is longer than [`OSSL_NAMED_NAME_BYTES`], a
+/// denial is longer than [`OSSL_DENIAL_BYTES`], or two entries carry one name.
+pub(crate) fn set_ossl_named_verdicts(verdicts: &[(&str, &str)]) -> bool {
+    if verdicts.len() > OSSL_NAMED_MAX {
+        return false;
+    }
+    let mut block: Vec<FerroanOsslNamedVerdict> = Vec::with_capacity(verdicts.len());
+    let mut seen: Vec<&str> = Vec::with_capacity(verdicts.len());
+    for (name, denial) in verdicts {
+        let name_bytes = name.as_bytes();
+        let denial_bytes = denial.as_bytes();
+        if name_bytes.len() > OSSL_NAMED_NAME_BYTES || denial_bytes.len() > OSSL_DENIAL_BYTES {
+            return false;
+        }
+        // Two entries for one name would leave the shim answering whichever
+        // came first, which is a bug here rather than a verdict.
+        if seen.contains(name) {
+            return false;
+        }
+        seen.push(name);
+        block.push(FerroanOsslNamedVerdict {
+            name: name_bytes.as_ptr().cast(),
+            name_len: name_bytes.len(),
+            denial: denial_bytes.as_ptr().cast(),
+            denial_len: denial_bytes.len(),
+        });
+    }
+    let count = match i32::try_from(block.len()) {
+        Ok(count) => count,
+        // Unreachable: `verdicts` is at most OSSL_NAMED_MAX entries.
+        Err(_) => return false,
+    };
+    // SAFETY: ownership: `block` is owned here and outlives the call, and the
+    // shim copies every entry into its own thread-local table before
+    // returning; it keeps no pointer into this block or into `verdicts`.
+    // Lifetime: the two byte slices each borrow a `&str` the caller's slice
+    // outlives the call with. Threading: the table is thread-local in the
+    // shim, so it only affects scripts this thread runs, and the call touches
+    // no engine state. Bounds: `count` is `block.len()`, at most
+    // OSSL_NAMED_MAX, and every length above was checked against its own cap
+    // before the pointer was taken; an empty name or denial passes a dangling
+    // but unread pointer with length 0, which the shim checks again.
+    let code = unsafe { ferroan_executor_set_ossl_named_verdicts(block.as_ptr(), count) };
+    code == 0
+}
+
 // ── The engine state the Q348 format-string bindings read (P4.F1.13b) ─────
 //
 // The OSSL gate and the two engine throttles are per-region facts the script
@@ -964,10 +1047,20 @@ pub(crate) fn set_ossl_denial(denial: Option<&str>) -> bool {
 // never receives either runs the pin's defaults: no gate (the switch on, as
 // `OsslGate(null)` is) and both throttles on (`PhloxEngine.cs` 185, 203-204).
 
+// The gate's per-function checks read the session's host and item facts
+// too (Q347), which the script thread sets around each drive.
+
 thread_local! {
-    /// The region's gate for the `os*` bodies this thread runs, or `None`
-    /// for the pin's default stance.
+    /// The region's OSSL gate, stored when the script thread's `Ossl`
+    /// command carries it (Q347). [`set_ossl_denial`] beside it carries the
+    /// master switch's text to the shim's placeholders; the per-function
+    /// checks read this. A thread that never got a gate runs with the switch
+    /// on, as the pin's `OsslGate(null)` does.
     static OSSL_GATE: RefCell<Option<Arc<OsslGate>>> = const { RefCell::new(None) };
+    /// The held session's host and item facts, set around each drive. The
+    /// nil default stands for a script whose facts the thread does not hold
+    /// (a restored thread, a default-script run).
+    static OSSL_FACTS: RefCell<GateFacts> = RefCell::new(GateFacts::default());
     /// `[InWorldz.Phlox] FormatStringThrottle` (`PhloxEngine.cs` 310).
     static FORMAT_THROTTLE: Cell<bool> = const { Cell::new(true) };
     /// `[InWorldz.Phlox] ChatThrottle` (`PhloxEngine.cs` 304), read by the
@@ -991,6 +1084,29 @@ pub(crate) fn set_ossl_gate_state(gate: Option<Arc<OsslGate>>) {
     OSSL_GATE.with(|slot| {
         *slot.borrow_mut() = gate;
     });
+}
+
+/// Sets the held session's facts for the drives that follow, until the next
+/// call (Q347). `None` restores the nil default. The script thread calls this
+/// around each drive, which runs on that thread.
+pub(crate) fn set_drive_facts(facts: Option<GateFacts>) {
+    OSSL_FACTS.with(|slot| *slot.borrow_mut() = facts.unwrap_or_default());
+}
+
+/// One `os*` body's gate line — the pin's `OsslCheck`, the master switch
+/// first and then the per-function test (`OsslGate.cs` 115-128, 133-247).
+/// `Err` carries the exact text the pin throws, and the caller turns it into
+/// the script stop. The world is [`NoWorld`]: the estate, parcel and god
+/// tokens need Phase 5 data, and a call allowed only for one of them is
+/// refused with the pin's text, as the gate's own row records.
+fn ossl_check(level: ThreatLevel, function: &str) -> Result<(), String> {
+    let gate = OSSL_GATE.with(|slot| slot.borrow().clone());
+    let Some(gate) = gate else {
+        return Ok(());
+    };
+    let facts = OSSL_FACTS.with(|slot| *slot.borrow());
+    gate.check_call(level, function, &facts.call_context(), &NoWorld)
+        .map_err(|error| error.to_string())
 }
 
 /// The region's two engine throttles for the `iwFormatString` body on this
@@ -1028,7 +1144,24 @@ pub(crate) fn set_format_clock(clock: Option<Arc<dyn Fn() -> u64>>) {
 /// through the reference asset text conversion ([`asset_text`]) before it is
 /// compiled. A first drive that faults reports the says it made before the
 /// fault with it ([`RegionFault`]), and a kill reports itself as one.
+///
+/// `facts` are the session's OSSL gate facts (Q347), in place for the drives
+/// inside this call and cleared once they are: a later drive that is not this
+/// session's must not read a stale session's host.
 pub(crate) fn region_open(
+    source: &[u8],
+    change: i32,
+    run: bool,
+    clock: crate::stats::RegionClock,
+    facts: Option<GateFacts>,
+) -> Result<(RegionSession, RegionStart), RegionFault> {
+    set_drive_facts(facts);
+    let result = region_open_inner(source, change, run, clock);
+    set_drive_facts(None);
+    result
+}
+
+fn region_open_inner(
     source: &[u8],
     change: i32,
     run: bool,
@@ -1174,7 +1307,22 @@ pub(crate) fn region_open(
 /// says the sequence ran to its end. The script thread owns the session. A
 /// drive that faults reports the says it made before the fault with it
 /// ([`RegionFault`]), and a kill reports itself as one.
+///
+/// `facts` are the session's OSSL gate facts (Q347), in place for the drive
+/// and cleared once it is, as [`region_open`] holds them.
 pub(crate) fn region_continue(
+    session: &mut RegionSession,
+    clock: crate::stats::RegionClock,
+    facts: Option<GateFacts>,
+    head: Option<crate::events::PostRef<'_>>,
+) -> Result<RegionStart, RegionFault> {
+    set_drive_facts(facts);
+    let result = region_continue_inner(session, clock, head);
+    set_drive_facts(None);
+    result
+}
+
+fn region_continue_inner(
     session: &mut RegionSession,
     clock: crate::stats::RegionClock,
     head: Option<crate::events::PostRef<'_>>,
@@ -3592,6 +3740,10 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_set_ossl_denial(text: *const c_char, len: usize) -> c_int;
+    fn ferroan_executor_set_ossl_named_verdicts(
+        entries: *const FerroanOsslNamedVerdict,
+        count: c_int,
+    ) -> c_int;
     fn ferroan_executor_lane_take_request(
         region: *mut FerroanRegion,
         buf: *mut u8,
@@ -3840,6 +3992,48 @@ fn pure_blocks_in_flight() -> u64 {
     PURE_BLOCKS_IN_FLIGHT.load(Ordering::SeqCst)
 }
 
+/// Reports a Ferroan bound the shim refused from inside a running script, so
+/// the crossing leaves a readout the way every other bound does (Q345). The
+/// shim hands the id as text because the catalog is Rust's; an id this build
+/// does not know is dropped rather than reported under another row's name.
+///
+/// # Safety
+///
+/// `id` and `route` are NUL-terminated strings this crate's own shim passes:
+/// the only caller is the declaration in `executor.cpp`, and every call site
+/// hands one of its own string literals. Each is read once, up to its
+/// terminator, and nothing is kept past the call. `configured` and `observed`
+/// are plain integers. The call happens on the script thread inside a run;
+/// `ferroan_diag` keeps its own counters, so no state here is shared with the
+/// shim beyond the two strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_limit_refuse(
+    id: *const c_char,
+    configured: u64,
+    observed: u64,
+    route: *const c_char,
+) {
+    if id.is_null() || route.is_null() {
+        return;
+    }
+    // SAFETY: the shim passes one of its own NUL-terminated string literals
+    // for each, and both live for the duration of the call — the same
+    // contract `ferroan_pure_call`'s declaration in `executor.cpp` carries.
+    // Neither is kept past the call.
+    let (id, route) = unsafe { (CStr::from_ptr(id), CStr::from_ptr(route)) };
+    // The catalog is Rust's, so the shim's id is matched against it rather
+    // than trusted: an unknown id is dropped, and a crossing is never reported
+    // under another row's name.
+    let catalog_id: &'static str = match id.to_str() {
+        Ok("script.perlin-octaves") => SCRIPT_PERLIN_OCTAVES,
+        _ => return,
+    };
+    // The route is the readout's own text. A route the shim could not hand as
+    // UTF-8 is reported under the generic one rather than dropping the crossing.
+    let route = route.to_str().unwrap_or("script");
+    refuse(catalog_id, Kind::Hard, configured, observed, route);
+}
+
 // SAFETY: the shim's C side of the same observation for the hash family
 // (P4.F1.9's review fix): `ferroan_hash_scopes_in_flight` in `executor.cpp`
 // counts the std::string scopes the hash entries hold, and a scope a VM
@@ -3988,16 +4182,372 @@ pub unsafe extern "C" fn ferroan_pure_free_string(ptr: *mut u8, len: usize, cap:
     PURE_BLOCKS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
 }
 
+/// The length the copy into an `err` buffer of `err_cap` bytes keeps: the
+/// message's own length when it fits the buffer's text bytes, and otherwise the
+/// last UTF-8 character boundary at or below `err_cap - 1`, so the buffer never
+/// ends on a split sequence and the bytes the shim hands back are text. A
+/// `&str`'s own length is always a boundary, so the walk moves only a message
+/// that was already too long. The convention is `routing.rs`'s refusal cut, which
+/// walks the same way at the same buffer's size - `REFUSAL_REASON_BYTES` ties to
+/// `ERR_BYTES` - and `ferroan-scene`'s `floor_char_boundary` cuts at its own
+/// limits.
+fn err_cut(msg: &str, err_cap: usize) -> usize {
+    // The subtraction is the helper's own and saturating: both writers today
+    // early-return at a zero cap before they reach here, so the value is exactly
+    // `err_cap - 1` for every live caller, and a future writer that forgets that
+    // guard gets 0 back instead of a wrapped `usize::MAX` handing the copy the
+    // whole message past a zero-byte buffer.
+    let mut end = msg.len().min(err_cap.saturating_sub(1));
+    while end > 0 && !msg.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
 fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
     if err.is_null() || err_cap == 0 {
         return;
     }
+    // The copy stops at a character boundary, by `err_cut`, so a message past
+    // the buffer ends on a whole code point. The flow that can reach here past
+    // the buffer is the regex kill text, which quotes a script-controlled
+    // pattern whole (`script.regex-kill-bytes`).
     // SAFETY: the caller passes a writable `err` of `err_cap` bytes, as
     // the contract states.
     unsafe {
-        let n = msg.len().min(err_cap - 1);
+        let n = err_cut(msg, err_cap);
         std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
         *err.add(n) = 0;
+    }
+}
+
+// ── The four regex calls of P4.F1.13 (Q347) ───────────────────────────────
+//
+// The bodies are Rust, in `src/functions/regex.rs`, and this entry is the
+// D123 boundary that marshals the Lua values, the gate line the `os*` bodies
+// open with, and the block shapes the shim pushes. The ids, the status codes
+// and the shout kinds match the constants in `executor.cpp`.
+
+/// The element tags a [`FerroanRegexList`] carries.
+const REGEX_LIST_STR: c_int = 0;
+const REGEX_LIST_INT: c_int = 1;
+
+/// One `osMatchString` list element, mirroring `FerroanRegexElement` in
+/// `executor.cpp`. A string element's bytes live in the block
+/// [`FerroanRegexList`] carries, as the JSON list's do.
+#[repr(C)]
+pub struct FerroanRegexElement {
+    /// [`REGEX_LIST_STR`] or [`REGEX_LIST_INT`].
+    pub tag: c_int,
+    /// The integer element's value.
+    pub int_value: c_int,
+    /// The string element's bytes, into the block's strings arena.
+    pub str: *const u8,
+    /// The string element's byte count; zero never dereferences the pointer.
+    pub str_len: usize,
+}
+
+/// The list block [`ferroan_regex_call`] returns for `osMatchString`,
+/// mirroring `FerroanJsonList`'s shape: the elements pointing into one
+/// strings arena, both vectors' counts and capacities carried so the shim
+/// can free the whole block with [`ferroan_regex_list_free`] after it
+/// pushed the table.
+#[repr(C)]
+pub struct FerroanRegexList {
+    /// The element array.
+    pub elements: *const FerroanRegexElement,
+    /// The element count.
+    pub element_count: usize,
+    /// The element array's capacity.
+    pub element_cap: usize,
+    /// The strings arena.
+    pub strings: *const u8,
+    /// The arena's byte count.
+    pub strings_len: usize,
+    /// The arena's capacity.
+    pub strings_cap: usize,
+}
+
+/// The function ids [`ferroan_regex_call`] takes. They match the
+/// `FERROAN_REGEX_*` defines in `executor.cpp`.
+pub(crate) const REGEX_OS_MATCH_STRING: c_int = 0;
+pub(crate) const REGEX_OS_REGEX_IS_MATCH: c_int = 1;
+pub(crate) const REGEX_OS_REPLACE_STRING: c_int = 2;
+pub(crate) const REGEX_IW_MATCH_STRING: c_int = 3;
+
+/// The status codes [`ferroan_regex_call`] returns.
+pub(crate) const REGEX_OK_INT: c_int = 0;
+pub(crate) const REGEX_OK_STR: c_int = 1;
+pub(crate) const REGEX_OK_LIST: c_int = 2;
+/// The script dies: the shim marks the fault with `err`'s text and raises a
+/// Lua error, the path the pin's uncaught exception and the gate's denial
+/// take (Q336, Q418). `err` carries the text.
+pub(crate) const REGEX_KILL: c_int = 3;
+/// An internal error: the shim raises a Lua error with the text in `err`.
+pub(crate) const REGEX_INTERNAL: c_int = 4;
+
+/// The shout kinds, matching the shim's constants: none, the timeout
+/// ("regex timed out") and the invalid pattern ("Possible invalid regular
+/// expression detected."). The shim prefixes `Script error: ` and speaks it
+/// on the debug channel before the result.
+pub(crate) const REGEX_SHOUT_NONE: c_int = 0;
+pub(crate) const REGEX_SHOUT_TIMEOUT: c_int = 1;
+pub(crate) const REGEX_SHOUT_INVALID: c_int = 2;
+
+/// One regex call: `func` is a [`REGEX_*`] id, the argument block is a
+/// [`FerroanPureArgs`] (the ids know which slots the call uses), and the out
+/// pointers follow the contract in `executor.cpp`.
+///
+/// # Safety
+///
+/// `func` is a known id, `args` points at a filled `FerroanPureArgs` whose
+/// string pointers and lengths the shim has bounds-checked, and `int_result`,
+/// `out`, `out_len`, `out_cap`, `list`, `shout`, `err` and `err_cap` are
+/// valid for writing per the contract. The shim calls this on the script
+/// thread; the gate and the facts it reads are thread-locals of that thread,
+/// so the call sees the session it drives.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_regex_call(
+    func: c_int,
+    args: *const FerroanPureArgs,
+    int_result: *mut c_int,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    list: *mut *mut FerroanRegexList,
+    shout: *mut c_int,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::{
+        ROUTE, RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string,
+        os_regex_is_match, os_replace_string,
+    };
+
+    if args.is_null() {
+        write_err(err, err_cap, "regex call without arguments");
+        return REGEX_INTERNAL;
+    }
+    // SAFETY: the caller guarantees `args` points at a filled block that
+    // outlives the call, and the string slots it declares hold the bytes
+    // the shim read off the Lua stack.
+    let args = unsafe { &*args };
+    let checked = |want_strs: c_int, want_ints: c_int| -> Result<(), c_int> {
+        if args.str_count == want_strs && args.int_count == want_ints {
+            Ok(())
+        } else {
+            write_err(err, err_cap, "regex call argument count");
+            Err(REGEX_INTERNAL)
+        }
+    };
+    let str_at = |i: usize| -> &'static [u8] {
+        // SAFETY: `checked` ran first and guarantees the slot is present;
+        // the shim filled every present slot with a pointer and a length
+        // that bounds the bytes, and the block outlives the call.
+        unsafe { std::slice::from_raw_parts(args.str_ptr[i], args.str_len[i]) }
+    };
+    let int_at = |i: usize| -> c_int {
+        // `ints` is a plain array inside the block the caller owns for
+        // the call, and `checked` ran first.
+        args.ints[i]
+    };
+
+    // The pin's `OsslCheck` line each `os*` body opens with (12382, 12420,
+    // 13110); `iwMatchString` (15636) carries none. A denial is the script
+    // stop, and `err` carries the text the pin throws.
+    let gate = match func {
+        REGEX_OS_MATCH_STRING => Some((ThreatLevel::VeryLow, "osMatchString")),
+        REGEX_OS_REGEX_IS_MATCH => Some((ThreatLevel::Low, "osRegexIsMatch")),
+        REGEX_OS_REPLACE_STRING => Some((ThreatLevel::VeryLow, "osReplaceString")),
+        _ => None,
+    };
+    if let Some((level, name)) = gate
+        && let Err(denial) = ossl_check(level, name)
+    {
+        write_err(err, err_cap, &denial);
+        return REGEX_KILL;
+    }
+
+    let call = match func {
+        REGEX_OS_MATCH_STRING => {
+            checked(2, 1).map(|()| os_match_string(str_at(0), str_at(1), int_at(0)))
+        }
+        REGEX_OS_REGEX_IS_MATCH => checked(2, 0).map(|()| os_regex_is_match(str_at(0), str_at(1))),
+        REGEX_OS_REPLACE_STRING => checked(3, 2)
+            .map(|()| os_replace_string(str_at(0), str_at(1), str_at(2), int_at(0), int_at(1))),
+        REGEX_IW_MATCH_STRING => {
+            checked(2, 1).map(|()| iw_match_string(str_at(0), str_at(1), int_at(0)))
+        }
+        _ => {
+            write_err(err, err_cap, "regex call without a function id");
+            return REGEX_INTERNAL;
+        }
+    };
+    let call = match call {
+        Ok(call) => call,
+        Err(status) => return status,
+    };
+
+    // The shout the pin raises inside the call, before the value exists;
+    // the shim speaks it first and pushes the result after.
+    let kind = match call.shout {
+        None => REGEX_SHOUT_NONE,
+        Some(Shout::Timeout) => REGEX_SHOUT_TIMEOUT,
+        Some(Shout::Invalid) => REGEX_SHOUT_INVALID,
+    };
+    if shout.is_null() {
+        if kind != REGEX_SHOUT_NONE {
+            write_err(err, err_cap, "regex call without a shout slot");
+            return REGEX_INTERNAL;
+        }
+    } else {
+        // SAFETY: the caller passes a writable `shout` for every status.
+        unsafe { *shout = kind };
+    }
+
+    match call.outcome {
+        RegexOutcome::Int(value) => {
+            if int_result.is_null() {
+                write_err(err, err_cap, "regex call without an integer result");
+                return REGEX_INTERNAL;
+            }
+            // SAFETY: the caller passes a writable `int_result` for an
+            // integer-status return.
+            unsafe { *int_result = value };
+            REGEX_OK_INT
+        }
+        RegexOutcome::Str(value) => {
+            if out.is_null() || out_len.is_null() || out_cap.is_null() {
+                write_err(err, err_cap, "regex call without a string result");
+                return REGEX_INTERNAL;
+            }
+            let mut value = std::mem::ManuallyDrop::new(value);
+            // SAFETY: the caller passes writable `out`, `out_len` and
+            // `out_cap` for a string-status return, and frees the block
+            // with `ferroan_pure_free_string` — the same `Vec<u8>` layout
+            // this pushes — using the length and capacity this writes.
+            unsafe {
+                *out = value.as_mut_ptr();
+                *out_len = value.len();
+                *out_cap = value.capacity();
+            }
+            PURE_BLOCKS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+            REGEX_OK_STR
+        }
+        RegexOutcome::List(entries) => {
+            if list.is_null() {
+                write_err(err, err_cap, "regex call without a list slot");
+                return REGEX_INTERNAL;
+            }
+            // The strings one concatenation, then the elements pointing
+            // into it, as `ferroan_json_2_list` builds its block.
+            let mut strings: Vec<u8> = Vec::new();
+            let mut spans: Vec<(usize, usize)> = Vec::with_capacity(entries.len());
+            for entry in &entries {
+                match entry {
+                    RegexListEntry::Str(text) => {
+                        spans.push((strings.len(), text.len()));
+                        strings.extend_from_slice(text);
+                    }
+                    RegexListEntry::Int(_) => spans.push((0, 0)),
+                }
+            }
+            let base = strings.as_ptr();
+            let mut elements: Vec<FerroanRegexElement> = Vec::with_capacity(entries.len());
+            for (entry, (offset, len)) in entries.iter().zip(spans) {
+                elements.push(match entry {
+                    RegexListEntry::Int(value) => FerroanRegexElement {
+                        tag: REGEX_LIST_INT,
+                        int_value: *value,
+                        str: ptr::null(),
+                        str_len: 0,
+                    },
+                    RegexListEntry::Str(_) => FerroanRegexElement {
+                        tag: REGEX_LIST_STR,
+                        int_value: 0,
+                        // The pointer names `offset` bytes of the strings
+                        // arena below, which outlives the element block's
+                        // life. An empty element never dereferences it,
+                        // and the shim pushes `""` for it.
+                        str: base.wrapping_add(offset),
+                        str_len: len,
+                    },
+                });
+            }
+            let strings = std::mem::ManuallyDrop::new(strings);
+            let elements = std::mem::ManuallyDrop::new(elements);
+            let block = FerroanRegexList {
+                elements: elements.as_ptr(),
+                element_count: elements.len(),
+                element_cap: elements.capacity(),
+                strings: strings.as_ptr(),
+                strings_len: strings.len(),
+                strings_cap: strings.capacity(),
+            };
+            // SAFETY: the caller receives the one block and frees it with
+            // `ferroan_regex_list_free` using the counts and capacities
+            // this writes.
+            unsafe { *list = Box::into_raw(Box::new(block)) };
+            REGEX_OK_LIST
+        }
+        RegexOutcome::Die(text) => {
+            // The engine's kill text is its whole wording, and the `Invalid`
+            // message quotes the pattern inside it, so a script-controlled
+            // pattern can carry the text past this buffer's cap: the input
+            // bound admits patterns to 524,288 bytes and the pin's
+            // `TerminateWithError` carries its message uncapped, so the cut
+            // is the divergence (docs/found/Q347.md). The buffer is the
+            // shim's fixed `ERR_BYTES`, the figure the refusal bound ties to,
+            // and a cut reports as a truncate with the observed length, so
+            // the divergence leaves a readout instead of vanishing into the
+            // truncation (docs/LIMITS.md, `script.regex-kill-bytes`). The
+            // other texts this boundary writes are fixed and short; this is
+            // the one unbounded, script-controlled flow through the buffer.
+            if !err.is_null() && err_cap > 0 && text.len() >= err_cap {
+                hit(&Hit {
+                    id: SCRIPT_REGEX_KILL_BYTES,
+                    kind: Kind::Hard,
+                    configured: u64::try_from(ERR_BYTES).unwrap_or(u64::MAX),
+                    observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
+                    action: Action::Truncate,
+                    route: ROUTE,
+                    agent_id: None,
+                });
+            }
+            write_err(err, err_cap, &text);
+            REGEX_KILL
+        }
+    }
+}
+
+/// Frees the block [`ferroan_regex_call`] wrote.
+///
+/// # Safety
+///
+/// `list` is exactly the pointer the last call wrote, and it is freed at most
+/// once. A null pointer does nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_regex_list_free(list: *mut FerroanRegexList) {
+    if list.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees the pointer, the counts and the
+    // capacities came from one `ferroan_regex_call` return, that the shim
+    // finished reading the elements, and that no other call frees the
+    // block. The element and string vectors are the ones this module
+    // pushed; their pointers are plain data with no drop glue.
+    unsafe {
+        let list = *Box::from_raw(list);
+        drop(Vec::from_raw_parts(
+            list.elements as *mut FerroanRegexElement,
+            list.element_count,
+            list.element_cap,
+        ));
+        drop(Vec::from_raw_parts(
+            list.strings as *mut u8,
+            list.strings_len,
+            list.strings_cap,
+        ));
     }
 }
 
@@ -4143,6 +4693,27 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn scene_blocks_in_flight() -> u64 {
     SCENE_BLOCKS_IN_FLIGHT.with(|count| count.get())
+}
+
+// SAFETY: this is the shim's own counter entry (`executor.cpp`, the scene
+// list-arena registry D181's closing guard names): it reads the calling
+// thread's registry size and touches nothing else. The registry lives and is
+// drained on the script thread, and the tests read it on the thread the run
+// made the calls on. Gated with its only caller, as a declaration nothing
+// reads outside tests would warn.
+#[cfg(test)]
+unsafe extern "C" {
+    fn ferroan_scene_arenas_in_flight() -> usize;
+}
+
+/// Test-only: the scene list arenas this thread's registry holds — the calls'
+/// in-flight arenas plus any the engine's own raises left for a later entry's
+/// clear. A refused or raised call that built an arena must read the count back
+/// to its baseline, as [`scene_blocks_in_flight`] does for the result blocks.
+#[cfg(test)]
+pub(crate) fn scene_arenas_in_flight() -> usize {
+    // SAFETY: the entry reads this thread's registry and keeps no pointer.
+    unsafe { ferroan_scene_arenas_in_flight() }
 }
 
 /// One scene-call function call. `func` is a `crate::scene_ids::SCENE_*`
@@ -4822,10 +5393,22 @@ fn write_json_err(err: *mut c_char, err_cap: usize, msg: &str) {
     if err.is_null() || err_cap == 0 {
         return;
     }
+    // The copy stops at a character boundary, by `err_cut`, for the same reason
+    // `write_err` does. This boundary's four non-literal call sites are neither
+    // script text nor variable in length: two render a `TranscodeError`, a unit
+    // struct with one fixed message, and two render a `JsonThrow`, whose two
+    // forms differ only in a four-digit hex field. The widest is 82 bytes
+    // against this buffer's 511 text bytes, so the cut is unreachable here and
+    // no limit id is owed for it. A test below measures the four renderings
+    // against the buffer's cap, and the match inside it has no wildcard arm, so
+    // a new variant fails the build there until an arm names it; what no test
+    // can do is invent an instance, since Rust does not enumerate variants at
+    // runtime, and the readout that would cover a future variable-length
+    // message is a limit id owed only if this cut ever becomes reachable.
     // SAFETY: the caller passes a writable `err` of `err_cap` bytes, as the
     // declaration in executor.cpp states.
     unsafe {
-        let n = msg.len().min(err_cap - 1);
+        let n = err_cut(msg, err_cap);
         std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
         *err.add(n) = 0;
     }
@@ -5850,14 +6433,18 @@ fn format_gate_check() -> Result<(), String> {
 /// bare `OsslCheck()` — `OsslGate.Check` (`OsslGate.cs` 115–119), the master
 /// switch alone, no per-function test — against the region's gate the command
 /// loop delivered (the `OSSL_GATE` thread-local above). The generator puts
-/// this in front of every `ossl`-table scene arm, where the pin puts it at
-/// the top of the body: a scene call has no Rust body of its own to run the
-/// test, and the frame answers on another thread with no session facts to
-/// test. `Err` carries the pin's thrown text, `(OWNER)` included; a denial
-/// dies as the pin's throw the tick catch stops the script with, the
-/// [`SCENE_KILL`] status the shim raises the text from as a kill. A thread
-/// that never received a gate runs with the switch on, as the pin's
-/// `OsslGate(null)` does.
+/// this in front of every `ossl`-table scene arm whose pin body opens with
+/// the gate, where the pin puts it at the top of the body: a scene call has
+/// no Rust body of its own to run the test, and the frame answers on another
+/// thread with no session facts to test. A marker carrying `gate=none`
+/// (Q546's `osGetPSTWallclock`, whose pin body reaches neither the gate nor
+/// a helper that does) gets the plain arm instead, because a test the pin's
+/// body never runs would kill the script under `AllowOSFunctions = false`
+/// where the pin answers. `Err` carries the pin's thrown text, `(OWNER)`
+/// included; a denial dies as the pin's throw the tick catch stops the
+/// script with, the [`SCENE_KILL`] status the shim raises the text from as a
+/// kill. A thread that never received a gate runs with the switch on, as the
+/// pin's `OsslGate(null)` does.
 fn ossl_scene_gate_check() -> Result<(), String> {
     let gate = OSSL_GATE.with(|slot| slot.borrow().clone());
     let Some(gate) = gate else {
@@ -6812,6 +7399,361 @@ seen = 1
             .find_map(|line| line.strip_prefix(&prefix))
             .and_then(|count| count.trim().parse().ok())
             .unwrap_or(0)
+    }
+
+    /// The truncate readouts of one limit id, counted from the diag metrics,
+    /// the twin of [`refuse_hits`] for the bounds that cut rather than refuse.
+    fn truncate_hits(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"truncate\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .and_then(|count| count.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// One `iwMatchString` call through the [`ferroan_regex_call`] boundary,
+    /// with the shim's fixed 512-byte error buffer, answering the status and
+    /// the text written into `err` up to its first NUL.
+    fn drive_regex_kill(subject: &[u8], pattern: &[u8], match_type: c_int) -> (c_int, Vec<u8>) {
+        let args = FerroanPureArgs {
+            str_ptr: [subject.as_ptr(), pattern.as_ptr(), std::ptr::null()],
+            str_len: [subject.len(), pattern.len(), 0],
+            str_count: 2,
+            ints: [match_type, 0],
+            int_count: 1,
+        };
+        let mut int_result = 0;
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut out_len = 0usize;
+        let mut out_cap = 0usize;
+        let mut list: *mut FerroanRegexList = std::ptr::null_mut();
+        let mut shout = 0;
+        let mut err = [0i8; 512];
+        // SAFETY: `args` names the two string slots and the one int this test
+        // holds alive across the call, and the bytes they point at are this
+        // test's own; `out`, `out_len`, `out_cap`, `list`, `shout` and `err`
+        // are this test's writable buffers, `err` being the shim's fixed 512
+        // bytes, and the call runs on this test's thread with no other user of
+        // any block. A list block, written only on the list status, is freed
+        // here exactly once below.
+        let status = unsafe {
+            ferroan_regex_call(
+                REGEX_IW_MATCH_STRING,
+                &args,
+                &mut int_result,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                &mut list,
+                &mut shout,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        // SAFETY: the block, if the call wrote one, came from this call and
+        // no other call frees it; every other status left the null pointer,
+        // which frees nothing.
+        unsafe { ferroan_regex_list_free(list) };
+        let text = err
+            .iter()
+            .take_while(|&&byte| byte != 0)
+            .map(|&byte| byte as u8)
+            .collect();
+        (status, text)
+    }
+
+    /// The kill text a regex call stops the script with is the engine's whole
+    /// wording, and a pattern the parse rejects can be longer than the shim's
+    /// fixed 512-byte `err` buffer: the `Invalid` message quotes the pattern
+    /// whole, the input bound admits patterns to 524,288 bytes, and the pin's
+    /// `TerminateWithError` carries the engine's message uncapped. The cut is
+    /// the divergence, and it reports as `script.regex-kill-bytes` with the
+    /// observed length (docs/LIMITS.md, docs/found/Q347.md). The
+    /// short-pattern control proves the report is the cut and not the kill: a
+    /// kill text that fits reports nothing, and the two past-the-buffer shapes
+    /// keep their 511 text bytes and report one truncate each. The 461-group
+    /// shape is the boundary: its message is exactly the buffer's size, the
+    /// one cut a `>` where `>=` belongs would miss, so that shape is what
+    /// kills the off-by-one. Only this test drives a kill text past the
+    /// buffer through this boundary, so the before-and-after counts are
+    /// race-free against the shared counter.
+    #[test]
+    fn the_regex_kill_text_reports_its_cut() {
+        let id = ferroan_diag::SCRIPT_REGEX_KILL_BYTES;
+        let before = truncate_hits(id);
+
+        // A 600-byte pattern of unclosed groups: inside the input bound,
+        // invalid at the parse, and quoted whole in the engine's wording —
+        // `iwMatchString`'s type 2 anchors it, so the kill text quotes
+        // "^(" plus the 600 groups plus "$", and the quote alone is past the
+        // buffer's 511 text bytes.
+        let long_pattern: Vec<u8> = vec![b'('; 600];
+        let (status, text) = drive_regex_kill(b"abc", &long_pattern, 2);
+        assert_eq!(
+            status, REGEX_KILL,
+            "the invalid pattern still stops the script"
+        );
+        assert_eq!(
+            text.len(),
+            511,
+            "the buffer keeps 511 text bytes and the NUL"
+        );
+        assert!(
+            text.starts_with(b"Invalid pattern '^("),
+            "the kill text quotes the anchored pattern whole: {}",
+            String::from_utf8_lossy(&text)
+        );
+        assert_eq!(
+            truncate_hits(id),
+            before + 1,
+            "the cut reports script.regex-kill-bytes"
+        );
+
+        // The boundary shape: 461 unclosed groups anchor to 463 characters,
+        // the message's fixed parts measure 46 (the control's recorded text
+        // over its own quote and offset), and the offset is three digits, so
+        // the message is exactly 512 bytes — the buffer's size, one past the
+        // 511 text bytes `write_err` keeps. The report must fire here, where
+        // a `>` condition instead of `>=` misses the cut by the one byte.
+        let edge_pattern: Vec<u8> = vec![b'('; 461];
+        let (status, text) = drive_regex_kill(b"abc", &edge_pattern, 2);
+        assert_eq!(
+            status, REGEX_KILL,
+            "the exact-cap pattern also stops the script"
+        );
+        assert_eq!(
+            text.len(),
+            511,
+            "the exact-cap text is cut to the same 511 bytes"
+        );
+        assert_eq!(
+            truncate_hits(id),
+            before + 2,
+            "the cut at the buffer's own size reports"
+        );
+
+        // The control: the same kill with a pattern that fits the buffer
+        // reports no cut and keeps the whole text. `(a` is two characters, an
+        // unclosed group, so the anchored form is `^(a$` and the engine's
+        // wording is the recorded one, docs/found/Q347.md entry 5.
+        let (status, text) = drive_regex_kill(b"abc", b"(a", 2);
+        assert_eq!(
+            status, REGEX_KILL,
+            "the short control also stops the script"
+        );
+        assert_eq!(
+            text,
+            b"Invalid pattern '^(a$' at offset 4. Not enough )'s.".to_vec(),
+            "the control's kill text is the engine's recorded wording"
+        );
+        assert!(text.len() < 511, "the control's text fits the buffer");
+        assert_eq!(
+            truncate_hits(id),
+            before + 2,
+            "a kill text that fits reports no cut"
+        );
+    }
+
+    /// The bytes the shim left before the buffer's NUL, as the reader sees
+    /// them. Every byte `write_err` can leave is non-zero, so the first NUL is
+    /// its terminator and not part of the message.
+    fn read_err(buf: &[i8]) -> Vec<u8> {
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        buf[..end].iter().map(|&b| b as u8).collect()
+    }
+
+    /// The copy into the shim's `err` buffer stops at a character boundary,
+    /// the way `routing.rs`'s `refuse_yengine_only` cuts the compiler's reason
+    /// at the same buffer's size - `REFUSAL_REASON_BYTES` ties to `ERR_BYTES`,
+    /// so the bound and the buffer cannot drift - and as `ferroan-scene` cuts
+    /// with `floor_char_boundary` at its own limits. A message that runs past
+    /// the buffer ends on a whole code point and never on a split one, so the
+    /// bytes the shim hands back are text and not a sequence the reader's lossy
+    /// conversion has to replace. The kill text is the flow that can reach
+    /// here past the buffer: the engine's `Invalid` wording quotes a
+    /// script-controlled pattern whole and `script.regex-bytes` admits patterns
+    /// at 524,288 bytes.
+    ///
+    /// Two-byte characters make the straddle arithmetic exact. 400 copies of
+    /// U+00E9 are 800 bytes, the buffer keeps 511 text bytes, and character 255
+    /// occupies bytes 510 and 511, so a raw byte count leaves byte 510's lead
+    /// with no continuation behind it. A boundary cut leaves 510 bytes and 255
+    /// whole characters. The control is the other half of the claim: a message
+    /// that fits is written byte for byte, because a `&str`'s own length is
+    /// always a character boundary and the walk never moves it.
+    #[test]
+    fn write_err_cuts_at_a_character_boundary() {
+        let fits = "ab\u{e9}cd";
+        let mut small = [0i8; ERR_BYTES];
+        // Neither writer is an `unsafe fn` - the raw copy is inside it, which
+        // is why each carries a SAFETY comment of its own - so the call needs no
+        // `unsafe` block, and `unused_unsafe` reads an unnecessary one as an
+        // error under this workspace's `-D warnings`. The buffers are this test's
+        // own, of `ERR_BYTES` bytes each, on this test's thread, with no other
+        // user of either and nothing to free.
+        write_err(small.as_mut_ptr(), ERR_BYTES, fits);
+        assert_eq!(
+            read_err(&small),
+            fits.as_bytes().to_vec(),
+            "a message that fits the buffer is written whole"
+        );
+
+        let long = "\u{e9}".repeat(400);
+        assert_eq!(
+            long.len(),
+            800,
+            "the message is past the buffer's 511 text bytes"
+        );
+        assert!(
+            !long.is_char_boundary(511),
+            "byte 511 is inside character 255, so a raw count splits it"
+        );
+        let mut big = [0i8; ERR_BYTES];
+        // As above: `write_err` is a safe function, so no `unsafe` block, and
+        // `big` is this test's own writable buffer on this test's thread with no
+        // other user and nothing to free.
+        write_err(big.as_mut_ptr(), ERR_BYTES, &long);
+        let written = read_err(&big);
+        assert_eq!(
+            written.len(),
+            510,
+            "the copy stops at the last boundary at or below 511, not inside a character"
+        );
+        assert!(
+            std::str::from_utf8(&written).is_ok(),
+            "the bytes the shim leaves are valid UTF-8, not a split sequence"
+        );
+        assert_eq!(
+            written.iter().filter(|&&b| b == 0xC3).count(),
+            255,
+            "every character the buffer keeps is whole: 255 lead bytes, one per character"
+        );
+    }
+
+    /// The same cut in the JSON boundary's own writer. `write_json_err` copies
+    /// into the same `ERR_BYTES` buffer with the same raw byte count, and four
+    /// of its nineteen call sites are non-literal - two `error.to_string()`,
+    /// two `throw.to_string()` - but none is variable in length: the four
+    /// render two types, both in `crate::json`, a `TranscodeError`, a unit
+    /// struct with one fixed message, and a `JsonThrow`, whose two variants
+    /// are the runtime's exact wording and differ only in a four-digit hex
+    /// field. The widest rendering is 82 bytes against the buffer's 511 text
+    /// bytes, so the cut is unreachable here and no limit id is owed for it,
+    /// as `write_json_err`'s own comment states and the measurement test below
+    /// proves; this test pins the writer rather than a reachable flow. The
+    /// review named only `write_err`; this is the twin a scan of the file for
+    /// the pattern found, and it is fixed by the same walk for the same reason.
+    #[test]
+    fn write_json_err_cuts_at_a_character_boundary() {
+        let long = "\u{e9}".repeat(400);
+        assert_eq!(
+            long.len(),
+            800,
+            "the message is past the buffer's 511 text bytes"
+        );
+        assert!(
+            !long.is_char_boundary(511),
+            "byte 511 is inside character 255, so a raw count splits it"
+        );
+        let mut big = [0i8; ERR_BYTES];
+        // As above for `write_json_err`, which is a safe function too: the raw
+        // copy is inside it, so no `unsafe` block, and `big` is this test's own
+        // writable buffer with nothing for the call to free.
+        write_json_err(big.as_mut_ptr(), ERR_BYTES, &long);
+        let written = read_err(&big);
+        assert_eq!(
+            written.len(),
+            510,
+            "the JSON writer stops at the last boundary at or below 511 too"
+        );
+        assert!(
+            std::str::from_utf8(&written).is_ok(),
+            "the bytes the JSON writer leaves are valid UTF-8, not a split sequence"
+        );
+    }
+
+    /// A `JsonThrow`'s variant name, read through a match with **no wildcard
+    /// arm**: the compiler rejects a new variant here until an arm names it, so
+    /// a variant cannot pass the build unnamed. The arms return different
+    /// strings, so `match_same_arms` does not read the match as one.
+    fn json_throw_label(throw: &crate::json::JsonThrow) -> &'static str {
+        use crate::json::JsonThrow;
+        match throw {
+            JsonThrow::MissingLowSurrogate => "missing-low-surrogate",
+            JsonThrow::InvalidSurrogate(_) => "invalid-surrogate",
+        }
+    }
+
+    /// The JSON boundary's cut is unreachable, and this is the measurement the
+    /// claim rests on. Its four non-literal `write_json_err` call sites render
+    /// two types, both in `crate::json`: a `TranscodeError`, which is a unit
+    /// struct with one fixed message, and a `JsonThrow`, whose two variants are
+    /// the runtime's exact wording and differ only in a four-digit hex field.
+    /// The widest rendering is 82 bytes against the buffer's 511 text bytes and
+    /// the other fifteen of the boundary's nineteen call sites are fixed
+    /// literals, so `err_cut` never moves one of them and no limit id is owed
+    /// for a cut that cannot fire.
+    ///
+    /// **What this test guards and what it does not, written down because a
+    /// first draft of it claimed more and the review caught it.** The draft
+    /// asserted `renderings.len() == 4` over a four-element array literal - a
+    /// compile-time 4 that can never fail - and both this doc and the comment
+    /// above `write_json_err` said a new `JsonThrow` variant carrying a script's
+    /// text would redden here. It would not: a new variant is never added to a
+    /// hand-written list. What actually guards it is [`json_throw_label`], whose
+    /// match has no wildcard arm, so a new variant **fails the build** until an
+    /// arm names it; that part is compiler-enforced and exhaustive. What no
+    /// assertion can do is invent an instance, because Rust does not enumerate
+    /// variants at runtime, so the arm's author still has to add the instance to
+    /// the loop below - and the label assertion is what pins the loop, by
+    /// variant name, so dropping or reordering one reddens while a variant with
+    /// an arm and no instance does not. A longer `TranscodeError` message **is**
+    /// caught, because this test reads the message and not a constant. Neither
+    /// is a readout: the `ferroan_diag` report that would leave one on any
+    /// future variable-length message is a limit id, and it is owed only if the
+    /// cut becomes reachable, which the measurement above says it does not.
+    #[test]
+    fn the_json_boundary_messages_are_fixed_and_far_under_the_cap() {
+        let cap = ERR_BYTES - 1;
+        let mut measured: Vec<(&str, String)> =
+            vec![("transcode", crate::json::TranscodeError.to_string())];
+        for throw in [
+            crate::json::JsonThrow::MissingLowSurrogate,
+            crate::json::JsonThrow::InvalidSurrogate(0x0000),
+            crate::json::JsonThrow::InvalidSurrogate(0xFFFF),
+        ] {
+            measured.push((json_throw_label(&throw), throw.to_string()));
+        }
+        // The variant names the exhaustive match produced for the instances the
+        // loop holds. This is the assertion that pins the loop: a dropped or
+        // reordered instance reddens it, and so does an arm the match grew.
+        assert_eq!(
+            measured.iter().map(|(label, _)| *label).collect::<Vec<_>>(),
+            vec![
+                "transcode",
+                "missing-low-surrogate",
+                "invalid-surrogate",
+                "invalid-surrogate"
+            ],
+            "the renderings measured are the boundary's four non-literal ones, by variant name"
+        );
+        for (label, text) in &measured {
+            assert!(
+                text.len() <= cap,
+                "a JSON boundary message ({label}) is {} bytes against the buffer's {} text bytes, so its cut is reachable: {}",
+                text.len(),
+                cap,
+                text
+            );
+        }
+        // The two surrogate forms differ only in a fixed-width hex field, which
+        // is what makes the widest one fixed rather than merely small today.
+        assert_eq!(
+            measured[2].1.len(),
+            measured[3].1.len(),
+            "the two surrogate forms must differ only in the fixed-width hex field"
+        );
     }
 
     /// The most entries whose blocks alone fit the budget.
@@ -8925,6 +9867,203 @@ seen = 1
             "the refusal held a block"
         );
         assert!(result.text_ptr.is_null() && result.list.is_null());
+    }
+
+    /// The scene list arena registry returns to its baseline on the no-host
+    /// refusal after a successful walk (D181's Notes, the registry Q505
+    /// settled): the trampoline registers the arena, the walk fills it, the
+    /// Rust entry refuses the call with no scene context installed, and
+    /// `scene_invoke`'s raise drains the registry before its `luaL_error`
+    /// longjmps — a longjmp across the arenas skips their destructors. The
+    /// say before the call is the window detector: without it, a run refused
+    /// earlier — at compile, at the walk's own budget — would fault with a
+    /// different text and prove nothing about this drain. The mutation that
+    /// proves this test is the default branch's `scene_arena_drain()` in
+    /// `scene_invoke`: without it the arena stays registered and the count
+    /// moves by one per run.
+    #[test]
+    fn a_refused_scene_call_drains_the_list_arenas() {
+        let source = b"default {\n\
+                         state_entry() {\n\
+                             llSay(0, \"before\");\n\
+                             llParticleSystem([1, 2]);\n\
+                             llSay(0, \"after\");\n\
+                         }\n\
+                     }";
+        let baseline = scene_arenas_in_flight();
+        let run = run_script_says(source, true, crate::RegionClock::default()).unwrap();
+        assert_eq!(
+            run.says.len(),
+            1,
+            "the say before the scene call is kept; a missing \"before\" means the run \
+             never reached the call, and this proves nothing about the drain"
+        );
+        assert_eq!(run.says[0].message, b"before");
+        let fault = run.fault.expect("the no-host refusal stopped the run");
+        assert!(
+            fault.contains("scene call without a host"),
+            "the fault is not the no-host refusal: {fault}"
+        );
+        assert_eq!(
+            scene_arenas_in_flight(),
+            baseline,
+            "the refused call left its walk's arena registered"
+        );
+    }
+
+    /// The walk's own budget refusals drain the registry at the refusal site
+    /// (`scene_list_refuse`): the argument list is depth 0, every nested
+    /// list is charged at its own depth, and the depth past the cap of 16
+    /// (`script.scene-list-depth`) is refused at the element that crosses —
+    /// after the arena holds every element the walk read before it. The
+    /// nesting is charged at the entry, so the innermost empty list still
+    /// crosses at its own depth: seventeen nested lists are eighteen
+    /// brackets. The LSL compiler refuses list nesting outright ("Lists may
+    /// not contain other lists" — the language's lists are flat), so the
+    /// depth surface is the Luau environment, where a table is a list in the
+    /// walk (`LUA_TTABLE` is `LST_LIST`) and tables nest. The mutation that
+    /// proves this test is the drain in `scene_list_refuse`: without it the
+    /// refused run leaves the arena the walk built registered.
+    #[test]
+    fn a_depth_refused_scene_list_drains_the_arenas() {
+        let mut source = String::from("ll.ParticleSystem(");
+        source.push_str(&"{".repeat(18));
+        source.push_str(&"}".repeat(18));
+        source.push(')');
+        let baseline = scene_arenas_in_flight();
+        let run = run_script_says(source.as_bytes(), false, crate::RegionClock::default());
+        let run = match run {
+            Ok(run) => run,
+            // A compile refusal here would fail the test: the refusal this
+            // test proves is the walk's budget, and a compile refusal never
+            // reaches it.
+            Err(error) => panic!("the depth-nested list did not compile: {error:?}"),
+        };
+        let fault = run.fault.expect("the depth refusal stopped the run");
+        assert!(
+            fault.contains("past its budget"),
+            "the fault is not the walk's budget refusal: {fault}"
+        );
+        assert_eq!(
+            scene_arenas_in_flight(),
+            baseline,
+            "the refused walk left its arena registered"
+        );
+    }
+
+    /// The success path's bridge: records the func id of every call and
+    /// answers void, the kind both particle markers name (`result=void`).
+    /// The recording keeps the arena test honest about which call it
+    /// counted — a run that died before the binding proved nothing — and
+    /// an answer of another kind would fault the run instead of answering
+    /// it, as the arm's kind check refuses it.
+    struct VoidBridge {
+        calls: Arc<std::sync::Mutex<Vec<i32>>>,
+    }
+
+    impl SceneBridge for VoidBridge {
+        fn call(&self, call: SceneCall) -> SceneAnswer {
+            self.calls
+                .lock()
+                .expect("the test's mutex is not poisoned")
+                .push(call.func);
+            SceneAnswer::Value(SceneValue::Void)
+        }
+    }
+
+    /// The success path of the list bindings returns the arena registry to
+    /// its baseline — the other half of D181's Notes, the refusal tests
+    /// above proving the drain half: the trampoline registers the arena,
+    /// the walk fills it, the bridge answers, and the binding's
+    /// `scene_arena_free` frees it before the return. Without the free
+    /// every answered `llParticleSystem` and `llLinkParticleSystem` leaks
+    /// its arena for the life of the script thread, and nothing else in
+    /// the suite reads the registry after a successful call. Each binding
+    /// is proved in its own run, and the count reads back before the next
+    /// run starts: a call's entry `scene_arena_drain` clears whatever the
+    /// registry holds, so one run carrying both calls would hide the first
+    /// call's leak behind the second's clear. The mutations that prove
+    /// each half are removing that binding's `scene_arena_free`.
+    #[test]
+    fn a_successful_particle_call_drops_its_arena() {
+        let baseline = scene_arenas_in_flight();
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let bridge: Arc<dyn SceneBridge> = Arc::new(VoidBridge {
+            calls: Arc::clone(&calls),
+        });
+
+        // The say after the call is the window detector, as the refusal
+        // tests' say before theirs is: it proves the script ran past the
+        // scene call, so the count read back below is the post-success-
+        // path count and not the count of a run that died inside the call.
+        let source = b"default {\n\
+                         state_entry() {\n\
+                             llSay(0, \"before\");\n\
+                             llParticleSystem([1, 2]);\n\
+                             llSay(0, \"after\");\n\
+                         }\n\
+                     }";
+        {
+            let _context = crate::scene::drive_context(
+                Some(&bridge),
+                Some(SceneOwner::Part(Uuid::nil())),
+                None,
+            )
+            .expect("the bridge and the owner are both present");
+            let run = run_script_says(source, true, crate::RegionClock::default()).unwrap();
+            assert!(
+                run.fault.is_none(),
+                "the answered call stopped the run: {:?}",
+                run.fault
+            );
+            assert_eq!(run.says.len(), 2, "the run lost a say");
+            assert_eq!(run.says[0].message, b"before");
+            assert_eq!(run.says[1].message, b"after");
+            assert_eq!(
+                scene_arenas_in_flight(),
+                baseline,
+                "the answered llParticleSystem left its arena registered"
+            );
+        }
+
+        let source = b"default {\n\
+                         state_entry() {\n\
+                             llSay(0, \"before\");\n\
+                             llLinkParticleSystem(2, [1, 2]);\n\
+                             llSay(0, \"after\");\n\
+                         }\n\
+                     }";
+        {
+            let _context = crate::scene::drive_context(
+                Some(&bridge),
+                Some(SceneOwner::Part(Uuid::nil())),
+                None,
+            )
+            .expect("the bridge and the owner are both present");
+            let run = run_script_says(source, true, crate::RegionClock::default()).unwrap();
+            assert!(
+                run.fault.is_none(),
+                "the answered call stopped the run: {:?}",
+                run.fault
+            );
+            assert_eq!(run.says.len(), 2, "the run lost a say");
+            assert_eq!(run.says[0].message, b"before");
+            assert_eq!(run.says[1].message, b"after");
+            assert_eq!(
+                scene_arenas_in_flight(),
+                baseline,
+                "the answered llLinkParticleSystem left its arena registered"
+            );
+        }
+
+        assert_eq!(
+            *calls.lock().expect("the test's mutex is not poisoned"),
+            vec![
+                crate::scene_ids::SCENE_PARTICLE_SYSTEM,
+                crate::scene_ids::SCENE_LINK_PARTICLE_SYSTEM,
+            ],
+            "the bridge did not answer the two particle writes in order"
+        );
     }
 
     /// The hash family's refused push holds no string (P4.F1.9's review
