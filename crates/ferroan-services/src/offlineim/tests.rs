@@ -1151,7 +1151,7 @@ async fn seed_row_cell(
 ///
 /// The assertion carries the gap in its message, because a pin move is the one
 /// event that can make it fire and the reader at that moment has nowhere else
-/// to go: no committed command re-takes this capture, D223 in
+/// to go: no committed command re-takes this capture, D231 in
 /// `docs/DECISIONS.md` records the gap and the condition that supersedes it,
 /// and `docs/found/Q425.md` records why the rebuild op is not built here. A
 /// mismatch turned into a skip would be weakening a check to make a test pass,
@@ -1166,7 +1166,7 @@ fn row_cells_capture() -> Value {
         capture["pin"].as_str().expect("pin"),
         ferroan_http::REFERENCE_TRANQUILLITY_REVISION,
         "the capture was taken at another revision, and no committed command re-takes it: \
-         D223 records the gap and the condition that supersedes it, and docs/found/Q425.md \
+         D231 records the gap and the condition that supersedes it, and docs/found/Q425.md \
          records why the rebuild op is not built here. The 35 verdicts can be re-taken only \
          by hand, from the probe method this fixture's own `how` field names, until one is."
     );
