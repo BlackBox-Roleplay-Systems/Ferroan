@@ -370,6 +370,17 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             "ferroan-region: [InterestManagement] UpdatePrioritizationScheme is {scheme}; entity updates use BestAvatarResponsiveness"
         );
     }
+    // The experience connector the shipped includes select (Grid.ini 29 and
+    // GridHypergrid.ini 35 the remote one; Standalone.ini 26 and 134–135 the
+    // local one with its in-process MySQL service): it opens here, before the
+    // terrain, as the pin's module loader initialises the connectors before
+    // the region loads. A grid region whose remote connector cannot name its
+    // service does not start, the loader's catch not covering Initialise's
+    // throw; a standalone region whose store cannot load starts with the
+    // connector off, as C# logs and stays disabled. The opened client is held
+    // on the config the agent dispatch carries, for the caps module Q643
+    // ports.
+    config.resolve_experience().await?;
     let terrain = load_terrain(&config).await?;
     // The stored region settings are read before the script walk: the
     // pin's `CreateScriptInstance` returns before starting an item when
@@ -2183,6 +2194,12 @@ async fn dispatch_circuits(
     );
     let names = ferroan_client::RegionNames::start(Arc::clone(&grid_names));
     circuit.install_names(names.clone());
+    // WorldMapModule: a map click's rectangle goes to the grid service, and the
+    // blocks come back on the Land category. One worker serves every agent.
+    circuit.install_world_map(ferroan_client::WorldMap::start(
+        ferroan_region::world_map::GridMapBlocks::new(&config),
+        config.scope_id,
+    ));
     let owners = ferroan_region::owners::RegionOwners::new(&config, names);
     // GroupsModule: a 386 `AgentDataUpdateRequest` is answered from the group
     // connector and the account service, not the frame. With the module off —
@@ -3772,6 +3789,65 @@ mod tests {
             config.root_reprioritization_distance,
         );
         assert_eq!(frame.reprioritize_settings(), (7500.0, 48.0));
+    }
+
+    /// The startup path opens the experience connector before the terrain
+    /// (Q641's review): a grid region whose remote connector cannot name its
+    /// service does not start, and the error is the config error, not the
+    /// terrain's. The unreachable MySQL store behind the gate is what makes
+    /// the wiring's absence fail fast: delete the `resolve_experience` call
+    /// and startup stops on the terrain instead, which this test reddens on.
+    /// This is the only test that calls `serve`: it installs the
+    /// process-wide tracing subscriber once (`ferroan_log::install`'s
+    /// `try_init`), and a second caller would answer `AlreadyInstalled`
+    /// before reaching the gate.
+    #[tokio::test]
+    async fn serve_stops_on_a_remote_connector_that_cannot_name_its_service() {
+        let server = ferroan_config::Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+             [DatabaseService]\nStorageProvider=OpenSim.Data.MySQL.dll\n\
+             ConnectionString=\"Data Source=127.0.0.1;Port=1;Database=ferroan;User ID=ferroan;Password=unused\"\n",
+        )
+        .unwrap();
+        // The same continuations as `experience.rs`'s `startup_config`, and the
+        // same hazard: a `\` eats the newline and the next line's indentation,
+        // so a `\n` missing before one glues `[GridService]` onto
+        // `bind_ip_address` and the gate below would fail for the wrong reason —
+        // a missing URI rather than a missing section. Both are asserted before
+        // `serve` runs, so the test cannot pass on a glued ini.
+        assert_eq!(
+            server.get("Network", "bind_ip_address"),
+            Some("127.0.0.2"),
+            "the ini's continuation glued the next section onto bind_ip_address"
+        );
+        assert_eq!(
+            server.get("GridService", "GridServerURI"),
+            Some("http://127.0.0.1:8003"),
+            "the ini's continuation did not open the GridService section"
+        );
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        match serve(config).await {
+            Err(RunError::Config(error)) => {
+                let text = error.to_string();
+                assert!(
+                    text.contains("[ExperienceService] ExperienceServerURI"),
+                    "startup stopped on the wrong config error: {text}"
+                );
+            }
+            Err(other) => panic!("startup stopped somewhere else: {other}"),
+            Ok(()) => panic!("a remote connector with no section started the region"),
+        }
     }
 
     /// The stored `AllowDamage` reaches the scene through the startup path the

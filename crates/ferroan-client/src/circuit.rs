@@ -87,6 +87,7 @@ use crate::throttle::{
 use crate::viewer_bakes::{
     MAX_PENDING_WEARABLES, WEARABLES_DELAY, cached_texture_response, wearables_update,
 };
+use crate::world_map::{CircuitWorldMap, MapBlockRequestData, WorldMap};
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
     self, Kind, REGION_INBOUND_RETRY, UDP_CIRCUIT_INBOX, UDP_DATAGRAM, UDP_PENDING_LOGIN_BURST,
@@ -97,14 +98,14 @@ use ferroan_protocol::msgs::{
     AgentResume, AgentSetAppearance, AgentThrottle, AgentUpdate, AgentWearablesRequest,
     ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject, DisableSimulator,
     EconomyDataRequest, EstateOwnerMessage, ImprovedInstantMessage, KickUser, LayerData,
-    LogoutReply, LogoutRequest, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectBuy,
-    ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDuplicate,
-    ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName,
-    ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck, ParcelOverlay,
-    ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelSetOtherCleanTime, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RezObject,
-    SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
-    UseCircuitCode, logout_reply, packet_ack, start_ping_check,
+    LogoutReply, LogoutRequest, MapBlockRequest, MoneyBalanceRequest, MultipleObjectUpdate,
+    ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect,
+    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial,
+    ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
+    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelSetOtherCleanTime,
+    RegionHandshakeReply, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
+    RezObject, SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -1058,6 +1059,8 @@ struct State {
     handshake_reply: Option<(Uuid, u32)>,
     /// `UUIDNameRequest` answers. Absent when the region has no name lookup.
     names: Option<CircuitNames>,
+    /// `MapBlockRequest` answers. Absent when the region has no world map.
+    map_blocks: Option<CircuitWorldMap>,
     /// `HandlerDeRezObject`'s multi-packet collection, keyed by TransactionID.
     derez: HashMap<Uuid, DeRezCollect>,
     /// `HandleObjectImage`'s per-local-id sequence, cleared after 30 seconds.
@@ -1176,6 +1179,7 @@ impl State {
             queue_empty_at: now,
             handshake_reply: None,
             names: None,
+            map_blocks: None,
             derez: HashMap::new(),
             image_seq: ImageSequences::default(),
             bake: None,
@@ -1244,6 +1248,7 @@ impl State {
     async fn maintain(&mut self, sock: &impl DatagramIo) -> Result<(), CircuitError> {
         self.flush_motion();
         self.drain_hop(sock).await?;
+        self.drain_map_blocks().await?;
         if self.leave {
             return Err(CircuitError::Departed);
         }
@@ -1975,6 +1980,24 @@ impl State {
         self.enqueue_task(&crate::names::name_reply(id, name))
     }
 
+    /// `HandleMapBlockRequest` (`LLClientView.cs` 10693-10698) into
+    /// `RequestMapBlocks` (`WorldMapModule.cs` 911-984). The queue belongs to
+    /// the region's world map, so a second circuit for one agent shares it, and
+    /// nothing is sent here: the worker answers on its own pass.
+    fn request_map_blocks(&mut self, request: &MapBlockRequest) {
+        let Some(map_blocks) = self.map_blocks.as_mut() else {
+            return;
+        };
+        let data = MapBlockRequestData {
+            min_x: request.position_data.min_x,
+            max_x: request.position_data.max_x,
+            min_y: request.position_data.min_y,
+            max_y: request.position_data.max_y,
+            flags: request.agent_data.flags,
+        };
+        map_blocks.request(data);
+    }
+
     /// `LLClientView.HandleUUIDNameRequest`: ignored while the avatar is on
     /// its way to another region, otherwise one lookup per block.
     fn request_names(&mut self, packet: &IncomingPacket) -> Result<(), CircuitError> {
@@ -2366,6 +2389,10 @@ impl State {
         } else if packet.id == RequestMultipleObjects::ID {
             if let Ok(request) = packet.decode::<RequestMultipleObjects>() {
                 self.forward_object_request(expect, &request).await?;
+            }
+        } else if packet.id == MapBlockRequest::ID {
+            if let Ok(request) = packet.decode::<MapBlockRequest>() {
+                self.request_map_blocks(&request);
             }
         } else if packet.id == UUIDNameRequest::ID {
             self.request_names(packet)?;
@@ -3357,6 +3384,21 @@ impl State {
         });
     }
 
+    /// The world-map replies the region's worker finished. `SendMapBlock` only
+    /// queues on the Land category (`LLClientView.cs` 2209 and 2238), so each
+    /// reply joins `pending_land` behind the arrival's own land packets.
+    async fn drain_map_blocks(&mut self) -> Result<(), CircuitError> {
+        let Some(map_blocks) = self.map_blocks.as_mut() else {
+            return Ok(());
+        };
+        for replies in map_blocks.drain() {
+            for message in replies.messages {
+                self.pending_land.push_back(encode_payload(&message)?);
+            }
+        }
+        Ok(())
+    }
+
     async fn drain_hop(&mut self, sock: &impl DatagramIo) -> Result<(), CircuitError> {
         let mut commands = Vec::new();
         if let Some(rx) = self.hop_rx.as_mut() {
@@ -3905,6 +3947,8 @@ struct CircuitInner {
     login_scene: Mutex<Option<LoginScene>>,
     /// Name lookups for `UUIDNameRequest`. Empty until the region installs its cache.
     names: Mutex<Option<RegionNames>>,
+    /// World-map blocks for `MapBlockRequest`. Empty until the region installs it.
+    world_map: Mutex<Option<WorldMap>>,
 }
 
 impl Drop for CircuitInner {
@@ -4227,6 +4271,7 @@ impl CircuitServer {
                 waiting_chat: Mutex::new(HashMap::new()),
                 login_scene: Mutex::new(None),
                 names: Mutex::new(None),
+                world_map: Mutex::new(None),
             }),
         })
     }
@@ -4333,6 +4378,36 @@ impl CircuitServer {
     /// already installed is left as it was.
     pub fn enable_names(&self, source: Arc<dyn crate::NameSource>) {
         self.install_names(RegionNames::start(source));
+    }
+
+    /// Keep `world` when this listener has none yet. A second install leaves
+    /// the installed map as it was — [`Self::install_names`] leaves its cache
+    /// the same way — and ends the discarded map's worker: `WorldMap::start`
+    /// spawns on every call, and a worker whose map was never stored would
+    /// otherwise run for the life of the process holding state nothing reads.
+    /// A clone of the installed map shares its worker, which the discard
+    /// leaves running.
+    pub fn install_world_map(&self, world: WorldMap) {
+        let mut slot = self
+            .inner
+            .world_map
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if slot.is_none() {
+            *slot = Some(world);
+        } else if let Some(stored) = slot.as_ref() {
+            world.displaced(stored);
+        }
+    }
+
+    /// Answer `MapBlockRequest` on every later serve, from `source`. Call it on
+    /// the tokio runtime: it starts the region's map-block worker, which is the
+    /// one thread `MapBlocksProcess` runs on. A world map already installed is
+    /// left as it was; the map this call starts is then discarded, and its
+    /// worker ends with the discard, so a repeated call leaves no worker
+    /// running.
+    pub fn enable_world_map(&self, source: Arc<dyn crate::world_map::MapBlockSource>, scope: Uuid) {
+        self.install_world_map(WorldMap::start(source, scope));
     }
 
     /// `Scene.CacheUserName` for a resident of this grid: the arrival's names.
@@ -4623,6 +4698,12 @@ impl CircuitServer {
             .unwrap_or_else(|poison| poison.into_inner())
             .as_ref()
             .map(RegionNames::circuit);
+        let world_map = self
+            .inner
+            .world_map
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
         serve_socket_reporting(
             &session,
             expect,
@@ -4640,6 +4721,7 @@ impl CircuitServer {
                 chat,
                 login_scene,
                 names,
+                world_map,
                 throttles: Some(Arc::clone(&self.inner.throttles)),
                 #[cfg(test)]
                 seated: None,
@@ -4658,6 +4740,7 @@ struct ServeExtra<'a> {
     chat: Option<(RegionChat, String)>,
     login_scene: Option<LoginScene>,
     names: Option<(CircuitNames, mpsc::Receiver<(Uuid, UserName)>)>,
+    world_map: Option<WorldMap>,
     throttles: Option<Arc<ThrottleBoard>>,
     /// A viewer already seated, so the first reliable send can be its chat.
     #[cfg(test)]
@@ -4694,6 +4777,7 @@ async fn serve_socket(
             chat: None,
             login_scene: None,
             names: None,
+            world_map: None,
             throttles: None,
             #[cfg(test)]
             seated: None,
@@ -4758,6 +4842,9 @@ async fn serve_socket_reporting(
         }
         None => None,
     };
+    state.map_blocks = extra
+        .world_map
+        .map(|world| CircuitWorldMap::new(world, expect.agent_id));
     let mut hop_rx = state.hop_rx.take();
     let entity_wake = state.feed.as_ref().map(|feed| Arc::clone(&feed.wake));
     state.pending_chat = extra.chat;
@@ -5302,6 +5389,7 @@ impl SeatedSend {
                     chat: None,
                     login_scene: None,
                     names: None,
+                    world_map: None,
                     throttles: None,
                     seated: Some(SeatedViewer { peer, seat }),
                 },

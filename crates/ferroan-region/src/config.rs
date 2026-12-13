@@ -139,6 +139,18 @@ pub struct RegionConfig {
     /// Remote user aliases. Disabled unless `[Modules] UserAliasServices` is
     /// `RemoteUserAliasServicesConnector` and `[UserAliasService]` is present.
     pub alias: crate::alias::AliasClient,
+    /// The region's experience connector, as the shipped includes select it:
+    /// `Grid.ini` 29 and `GridHypergrid.ini` 35 load the remote connector a
+    /// grid region uses, `Standalone.ini` 26 and 134–135 the local connector
+    /// and its in-process MySQL service a standalone region uses. The field
+    /// starts [`ExperienceClient::off`](crate::experience::ExperienceClient::off);
+    /// [`resolve_experience`](Self::resolve_experience) opens it during
+    /// startup, before the terrain loads, and the opened client is held here
+    /// for the caps module Q643 ports: a selected remote connector that
+    /// cannot name its service stops startup, as the pin's constructor
+    /// throws, and a local load that fails logs and leaves the connector off,
+    /// as the pin's `Initialise` returns.
+    pub experience: crate::experience::ExperienceClient,
     pub control_plane: ControlPlaneAccess,
     pub estate_owner: Uuid,
     /// `IgnoreEstateMinorAccessControl` under `[EstateManagement]`, as
@@ -361,6 +373,17 @@ impl RegionConfig {
 
     pub async fn resolve_control_plane(&mut self) -> Result<(), RegionConfigError> {
         self.control_plane.resolve().await?;
+        Ok(())
+    }
+
+    /// The startup open of the experience connector
+    /// ([`ExperienceClient::open`](crate::experience::ExperienceClient::open)):
+    /// the `[Modules]` gates are read and the local connector's in-process
+    /// MySQL service loads where the config selects it. A remote gate that
+    /// cannot name its service is an error and stops startup; a local load
+    /// that fails leaves the connector off, as the pin's module system does.
+    pub async fn resolve_experience(&mut self) -> Result<(), RegionConfigError> {
+        self.experience = crate::experience::ExperienceClient::open(&self.server).await?;
         Ok(())
     }
 
@@ -611,6 +634,7 @@ impl RegionConfig {
             user_account_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
             alias: crate::alias::AliasClient::from_config(server)?,
+            experience: crate::experience::ExperienceClient::off(),
             grid_home,
             estate_store: estate_connection(server),
             estate_kind: estate_provider(server),
