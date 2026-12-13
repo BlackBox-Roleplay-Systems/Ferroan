@@ -939,6 +939,87 @@ fn an_animation_start_offers_the_viewers_the_animations_word() {
     );
 }
 
+/// The wire half of a stop that lands on the last animation (Q477): the
+/// pin's `RemoveAnimation` empties the dictionaries and leaves them
+/// non-null (`SceneObjectPart.cs` 6042-6076), so `ScheduleUpdate` still
+/// schedules — it strips the animations bit only for a null collection
+/// (3471-3482) — and the dequeue still reads the emptied collection: the
+/// word stays the animations-only word, the reservation count is 0 rather
+/// than None, and on a root with the mesh-flags entry the emptied list
+/// itself rides the word (`LLClientView.cs` 5196-5203, 5698-5700, where
+/// `GetAnimations` answers 0 for the empty dictionary, 6096-6115). A
+/// handler that offered nothing after the stop, or a dequeue that treated
+/// the emptied collection as no collection, fails here. The region drain's
+/// `the_emptied_collection_still_charges_the_reservation_and_sends_the_zero_count_packet`
+/// takes this exact payload to the wire.
+#[test]
+fn stopping_the_last_animation_offers_the_word_with_the_emptied_collection() {
+    let live = Uuid::from_u128(OBJ_INV_PART_UUID);
+    let mut part = obj_part(
+        live,
+        1,
+        obj_inventory_items(),
+        Some(vec![crate::ObjectAnimation {
+            id: Uuid::from_u128(OBJ_WALK_ASSET),
+            name: "Q477Walk".to_owned(),
+            sequence: 1,
+        }]),
+    );
+    // A root with the mesh-flags entry, the shape the stored-arrival
+    // fixture carries, so the dequeue's packet gate reads the collection.
+    part.shape.extra_params = vec![1, 0x70, 0, 4, 0, 0, 0, 1, 0, 0, 0];
+    let frame = obj_frame(vec![part]);
+    let feed = obj_viewer(&frame, Uuid::from_u128(OBJ_AGENT));
+    // Whatever the arrival queued drains first, so the stop's word is the
+    // only update the feed holds afterwards.
+    while feed.take_update().is_some() {}
+    let answer = call(
+        &frame,
+        text_call(
+            SCENE_STOP_OBJECT_ANIMATION,
+            SceneOwner::Part(live),
+            "Q477Walk",
+        ),
+    );
+    assert!(matches!(answer, SceneAnswer::Value(SceneValue::Void)));
+    assert!(
+        read_names(&frame, live).is_empty(),
+        "the stop left the entry playing"
+    );
+    // The dequeue with the viewer's animation support on: the reservation
+    // reads the emptied collection as a zero count, and the mesh-flags
+    // entry lets the emptied list ride the word.
+    let Some(ViewerUpdate::Full {
+        queued,
+        part: offered,
+        animations,
+        animation_count,
+        ..
+    }) = feed.take_update_for_viewer(true, false)
+    else {
+        panic!("the stop offered no update to the viewer");
+    };
+    assert_eq!(offered.uuid, live, "the stop offered another part");
+    assert_eq!(
+        queued.flags, ANIMATIONS,
+        "the stop's word is not the animations-only word"
+    );
+    assert_eq!(
+        animation_count,
+        Some(0),
+        "the dequeue did not read the emptied collection as a zero count"
+    );
+    assert_eq!(
+        animations.as_deref(),
+        Some(&[][..]),
+        "the emptied collection did not ride the word on a mesh-flags root"
+    );
+    assert!(
+        !feed.has_updates(),
+        "the stop offered the viewer more than the one word"
+    );
+}
+
 /// The refusals' nothing: a start whose name the inventory does not resolve
 /// and a stop of a name not playing offer no update at all — the pin's
 /// `AddAnimation` and `RemoveAnimation` answer false without scheduling, so
