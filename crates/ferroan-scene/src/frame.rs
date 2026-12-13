@@ -1549,10 +1549,14 @@ pub(crate) struct PartMaterialsState {
 /// One part's flag state as the recording's flags lines carry it (Q531):
 /// the physics, phantom and volume-detect bits the pin's
 /// `SceneObjectGroup.UsesPhysics`, `IsPhantom` and `IsVolumeDetect` read
-/// (`SceneObjectGroup.cs` 498-535), the volume-detect bit through the
-/// part's own field or its flag bit, as `volume_on` reads them. Tests only:
-/// the osVolumeDetect replay reads the part's state back through the frame
-/// after the write the script made landed.
+/// (`SceneObjectGroup.cs` 498-535). The volume-detect field carries the
+/// pin's `JointLP2P` mask bit alone — `IsVolumeDetect` delegates to the
+/// part's `VolumeDetectActive`, which masks the flags and reads the bit
+/// only (`SceneObjectPart.cs` 310-317) — the same bit the
+/// `Request::PartFlagRead` arm answers, not the loose `volume_on`
+/// field-or-bit predicate beside it. Tests only: the osVolumeDetect
+/// replay reads the part's state back through the frame after the write
+/// the script made landed.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PartFlagState {
