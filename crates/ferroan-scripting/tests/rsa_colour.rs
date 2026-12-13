@@ -300,7 +300,15 @@ fn the_recording_covers_every_name_of_the_row() {
 /// `sign_lone_surrogate` pins the same three bytes on the hashing side, and
 /// the letter behind the pair pins that the join consumes exactly the pair's
 /// six bytes and not the run's end. The bytes are the probe's: `f0908880`
-/// for the pair, `efbfbd` for the lone, over the recording's own key.
+/// for the pair, `efbfbd` for the lone, over the recording's own key. The
+/// last line is the join's lowest-low boundary: DC00 (56320) behind the same
+/// high, which the guard's `next >= 0xDC00` admits and the pin's encoder
+/// answers with U+10000's four bytes - measured by `.scratch/dc00probe`, log
+/// `.scratch/logs/q344-dc00probe.log`, on .NET 10.0.15 x64, its DE00
+/// reference and two lone controls reproducing the answers above. No recorded
+/// case carries the boundary, so this in-test source is the only thing
+/// pinning the C++ mapper's low bound: a mutant tightening it would answer
+/// two U+FFFD for U+10000 and nothing else in the tree would notice.
 #[test]
 fn a_said_surrogate_pair_records_the_joined_bytes() {
     let source = br#"default
@@ -310,6 +318,7 @@ fn a_said_surrogate_pair_records_the_joined_bytes() {
         llSay(0, iwInt2Char(55296));
         llSay(0, iwInt2Char(55296) + iwInt2Char(56832));
         llSay(0, iwInt2Char(55296) + iwInt2Char(56832) + "x");
+        llSay(0, iwInt2Char(55296) + iwInt2Char(56320));
     }
 }
 "#;
@@ -327,9 +336,11 @@ fn a_said_surrogate_pair_records_the_joined_bytes() {
             (0, vec![0xEF, 0xBF, 0xBD]),
             (0, vec![0xF0, 0x90, 0x88, 0x80]),
             (0, vec![0xF0, 0x90, 0x88, 0x80, b'x']),
+            (0, vec![0xF0, 0x90, 0x80, 0x80]),
         ],
         "the said bytes are not the pin's encoder's: the lone unit as U+FFFD, \
-         the pair joined to U+10200, the pair plus a letter"
+         the pair joined to U+10200, the pair plus a letter, the lowest low \
+         joined to U+10000"
     );
     worker.stop().unwrap();
 }
@@ -342,7 +353,12 @@ fn a_said_surrogate_pair_records_the_joined_bytes() {
 /// U+FFFD, the byte the pin writes". The pair prints joined as U+10200, the
 /// code point the pin's encoder produces from the same six WTF-8 bytes;
 /// without the join both lines would read U+FFFD twice over and this test
-/// is red. The scheduled environment is an SLua one, so the name goes
+/// is red. The last line is the join's lowest-low boundary, DC00 (56320)
+/// behind the same high: the guard's `next >= 0xDC00` admits it and the pin
+/// answers U+10000's four bytes for it, measured by `.scratch/dc00probe`
+/// (log `.scratch/logs/q344-dc00probe.log`, .NET 10.0.15 x64). No recorded
+/// case carries the boundary, so the print record's low bound is pinned here
+/// alone. The scheduled environment is an SLua one, so the name goes
 /// through the `iw` table the way `register_iw` installs it, not through
 /// the bare global the patched LSL compiler maps, and Luau concatenates
 /// with `..` where LSL's `+` does.
@@ -350,6 +366,7 @@ fn a_said_surrogate_pair_records_the_joined_bytes() {
 fn a_printed_surrogate_pair_records_the_joined_bytes() {
     let source = br#"print(iw.iwInt2Char(55296))
 print(iw.iwInt2Char(55296) .. iw.iwInt2Char(56832))
+print(iw.iwInt2Char(55296) .. iw.iwInt2Char(56320))
 "#;
     let mut worker = ScriptThread::start().unwrap();
     let run = worker.run_quanta(source, 0.001, 1.0).unwrap();
@@ -360,7 +377,7 @@ print(iw.iwInt2Char(55296) .. iw.iwInt2Char(56832))
     );
     assert_eq!(
         run.printed.lines().collect::<Vec<_>>(),
-        ["\u{FFFD}", "\u{10200}"],
+        ["\u{FFFD}", "\u{10200}", "\u{10000}"],
         "printed: {:?}",
         run.printed
     );

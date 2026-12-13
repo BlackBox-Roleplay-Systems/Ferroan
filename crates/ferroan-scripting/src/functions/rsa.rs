@@ -1740,7 +1740,9 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
             [b'x', 0xEF, 0xBF, 0xBD].as_slice()
         );
         // Two units in a row, neither of them a pair: a high followed by
-        // another high, each alone, maps to two replacements. The joined
+        // another high, each alone, maps to two replacements. (This case's
+        // pre-join form was a high over DC00; the join now answers that as a
+        // pair, so the pair test's boundary case holds it.) The joined
         // shape - a high whose next three bytes are a well-formed low - is
         // the pair case, and `a_surrogate_pair_hashes_the_joined_bytes_the_pin_writes`
         // holds it.
@@ -1786,7 +1788,10 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
     /// on .NET 10.0.15 over the recording's key under both of its PEM
     /// encodings, with the recording's `sign_lone_surrogate` answer as the
     /// probe's self-check - and `sign_surrogate_pair` in the recording pins
-    /// the pair end to end.
+    /// the pair end to end. The join's lowest-low boundary, the same high
+    /// over DC00, is a second measured shape the recording does not carry:
+    /// `.scratch/dc00probe`, log `.scratch/logs/q344-dc00probe.log`, and the
+    /// case below pins the guard's low bound on this side.
     #[test]
     fn a_surrogate_pair_hashes_the_joined_bytes_the_pin_writes() {
         // The engine's bytes of `iwInt2Char(55296) + iwInt2Char(56832)`:
@@ -1803,6 +1808,20 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
         assert_eq!(
             &*pin_data_bytes(&pair_text),
             [0xF0, 0x90, 0x88, 0x80, b'x'].as_slice()
+        );
+        // The join's lowest low: DC00 immediately behind the same high is the
+        // guard's boundary - `next >= 0xDC00` admits it and the pin's encoder
+        // answers U+10000's four bytes for it. Measured, not recalled:
+        // `.scratch/dc00probe`, log `.scratch/logs/q344-dc00probe.log`, on
+        // .NET 10.0.15 x64, whose DE00 reference and two lone controls
+        // reproduce the probe's earlier answers. No recorded case carries the
+        // boundary - the recording's pair is DE00 - so without this line a
+        // mutant tightening the guard's low bound would answer two U+FFFD for
+        // U+10000 with every test in the tree green.
+        let lowest = [0xED, 0xA0, 0x80, 0xED, 0xB0, 0x80];
+        assert_eq!(
+            &*pin_data_bytes(&lowest),
+            [0xF0, 0x90, 0x80, 0x80].as_slice()
         );
         // Two highs: the second unit is not a low, so neither joins and each
         // maps alone, as the lone-unit test's two-units case holds.
