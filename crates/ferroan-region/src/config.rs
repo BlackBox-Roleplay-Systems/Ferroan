@@ -2294,6 +2294,34 @@ mod tests {
         const { assert!(!<AlertMessage as Msg>::ZEROCODED) };
     }
 
+    /// The fixture's `=== economy` block carries exactly this many cases, and
+    /// `recorded_economy_cases` below counts them from the fixture text under
+    /// a scan that shares nothing with the case parser's own reading except
+    /// the block's two boundary rules — the shape `recorded_answered_cases`
+    /// carries in `tests/currency_endpoints.rs`: the literal anchors the
+    /// scan, so a block that grows past the parser's reach, or a parser that
+    /// stops early, reddens the count instead of passing unseen.
+    const RECORDED_ECONOMY_CASES: usize = 11;
+
+    fn recorded_economy_cases(fixture: &str) -> usize {
+        let mut count = 0;
+        let mut in_block = false;
+        for line in fixture.lines() {
+            if line == "=== economy" {
+                in_block = true;
+                continue;
+            }
+            if line.starts_with("=== ") {
+                in_block = false;
+                continue;
+            }
+            if in_block && line.starts_with("case ") {
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// Q709's review fix: the economy URL behind the `currency-base-uri`
     /// guard is read from the region's own ini — `economy` in `[Economy]`,
     /// then in `[GridInfo]`, the later section overwriting
@@ -2348,10 +2376,15 @@ mod tests {
         if !name.is_empty() {
             cases.push((name, section, verdict));
         }
-        assert!(
-            cases.len() >= 11,
-            "the fixture's economy block holds {} cases",
-            cases.len()
+        let recorded = recorded_economy_cases(table);
+        assert_eq!(
+            recorded, RECORDED_ECONOMY_CASES,
+            "the fixture's economy block holds {recorded} cases under the independent scan"
+        );
+        let got = cases.len();
+        assert_eq!(
+            got, recorded,
+            "the case parser read {got} of the {recorded} cases the fixture's economy block holds"
         );
 
         for (case, ini, expected) in &cases {
