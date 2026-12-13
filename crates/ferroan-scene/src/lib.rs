@@ -132,6 +132,7 @@ pub mod prioritizer;
 mod raw32;
 pub mod region_info;
 mod region_start;
+pub mod remote_data;
 mod rez;
 mod row_cell;
 mod script_clock;
@@ -197,7 +198,9 @@ pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings, RegionInf
 // the engine stays linked through the scene alone (P4.17, D123). The frame's
 // rez path carries the routing types too: the script-start refusal names the
 // owning object and reads the region's engine layout (D125, Q294).
-pub use ferroan_scripting::{EngineLayout, HostSay, RegionNote, RegionSink, RezRouting};
+pub use ferroan_scripting::{
+    EngineLayout, HostSay, RegionNote, RegionSink, RemoteDataPost, RezRouting,
+};
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
