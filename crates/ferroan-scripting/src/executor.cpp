@@ -297,6 +297,29 @@ void populate_hashes(IEnvironment &, lua_State *);
 
 } // namespace
 
+// The process-wide limit reporter (ferroan_executor.h). Rust installs it
+// before the first call that runs a script; the shim calls it on the thread
+// that runs the script when a native bound inside the shim refuses. The
+// atomic makes the store and the load defined even if the two ever overlap.
+static std::atomic<FerroanLimitReport> g_limit_report{nullptr};
+
+extern "C" void ferroan_executor_set_limit_report(FerroanLimitReport report) {
+    g_limit_report.store(report);
+}
+
+namespace {
+
+// Report one native bound refusal. A hit before the reporter is installed is
+// not reported; every Rust wrapper installs it before its first shim call.
+void report_native_limit(uint64_t configured, uint64_t observed) {
+    FerroanLimitReport report = g_limit_report.load();
+    if (report != nullptr) {
+        report(configured, observed);
+    }
+}
+
+} // namespace
+
 extern "C" FerroanExecutor *ferroan_executor_open(void) {
     try {
         // Default becomes Threaded when that flag is on, and Threaded starts
@@ -4538,9 +4561,1182 @@ void populate_listsearch(IEnvironment &environment, lua_State *L) {
     register_listsearch(L, "llcompat");
 }
 
+// ── P4.F2.4b (Q358): list statistics and randomize ────────────────────────
+// The bodies follow Phlox's LSLSystemAPI.cs at the OpenSim-Tranquillity pin
+// in REFERENCES.md (7dbaf74dd6d4c520d31875b7e37a31fade29323a):
+// llListStatistics at 16401-16437 and llListRandomize at 16189-16208, with
+// the operation constants from DefaultConstants.cs 577-587 and the copies at
+// LSLSystemAPI.cs 16391-16393. The C# sources are not copied.
+//
+// A list is read the way the engine's own list functions read one (lll.cpp):
+// a table whose array part holds the elements. lua_objlen is the public form
+// of the luaH_getn that GetListLength uses (lapi.cpp 626-640), and
+// lua_rawgeti/lua_rawseti move array elements without touching the rest of
+// the table. Nothing here starts a thread, keeps a handle, or reads anything
+// outside the script's own data; the randomize stream is Q340's thread-local
+// splitmix64, and the row compares the type and the length, not the
+// permutation, so the stream is Ferroan's own and not Phlox's Random.
+//
+// The statistics arithmetic stays in double and casts to float once at the
+// push, as the C# method does, and the sums run over the sorted list in the
+// order .NET's Sum walks it. The shim compiles with -ffp-contract=off
+// (build.rs), so no platform fuses a multiply into the variance add and
+// moves the last bit away from the pin's.
+
+// The LIST_STAT operations, as DefaultConstants.cs 577-587 numbers them.
+// LIST_STAT_HARMONIC_MEAN is 100, not 10. The engine's builtins text carries
+// no name for it, so the recording spells the value and the comment there
+// names the constant (docs/found/Q358.md).
+constexpr int kListStatRange = 0;
+constexpr int kListStatMin = 1;
+constexpr int kListStatMax = 2;
+constexpr int kListStatMean = 3;
+constexpr int kListStatMedian = 4;
+constexpr int kListStatStdDev = 5;
+constexpr int kListStatSum = 6;
+constexpr int kListStatSumSquares = 7;
+constexpr int kListStatNumCount = 8;
+constexpr int kListStatGeometricMean = 9;
+constexpr int kListStatHarmonicMean = 100;
+
+bool is_stat_space(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+}
+
+// Case-insensitive compare of the whole remaining text against a lowercase
+// word, for the NaN and Infinity forms Convert accepts. The length is the
+// element's own, and an embedded NUL makes the text longer than the word:
+// comparing past the word's terminator would read the literal's neighbours
+// in the object file, and .NET rejects "nan\0", "NaN\0", "NaN\0\0" and
+// "infinity\0" anyway (the probe in docs/found/Q358.md), so a length that
+// is not the word's rejects and neither index can leave the literal.
+bool stat_word(const char *text, size_t len, const char *word) {
+    size_t word_len = strlen(word);
+    if (len != word_len) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        char c = text[i];
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+        if (c != word[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_stat_digit(char c) { return c >= '0' && c <= '9'; }
+
+// The exact decimal-to-double conversion (Q358). .NET's Convert.ToDouble
+// rounds the full digit string: the 2026-12-08 probe in docs/found/Q358.md
+// records the pin resolving midpoints that differ in the twentieth
+// significant digit, and agreeing with a correctly rounded parser on every
+// one of the 142 probed cases. The code this replaced accumulated the
+// mantissa in a double and multiplied by std::pow, which is inexact ("2.9"
+// became 29 * 0.1 = 2.9000000000000004), loses subnormals ("5e-324" became
+// 5 * 0 = 0) and turns a zero mantissa with an overflowing exponent into
+// NaN ("0e999999" became 0 * infinity). The conversion here is exact: the
+// digits accumulate into a base-2^32 big integer, two magnitude
+// short-circuits (past 10^309 is infinity, below 10^-325 is zero, each with
+// a factor of five of margin) bound the value's work, and the round-half-even
+// decision, the subnormals and the overflow are exact integer comparisons.
+// The accumulation is quadratic in the digit count, so the count itself is
+// bounded before any of it runs: parse_stat_double refuses an element past
+// kStatDigitBudget digits and reports it on script.stat-digits.
+namespace stat_exact {
+
+struct bigint {
+    // Little-endian base 2^32. Zero is the empty vector; every producer
+    // trims the top zero limb, so cmp and bitlen see normalized values.
+    std::vector<uint32_t> d;
+
+    bool is_zero() const { return d.empty(); }
+    void trim() {
+        while (!d.empty() && d.back() == 0) {
+            d.pop_back();
+        }
+    }
+};
+
+size_t bitlen(const bigint &a) {
+    if (a.d.empty()) {
+        return 0;
+    }
+    uint32_t top = a.d.back();
+    size_t bits = 0;
+    while (top != 0) {
+        top >>= 1;
+        bits += 1;
+    }
+    return (a.d.size() - 1) * 32 + bits;
+}
+
+// Both operands must be trimmed: the limb counts then decide, and the top
+// limbs differ as soon as the sizes match.
+int cmp(const bigint &a, const bigint &b) {
+    if (a.d.size() != b.d.size()) {
+        return a.d.size() < b.d.size() ? -1 : 1;
+    }
+    for (size_t i = a.d.size(); i-- > 0;) {
+        if (a.d[i] != b.d[i]) {
+            return a.d[i] < b.d[i] ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+// a = a * m + add with m and add below 2^32: a limb product plus the carry
+// is at most (2^32 - 1)^2 + 2^32 - 1 + 2^32 - 1 < 2^64, so uint64_t holds
+// every step.
+void mul_add(bigint &a, uint64_t m, uint64_t add) {
+    uint64_t carry = add;
+    for (uint32_t &limb : a.d) {
+        uint64_t cur = static_cast<uint64_t>(limb) * m + carry;
+        limb = static_cast<uint32_t>(cur);
+        carry = cur >> 32;
+    }
+    while (carry != 0) {
+        a.d.push_back(static_cast<uint32_t>(carry));
+        carry >>= 32;
+    }
+}
+
+bigint shl_copy(const bigint &a, size_t bits) {
+    bigint r;
+    if (a.is_zero()) {
+        return r;
+    }
+    if (bits == 0) {
+        r.d = a.d;
+        return r;
+    }
+    size_t words = bits / 32;
+    size_t rem = bits % 32;
+    // The bit shift can push one carry limb past the word shift, so the
+    // buffer carries room for it and trim takes it back off when zero.
+    r.d.assign(a.d.size() + words + (rem != 0 ? 1 : 0), 0u);
+    if (rem == 0) {
+        for (size_t i = 0; i < a.d.size(); i++) {
+            r.d[i + words] = a.d[i];
+        }
+    } else {
+        uint32_t carry = 0;
+        for (size_t i = 0; i < a.d.size(); i++) {
+            uint32_t cur = (a.d[i] << rem) | carry;
+            carry = a.d[i] >> (32 - rem);
+            r.d[i + words] = cur;
+        }
+        r.d[a.d.size() + words] = carry;
+    }
+    r.trim();
+    return r;
+}
+
+bigint shr_copy(const bigint &a, size_t bits) {
+    bigint r;
+    size_t words = bits / 32;
+    size_t rem = bits % 32;
+    if (words >= a.d.size()) {
+        return r;
+    }
+    r.d.assign(a.d.begin() + static_cast<ptrdiff_t>(words), a.d.end());
+    if (rem != 0) {
+        uint32_t carry = 0;
+        for (size_t i = r.d.size(); i-- > 0;) {
+            uint32_t cur = (r.d[i] >> rem) | carry;
+            carry = r.d[i] << (32 - rem);
+            r.d[i] = cur;
+        }
+    }
+    r.trim();
+    return r;
+}
+
+// a -= b; the callers only subtract a value they compared as not bigger.
+void sub_assign(bigint &a, const bigint &b) {
+    int64_t borrow = 0;
+    for (size_t i = 0; i < a.d.size(); i++) {
+        int64_t b_limb = (i < b.d.size()) ? static_cast<int64_t>(b.d[i]) : 0;
+        int64_t cur = static_cast<int64_t>(a.d[i]) - b_limb - borrow;
+        if (cur < 0) {
+            cur += int64_t(1) << 32;
+            borrow = 1;
+        } else {
+            borrow = 0;
+        }
+        a.d[i] = static_cast<uint32_t>(cur);
+    }
+    a.trim();
+}
+
+void set_bit(bigint &a, size_t pos) {
+    if (a.d.size() <= pos / 32) {
+        a.d.resize(pos / 32 + 1, 0u);
+    }
+    a.d[pos / 32] |= uint32_t(1) << (pos % 32);
+}
+
+bool bit_at(const bigint &a, size_t pos) {
+    if (pos / 32 >= a.d.size()) {
+        return false;
+    }
+    return ((a.d[pos / 32] >> (pos % 32)) & 1u) != 0;
+}
+
+// Whether any bit of a below position pos is set (the rounding's sticky).
+bool any_below(const bigint &a, size_t pos) {
+    size_t word = pos / 32;
+    size_t rem = pos % 32;
+    for (size_t i = 0; i < word && i < a.d.size(); i++) {
+        if (a.d[i] != 0) {
+            return true;
+        }
+    }
+    if (word < a.d.size()) {
+        uint32_t mask = (rem == 0) ? 0u : static_cast<uint32_t>((uint64_t(1) << rem) - 1);
+        if ((a.d[word] & mask) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The value of a bigint of at most 64 bits; every caller here scales the
+// value to 53 or 54 bits before dividing, so the quotient fits.
+uint64_t to_u64(const bigint &a) {
+    uint64_t v = 0;
+    for (size_t i = a.d.size(); i-- > 0;) {
+        v = (v << 32) | a.d[i];
+    }
+    return v;
+}
+
+bigint pow10(size_t n) {
+    bigint r;
+    r.d.push_back(1u);
+    while (n >= 9) {
+        mul_add(r, 1000000000u, 0u);
+        n -= 9;
+    }
+    for (size_t i = 0; i < n; i++) {
+        mul_add(r, 10u, 0u);
+    }
+    return r;
+}
+
+// (q, r) with n = q * dv + r and 0 <= r < dv; dv is positive. The callers
+// scale the value to 53 bits first, so the quotient has at most 54 bits and
+// the loop runs at most 54 times, each step one shift and compare of the
+// divisor; the operand sizes never enter the loop count.
+void divmod(const bigint &n, const bigint &dv, bigint &q, bigint &r) {
+    int hi = static_cast<int>(bitlen(n)) - static_cast<int>(bitlen(dv));
+    if (hi < 0) {
+        q.d.clear();
+        r = n;
+        return;
+    }
+    q.d.assign(static_cast<size_t>(hi) / 32 + 1, 0u);
+    r = n;
+    for (int i = hi; i >= 0; i--) {
+        bigint term = shl_copy(dv, static_cast<size_t>(i));
+        if (cmp(term, r) <= 0) {
+            sub_assign(r, term);
+            set_bit(q, static_cast<size_t>(i));
+        }
+    }
+    q.trim();
+}
+
+// The correctly rounded bits of negative * m * 10^scale, m nonzero and
+// trimmed of trailing zero digits. The magnitude short-circuits have run,
+// so a nonnegative scale implies at most 309 mantissa digits and a product
+// below 10^310.
+uint64_t to_bits(const bigint &m, int64_t scale, bool negative) {
+    const uint64_t sign_bit = negative ? (uint64_t(1) << 63) : 0;
+    const uint64_t inf_bits = sign_bit | (uint64_t(0x7FF) << 52);
+    if (scale >= 0) {
+        bigint p = m;
+        for (int64_t i = 0; i < scale; i++) {
+            mul_add(p, 10u, 0u);
+        }
+        int64_t e = static_cast<int64_t>(bitlen(p)) - 1;
+        if (e >= 1024) {
+            return inf_bits;
+        }
+        int64_t shift = e - 52;
+        uint64_t s;
+        if (shift >= 0) {
+            bigint q = shr_copy(p, static_cast<size_t>(shift));
+            uint64_t qv = to_u64(q);
+            bool up = false;
+            if (shift > 0) {
+                // R vs half: the bit at shift-1 is the rounding bit, any
+                // bit below it is the sticky, and the tie breaks to even.
+                bool half_bit = bit_at(p, static_cast<size_t>(shift - 1));
+                bool sticky = any_below(p, static_cast<size_t>(shift - 1));
+                up = half_bit && (sticky || (qv & 1u) != 0);
+            }
+            s = qv + (up ? 1 : 0);
+        } else {
+            // The value is an integer below 2^53: exact, no rounding.
+            bigint q = shl_copy(p, static_cast<size_t>(-shift));
+            s = to_u64(q);
+        }
+        if (s == (uint64_t(1) << 53)) {
+            s >>= 1;
+            e += 1;
+        }
+        if (e >= 1024) {
+            return inf_bits;
+        }
+        return sign_bit | (static_cast<uint64_t>(e + 1023) << 52) | (s - (uint64_t(1) << 52));
+    }
+    int64_t d = -scale;
+    bigint b = pow10(static_cast<size_t>(d));
+    // e = floor(log2(m / b)). The bit lengths put e within one of
+    // bitlen(m) - bitlen(b) - 1 (log2(m) and log2(b) each live in a
+    // one-bit window), and the exact comparisons correct it; m / b is
+    // compared against 2^t by shifting whichever side is an integer.
+    int64_t e = static_cast<int64_t>(bitlen(m)) - static_cast<int64_t>(bitlen(b)) - 1;
+    auto cmp_v_pow2 = [&](int64_t t) -> int {
+        if (t >= 0) {
+            return cmp(m, shl_copy(b, static_cast<size_t>(t)));
+        }
+        return cmp(shl_copy(m, static_cast<size_t>(-t)), b);
+    };
+    while (cmp_v_pow2(e) < 0) {
+        e -= 1;
+    }
+    while (cmp_v_pow2(e + 1) >= 0) {
+        e += 1;
+    }
+    if (e >= 1024) {
+        return inf_bits;
+    }
+    if (e <= -1023) {
+        // Subnormal or zero: the fixed scale 2^1074, the same rounding on
+        // the exact remainder. A mantissa that rounds to 2^52 units is the
+        // smallest normal; one that rounds to zero keeps the sign.
+        bigint n = shl_copy(m, 1074);
+        bigint q, r;
+        divmod(n, b, q, r);
+        uint64_t qv = to_u64(q);
+        int c = cmp(shl_copy(r, 1), b);
+        bool up = c > 0 || (c == 0 && (qv & 1u) != 0);
+        uint64_t s = qv + (up ? 1 : 0);
+        if (s == 0) {
+            return sign_bit;
+        }
+        if (s < (uint64_t(1) << 52)) {
+            return sign_bit | s;
+        }
+        return sign_bit | (uint64_t(1) << 52);
+    }
+    int64_t k = 52 - e;
+    bigint n, dv;
+    if (k >= 0) {
+        n = shl_copy(m, static_cast<size_t>(k));
+        dv = b;
+    } else {
+        n = m;
+        dv = shl_copy(b, static_cast<size_t>(-k));
+    }
+    bigint q, r;
+    divmod(n, dv, q, r);
+    uint64_t qv = to_u64(q);
+    int c = cmp(shl_copy(r, 1), dv);
+    bool up = c > 0 || (c == 0 && (qv & 1u) != 0);
+    uint64_t s = qv + (up ? 1 : 0);
+    if (s == (uint64_t(1) << 53)) {
+        s >>= 1;
+        e += 1;
+    }
+    if (e >= 1024) {
+        return inf_bits;
+    }
+    return sign_bit | (static_cast<uint64_t>(e + 1023) << 52) | (s - (uint64_t(1) << 52));
+}
+
+double bits_to_double(uint64_t bits) {
+    double v;
+    std::memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+}  // namespace stat_exact
+
+// The digit budget of one string element (script.stat-digits,
+// docs/LIMITS.md). The exact conversion is quadratic in the digit count, so
+// the count is bounded before the work starts: an element that would collect
+// more digits than this is refused and reported, not converted. The number is
+// Ferroan's own and not a compiler limit: the SLua engine's compiler carries
+// no string-literal refusal (its 4,096 is ConstantFolding.cpp's
+// kConstantFoldStringLimit, which skips folding a concatenation past it and
+// refuses nothing), so a source literal past the budget reaches this refusal
+// and script.chunk-bytes is the bound on a literal's length.
+// `yengine.string-chars` is the YEngine token stream's (tokenize.rs), a
+// different compiler and not the path this function runs under.
+constexpr size_t kStatDigitBudget = 4096;
+
+// Convert.ToDouble of one string element. The grammar is the .NET 10 probe
+// under the culture the oracle harness runs, recorded in docs/found/Q358.md:
+// surrounding ASCII whitespace is trimmed — the pin's number path trims the
+// same U+0009-U+000D and U+0020 set, and only its keyword path trims Unicode
+// whitespace through Trim(), so the closeness question 5 of the plan leaves
+// open is keyword-only — an optional sign, then
+// NaN or Infinity case-insensitively, or a decimal number in which a comma
+// may follow a digit in the integer part — .NET accepted "1,000", "1,2,3",
+// "1,,2", "1," and "3," and refused ",5", "1a000", "1 000", "1,2.3,4",
+// "1..2", "1e" and "1.5e3.5". After a number, whitespace and then NUL bytes,
+// in that order, is the whole remainder: the probe's "3\0" and "3 \0" are the
+// number, its "3\0x" and "0x10\0" are not, and a whitespace after a NUL
+// throws — "3\0 ", "3\0\t", "3 \0 ", " 3\0 " and "3\0\0 " are all refused,
+// because the pin consumes the trailing whitespace and then requires
+// everything left to be NUL, never the other way round. The keyword path
+// above refuses every NUL form the probe lists. A string that
+// does not parse returns false, and the caller drops it the way the pin's
+// catch drops it — which is also what an element past kStatDigitBudget
+// digits gets, after script.stat-digits reports it. The digit run accumulates
+// exactly into a big integer and the conversion rounds it the way the pin's
+// runtime rounds the full digit string (the stat_exact block above; the
+// 2026-12-08 probe in docs/found/Q358.md).
+bool parse_stat_double(const char *text, size_t len, double *out) {
+    size_t begin = 0;
+    while (begin < len && is_stat_space(text[begin])) {
+        begin += 1;
+    }
+    // No trailing trim here: the decimal path walks the string's own end and
+    // takes its trailing whitespace and NULs in that order (below), and the
+    // keyword path trims its own end, because the pin's Trim() runs before
+    // the word compare and not before the number.
+    const char *s = text + begin;
+    size_t n = len - begin;
+    if (n == 0) {
+        return false;
+    }
+    size_t p = 0;
+    bool negative = false;
+    if (s[p] == '+' || s[p] == '-') {
+        negative = s[p] == '-';
+        p += 1;
+    }
+    size_t kend = n;
+    while (kend > p && is_stat_space(s[kend - 1])) {
+        kend -= 1;
+    }
+    size_t rest = kend - p;
+    if (rest >= 3 && stat_word(s + p, rest, "nan")) {
+        *out = std::nan("");
+        return true;
+    }
+    if (rest >= 8 && stat_word(s + p, rest, "infinity")) {
+        *out = negative ? -INFINITY : INFINITY;
+        return true;
+    }
+    std::vector<char> digits;
+    bool saw_digit = false;
+    int64_t scale = 0;
+    // Digits past the budget: counted, never collected. The walk still runs
+    // to the end so the report can name the element's full digit count, and
+    // the refusal happens after the grammar checks below, so a string that
+    // would not parse anyway is refused without a report.
+    size_t past_budget = 0;
+    if (p < n && is_stat_digit(s[p])) {
+        while (p < n) {
+            if (is_stat_digit(s[p])) {
+                if (digits.size() < kStatDigitBudget) {
+                    digits.push_back(s[p]);
+                } else {
+                    past_budget += 1;
+                }
+                saw_digit = true;
+                p += 1;
+            } else if (s[p] == ',') {
+                // A comma after a digit: between digits, in a run, or last.
+                p += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    if (p < n && s[p] == '.') {
+        p += 1;
+        bool fraction_digit = false;
+        while (p < n && is_stat_digit(s[p])) {
+            if (digits.size() < kStatDigitBudget) {
+                digits.push_back(s[p]);
+            } else {
+                past_budget += 1;
+            }
+            scale -= 1;
+            saw_digit = true;
+            fraction_digit = true;
+            p += 1;
+        }
+        if (!fraction_digit && !saw_digit) {
+            // "." alone, and ".e5", are not numbers.
+            return false;
+        }
+    }
+    if (p < n && (s[p] == 'e' || s[p] == 'E')) {
+        p += 1;
+        int exponent_sign = 1;
+        if (p < n && (s[p] == '+' || s[p] == '-')) {
+            exponent_sign = s[p] == '-' ? -1 : 1;
+            p += 1;
+        }
+        if (p >= n || !is_stat_digit(s[p])) {
+            // "1e" and "1e+" are not numbers.
+            return false;
+        }
+        int exponent = 0;
+        while (p < n && is_stat_digit(s[p])) {
+            // Clamped: an exponent past the double range scales to the
+            // infinity or zero .NET gives, and the clamp keeps the count
+            // itself from overflowing.
+            if (exponent < 10000) {
+                exponent = exponent * 10 + (s[p] - '0');
+            }
+            p += 1;
+        }
+        scale += exponent_sign * exponent;
+    }
+    // The pin's trailing grammar: after the number, whitespace, then NUL
+    // bytes, in that order, and nothing else ("3\0" is 3, "3 \0" is 3,
+    // "3\0\0" is 3). A whitespace after a NUL is not ("3\0 " and "3 \0 "
+    // throw: the pin consumes the trailing whitespace, then requires
+    // everything left to be NUL). A digit after the run still fails the
+    // length check below ("1 000", "3\0x"), and a string without a digit
+    // was already refused by the saw_digit check.
+    while (p < n && is_stat_space(s[p])) {
+        p += 1;
+    }
+    while (p < n && s[p] == '\0') {
+        p += 1;
+    }
+    if (p != n || !saw_digit) {
+        // Trailing junk ("1 000", "1;000", "0x10") or no digit at all.
+        return false;
+    }
+    if (past_budget != 0) {
+        // The element's digit count crossed kStatDigitBudget, so the exact
+        // conversion's quadratic work would run on a script-built string.
+        // Refuse it here — before any bigint work — the way an unparsable
+        // string is refused, and report the hit (script.stat-digits). The
+        // observed value is the full digit count the element collected.
+        report_native_limit(kStatDigitBudget,
+                            static_cast<uint64_t>(kStatDigitBudget) +
+                                static_cast<uint64_t>(past_budget));
+        return false;
+    }
+    // The exact conversion. Leading zero digits do not change the value;
+    // trailing ones leave it to the exponent, and taking them off first
+    // keeps the mantissa (and the work) minimal. A mantissa of all zeros is
+    // plus or minus zero whatever the exponent does, which is where the old
+    // code turned "0e999999" into 0 * infinity = NaN.
+    size_t first = 0;
+    while (first < digits.size() && digits[first] == '0') {
+        first += 1;
+    }
+    if (first == digits.size()) {
+        *out = negative ? -0.0 : 0.0;
+        return true;
+    }
+    size_t last = digits.size();
+    while (last > first && digits[last - 1] == '0') {
+        last -= 1;
+    }
+    scale += static_cast<int64_t>(digits.size() - last);
+    size_t ndigits = last - first;
+    if (static_cast<int64_t>(ndigits) - 1 + scale >= 309) {
+        // At least 10^309: past the overflow midpoint (about 1.7977e308)
+        // with a factor of five to spare, so the pin's infinity is certain.
+        *out = negative ? -INFINITY : INFINITY;
+        return true;
+    }
+    if (static_cast<int64_t>(ndigits) + scale <= -325) {
+        // Below 10^-325, under the half-subnormal 2^-1075 (about 2.47e-324)
+        // with a factor of twenty to spare: the pin's zero is certain.
+        *out = negative ? -0.0 : 0.0;
+        return true;
+    }
+    stat_exact::bigint m;
+    static const uint64_t kPow9[10] = {1u,
+                                       10u,
+                                       100u,
+                                       1000u,
+                                       10000u,
+                                       100000u,
+                                       1000000u,
+                                       10000000u,
+                                       100000000u,
+                                       1000000000u};
+    for (size_t i = first; i < last;) {
+        size_t chunk = (last - i < 9) ? (last - i) : 9;
+        uint64_t v = 0;
+        for (size_t j = 0; j < chunk; j++) {
+            v = v * 10u + static_cast<uint64_t>(digits[i + j] - '0');
+        }
+        stat_exact::mul_add(m, kPow9[chunk], v);
+        i += chunk;
+    }
+    *out = stat_exact::bits_to_double(stat_exact::to_bits(m, scale, negative));
+    return true;
+}
+
+// The pin's sort order (LSLSystemAPI.cs 16408, nums.Sort()). List<double>.
+// Sort() reaches the runtime's own ArraySortHelper<double> with the default
+// comparer: SortUtils.MoveNansToFront swaps every NaN to the front — the
+// swaps also permute the numbers behind it — and IntroSort then runs over
+// the rest with the raw double comparisons, which hold no NaN there. The
+// order is deterministic, not left to an unstable sort: the 2- and
+// 3-element swap networks, the insertion sort to 16 elements, the
+// median-of-three partition and the heapsort fallback decide every
+// arrangement, so ["0","-0"] sorts as [+0,-0] and ["0","-0",-1] as
+// [-1,-0,+0]. -0.0 and +0.0 compare equal to the raw < and >, and the
+// algorithm's own moves, not a tie-break, order the two zeros — the review
+// of 2026-12-08 showed the old "-0 first" comparator and the "the six-digit
+// text cannot show it" claim both wrong: llAtan2 prints a zero's sign as
+// 3.141593 / -3.141593, and the recording anchors the orders with it.
+// This block ports the algorithm from
+// src/libraries/System.Private.CoreLib/src/System/Collections/Generic/
+// ArraySortHelper.cs at dotnet/runtime tag v10.0.14 (the file is identical
+// at v10.0.15 and on the release/10.0 branch; MIT, Copyright (c) .NET
+// Foundation and Contributors, licenses/dotnet-runtime-MIT.txt). The C#
+// source is not copied; the port was compared bit for bit against
+// List<double>.Sort() on the installed runtime over 3,025 lists of 0 to 40
+// doubles — NaN payloads, both zeros, both infinities and heavy duplicates
+// included — and docs/found/Q358.md carries the battery.
+namespace stat_sort {
+
+// Array.IntrosortSizeThreshold (Array.cs 25): a partition of 16 or fewer
+// elements takes the small-case networks and the insertion sort instead of
+// partitioning.
+constexpr size_t kThreshold = 16;
+
+// SwapIfGreater, the strict-greater swap the networks use. The region holds
+// no NaN after the pre-pass, so the raw > is the runtime's own comparison
+// (LessThan and GreaterThan, ArraySortHelper.cs 571-606).
+void swap_if_greater(double *nums, size_t i, size_t j) {
+    if (nums[i] > nums[j]) {
+        double t = nums[i];
+        nums[i] = nums[j];
+        nums[j] = t;
+    }
+}
+
+// SortUtils.MoveNansToFront (ArraySortHelper.cs 1111-1139), keys only:
+// each NaN swaps to the front in order and the swaps also permute the
+// numbers behind it; the count of NaNs returns. The port keeps the
+// permutations because the pin's order keeps them.
+size_t move_nans_to_front(double *nums, size_t len) {
+    size_t left = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (std::isnan(nums[i])) {
+            double t = nums[left];
+            nums[left] = nums[i];
+            nums[i] = t;
+            left += 1;
+        }
+    }
+    return left;
+}
+
+// InsertionSort (ArraySortHelper.cs 545-560): each element walks left while
+// it is strictly less than what it passes, the raw LessThan.
+void insertion_sort(double *nums, size_t len) {
+    for (size_t i = 0; i + 1 < len; i++) {
+        double t = nums[i + 1];
+        int64_t j = static_cast<int64_t>(i);
+        while (j >= 0 && t < nums[static_cast<size_t>(j)]) {
+            nums[static_cast<size_t>(j) + 1] = nums[static_cast<size_t>(j)];
+            j -= 1;
+        }
+        nums[static_cast<size_t>(j) + 1] = t;
+    }
+}
+
+// DownHeap and HeapSort (ArraySortHelper.cs 507-543), the depth-limit
+// fallback, the same heap the runtime's with the raw LessThan.
+void down_heap(double *nums, size_t i, size_t n) {
+    double d = nums[i - 1];
+    while (i <= n / 2) {
+        size_t child = 2 * i;
+        if (child < n && nums[child - 1] < nums[child]) {
+            child += 1;
+        }
+        if (!(d < nums[child - 1])) {
+            break;
+        }
+        nums[i - 1] = nums[child - 1];
+        i = child;
+    }
+    nums[i - 1] = d;
+}
+
+void heap_sort(double *nums, size_t n) {
+    for (size_t i = n / 2; i >= 1; i--) {
+        down_heap(nums, i, n);
+    }
+    for (size_t i = n; i > 1; i--) {
+        double t = nums[0];
+        nums[0] = nums[i - 1];
+        nums[i - 1] = t;
+        down_heap(nums, 1, i - 1);
+    }
+}
+
+// PickPivotAndPartition (ArraySortHelper.cs 458-505): the median of the
+// first, middle and last element becomes the pivot value, moved to hi-1,
+// and the two scans run under the runtime's own guards — the left below
+// hi-1, the right above 0 — so neither scan needs a sentinel. len is above
+// kThreshold when this runs.
+size_t pick_pivot_and_partition(double *nums, size_t len) {
+    size_t hi = len - 1;
+    size_t middle = hi / 2;
+    swap_if_greater(nums, 0, middle);
+    swap_if_greater(nums, 0, hi);
+    swap_if_greater(nums, middle, hi);
+    double pivot = nums[middle];
+    double t = nums[middle];
+    nums[middle] = nums[hi - 1];
+    nums[hi - 1] = t;
+    size_t left = 0;
+    size_t right = hi - 1;
+    while (left < right) {
+        // The runtime's pre-increment scan: the guard first, then the step,
+        // then the comparison, and the step stays when the comparison ends
+        // the scan.
+        while (left < hi - 1) {
+            left += 1;
+            if (!(pivot > nums[left])) {
+                break;
+            }
+        }
+        while (right > 0) {
+            right -= 1;
+            if (!(pivot < nums[right])) {
+                break;
+            }
+        }
+        if (left >= right) {
+            break;
+        }
+        t = nums[left];
+        nums[left] = nums[right];
+        nums[right] = t;
+    }
+    if (left != hi - 1) {
+        t = nums[left];
+        nums[left] = nums[hi - 1];
+        nums[hi - 1] = t;
+    }
+    return left;
+}
+
+// IntroSort (ArraySortHelper.cs 411-456): the threshold partitions take the
+// 2- and 3-element networks and the insertion sort, a spent depth limit
+// takes the heap sort, and above that the median-of-three partition runs —
+// the right side recursing with the decremented limit, the left side
+// looping. The depth limit bounds the recursion, so no stack grows past it.
+void intro_sort(double *nums, size_t len, int depth_limit) {
+    size_t partition_size = len;
+    while (partition_size > 1) {
+        if (partition_size <= kThreshold) {
+            if (partition_size == 2) {
+                swap_if_greater(nums, 0, 1);
+                return;
+            }
+            if (partition_size == 3) {
+                swap_if_greater(nums, 0, 1);
+                swap_if_greater(nums, 0, 2);
+                swap_if_greater(nums, 1, 2);
+                return;
+            }
+            insertion_sort(nums, partition_size);
+            return;
+        }
+        if (depth_limit == 0) {
+            heap_sort(nums, partition_size);
+            return;
+        }
+        depth_limit -= 1;
+        size_t p = pick_pivot_and_partition(nums, partition_size);
+        intro_sort(nums + p + 1, partition_size - p - 1, depth_limit);
+        partition_size = p;
+    }
+}
+
+// BitOperations.Log2, the floor of the binary logarithm.
+int log2_floor(uint64_t v) {
+    int r = 0;
+    while (v > 1) {
+        v >>= 1;
+        r += 1;
+    }
+    return r;
+}
+
+// GenericArraySortHelper<double>.Sort (ArraySortHelper.cs 283-313) with the
+// default comparer, the path List<double>.Sort() reaches: the NaN pre-pass
+// first, then IntroSort over the numbers behind it with the depth limit
+// 2 * (Log2(length) + 1) over the pre-passed length.
+void sort(double *nums, size_t len) {
+    if (len <= 1) {
+        return;
+    }
+    size_t nan_left = move_nans_to_front(nums, len);
+    if (nan_left == len) {
+        return;
+    }
+    size_t rest = len - nan_left;
+    intro_sort(nums + nan_left, rest, 2 * (log2_floor(rest) + 1));
+}
+
+}  // namespace stat_sort
+
+// The length of an LSL list, or -1 when the argument is not one. Phlox's
+// parameter is an LSLList; an SLua script that passes anything else stops the
+// script here the way a bad argument stops one on the pin.
+int stat_list_length(lua_State *L, int index) {
+    if (lua_isnil(L, index)) {
+        return -1;
+    }
+    luaL_checktype(L, index, LUA_TTABLE);
+    return lua_objlen(L, index);
+}
+
+// One collection pass of llListStatistics: every element of the list, read
+// and converted the way the pin's Convert.ToDouble does (LSLSystemAPI.cs
+// 16405-16406), written to out[0..] in element order, and the count
+// returned. The element order is preserved because the pin sorts before the
+// operations (16408) and the ported sort reads equal values' order from the
+// input. out holds len slots and the pass writes at most one per element.
+// A key element goes through the engine's own list-element cast, which
+// allocates on the Lua heap: a closure and its debug name for the call
+// (lapi.cpp 843-862), and a string for a compressed key's text (llsl.cpp
+// 480-495). Under the script's memory limit an allocation raises "not enough
+// memory" by longjmp (LUA_USE_LONGJMP), so the caller must keep `out` in
+// memory the raise cannot strand: the Lua-owned buffer of the key path, or
+// — when the scan in ll_list_statistics found no key element and the cast
+// never runs — the shim's own vector, where nothing below allocates.
+static size_t collect_stats(lua_State *L, int len, double *out) {
+    size_t count = 0;
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, 2, i + 1);
+        uint8_t type = luaSL_lsl_type(L, -1);
+        if (type == static_cast<uint8_t>(LSLIType::LST_INTEGER)) {
+            int is_number = 0;
+            int value = lua_tointegerx(L, -1, &is_number);
+            if (is_number != 0) {
+                out[count++] = static_cast<double>(value);
+            }
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT)) {
+            int is_number = 0;
+            double value = lua_tonumberx(L, -1, &is_number);
+            if (is_number != 0) {
+                out[count++] = value;
+            }
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_STRING)) {
+            size_t text_len = 0;
+            const char *text = lua_tolstring(L, -1, &text_len);
+            double value = 0.0;
+            if (text != nullptr && parse_stat_double(text, text_len, &value)) {
+                out[count++] = value;
+            }
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_KEY)) {
+            // Phlox stores a key in a list as its string (LSLSystemAPI.cs
+            // 16126-16129, and PhloxExecutionScheduler.cs 3419's default key
+            // is UUID.Zero.ToString()), so Convert.ToDouble parses a key's
+            // text like any string. The engine's own list accessors cast an
+            // element through lsl_cast_list_elem (lll.cpp 167-186) and the
+            // shim does the same: a compressed key's text is the 36-character
+            // hyphenated UUID, which does not parse and drops as the pin
+            // drops it, and an uncompressed key — (key)"3" — parses like the
+            // string it is.
+            lua_pushcfunction(L, lsl_cast_list_elem, "lsl_cast_list_elem");
+            lua_pushvalue(L, -2);
+            luaSL_pushinteger(L, static_cast<int>(LSLIType::LST_STRING));
+            lua_call(L, 2, 1);
+            size_t text_len = 0;
+            const char *text = lua_tolstring(L, -1, &text_len);
+            double value = 0.0;
+            if (text != nullptr && parse_stat_double(text, text_len, &value)) {
+                out[count++] = value;
+            }
+            lua_pop(L, 1);
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_NULL)) {
+            // Convert.ToDouble(null) is 0, so a null element counts as zero.
+            out[count++] = 0.0;
+        }
+        // A vector, a rotation or anything else throws inside
+        // Convert.ToDouble, and the catch drops it.
+        lua_pop(L, 1);
+    }
+    return count;
+}
+
+// The result of one operation over the sorted numbers, Phlox 16408-16436:
+// the ends and the ranges read the sorted array, the means walk it, an empty
+// list or a list with no numbers is 0 (16403 and 16407), and an unknown
+// operation is 0 (16436).
+static double stat_result(int32_t operation, const double *nums, size_t count) {
+    if (count == 0) {
+        return 0.0;
+    }
+    double result = 0.0;
+    switch (operation) {
+        case kListStatRange:
+            result = nums[count - 1] - nums[0];
+            break;
+        case kListStatMin:
+            result = nums[0];
+            break;
+        case kListStatMax:
+            result = nums[count - 1];
+            break;
+        case kListStatMean: {
+            double sum = 0.0;
+            for (size_t j = 0; j < count; j++) {
+                sum += nums[j];
+            }
+            result = sum / static_cast<double>(count);
+            break;
+        }
+        case kListStatMedian: {
+            size_t m = count / 2;
+            result = (count % 2 == 0) ? (nums[m - 1] + nums[m]) / 2.0 : nums[m];
+            break;
+        }
+        case kListStatStdDev: {
+            // Phlox 16416-16422: the sample deviation, and 0 for fewer than
+            // two numbers, where the formula would divide 0 by 0.
+            if (count >= 2) {
+                double sum = 0.0;
+                for (size_t j = 0; j < count; j++) {
+                    sum += nums[j];
+                }
+                double mean = sum / static_cast<double>(count);
+                double variance = 0.0;
+                for (size_t j = 0; j < count; j++) {
+                    double n = nums[j];
+                    variance += (n - mean) * (n - mean);
+                }
+                result = std::sqrt(variance / static_cast<double>(count - 1));
+            }
+            break;
+        }
+        case kListStatSum: {
+            double sum = 0.0;
+            for (size_t j = 0; j < count; j++) {
+                sum += nums[j];
+            }
+            result = sum;
+            break;
+        }
+        case kListStatSumSquares: {
+            double squares = 0.0;
+            for (size_t j = 0; j < count; j++) {
+                squares += nums[j] * nums[j];
+            }
+            result = squares;
+            break;
+        }
+        case kListStatNumCount:
+            result = static_cast<double>(count);
+            break;
+        case kListStatGeometricMean: {
+            // Phlox 16426-16430: exp(log(product) / n). Math.Log of a
+            // negative product is NaN, and NaN stays NaN through the exp.
+            double product = 1.0;
+            for (size_t j = 0; j < count; j++) {
+                product *= nums[j];
+            }
+            result = std::exp(std::log(product) / static_cast<double>(count));
+            break;
+        }
+        case kListStatHarmonicMean: {
+            // Phlox 16431-16435: n / sum(1/x). A zero element makes the sum
+            // infinite and the mean 0; a sum of zero gives the infinity a
+            // double division gives.
+            double reciprocals = 0.0;
+            for (size_t j = 0; j < count; j++) {
+                reciprocals += 1.0 / nums[j];
+            }
+            result = static_cast<double>(count) / reciprocals;
+            break;
+        }
+        default:
+            // An unknown operation is 0.
+            break;
+    }
+    return result;
+}
+
+// Phlox 16401-16437. Every element goes through Convert.ToDouble (16405-
+// 16406): an int or a float is counted, a string that parses is counted, a
+// string that does not throws and the catch drops it, a null is 0, a key is
+// its text and parses like a string (16126-16129), and a vector or a rotation
+// throws and is dropped. An empty list or a list with
+// no numbers is 0 (16403 and 16407). The list is sorted before the operations
+// (16408), and the sums walk it in that order. An unknown operation is 0
+// (16436). The result casts to float once, at the push.
+//
+// The collected numbers live in memory chosen by the list's keys, because
+// the key cast allocates and an allocation under the script's memory limit
+// raises by longjmp: a list holding a key collects into a Lua-owned buffer,
+// which the engine's GC frees when the raise unwinds the call and across
+// which no C++ object with a destructor is alive; a list without one
+// collects into the shim's vector exactly as before, because that pass
+// allocates nothing on the Lua heap. The 9 December 2026 review measured
+// the single-storage shape this replaces: the key cast raised over the live
+// vector on every refused call, the longjmp skipped its destructor, and a
+// script grew the region process's native heap without bound by looping a
+// pcall.
+int ll_list_statistics(lua_State *L) {
+    int32_t operation = check_int(L, 1, "llListStatistics");
+    int len = stat_list_length(L, 2);
+    if (len <= 0) {
+        // A null list is 0, and so is a zero-length one.
+        luaSL_pushfloat(L, 0.0f);
+        return 1;
+    }
+    // The scan reads the element types and allocates nothing, so it runs
+    // before any storage exists and no raise can strand any. It stops at the
+    // first key. The list cannot change under the call: nothing below runs
+    // script code, the raw gets bypass metamethods, and the script thread is
+    // the only thread on the state.
+    bool has_keys = false;
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, 2, i + 1);
+        has_keys = luaSL_lsl_type(L, -1) == static_cast<uint8_t>(LSLIType::LST_KEY);
+        lua_pop(L, 1);
+        if (has_keys) {
+            break;
+        }
+    }
+    if (has_keys) {
+        // The buffer is the call's own memory, owned by the engine's GC and
+        // rooted on the stack for the pass: a raise inside the cast unwinds
+        // cleanly and the buffer goes with it. lua_newbuffer raises rather
+        // than returning null, its data is 8-byte aligned (Buffer's
+        // alignas(8), lobject.h 358-365) and the engine's GC does not move
+        // objects, so the pointer stays valid across the pass's calls. The
+        // size is the list's own, and the list's own memory already paid for
+        // it at construction; over the limit the buffer refuses the call the
+        // way the cast refused it before, without the leak.
+        double *nums =
+            static_cast<double *>(lua_newbuffer(L, static_cast<size_t>(len) * sizeof(double)));
+        size_t count = collect_stats(L, len, nums);
+        stat_sort::sort(nums, count);
+        double result = stat_result(operation, nums, count);
+        lua_pop(L, 1);
+        luaSL_pushfloat(L, static_cast<float>(result));
+        return 1;
+    }
+    // The vector is constructed at the list's own length so collect_stats
+    // writes into elements that exist: a reserve-only vector has size 0, and
+    // writing through data() past size() is out of bounds by the standard
+    // though the allocation is there (the pre-fix push_back loop grew the
+    // size inside the reserved capacity; the mechanical conversion to
+    // `out[count++]` has to construct the elements itself). The elements
+    // past `count` are never read — the sort and the operations take the
+    // count alone. Nothing in this branch raises (the scan excluded the key),
+    // so no destructor crosses a longjmp here, and the vector's memory is
+    // native, not charged against the script's limit.
+    std::vector<double> nums(static_cast<size_t>(len));
+    size_t count = collect_stats(L, len, nums.data());
+    stat_sort::sort(nums.data(), count);
+    double result = stat_result(operation, nums.data(), count);
+    luaSL_pushfloat(L, static_cast<float>(result));
+    return 1;
+}
+
+// A new table with the same elements in the same order. Phlox 16193-16194
+// copies the data into a new list; the engine's own list functions clone for
+// the same reason (lll.cpp 349-353).
+void copy_list_elements(lua_State *L, int src, int len) {
+    lua_createtable(L, len, 0);
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, src, i + 1);
+        lua_rawseti(L, -2, i + 1);
+    }
+}
+
+// Phlox 16189-16208. A null source is an empty list and a zero-length source
+// is returned as it is (16191). A stride of 0 or less becomes 1 (16192). A
+// length that equals the stride, or that the stride does not divide, is a
+// copy in the same order (16193-16194). Otherwise the stride chunks take a
+// Fisher-Yates shuffle on a fresh Random (16198-16203) and the result is
+// rebuilt chunk by chunk (16204-16208); the stream is Q340's thread-local
+// splitmix64, because the row compares the type and the length, not the
+// permutation.
+int ll_list_randomize(lua_State *L) {
+    int32_t stride = check_int(L, 2, "llListRandomize");
+    int len = stat_list_length(L, 1);
+    if (len < 0) {
+        lua_newtable(L);
+        return 1;
+    }
+    if (len == 0) {
+        lua_pushvalue(L, 1);
+        return 1;
+    }
+    if (stride <= 0) {
+        stride = 1;
+    }
+    if (len == stride || len % stride != 0) {
+        copy_list_elements(L, 1, len);
+        return 1;
+    }
+    int chunks = len / stride;
+    // The permutation lives in a Lua-owned buffer for the reason the
+    // statistics key path gives: lua_createtable below allocates on the Lua
+    // heap and the script's memory limit refuses it by longjmp, and a
+    // std::vector alive across that raise strands its buffer with its
+    // destructor skipped ([csetjmp.syn]). The buffer is the call's own
+    // memory, rooted on the stack, 8-byte aligned and unmoving for the pass;
+    // lua_newbuffer raises before anything else exists, and the shuffle and
+    // the rebuild below allocate nothing on the Lua heap beyond the table,
+    // so no raise strands anything.
+    int32_t *order =
+        static_cast<int32_t *>(lua_newbuffer(L, static_cast<size_t>(chunks) * sizeof(int32_t)));
+    for (int32_t i = 0; i < chunks; i++) {
+        order[static_cast<size_t>(i)] = i;
+    }
+    for (int32_t i = chunks - 1; i >= 1; i--) {
+        int32_t idx = static_cast<int32_t>(random_below(static_cast<uint32_t>(i + 1)));
+        int32_t swap = order[static_cast<size_t>(i)];
+        order[static_cast<size_t>(i)] = order[static_cast<size_t>(idx)];
+        order[static_cast<size_t>(idx)] = swap;
+    }
+    lua_createtable(L, len, 0);
+    for (int32_t i = 0; i < chunks; i++) {
+        for (int32_t j = 0; j < stride; j++) {
+            lua_rawgeti(L, 1, order[static_cast<size_t>(i)] * stride + j + 1);
+            lua_rawseti(L, -2, i * stride + j + 1);
+        }
+    }
+    return 1;
+}
+
+void register_list_stats(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_list_statistics, "ListStatistics");
+        lua_rawsetfield(L, -2, "ListStatistics");
+        lua_pushcfunction(L, ll_list_randomize, "ListRandomize");
+        lua_rawsetfield(L, -2, "ListRandomize");
+    }
+    lua_pop(L, 1);
+}
+
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7, the F1.2, F1.3, F1.5, F1.6, F1.9, structural list and search families and the five JSON functions
-// of P4.F2.6 and P4.F2.7 (Q360, Q361) too, so LSL `llGetMemoryLimit` and SLua
+// P4.F1.7, the F1.2, F1.3, F1.5, F1.6, F1.9, structural list and search families, the five
+// JSON functions of P4.F2.6 and P4.F2.7 (Q360, Q361) and the list statistics and
+// randomize of P4.F2.4b (Q358) too, so LSL `llGetMemoryLimit` and SLua
 // `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
 // `GetRegionTimeDilation`, and every JSON function and the hashes work beside
 // them all. The pure string functions join on `ll` for the LSL scripts and on
@@ -4564,6 +5760,8 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     populate_hashes(environment, L);
     register_formatstrings(L);
     populate_random(environment, L);
+    register_list_stats(L, "ll");
+    register_list_stats(L, "llcompat");
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
@@ -5771,6 +6969,8 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_hashes(environment, L);
     register_formatstrings(L);
     populate_random(environment, L);
+    register_list_stats(L, "ll");
+    register_list_stats(L, "llcompat");
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
@@ -9023,6 +10223,8 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     populate_game_control(environment, L);
     populate_hashes(environment, L);
     populate_random(environment, L);
+    register_list_stats(L, "ll");
+    register_list_stats(L, "llcompat");
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
     register_pure(L, "ll");
