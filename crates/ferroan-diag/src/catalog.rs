@@ -478,6 +478,8 @@ pub const SCRIPT_URL_EVENTS: &str = "script.url-events";
 pub const SCRIPT_URL_ANSWER: &str = "script.url-answer";
 /// Binary operations the `script-fuzz` eval case will run in one chunk.
 pub const SCRIPT_EVAL_OPS: &str = "script.eval-ops";
+/// Octaves `osPerlinNoise2D` runs for one call (Q345).
+pub const SCRIPT_PERLIN_OCTAVES: &str = "script.perlin-octaves";
 
 /// UTF-16 code units in an `iwParseString2List` source.
 pub const SCRIPT_PARSE_SOURCE_UNITS: &str = "script.parse-source-units";

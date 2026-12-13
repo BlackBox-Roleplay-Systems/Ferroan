@@ -42,11 +42,12 @@ use crate::scene::{
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
     SCRIPT_CLOCK_FINITE, SCRIPT_FORMAT_BYTES, SCRIPT_JSON_BYTES, SCRIPT_LANE_ANSWER_BYTES,
-    SCRIPT_LANE_EVENT_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS,
-    SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES,
-    SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SNAPSHOT_BYTES,
-    SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STAT_DIGITS,
-    SCRIPT_STATE_BYTES, SCRIPT_URL_ANSWER, SCRIPT_URL_EVENTS, drop_bound, hit, refuse,
+    SCRIPT_LANE_EVENT_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_MEMORY_GROW, SCRIPT_PERLIN_OCTAVES,
+    SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES,
+    SCRIPT_QUANTA_RESUMES, SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES,
+    SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS,
+    SCRIPT_STAT_DIGITS, SCRIPT_STATE_BYTES, SCRIPT_URL_ANSWER, SCRIPT_URL_EVENTS, drop_bound, hit,
+    refuse,
 };
 #[cfg(feature = "conformance")]
 use ferroan_diag::{
@@ -1243,6 +1244,87 @@ pub(crate) fn set_ossl_denial(denial: Option<&str>) -> bool {
     // checks again; an empty slice passes a dangling but unread pointer with
     // length 0.
     let code = unsafe { ferroan_executor_set_ossl_denial(bytes.as_ptr().cast(), bytes.len()) };
+    code == 0
+}
+
+/// The longest count of named OSSL verdicts the shim takes, in entries, and
+/// the longest a verdict's name is, in bytes. Keep these equal to
+/// `FERROAN_EXECUTOR_OSSL_NAMED_MAX` and `FERROAN_EXECUTOR_OSSL_NAME_BYTES` in
+/// `src/ferroan_executor.h`. A row gates on a key of its own only where the
+/// pin's body passes one, which is one name in this row's eleven; eight leaves
+/// room for a family to grow. A name is an LSL function name, far under 64
+/// bytes. Neither cap bounds outside input, so neither carries a limit id in
+/// `docs/LIMITS.md`: the table is built here from `NAMED_GATE_KEYS` in
+/// `thread.rs`, a compile-time constant, and the denial text is the gate's own,
+/// capped the way `OSSL_DENIAL_BYTES` caps the master switch's.
+pub(crate) const OSSL_NAMED_MAX: usize = 8;
+pub(crate) const OSSL_NAMED_NAME_BYTES: usize = 64;
+
+/// One named OSSL verdict across the boundary: the name the patched compiler
+/// imports a call of from, and the gate's denial text for it. Mirrors
+/// `FerroanOsslNamedVerdict` in `ferroan_executor.h`.
+#[repr(C)]
+struct FerroanOsslNamedVerdict {
+    name: *const c_char,
+    name_len: usize,
+    denial: *const c_char,
+    denial_len: usize,
+}
+
+/// Installs the named OSSL verdicts for every script the calling thread runs
+/// from now on (Q345), replacing whatever was there. Each entry is a name the
+/// shim asks about and the gate's denial text for it; a name the gate allows
+/// is left out, and an empty denial is one the shim reads as allowed. A body
+/// the pin gates on a key of its own — `osMax`, which the pin gates on
+/// `osGetRezzingObject` (`LSLSystemAPI.cs` 12406-12410, TB288) — asks for its
+/// name and kills the script with the text when the table carries one, as the
+/// pin's gate throws a `VMException` the tick catch stops the script on
+/// (`OsslGate.cs` 121-128).
+///
+/// Returns false, and changes nothing, when `verdicts` is longer than
+/// [`OSSL_NAMED_MAX`], a name is longer than [`OSSL_NAMED_NAME_BYTES`], a
+/// denial is longer than [`OSSL_DENIAL_BYTES`], or two entries carry one name.
+pub(crate) fn set_ossl_named_verdicts(verdicts: &[(&str, &str)]) -> bool {
+    if verdicts.len() > OSSL_NAMED_MAX {
+        return false;
+    }
+    let mut block: Vec<FerroanOsslNamedVerdict> = Vec::with_capacity(verdicts.len());
+    let mut seen: Vec<&str> = Vec::with_capacity(verdicts.len());
+    for (name, denial) in verdicts {
+        let name_bytes = name.as_bytes();
+        let denial_bytes = denial.as_bytes();
+        if name_bytes.len() > OSSL_NAMED_NAME_BYTES || denial_bytes.len() > OSSL_DENIAL_BYTES {
+            return false;
+        }
+        // Two entries for one name would leave the shim answering whichever
+        // came first, which is a bug here rather than a verdict.
+        if seen.contains(name) {
+            return false;
+        }
+        seen.push(name);
+        block.push(FerroanOsslNamedVerdict {
+            name: name_bytes.as_ptr().cast(),
+            name_len: name_bytes.len(),
+            denial: denial_bytes.as_ptr().cast(),
+            denial_len: denial_bytes.len(),
+        });
+    }
+    let count = match i32::try_from(block.len()) {
+        Ok(count) => count,
+        // Unreachable: `verdicts` is at most OSSL_NAMED_MAX entries.
+        Err(_) => return false,
+    };
+    // SAFETY: ownership: `block` is owned here and outlives the call, and the
+    // shim copies every entry into its own thread-local table before
+    // returning; it keeps no pointer into this block or into `verdicts`.
+    // Lifetime: the two byte slices each borrow a `&str` the caller's slice
+    // outlives the call with. Threading: the table is thread-local in the
+    // shim, so it only affects scripts this thread runs, and the call touches
+    // no engine state. Bounds: `count` is `block.len()`, at most
+    // OSSL_NAMED_MAX, and every length above was checked against its own cap
+    // before the pointer was taken; an empty name or denial passes a dangling
+    // but unread pointer with length 0, which the shim checks again.
+    let code = unsafe { ferroan_executor_set_ossl_named_verdicts(block.as_ptr(), count) };
     code == 0
 }
 
@@ -3935,6 +4017,10 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_set_ossl_denial(text: *const c_char, len: usize) -> c_int;
+    fn ferroan_executor_set_ossl_named_verdicts(
+        entries: *const FerroanOsslNamedVerdict,
+        count: c_int,
+    ) -> c_int;
     fn ferroan_executor_lane_take_request(
         region: *mut FerroanRegion,
         buf: *mut u8,
@@ -4181,6 +4267,48 @@ static PURE_BLOCKS_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 fn pure_blocks_in_flight() -> u64 {
     PURE_BLOCKS_IN_FLIGHT.load(Ordering::SeqCst)
+}
+
+/// Reports a Ferroan bound the shim refused from inside a running script, so
+/// the crossing leaves a readout the way every other bound does (Q345). The
+/// shim hands the id as text because the catalog is Rust's; an id this build
+/// does not know is dropped rather than reported under another row's name.
+///
+/// # Safety
+///
+/// `id` and `route` are NUL-terminated strings this crate's own shim passes:
+/// the only caller is the declaration in `executor.cpp`, and every call site
+/// hands one of its own string literals. Each is read once, up to its
+/// terminator, and nothing is kept past the call. `configured` and `observed`
+/// are plain integers. The call happens on the script thread inside a run;
+/// `ferroan_diag` keeps its own counters, so no state here is shared with the
+/// shim beyond the two strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_limit_refuse(
+    id: *const c_char,
+    configured: u64,
+    observed: u64,
+    route: *const c_char,
+) {
+    if id.is_null() || route.is_null() {
+        return;
+    }
+    // SAFETY: the shim passes one of its own NUL-terminated string literals
+    // for each, and both live for the duration of the call — the same
+    // contract `ferroan_pure_call`'s declaration in `executor.cpp` carries.
+    // Neither is kept past the call.
+    let (id, route) = unsafe { (CStr::from_ptr(id), CStr::from_ptr(route)) };
+    // The catalog is Rust's, so the shim's id is matched against it rather
+    // than trusted: an unknown id is dropped, and a crossing is never reported
+    // under another row's name.
+    let catalog_id: &'static str = match id.to_str() {
+        Ok("script.perlin-octaves") => SCRIPT_PERLIN_OCTAVES,
+        _ => return,
+    };
+    // The route is the readout's own text. A route the shim could not hand as
+    // UTF-8 is reported under the generic one rather than dropping the crossing.
+    let route = route.to_str().unwrap_or("script");
+    refuse(catalog_id, Kind::Hard, configured, observed, route);
 }
 
 // SAFETY: the shim's C side of the same observation for the hash family

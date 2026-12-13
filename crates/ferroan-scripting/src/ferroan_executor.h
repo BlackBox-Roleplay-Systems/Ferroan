@@ -346,6 +346,40 @@ void ferroan_executor_region_close(FerroanRegion *region);
  */
 int ferroan_executor_set_ossl_denial(const char *text, size_t len);
 
+/* Longest count of named OSSL verdicts the shim takes, in entries, and the
+ * longest a verdict's name is, in bytes. Keep these equal to
+ * OSSL_NAMED_MAX and OSSL_NAMED_NAME_BYTES in src/executor.rs. */
+#define FERROAN_EXECUTOR_OSSL_NAMED_MAX 8
+#define FERROAN_EXECUTOR_OSSL_NAME_BYTES 64
+
+/*
+ * One named OSSL verdict (Q345): the name the patched compiler imports a call
+ * of from, and the gate's denial text for it. A name the gate allows is not in
+ * the table at all; an entry whose denial is null or empty is allowed too, and
+ * the shim skips it. The bytes are copied.
+ */
+typedef struct FerroanOsslNamedVerdict {
+    const char *name;
+    size_t name_len;
+    const char *denial;
+    size_t denial_len;
+} FerroanOsslNamedVerdict;
+
+/*
+ * Installs the named verdicts for every script the calling thread runs from
+ * now on, replacing whatever was there (Q345). A gated body in the shim asks
+ * for its own name through `ossl_named_stop` and, when the table carries it
+ * with a denial, kills the script with exactly that text, as the pin's gate
+ * throws a VMException the tick catch stops the script on (OsslGate.cs
+ * 121-128). `count` 0 clears the table. Returns 0 on success, 1 when count is
+ * negative or above FERROAN_EXECUTOR_OSSL_NAMED_MAX, 2 when a name is longer
+ * than FERROAN_EXECUTOR_OSSL_NAME_BYTES, a denial longer than
+ * FERROAN_EXECUTOR_OSSL_DENIAL_BYTES, or either pointer null with its length
+ * above 0, and 3 when two entries carry one name; every refusal changes
+ * nothing.
+ */
+int ferroan_executor_set_ossl_named_verdicts(const FerroanOsslNamedVerdict *entries, int count);
+
 /*
  * Serializes the kept region start's thread: the engine's serializeState
  * over the script it holds. The script must not be inside an execute call;
