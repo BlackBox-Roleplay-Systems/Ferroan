@@ -91,6 +91,23 @@
 //! `regionstore rotation-crosscheck` re-runs the 5000-rotation comparison of
 //! the pin's `Vector3 * Quaternion` operator against the matrix-form
 //! transcription `crates/ferroan-scene/src/obb.rs` ports.
+//! `regionstore environment-cell` writes the environment cell fixture, five
+//! cases sharing one file: the fixed environment, the missing-frames cell
+//! whose geometry rows carry the `FindSkies` arm the pin's branch structure
+//! took, the WindLight array, the generic cell whose every sky frame carries
+//! four non-zero rotation components so its recorded directions tell a
+//! pairwise `Quaternion.Normalize` sum from a left-to-right one, and the
+//! orphan-water cell no serializer can write, recorded as the array shape
+//! and every serializer's refusal. Each observation case carries the stored
+//! text and its round trip, the five tracks as the cell holds them and as
+//! `ToOSD` writes them, `FindTrack` at four altitudes, and `FindSkies` with
+//! the four `getPositions` forms at four day fractions and the sun and moon
+//! direction and rotation at each; a top-level `slerp` section carries ten
+//! vectors OpenMetaverse's `Quaternion.Slerp` answered.
+//! `regionstore environment-cell-verify` checks the file.
+//! `crates/ferroan-scene/src/viewer_environment.rs` reads the same fixture,
+//! so `cargo xtask check` compares the port against it without the .NET SDK;
+//! the verify task is the one that re-runs the pin.
 //! `regionstore cross` reloads SQLite and throwaway MySQL and PostgreSQL
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.
@@ -372,6 +389,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore prim-seed
        cargo xtask regionstore settings
        cargo xtask regionstore environment
+       cargo xtask regionstore environment-cell
+       cargo xtask regionstore environment-cell-verify
        cargo xtask regionstore coalesced
        cargo xtask regionstore parcels
        cargo xtask regionstore serialize
@@ -411,6 +430,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask object-buy generate|verify
        cargo xtask take generate|verify
        cargo xtask rez generate|verify
+       cargo xtask give generate|verify
        cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
@@ -421,6 +441,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask wind generate|verify
+       cargo xtask region-write generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
@@ -516,6 +537,8 @@ fn main() -> ExitCode {
         ["take", "verify"] => access_oracle::run("take", "TakeOracle", false),
         ["rez", "generate"] => access_oracle::run("rez", "RezOracle", true),
         ["rez", "verify"] => access_oracle::run("rez", "RezOracle", false),
+        ["give", "generate"] => access_oracle::run("give", "GiveOracle", true),
+        ["give", "verify"] => access_oracle::run("give", "GiveOracle", false),
         ["persist", "generate"] => persist::generate(),
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
@@ -549,6 +572,12 @@ fn main() -> ExitCode {
         }
         ["oar-settings", "verify"] => {
             access_oracle::run("oar-settings", "OarSettingsOracle", false)
+        }
+        ["region-write", "generate"] => {
+            access_oracle::run("region-write", "RegionWriteOracle", true)
+        }
+        ["region-write", "verify"] => {
+            access_oracle::run("region-write", "RegionWriteOracle", false)
         }
         ["load-oar-options", "generate"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)
@@ -789,6 +818,8 @@ fn main() -> ExitCode {
         ["regionstore", "parcels"] => regionstore::parcels(),
         ["regionstore", "settings"] => regionstore::settings(),
         ["regionstore", "environment"] => regionstore::environment_apply(),
+        ["regionstore", "environment-cell"] => regionstore::environment_cell(true),
+        ["regionstore", "environment-cell-verify"] => regionstore::environment_cell(false),
         ["regionstore", "coalesced"] => regionstore::coalesced(),
         ["regionstore", "serialize"] => regionstore::serialize(),
         ["regionstore", "read"] => regionstore::read(),
