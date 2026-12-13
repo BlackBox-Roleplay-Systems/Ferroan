@@ -117,6 +117,12 @@ pub enum AvatarPacket {
     /// throttle category; Ferroan's circuit carries it with the other avatar
     /// packets on the task outbox (docs/found/Q213.md).
     CreateUpdate(Box<ferroan_protocol::msgs::UpdateCreateInventoryItem>),
+    /// `SendBulkUpdateInventory`'s folder packet (Q683): one packet of the
+    /// walk `LLClientView.SendBulkUpdateInventoryFolder` runs over a folder
+    /// `load iar` placed. C# writes it on the `Asset` throttle category;
+    /// Ferroan's circuit carries it with the other avatar packets on the
+    /// task outbox, the Q213 deviation (docs/found/Q683.md).
+    BulkUpdate(Box<ferroan_protocol::msgs::BulkUpdateInventory>),
     /// `SendEconomyData` (Q614): the money module's answer to an
     /// `EconomyDataRequest`. `LLClientView.SendEconomyData` sets the reliable
     /// flag; the packet class is zero-coded (3062–3088).
