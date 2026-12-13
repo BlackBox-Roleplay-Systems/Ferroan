@@ -23,8 +23,15 @@
 // FERROAN_SCENE_* enum sit above. build.rs scans this directory and generates
 // the enum, the registration and the Rust dispatch from the marker below, so
 // no shared file lists this binding.
+//
+// The marker carries `gate=none` (Q546's review round): the pin's body runs
+// no gate test, and the generator would otherwise put the bare master-switch
+// test in front of this arm as it does every other `ossl`-table scene marker
+// (Q530's shape), killing the script under `AllowOSFunctions = false` where
+// the pin answers the reading. The recording's `switch-off-wallclock` section
+// is the pin's side of that stance.
 
-// ferroan-binding id=54603 name=GET_PST_WALLCLOCK args= result=float lsl=osGetPSTWallclock cfn=os_get_pst_wallclock tables=ossl scene=read
+// ferroan-binding id=54603 name=GET_PST_WALLCLOCK args= result=float lsl=osGetPSTWallclock cfn=os_get_pst_wallclock tables=ossl scene=read gate=none
 
 int os_get_pst_wallclock(lua_State *L) {
     FerroanSceneArgs args{};
