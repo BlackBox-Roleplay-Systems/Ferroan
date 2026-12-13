@@ -2884,6 +2884,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::CreateUpdate(packet) => {
                     out.push(ferroan_client::AvatarPacket::CreateUpdate(packet));
                 }
+                ferroan_scene::AvatarPacket::BulkUpdate(packet) => {
+                    out.push(ferroan_client::AvatarPacket::BulkUpdate(packet));
+                }
                 ferroan_scene::AvatarPacket::EconomyData(packet) => {
                     out.push(ferroan_client::AvatarPacket::EconomyData(packet));
                 }

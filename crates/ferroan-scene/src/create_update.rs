@@ -315,6 +315,13 @@ pub(crate) fn uuid_crc(id: Uuid) -> u32 {
 /// `frame.rs`'s `message_field` ports for the chat fields; the limit id here
 /// is this packet's own (`object.create-update-text`).
 fn text_field(text: &str) -> Vec<u8> {
+    text_field_with(text, OBJECT_CREATE_UPDATE_TEXT, "create-update")
+}
+
+/// [`text_field`] with the reporting id and route left to the caller: the
+/// bulk-update packet (Q683) cuts its names and descriptions with the same
+/// conversion and reports under its own limit id.
+pub(crate) fn text_field_with(text: &str, id: &'static str, route: &'static str) -> Vec<u8> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -335,12 +342,12 @@ fn text_field(text: &str) -> Vec<u8> {
     }
     if cut {
         hit(&Hit {
-            id: OBJECT_CREATE_UPDATE_TEXT,
+            id,
             kind: Kind::Hard,
             configured: TEXT_MAX_WITH_NUL as u64,
             observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
             action: Action::Truncate,
-            route: "create-update",
+            route,
             agent_id: None,
         });
     }
