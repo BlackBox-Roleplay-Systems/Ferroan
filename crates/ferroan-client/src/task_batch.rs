@@ -30,7 +30,7 @@
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPZeroEncoder.cs (Position, ZeroCount and Finish)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! ProcessEntityUpdates at Pin9, LLClientView.cs 4996–5431, 5685–5727 and
 //! LLUDPZeroEncoder.cs. Dequeue estimates and the encoded packet split are
@@ -242,7 +242,19 @@ impl TaskBatch {
         self.materials.push(body);
     }
 
-    /// One `ObjectAnimation` body. The full or compressed update already reserved its bytes.
+    /// The dequeue reservation for an animations-only word (Q477): the same
+    /// `24 + 20 * count` the full and compressed pushes charge, for a part
+    /// whose `ScheduleUpdate(PrimUpdateFlags.Animations)` word carries no
+    /// entity update — the pin masks an animations-only word to None
+    /// (`LLClientView.cs` 5239-5244), so only the reservation and the
+    /// `ObjectAnimation` packet ride, and the reservation is charged even
+    /// when the packet is skipped.
+    pub fn push_animation_reservation(&mut self, animation_count: Option<usize>) {
+        self.charge_animations(animation_count);
+    }
+
+    /// One `ObjectAnimation` body. The full, compressed or animations-only
+    /// update already reserved its bytes.
     pub fn push_animation(&mut self, body: Vec<u8>) {
         self.animations.push(body);
     }

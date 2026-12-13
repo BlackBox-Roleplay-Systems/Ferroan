@@ -10,7 +10,7 @@
 //   Add, DeliverChat, IsRateLimited and PostListenEvent)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
-// GPL-3.0-or-later work. The recording and the replay below are new Ferroan
+// MIT-licensed work. The recording and the replay below are new Ferroan
 // code; the recording side of the tests is Q259's.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
@@ -90,7 +90,8 @@
 //! just-inside say and missing the say at exactly the range.
 //!
 //! `the_listens_recording_matches_the_p4_19c_row` matches the file against
-//! the row: the digest covers it, the script hash ties it to `listens.lsl`,
+//! the row: this set's own digest (`listens.sha256`, Q432's per-set
+//! convention) covers it, the script hash ties it to `listens.lsl`,
 //! the heard lines are exactly the five the filters let through, every
 //! refused line is a chat the scene carried and the listener did not get,
 //! the caps are the shipped 64, 1000 and 20, the 65th listen is refused by
@@ -105,7 +106,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::events::{EventQueue, Posted};
+use crate::events::{EventQueue, Posted, PostedEvent};
 
 use ferroan_diag::{
     Kind, SCRIPT_LISTEN_FILTER_BYTES, SCRIPT_LISTEN_PER_REGION, SCRIPT_LISTEN_PER_SCRIPT,
@@ -730,7 +731,7 @@ impl ListenSink for RouterSink<'_> {
         // script's 64, and the queue reports a drop. The contents wait
         // with the queue entry only when it queued.
         let queue = self.queues.entry(event.item).or_default();
-        if queue.push(Posted::Ordinary) {
+        if queue.push(PostedEvent::new(Posted::Ordinary)) {
             self.pending.entry(event.item).or_default().push_back(event);
         }
     }
@@ -780,7 +781,7 @@ fn system_second() -> i64 {
 mod tests {
     use std::collections::HashMap;
 
-    use crate::events::{EventQueue, Posted};
+    use crate::events::{EventQueue, Posted, PostedEvent};
 
     use super::*;
 
@@ -1268,16 +1269,13 @@ mod tests {
     /// The digest and the script hash that tie a test's file to the run the
     /// recording carries.
     fn recorded_run(listens: &str) -> Recording {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-        let detect = include_str!("../../../fixtures/script-oracle/detect.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/listens.sha256");
         let script = include_str!("../../../fixtures/script-oracle/listens.lsl");
         let yscript = include_str!("../../../fixtures/script-oracle/ylistens.lsl");
-        assert_eq!(
-            sha256(format!("{defaults}{flood}{detect}{listens}").as_bytes()),
-            digest.trim()
-        );
+        // The digest is this set's own (`listens.sha256`, written by the
+        // oracle beside the recording, Q432's per-set convention), and the
+        // run is of this script.
+        assert_eq!(sha256(listens.as_bytes()), digest.trim());
         let rec = parse(listens);
         assert_eq!(rec.script_hash, sha256(script.as_bytes()));
         assert_eq!(rec.yscript_hash, sha256(yscript.as_bytes()));
@@ -1922,7 +1920,7 @@ could be what refuses it and the name check would show nothing"
             // A drop here would mean the script never ran the event; the run
             // below compares every recorded number.
             assert!(
-                queue.push(Posted::Ordinary),
+                queue.push(PostedEvent::new(Posted::Ordinary)),
                 "the queue dropped a listen event"
             );
             self.delivered.push(event);

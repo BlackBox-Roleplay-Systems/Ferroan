@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -37,9 +37,12 @@ fn crate_is_a_member_and_does_not_vendor_the_engine() {
 
     // The engine is linked by the crates that need it at run time: the
     // region frame owns the script thread (P4.17), and `tools/script-link`
-    // proves a downstream binary links. The client may name it only for its
-    // tests. Cargo resolves target-specific, renamed, workspace and
-    // table-form declarations before it reports the package name and kind.
+    // proves a downstream binary links. The client library names it in
+    // production for the listen wiring (`deliver_script_say` takes a
+    // `ListenRouter`, P4.7), and the region's start-say delivery calls that
+    // function, so it names the router's type too. Cargo resolves
+    // target-specific, renamed, workspace and table-form declarations before
+    // it reports the package name and kind.
     let metadata = std::process::Command::new(env!("CARGO"))
         .args(["metadata", "--no-deps", "--locked", "--format-version", "1"])
         .current_dir(manifest)
@@ -51,7 +54,12 @@ fn crate_is_a_member_and_does_not_vendor_the_engine() {
         String::from_utf8_lossy(&metadata.stderr)
     );
     let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
-    let linkers = ["ferroan-scene", "ferroan-script-link", "ferroan-client"];
+    let linkers = [
+        "ferroan-scene",
+        "ferroan-script-link",
+        "ferroan-client",
+        "ferroan-region",
+    ];
     let mut link_tool = false;
     let mut client_tests = false;
     for package in metadata["packages"].as_array().unwrap() {

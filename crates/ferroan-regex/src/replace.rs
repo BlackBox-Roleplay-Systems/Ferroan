@@ -8,7 +8,7 @@
 //   src/libraries/System.Text.RegularExpressions/src/System/Text/RegularExpressions/RegexParser.cs
 //   dotnet/runtime v10.0.14
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `$` substitutions for `Regex.Replace`.
 //!
@@ -123,7 +123,7 @@ fn replace_at(
     if count == 0 {
         return Ok(subject.to_owned());
     }
-    let mut clock = r#match::SharedDeadline::start(timeout);
+    let mut clock = r#match::SharedDeadline::start(timeout, r#match::MatchBound::DEFAULT);
     let mut out = Vec::new();
     let mut cursor = 0usize;
     let mut pos = start;

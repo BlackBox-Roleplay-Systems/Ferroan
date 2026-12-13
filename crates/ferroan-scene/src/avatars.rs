@@ -37,7 +37,7 @@
 // UpdateCameraCollisionPlane, RayCastCameraCallback) at Pin9
 // 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! What one viewer is told about the other avatars, outside the entity
 //! queue. C# writes these straight onto the viewer's task category:
@@ -63,8 +63,22 @@
 //! - Every 50th frame each viewer whose circuit is open gets the minimap
 //!   dots ([`crate::coarse`]), behind whatever is already waiting.
 //!
-//! Attachments are a later row (P2.4). Nothing hides an avatar by parcel
-//! yet (`ParcelHideThisAvatar`).
+//! A presence wears its groups in an attachment list — the analogue of
+//! `ScenePresence.m_attachments` (`ScenePresence.cs` 300) behind its
+//! `AttachmentsSyncLock` (302) — which P2.13c's attach path writes and P2.13b's
+//! `GetAttachmentsReport` (`AttachmentsModule.cs` 223, reading the list at 231)
+//! reads, beside the pin's own three: `LLClientView.cs` 5126, which drops an
+//! update for a group the presence does not list, `BunchOfCaps.cs` 1590, and
+//! `CameraOnlyModeModule.cs` 141 (Q571a). The group-side half the readers query
+//! is `SceneObjectGroup.IsAttachment` (`SceneObjectGroup.cs` 319–331), and the
+//! point it carries is the root's one-byte `Shape.State` (445–458). The
+//! module's config section, disable gate and console commands are P2.13b, the
+//! attach path P2.13c and the packet compare P2.13g.
+//!
+//! An avatar is hidden by parcel through `ParcelHideThisAvatar`, which
+//! `Scene::hides_from` in `frame.rs` already implements: the hide bit stored
+//! with the subject's parcel, a differing viewer parcel, and the receiver's own
+//! god exception.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -106,12 +120,21 @@ pub struct AvatarFull {
     pub local_id: u32,
     pub look: Arc<AvatarLook>,
     pub collision_plane: [f32; 4],
-    /// `OffsetPosition`: the region position of an avatar that does not sit.
+    /// `OffsetPosition`: the region position of an avatar that does not sit,
+    /// and the group-relative seat offset (`m_pos`) of one that does.
     pub position: [f32; 3],
     pub velocity: [f32; 3],
     /// `Rotation`, with X and Y already zeroed when the avatar neither flies
     /// nor sits on an object.
     pub rotation: [f32; 4],
+    /// `ParentID`: the linkset root's local id when the avatar sits on a prim,
+    /// else 0 (`CreateAvatarUpdateBlock` 7537-7541).
+    /// `ParentPart.ParentGroup.LocalId`, the seat group's root local id
+    /// (`LLClientView.cs` 7537–7541, `SceneObjectGroup.cs` 2026–2029: the
+    /// group's local id is its root's), and zero when the avatar does not sit
+    /// (`AddZeros(4)`). It is the local id of the part the avatar sits on's
+    /// group root, not of the part itself: a child sit names the root.
+    pub parent: u32,
 }
 
 /// One packet for one viewer, in queue order.
@@ -132,8 +155,87 @@ pub enum AvatarPacket {
     Coarse(CoarseLocations),
     /// `SendAlertMessage`. The text is the dialog body.
     Alert(String),
+    /// `SendAgentAlertMessage` to the receiving viewer (P3.61, Q181): the
+    /// dialog body the region task carries. `LLClientView.SendAgentAlertMessage`
+    /// (`LLClientView.cs` 3232–3243) stamps the viewer's own agent id and
+    /// prepends the "/" when the circuit builds the packet.
+    AgentAlert(String),
     /// `SendSimStats`: the reporter's packet, sequence still 0.
     SimStats(Box<ferroan_protocol::msgs::SimStats>),
+    /// `SendInventoryItemCreateUpdate` (Q213): one copied item's reply, built
+    /// for the resolved recipient. C# writes it on the `Asset` throttle
+    /// category; Ferroan's circuit carries it with the other avatar packets
+    /// on the task outbox (docs/found/Q213.md).
+    CreateUpdate(Box<ferroan_protocol::msgs::UpdateCreateInventoryItem>),
+    /// `SendBulkUpdateInventory`'s folder packet (Q683): one packet of the
+    /// walk `LLClientView.SendBulkUpdateInventoryFolder` runs over a folder
+    /// `load iar` placed, for a logged-in owner. C# writes it on the
+    /// `Asset` throttle category; Ferroan's circuit carries it with the
+    /// other avatar packets on the task outbox, the Q213 deviation
+    /// (docs/found/Q683.md).
+    BulkUpdate(Box<ferroan_protocol::msgs::BulkUpdateInventory>),
+    /// `SendEconomyData` (Q614): the money module's answer to an
+    /// `EconomyDataRequest`. `LLClientView.SendEconomyData` sets the reliable
+    /// flag and writes it on the task category (3062–3088).
+    EconomyData(ferroan_protocol::msgs::EconomyData),
+    /// `SendMoneyBalance` (Q614): the money module's balance reply, written
+    /// on the task category (`LLClientView.cs` 2320–2338).
+    MoneyBalanceReply(ferroan_protocol::msgs::MoneyBalanceReply),
+    /// `SendInstantMessage` (Q625): the rewritten offer a recipient in the
+    /// region is sent once the copy is in their inventory
+    /// (`InventoryTransferModule.cs` 250-257). The packet is built for the
+    /// resolved recipient. C# writes it on the `Unknown` throttle category
+    /// (`m_udpServer.SendUDPPacket(m_udpClient, buf, ThrottleOutPacketType.Unknown)`,
+    /// `LLClientView.cs` 1255); Ferroan's circuit models only the LAND, RESEND,
+    /// TASK and WIND categories, so it carries this with the other avatar
+    /// packets on the task outbox, as it does `CreateUpdate` above whose pin
+    /// category is `Asset`.
+    InstantMessage(Box<ferroan_protocol::msgs::ImprovedInstantMessage>),
+    /// `SendPayPrice` (Q615): the money module's pay price reply, written
+    /// on the task category (`LLClientView.cs` 2339–2371). The packet class
+    /// defaults the reliable flag on and the template leaves it unencoded,
+    /// so the circuit writes it reliable and not zero-coded.
+    PayPriceReply(ferroan_protocol::msgs::PayPriceReply),
+    /// `SendRegionInfoToEstateMenu` (Q616a): the region's live estate and
+    /// region-settings state for one client, built by
+    /// [`crate::region_info::RegionInfoModel::packet`]. C# writes it with
+    /// `OutPacket` on the `Task` category (`LLClientView.cs` 6676), so the
+    /// circuit carries it reliable and zero-coded like the other task
+    /// packets.
+    RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
+    /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
+    /// the damage door hand the presence's own viewer, as a `HealthMessage` on
+    /// the task throttle (`LLClientView.cs` 3439–3445).
+    Health(f32),
+    /// `SendSitResponse` (Q198a): the sit response the frame builds for a
+    /// viewer that asked to sit on a prim. `LLClientView.SendSitResponse`
+    /// (3498–3512) writes it on the task throttle.
+    SitResponse(ferroan_protocol::msgs::AvatarSitResponse),
+    /// `SendBlueBoxMessage` (Q711): the money module's buy refusal, the
+    /// message text from `UUID.Zero` and the empty name
+    /// (`SampleMoneyModule.cs` 805, 811). The frame gates it on the buyer not
+    /// being a child (3408); the region's mapping builds the instant message
+    /// (`LLClientView.SendInstantMessage` 1167–1256), which the pin hand-builds
+    /// without spec zero coding (1160–1165), and the circuit sends plain.
+    BlueBox(String),
+    /// `SendInventoryUpdate`'s `InventoryDescendents` packets (Q711): the buy
+    /// worker builds them from the folder read-back after a copy or a contents
+    /// move, and the frame delivers them to the buyer. C# writes them on the
+    /// `Asset` throttle category without automatic splitting
+    /// (`LLClientView.cs` 2432–2495); Ferroan's circuit carries them with the
+    /// other avatar packets on the task outbox, as the create-update reply
+    /// does (docs/found/Q213.md).
+    Descendents(Box<ferroan_protocol::msgs::InventoryDescendents>),
+    /// `SendParcelOverlay` (Q647): one 4 m-cell chunk of the region's parcel
+    /// map, built for this recipient (`LandManagementModule.SendParcelOverlay`
+    /// 1429+). The C# category is land, not avatar; this rides the avatar
+    /// feed the way `CreateUpdate` rides the asset one, because a post-edit
+    /// re-send has no other route to a seated viewer and the arrival path
+    /// only ever sends the circuit's staged copy.
+    ParcelOverlay {
+        sequence_id: i32,
+        data: Box<[u8; 1024]>,
+    },
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.

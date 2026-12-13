@@ -57,7 +57,7 @@
 //   Source/OpenSim.Data.PGSQL/PGSQLSimulationData.cs
 //   OpenSim-NGC/OpenSim-Tranquillity `develop` @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Scalar prims and shapes from a SQLite region store.
 //!
@@ -257,6 +257,17 @@ pub struct ObjectPart {
     pub allow_unsit: bool,
     /// Stored sit flag. False when the column is absent or null.
     pub scripted_sit_only: bool,
+    /// `SitFlagsStored` (SceneObjectPart.cs 1453): the NO_COLLIDE and
+    /// NO_DAMAGE bits `llSetLinkSitFlags` (Q506) stores and `llGetLinkSitFlags`
+    /// reads back with the derived bits. Runtime-only, as the pin's is:
+    /// `[XmlIgnore]`, no store column, and zero on a restored part — the
+    /// sit-target bit derives from `sit_target_active`, and ALLOW_UNSIT and
+    /// SCRIPTED_ONLY live in the two flags above.
+    pub sit_flags_stored: i32,
+    /// `SceneObjectPart.FromUserInventoryItemID`: the user inventory item a
+    /// rez linked back to (`DoPreRezWhenFromItem`, Q73). Neither the store
+    /// nor the object XML keeps it; `ObjectProperties` sends it as `ItemID`.
+    pub from_user_inventory_item_id: Uuid,
 }
 
 /// One task-inventory row as the load leaves it. Nothing here is sent.
@@ -284,6 +295,12 @@ pub struct InventoryItem {
     pub group_permissions: u32,
     pub flags: u32,
     pub experience_id: Uuid,
+    /// `TaskInventoryItem.ScriptRunning`: the Running checkbox and
+    /// `llSetScriptState`. True on every loaded item: it is this bool's
+    /// default, the stores never keep it, and the engine's stop and start
+    /// that write it are a later row. A fresh region start does not start an
+    /// item whose flag is off.
+    pub running: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -313,7 +330,12 @@ pub struct ObjectShape {
     pub last_attach_point: u8,
     pub texture: Vec<u8>,
     pub extra_params: Vec<u8>,
-    pub media_entries: Option<Vec<crate::payloads::MediaFace>>,
+    /// The face list, with the `Option` each entry carries: the object reader
+    /// never produces a null (`parse_media`), but a media update or a
+    /// `SetMediaEntry` stores one, and the reply and the column writer render
+    /// it as `<undef />` (`MoapModule.cs` 311 and `PrimitiveBaseShape.cs`
+    /// 1605 at Pin10).
+    pub media_entries: Option<Vec<Option<crate::payloads::MediaFace>>>,
     pub materials: Option<crate::payloads::RenderMaterials>,
 }
 
@@ -1018,6 +1040,9 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
         inventory_serial: None,
         allow_unsit: true,
         scripted_sit_only: false,
+        // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
+        sit_flags_stored: 0,
+        from_user_inventory_item_id: Uuid::nil(),
     })
 }
 
@@ -1359,6 +1384,7 @@ fn build_item(row: &SqliteRow) -> Option<InventoryItem> {
         group_permissions: required_u32(row, "groupPermissions").ok()?,
         flags: required_u32(row, "flags").ok()?,
         experience_id: experience_id(row)?,
+        running: true,
     })
 }
 
@@ -1912,6 +1938,9 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         inventory_serial: None,
         allow_unsit: mysql_bool_default(row, "AllowUnsit", true),
         scripted_sit_only: mysql_bool_default(row, "ScriptedSitOnly", false),
+        // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
+        sit_flags_stored: 0,
+        from_user_inventory_item_id: Uuid::nil(),
     };
     Ok(MysqlBuilt {
         uuid,
@@ -1990,6 +2019,7 @@ fn mysql_item(row: &MySqlRow, prim: Uuid) -> Option<InventoryItem> {
         group_permissions: mysql_u32_column(row, "groupPermissions", 0)?,
         flags,
         experience_id: mysql_uuid(row, "experienceID").unwrap_or(Uuid::nil()),
+        running: true,
     })
 }
 
@@ -2646,6 +2676,9 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
         inventory_serial: None,
         allow_unsit: true,
         scripted_sit_only: false,
+        // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
+        sit_flags_stored: 0,
+        from_user_inventory_item_id: Uuid::nil(),
     };
     Ok(PgBuilt {
         original: uuid,
@@ -2717,6 +2750,7 @@ fn pg_item(row: &PgRow, prim: Uuid) -> Option<InventoryItem> {
         group_permissions: pg_u32_req(row, "groupPermissions").ok()?,
         flags,
         experience_id: pg_uuid(row, "experienceID").unwrap_or(Uuid::nil()),
+        running: true,
     })
 }
 
@@ -3371,7 +3405,7 @@ mod tests {
         );
     }
 
-    fn expect_media(got: &Option<Vec<crate::payloads::MediaFace>>, value: &Value) {
+    fn expect_media(got: &Option<Vec<Option<crate::payloads::MediaFace>>>, value: &Value) {
         let Some(faces) = got else {
             assert!(value.is_null(), "media_entries");
             return;
@@ -3379,6 +3413,11 @@ mod tests {
         let items = value.as_array().unwrap_or_else(|| panic!("media_entries"));
         assert_eq!(items.len(), faces.len(), "media_entries");
         for (index, (face, item)) in faces.iter().zip(items).enumerate() {
+            // The stored column the reader built: every entry is a face. A
+            // null here would be a reader change, not a fixture.
+            let Some(face) = face else {
+                panic!("media[{index}] is null");
+            };
             let mut obj = item.as_object().unwrap().clone();
             let path = format!("media[{index}]");
             expect_bool(
@@ -4464,14 +4503,8 @@ mod tests {
 
     #[tokio::test]
     async fn regionstore_missing_file_is_empty() {
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-regionstore-missing-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
+        let dir = ferroan_testkit::TempDir::new("ferroan-regionstore-missing");
+        let path = dir.path().join("missing.db");
         let connection = format!("Data Source={};Version=3", path.display());
         let groups = open_objects(
             &connection,
