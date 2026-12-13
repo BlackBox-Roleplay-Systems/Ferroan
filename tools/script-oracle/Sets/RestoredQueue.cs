@@ -89,8 +89,9 @@
 // `DetectGroup` and `DetectOwner` above - in all six, because the scenario has one group and one
 // owner, so a record whose group or owner was read from another event would still match on those
 // two fields and is caught only by the rest. `Type` and `LinkNum` are five-valued, the first and
-// sixth records both carrying `Type` 1. `Velocity` is five-valued and `Rotation` four, the fifth
-// and sixth records sharing `<0, 0, 0>` and `<0, 0, 0, 1>`. `Key` is four-valued, repeating for
+// sixth records both carrying `Type` 1 and the first and fifth both carrying `LinkNum` 1.
+// `Velocity` is five-valued and `Rotation` four, the fifth and sixth records sharing `<0, 0, 0>`
+// and the second, fifth and sixth sharing `<0, 0, 0, 1>`. `Key` is four-valued, repeating for
 // the first and fifth and the second and sixth records, so it separates a record from its
 // neighbours but not from every other record. Within a record `LinkNum` and `Type` both read 1 in
 // the first, and the fifth's `Offset`, `Position` and `Velocity` all read `<0, 0, 0>`, which is
