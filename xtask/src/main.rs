@@ -199,8 +199,10 @@
 //!
 //! `groups service-generate` and `groups service-verify` run the pinned
 //! `GroupsServicePostHandler` behind a loopback listener and record or check
-//! the nine `POST /groups` reads and the three `GETMEMBERSHIP` bodies
-//! `fixtures/group-memberships` holds. Neither starts the live harness.
+//! the 221 `POST /groups` steps — the nine reads and the 137 write and
+//! readback steps, 133 of them carrying the dump of the eight
+//! `os_groups_Store` tables the step left — and the three `GETMEMBERSHIP`
+//! bodies `fixtures/group-memberships` holds. Neither starts the live harness.
 //!
 //! `access` builds the C# full-region oracle and generates or verifies
 //! `fixtures/access`. It calls `Scene.CheckLandPositionAccess` with
@@ -271,6 +273,7 @@ mod login_gate;
 mod memory;
 mod nodelay;
 mod oar;
+mod offlineim_oracle;
 mod oracle;
 mod oracle_reference;
 mod ossl_builtins;
@@ -353,6 +356,9 @@ usage: cargo xtask check [--docs-only]
        cargo xtask inventory cross sqlite
        cargo xtask inventory cross mysql
        cargo xtask inventory service-generate|service-verify
+       cargo xtask offlineim service-generate|service-verify
+       cargo xtask offlineim parsers-generate|parsers-verify
+       cargo xtask offlineim cross
        cargo xtask presence generate
        cargo xtask presence verify
        cargo xtask grid generate|verify
@@ -440,6 +446,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask wind generate|verify
+       cargo xtask region-write generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
@@ -570,6 +577,12 @@ fn main() -> ExitCode {
         }
         ["oar-settings", "verify"] => {
             access_oracle::run("oar-settings", "OarSettingsOracle", false)
+        }
+        ["region-write", "generate"] => {
+            access_oracle::run("region-write", "RegionWriteOracle", true)
+        }
+        ["region-write", "verify"] => {
+            access_oracle::run("region-write", "RegionWriteOracle", false)
         }
         ["load-oar-options", "generate"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)
@@ -760,6 +773,11 @@ fn main() -> ExitCode {
         ["inventory", "cross", "postgres"] => inventory_pg::cross(),
         ["inventory", "service-generate"] => inventory_service::inventory_service(true),
         ["inventory", "service-verify"] => inventory_service::inventory_service(false),
+        ["offlineim", "service-generate"] => offlineim_oracle::service(true),
+        ["offlineim", "service-verify"] => offlineim_oracle::service(false),
+        ["offlineim", "parsers-generate"] => offlineim_oracle::parsers(true),
+        ["offlineim", "parsers-verify"] => offlineim_oracle::parsers(false),
+        ["offlineim", "cross"] => offlineim_oracle::cross(),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(
