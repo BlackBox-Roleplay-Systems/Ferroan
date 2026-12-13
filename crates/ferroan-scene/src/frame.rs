@@ -14396,29 +14396,45 @@ mod tests {
         while let Ok(note) = rx.recv_timeout(Duration::from_millis(500)) {
             notes.push(note);
         }
-        // The region-start drive reads the engine's short fault string, so
-        // a runtime death is classified there by its kind and the handler's
-        // text does not ride the outcome — the extended-message extraction
-        // is the asset runner's, in `run_asset` (`executor.cpp`). The exact
-        // refusal text is the rez path's proof above; what this pins is the
-        // arm itself: the script dies at the door's bound instead of
-        // surviving it, the door received the script's own arguments, and
-        // the say before the call is the drive's. The local id is the
-        // scene's random allocator's, so the record is matched by its parts.
+        // The outcome carries the handler's refusal text, not the engine's
+        // generic "runtime error": Q546's fix marks the scene throw's fault
+        // with the handler text and the thread's kill (`FERROAN_SCENE_THROW`
+        // in `executor.cpp`), so the region start answers the text, the
+        // engine shouts the pin's stop on the debug channel carrying it, and
+        // the drive reports the kill — the shape every other refusal path in
+        // the tree carries, and the one the stamps' replay tests pin from
+        // the pin's recording side. The pin bounds nothing here, so the text
+        // carries no pin-fidelity claim; what this test pins is the arm
+        // itself: the script dies at the door's bound instead of surviving
+        // it, the door received the script's own arguments, and the say
+        // before the call is the drive's. The shout's UUID is the fixture's
+        // nil asset id, and the door record below is matched by its parts,
+        // the local id being the scene's random allocator's.
+        let bound_text =
+            "llSendRemoteData was refused: the module refused the call on one of its bounds";
         assert!(
             matches!(
                 started,
-                RegionScriptOutcome::Refused(ref text) if text == "runtime error"
+                RegionScriptOutcome::Refused(ref text) if text == bound_text
             ),
             "the refused send did not stop the script: {started:?}"
         );
         assert_eq!(
             notes,
-            vec![ferroan_scripting::RegionNote::Says(vec![HostSay {
-                channel: 0,
-                message: b"entered".to_vec(),
-            }])],
-            "the drive's notes are not the entry say alone: {notes:?}"
+            vec![
+                ferroan_scripting::RegionNote::Says(vec![HostSay {
+                    channel: 0,
+                    message: b"entered".to_vec(),
+                }]),
+                ferroan_scripting::RegionNote::Says(vec![HostSay {
+                    channel: 2147483647,
+                    message: b"Script error: Script 00000000-0000-0000-0000-000000000000 encountered a problem and was stopped: llSendRemoteData was refused: the module refused the call on one of its bounds".to_vec(),
+                }]),
+                ferroan_scripting::RegionNote::Killed {
+                    message: bound_text.to_string(),
+                },
+            ],
+            "the drive's notes are not the entry say, the pin-shaped stop and the kill: {notes:?}"
         );
         let calls = door.calls.lock().unwrap();
         assert!(
