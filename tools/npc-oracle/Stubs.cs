@@ -99,7 +99,7 @@ namespace OpenSim.Framework
     /// Source/OpenSim.Framework/
     /// RegionInfo.cs.
     /// </summary>
-    public class RegionInfo
+    public partial class RegionInfo
     {
         public string RegionName { get; set; } = "";
         public UUID ScopeID { get; set; }
@@ -233,7 +233,7 @@ namespace OpenSim.Region.Framework.Scenes
     /// flag the pin passes, which is what tells a copy from an identity
     /// assignment in the recording. Source/OpenSim.Framework/AvatarAppearance.cs.
     /// </summary>
-    public class AvatarAppearance
+    public partial class AvatarAppearance
     {
         public AvatarAppearance()
         {
@@ -243,6 +243,11 @@ namespace OpenSim.Region.Framework.Scenes
         {
             Source = copy;
             CopiedVisualParams = copyVisualParams;
+            // The Q631 marker rides a copy, so a recording can read which
+            // appearance a create took the look from after the two copies
+            // `CreateBotIn` (513) and `CreateNPC` (204-212) put between the
+            // seat and the original.
+            Tag = copy.Tag;
         }
 
         /// <summary>The appearance the copy constructor was given, or null.</summary>
@@ -332,7 +337,7 @@ namespace OpenSim.Region.Framework.Scenes
     /// title and appearance and the two `CompleteMovement` facts back off it.
     /// Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs.
     /// </summary>
-    public class ScenePresence
+    public partial class ScenePresence
     {
         public ScenePresence()
         {
@@ -477,8 +482,17 @@ namespace OpenSim.Region.Framework.Scenes
             LastMoveRunning = running;
         }
 
+        /// <summary>
+        /// `ScenePresence.ResetMoveToTarget`, which `NPCModule.StopMoveToTarget`
+        /// (NPCModule.cs 283-284) calls after zeroing the velocity. The counter
+        /// is what tells a remove that stopped a move from one that skipped it;
+        /// the pin's own body carries no recording.
+        /// </summary>
+        public int ResetMoveCalls { get; private set; }
+
         public void ResetMoveToTarget()
         {
+            ResetMoveCalls++;
         }
 
         /// <summary>
@@ -537,7 +551,7 @@ namespace OpenSim.Region.Framework.Scenes
     /// parts the recording reads back. Source/OpenSim.Region.Framework/Scenes/
     /// Scene.cs.
     /// </summary>
-    public class Scene
+    public partial class Scene
     {
         public RegionInfo RegionInfo { get; set; } = new();
         public IAttachmentsModule AttachmentsModule { get; set; }
@@ -719,7 +733,7 @@ namespace OpenSim.Region.OptionalModules.World.NPC
     /// calls on it and the six INPC members INPCModule.cs declares. Source/
     /// OpenSim.Region.OptionalModules/World/NPC/NPCAvatar.cs.
     /// </summary>
-    public class NPCAvatar : INPC
+    public partial class NPCAvatar : INPC
     {
         public NPCAvatar(
             string firstname, string lastname, Vector3 position, UUID ownerID, bool senseAsAgent, Scene scene)

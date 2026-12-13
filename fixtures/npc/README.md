@@ -3,8 +3,9 @@
 The output of [tools/npc-oracle](../../tools/npc-oracle/README.md) on Pin10
 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: the configuration verdicts Q627
 compares against, the create, appearance and delete verdicts Q628 compares
-against, and the move, sit and stand verdicts Q629 compares against. The stack
-is .NET 10 (no patch recorded, see below), Nini
+against, the move, sit and stand verdicts Q629 compares against, and the
+bot-session verdicts Q631 compares against. The stack is .NET 10 (no patch
+recorded, see below), Nini
 0.9.2.16 and OpenMetaverse 1.2.9; the first lines of every file here record the
 pin, the two packages and the sender.
 
@@ -52,9 +53,10 @@ off five lines, and the boundary pair at each of the two caps is what tells a `>
 from a `>=`.
 
 `digest.txt` is the lowercase hex SHA-256 of `config.txt`'s text plus a
-newline, `create-digest.txt` the same of `create.txt` and
-`move-sit-stand-digest.txt` the same of `move-sit-stand.txt`. The fixtures
-record no runtime line on purpose: neither a Nini read nor the module's field
+newline, `create-digest.txt` the same of `create.txt`,
+`move-sit-stand-digest.txt` the same of `move-sit-stand.txt` and
+`session-digest.txt` the same of `session.txt`. The fixtures record
+no runtime line on purpose: neither a Nini read nor the module's field
 assignment nor a create verdict consults a runtime table, so a .NET 10 patch
 change alters no byte and `verify` stays green across one. The run is
 reproducible — two runs over the same pin write identical bytes, and regenerating
@@ -96,6 +98,35 @@ so the clamp, the terrain lift, the fly rule, the sit pose and the stand pose
 are ported constants cited in the scene tests, as
 [DECISIONS.md](../../docs/DECISIONS.md) (D193) records.
 
+`session.txt` is Q631's: twenty-one scenarios that run the pinned `BotManager`
+(`CreateBot`'s two doors 423–431 and 434–446 over the shared body `CreateBotIn`
+486–556, `RemoveBot` 558–574, `IsBot` 576–580, `GetBotOwner` 590–594,
+`GetBotName` 582–588, `OutfitKey` 323–327, `SaveOutfitToDatabase` 1594–1625 and
+`RemoveRegion` 229–250) over the Q631 doubles, and record what each decided. The
+six `outfit-key` literals are the pinned `OutfitKey`'s own answers — the digest
+is the OpenMetaverse build's `Utils.MD5String` over UTF-8 and `UUID.Parse` reads
+32 hex characters as those bytes in the canonical 8-4-4-4-12 order — beside
+seven relations that tell the derivation apart from one that drops the owner,
+drops the name, skips the fold, hashes ASCII, expands U+0130 or applies the
+final sigma. The last two literals are the two characters that part the pin's
+`ToLowerInvariant` (326) from Rust's full special casing, and D220 records the
+measurement beside them. The create scenarios hold the seat's identity, the
+stored record (bot id, owner, script item, scene, path-event list),
+the sense flag, the appearance the resolution picked read back as the look's
+marker word, and the registration the `bot*` door gives the creating script; the
+appearance scenarios record which of the pin's four fallbacks ran
+(494–527) — a saved outfit, the owner's own look, the avatar service's stored
+appearance or the empty one — and that the owner's entry is keyed by the owner,
+so a second owner's create takes its own look and the first still gets what it
+saved. The refusal scenarios record the pin's three `reason` strings and the
+`UUID.Zero` answer for a manager with no scene, no NPC module and a scene at its
+cap. The remove scenarios record the gate's four clauses (276–282 against
+`NPCModule.cs` 451–467 and 482–486) — the owner, the bot's own id, a zero caller
+and a stranger — and the state each left: the presence, the record, the
+persistence notification, the velocity and the move-stop count. As everywhere
+else here, every value the pin draws is recorded as a relation, never as a
+value.
+
 The Rust side compares against these files, never a Ferroan round trip:
 `npc_verdicts_match_the_npc_oracle` in `crates/ferroan-region/src/config.rs`
 runs every resolvable section through the `[NPC]` resolver and compares
@@ -115,7 +146,20 @@ module-call counts — are skipped with the reasons recorded at the tests.
 `move-sit-stand.txt`. The frame-side behaviour the fixtures cannot show (the
 seat with no viewer circuit, the module-off refusal, the bounds and the
 attachments door order, and the sit and stand poses) is in
-`crates/ferroan-scene/src/frame.rs`. The findings these rows recorded are
-[docs/found/Q627.md](../../docs/found/Q627.md),
-[docs/found/Q628.md](../../docs/found/Q628.md) and
-[docs/found/Q629.md](../../docs/found/Q629.md).
+`crates/ferroan-scene/src/frame.rs`. `session_verdicts_match_the_session_oracle` in `crates/ferroan-scene/src/frame.rs`
+runs the other nineteen scenarios through the Ferroan doors and compares every
+recorded verdict that has a counterpart. Two scenarios are not reproduced —
+`create-child-owner-service`, which needs an avatar-service door Ferroan does not
+hold, and `create-no-scene`, which needs a manager holding no region — and ten
+keys of the nineteen have no counterpart: `reason`, `circuits`,
+`record_scene_is_the_region`, the three `persistence_notified` keys,
+`velocity_zeroed`, `velocity_untouched`, `reset_move_calls` and `kill_calls`.
+Each is skipped where it sits with the reason, and the doc comment on the test
+lists all ten. Three further keys are not looked up and are not among the ten:
+`npc_door_deleted`, which the test asserts directly from Ferroan's own delete,
+and `service_asks` and `service_asked_for_the_owner`, which sit in
+`create-child-owner-service`, the scenario that is not reproduced.
+The findings
+these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md),
+[docs/found/Q628.md](../../docs/found/Q628.md), [docs/found/Q629.md](../../docs/found/Q629.md) and
+[docs/found/Q631.md](../../docs/found/Q631.md).
