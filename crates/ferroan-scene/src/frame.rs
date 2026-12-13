@@ -8194,7 +8194,7 @@ impl Scene {
     /// distance and the ten-metre engine check), so without the broadcast a
     /// refused re-sit would leave every viewer holding the seated block whose
     /// parent names the part the avatar no longer sits on — the stale-block
-    /// case [`Self::stand_up_seated_on`] already fixes for the eviction. A
+    /// case [`Self::stand_up_sitter`] already fixes for the eviction. A
     /// ground sit has no parent block to correct, and the pin's ground
     /// stand-up sends nothing (3426 sits inside the sat-on-object branch), so
     /// the broadcast follows the object seat.
@@ -12778,12 +12778,15 @@ impl Scene {
                     .parts_of(root)
                     .map(|(_, root_part)| root_part.uuid);
                 let claims = self.claims_of_group(root);
+                let sitters = self.sitters_of_group(root);
                 if self.objects.remove_group(root) {
                     // The sitters stand up with the group, as
                     // `DeleteGroupFromScene` forcibly stands every avatar
-                    // sitting on it (`SceneObjectGroup.cs` 3014-3032).
-                    for part in &claims {
-                        self.stand_up_seated_on(*part);
+                    // sitting on it (`SceneObjectGroup.cs` 3014-3032) — every
+                    // one of them, sit-targeted or not, so this reads the
+                    // presences' own seats and not the claim map.
+                    for (agent, part) in &sitters {
+                        self.stand_up_sitter(*agent, *part);
                     }
                     // The claims leave with the parts, as the pin's sit
                     // state dies with the part it sits in (D203).
@@ -12845,6 +12848,11 @@ impl Scene {
     /// region (`StandSittersUpInsideRegion`, `SceneObjectGroup.cs`
     /// 1042-1056, callers 1199, 1215, 1299). So a Ferroan claim must not
     /// outlive its part, and its sitter stands up with the group (D203).
+    ///
+    /// This reads the claim map, which [`Self::seat_avatar`] writes only on its
+    /// explicit branch, so it drives the claim eviction alone. The stand-up is
+    /// [`Self::sitters_of_group`]'s, because the pin stands up sitters the claim
+    /// map does not know.
     fn claims_of_group(&self, root: u32) -> Vec<Uuid> {
         self.sit_claims
             .keys()
@@ -12853,7 +12861,41 @@ impl Scene {
             .collect()
     }
 
-    /// Stands up the presence seated on a part that is leaving the world, as
+    /// Every presence seated on a part of the group `root`, reported with the
+    /// part it sits on, as the pin's `DeleteGroupFromScene` stands them up: it
+    /// walks the group's parts (`SceneObjectGroup.cs` 3024-3032) and stands
+    /// each presence whose parent is one of them — `!avatar.IsChildAgent &&
+    /// avatar.ParentID == part.LocalId && avatar.ParentUUID.IsZero()` (3031).
+    /// The pin records a sitting avatar on the part **whether or not the part
+    /// carries a sit target**: `AddSittingAvatar`'s own remarks say so
+    /// (`SceneObjectPart.cs` 5858, "This is called for all the sitting avatars
+    /// whether there is a sit target set or not"), its `m_sittingAvatars` add
+    /// is unconditional (5870-5875), and only the `IsSitTargetSet &&
+    /// SitTargetAvatar.IsZero()` term writes the part's `SitTargetAvatar`
+    /// (5867-5868). The presence's own parent is written on both branches too
+    /// (3750, 3924).
+    ///
+    /// Ferroan's claim map mirrors that second record, and [`Self::seat_avatar`]
+    /// writes it only under its `if explicit`, so the map knows the
+    /// sit-targeted sitters and not the engine branch's. The removal stand-up
+    /// therefore reads the presence's own seat — which [`Self::seat_avatar`]
+    /// writes unconditionally — rather than the claim map, and a sitter the map
+    /// does not know is still a sitter the pin stands up. Without it an
+    /// engine-branch sitter's presence stays on `object_seat` holding a seat
+    /// reference to a part that has left, and its viewer keeps the seated block
+    /// whose parent names the dead part.
+    fn sitters_of_group(&self, root: u32) -> Vec<(Uuid, Uuid)> {
+        self.presences
+            .iter()
+            .filter(|(_, avatar)| !avatar.body.child_agent())
+            .filter_map(|(agent, avatar)| {
+                let part = avatar.seat.as_ref()?.part;
+                (self.objects.root_of_uuid(part) == Some(root)).then_some((*agent, part))
+            })
+            .collect()
+    }
+
+    /// Stands up a presence seated on a part that is leaving the world, as
     /// the pin's `DeleteGroupFromScene` forcibly stands every avatar sitting
     /// on the group (`SceneObjectGroup.cs` 3014-3032). The stand pose
     /// (`StandUp` 3334-3430) is Q199, as [`Self::clear_seat`]'s doc says:
@@ -12865,11 +12907,12 @@ impl Scene {
     /// without it the other viewers keep the seated block, whose parent
     /// names the part that just left. The `Changed.LINK` (3424) and the
     /// parcel-count taint (3427) on that path stay Q199.
-    fn stand_up_seated_on(&mut self, part: Uuid) {
-        let Some(owner) = self.sit_claims.get(&part).copied() else {
-            return;
-        };
-        let stood = match self.presences.get_mut(&owner) {
+    ///
+    /// `part` is the part [`Self::sitters_of_group`] reported the presence as
+    /// seated on, and the seat is released only while it still names that part,
+    /// as the claim-driven stand-up this replaces did.
+    fn stand_up_sitter(&mut self, agent: Uuid, part: Uuid) {
+        let stood = match self.presences.get_mut(&agent) {
             Some(avatar) if avatar.seat.as_ref().is_some_and(|seat| seat.part == part) => {
                 avatar.seat = None;
                 avatar.body.stand_up();
@@ -12884,7 +12927,7 @@ impl Scene {
         // The presence borrow ends with the match; the broadcast takes the
         // scene afresh, as the sit path's trailing `send_avatar_data_to_all`
         // does after seating.
-        self.send_avatar_data_to_all(owner);
+        self.send_avatar_data_to_all(agent);
     }
 
     /// `DeleteSceneObject(g, false)` for a Delete without trash (3027–3030):
@@ -12902,14 +12945,17 @@ impl Scene {
         };
         let uuid = root_part.uuid;
         let claims = self.claims_of_group(root);
+        let sitters = self.sitters_of_group(root);
         if !self.objects.remove_group(root) {
             return;
         }
         // The sitters stand up with the group, as `DeleteGroupFromScene`
         // forcibly stands every avatar sitting on it
-        // (`SceneObjectGroup.cs` 3014-3032).
-        for part in &claims {
-            self.stand_up_seated_on(*part);
+        // (`SceneObjectGroup.cs` 3014-3032) — every one of them,
+        // sit-targeted or not, so this reads the presences' own seats and not
+        // the claim map.
+        for (agent, part) in &sitters {
+            self.stand_up_sitter(*agent, *part);
         }
         // The claims leave with the parts, as the pin's sit state dies with
         // the part it sits in (D203).
@@ -18566,6 +18612,259 @@ mod tests {
                 "the stand-up block carries the world position {value}, expected {expected}"
             );
         }
+    }
+
+    /// Q198a self-review, the deletion side of the claim bound's **second**
+    /// record: an engine-branch sitter stands up with the group too, although
+    /// no claim was ever written for it.
+    ///
+    /// The pin's `DeleteGroupFromScene` walks the group's parts and stands up
+    /// every presence whose parent is one of them (`SceneObjectGroup.cs`
+    /// 3024-3032, the condition at 3031), and the pin records a sitting avatar
+    /// on the part **whether or not the part carries a sit target**:
+    /// `AddSittingAvatar`'s own remarks say so (`SceneObjectPart.cs` 5858,
+    /// "This is called for all the sitting avatars whether there is a sit
+    /// target set or not"), its `m_sittingAvatars` add is unconditional
+    /// (5870-5875), and only the `IsSitTargetSet && SitTargetAvatar.IsZero()`
+    /// term writes the part's `SitTargetAvatar` (5867-5868). The presence's own
+    /// parent is written on both branches (3750, 3924).
+    ///
+    /// Ferroan's claim map mirrors that second record and `seat_avatar` writes
+    /// it only under its `if explicit`, so a sit on a part with no sit target
+    /// leaves no claim. The three eviction tests above each build the part with
+    /// `sit_target_active = true` and so never reach that branch. Before the
+    /// fix the removal stand-up read the claim map alone, and this presence
+    /// stayed on `object_seat` holding a seat reference to a part that had
+    /// left, its viewer keeping the seated block whose parent names the dead
+    /// part.
+    #[test]
+    fn an_engine_branch_sitter_stands_up_when_its_part_is_deleted() {
+        let seat_uuid = Uuid::from_u128(0x7198_0025);
+        let agent = Uuid::from_u128(7304);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        // No sit target, so the sit takes the engine branch (3508-3517), whose
+        // `PhysicsSit` has no Ferroan host and answers false — as the pin's
+        // BasicPhysics run does, the base `PhysicsScene.SitAvatar` returning 0
+        // (380-383).
+        part.sit_target_position = [0.0, 0.0, 0.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = false;
+        part.sit_active_range = 0.0;
+        part.owner_id = agent;
+        part.last_owner_id = agent;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let root_local = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        // The premise, asserted rather than assumed: the presence is seated and
+        // the claim map does not know it.
+        let seated = scene.presences.get(&agent).unwrap();
+        assert!(
+            seated.seat.is_some(),
+            "the engine branch seated the avatar and wrote the presence's seat"
+        );
+        assert_eq!(seated.seat.as_ref().unwrap().part, seat_uuid);
+        assert!(
+            seated.body.sits_on_object(),
+            "and put the body on the object seat"
+        );
+        assert!(
+            !scene.sit_claims.contains_key(&seat_uuid),
+            "a part with no sit target records no claim, as seat_avatar's `if explicit` says"
+        );
+
+        // A plain delete — the trash setting off, as the no-trash path needs —
+        // rides `delete_without_trash`.
+        scene.use_trash_on_delete = false;
+        apply(
+            Inbound::DeRezDelete {
+                agent,
+                destination_id: Uuid::nil(),
+                local_ids: vec![root_local],
+            },
+            &mut scene,
+        );
+        assert!(scene.objects.view(root_local).is_none(), "the group left");
+        let presence = &scene.presences[&agent];
+        assert!(
+            presence.seat.is_none(),
+            "the seat reference left with the part although no claim named it"
+        );
+        assert!(
+            !presence.body.is_sitting(),
+            "the engine-branch sitter stands up with the group, as the pin stands every sitter up"
+        );
+
+        // The pin's `StandUp` ends its sat-on-object branch with
+        // `SendAvatarDataToAllAgents()` (`ScenePresence.cs` 3426): the
+        // corrected block reaches every open viewer — the sitter's own included
+        // — with the parent released and the avatar's world position.
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let fulls: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fulls.len(),
+            2,
+            "the seated block, then the stand-up's corrected block"
+        );
+        assert_eq!(
+            fulls[0].parent, root_local,
+            "the seated block names the part that is about to leave"
+        );
+        assert_eq!(fulls[1].parent, 0, "the stand-up releases the parent");
+        let world = scene.presences[&agent].pose.position;
+        for (value, expected) in fulls[1].position.iter().zip(world) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "the stand-up block carries the world position {value}, expected {expected}"
+            );
+        }
+    }
+
+    /// The same on the job path: a Take without a copy removes the group in
+    /// `enqueue_derez_copies`'s deletion loop, as `DeleteToInventory`'s
+    /// `DeleteGroupFromScene` does, and an engine-branch sitter stands up with
+    /// it although no claim named it.
+    #[test]
+    fn an_engine_branch_sitter_stands_up_when_its_part_is_taken() {
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+        let seat_uuid = Uuid::from_u128(0x7198_0026);
+        let agent = Uuid::from_u128(7305);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 0.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = false;
+        part.sit_active_range = 0.0;
+        part.owner_id = agent;
+        part.last_owner_id = agent;
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let root_local = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: seat_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        assert!(
+            !scene.sit_claims.contains_key(&seat_uuid),
+            "the engine branch records no claim to evict"
+        );
+        assert!(
+            scene.presences[&agent].seat.is_some(),
+            "and still seats the avatar"
+        );
+
+        apply(
+            Inbound::DeRezTake {
+                agent,
+                take_copy: false,
+                destination_id: Uuid::nil(),
+                local_ids: vec![root_local],
+            },
+            &mut scene,
+        );
+        assert!(scene.objects.view(root_local).is_none(), "the group left");
+        let presence = &scene.presences[&agent];
+        assert!(
+            presence.seat.is_none(),
+            "the seat reference left with the part although no claim named it"
+        );
+        assert!(
+            !presence.body.is_sitting(),
+            "the engine-branch sitter stands up with the group"
+        );
+
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let fulls: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fulls.len(),
+            2,
+            "the seated block, then the stand-up's corrected block"
+        );
+        assert_eq!(fulls[0].parent, root_local);
+        assert_eq!(fulls[1].parent, 0, "the stand-up releases the parent");
     }
 
     /// The same eviction on the job path: a Take without a copy removes the
