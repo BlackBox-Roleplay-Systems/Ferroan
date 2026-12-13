@@ -15733,6 +15733,7 @@ mod tests {
             &[],
             0,
             no_physics(),
+            Some(&physics),
         ));
         // The first crossing, carried out as the test above has it.
         sync_prim_bodies(&physics, &mut scene, true);
