@@ -58,7 +58,8 @@
 //! The Groups V2 connector serves `POST /groups` and is selected the way the
 //! estate and Experience connectors are; it opens a SQLite `os_groups_Store`
 //! (version 2) and the grid-user store its `[GridUserService]` section names.
-//! Its write methods are P1.10e and answer an unknown method until then.
+//! It serves the nine reads and the eleven writes (Q33e); the change notifier
+//! the pin's `[Groups] SecretKey` selects is P1.10f.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
