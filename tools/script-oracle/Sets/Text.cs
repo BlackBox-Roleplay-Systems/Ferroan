@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // text.txt: Q506 (P4.G12.9 — text, sit and touch text, click action and
-// particles) recording: eighteen sections, one per part state or function
+// particles) recording: nineteen sections, one per part state or function
 // cluster, each a harness run that rezzes one LSL script into a part (or a
 // linkset child), pumps it to a stop, and records what the script said and
 // what every part of the group holds.
@@ -66,6 +66,16 @@
 //   fixture's.
 // - particles_odd: an unknown rule id, a string rule id and a trailing odd
 //   element — the pair loop (9975-9977) ignores all three.
+// - particles_pack: the two byte positions the port's fixed packing
+//   divergences sat in, each carrying a value that tells them apart — a
+//   texture and a target key whose first eight bytes are all non-zero (the
+//   probed 11f8aa9c-… and the index-run UUID; the old double reversal
+//   permuted exactly those bytes, and every other UUID the recording
+//   carries — the fixture parts and the …5065/…5066 keys — is zero there,
+//   the pin packs text order at BitPack.cs 250-273), and a glow pair
+//   (-1.0 against 1.0: HasGlow's || at ParticleSystem.cs 218 keeps the
+//   two bytes on the blob, and the pin's unchecked cast at 364-365 wraps
+//   the start byte to 1, where a saturating cast answers 0).
 // - sitflags: a root with a sit target set; eight llGetLinkSitFlags
 //   readbacks the script says itself (the row's only in-script observable),
 //   across LINK_THIS, LINK_ALL_OTHERS (the empty solo selection answers 0)
@@ -134,6 +144,7 @@ internal static partial class Program
                 ("particles-nan.lsl", ParticlesNanScript),
                 ("particles-fallback.lsl", ParticlesFallbackScript),
                 ("particles-odd.lsl", ParticlesOddScript),
+                ("particles-pack.lsl", ParticlesPackScript),
                 ("sitflags.lsl", SitFlagsScript),
                 ("sitflags-linkset.lsl", SitFlagsLinksetScript),
                 ("link-particles.lsl", LinkParticlesScript),
@@ -374,6 +385,27 @@ internal static partial class Program
         "llParticleSystem([999, 1.0, \"abc\", 2.0, PSYS_PART_MAX_AGE, 4.0, 5.0]);",
         "llSay(0, \"particles_odd\");");
 
+    // The two byte positions the port's fixed packing divergences sat in,
+    // with the values that tell them apart: the keys' first eight bytes all
+    // non-zero — the probed UUID and the index run, the two the pin's own
+    // compiled packer answered (BitPack.cs 250-273) — so the text order the
+    // pin packs is the order the blob carries, where every other recorded
+    // UUID is zero in its first eight bytes and invariant under any
+    // permutation; and the glow pair whose start product (-255) wraps to 1
+    // under the pin's unchecked cast (ParticleSystem.cs 364-365, HasGlow's
+    // || at 218 keeping the end's 1.0 on the blob) while a saturating cast
+    // answers 0. MAX_AGE carries the defaults section's own value, so the
+    // blob's shape is the defaults' plus the two positions above.
+    private static string ParticlesPackScript => LslScript(
+        "llParticleSystem(" + RuleList(
+            ("PSYS_SRC_TEXTURE", "\"11f8aa9c-b071-4242-836b-13b7abe0d489\""),
+            ("PSYS_SRC_TARGET_KEY", "\"01020304-0506-0708-090a-0b0c0d0e0f10\""),
+            ("PSYS_PART_START_GLOW", "-1.0"),
+            ("PSYS_PART_END_GLOW", "1.0"),
+            ("PSYS_PART_MAX_AGE", "5.0")
+        ) + ");",
+        "llSay(0, \"particles_pack\");");
+
     // The readbacks the script says itself: the fresh word (the sit-target
     // bit plus the part's fresh ALLOW_UNSIT), the word after each write, the
     // empty solo selection's 0, and the root selection's word after the last
@@ -498,6 +530,7 @@ internal static partial class Program
         RunSoloSection(sb, yengine, "particles_nan", ParticlesNanScript, _ => { }, 1);
         RunSoloSection(sb, yengine, "particles_fallback", ParticlesFallbackScript, _ => { }, 1);
         RunSoloSection(sb, yengine, "particles_odd", ParticlesOddScript, _ => { }, 1);
+        RunSoloSection(sb, yengine, "particles_pack", ParticlesPackScript, _ => { }, 1);
         RunSoloSection(sb, yengine, "sitflags", SitFlagsScript,
             part => part.SetSitTarget(true, new Vector3(0.0f, 1.0f, 0.0f), Quaternion.Identity), 8);
         RunLinksetSection(sb, yengine, "sitflags_linkset", SitFlagsLinksetScript, 7);

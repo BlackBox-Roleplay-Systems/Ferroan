@@ -23,7 +23,7 @@
 //! compares it against the wire CRC the frame's own `revise_steps` advanced
 //! (the fixture pins a fixed baseline so the delta is exact).
 //!
-//! Eighteen sections, one per part state or function cluster, each with its
+//! Nineteen sections, one per part state or function cluster, each with its
 //! own script (`TEXT_SCRIPTS` ties every section name to its file, and the
 //! recording's `script` line ties the file to the said lines). The compare
 //! per section: every recorded part's before and after state, every said
@@ -144,6 +144,10 @@ const TEXT_SCRIPTS: &[(&str, &str)] = &[
         include_str!("../../../../../fixtures/script-oracle/particles-odd.lsl"),
     ),
     (
+        "particles_pack",
+        include_str!("../../../../../fixtures/script-oracle/particles-pack.lsl"),
+    ),
+    (
         "sitflags",
         include_str!("../../../../../fixtures/script-oracle/sitflags.lsl"),
     ),
@@ -198,7 +202,7 @@ struct TextSection {
     queue: Option<usize>,
 }
 
-/// The recording and its eighteen script files, every tie checked: the
+/// The recording and its nineteen script files, every tie checked: the
 /// digest over the recording, the pin, the engine, the section order against
 /// the script table, and the script hash per section.
 fn text_recording() -> Vec<TextSection> {
@@ -848,6 +852,20 @@ fn the_particles_fallback_section_matches_the_phlox_recording() {
 #[test]
 fn the_particles_odd_section_matches_the_phlox_recording() {
     replay_solo("particles_odd", false);
+}
+
+/// The particles_pack section: the two byte positions the port's fixed
+/// packing divergences sat in — a texture and a target key whose first
+/// eight bytes are all non-zero (the probed UUID and the index run, packed
+/// in the text order the pin's own compiled packer answers, BitPack.cs
+/// 250-273, where every other recorded UUID is zero there), and a glow
+/// pair (-1.0 against 1.0) whose start byte is the pin's unchecked-cast
+/// wrap (1, ParticleSystem.cs 364-365, HasGlow's || at 218 keeping the
+/// two bytes on the blob), where a saturating cast answers 0. A wrong pack
+/// order or a saturating glow cast reddens this section's blob.
+#[test]
+fn the_particles_pack_section_matches_the_phlox_recording() {
+    replay_solo("particles_pack", false);
 }
 
 /// The sitflags section: the row's only in-script observable — eight
