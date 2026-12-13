@@ -34,7 +34,12 @@
 int ll_get_animation_list(lua_State *L) {
     FerroanSceneArgs args{};
     size_t avatar_len = 0;
-    args.text[0] = scene_key(L, 1, &avatar_len);
+    // The key rides the scene key reader into this trampoline's own buffer,
+    // alive through the call: a key object answers its text — the compact
+    // bytes formatted as the engine's key-to-string cast writes them, a
+    // string or LSL-mode key as they are.
+    char avatar_text[FERROAN_SCENE_KEY_BYTES + 1];
+    args.text[0] = scene_key(L, 1, &avatar_len, avatar_text, sizeof(avatar_text));
     args.text_len[0] = avatar_len;
     args.text_count = 1;
     return scene_invoke(L, FERROAN_SCENE_GET_ANIMATION_LIST, args);
