@@ -196,9 +196,10 @@ pub use events::{
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
-    LslValue, iw_format_string_with, iw_list_includes_elements, iw_list_remove_duplicates,
-    iw_list_remove_elements, iw_match_list, iw_parse_string2_list, iw_reverse_list,
-    os_format_string, try_parse_float_component, uuid_try_parse,
+    LslValue, dotnet_long_date, dotnet_long_time, iw_format_string_with, iw_list_includes_elements,
+    iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list, iw_parse_string2_list,
+    iw_reverse_list, os_format_string, pst_wallclock_at, pst_wallclock_now,
+    try_parse_float_component, uuid_try_parse,
 };
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
