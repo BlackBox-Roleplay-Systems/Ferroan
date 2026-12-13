@@ -560,8 +560,8 @@ mod tests {
     // The pin's bot* block is not one declaration per line: three carry a
     // trailing comment after the `);` and one spans two lines. These are the
     // pin's own four lines, `botCreateBot` 827, `botSetProfile` 859-860,
-    // `botGetBotOutfits` 874 and `botSearchBotOutfits` 903 at Pin10, with the
-    // last one's parameters short enough to read.
+    // `botGetBotOutfits` 874 and `botSearchBotOutfits` 903 at Pin10, byte
+    // for byte down to the indentation.
     const BOT_API_SAMPLE: &str = "
         void botCreateBot(string FirstName, string LastName, string outfitName, Vector3 startPos, int options);//Returns string via async return
         void botSetProfile(string botID, string aboutText, string email, string firstLifeAboutText,
