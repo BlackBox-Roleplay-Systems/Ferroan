@@ -472,6 +472,8 @@ pub const SCRIPT_MEMORY_GROW: &str = "script.memory-grow";
 pub const SCRIPT_CLOCK_FINITE: &str = "script.clock-finite";
 /// Binary operations the `script-fuzz` eval case will run in one chunk.
 pub const SCRIPT_EVAL_OPS: &str = "script.eval-ops";
+/// Octaves `osPerlinNoise2D` runs for one call (Q345).
+pub const SCRIPT_PERLIN_OCTAVES: &str = "script.perlin-octaves";
 
 /// UTF-16 code units in an `iwParseString2List` source.
 pub const SCRIPT_PARSE_SOURCE_UNITS: &str = "script.parse-source-units";
