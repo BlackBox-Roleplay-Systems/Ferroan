@@ -54,7 +54,11 @@
 
 //! Region registration, presence verification and logout through C# Robust.
 //! Transport has a 30 second deadline and ferroan-http's bounded XML reader.
-//! No retries: startup fails when registration is refused or unconfirmed.
+//! Registration is not retried: startup fails when it is refused or
+//! unconfirmed. Serve-end Presence logout retries a transport failure up to
+//! [`LOGOUT_ATTEMPTS`] times (Q269): the pinned side makes one best-effort
+//! attempt and ignores the result, so one dropped POST would leave the
+//! session row until the next login or a region restart.
 
 mod neighbours;
 pub use neighbours::{VisibleNeighbour, VisibleNeighbours};
@@ -65,7 +69,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use ferroan_client::{MapBlockRow, REGION_SIZE};
-use ferroan_diag::{Kind, NEIGHBOUR_DNS};
+use ferroan_diag::{Kind, NEIGHBOUR_DNS, REGION_PRESENCE_LOGOUT};
 use ferroan_http::{Field, FieldMap};
 use uuid::Uuid;
 
@@ -83,6 +87,16 @@ use crate::xmlrpc::trim_pin_whitespace;
 const MAX_SERVICE_REPLY: usize = 1024 * 1024;
 /// Account level lookup during admission. A miss or a timeout is not a god.
 const ACCOUNT_LEVEL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Transport attempts one serve-end Presence logout may make (Q269). The
+/// pinned C# detector attempts once and ignores the result
+/// (`PresenceDetector.cs` 94); a dropped POST leaves the session row until
+/// the next login or a region restart. Each attempt keeps the shared 30
+/// second transport deadline and opens a fresh connection, so a stalled
+/// socket does not carry over to the retry. A refused reply is not retried:
+/// it is the service's verdict, and for `logout` the row is already absent.
+const LOGOUT_ATTEMPTS: u64 = 3;
+/// Pause between Presence logout attempts.
+const LOGOUT_RETRY_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Debug, thiserror::Error)]
 pub enum GridError {
@@ -144,8 +158,44 @@ impl PresenceClient {
         }
     }
 
+    /// Scene's PresenceDetector.OnConnectionClose logout (`PresenceDetector.cs`
+    /// 89-95). The pinned connector makes one attempt and swallows the
+    /// failure (`PresenceServicesConnector.cs` 124-161), and the detector
+    /// ignores the bool; Ferroan retries a transport failure on a fresh
+    /// connection up to [`LOGOUT_ATTEMPTS`] times and reports the exhausted
+    /// bound under `region.presence-logout` (Q269). A refused reply is the
+    /// service's verdict — for `logout` the row is already absent
+    /// (`PresenceServerPostHandler.cs` 129-143) — and is returned as-is.
     pub async fn logout(&self, session_id: Uuid) -> Result<(), GridError> {
-        service_result(&service_form(&self.endpoint, &presence_fields("logout", session_id)).await?)
+        let fields = presence_fields("logout", session_id);
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let posted = service_form(&self.endpoint, &fields)
+                .await
+                .and_then(|reply| service_result(&reply));
+            match posted {
+                Ok(()) => return Ok(()),
+                Err(error @ GridError::Http(_)) if attempt < LOGOUT_ATTEMPTS => {
+                    tracing::warn!(
+                        "ferroan-region: presence logout transport failure on attempt {attempt} of {LOGOUT_ATTEMPTS}: {error}; retrying on a fresh connection"
+                    );
+                    tokio::time::sleep(LOGOUT_RETRY_DELAY).await;
+                }
+                Err(error) => {
+                    if matches!(error, GridError::Http(_)) {
+                        ferroan_diag::refuse(
+                            REGION_PRESENCE_LOGOUT,
+                            Kind::Hard,
+                            LOGOUT_ATTEMPTS,
+                            attempt,
+                            "presence",
+                        );
+                    }
+                    return Err(error);
+                }
+            }
+        }
     }
 
     /// PresenceDetector.AddRegion and RemoveRegion. The connector sends no SessionID.
@@ -1203,6 +1253,167 @@ mod tests {
             }))
         ));
         serving.abort();
+    }
+
+    /// Read one complete HTTP request: the headers to the blank line, then
+    /// the `Content-Length` body. A truncated request reddens instead of
+    /// being recorded half.
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let read = socket.read(&mut chunk).await.unwrap();
+            assert!(read > 0, "the client closed before a complete request");
+            buffer.extend_from_slice(&chunk[..read]);
+            let Some(head_end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") else {
+                continue;
+            };
+            let head = String::from_utf8_lossy(&buffer[..head_end]).to_string();
+            let mut length = 0;
+            for line in head.lines() {
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+            }
+            while buffer.len() < head_end + 4 + length {
+                let read = socket.read(&mut chunk).await.unwrap();
+                assert!(read > 0, "the request body was cut short");
+                buffer.extend_from_slice(&chunk[..read]);
+            }
+            return String::from_utf8_lossy(&buffer).into_owned();
+        }
+    }
+
+    /// Q269: the CI `live services (grid)` failure. A logout POST that does
+    /// not answer leaves the session row, and the pinned detector's single
+    /// best-effort attempt cannot recover; the Ferroan side retries the same
+    /// failure on a fresh connection. The first two POSTs here are dropped
+    /// without a reply and the third succeeds.
+    #[tokio::test]
+    async fn presence_logout_retries_a_transport_failure_and_succeeds() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let serving = tokio::spawn(async move {
+            for index in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_request(&mut socket).await;
+                seen.lock().unwrap().push(request);
+                if index < 2 {
+                    // No reply: the dropped-socket failure the settle window
+                    // used to give up on.
+                    drop(socket);
+                    continue;
+                }
+                let body = "<ServerResponse><result>Success</result></ServerResponse>";
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+                drop(socket);
+            }
+        });
+        let session = Uuid::from_u128(4);
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            PresenceClient::new(&base).logout(session).await
+        })
+        .await
+        .expect("the retry bound keeps the logout fast");
+        assert!(matches!(result, Ok(())), "{result:?}");
+        serving.await.unwrap();
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 3, "two dropped POSTs, then the success");
+        for request in requests.iter() {
+            assert!(request.starts_with("POST /presence "), "{request}");
+            assert!(request.contains("METHOD=logout"), "{request}");
+            assert!(
+                request.contains(&format!("SessionID={session}")),
+                "{request}"
+            );
+        }
+    }
+
+    /// The bound is the readout: three dropped POSTs exhaust the retries,
+    /// the logout answers the transport failure, and `region.presence-logout`
+    /// reports the exhaustion with the attempts it spent.
+    #[tokio::test]
+    async fn presence_logout_reports_the_exhausted_bound_after_three_transport_failures() {
+        use std::sync::{Arc, Mutex};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let serving = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_request(&mut socket).await;
+                seen.lock().unwrap().push(request);
+                drop(socket);
+            }
+        });
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            PresenceClient::new(&base).logout(Uuid::from_u128(5)).await
+        })
+        .await
+        .expect("an unbounded retry would hang here");
+        assert!(matches!(result, Err(GridError::Http(_))), "{result:?}");
+        // Assert on the recorded requests before awaiting the server: a
+        // logout that stops early leaves the mock waiting for a connection
+        // that never comes, and awaiting it would hang the mutant instead of
+        // reddening it. The lock is block-scoped: clippy's await-holding-lock
+        // follows the binding's scope, not the explicit drop, to the await.
+        {
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests.len(), 3, "the bound stops after three attempts");
+        }
+        serving.abort();
+        let _ = serving.await;
+        let report = ferroan_diag::render();
+        assert!(
+            report.contains(
+                "limit region.presence-logout hard refuse configured=3 observed=3 route=presence"
+            ),
+            "{report}"
+        );
+    }
+
+    /// A refused reply is the service's verdict, not a transport failure:
+    /// `PresenceServerPostHandler.LogoutAgent` answers Failure exactly when
+    /// the row is already absent, so the logout returns without a retry.
+    #[tokio::test]
+    async fn presence_logout_refusal_is_a_verdict_and_is_not_retried() {
+        use std::sync::{Arc, Mutex};
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let app = axum::Router::new().fallback(move |body: String| {
+            seen.lock().unwrap().push(body);
+            async { "<ServerResponse><result>Failure</result></ServerResponse>" }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let session = Uuid::from_u128(6);
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            PresenceClient::new(&base).logout(session).await
+        })
+        .await
+        .expect("a verdict returns without a retry");
+        assert!(
+            matches!(result, Err(GridError::Rejected { .. })),
+            "{result:?}"
+        );
+        serving.abort();
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1, "a verdict is not retried");
+        assert!(requests[0].contains("METHOD=logout"));
+        assert!(requests[0].contains(&format!("SessionID={session}")));
     }
 
     #[tokio::test]
