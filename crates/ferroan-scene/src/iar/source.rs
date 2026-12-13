@@ -260,15 +260,28 @@ fn read_local_file(path: &str, max_bytes: u64) -> Result<Vec<u8>, SourceError> {
         return Err(SourceError::LocalFileTooLarge { bytes: declared });
     }
     let file = std::fs::File::open(path).map_err(|error| SourceError::Read(error.to_string()))?;
-    read_at_most(file, max_bytes)
+    read_at_most(file, max_bytes, declared)
 }
 
 /// Read `source` to its end, stopping one byte past `max_bytes` so a body that
 /// under-states its length is refused rather than kept whole. The refusal
 /// carries the count the read reached, which is that one byte past the
 /// ceiling.
-fn read_at_most(mut source: impl std::io::Read, max_bytes: u64) -> Result<Vec<u8>, SourceError> {
-    let mut kept = Vec::new();
+///
+/// `reserve` is the capacity hint, capped at the ceiling: it is the length
+/// `std::fs::read` reserved from for free, and without it a kept body grows
+/// geometrically and peaks above the ceiling it was charged against. The cap
+/// is what keeps a lying metadata from asking for a large reserve.
+fn read_at_most(
+    mut source: impl std::io::Read,
+    max_bytes: u64,
+    reserve: u64,
+) -> Result<Vec<u8>, SourceError> {
+    // `max_bytes` is a compile-time constant at both call sites and `reserve`
+    // is the capped hint, so the minimum fits a `usize` on every host this
+    // crate builds for.
+    let capacity = reserve.min(max_bytes.saturating_add(1));
+    let mut kept = Vec::with_capacity(usize::try_from(capacity).unwrap_or(0));
     source
         .by_ref()
         .take(max_bytes.saturating_add(1))
@@ -1113,7 +1126,7 @@ mod tests {
     fn a_source_that_under_states_its_length_is_stopped_at_the_ceiling() {
         let _lock = crate::parcels::limits_lock();
         let before = local_refusals();
-        let error = read_at_most(std::io::Cursor::new(vec![0u8; 64]), 8).unwrap_err();
+        let error = read_at_most(std::io::Cursor::new(vec![0u8; 64]), 8, 64).unwrap_err();
         assert_eq!(
             error,
             SourceError::LocalFileTooLarge { bytes: 9 },
@@ -1126,13 +1139,18 @@ mod tests {
         );
         // Exactly at the ceiling is kept, so the stop is one byte past and not
         // the ceiling itself.
-        let kept = read_at_most(std::io::Cursor::new(vec![0u8; 8]), 8).unwrap();
+        let kept = read_at_most(std::io::Cursor::new(vec![0u8; 8]), 8, 8).unwrap();
         assert_eq!(kept.len(), 8);
         assert_eq!(
             local_refusals(),
             before + 1,
             "the ceiling itself is not a refusal"
         );
+        // The capacity hint is capped at the ceiling, so a metadata that lies
+        // about the length cannot ask for a reserve past it: `u64::MAX` here
+        // reserves nine bytes and reads the same eight.
+        let capped = read_at_most(std::io::Cursor::new(vec![0u8; 8]), 8, u64::MAX).unwrap();
+        assert_eq!(capped.len(), 8);
     }
 
     /// The ceilings the two production calls pass, read out of
