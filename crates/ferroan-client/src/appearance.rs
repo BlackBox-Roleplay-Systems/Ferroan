@@ -66,7 +66,7 @@
 //   OpenMetaverse.Types/UtilsConversions.cs (StringToBytes, FloatZeroOneToByte)
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The two packets that take an avatar out of the cloud, without baking.
 //!
@@ -126,6 +126,9 @@ pub struct LiveAvatar {
     pub position: [f32; 3],
     pub velocity: [f32; 3],
     pub rotation: [f32; 4],
+    /// `ParentID`: the linkset root's local id when the avatar sits on a prim,
+    /// else 0 (`CreateAvatarUpdateBlock` 7537-7541).
+    pub parent: u32,
 }
 
 /// Fields `ToAvatarAppearance` copies onto the constructor defaults.
@@ -206,6 +209,9 @@ impl AvatarWire {
         write_vec3(&mut blob[28..40], live.velocity);
         write_vec3(&mut blob[52..64], pack_rotation(live.rotation));
         update.object_data[0].object_data = blob;
+        // The block's parent follows the object data (7537-7541): the linkset
+        // root's local id for a seated avatar, else zero.
+        update.object_data[0].parent_id = live.parent;
         update
     }
 
@@ -340,6 +346,7 @@ mod tests {
             position: [128.0, 128.0, 25.96],
             velocity: [0.0; 3],
             rotation: [0.0, 0.0, half.sin(), half.cos()],
+            parent: 0,
         };
         assert_eq!(wire.live_update(99, &still, 1.0), arrival);
         let moving = LiveAvatar {
@@ -347,6 +354,10 @@ mod tests {
             position: [130.0, 128.0, 22.0],
             velocity: [2.0, 0.5, 0.0],
             rotation: [0.0, 0.0, -0.6, -0.8],
+            // A seated avatar's block carries the linkset root's local id as
+            // its parent (`CreateAvatarUpdateBlock` 7537-7541); the standing
+            // `still` above keeps 0 and equals the arrival block.
+            parent: 5,
         };
         let update = wire.live_update(99, &moving, 1.0);
         let blob = &update.object_data[0].object_data;
@@ -358,6 +369,9 @@ mod tests {
         // A negative W flips the packed axes.
         assert_eq!(&blob[60..64], &0.6f32.to_le_bytes());
         assert_eq!(&blob[64..76], &[0u8; 12]);
+        // The parent follows the object data: dropping the assignment would
+        // leave the default 0 here and this line red.
+        assert_eq!(update.object_data[0].parent_id, 5);
     }
 
     #[test]

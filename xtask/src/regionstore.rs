@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Build `tools/regionstore-oracle` against a task-owned clone of the pin and
 //! compare its object dump with the committed fixture. SQLite is a file.
@@ -34,6 +34,8 @@ const UNREADABLE_ROOT_SQL: &str = "fixtures/regionstore/unreadable-root.sql";
 const UNREADABLE_ROOT_DUMP: &str = "fixtures/regionstore/objects-unreadable-root.json";
 const REGION: &str = "11111111-1111-1111-1111-111111111111";
 const SCALE_FIXTURE: &str = "fixtures/prim-scale/pin8-scales.txt";
+const INERTIA_FIXTURE: &str = "fixtures/regionstore/inertia.json";
+const ENVIRONMENT_CELL_FIXTURE: &str = "fixtures/regionstore/environment-cell.json";
 struct RegionstoreRun {
     mysql_name: String,
     mysql_port: u16,
@@ -229,6 +231,76 @@ pub fn scales(writing: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Write `fixtures/regionstore/inertia.json`, or check it against a fresh run.
+/// The probe records the group-level inertia set, the stored cell text and the
+/// computed `GetInertiaData` of actor-less groups (P3.86, Q573).
+pub fn inertia(writing: bool) -> ExitCode {
+    let root = crate::repo_root();
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let pinned = match revision_in_use(&root) {
+        Ok(pin) => pin,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let text = match oracle_stdout(&dll, &["inertia", &pinned]) {
+        Some(text) => text,
+        None => return ExitCode::FAILURE,
+    };
+    let path = root.join(INERTIA_FIXTURE);
+    if writing {
+        if let Err(error) = fs::write(&path, &text) {
+            eprintln!("{LABEL}: could not write {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+        println!("{LABEL}: wrote {INERTIA_FIXTURE}");
+        return ExitCode::SUCCESS;
+    }
+    let committed = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("{LABEL}: could not read {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    if committed != text.as_bytes() {
+        eprintln!("{LABEL}: {INERTIA_FIXTURE} differs from the pin");
+        return ExitCode::FAILURE;
+    }
+    println!("{LABEL}: {INERTIA_FIXTURE} matches the pin");
+    ExitCode::SUCCESS
+}
+
+/// Re-run the 5000-rotation cross-check of Q573: the pin's OpenMetaverse
+/// package `Vector3 * Quaternion` operator against the matrix-form
+/// transcription `crates/ferroan-scene/src/obb.rs`'s `rotate_vec` ports
+/// (RotationCrossCheck.cs). The inputs are splitmix64 draws, so every SDK
+/// sees the same 5000 rotations. A mismatch fails the command.
+pub fn rotation_crosscheck() -> ExitCode {
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let pinned = match revision_in_use(&crate::repo_root()) {
+        Ok(pin) => pin,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match oracle_stdout(&dll, &["rotation-crosscheck", &pinned]) {
+        Some(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        None => ExitCode::FAILURE,
+    }
+}
+
 /// Record `RegionLoaded`'s parse of a few stored documents. The cell is not rewritten.
 pub fn environment_apply() -> ExitCode {
     let root = crate::repo_root();
@@ -252,6 +324,73 @@ pub fn environment_apply() -> ExitCode {
         return ExitCode::FAILURE;
     }
     println!("{LABEL}: wrote {}", path.display());
+    ExitCode::SUCCESS
+}
+
+/// Record the cell's own observations at the pin (Q569b / P5.80b): the stored
+/// text and its round trip, the five tracks in `CompareTrackEntries` order,
+/// `FindTrack` and `FindSkies` at four altitudes and four day fractions, and
+/// the sun and moon direction and rotation at each, every float as raw bits.
+/// Five cases share one file: the fixed environment, the missing-frames cell
+/// whose geometry rows carry the `FindSkies` arm the pin's branch structure
+/// took, the WindLight array, the generic cell whose every sky frame carries
+/// four non-zero rotation components so its recorded directions tell a
+/// pairwise `Quaternion.Normalize` sum from a left-to-right one, and the
+/// orphan-water cell no serializer can write, recorded as the array shape and
+/// every serializer's refusal; a top-level `slerp` section records ten vectors
+/// OpenMetaverse's `Quaternion.Slerp` answered.
+///
+/// A second fixture beside `environment-apply.json`, which stays at Pin9: that
+/// file's pin is asserted inside `stored_environment_matches_the_pin9_apply_fixture`
+/// in `crates/ferroan-scene/src/environment.rs`, so regenerating it would fail
+/// the DONE tests in that file. The row records the disposition in
+/// `docs/found/Q569.md` and asks the manager only whether the Pin9 file
+/// eventually moves.
+///
+/// The recorded floats are the recording host's and not the pin's alone: the
+/// package's `MathF` trigonometry is `InternalCall`, so it answers through the
+/// host C library's own `sin` and `acos`, and the file was recorded on linux-x64,
+/// the host D150 closes bit-exact C# recordings on. A regeneration on another
+/// host writes different bits, which `cargo xtask check` on linux-x64 then
+/// rejects, so the recorder runs on the host the recording was made on.
+pub fn environment_cell(writing: bool) -> ExitCode {
+    let root = crate::repo_root();
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let pin = match revision_in_use(&root) {
+        Ok(pin) => pin,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let text = match oracle_stdout(&dll, &["environment-cell", &pin]) {
+        Some(text) => text,
+        None => return ExitCode::FAILURE,
+    };
+    let path = root.join(ENVIRONMENT_CELL_FIXTURE);
+    if writing {
+        if let Err(error) = fs::write(&path, &text) {
+            eprintln!("{LABEL}: could not write {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+        println!("{LABEL}: wrote {ENVIRONMENT_CELL_FIXTURE}");
+        return ExitCode::SUCCESS;
+    }
+    let committed = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("{LABEL}: could not read {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    if committed != text.as_bytes() {
+        eprintln!("{LABEL}: {ENVIRONMENT_CELL_FIXTURE} differs from the pin");
+        return ExitCode::FAILURE;
+    }
+    println!("{LABEL}: {ENVIRONMENT_CELL_FIXTURE} matches the pin");
     ExitCode::SUCCESS
 }
 

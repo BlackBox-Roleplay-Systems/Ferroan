@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Movement intent from one viewer's `AgentUpdate` and `SetAlwaysRun`.
 //!
@@ -22,9 +22,11 @@
 //! run speeds are 0.6 and 1.0 times 4.096; always-run or fast-at/fast-up
 //! selects the run speed (`SetAlwaysRun` at `LLClientView.cs` line 9451 and
 //! `ScenePresence.cs` lines 1141–1143 and 3953–3955). The vector is rotated
-//! by the body, flattened to yaw when not flying, scaled, and multiplied by
-//! four while flying. Flying into the ground (the last step was colliding and
-//! the command's Z is negative) zeros the whole command instead, and the
+//! by the body, flattened to yaw when not flying, scaled by the presence's
+//! speed modifier times that request (`ScenePresence.cs` 1147–1153 and 4022 at
+//! Pin10 `7dbaf74dd6`, Q574), and multiplied by four while flying. Flying into
+//! the ground (the last step was colliding and the command's Z is negative)
+//! zeros the whole command instead, and the
 //! animator lands it (`AddNewMovement`, lines 3987–4048). On the ground an up
 //! or a downward result adds no Z; while falling, a stop with no direction
 //! brakes Z. `AddNewMovement` then runs the animator ([`crate::animation`]).
@@ -224,6 +226,19 @@ pub struct Motion {
     pub sit_ground: bool,
     pub stop_active: bool,
     pub movement_flags: u32,
+    /// `ScenePresence.SpeedModifier` (`ScenePresence.cs` 1147–1153), 1.0 until
+    /// something writes it. `AddNewMovement` scales the normalised direction by
+    /// it times the request it was handed (4022), so it scales the walk and run
+    /// intent alike; a move to target replaces both with `m_moveToSpeed` (3296),
+    /// which stays off here. Its writers are the script calls P4.G18.4 (Q533)
+    /// owns — `osSetSpeed` sets any value and `osSetOwnerSpeed` caps at 4
+    /// (`LSLSystemAPI.cs` 12663–12678) — and the pin's property carries no
+    /// guard of its own: the pin refuses the non-finite product at the
+    /// assignment, its actor's setter keeping the last finite intent
+    /// (`JoltCharacter.cs` 352–362), and this port refuses it at the same
+    /// store in `add_new_movement`, because no actor object sits on the scene
+    /// path.
+    pub speed_modifier: f32,
     pub target_velocity: [f32; 3],
     pub angular_velocity: [f32; 3],
     pub delayed_stop_ms: i64,
@@ -286,6 +301,11 @@ pub(crate) struct Body {
     colliding: bool,
     /// No physics actor: sitting on the ground. Later updates skip the command.
     seated: bool,
+    /// `ScenePresence.IsSatOnObject`: seated on a prim's sit target, so
+    /// `ParentID` is not zero and the physics actor is removed
+    /// (`RemoveFromPhysicalScene`, `SendSitResponse` 3519-3520). The tick, the
+    /// animator and a later `AgentUpdate` skip it as [`Self::seated`] does.
+    object_seat: bool,
     /// Away in another region. The record stays. The tick does not move it.
     child: bool,
     /// False until the arrival packet has sampled the pose. The tick does not
@@ -321,6 +341,8 @@ impl Body {
                 sit_ground: false,
                 stop_active: false,
                 movement_flags: 0,
+                // `ScenePresence.m_speedModifier` starts at 1.0f.
+                speed_modifier: 1.0,
                 target_velocity: [0.0, 0.0, 0.0],
                 angular_velocity: [0.0, 0.0, 0.0],
                 delayed_stop_ms: -1,
@@ -353,6 +375,7 @@ impl Body {
             physics_velocity: [0.0, 0.0, 0.0],
             colliding: false,
             seated: false,
+            object_seat: false,
             child: false,
             // Direct steps in tests have an actor. A login pose holds it.
             actor: true,
@@ -397,11 +420,12 @@ impl Body {
     /// What the animator reads now. The actor is the physics actor: none
     /// while sitting on the ground, away, or before the arrival.
     fn animator_inputs(&self, now_ms: u64) -> Inputs {
-        let actor = (!self.seated && !self.child && self.actor).then_some(Actor {
-            flying: self.motion.flying,
-            colliding: self.colliding,
-            velocity_z: self.physics_velocity[2],
-        });
+        let actor =
+            (!self.seated && !self.object_seat && !self.child && self.actor).then_some(Actor {
+                flying: self.motion.flying,
+                colliding: self.colliding,
+                velocity_z: self.physics_velocity[2],
+            });
         Inputs {
             sit_ground: self.motion.sit_ground,
             control_flags: self.motion.control_flags,
@@ -477,18 +501,32 @@ impl Body {
     /// `StandUp`: a ground sitter gets a new actor, not flying and not yet
     /// colliding. `STAND` is set either way.
     pub(crate) fn stand_up(&mut self) {
-        if self.seated {
+        if self.seated || self.object_seat {
             self.motion.flying = false;
             self.colliding = false;
         }
         self.motion.sit_ground = false;
         self.seated = false;
+        self.object_seat = false;
         self.animator.stand_up();
     }
 
-    /// `IsSitting`: on the ground here; nothing sits on an object yet.
+    /// `IsSitting` (`ScenePresence.cs` 1020): `SitGround || IsSatOnObject`.
     pub(crate) fn is_sitting(&self) -> bool {
-        self.motion.sit_ground
+        self.motion.sit_ground || self.object_seat
+    }
+
+    /// `IsSatOnObject`: seated on a prim's sit target. The frame sets this when
+    /// `HandleAgentSit` parents the avatar to a part and clears it on a stand,
+    /// a teleport or a removal.
+    pub(crate) fn set_object_seat(&mut self, seated: bool) {
+        self.object_seat = seated;
+    }
+
+    /// Whether the avatar sits on a prim, as `CreateAvatarUpdateBlock`'s
+    /// rotation rule reads (`!Flying && !IsSatOnObject`, 7438 and 7511).
+    pub(crate) fn sits_on_object(&self) -> bool {
+        self.object_seat
     }
 
     /// The physics actor. A view child has none. A login hold also has none
@@ -547,7 +585,7 @@ impl Body {
     /// `ScenePresence.Flying`: true only with a physics actor that flies. A
     /// ground sit, a child, and a pose the arrival has not sampled have no actor.
     pub(crate) fn flying(&self) -> bool {
-        self.motion.flying && self.actor && !self.seated && !self.child
+        self.motion.flying && self.actor && !self.seated && !self.object_seat && !self.child
     }
 
     /// The returning `UpdateAgent`, as `CopyFrom` stores it, then the flying
@@ -664,7 +702,7 @@ impl Body {
         self.motion.control_flags = update.control_flags;
         pose.control_flags = update.control_flags;
 
-        if self.seated {
+        if self.seated || self.object_seat {
             return;
         }
 
@@ -805,7 +843,12 @@ impl Body {
         if command[2] == 0.0 && !self.motion.flying {
             direc[2] = 0.0;
         }
-        direc = scale3(direc, speed);
+        // `AddNewMovement` scales the normalised direction by the presence's
+        // speed modifier times the request it was handed (`direc *= SpeedModifier
+        // * thisAddSpeedModifier`, 4022), the product formed first as C# forms
+        // it. Move-to-target would replace both with `m_moveToSpeed` (4024) and
+        // stays off. At the default 1.0 the product is the request unchanged.
+        direc = scale3(direc, self.motion.speed_modifier * speed);
         // Falling, a brake tells physics to stop on Z. Flying into the ground
         // zeros the whole command and the animator lands. Otherwise flying is
         // scaled by four. On the ground an up or a downward result
@@ -825,8 +868,17 @@ impl Body {
         {
             direc[2] = 0.0;
         }
-        self.motion.target_velocity = direc;
-        self.physics_velocity = direc;
+        // The pin assigns `TargetVelocity = direc` (4058) and the actor's
+        // setter refuses a non-finite vector and keeps the last finite one
+        // (`JoltCharacter.cs` 352–362), while `UpdateMovementAnimations`
+        // (4059) runs either way. So a non-finite product — a NaN modifier, or
+        // a finite one whose product overflows to an infinity — leaves the
+        // previous target and velocity standing here, and the animator still
+        // runs on the refused set.
+        if finite3(direc) {
+            self.motion.target_velocity = direc;
+            self.physics_velocity = direc;
+        }
         self.animate(now_ms);
     }
 
@@ -842,7 +894,7 @@ impl Body {
         dt: f32,
         now_ms: u64,
     ) {
-        if self.seated || self.child || !self.actor {
+        if self.seated || self.object_seat || self.child || !self.actor {
             return;
         }
         let step = crate::walk::integrate(
@@ -1126,6 +1178,186 @@ mod tests {
         assert!(!body.view().flying);
         close(body.view().target_velocity, [STOP_SPEED, 0.0, 0.0]);
         assert_eq!(body.view().delayed_stop_ms, -1);
+    }
+
+    /// Q574 (P3.87): `ScenePresence.SpeedModifier` scales the request the
+    /// normalised direction is multiplied by (`AddNewMovement` 4022 at Pin10
+    /// `7dbaf74dd6`), so it scales the walk and run intent alike, and the
+    /// product is formed before the flying, falling and colliding branches
+    /// below it. The default 1.0 leaves the command what it was. The zero lanes
+    /// are ±0.0 on both sides — C#'s `Vector3 *=` multiplies them too — and
+    /// compare equal.
+    #[test]
+    fn a_speed_modifier_scales_the_command() {
+        let mut pose = login_pose();
+        let mut body = Body::new(&pose);
+        body.apply(&update(1_000, 1, CONTROL_AT_POS), &mut pose);
+        assert_eq!(body.view().speed_modifier, 1.0, "the default is not 1.0");
+        assert_eq!(body.view().target_velocity, [MID_SPEED, 0.0, 0.0]);
+
+        // The sequence numbers carry on from the apply above, so each iteration
+        // is a later packet than the last.
+        for (index, (modifier, expected)) in [
+            (1.0, MID_SPEED),
+            (2.0, MID_SPEED * 2.0),
+            (4.0, MID_SPEED * 4.0),
+            (0.0, 0.0),
+            (-1.0, -MID_SPEED),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let sequence: u32 = (index + 2) as u32;
+            body.motion.speed_modifier = modifier;
+            body.apply(
+                &update(1_000 + 30 * sequence as u64, sequence, CONTROL_AT_POS),
+                &mut pose,
+            );
+            assert_eq!(
+                body.view().target_velocity,
+                [expected, 0.0, 0.0],
+                "modifier {modifier}"
+            );
+            // The tick integrates the same product, so the stand-in moves at it.
+            assert_eq!(body.physics_velocity, [expected, 0.0, 0.0]);
+        }
+    }
+
+    /// Q574, the review's FIX: the pin assigns `TargetVelocity = direc` (4058)
+    /// and the actor's setter refuses a non-finite vector and keeps the last
+    /// finite `_targetVelocity` (`JoltCharacter.cs` 352–362), while
+    /// `UpdateMovementAnimations` (4059) still runs. On the scene path the
+    /// product is formed and stored in `add_new_movement`, so a NaN modifier —
+    /// or a finite one whose product overflows, 1e38 × 4.096 above f32::MAX on
+    /// the run channel — leaves the last finite target standing, and the
+    /// animator runs either way: the refused apply below still takes the
+    /// ground jumper to its PreJump state.
+    #[test]
+    fn a_non_finite_modifier_leaves_the_last_finite_target() {
+        use crate::animation::{MOTION_PREJUMPING, Movement};
+        let mut pose = login_pose();
+        let mut body = Body::new(&pose);
+        // The stand-in snaps to the ground on its first step.
+        frame_at(&mut body, &mut pose, 1_000);
+        assert!(body.colliding);
+        // The run channel: the request is 4.096, so 1e38 overflows the product.
+        body.set_always_run(true);
+        body.motion.speed_modifier = 2.0;
+        body.apply(&update(1_010, 1, CONTROL_AT_POS), &mut pose);
+        let last = body.view().target_velocity;
+        assert_eq!(last, [NORMAL_SPEED * 2.0, 0.0, 0.0]);
+        assert_eq!(body.physics_velocity, last);
+
+        for (index, modifier) in [f32::NAN, 1e38].into_iter().enumerate() {
+            let sequence: u32 = (index + 2) as u32;
+            body.motion.speed_modifier = modifier;
+            body.apply(
+                &update(1_010 + 30 * sequence as u64, sequence, CONTROL_AT_POS),
+                &mut pose,
+            );
+            assert_eq!(body.view().target_velocity, last, "modifier {modifier:?}");
+            assert_eq!(body.physics_velocity, last, "modifier {modifier:?}");
+        }
+
+        // The animator still runs on a refused set: holding up on the ground
+        // takes the PreJump state whether the set was stored or refused.
+        body.motion.speed_modifier = f32::NAN;
+        body.apply(&update(1_100, 4, CONTROL_UP_POS), &mut pose);
+        assert_eq!(movement(&body), Movement::PreJump);
+        assert_eq!(body.animator().state(), MOTION_PREJUMPING);
+        assert_eq!(body.view().target_velocity, last, "the refusal stands");
+    }
+
+    /// Q574: the join between the two halves of the product. The scene's scaled
+    /// request, through the pin's own `[Jolt]` factor table and
+    /// `DesiredVelocity`'s arithmetic (`JoltCharacter.cs` 254–265), is the
+    /// intent the pin's character received on the run channel — recorded at the
+    /// same modifier, with the harness asking `AvatarWalk * modifier` and
+    /// always-run on (`Harness.cs` 1203), which is the request the scene's run
+    /// path forms too (4.096, `NORMAL_SPEED`).
+    ///
+    /// The walk channel is not in this list and cannot be: the harness asks
+    /// 4.096 with always-run off (`Harness.cs` 1180–1181), while `ScenePresence`
+    /// sends `AgentControlMidVel` for a walk and reserves 4.096 for a run, so
+    /// the two are different requests and only the run channel is the same
+    /// product on both sides. Its recordings close the same arithmetic through
+    /// the physics replay, which reads the modifier out of each fixture.
+    #[test]
+    fn the_scene_request_times_the_modifier_is_the_intent_the_pin_recorded() {
+        let config =
+            ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\n").expect("ini");
+        let loaded = ferroan_physics::load(&config, (1.0 / 11.0) as f32);
+        let factors = ferroan_physics::SpeedFactors {
+            walk: loaded.config.avatar_walk_speed_factor,
+            run: loaded.config.avatar_run_speed_factor,
+            fly: loaded.config.avatar_fly_speed_factor,
+            fly_down: loaded.config.avatar_fly_down_speed_factor,
+        };
+        for (fixture, modifier) in [
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-run-mod-2.txt"),
+                2.0f32,
+            ),
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-run-mod-0.txt"),
+                0.0f32,
+            ),
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-run-mod-neg.txt"),
+                -1.0f32,
+            ),
+        ] {
+            // The recording's own header names the modifier the run asked under.
+            assert_eq!(
+                fixture
+                    .lines()
+                    .find(|line| line.starts_with("speed_modifier "))
+                    .and_then(|line| line.split_once(' ').map(|(_, rest)| rest.trim()))
+                    .unwrap_or_else(|| panic!("no speed_modifier line")),
+                format!("{:08X}", modifier.to_bits()),
+                "the fixture and the test disagree on the modifier"
+            );
+
+            let mut pose = login_pose();
+            let mut body = Body::new(&pose);
+            body.motion.speed_modifier = modifier;
+            body.set_always_run(true);
+            body.apply(&update(1_000, 1, CONTROL_AT_POS), &mut pose);
+            let request = body.view().target_velocity;
+            assert_eq!(request, [NORMAL_SPEED * modifier, 0.0, 0.0]);
+
+            let intent = ferroan_physics::desired_velocity(ferroan_physics::Intent {
+                target: request,
+                flying: false,
+                always_run: true,
+                factors,
+            });
+            let recorded = fixture
+                .lines()
+                .find(|line| line.starts_with("intent_desired "))
+                .and_then(|line| line.split_once(' ').map(|(_, rest)| rest.trim()))
+                .unwrap_or_else(|| panic!("no intent_desired line"));
+            let words: Vec<&str> = recorded.split_whitespace().collect();
+            assert_eq!(words.len(), 3, "the recorded intent");
+            for (at, (lane, word)) in intent.iter().zip(&words).enumerate() {
+                let held = f32::from_bits(u32::from_str_radix(word, 16).expect("eight hex digits"));
+                if at == 0 {
+                    // The lane the avatar moves in: the bits are the claim.
+                    assert_eq!(
+                        lane.to_bits(),
+                        held.to_bits(),
+                        "the intent the character received, lane {at}"
+                    );
+                } else {
+                    // The zero lanes. The scene forms them as a product, so a
+                    // negative modifier leaves -0.0 where the harness writes a
+                    // literal `0f` (`Harness.cs` 1203); the two are the same
+                    // velocity and compare equal, and only the sign bit differs.
+                    assert_eq!(*lane, held, "the intent the character received, lane {at}");
+                    assert!(*lane == 0.0, "lane {at} is not zero: {}", *lane);
+                }
+            }
+        }
     }
 
     #[test]
@@ -1504,6 +1736,96 @@ mod tests {
         body.apply(&update(1_030, 2, CONTROL_FLY), &mut pose);
         assert!(body.view().angular_velocity[2] < FLY_ROLL_STEP);
         assert!(body.view().angular_velocity[2] > 0.0);
+    }
+
+    /// Q198a: the object-seated body holds its state until it stands. The
+    /// frame's seat path sets `object_seat`, and two of the three guards the
+    /// README's "skips physics, movement and the animation walk" claim rests
+    /// on are `handle_movement`'s seated return and `step_physics`'s guard:
+    /// a walk command applied while seated changes neither the target
+    /// velocity nor the integrated position, and the body walks again after
+    /// `stand_up`. The third — `animator_inputs`' `!self.object_seat` term —
+    /// has its own test below.
+    #[test]
+    fn an_object_seated_body_holds_its_state_until_it_stands() {
+        let mut pose = login_pose();
+        let mut body = Body::new(&pose);
+        body.apply(&update(1_000, 1, CONTROL_AT_POS), &mut pose);
+        body.step_physics(
+            &mut pose,
+            21.0,
+            256.0,
+            256.0,
+            crate::frame::FRAME_TIME,
+            1_050,
+        );
+        let walked = pose.position[0];
+        assert!(walked > 128.0, "the baseline walk moves");
+        let held = body.view().target_velocity;
+        assert_ne!(held, [0.0, 0.0, 0.0], "the command set a velocity");
+
+        // Seated: a faster walk command changes nothing, and the tick holds.
+        body.set_object_seat(true);
+        body.apply(
+            &update(2_000, 2, CONTROL_AT_POS | CONTROL_FAST_AT),
+            &mut pose,
+        );
+        assert_eq!(
+            body.view().target_velocity,
+            held,
+            "the seated body takes no new command"
+        );
+        let frozen = pose.position;
+        body.step_physics(
+            &mut pose,
+            21.0,
+            256.0,
+            256.0,
+            crate::frame::FRAME_TIME,
+            2_050,
+        );
+        assert_eq!(pose.position, frozen, "the seated body does not integrate");
+
+        // Standing releases it: the tick walks the body again.
+        body.stand_up();
+        body.step_physics(
+            &mut pose,
+            21.0,
+            256.0,
+            256.0,
+            crate::frame::FRAME_TIME,
+            2_100,
+        );
+        assert!(
+            pose.position[0] > frozen[0],
+            "the standing body walks again"
+        );
+    }
+
+    /// Q198a: the object seat takes the arrived body out of the animation
+    /// walk — the README claim's third guard, `animator_inputs`'
+    /// `!self.object_seat` term. Without this test a mutant dropping that
+    /// term turns nothing red: the body above holds its velocity and position
+    /// through the seat without the animator ever being asked.
+    #[test]
+    fn the_object_seat_takes_the_body_out_of_the_animation_walk() {
+        let pose = login_pose();
+        let mut body = Body::new(&pose);
+        body.new_actor();
+        assert!(
+            body.animator_inputs(1_000).actor.is_some(),
+            "the arrived body hands the animator its actor"
+        );
+        body.set_object_seat(true);
+        assert!(
+            body.animator_inputs(1_000).actor.is_none(),
+            "the object-seated body hands the animator no actor"
+        );
+        body.stand_up();
+        assert!(
+            body.animator_inputs(1_000).actor.is_some(),
+            "the standing body hands its actor back"
+        );
     }
 
     #[test]
