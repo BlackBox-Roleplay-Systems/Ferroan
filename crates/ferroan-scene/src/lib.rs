@@ -125,6 +125,7 @@ pub mod object_permissions;
 pub mod object_properties;
 mod objects;
 pub mod parcels;
+mod particles;
 mod payloads;
 mod persist;
 mod prim_appearance;
@@ -264,6 +265,7 @@ pub use walk::AVATAR_SIZE_Z;
 pub use water::WaterData;
 pub use xml::blank_part;
 pub use xml::{
-    from_coalesced_xml, from_coalesced_xml_data, from_original_xml, from_xml2, to_coalesced_xml,
-    to_original_xml, to_original_xml_in_region, to_xml2, to_xml2_in_region,
+    CreatorNames, ObjectXmlOptions, from_coalesced_xml, from_coalesced_xml_data, from_original_xml,
+    from_xml2, to_coalesced_xml, to_original_xml, to_original_xml_in_region, to_xml2,
+    to_xml2_in_region, to_xml2_in_region_with, to_xml2_with,
 };
