@@ -1016,6 +1016,90 @@ fn length3(value: [f32; 3]) -> f32 {
     (value[0] * value[0] + value[1] * value[1] + value[2] * value[2]).sqrt()
 }
 
+/// `SceneObjectGroup.GetGeometricCenter` (`SceneObjectGroup.cs`
+/// 6481-6502), which `llGetGeometricCenter` reaches through
+/// `SceneObjectPart.GetGeometricCenter` (`SceneObjectPart.cs` 2703-2710):
+/// the average of every non-root part's offset, the root contributing
+/// nothing to the sum and still counting in the divisor, and zero below two
+/// parts. Root-relative and unrotated, which is the `getCenterOffset` half
+/// of [`bounds_radius_and_center`] before that function turns it by the root
+/// rotation and adds the root position. `parts` is the group's live parts,
+/// root first; the root is found by local id, as the pin finds it by
+/// reference to `RootPart`.
+pub(crate) fn geometric_center(parts: &[ObjectPart]) -> [f32; 3] {
+    let Some(root_id) = parts.first().map(|root| root.local_id) else {
+        return [0.0; 3];
+    };
+    if parts.len() < 2 {
+        return [0.0; 3];
+    }
+    let mut centre = [0.0f32; 3];
+    for part in parts {
+        if part.local_id == root_id {
+            continue;
+        }
+        centre[0] += part.offset[0];
+        centre[1] += part.offset[1];
+        centre[2] += part.offset[2];
+    }
+    // The pin divides by `parts.Length`, the root included, so the average
+    // is over every part and not over the ones it summed.
+    let count = parts.len() as f32;
+    for value in centre.iter_mut() {
+        *value /= count;
+    }
+    centre
+}
+
+/// `SceneObjectGroup.GetBoundingBox` (`SceneObjectGroup.cs` 2461-2526), the
+/// box `llGetBoundingBox` answers (`LSLSystemAPI.cs` 11578). A third
+/// algorithm beside [`bounds_radius_and_center`]'s sphere and centre and
+/// `coalesced`'s world box: it seeds from the root's own half scale,
+/// axis-aligned and unrotated, then extends for every other part by that
+/// part's offset plus its half scale dotted with the absolute values of its
+/// **own** rotation axes — `RotationOffset`, not the world rotation, so a
+/// linkset is measured in the root's frame and the root's rotation never
+/// enters. `ObjectPart`'s offset, scale and rotation are the pin's
+/// `OffsetPosition`, `Scale` and `RotationOffset`, and the axes are
+/// `Matrix4.CreateFromQuaternion`'s `AtAxis`, `LeftAxis` and `UpAxis` as
+/// [`crate::inventory_rez::matrix_axes`] reads them, the same three
+/// `GetAxisAlignedBoundingBoxRaw` uses. `parts` is the group's live parts,
+/// root first.
+pub(crate) fn group_bounding_box(root: &ObjectPart, parts: &[ObjectPart]) -> ([f32; 3], [f32; 3]) {
+    let root_half = [
+        root.shape.scale[0] * 0.5,
+        root.shape.scale[1] * 0.5,
+        root.shape.scale[2] * 0.5,
+    ];
+    let mut low = [-root_half[0], -root_half[1], -root_half[2]];
+    let mut high = root_half;
+    for part in parts {
+        if part.local_id == root.local_id {
+            continue;
+        }
+        let half = [
+            part.shape.scale[0] * 0.5,
+            part.shape.scale[1] * 0.5,
+            part.shape.scale[2] * 0.5,
+        ];
+        for (index, axis) in crate::inventory_rez::matrix_axes(part.rotation)
+            .into_iter()
+            .enumerate()
+        {
+            let extent =
+                axis[0].abs() * half[0] + axis[1].abs() * half[1] + axis[2].abs() * half[2];
+            let centre = part.offset[index];
+            if centre - extent < low[index] {
+                low[index] = centre - extent;
+            }
+            if centre + extent > high[index] {
+                high[index] = centre + extent;
+            }
+        }
+    }
+    (low, high)
+}
+
 fn group_spans(groups: &[ObjectGroup], parts: &[PreparedPart]) -> Vec<Option<GroupSpan>> {
     let mut spans = vec![None; groups.len()];
     let mut index = 0;
@@ -2192,6 +2276,29 @@ impl StoredScene {
     /// a stored child its group's root, resolving exactly as
     /// [`Self::describe`] does. A hidden part is absent.
     pub(crate) fn root_uses_physics(&self, local_id: u32) -> Option<bool> {
+        self.root_flag_bit(local_id, PHYSICS)
+    }
+
+    /// `SceneObjectGroup.IsPhantom` (`SceneObjectGroup.cs` 498-501): the root
+    /// part's `PrimFlags.Phantom` bit, read through the resolution
+    /// [`Self::root_flag_bit`] runs. `OBJECT_PHANTOM` answers it (Q496).
+    pub(crate) fn root_is_phantom(&self, local_id: u32) -> Option<bool> {
+        self.root_flag_bit(local_id, PHANTOM)
+    }
+
+    /// `SceneObjectGroup.IsTemporary` (`SceneObjectGroup.cs` 523-526): the
+    /// root part's `PrimFlags.TemporaryOnRez` bit, read the same way.
+    /// `OBJECT_TEMP_ON_REZ` answers it (Q496).
+    pub(crate) fn root_is_temporary(&self, local_id: u32) -> Option<bool> {
+        self.root_flag_bit(local_id, TEMPORARY_ON_REZ)
+    }
+
+    /// One bit of the addressed part's group root's `PrimFlags`, as
+    /// `ParentGroup.UsesPhysics`, `IsPhantom` and `IsTemporary` read theirs
+    /// (`SceneObjectGroup.cs` 510-514, 498-501, 523-526). A runtime member
+    /// reports its live root and a stored child its group's root, resolving
+    /// exactly as [`Self::describe`] does. A hidden part is absent.
+    fn root_flag_bit(&self, local_id: u32, bit: u32) -> Option<bool> {
         if self.hidden(local_id) {
             return None;
         }
@@ -2202,7 +2309,7 @@ impl StoredScene {
                 // is its own root (Q71).
                 let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
                 let root = runtime.parts.get(&root_id)?;
-                return Some(root.part.flags & PHYSICS != 0);
+                return Some(root.part.flags & bit != 0);
             }
         }
         let &index = self.by_local_id.get(&local_id)?;
@@ -2222,7 +2329,7 @@ impl StoredScene {
         // runtime, then posed, then snapshot — as `part_scale` and
         // `group_parts` beside it do.
         let view = self.view(root.local_id)?;
-        Some(view.part.flags & PHYSICS != 0)
+        Some(view.part.flags & bit != 0)
     }
 
     /// The local id a media read or write resolves its uuid to: the admitted
@@ -3448,6 +3555,86 @@ impl StoredScene {
         let window = self.persist_sample();
         self.stamp_changed(&mut self.runtime(), root, window);
         effect
+    }
+
+    /// `llSetObjectPermMask`'s write (`LSLSystemAPI.cs` 11641-11650 at
+    /// Pin10): the **addressed part's** own mask field, set verbatim to
+    /// `(uint)value`. No masking against the base, no god fold and no child
+    /// adjustment — those are `prim_flags::apply_permissions`'s, the
+    /// viewer's `ClientChangeObjectPermissions` edit, and this function is
+    /// not it. `field` is the pin's switch index: 0 Base, 1 Owner, 2 Group,
+    /// 3 Everyone, 4 NextOwner; any other index answers without writing, as
+    /// the pin's `default: return` does. `None` is the gone or hidden part,
+    /// which the pin's null-host return covers.
+    ///
+    /// The pin ends the write with `m_host.ParentGroup?.InvalidateDeepEffectivePerms()`
+    /// (`SceneObjectGroup.Inventory.cs` 281-288), which flips the group's two
+    /// cached-aggregate flags under its lock and **schedules no update**: the
+    /// masks change in the scene and the viewers learn them at whatever full
+    /// update comes next. Ferroan caches no aggregate to flip —
+    /// `client_flags::LinksetPermissions::from_parts` folds on read — so its
+    /// counterpart is the half that is observable here: the write lands on
+    /// the live part, the part's stored update block is rebuilt from it so
+    /// the scene's own state carries the new masks, the CRC takes no steps
+    /// because the pin calls `ScheduleFullUpdate` nowhere on this path, and
+    /// the persistence window is stamped so the change is saved. The frame
+    /// offers nothing, as the pin sends nothing. docs/found/Q496.md records
+    /// the shape (D222).
+    pub(crate) fn set_object_perm_mask(&self, local_id: u32, field: u8, value: u32) -> Option<()> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let ids = self.group_local_ids(local_id)?;
+        let views = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()?;
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        let before = parts.clone();
+        // The pin writes `m_host`, the calling part itself, so the addressed
+        // part is the one the call names and not the group's root.
+        let addressed = parts.iter_mut().find(|part| part.local_id == local_id)?;
+        match field {
+            0 => addressed.base_mask = value,
+            1 => addressed.owner_mask = value,
+            2 => addressed.group_mask = value,
+            3 => addressed.everyone_mask = value,
+            4 => addressed.next_owner_mask = value,
+            _ => return None,
+        }
+        let root = ids[0];
+        let (root_part, children) = parts.split_first()?;
+        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+        let is_attachment = self.is_attachment(root);
+        for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
+            if part == previous {
+                continue;
+            }
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root, 0, is_attachment),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(())
     }
 
     // ── The script field writes (Q506) ────────────────────────────────────
