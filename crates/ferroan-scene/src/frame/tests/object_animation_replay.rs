@@ -528,6 +528,7 @@ fn text_call(func: i32, owner: SceneOwner, text: &str) -> SceneCall {
     SceneCall {
         func,
         owner,
+        item: None,
         args: SceneArgs {
             texts: vec![text.as_bytes().to_vec()],
             ..SceneArgs::default()
@@ -743,6 +744,7 @@ fn a_gone_part_answers_the_pins_null_host() {
             SceneCall {
                 func: SCENE_GET_OBJECT_ANIMATION_NAMES,
                 owner,
+                item: None,
                 args: SceneArgs::default(),
             },
         );
@@ -1099,6 +1101,7 @@ fn the_names_read_answers_the_list_in_order() {
         SceneCall {
             func: SCENE_GET_OBJECT_ANIMATION_NAMES,
             owner: SceneOwner::Part(live),
+            item: None,
             args: SceneArgs::default(),
         },
     );

@@ -238,15 +238,25 @@ pub struct SceneArgs {
     pub lists: Vec<Vec<ListValue>>,
 }
 
-/// One scene call: the id, the part that owns the calling script and its
-/// arguments. The bridge carries it to the frame, which resolves the owner
-/// against the scene state it owns.
+/// One scene call: the id, the part that owns the calling script, the script
+/// item that made it and its arguments. The bridge carries it to the frame,
+/// which resolves the owner against the scene state it owns.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneCall {
     /// The scene function id, a `crate::scene_ids::SCENE_*` constant.
     pub func: i32,
     /// The part the calling script belongs to.
     pub owner: SceneOwner,
+    /// The calling script's item UUID — the pin's `m_item.ItemID`, which the
+    /// remote-data bodies key their channels and events by (Q443:
+    /// `OpenXMLRPCChannel(m_localID, m_itemID, ...)` and
+    /// `PostScriptEvent(m_itemID, ...)`, `LSLSystemAPI.cs` 15494 and 15498).
+    /// The region-start and held-session drives carry their own item; the
+    /// rez path's context carries `None`, because `Command::Rez` knows the
+    /// script by its local id (`u64`), not by an item UUID. The remote-data
+    /// handlers refuse `None` as the internal mismatch it is: every script
+    /// the pin runs has an item id (Q443).
+    pub item: Option<Uuid>,
     /// The decoded arguments.
     pub args: SceneArgs,
 }
@@ -445,37 +455,53 @@ fn encode_items(
 
 // ── The thread's host context ─────────────────────────────────────────────
 
-/// The bridge and the owner a drive runs under.
+/// The bridge, the owner and the item a drive runs under.
 #[derive(Clone)]
 struct SceneContext {
     bridge: Arc<dyn SceneBridge>,
     owner: SceneOwner,
+    item: Option<Uuid>,
 }
 
 thread_local! {
     static CONTEXT: RefCell<Option<SceneContext>> = const { RefCell::new(None) };
 }
 
-/// Installs the host context for one drive: the bridge the thread was given
-/// and the part the driven session belongs to. `None` when either is
-/// absent — a thread with no bridge installed, or a session with no owner
-/// (a restored script until P4.27c wires its routing) — and no context is
-/// installed: a scene call there is refused by the entry with its own text,
-/// as a call from a script the region did not start on a part is.
+/// Installs the host context for one drive: the bridge the thread was given,
+/// the part the driven session belongs to and the session's item UUID (Q443:
+/// the remote-data bodies key their channels and events by it, the pin's
+/// `m_item.ItemID`). `None` when either the bridge or the owner is absent — a
+/// thread with no bridge installed, or a session with no owner (a restored
+/// script until P4.27c wires its routing) — and no context is installed: a
+/// scene call there is refused by the entry with its own text, as a call from
+/// a script the region did not start on a part is. The item rides the context
+/// as `Option`: every region session has one, and `None` is the internal
+/// shape [`SceneCall::item`] documents, not a drive installed differently.
 ///
 /// The guard restores whatever context the thread ran under before, so the
 /// drives nest and a drive that ends leaves the thread as it found it.
 pub(crate) fn drive_context(
     bridge: Option<&Arc<dyn SceneBridge>>,
     owner: Option<SceneOwner>,
+    item: Option<Uuid>,
 ) -> Option<SceneDriveGuard> {
     let (bridge, owner) = (bridge?, owner?);
     let context = SceneContext {
         bridge: Arc::clone(bridge),
         owner,
+        item,
     };
     let previous = CONTEXT.with(|cell| cell.replace(Some(context)));
     Some(SceneDriveGuard { previous })
+}
+
+/// The installed context's item UUID, for the arm builder that turns one
+/// drive's scene call into a [`SceneCall`] (Q443). `None` when the thread runs
+/// no drive with a context — the state the generated arm cannot be in, since
+/// it only runs inside [`with_scene_context`] — and `None` for a context
+/// installed without an item, the internal shape [`SceneCall::item`] documents.
+pub(crate) fn current_scene_item() -> Option<Uuid> {
+    CONTEXT.with(|cell| cell.borrow().as_ref().and_then(|context| context.item))
 }
 
 /// The drive's context for as long as it lives.
