@@ -141,6 +141,12 @@ pub use lists::{
     iw_list_remove_elements, iw_match_list, iw_reverse_list,
 };
 
+// The two parser ports the particle-system rules of Q506 reuse from the
+// scene side: the NumberStyles.Float component parse and the UUID.TryParse
+// walk, both checked against the pin's recordings in Q362.
+pub use net::try_parse_float_component;
+pub use omv::uuid_try_parse;
+
 // The three local-time bodies of P4.G27.11 (Q567), re-exported for the
 // generated dispatch as every binding row's body is. The two long-date and
 // long-time renderings beside them are Q546's: the region frame reads them for
