@@ -1173,10 +1173,12 @@ mod tests {
         // Assert on the recorded requests before awaiting the server: a
         // logout that stops early leaves the mock waiting for a connection
         // that never comes, and awaiting it would hang the mutant instead of
-        // reddening it.
-        let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 3, "the bound stops after three attempts");
-        drop(requests);
+        // reddening it. The lock is block-scoped: clippy's await-holding-lock
+        // follows the binding's scope, not the explicit drop, to the await.
+        {
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests.len(), 3, "the bound stops after three attempts");
+        }
         serving.abort();
         let _ = serving.await;
         let report = ferroan_diag::render();
