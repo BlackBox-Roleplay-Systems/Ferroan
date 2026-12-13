@@ -2297,26 +2297,23 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
         // argument's arena the raise would otherwise cross.
         ferroan_scene_free_result(&result);
         scene_arena_drain();
-        if (status == FERROAN_SCENE_THROW) {
-            // The frame's Failed answer: the bridge's contract stops the
-            // script with the text the way the pin's kill stops it (Q531's
-            // gate refusals are exactly that shape, and the recording's
-            // kill sections carry it). The bare raise below would keep the
-            // engine's short "runtime error" and lose the text: the
-            // region drive reports the short string, and the engine's
-            // fault recorder keeps a fault already marked
-            // (`setLuaFaultFromStatus`, Script.cpp 463-465). So mark it
-            // and record it as this thread's kill exactly as the pure
-            // path's kill does, and the kill code (3) and the text both
-            // reach the host.
-            const char *text = err[0] != '\0' ? err : "scene function failed";
-            Script *script = Script::fromLuaState(L);
-            if (script != nullptr) {
-                script->setFault(Luau::Executor::FaultKind::Unknown, text);
-            }
-            t_host_kill.assign(text);
-            luaL_error(L, "%s", text);
-        }
+        // THROW — the frame's `Failed` answer — raises the text bare, the
+        // way it has since Q432c and INTERNAL below does: the engine marks
+        // the death a runtime fault, the region-start drive reports its
+        // short "runtime error", and the exact text rides the rez path's
+        // extended-message extraction (Script.cpp 515-527) — which is what
+        // Q443's `a_remote_data_send_refused_by_a_module_bound_stops_the_script`
+        // pins: the script dies at the door's bound, and the handler's text
+        // does not ride the drive's outcome. The pin's kill-with-text shape
+        // is `FERROAN_SCENE_KILL` above, which marks the fault Unknown so
+        // the drive stops the script with the pin's text — and every OSSL
+        // gate refusal, this row's recording's kill sections among them,
+        // comes back on that status, so nothing this row records rides the
+        // THROW branch. The merge round of 2026-12-13 removed the marking
+        // an earlier round put here: marking every `Failed` answer Unknown
+        // turned Q443's door-bound refusal into a kill whose text the drive
+        // reported instead of the engine's short string. `t_host_kill`
+        // stays the pure path's.
         // INTERNAL is the host's own refusal — no bridge context, a count
         // the marker refuses, a slot that contradicts it, an answer the
         // binding does not name — not the pin's kill shape: the bare raise
@@ -2432,9 +2429,11 @@ thread_local std::string t_ossl_denial;
 thread_local std::string t_format_kill;
 
 // `t_host_kill` is declared above `pure_invoke`, which sets it on the `osAES`
-// kill (Q353); `scene_invoke`'s THROW branch sets it on the frame's `Failed`
-// answer (Q531); `handler_killed` below reads it back off the fault beside the
-// divide-by-zero constant and the gate denial.
+// kill (Q353); `handler_killed` below reads it back off the fault beside the
+// divide-by-zero constant and the gate denial. (`scene_invoke`'s THROW branch
+// set it on the frame's `Failed` answer until the merge round of 2026-12-13
+// returned that status to the bare raise — a `Failed` answer is a runtime
+// death, and the pin's kill shape is `FERROAN_SCENE_KILL`.)
 bool handler_killed(Script *script) {
     if (script == nullptr || script->getFaultKind() != Luau::Executor::FaultKind::Unknown) {
         return false;
