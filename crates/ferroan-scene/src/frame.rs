@@ -90,9 +90,10 @@ use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
     SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_GET_INERTIA_DATA,
     SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
-    SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GROUND, SCENE_GROUND_CONTOUR,
-    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL,
-    SCENE_LINK_PARTICLE_SYSTEM, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM,
+    SCENE_GET_PST_WALLCLOCK, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GROUND,
+    SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
+    SCENE_LOADED_CREATION_TIME, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM,
     SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL,
     SCENE_SEND_REMOTE_DATA, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
     SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
@@ -101,9 +102,9 @@ use ferroan_scripting::scene_ids::{
     SCENE_SET_TOUCH_TEXT, SCENE_WATER,
 };
 use ferroan_scripting::{
-    EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, OsslGate, RegionClock,
-    RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall,
-    SceneOwner, SceneValue, ScriptThread,
+    CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, NoWorld, OsslGate,
+    RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge,
+    SceneCall, SceneOwner, SceneValue, ScriptThread, ThreatLevel,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -2036,6 +2037,14 @@ struct Scene {
     /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
     /// and replaced when a write lands.
     region_info: crate::region_info::RegionInfoModel,
+    /// The region's OSSL gate (Q418, D167), the one built from the region ini
+    /// at the start and given to the script thread for its pure `os*` bodies.
+    /// The frame's scene-call handler reads this same gate for the gated
+    /// `os*` calls it answers (Q546), because the pin runs `OsslCheck` inside
+    /// the engine before the body reaches `World` and a scene binding's body
+    /// is the handler. The gate is immutable, so the two holders are one
+    /// object.
+    ossl: Arc<OsslGate>,
     /// The region's NPC module (`NPCModule`), installed from the resolved
     /// `[NPC]` section before logins (Q627). The default is the shipped
     /// region: the section exists with every key commented, so the module is
@@ -2677,6 +2686,7 @@ impl TerrainFrame {
             stats_region_flags: 0,
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            ossl: Arc::clone(&ossl),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
@@ -10057,8 +10067,130 @@ impl Scene {
             SCENE_SET_INERTIA_AS_SPHERE => self.scene_set_inertia_as_sphere(call),
             SCENE_SET_INERTIA_AS_CYLINDER => self.scene_set_inertia_as_cylinder(call),
             SCENE_CLEAR_INERTIA => self.scene_clear_inertia(call),
+            // The three creation stamps are gated and `osGetPSTWallclock` is
+            // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
+            // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
+            // clock's reaches neither the gate nor a helper that does
+            // (14144-14148), which the row's plan gate column reads the same
+            // way ("Low; estate form" against "no `OsslCheck`"). The check runs
+            // here, before the read, as the pin runs it in the engine before
+            // the body reaches `World`. The generator's master-switch test in
+            // front of every gated `ossl` arm (Q530) runs first — under the
+            // recording's `switch-off-stamps` stance it is that test that stops
+            // the stamp script, with the master switch's text the pin's bare
+            // `Check` throws (`OsslGate.cs` 115-119) — so under the switch-on
+            // stances the refusals that reach this arm are the full-check ones
+            // the pin's bodies throw.
+            SCENE_LOADED_CREATION_DATE => {
+                self.scene_gated(ThreatLevel::Low, "osLoadedCreationDate", || {
+                    self.scene_loaded_creation_date()
+                })
+            }
+            SCENE_LOADED_CREATION_TIME => {
+                self.scene_gated(ThreatLevel::Low, "osLoadedCreationTime", || {
+                    self.scene_loaded_creation_time()
+                })
+            }
+            SCENE_LOADED_CREATION_ID => {
+                self.scene_gated(ThreatLevel::Low, "osLoadedCreationID", || {
+                    self.scene_loaded_creation_id()
+                })
+            }
+            SCENE_GET_PST_WALLCLOCK => self.scene_get_pst_wallclock(),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
+    }
+
+    /// One gated `os*` scene call (Q546): the pin's `OsslCheck` before the
+    /// body — `OsslGate.Check(level, function, world, host, item)`
+    /// (`OsslGate.cs` 121-128), the master switch and the per-function test
+    /// together — and the body when the gate allows it. The stop's text is the
+    /// one the pin throws, and [`SceneAnswer::Failed`] stops the script with it
+    /// the way the pin's kill does (D181).
+    ///
+    /// The caller carries no session facts — the host owner is nil, the
+    /// position is the origin and the world is [`NoWorld`] — so a grant that
+    /// reads the owner, the creator or a role fails closed. That is the stance
+    /// the gate row itself records (`ossl_gate.rs`: "a later row passes a
+    /// world backed by the scene", the Phase 5 estate and parcel data), and it
+    /// is the one Q348's `osFormatString` takes; the master switch and the
+    /// threat-level test, the two a region's own configuration can turn, read
+    /// no facts. The row's shipped lines are estate forms
+    /// (`osslDefaultEnable.ini` 119-121, which expand to
+    /// `ESTATE_MANAGER,ESTATE_OWNER` because `osslParcelOG` is empty at 63), so
+    /// with no world every caller is refused and the recording holds that
+    /// refusal beside one the line allows. That refusal where the pin would
+    /// serve an estate manager or owner is the recorded decision D229, whose
+    /// found-note half is docs/found/Q546.md.
+    fn scene_gated(
+        &self,
+        level: ThreatLevel,
+        function: &'static str,
+        body: impl FnOnce() -> SceneAnswer,
+    ) -> SceneAnswer {
+        let caller = CallContext {
+            host_owner: Uuid::nil(),
+            host_position: [0.0; 3],
+            item: None,
+        };
+        match self.ossl.check_call(level, function, &caller, &NoWorld) {
+            Ok(()) => body(),
+            Err(error) => SceneAnswer::Failed(error.to_string().into()),
+        }
+    }
+
+    /// `osLoadedCreationDate` (Q546): `World?.RegionInfo?.RegionSettings?
+    /// .LoadedCreationDate ?? string.Empty` (`LSLSystemAPI.cs` 11939 at
+    /// Pin10), the region's own settings and not the part's, so the pin's
+    /// null-host rule does not apply here. The installed model answers, and a
+    /// region whose store gave no row keeps the C# fresh defaults
+    /// ([`RegionInfoSettings::default`]), which is the pin's fresh
+    /// `RegionSettings`: the epoch, so the long date of 1970-01-01.
+    fn scene_loaded_creation_date(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(
+            self.region_info.settings.loaded_creation_date(),
+        ))
+    }
+
+    /// `osLoadedCreationTime` (Q546): the same stored stamp as the long time
+    /// (`LSLSystemAPI.cs` 11946), for the reason above.
+    fn scene_loaded_creation_time(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(
+            self.region_info.settings.loaded_creation_time(),
+        ))
+    }
+
+    /// `osLoadedCreationID` (Q546): `World?.RegionInfo?.RegionSettings?
+    /// .LoadedCreationID ?? string.Empty` (`LSLSystemAPI.cs` 11953). The id is
+    /// stored text, formatted by nothing; a fresh `RegionSettings` holds null
+    /// and the pin's null-conditional answers the empty string, which
+    /// [`RegionInfoSettings::loaded_creation_id`] already is.
+    fn scene_loaded_creation_id(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(
+            self.region_info
+                .settings
+                .loaded_creation_id
+                .as_bytes()
+                .to_vec(),
+        ))
+    }
+
+    /// `osGetPSTWallclock` (Q546): `(float)TimeZoneInfo.ConvertTime(
+    /// DateTime.UtcNow, OsslPstZone).TimeOfDay.TotalSeconds`
+    /// (`LSLSystemAPI.cs` 14147), ungated at every layer — the binding
+    /// marker carries `gate=none`, so the generated arm runs no
+    /// master-switch test the pin's body never runs (the review round's fix:
+    /// under `AllowOSFunctions = false` the pin answers the reading, and the
+    /// recording's `switch-off-wallclock` section holds that), and reading no
+    /// scene state at all — so neither the pin's null-host rule nor the
+    /// gone-part rule applies, and only the bridge's host-context refusal does
+    /// (D181: a script the region did not start on a part). The conversion is
+    /// [`ferroan_scripting::pst_wallclock_now`], which carries the zone's
+    /// 2007-onward daylight rule; the pin's null-zone branch, the host's own
+    /// local reading, is a property of a host that resolves neither Pacific id
+    /// and this one resolves the first (`docs/found/Q546.md`).
+    fn scene_get_pst_wallclock(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Float(ferroan_scripting::pst_wallclock_now()))
     }
 
     /// `llGetScale` (Q432c): `m_host?.Scale ?? Vector3.One`
@@ -13321,6 +13453,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 #[cfg(test)]
 mod tests {
     mod cache_states;
+    mod creation_replay;
     mod gltf_replay;
     mod ground_replay;
     mod health_damage;
@@ -13391,6 +13524,7 @@ mod tests {
             stats_region_flags: 0,
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
@@ -15177,29 +15311,45 @@ mod tests {
         while let Ok(note) = rx.recv_timeout(Duration::from_millis(500)) {
             notes.push(note);
         }
-        // The region-start drive reads the engine's short fault string, so
-        // a runtime death is classified there by its kind and the handler's
-        // text does not ride the outcome — the extended-message extraction
-        // is the asset runner's, in `run_asset` (`executor.cpp`). The exact
-        // refusal text is the rez path's proof above; what this pins is the
-        // arm itself: the script dies at the door's bound instead of
-        // surviving it, the door received the script's own arguments, and
-        // the say before the call is the drive's. The local id is the
-        // scene's random allocator's, so the record is matched by its parts.
+        // The outcome carries the handler's refusal text, not the engine's
+        // generic "runtime error": Q546's fix marks the scene throw's fault
+        // with the handler text and the thread's kill (`FERROAN_SCENE_THROW`
+        // in `executor.cpp`), so the region start answers the text, the
+        // engine shouts the pin's stop on the debug channel carrying it, and
+        // the drive reports the kill — the shape every other refusal path in
+        // the tree carries, and the one the stamps' replay tests pin from
+        // the pin's recording side. The pin bounds nothing here, so the text
+        // carries no pin-fidelity claim; what this test pins is the arm
+        // itself: the script dies at the door's bound instead of surviving
+        // it, the door received the script's own arguments, and the say
+        // before the call is the drive's. The shout's UUID is the fixture's
+        // nil asset id, and the door record below is matched by its parts,
+        // the local id being the scene's random allocator's.
+        let bound_text =
+            "llSendRemoteData was refused: the module refused the call on one of its bounds";
         assert!(
             matches!(
                 started,
-                RegionScriptOutcome::Refused(ref text) if text == "runtime error"
+                RegionScriptOutcome::Refused(ref text) if text == bound_text
             ),
             "the refused send did not stop the script: {started:?}"
         );
         assert_eq!(
             notes,
-            vec![ferroan_scripting::RegionNote::Says(vec![HostSay {
-                channel: 0,
-                message: b"entered".to_vec(),
-            }])],
-            "the drive's notes are not the entry say alone: {notes:?}"
+            vec![
+                ferroan_scripting::RegionNote::Says(vec![HostSay {
+                    channel: 0,
+                    message: b"entered".to_vec(),
+                }]),
+                ferroan_scripting::RegionNote::Says(vec![HostSay {
+                    channel: 2147483647,
+                    message: b"Script error: Script 00000000-0000-0000-0000-000000000000 encountered a problem and was stopped: llSendRemoteData was refused: the module refused the call on one of its bounds".to_vec(),
+                }]),
+                ferroan_scripting::RegionNote::Killed {
+                    message: bound_text.to_string(),
+                },
+            ],
+            "the drive's notes are not the entry say, the pin-shaped stop and the kill: {notes:?}"
         );
         let calls = door.calls.lock().unwrap();
         assert!(
@@ -21063,6 +21213,15 @@ mod tests {
         assert_eq!(frame.layers().unwrap().blocking_wait().unwrap().len(), 1);
     }
 
+    /// The gate a scene driven by hand carries: the region ini's `[OSSL]`
+    /// section empty, so the master switch is on and the threat maximum is the
+    /// pin's own default `VeryLow` (`OsslGate.cs` 93-107) — the stance a
+    /// region with no `[OSSL]` keys runs under, and the one Q546's recording
+    /// reads first.
+    fn bare_gate() -> Arc<OsslGate> {
+        Arc::new(OsslGate::new(&Config::default()).expect("an empty config reads an OSSL gate"))
+    }
+
     /// A scene driven by hand, without the frame thread, so the frame count
     /// is exact.
     fn bare_scene() -> Scene {
@@ -21085,6 +21244,7 @@ mod tests {
             stats_region_flags: 0,
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
