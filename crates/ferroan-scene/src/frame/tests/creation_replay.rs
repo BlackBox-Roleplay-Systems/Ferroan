@@ -503,6 +503,7 @@ fn scene_call_answer(frame: &TerrainFrame, func: i32) -> SceneAnswer {
             call: SceneCall {
                 func,
                 owner: SceneOwner::Part(Uuid::from_u128(CREATION_PART)),
+                item: None,
                 args: SceneArgs::default(),
             },
             reply: tx,
