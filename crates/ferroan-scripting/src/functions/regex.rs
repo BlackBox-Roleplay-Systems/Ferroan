@@ -1958,11 +1958,12 @@ mod tests {
     }
 
     /// **Characterization, not conformance.** This test guards the divergence
-    /// D217 books. Its expected bytes are Ferroan's own conversion, and since
-    /// the twenty-second merge they are also the bytes the pin's own encoder
-    /// writes for a string holding that unit, measured at Pin10 and cited
-    /// below; what no recording shows is the three-byte form the engine
-    /// carries internally.
+    /// D217 books. Its expected bytes are not read back from the code under
+    /// test: they are the bytes the pin's own encoder writes for a string
+    /// holding that unit, measured at Pin10 and committed in
+    /// `fixtures/script-oracle/hash-lone-surrogate.txt` lines 19 and 10, cited
+    /// below; Ferroan reaches the same bytes through its own conversion, and
+    /// what this test guards is that it keeps answering them.
     ///
     /// `String::from_utf16_lossy` at 475 collapses the lone unit to one
     /// U+FFFD, where the pin's `g.Value` preserves it as U+0061 U+D800 U+0062.
@@ -2009,7 +2010,9 @@ mod tests {
     fn a_lone_surrogate_capture_characterizes_the_d217_divergence() {
         let src = b"a\xED\xA0\x80b";
         let captured = list(os_match_string(src, b"a.b", 0));
-        // Ferroan's own conversion and not a pin capture: see the doc above.
+        // The expected bytes are the pin's measured encoding of the unit,
+        // committed in hash-lone-surrogate.txt 19 and 10 and cited in the doc
+        // above: the bytes both sides answer on every path that encodes (D217).
         assert_eq!(
             captured,
             vec![entry("a\u{FFFD}b"), index(0)],
