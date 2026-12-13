@@ -8069,6 +8069,126 @@ async fn the_captured_sit_requests_reach_the_scene_as_sit_calls() {
     assert!(matches!(calls[1], SceneCall::AgentSit));
 }
 
+/// Q198a: the capture's own `AgentRequestSit` carries a zero offset on both
+/// sides — the rider sat at the seat's centre — so the captured-exchange test
+/// above cannot tell a decoder that reads the template's twelve offset bytes
+/// from one that reads the wrong ones or posts the axes in another order:
+/// every such misread still answers (0, 0, 0) there, and the hand read at the
+/// fixture's own zeros agrees with it. This test rebuilds the request from the
+/// capture's own decoded fields — its agent, session and target UUIDs, and its
+/// reliability, sequence and acks — with the template's Offset field
+/// (body 48..60, `message_template.msg` 1728-1741: AgentID, SessionID and
+/// TargetID as three UUIDs, then Offset as three little-endian f32) holding
+/// three per-axis-distinct values, framed by the region's own serializer with
+/// the template's facts (`AgentRequestSit` is High 6, NotTrusted, Zerocoded,
+/// 1730) and fed through the same `handle_packet` entry the capture test
+/// uses. The circuit's posted offset is held to the literals. They are exact
+/// in f32 (1.5, -2.25 and 3.125), one of them negative, so the assertion is
+/// on bits and a sign, position or order misread reddens it. A mutant that
+/// swaps two axes at the post turns this red and leaves the capture test
+/// green — which is the gap this test exists to close.
+#[tokio::test]
+async fn a_distinct_offset_in_the_captured_sit_request_reaches_the_scene_by_axis() {
+    use ferroan_protocol::{PacketFlags, msgs::AgentRequestSit};
+
+    let capture = ferroan_capture::read_capture(include_bytes!(
+        "../../../fixtures/seated-cross/rider-home.cap"
+    ))
+    .unwrap();
+    let request = capture
+        .iter()
+        .find(|r| {
+            r.kind == ferroan_capture::Kind::UdpIn
+                && parse_packet(&r.bytes).is_ok_and(|p| p.id == AgentRequestSit::ID)
+        })
+        .expect("the capture keeps the rider's AgentRequestSit")
+        .clone();
+    let packet = parse_packet(&request.bytes).unwrap();
+    let decoded = packet.decode::<AgentRequestSit>().unwrap();
+    assert_eq!(
+        packet.body.len(),
+        60,
+        "the request body is the template's 60 bytes"
+    );
+
+    // (1.5, -2.25, 3.125): per-axis distinct, each exact in f32, one negative.
+    let distinct = [1.5f32, -2.25, 3.125];
+    let distinct_vec = glam::Vec3::new(distinct[0], distinct[1], distinct[2]);
+    let mut msg = AgentRequestSit::default();
+    msg.agent_data.agent_id = decoded.agent_data.agent_id;
+    msg.agent_data.session_id = decoded.agent_data.session_id;
+    msg.target_object.target_id = decoded.target_object.target_id;
+    msg.target_object.offset = distinct_vec;
+
+    let reliable = packet.flags & PacketFlags::RELIABLE != 0;
+    let resent = packet.flags & PacketFlags::RESENT != 0;
+    let mut bytes = Vec::new();
+    build_packet(
+        &msg,
+        packet.sequence,
+        reliable,
+        resent,
+        &packet.acks,
+        &mut bytes,
+    );
+
+    // The datagram the circuit will read: the capture's own ids and target,
+    // and the offset field carrying the three distinct values.
+    let reparsed = parse_packet(&bytes)
+        .unwrap()
+        .decode::<AgentRequestSit>()
+        .unwrap();
+    assert_eq!(reparsed.agent_data.agent_id, decoded.agent_data.agent_id);
+    assert_eq!(
+        reparsed.agent_data.session_id,
+        decoded.agent_data.session_id
+    );
+    assert_eq!(
+        reparsed.target_object.target_id,
+        decoded.target_object.target_id
+    );
+    assert_eq!(
+        reparsed.target_object.offset, distinct_vec,
+        "the rebuilt datagram carries the distinct offset"
+    );
+
+    let expect = CircuitExpect {
+        agent_id: decoded.agent_data.agent_id,
+        session_id: decoded.agent_data.session_id,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let posted: Arc<Mutex<Vec<SceneCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorder = {
+        let sink = Arc::clone(&posted);
+        Arc::new(move |_agent: Uuid, call: SceneCall| {
+            sink.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(call);
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        }) as LoginScene
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state.login_scene = Some(recorder);
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "the patched request posts once");
+    let SceneCall::SitRequest { target, offset } = &calls[0] else {
+        panic!("expected the sit request, got {:?}", calls[0]);
+    };
+    assert_eq!(
+        *offset, distinct,
+        "the posted offset carries each axis through by value"
+    );
+    assert_eq!(
+        *target, decoded.target_object.target_id,
+        "the patched request keeps the capture's target"
+    );
+}
+
 /// Q198a: the `AvatarSitResponse` the circuit encodes is the datagram C#
 /// wrote for the same response. The frame test compares decoded structs;
 /// this compares the wire. The capture's `UdpOut` record decodes to the
