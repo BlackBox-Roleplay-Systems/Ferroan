@@ -70,10 +70,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // The file's history in Tranquillity starts in 2023, so which of the two
-// applies is not certain. This port keeps both. Both are compatible with
-// GPL-3.0-or-later.
+// applies is not certain. This port keeps both. Both allow the port to
+// form part of Ferroan's MIT-licensed work.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! XML2 and original-format object XML for a loaded [`ObjectGroup`].
 //!
@@ -96,7 +96,7 @@
 mod xml_float;
 
 use ferroan_diag::{EXTRA_BYTES, Kind};
-use ferroan_llsd::{Llsd, Map, to_xml_string};
+use ferroan_llsd::{Llsd, Map, to_xml_spaced, to_xml_string};
 use ferroan_types::{MAX_EXTRA_BYTES, WireError};
 use uuid::Uuid;
 
@@ -118,8 +118,10 @@ pub use coalesced::{
     first_stored_group, from_coalesced_xml, from_coalesced_xml_data, to_coalesced_xml,
 };
 
+pub(crate) use coalesced::check_prim_count;
 #[cfg(test)]
 pub(crate) use xml_read::blank_item;
+pub(crate) use xml_read::{bounded, read_original, sanitize_xml, unix_now};
 pub use xml_read::{from_original_xml, from_xml2};
 
 /// `ExternalRepresentation.SanitizeXml`, shared with an OAR object-asset rewrite.
@@ -127,18 +129,36 @@ pub(crate) fn sanitize_object_xml(xml: &str) -> String {
     xml_read::sanitize_xml(xml)
 }
 
-/// XML2: the form a crossing sends. No script state.
+/// XML2 of a group in no scene: `RegionHandle` is 0. No script state.
 pub fn to_xml2(group: &ObjectGroup) -> String {
-    write_group(group, false)
+    write_group(group, false, 0)
+}
+
+/// XML2 the form a crossing sends: each part carries the `RegionHandle` of
+/// the scene it is in (`SceneObjectPart.RegionHandle`, set as the group is
+/// attached). No script state.
+pub fn to_xml2_in_region(group: &ObjectGroup, region_handle: u64) -> String {
+    write_group(group, false, region_handle)
 }
 
 /// Original XML: the form inventory stores. A loaded group has no script state,
 /// so none is written.
 pub fn to_original_xml(group: &ObjectGroup) -> String {
-    write_group(group, true)
+    write_group(group, true, 0)
 }
 
-fn write_group(group: &ObjectGroup, original: bool) -> String {
+/// The original-format xml of a group that stands in a region. The pin's
+/// serializer writes each part's `RegionHandle` (SceneObjectSerializer.cs
+/// 1672), and `AttachToScene` stamps it from the scene's `RegionInfo`
+/// (SceneObjectGroup.cs 2381) — the copy branch's asset carries the handle
+/// of the region the group stands in. [`to_original_xml`] is the no-scene
+/// form: the zero handle, as the store-loaded parts and the crossing XML2
+/// of a group out of any region carry.
+pub fn to_original_xml_in_region(group: &ObjectGroup, region_handle: u64) -> String {
+    write_group(group, true, region_handle)
+}
+
+fn write_group(group: &ObjectGroup, original: bool, region_handle: u64) -> String {
     let mut out = Out::default();
     let Some(root) = group.parts.first() else {
         return String::new();
@@ -146,10 +166,10 @@ fn write_group(group: &ObjectGroup, original: bool) -> String {
     out.start("SceneObjectGroup");
     if original {
         out.start("RootPart");
-        write_part(&mut out, root, root);
+        write_part(&mut out, root, root, region_handle);
         out.end("RootPart");
     } else {
-        write_part(&mut out, root, root);
+        write_part(&mut out, root, root, region_handle);
     }
     out.start("OtherParts");
     for part in group.parts.iter().skip(1) {
@@ -158,10 +178,10 @@ fn write_group(group: &ObjectGroup, original: bool) -> String {
         }
         if original {
             out.start("Part");
-            write_part(&mut out, part, root);
+            write_part(&mut out, part, root, region_handle);
             out.end("Part");
         } else {
-            write_part(&mut out, part, root);
+            write_part(&mut out, part, root, region_handle);
         }
     }
     out.end("OtherParts");
@@ -175,7 +195,7 @@ fn write_group(group: &ObjectGroup, original: bool) -> String {
     out.s
 }
 
-fn write_part(out: &mut Out, part: &ObjectPart, root: &ObjectPart) {
+fn write_part(out: &mut Out, part: &ObjectPart, root: &ObjectPart, region_handle: u64) {
     let is_root = part.uuid == root.uuid;
     out.start_part();
     out.bool("AllowedDrop", part.allowed_drop);
@@ -201,7 +221,7 @@ fn write_part(out: &mut Out, part: &ObjectPart, root: &ObjectPart) {
     out.display("Material", part.material);
     out.bool("PassTouches", part.pass_touches);
     out.bool("PassCollisions", part.pass_collisions);
-    out.elem("RegionHandle", "0");
+    out.display("RegionHandle", region_handle);
     out.display("ScriptAccessPin", part.script_access_pin);
     out.vec3(
         "GroupPosition",
@@ -525,22 +545,50 @@ fn write_inertia(out: &mut Out, inertia: &PhysicsInertia) {
     out.end("PhysicsInertia");
 }
 
+/// The `PhysInertia` column's cell text for one stored override:
+/// `PhysicsInertiaData.ToXml2`, which `SQLiteSimulationData` writes to the
+/// column (or `String.Empty` for a null override — a cleared override never
+/// comes through here, the column writer spells that empty).
+pub(crate) fn inertia_cell(inertia: &PhysicsInertia) -> String {
+    let mut out = Out {
+        s: String::new(),
+        open: Vec::new(),
+    };
+    write_inertia(&mut out, inertia);
+    out.s
+}
+
 fn dyn_xml(attrs: &DynAttrs) -> String {
     to_xml_string(&Llsd::Map(attrs.namespaces.clone()))
 }
 
-fn media_xml(faces: &[MediaFace]) -> String {
-    let items = faces
-        .iter()
-        .map(|face| Llsd::Map(media_map(face)))
-        .collect();
+/// `PrimitiveBaseShape.MediaList.ToXml` (libopenmetaverse
+/// `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b` `PrimitiveBaseShape.cs`
+/// 1593–1622 at Pin10): a null entry is written as `new OSD()`, and the array
+/// goes through `SerializeLLSDXmlString` — the spaced form, which renders an
+/// undef `<undef />`. The two entry points write every other value alike
+/// ([docs/found/Q608.md](../../../docs/found/Q608.md) measured it), so the
+/// form moves here only for the nulls a media write stores; a list the object
+/// reader built, which carries no null, comes out byte-identical.
+fn media_xml(faces: &[Option<MediaFace>]) -> String {
+    let items = faces.iter().map(|face| match face {
+        Some(face) => Llsd::Map(media_face_osd(face)),
+        None => Llsd::Undef,
+    });
     let mut text = String::from(r#"<OSMedia type="sl" version="0.1"><OSData>"#);
-    text.push_str(&to_xml_string(&Llsd::Array(items)));
+    // The writer emits UTF-8 text and its escaping never splits a character,
+    // so the bytes are valid UTF-8 by construction.
+    text.push_str(&String::from_utf8_lossy(&to_xml_spaced(&Llsd::Array(
+        items.collect::<Vec<_>>(),
+    ))));
     text.push_str("</OSData></OSMedia>");
     text
 }
 
-fn media_map(face: &MediaFace) -> Map {
+/// `MediaEntry.GetOSD` at libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`:
+/// one face as the LLSD map the object writer and the `ObjectMedia` reply both
+/// carry, in the order the pin's serializer writes it.
+pub fn media_face_osd(face: &MediaFace) -> Map {
     let mut map = Map::new();
     map.insert(
         "alt_image_enable".to_owned(),
@@ -611,7 +659,42 @@ fn materials_bin(materials: &RenderMaterials) -> Vec<u8> {
     out
 }
 
-fn linkset_json(data: &LinksetData) -> Option<String> {
+/// The render-material entries — the face and the material id — that the
+/// `0x80` MaterialsEP block of `extra_params` carries, in stored order. Empty
+/// when the part has none. This is `Primitive.RenderMaterials.entries`
+/// (`GetBytes`/the `RenderMaterials(byte[], pos, size)` reader), which the
+/// script render-material bindings read and write (Q505); the GLTF overrides
+/// ride the `MatOvrd` column and [`RenderMaterials`], not this block.
+pub(crate) fn material_entries(extra_params: &[u8]) -> Vec<(u8, Uuid)> {
+    decode_extras(extra_params).materials
+}
+
+/// Rewrites the `0x80` MaterialsEP block with `entries`, keeping every other
+/// extra parameter, and re-encodes the block under the same `MAX_EXTRA_BYTES`
+/// bound [`apply_extra_param`] runs. An empty `entries` clears the block, as
+/// `RenderMaterials.GetBytes` answers `[0]` for none.
+pub(crate) fn set_material_entries(
+    extra_params: &[u8],
+    entries: &[(u8, Uuid)],
+) -> Result<Vec<u8>, WireError> {
+    let mut extras = decode_extras(extra_params);
+    extras.materials = entries.to_vec();
+    let encoded = encode_extras(&extras);
+    if encoded.len() > MAX_EXTRA_BYTES {
+        return Err(extra_limit(encoded.len()));
+    }
+    Ok(encoded)
+}
+
+/// The `MatOvrd` column bytes for `materials`: `None` when the materials
+/// object was never created (`RenderMaterialsOvrToRawBin` answers null), else
+/// [`materials_bin`] — `[0]` for a materials object with no overrides, kept so
+/// an outdated viewer cache updates, and the serialized list otherwise.
+pub(crate) fn materials_mat_ovrd(materials: &Option<RenderMaterials>) -> Option<Vec<u8>> {
+    materials.as_ref().map(materials_bin)
+}
+
+pub(crate) fn linkset_json(data: &LinksetData) -> Option<String> {
     let entries = data
         .entries
         .as_ref()
@@ -1402,7 +1485,7 @@ fn push_json_option(value: Option<&str>, out: &mut String) {
     }
 }
 
-fn push_json_string(text: &str, out: &mut String) {
+pub(crate) fn push_json_string(text: &str, out: &mut String) {
     out.push('"');
     for ch in text.chars() {
         match ch {
@@ -1635,6 +1718,103 @@ mod tests {
         );
     }
 
+    /// Q573: the `PhysInertia` column text in both directions. `inertia_cell`
+    /// must reproduce, byte for byte, the `PhysicsInertiaData.ToXml2` text
+    /// the pin recorded for the parsed values, and `parse_inertia` must
+    /// return the values the pin parsed from the same text — including the
+    /// empty cell and the truncated cell the store can hand us. The fixture's
+    /// `text_hex` is the UTF-8 bytes of the text itself.
+    #[test]
+    fn inertia_cell_text_and_parse_match_the_recorded_pin_values() {
+        let fixture: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(fixture_dir().join("inertia.json")).unwrap(),
+        )
+        .unwrap();
+        let le = |hex: &str| {
+            let bytes: Vec<u8> = (0..hex.len() / 2)
+                .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+                .collect();
+            f32::from_bits(u32::from_le_bytes(bytes.try_into().unwrap()))
+        };
+        let le3 = |values: &serde_json::Value| {
+            let array = values.as_array().unwrap();
+            [
+                le(array[0].as_str().unwrap()),
+                le(array[1].as_str().unwrap()),
+                le(array[2].as_str().unwrap()),
+            ]
+        };
+        let le4 = |values: &serde_json::Value| {
+            let array = values.as_array().unwrap();
+            [
+                le(array[0].as_str().unwrap()),
+                le(array[1].as_str().unwrap()),
+                le(array[2].as_str().unwrap()),
+                le(array[3].as_str().unwrap()),
+            ]
+        };
+        let entries = fixture["xml"].as_array().unwrap();
+        assert_eq!(entries.len(), 6, "the probe recorded six xml cases");
+        for entry in entries {
+            let name = entry["name"].as_str().unwrap();
+            let text = entry["text"].as_str().unwrap();
+            if let Some(hex) = entry["text_hex"].as_str() {
+                let bytes: Vec<u8> = (0..hex.len() / 2)
+                    .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+                    .collect();
+                assert_eq!(
+                    bytes,
+                    text.as_bytes(),
+                    "{name}: text_hex is the text's bytes"
+                );
+            }
+            // The FromXml direction: the recorded parsed values.
+            let parsed = crate::payloads::parse_inertia(text);
+            match &entry["parsed"] {
+                serde_json::Value::Null => {
+                    assert!(parsed.unwrap().is_none(), "{name}: the empty cell");
+                }
+                recorded => {
+                    let Some(got) = parsed.unwrap() else {
+                        panic!("{name}: the recorded cell must parse");
+                    };
+                    assert_eq!(
+                        got.mass.to_bits(),
+                        le(recorded["mass"].as_str().unwrap()).to_bits(),
+                        "{name}: mass"
+                    );
+                    assert_eq!(
+                        got.center.map(f32::to_bits),
+                        le3(&recorded["center"]).map(f32::to_bits),
+                        "{name}: centre"
+                    );
+                    assert_eq!(
+                        got.inertia.map(f32::to_bits),
+                        le3(&recorded["inertia"]).map(f32::to_bits),
+                        "{name}: inertia"
+                    );
+                    assert_eq!(
+                        got.rotation.map(f32::to_bits),
+                        le4(&recorded["aux"]).map(f32::to_bits),
+                        "{name}: aux"
+                    );
+                }
+            }
+            // The ToXml direction: the three complete cells, rebuilt from
+            // their recorded parsed values, must serialize byte for byte.
+            if entry["text_hex"].is_string() {
+                let recorded = &entry["parsed"];
+                let data = crate::PhysicsInertia {
+                    mass: le(recorded["mass"].as_str().unwrap()),
+                    center: le3(&recorded["center"]),
+                    inertia: le3(&recorded["inertia"]),
+                    rotation: le4(&recorded["aux"]),
+                };
+                assert_same(name, &super::inertia_cell(&data), text);
+            }
+        }
+    }
+
     #[test]
     fn regionstore_coalesced_matches_pin8_in_both_directions() {
         let text = std::fs::read_to_string(fixture_dir().join("coalesced.json")).unwrap();
@@ -1807,6 +1987,30 @@ mod tests {
             "writer probe original",
             &to_original_xml(&group),
             seed["original"].as_str().unwrap(),
+        );
+    }
+
+    /// The column writer's null arm, exercised: `media_xml` renders a null
+    /// entry the way the pin's `MediaList.ToXml` does — a null is `new OSD()`
+    /// and the array goes through `SerializeLLSDXmlString`, which writes an
+    /// undef `<undef />` (`PrimitiveBaseShape.cs` 1593–1622 at the
+    /// libopenmetaverse pin; [Q608](../../../docs/found/Q608.md) measured the
+    /// two entry points writing identical bytes for every value except undef,
+    /// `<undef />` from the spaced form and `<undef/>` from the bytes form).
+    /// The bytes form `to_xml` mirrors would write `<undef/>`, so this pins
+    /// the spaced form the pin's own entry point writes for the nulls a media
+    /// write stores; the object reader's `parse_media` reads such an item back
+    /// as a default face, the shape the pin's reader gives the same item.
+    #[test]
+    fn media_xml_renders_null_entries_as_the_pins_spaced_undef() {
+        let faces: Vec<Option<crate::payloads::MediaFace>> = vec![None, None];
+        let xml = super::media_xml(&faces);
+        assert_eq!(xml.matches("<undef />").count(), 2, "{xml}");
+        assert!(!xml.contains("<undef/>"), "{xml}");
+        assert!(
+            xml.starts_with(r#"<OSMedia type="sl" version="0.1"><OSData>"#)
+                && xml.ends_with("</OSData></OSMedia>"),
+            "{xml}"
         );
     }
 }
