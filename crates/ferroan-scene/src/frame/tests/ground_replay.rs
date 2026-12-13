@@ -604,6 +604,7 @@ fn a_gone_part_answers_the_pins_null_host() {
         SceneCall {
             func: SCENE_GROUND,
             owner: SceneOwner::Part(gone),
+            item: None,
             args: ground_args([1.0, 2.0, 3.0]),
         },
     );
@@ -616,6 +617,7 @@ fn a_gone_part_answers_the_pins_null_host() {
         SceneCall {
             func: SCENE_GROUND,
             owner: SceneOwner::Local(4242),
+            item: None,
             args: ground_args([1.0, 2.0, 3.0]),
         },
     );
@@ -627,6 +629,7 @@ fn a_gone_part_answers_the_pins_null_host() {
         SceneCall {
             func: SCENE_GROUND_SLOPE,
             owner: SceneOwner::Part(gone),
+            item: None,
             args: ground_args([1.0, 2.0, 3.0]),
         },
     );
@@ -638,6 +641,7 @@ fn a_gone_part_answers_the_pins_null_host() {
         SceneCall {
             func: SCENE_GROUND_NORMAL,
             owner: SceneOwner::Part(gone),
+            item: None,
             args: ground_args([1.0, 2.0, 3.0]),
         },
     );
@@ -650,6 +654,7 @@ fn a_gone_part_answers_the_pins_null_host() {
         SceneCall {
             func: SCENE_GROUND_CONTOUR,
             owner: SceneOwner::Part(gone),
+            item: None,
             args: ground_args([1.0, 2.0, 3.0]),
         },
     );
@@ -662,6 +667,7 @@ fn a_gone_part_answers_the_pins_null_host() {
         SceneCall {
             func: SCENE_WATER,
             owner: SceneOwner::Part(gone),
+            item: None,
             args: ground_args([1.0, 2.0, 3.0]),
         },
     );
@@ -688,6 +694,7 @@ fn a_frame_without_terrain_answers_what_a_null_world_answers() {
         SceneCall {
             func: SCENE_GROUND,
             owner: SceneOwner::Part(live),
+            item: None,
             args: ground_args([0.0, 0.0, 0.0]),
         },
     );
@@ -698,6 +705,7 @@ fn a_frame_without_terrain_answers_what_a_null_world_answers() {
         SceneCall {
             func: SCENE_GROUND_SLOPE,
             owner: SceneOwner::Part(live),
+            item: None,
             args: ground_args([0.0, 0.0, 0.0]),
         },
     );
@@ -708,6 +716,7 @@ fn a_frame_without_terrain_answers_what_a_null_world_answers() {
         SceneCall {
             func: SCENE_GROUND_NORMAL,
             owner: SceneOwner::Part(live),
+            item: None,
             args: ground_args([0.0, 0.0, 0.0]),
         },
     );
@@ -718,6 +727,7 @@ fn a_frame_without_terrain_answers_what_a_null_world_answers() {
         SceneCall {
             func: SCENE_GROUND_CONTOUR,
             owner: SceneOwner::Part(live),
+            item: None,
             args: ground_args([0.0, 0.0, 0.0]),
         },
     );
@@ -728,6 +738,7 @@ fn a_frame_without_terrain_answers_what_a_null_world_answers() {
         SceneCall {
             func: SCENE_WATER,
             owner: SceneOwner::Part(live),
+            item: None,
             args: ground_args([0.0, 0.0, 0.0]),
         },
     );
