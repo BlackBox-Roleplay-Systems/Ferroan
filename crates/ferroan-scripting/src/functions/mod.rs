@@ -115,6 +115,12 @@ mod rsa;
 // list below is what the generated dispatch names: a binding row adds its
 // body here and re-exports it, and nothing else.
 mod strings;
+// The Pacific wall clock of P4.G23.1 (Q546), the body behind the
+// `osGetPSTWallclock` scene binding. It reads no scene state, so the frame
+// relays it: the float answer has no pure-binding route (`Outcome` carries an
+// integer or a text only) and the scene bridge is the one that carries a
+// float (D181).
+mod wallclock;
 
 /// The walk's throttle sleep, re-exported for the binding's unit test (the
 /// port's own tests name it directly).
@@ -155,8 +161,15 @@ pub use net::try_parse_float_component;
 pub use omv::uuid_try_parse;
 
 // The three local-time bodies of P4.G27.11 (Q567), re-exported for the
-// generated dispatch as every binding row's body is.
+// generated dispatch as every binding row's body is. The two long-date and
+// long-time renderings beside them are Q546's: the region frame reads them for
+// the creation stamps, which are region settings and not scene parts, so they
+// are public rather than dispatch bodies.
+pub use local_time::{dotnet_long_date, dotnet_long_time};
 pub(crate) use local_time::{format_time, get_local_time, get_local_time_offset};
+// The Pacific wall clock of P4.G23.1 (Q546), public for the same reason: the
+// frame's scene handler relays it and this crate's own tests fix its instants.
+pub use wallclock::{pst_wallclock_at, pst_wallclock_now};
 
 use std::collections::HashSet;
 
