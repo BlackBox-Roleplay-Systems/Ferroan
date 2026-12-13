@@ -121,13 +121,14 @@ use std::time::{Duration, Instant};
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES,
     SCRIPT_COMMAND_QUEUE, SCRIPT_PERMS_SESSIONS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES,
-    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REZZED, SCRIPT_RUN_QUEUE,
-    SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, hit, refuse,
+    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED,
+    SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, hit, refuse,
 };
 use uuid::Uuid;
 
 use crate::events::{
-    ListenPost, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, PostedQueue, SessionPost,
+    ListenPost, POST_DATA_BYTES, POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef,
+    PostedQueue, RemoteDataPost, SessionPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
@@ -499,6 +500,20 @@ enum Command {
         item: Uuid,
         body: Receiver<ListenBody>,
         reply: Sender<Result<(), ScheduleError>>,
+    },
+    /// Post one `remote_data` event to the held region-start session
+    /// `item` (Q443's pump seam: the frame's XML-RPC pump posts the
+    /// module's completed requests and answers, and the open's own body
+    /// posts the channel event). Unlike `PostListen` this carries no reply
+    /// and is never blocked on: the frame posts it while the script thread
+    /// sits inside a scene call whose answer the frame owes, so a wait for
+    /// this command's admission would deadlock the call in flight. An item
+    /// the thread does not hold is dropped, as the pin's `PostScriptEvent`
+    /// answers false and its pump ignores the answer
+    /// (`XmlRequest.cs` 126).
+    PostRemoteData {
+        item: Uuid,
+        post: RemoteDataPost,
     },
     /// The timer state of the held region-start session `item`, if it is
     /// held (P4.6's observation seam: the recording's engine read-backs).
@@ -1433,10 +1448,13 @@ fn drive_held(
     let head_timer = matches!(held.posted.front(), Some(PostRef::Timer));
     // The drive runs under the session's scene-call context (Q432c): a
     // scene call the drive's script makes is answered by the bridge the
-    // region frame installed, for the part the session belongs to. A
-    // restored session has no owner yet and runs without one.
+    // region frame installed, for the part the session belongs to. The
+    // item is the held session's own key (Q443): the pin's remote-data
+    // bodies post events to `m_itemID`, and the bridge carries it so a
+    // handler can name the script that called. A restored session has no
+    // owner yet and runs without one.
     let continued = {
-        let _context = drive_context(bridge, held.owner);
+        let _context = drive_context(bridge, held.owner, Some(item));
         executor::region_continue(&mut held.session, clock, held.posted.front())
     };
     match continued {
@@ -2667,6 +2685,77 @@ impl ScriptThread {
         rx.recv().map_err(|_| ScheduleError::Closed)?
     }
 
+    /// Post one `remote_data` event to the held region-start session `item`
+    /// (Q443's pump seam): the frame posts the module's completed inbound
+    /// requests and outbound answers, and the open's own body posts the
+    /// channel event, through here.
+    ///
+    /// Unlike [`ScriptThread::post_listen`] this never waits. The frame
+    /// posts while the script thread sits inside a scene call whose answer
+    /// the frame owes, and the command loop only runs between execute
+    /// calls, so a wait for admission would deadlock the call in flight;
+    /// the send is the queue's own `try_send`, and a full queue is
+    /// [`ScheduleError::Backlog`] the caller can log. An item the thread
+    /// does not hold is dropped on the command loop, as the pin's
+    /// `PostScriptEvent` answers false and its pump ignores the answer
+    /// (`XmlRequest.cs` 121-126).
+    ///
+    /// The caps are Ferroan's own bounds on outside input, not the pin's:
+    /// the channel and message id at most [`POST_KEY_BYTES`] bytes and the
+    /// data at most [`POST_DATA_BYTES`], refused before the command queues
+    /// and reported under `script.remote-data-post-bytes`. The kind must be
+    /// one of the three the pin posts — 1 the channel opened, 2 an inbound
+    /// request, 3 an outbound answer (`LSLSystemAPI.cs` 15497,
+    /// `XmlRequest.cs` 78 and 100); any other value is a caller fault and is
+    /// refused without a readout, the shape of the not-held refusal.
+    pub fn post_remote_data(&self, item: Uuid, post: RemoteDataPost) -> Result<(), ScheduleError> {
+        if !matches!(post.kind, 1..=3) {
+            return Err(ScheduleError::Engine(
+                "remote_data event kind is not one the pin posts".to_owned(),
+            ));
+        }
+        let channel_len = u64::try_from(post.channel.len()).unwrap_or(u64::MAX);
+        if channel_len > count(POST_KEY_BYTES) {
+            refuse(
+                SCRIPT_REMOTE_DATA_POST,
+                Kind::Hard,
+                count(POST_KEY_BYTES),
+                channel_len,
+                "remote-data-post",
+            );
+            return Err(ScheduleError::Engine(
+                "remote_data channel exceeds the cap".to_owned(),
+            ));
+        }
+        let message_len = u64::try_from(post.message_id.len()).unwrap_or(u64::MAX);
+        if message_len > count(POST_KEY_BYTES) {
+            refuse(
+                SCRIPT_REMOTE_DATA_POST,
+                Kind::Hard,
+                count(POST_KEY_BYTES),
+                message_len,
+                "remote-data-post",
+            );
+            return Err(ScheduleError::Engine(
+                "remote_data message id exceeds the cap".to_owned(),
+            ));
+        }
+        let sdata_len = u64::try_from(post.sdata.len()).unwrap_or(u64::MAX);
+        if sdata_len > count(POST_DATA_BYTES) {
+            refuse(
+                SCRIPT_REMOTE_DATA_POST,
+                Kind::Hard,
+                count(POST_DATA_BYTES),
+                sdata_len,
+                "remote-data-post",
+            );
+            return Err(ScheduleError::Engine(
+                "remote_data data exceeds the cap".to_owned(),
+            ));
+        }
+        self.submit(Command::PostRemoteData { item, post })
+    }
+
     /// Save every held script's thread, the region stop's save half.
     ///
     /// The command runs on the script thread's command loop, and that loop
@@ -3375,10 +3464,13 @@ fn script_main(
                             // context (Q432c): a `state_entry` that makes a scene
                             // call is answered by the bridge for the part the
                             // item belongs to, and the session keeps the owner
-                            // for its later drives.
+                            // for its later drives. The item is the start's own
+                            // key, which the pin's remote-data bodies name as the
+                            // event target (Q443).
                             let owner = SceneOwner::Part(routing.object);
                             let opened = {
-                                let _context = drive_context(scene_bridge.as_ref(), Some(owner));
+                                let _context =
+                                    drive_context(scene_bridge.as_ref(), Some(owner), Some(item));
                                 executor::region_open(&source, change, run, clock)
                             };
                             match opened {
@@ -3715,6 +3807,23 @@ fn script_main(
                 };
                 let _ = reply.send(result);
             }
+            Command::PostRemoteData { item, post } => {
+                // The pin's pump posts through `PostScriptEvent`, which
+                // answers false when the scheduler is gone or the item is
+                // not registered, and the pump ignores the answer
+                // (`XmlRequest.cs` 121-126): a script removed between the
+                // module's drain and the post loses the event with no
+                // readout, and this does the same. A queued event makes the
+                // session runnable for its next drive, as the listen post
+                // does (`PhloxExecutionScheduler.PostEvent` →
+                // `m_WorkArrived`).
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::RemoteData(post));
+                    if queued {
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
+            }
             Command::SessionState { item, reply } => {
                 let state = started.get(&item).map(|held| SessionState {
                     now: current_clock(clock_override, epoch),
@@ -3810,11 +3919,16 @@ fn script_main(
                 // The rezzed script's `state_entry` runs under the scene-call
                 // context of its part (Q432c): `RezRouting.object` is the
                 // part's local id, the `LocalId` the pin's `TriggerRezScript`
-                // posts (`SceneObjectPartInventory.cs` 557-558).
+                // posts (`SceneObjectPartInventory.cs` 557-558). The rez
+                // command carries the script's local id (`u64`), not its item
+                // UUID, so the context names no item (Q443): a remote-data
+                // call from a rez-path script refuses the ways the pin's
+                // bodies need an item id for.
                 let ran_result = {
                     let _context = drive_context(
                         scene_bridge.as_ref(),
                         Some(SceneOwner::Local(routing.object)),
+                        None,
                     );
                     timed_run(&mut account, &source, lsl)
                 };
@@ -6310,6 +6424,261 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 if text.contains("message exceeds the cap")),
             "the over-long message was not refused by the message cap: {error}"
         );
+        thread.stop().unwrap();
+    }
+
+    /// The remote-data post caps refuse before the queue (Q443): the channel
+    /// and the message id at the key cap and the data at the data cap — the
+    /// bounds the limits table records (`script.remote-data-post-bytes`),
+    /// reported on the `remote-data-post` route — and a kind the pin does not
+    /// post is refused without a readout, as the not-held refusal is. The
+    /// engine boundary refuses the same caps on the drive's read.
+    #[test]
+    fn an_oversize_remote_data_post_is_refused_before_it_is_queued() {
+        let mut thread = ScriptThread::start().unwrap();
+        let long_channel = vec![b'a'; POST_KEY_BYTES + 1];
+        let error = thread
+            .post_remote_data(
+                item(245),
+                RemoteDataPost {
+                    kind: 2,
+                    channel: long_channel,
+                    message_id: b"msg".to_vec(),
+                    idata: 0,
+                    sdata: b"s".to_vec(),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("channel exceeds the cap")),
+            "the over-long channel was not refused by the key cap: {error}"
+        );
+        let long_message = vec![b'b'; POST_KEY_BYTES + 1];
+        let error = thread
+            .post_remote_data(
+                item(245),
+                RemoteDataPost {
+                    kind: 2,
+                    channel: b"ch".to_vec(),
+                    message_id: long_message,
+                    idata: 0,
+                    sdata: b"s".to_vec(),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("message id exceeds the cap")),
+            "the over-long message id was not refused by the key cap: {error}"
+        );
+        let long_sdata = vec![b'c'; POST_DATA_BYTES + 1];
+        let error = thread
+            .post_remote_data(
+                item(245),
+                RemoteDataPost {
+                    kind: 3,
+                    channel: b"ch".to_vec(),
+                    message_id: b"msg".to_vec(),
+                    idata: 0,
+                    sdata: long_sdata,
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("data exceeds the cap")),
+            "the over-long data was not refused by the data cap: {error}"
+        );
+        let error = thread
+            .post_remote_data(
+                item(245),
+                RemoteDataPost {
+                    kind: 4,
+                    channel: b"ch".to_vec(),
+                    message_id: b"msg".to_vec(),
+                    idata: 0,
+                    sdata: b"s".to_vec(),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("kind is not one the pin posts")),
+            "the unknown kind was not refused: {error}"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The caps at their recorded sizes (Q443): docs/LIMITS.md's
+    /// `script.remote-data-post-bytes` row holds 64-byte keys and 8,192-byte
+    /// data, and this test pins those numbers by literal — a bound test
+    /// built from the constant itself follows the constant up and down and
+    /// kills no mutation of it. A post at a cap is accepted (the item is not
+    /// held, so the command loop drops it as the pin's pump drops an
+    /// unregistered item's post, `XmlRequest.cs` 121-126), and one byte past
+    /// each cap is refused on that cap's own text.
+    #[test]
+    fn the_remote_data_post_caps_hold_at_their_recorded_sizes() {
+        let mut thread = ScriptThread::start().unwrap();
+        for (channel, message_id, sdata) in [
+            (vec![b'a'; 64], b"msg".to_vec(), b"s".to_vec()),
+            (b"ch".to_vec(), vec![b'b'; 64], b"s".to_vec()),
+            (b"ch".to_vec(), b"msg".to_vec(), vec![b'c'; 8192]),
+        ] {
+            thread
+                .post_remote_data(
+                    item(245),
+                    RemoteDataPost {
+                        kind: 2,
+                        channel,
+                        message_id,
+                        idata: 0,
+                        sdata,
+                    },
+                )
+                .unwrap_or_else(|error| panic!("a post at the recorded cap was refused: {error}"));
+        }
+        for (channel, message_id, sdata, needle) in [
+            (
+                vec![b'a'; 65],
+                b"msg".to_vec(),
+                b"s".to_vec(),
+                "channel exceeds the cap",
+            ),
+            (
+                b"ch".to_vec(),
+                vec![b'b'; 65],
+                b"s".to_vec(),
+                "message id exceeds the cap",
+            ),
+            (
+                b"ch".to_vec(),
+                b"msg".to_vec(),
+                vec![b'c'; 8193],
+                "data exceeds the cap",
+            ),
+        ] {
+            let error = match thread.post_remote_data(
+                item(245),
+                RemoteDataPost {
+                    kind: 2,
+                    channel,
+                    message_id,
+                    idata: 0,
+                    sdata,
+                },
+            ) {
+                Ok(()) => panic!("the byte-past-cap post was accepted: the cap moved"),
+                Err(error) => error,
+            };
+            assert!(
+                matches!(&error, ScheduleError::Engine(text) if text.contains(needle)),
+                "the byte-past-cap post was not refused on its own cap: {error}"
+            );
+        }
+        thread.stop().unwrap();
+    }
+
+    /// A posted `remote_data` event reaches the held session's handler with
+    /// its arguments (Q443): the pin's pump posts the module's completed
+    /// requests to the one script they are for (`XmlRequest.cs` 55-112 at
+    /// Pin10), and the delivery runs the handler the state declares with the
+    /// six arguments the engine's event carries (`builtins.txt` 1644: type,
+    /// channel, message id, the empty sender, the integer and the data). The
+    /// event makes the session runnable, as the listen post does, and the
+    /// queue empties on the outcome.
+    #[test]
+    fn a_posted_remote_data_event_reaches_its_handler() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"entered\"); }\
+            remote_data(integer event_type, key channel, key message_id, string sender, integer idata, string sdata) {\
+                llSay(0, (string)event_type + \"|\" + (string)channel + \"|\" + (string)message_id + \"|\" + sender + \"|\" + (string)idata + \"|\" + sdata);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(246),
+                asset(246),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
+            .unwrap();
+        assert!(start.finished);
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        thread
+            .post_remote_data(
+                item(246),
+                RemoteDataPost {
+                    kind: 2,
+                    channel: b"ch-1".to_vec(),
+                    message_id: b"msg-1".to_vec(),
+                    idata: 42,
+                    sdata: b"sdata-1".to_vec(),
+                },
+            )
+            .unwrap();
+        // The handler says its six arguments, the empty sender between two
+        // bars. The start's say already left the channel, so this collects
+        // the handler's alone.
+        assert_eq!(
+            collect_says(&notes, 1),
+            vec![say(0, b"2|ch-1|msg-1||42|sdata-1")],
+            "the posted event did not reach its handler with its arguments"
+        );
+        assert_quiet(&notes);
+        let state = thread
+            .session_state(item(246))
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "the delivered event stayed in the posted queue"
+        );
+        assert_eq!(state.runstate, RunState::Waiting);
+        thread.stop().unwrap();
+    }
+
+    /// A post to an item the thread does not hold is dropped, not refused:
+    /// the pin's `PostScriptEvent` answers false when the item is not
+    /// registered and the pump ignores the answer (`XmlRequest.cs` 121-126
+    /// at Pin10), so a script removed between the module's drain and the
+    /// post loses the event with no readout (Q443).
+    #[test]
+    fn a_remote_data_post_to_a_gone_item_is_dropped() {
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .post_remote_data(
+                item(247),
+                RemoteDataPost {
+                    kind: 1,
+                    channel: b"ch".to_vec(),
+                    message_id: b"msg".to_vec(),
+                    idata: 0,
+                    sdata: Vec::new(),
+                },
+            )
+            .unwrap();
+        // The drop is silent: no session was made, and the thread still
+        // serves the next command.
+        assert!(thread.region_state(item(247)).unwrap().is_none());
+        thread
+            .region_start(
+                item(247),
+                asset(247),
+                REGION_START_ENTRY_ONLY,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+                test_routing(),
+            )
+            .unwrap();
+        assert!(thread.region_state(item(247)).unwrap().is_some());
         thread.stop().unwrap();
     }
 
