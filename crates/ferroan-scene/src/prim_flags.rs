@@ -717,6 +717,53 @@ mod tests {
     }
 
     #[test]
+    fn the_volume_detect_write_steps_the_crc_only_for_the_parts_that_change() {
+        // Q531's self-review finding: the `ScriptVolumeDetect` arm of
+        // `crc_steps` had no test of its own — the frame replay compares
+        // the recording's say lines and stored flag bits, and the fixture
+        // runner cannot express this edit. The pin's `UpdatePrimFlags`
+        // early-returns a part whose four flags all stand
+        // (SceneObjectPart.cs 4937-4941), and the group's write ends with
+        // the changed parts' `ScheduleFullUpdate` and CRC step (5022-5026):
+        // a root's call steps the root and leaves an already-standing child
+        // at zero, and a second, no-op write steps nothing. A mutant that
+        // steps every part, or only the addressed one, reads differently
+        // here.
+        let mut root = crate::xml::blank_part();
+        root.local_id = 1;
+        root.flags = PHYSICS | PHANTOM;
+        let mut child = crate::xml::blank_part();
+        child.local_id = 2;
+        child.uuid = uuid::Uuid::from_u128(2);
+        child.flags = PHYSICS | PHANTOM | VOLUME_DETECT;
+        child.volume_detect = true;
+        let mut parts = vec![root, child];
+        let edit = || PrimFlagEdit::ScriptVolumeDetect {
+            local_id: 1,
+            set_volume: true,
+        };
+        // The root's call: the group's write reaches every part under the
+        // root's three flags. The root turns volume detect on — its phantom
+        // already stands — and the child's four all match, so it
+        // early-returns and steps nothing.
+        let effect = apply_group(&mut parts, &edit());
+        let steps: Vec<u32> = effect.crc_delta.iter().map(|(_, steps)| *steps).collect();
+        assert_eq!(steps, vec![1, 0]);
+        assert_eq!(effect.updated, vec![1]);
+        assert_eq!(effect.root, 1);
+        assert!(effect.full && effect.stored);
+        assert!(parts[0].volume_detect && parts[0].flags & PHANTOM != 0);
+
+        // The all-four-flags-standing write: nothing changes, nothing is
+        // scheduled, the CRC does not advance.
+        let effect = apply_group(&mut parts, &edit());
+        let steps: Vec<u32> = effect.crc_delta.iter().map(|(_, steps)| *steps).collect();
+        assert_eq!(steps, vec![0, 0]);
+        assert!(effect.updated.is_empty());
+        assert!(!effect.full && !effect.stored);
+    }
+
+    #[test]
     fn an_unchanged_extra_physics_block_still_requests_properties() {
         let mut part = crate::xml::blank_part();
         part.local_id = 4;
