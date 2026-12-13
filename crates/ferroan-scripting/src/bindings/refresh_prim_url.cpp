@@ -9,7 +9,7 @@
 // 217-220). The call reads and writes no scene state, so it is not a scene
 // call (D181): the shout rides this environment's own `ll.Say`, and the 15 ms
 // chat pause ScriptShoutError adds is not modelled, as the say throttle is not
-// (executor.cpp 3537-3539). It takes no argument, so there is nothing to
+// (executor.cpp 3640-3642). It takes no argument, so there is nothing to
 // marshal.
 //
 // YEngine's copy deprecates with a different text and a sleep (LSL_Api.cs

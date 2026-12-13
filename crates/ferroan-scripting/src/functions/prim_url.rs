@@ -22,7 +22,7 @@
 //! The bodies take no argument: every pin body ignores its arguments, and the
 //! engine declares the signatures (`builtins.txt` 309-312, 345, 450), so the
 //! LSL compiler coerces them and the trampolines marshal none — Q481's
-//! argument-ignoring bodies do the same (`executor.cpp` 3526-3530). The five
+//! argument-ignoring bodies do the same (`executor.cpp` 3624-3632). The five
 //! shouting bodies answer [`Outcome::Shout`] with the pin's full text, the
 //! `Script error: ` prefix `ShoutError` adds included, as Q353's `osAES`
 //! bodies do; [`set_prim_url`] answers the integer 0 because the pure lane
@@ -30,7 +30,7 @@
 //! only form a script can write, and the VM's C-call handling never reads the
 //! pushed value (`lvmexecute.cpp` 1223-1252), so the observable is the pin's
 //! silence. The 15 ms chat pause `ScriptShoutError` adds is not modelled, as
-//! the say throttle is not (`executor.cpp` 3537-3539).
+//! the say throttle is not (`executor.cpp` 3640-3642).
 //!
 //! The recording is `fixtures/script-oracle/primurl.txt`, written by
 //! `tools/script-oracle` on the real Phlox engine at the pin
