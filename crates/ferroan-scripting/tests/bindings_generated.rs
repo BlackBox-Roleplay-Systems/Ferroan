@@ -41,7 +41,7 @@ mod bindings_gen {
 }
 
 use bindings_gen::{
-    Arg, BindingFile, Marker, MarkerKind, ResultKind, SceneArg, SceneMark, SceneResult,
+    Arg, BindingFile, Gate, Marker, MarkerKind, ResultKind, SceneArg, SceneMark, SceneResult,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -74,6 +74,7 @@ fn marker(
         lsl: lsl.to_string(),
         cfn: cfn.to_string(),
         tables: vec!["ll".to_string()],
+        gate: Gate::Checked,
     }
 }
 
@@ -95,6 +96,7 @@ fn scene_marker(
         lsl: lsl.to_string(),
         cfn: cfn.to_string(),
         tables: vec!["ll".to_string()],
+        gate: Gate::Checked,
     }
 }
 
@@ -221,6 +223,34 @@ fn the_parser_reads_a_shipped_scene_marker() {
 }
 
 #[test]
+fn the_parser_reads_the_ungated_ossl_marker() {
+    // The shipped wall-clock marker's own line from get_pst_wallclock.cpp
+    // (Q546's review round): `gate=none` parses as `Gate::None` on the
+    // `ossl` table, and the same marker without the key parses as
+    // `Gate::Checked` — the default every other `ossl`-table scene marker
+    // takes, the pin's `OsslCheck()` at the top of the body answered by the
+    // generated arm's master-switch test (Q530).
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bindings/get_pst_wallclock.cpp"),
+    )
+    .expect("could not read get_pst_wallclock.cpp");
+    let line = text
+        .lines()
+        .find(|line| line.trim().starts_with("// ferroan-binding "))
+        .expect("the binding file carries no marker");
+    let marker =
+        bindings_gen::parse_marker_line(line, 1).expect("the shipped wall-clock marker parses");
+    assert_eq!(marker.gate, Gate::None);
+    assert_eq!(marker.id, 54603);
+    assert_eq!(marker.name, "GET_PST_WALLCLOCK");
+    assert_eq!(marker.tables, vec!["ossl".to_string()]);
+    let without = line.replace(" gate=none", "");
+    let checked = bindings_gen::parse_marker_line(&without, 1)
+        .expect("the same marker without the gate key parses");
+    assert_eq!(checked.gate, Gate::Checked);
+}
+
+#[test]
 fn the_parser_refuses_a_malformed_marker() {
     // Every line below is a marker the build must not accept.
     let bad = [
@@ -240,6 +270,9 @@ fn the_parser_refuses_a_malformed_marker() {
         "// ferroan-binding id=0 name=X rust=f args=s result=int lsl=L cfn=c tables=",
         "// ferroan-binding id=0 name=X rust=f args=s result=int lsl=L cfn=c tables=ll,ll",
         "// ferroan-binding id=0 name=X rust=f args=s result=int lsl=L cfn=ll-string tables=ll",
+        // `gate` on a pure marker: its body runs the pin's gate test itself,
+        // and the key suppresses nothing a pure arm carries.
+        "// ferroan-binding id=0 name=X rust=f args=s result=int lsl=L cfn=c tables=ossl gate=none",
     ];
     for line in bad {
         assert!(
@@ -276,6 +309,12 @@ fn the_parser_refuses_a_malformed_scene_marker() {
         "// ferroan-binding id=43200 name=X args=skksk result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=rrr result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=lll result=void lsl=L cfn=c tables=ll scene=read",
+        // `gate=none` off the `ossl` table: those arms carry no generated
+        // master-switch test, so the key would suppress nothing.
+        "// ferroan-binding id=43200 name=X args= result=void lsl=L cfn=c tables=ll scene=read gate=none",
+        // A gate value that is not `none`, the gate's one value.
+        "// ferroan-binding id=43200 name=X args= result=void lsl=L cfn=c tables=ossl scene=read gate=off",
+        "// ferroan-binding id=43200 name=X args= result=void lsl=L cfn=c tables=ossl scene=read gate=",
     ];
     for line in bad {
         assert!(
@@ -614,7 +653,12 @@ fn the_ossl_scene_arms_run_the_master_switch_first() {
     // has no Rust body to run it in, so the generator puts the master-switch
     // test in front of every `ossl`-table scene arm — before the count check,
     // so a denied call dies with the pin's thrown text without decoding the
-    // block or asking the frame. An `ll`-table arm keeps the plain shape.
+    // block or asking the frame. An `ll`-table arm keeps the plain shape, and
+    // so does an `ossl`-table arm whose marker carries `gate=none` (Q546):
+    // the pin's body for `osGetPSTWallclock` reaches neither the gate nor a
+    // helper that does (`LSLSystemAPI.cs` 14144-14148 at Pin10), and a test
+    // the pin's body never runs would kill the script under
+    // `AllowOSFunctions = false` where the pin answers the reading.
     let mut ossl = scene_marker(
         53001,
         "SET_INERTIA",
@@ -630,10 +674,22 @@ fn the_ossl_scene_arms_run_the_master_switch_first() {
         "os_set_inertia",
     );
     ossl.tables = vec!["ossl".to_string()];
+    let mut ungated = scene_marker(
+        54603,
+        "GET_PST_WALLCLOCK",
+        SceneMark::Read,
+        Vec::new(),
+        SceneResult::Float,
+        "osGetPSTWallclock",
+        "os_get_pst_wallclock",
+    );
+    ungated.tables = vec!["ossl".to_string()];
+    ungated.gate = Gate::None;
     let files = vec![file(
         "set_inertia.cpp",
         vec![
             ossl,
+            ungated,
             scene_marker(
                 43200,
                 "GET_SCALE",
@@ -651,6 +707,16 @@ fn the_ossl_scene_arms_run_the_master_switch_first() {
             "    crate::scene_ids::SCENE_SET_INERTIA => {\n        if let Err(text) = ossl_scene_gate_check() {\n            write_err(err, err_cap, &text);\n            return Err(SCENE_KILL);\n        }\n        scene_arm(args, owner, item, &bridge, func, (0, 0, 1, 2, 1, 0), crate::scene::SceneExpect::Void, err, err_cap)\n    },"
         ),
         "the ossl arm does not run the gate first:\n{dispatch}"
+    );
+    assert!(
+        dispatch.contains(
+            "crate::scene_ids::SCENE_GET_PST_WALLCLOCK => scene_arm(args, owner, item, &bridge, func, (0, 0, 0, 0, 0, 0), crate::scene::SceneExpect::Float, err, err_cap),"
+        ),
+        "the gate=none ossl arm grew the master-switch test the pin's body never runs:\n{dispatch}"
+    );
+    assert!(
+        !dispatch.contains("SCENE_GET_PST_WALLCLOCK => {\n"),
+        "the gate=none arm took the gated arm's shape:\n{dispatch}"
     );
     assert!(
         dispatch.contains(
