@@ -8759,4 +8759,72 @@ mod animation_tests {
         assert!(scene.remove_group(root_id));
         assert!(!scene.runtime().anims.contains_key(&root_id));
     }
+
+    // ── The write/read invariant across stored edits ───────────────────────
+
+    /// A second stored edit landing between a script's animation write and
+    /// the next read parts nothing: the write materializes the enumeration
+    /// order onto the resolved part and sets the overlay together under one
+    /// lock (`commit_animations` is the only writer of the animations
+    /// field), and every other writer of the resolved part clones it
+    /// view-first — `view` is posed-first and `with_edits` layers only the
+    /// text and sale overlays — so the materialized list rides through the
+    /// edit and the readers still see it: the names read and the resolved
+    /// part's own list, which is what the offered word takes. This landing
+    /// between a write and a read is the invariant's demonstration; the
+    /// overlay assertion beside it is the write's other half — a commit that
+    /// set only the part and dropped the overlay fails here, where the
+    /// list-level tests cannot see it.
+    #[test]
+    fn the_names_and_the_overlay_survive_a_second_stored_edit() {
+        let (scene, root_id) = scene_with_animations(None);
+        assert!(scene.add_object_animation(root_id, Uuid::from_u128(0xB1), "walk"));
+        assert_eq!(names(&scene, root_id), Some(vec!["walk".to_owned()]));
+        // The write's two halves: the overlay holds the set…
+        assert!(scene.runtime().anims.contains_key(&root_id));
+        // …and the resolved part carries the materialized order, which is
+        // what the names read and the offered word both take.
+        let view = scene.view(root_id).expect("view");
+        assert_eq!(
+            id_names(view.part.animations.as_ref()),
+            vec![(0xB1, "walk".to_owned())]
+        );
+
+        // The second stored edit: an Extra appearance edit on the same part —
+        // the write class that clones the resolved part and installs it as
+        // posed, the class the invariant must survive.
+        let edit = crate::prim_appearance::AppearanceEdit::Extra {
+            local_id: root_id,
+            kind: 0x20,
+            in_use: true,
+            data: vec![0; 16],
+        };
+        let effect = scene.apply_appearance(root_id, &edit);
+        assert!(effect.stored, "the edit did not land: {effect:?}");
+
+        // The write survived the edit: the names read still answers it, the
+        // resolved part still carries it, and the overlay is still in place.
+        assert_eq!(names(&scene, root_id), Some(vec!["walk".to_owned()]));
+        let view = scene.view(root_id).expect("view");
+        assert_eq!(
+            id_names(view.part.animations.as_ref()),
+            vec![(0xB1, "walk".to_owned())]
+        );
+        assert!(scene.runtime().anims.contains_key(&root_id));
+
+        // The mutators still resolve the same set after the edit: a second
+        // entry joins it and the first leaves it, names tracking both.
+        assert!(scene.add_object_animation(root_id, Uuid::from_u128(0xB2), "sit"));
+        assert_eq!(
+            names(&scene, root_id),
+            Some(vec!["walk".to_owned(), "sit".to_owned()])
+        );
+        assert!(scene.remove_object_animation(root_id, "walk"));
+        assert_eq!(names(&scene, root_id), Some(vec!["sit".to_owned()]));
+        let view = scene.view(root_id).expect("view");
+        assert_eq!(
+            id_names(view.part.animations.as_ref()),
+            vec![(0xB2, "sit".to_owned())]
+        );
+    }
 }
