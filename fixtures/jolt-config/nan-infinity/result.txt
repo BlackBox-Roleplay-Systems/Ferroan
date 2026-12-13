@@ -37,8 +37,8 @@ field	JobPoolFairHandoff	bool	false
 field	JobPools	i32	1
 field	KeyframedMotionCarriesRiders	bool	true
 field	MaxBodies	i32	0
-field	MaxBodyPairs	i32	65536
-field	MaxContactConstraints	i32	16384
+field	MaxBodyPairs	i32	0
+field	MaxContactConstraints	i32	0
 field	MaxPhysicalComplexity	i32	0
 field	MetricsLogIntervalSeconds	f32	41F00000	30
 field	MovedPrimsCarryRiders	bool	false
@@ -57,6 +57,7 @@ field	RestitutionCombine	enum	Average
 field	ScaleCapsWithArea	bool	false
 field	SledContactFriction	f32	00000000	0
 field	SleepVelocityThreshold	f32	3CF5C28F	0.03
+field	SleepVelocityThresholdSet	bool	false
 field	SpeculativeContactDistance	f32	3CA3D70A	0.02
 field	TerrainFriction	f32	3ECCCCCD	0.4
 field	TerrainRestitution	f32	3D4CCCCD	0.05
