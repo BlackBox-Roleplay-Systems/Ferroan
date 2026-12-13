@@ -1450,6 +1450,147 @@ async fn a_map_block_reply_is_queued_on_land() {
     );
 }
 
+/// The grid service's answer to a rectangle query: one region per cell in it.
+/// The bounds are metres, as `GetRegionRange` takes them
+/// (WorldMapModule.cs 1059-1063), so they are read as cells here.
+#[derive(Default)]
+struct CellsInRectangle(std::sync::atomic::AtomicUsize);
+
+fn cell(value: i32) -> i32 {
+    value / 256
+}
+
+impl crate::MapBlockSource for CellsInRectangle {
+    fn range(
+        &self,
+        _scope: Uuid,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<crate::MapBlockRow>> + Send + '_>>
+    {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let rows = (cell(min_x)..=cell(max_x))
+            .flat_map(move |x| (cell(min_y)..=cell(max_y)).map(move |y| (x, y)))
+            .map(|(x, y)| crate::MapBlockRow {
+                region_name: format!("{x},{y}"),
+                loc_x: x * 256,
+                loc_y: y * 256,
+                size_x: 256,
+                size_y: 256,
+                access: 13,
+                terrain_image: Uuid::from_u128(u128::from(x as u32)),
+                parcel_image: Uuid::from_u128(u128::from(y as u32)),
+            })
+            .collect();
+        Box::pin(std::future::ready(rows))
+    }
+}
+
+/// A real `MapBlockRequest` off the wire becomes real `MapBlockReply`
+/// datagrams. The circuit queues the request and sends nothing for it; the
+/// region's worker answers on its own pass and the replies join `pending_land`
+/// behind the arrival's own land packets (`LLClientView.cs` 2209 and 2238).
+#[tokio::test]
+async fn a_map_block_request_is_answered_by_the_region_worker() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let source = Arc::new(CellsInRectangle::default());
+    let world = WorldMap::start(
+        Arc::clone(&source) as Arc<dyn crate::MapBlockSource>,
+        Uuid::from_u128(3),
+    );
+    state.map_blocks = Some(CircuitWorldMap::new(world, expect.agent_id));
+
+    let mut request = ferroan_protocol::msgs::MapBlockRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.agent_data.flags = 0x10002;
+    request.position_data.min_x = 16;
+    request.position_data.max_x = 17;
+    request.position_data.min_y = 32;
+    request.position_data.max_y = 32;
+    let bytes = wire(&request, 1, &[]);
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    // `RequestMapBlocks` only enqueues (WorldMapModule.cs 911-984), so the
+    // request itself sends nothing and queues nothing.
+    assert!(io.sent.lock().unwrap().is_empty());
+    assert!(state.pending_land.is_empty());
+
+    let mut replies = 0;
+    for _ in 0..200 {
+        state.drain_map_blocks().await.unwrap();
+        replies = state.pending_land.len();
+        if replies != 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_ne!(replies, 0, "the worker never answered");
+
+    // `pending_land` holds a payload and `io.sent` a whole datagram, so both
+    // sides are taken by the message number and compared past the header.
+    let mut head = Vec::new();
+    ferroan_protocol::msgs::MapBlockReply::ID.encode(&mut head);
+    const HEADER: usize = ferroan_protocol::packet::HEADER_SIZE;
+    let queued: Vec<Vec<u8>> = state
+        .pending_land
+        .iter()
+        .map(|payload| payload.bytes.clone())
+        .filter(|bytes| bytes.starts_with(&head))
+        .collect();
+    assert_eq!(queued.len(), 1, "one reply for a two-cell rectangle");
+    release_throttled(&mut state, &io).await;
+    let sent: Vec<Vec<u8>> = io
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|bytes| {
+            bytes.len() >= HEADER + head.len() && bytes[HEADER..HEADER + head.len()] == head[..]
+        })
+        .map(|bytes| bytes[HEADER..].to_vec())
+        .collect();
+    assert_eq!(sent, queued, "the Land queue sends what was encoded");
+    let decoded: Vec<_> = sent
+        .iter()
+        .map(|bytes| ferroan_protocol::msgs::MapBlockReply::decode(&bytes[head.len()..]).unwrap())
+        .collect();
+    assert_eq!(decoded.len(), 1, "two cells make one reply");
+    assert_eq!(decoded[0].agent_data.agent_id, expect.agent_id);
+    assert_eq!(
+        decoded[0].agent_data.flags, 2,
+        "the reply carries the low 16 bits of the request's flag"
+    );
+    let names: Vec<_> = decoded[0]
+        .data
+        .iter()
+        .map(|block| {
+            // The field carries its terminator (LLClientView.cs 2167-2170).
+            assert!(
+                block.name.last() == Some(&0),
+                "the name field ends with a NUL"
+            );
+            let mut name = block.name.clone();
+            name.pop();
+            String::from_utf8_lossy(&name).into_owned()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        ["16,32", "17,32"],
+        "one block per region in the rectangle"
+    );
+    assert!(
+        decoded[0].size.is_empty(),
+        "every size is within 256, so no Size block"
+    );
+}
+
 #[tokio::test]
 async fn a_nan_throttle_blob_keeps_the_circuit_sending() {
     let mut state = State::new(captured_config(), ArrivalConfig::default());
@@ -3623,6 +3764,7 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 chat: None,
                 login_scene: None,
                 names: None,
+                world_map: None,
                 throttles: None,
                 seated: None,
             },
