@@ -10,10 +10,12 @@
 //! line is the SHA-256 of the LSL source it ran, and the sources are the
 //! fixtures beside it, so a replay runs the pin's own text.
 //!
-//! Each test replays one section: the same source through `region_start` on the
+//! Most tests replay one section: the same source through `region_start` on the
 //! patched engine under the same `[OSSL]` configuration, comparing every say's
 //! bytes and channel in order, the stop's reason where the pin stopped the
-//! script, and the run state where it did not. The four calls' own answers are
+//! script, and the run state where it did not. The master-switch test is the
+//! exception: it drives an inline source through the gate's master switch,
+//! which no recorded section covers for `osReplaceString`. The four calls' own answers are
 //! the unit tests in `src/functions/regex.rs`; this file holds the wiring —
 //! the ABI's list, string and integer returns, the two shouts, the stops, and
 //! the gate facts the region start carries.
@@ -471,6 +473,56 @@ fn the_disabled_call_stops_with_the_configuration_text() {
         terminated,
         denied.terminated(),
         "the two configurations must stop with different texts"
+    );
+    worker.stop().unwrap();
+}
+
+/// The master switch reaches `osReplaceString` the way the pin's own gate
+/// line does: `LSLSystemAPI.cs` 13109-13110 opens the body with
+/// `OsslCheck(TlVeryLow, "osReplaceString")`, and the five-argument `Check`
+/// at `OsslGate.cs` 123-124 throws the master-switch text before `Test`
+/// reads any per-function line. The shipped ceiling allows `VeryLow`, so
+/// this is the one configuration in which the gate's arm for the replace
+/// call is observable: dropped, the call runs, answers `aXc` and the script
+/// survives, while every other test here stays green under a configuration
+/// that allows the call.
+#[test]
+fn the_master_switch_stops_the_replace_call() {
+    let source = "default\n{\n    state_entry()\n    {\n        llSay(0, \"before\");\n        string r = osReplaceString(\"abc\", \"b\", \"X\", 1, 0);\n        llSay(0, r);\n    }\n}\n";
+    let mut worker = ScriptThread::start().unwrap();
+    worker
+        .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = false\n"))
+        .unwrap();
+    let denial = "OSSL Permission Error: All unsafe OSSL funtions disabled";
+    let (result, notes) = replay(&worker, 0x4347_0009, Uuid::nil(), source, None);
+    assert_eq!(result, Err(ScheduleError::Engine(denial.to_owned())));
+    let said = says(&notes);
+    assert_eq!(
+        said.len(),
+        2,
+        "the stopped script left more than the before line and the stop shout: {said:?}"
+    );
+    assert_eq!(said[0].channel, 0, "the script's llSay(0) rides channel 0");
+    assert_eq!(String::from_utf8_lossy(&said[0].message), "before");
+    assert_eq!(
+        said[1].channel, DEBUG_CHANNEL,
+        "the stop shout rides the engine's debug channel"
+    );
+    assert!(
+        String::from_utf8_lossy(&said[1].message).contains(denial),
+        "the stop shout does not carry the pin's denial: {:?}",
+        String::from_utf8_lossy(&said[1].message)
+    );
+    assert!(
+        matches!(notes.last(), Some(RegionNote::Killed { message }) if *message == denial),
+        "the last note is not the pin's stop: {notes:?}"
+    );
+    assert!(
+        worker
+            .region_state(Uuid::from_u128(0x4347_0009))
+            .unwrap()
+            .is_none(),
+        "the stopped script is still held"
     );
     worker.stop().unwrap();
 }
