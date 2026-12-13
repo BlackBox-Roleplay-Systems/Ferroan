@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.19c listens recording and the P4.7 match against it.
 //!
@@ -25,8 +25,9 @@
 //! observable through that regex's timeout side effect.
 //!
 //! P4.7 (Q241) implements the listens against this file, and its expected
-//! values are the recording. This test matches the file now: the digest
-//! covers it, the script hash ties it to `listens.lsl`, the heard lines are
+//! values are the recording. This test matches the file now: this set's own
+//! digest (`listens.sha256`, Q432's per-set convention) covers it, the script
+//! hash ties it to `listens.lsl`, the heard lines are
 //! exactly the five the filters let through, every refused line is a chat the
 //! scene carried and the listener did not get, the caps are the shipped 64,
 //! 1000 and 20, the 65th listen is refused by the -1 its own call returns -
@@ -137,18 +138,14 @@ mod tests {
     /// and the exact-range refusal.
     #[test]
     fn the_listens_recording_matches_the_p4_19c_row() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-        let detect = include_str!("../../../fixtures/script-oracle/detect.txt");
         let text = include_str!("../../../fixtures/script-oracle/listens.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/listens.sha256");
         let script = include_str!("../../../fixtures/script-oracle/listens.lsl");
 
-        // The digest covers the whole recording set, and the run is of this script.
-        assert_eq!(
-            sha256(format!("{defaults}{flood}{detect}{text}").as_bytes()),
-            digest.trim()
-        );
+        // The digest is this set's own (`listens.sha256`, written by the oracle
+        // beside the recording, Q432's per-set convention), and the run is of
+        // this script.
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
 
         let mut engine = None;
         let mut script_hash = None;

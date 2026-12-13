@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.19a detect recording and the P4.5 match against it.
 //!
@@ -11,13 +11,30 @@
 //! script's `llDetected*` getters read of it.
 //!
 //! P4.5 (Q239) implements the detect parameters against this file, and its
-//! expected values are the recording. This test matches the file now: the
-//! digest covers it, the script hash ties it to `detect.lsl`, one touch
-//! carries one detect record and the link message an empty array, the
+//! expected values are the recording. This test matches the file now: this
+//! set's own digest (`detect.sha256`, Q432's per-set convention) covers it, the
+//! recorded revision is the project's Pin10, the script hash ties it to
+//! `detect.lsl`, one touch carries one detect record and the link message the
+//! empty array — told apart from a post that carried none at all, as `link.txt`
+//! records it — the record's face, ST and UV are the surface data the run
+//! injected, its key and owner the toucher's agent id, its link number the
+//! one-part group's and its group the harness client's active group, the
 //! script's touch reads are the record's keys and link numbers exactly, and
-//! the out-of-range reads of the empty array are face −1 and touch ST and UV
-//! (−1, −1, 0). Ferroan's own detect records come with P4.5; until then this
-//! is the recording side of the match.
+//! the out-of-range reads of the empty array are the pin's own: face −1, touch
+//! ST and UV (−1, −1, 0), `NULL_KEY` for both keys and 0 for the link number.
+//! None of those is read back out of the recording: the revision and the
+//! surface data are inputs `Sets/Detect.cs` writes, the toucher is the id that
+//! file declares at 31 and this test holds as `TOUCHER_ID`, the recording's own
+//! `toucher` line being only the cross-check that the two are one run's, the
+//! record's link number and group follow from the one-part group the run builds
+//! and the mock client it touches with, and the four out-of-range reads are
+//! constants the pin's compiler table and `InvalidDetect()` hold. A run that
+//! stopped injecting the first, or recorded anything else for the rest, fails
+//! here rather than regenerating a consistent file — which the digest cannot
+//! catch, because `generate` rewrites `detect.txt` and `detect.sha256`
+//! together.
+//! Ferroan's own detect records come with P4.5; until then this is the
+//! recording side of the match.
 
 #![cfg(test)]
 
@@ -31,6 +48,42 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect()
     }
+
+    /// The all-zeros key, which two different places in this recording hold for
+    /// two different reasons, and which the pin writes the same way both times.
+    ///
+    /// On the link message's side it is `NULL_KEY`: `InvalidDetect()`
+    /// (`LSLSystemAPI.cs` 5207–5212) sets the touch surface and nothing else,
+    /// so `DetectVariables`' `Key` and `Owner` stay null (`DetectVariables.cs`
+    /// 50 and 59, `string` fields with no initializer) and `llDetectedKey` and
+    /// `llDetectedOwner` fall back to `UUID.Zero.ToString()` (5215 and 5216),
+    /// which the compiler's own constant table renders as `NULL_KEY`
+    /// (`Source/InWorldz.Phlox/Compiler/DefaultConstants.cs` 22).
+    ///
+    /// On the touch record's side it is the toucher's active group:
+    /// `DetectParams.Populate` assigns `Group = presence.ControllingClient
+    /// .ActiveGroupId` (`Helpers.cs` 221), and the harness's mock client
+    /// answers `UUID.Zero` unconditionally, its setter being empty
+    /// (`Tests/OpenSim.Tests.Common/Mock/TestClient.cs` 409–413).
+    const ZERO_KEY: &str = "00000000-0000-0000-0000-000000000000";
+
+    /// The presence the run touches with, held here rather than read back out of
+    /// the recording.
+    ///
+    /// `tools/script-oracle/Sets/Detect.cs` declares it as the run's toucher —
+    /// `private static readonly UUID ToucherId` at 31, hands it to
+    /// `SceneHelpers.AddScenePresence` at 87 and writes it into the
+    /// recording's own `toucher` line at 137. The record's key and owner are that
+    /// agent id, because the scene knows the toucher as a presence and
+    /// `BuildTouchDetectParams` takes them from it and not from the object
+    /// touched (`Helpers.cs` `Populate`).
+    ///
+    /// Comparing the record against the parsed `toucher` line pins nothing: both
+    /// are written by the one run into the one file, so a run that touched with a
+    /// different presence would regenerate a consistent file and pass. The line
+    /// is still checked, as the cross-check that the recording and this constant
+    /// are the same run's.
+    const TOUCHER_ID: &str = "00000000-0000-0000-0000-000000005555";
 
     /// A canonical UUID string: the shape a key has in the recording.
     fn looks_like_key(text: &str) -> bool {
@@ -75,20 +128,21 @@ mod tests {
     /// are the recording; the row itself gives the out-of-range face, ST and UV.
     #[test]
     fn the_detect_recording_matches_the_p4_19a_row() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let text = include_str!("../../../fixtures/script-oracle/detect.txt");
-        let listens = include_str!("../../../fixtures/script-oracle/listens.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/detect.sha256");
         let script = include_str!("../../../fixtures/script-oracle/detect.lsl");
 
-        // The digest covers the whole recording set, and the run is of this script.
-        assert_eq!(
-            sha256(format!("{defaults}{flood}{text}{listens}").as_bytes()),
-            digest.trim()
-        );
+        // The digest is this set's own (`detect.sha256`, written by the oracle
+        // beside the recording, Q432's per-set convention), and the run is of
+        // this script.
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
 
         let mut engine = None;
+        let mut pin = None;
+        // Typed as `link_message.rs` types its own: the slice pattern hands
+        // `&&str`, and the annotation is what makes it a `&str` here.
+        let mut prim: Option<(&str, &str)> = None;
+        let mut toucher: Option<&str> = None;
         let mut script_hash = None;
         let mut events: Vec<String> = Vec::new();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -98,12 +152,20 @@ mod tests {
         for line in text.lines() {
             let words: Vec<&str> = line.split(' ').collect();
             match words.as_slice() {
-                ["pin", _] | ["prim" | "toucher", ..] => {}
+                ["pin", revision] => pin = Some(*revision),
+                ["prim", _, id, "owner", owner, "at", ..] => prim = Some((id, owner)),
+                ["toucher", id, "at", ..] => toucher = Some(id),
                 ["engine", name] => engine = Some(*name),
                 ["script", hash] => script_hash = Some(*hash),
                 ["event", name, outcome] => events.push(format!("{name} {outcome}")),
                 ["detect", event, count] => {
-                    let previous = counts.insert(*event, count.parse().unwrap());
+                    // The count is the length the harness recorded from a real detect
+                    // array, or its `null` for a post that carried none at all: the row
+                    // names the empty detect array, and the match tells it from none.
+                    let length: usize = count.parse().unwrap_or_else(|_| {
+                        panic!("the detect count {count:?} is not a recorded array length")
+                    });
+                    let previous = counts.insert(*event, length);
                     assert_eq!(previous, None, "the recording counts {event} twice");
                 }
                 [
@@ -166,9 +228,15 @@ mod tests {
             }
         }
 
-        // The run is the pin's Phlox on P4.5's script. The script has no
-        // state_entry handler, so Phlox dropped that event; the two events the
-        // row names ran.
+        // The run is the pin's Phlox on P4.5's script: the recorded revision is
+        // the project's Pin10 (docs/REFERENCES.md), the checkout the oracle runs,
+        // so the recording is tied to the reference record and not only to its
+        // own shape. The script has no state_entry handler, so Phlox dropped that
+        // event; the two events the row names ran.
+        assert_eq!(
+            pin.expect("the recording names no pin"),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+        );
         assert_eq!(engine, Some("InWorldz.Phlox"));
         assert_eq!(script_hash, Some(sha256(script.as_bytes()).as_str()));
         assert_eq!(
@@ -177,7 +245,10 @@ mod tests {
         );
         assert_eq!(queue, Some("0"), "the script's queue is not empty");
 
-        // One touch, an empty link-message array.
+        // One touch, and the link message's empty array: a recorded length of zero,
+        // which is what a real array of none is. A post that carried no detect array
+        // at all would be recorded `null` and fail the parse above, so the match
+        // tells the empty array from none.
         assert_eq!(
             counts.get("TOUCH_START"),
             Some(&1),
@@ -186,7 +257,7 @@ mod tests {
         assert_eq!(
             counts.get("LINK_MESSAGE"),
             Some(&0),
-            "the link message is not empty"
+            "the link message does not carry the empty array the row names"
         );
         assert_eq!(
             counts.len(),
@@ -200,6 +271,124 @@ mod tests {
         assert!(looks_like_key(&touch.key));
         assert!(looks_like_key(&touch.owner));
         assert!(looks_like_key(&touch.group));
+
+        // The surface data the run itself gave the scene's grab path: face 2, ST
+        // (0.25, 0.75, 0), UV (0.5, 0.25, 0), written in `Sets/Detect.cs` and
+        // copied into the record by DetectParams' write-only setter. These are
+        // inputs, not values read back out of the recording. The checks further
+        // down compare the script's reads with the record's fields, and both sides
+        // of those come from this one file: a run that stopped passing the surface
+        // args would record the TOUCH_INVALID defaults (face −1, ST and UV
+        // (−1, −1, 0)) and regenerate a consistent file, and that cross-check
+        // would still pass. Pinning the inputs is what tells the copy path from
+        // the out-of-range path apart, and what P4.5 implements against.
+        assert_eq!(
+            touch.face, 2,
+            "the touch record does not carry the grab's face"
+        );
+        assert_eq!(
+            touch.st,
+            [0.25, 0.75, 0.0],
+            "the record's ST is not the grab's"
+        );
+        assert_eq!(
+            touch.uv,
+            [0.5, 0.25, 0.0],
+            "the record's UV is not the grab's"
+        );
+
+        // The record's link number and its group are what the run's own
+        // construction gives, for the same reason the three above are: each has
+        // a source outside this file, and the digest pins neither.
+        //
+        // The link number is the touched prim's. `BuildTouchDetectParams`
+        // copies it across (`dp.LinkNum = touched.LinkNum`,
+        // `PhloxEngine.cs` 1182, under a summary at 1165 that says
+        // `llDetectedLinkNumber` is the touched prim's), and the run builds a
+        // one-part group: `new SceneObjectGroup(part)` calls `SetRootPart`
+        // (`SceneObjectGroup.cs` 2251–2254), which sets `part.LinkNum = 0`
+        // (2898). That zero is the pin's rule and not an accident of the
+        // construction: "If there is only one SOP in a SOG, the LinkNum is
+        // zero. I.e., not a linkset." (4394), and the root is renumbered to 1
+        // only once a second part joins (2912–2915 and 4397–4398).
+        // `RezScriptInto` scripts the part already there and adds none. A
+        // harness that rez'd a fresh prim, or linkset the group, would
+        // regenerate a consistent file and fail here.
+        //
+        // The group is the presence's active group
+        // (`Group = presence.ControllingClient.ActiveGroupId`, `Helpers.cs`
+        // 221), and the harness's mock client answers `UUID.Zero`
+        // unconditionally with an empty setter
+        // (`Tests/OpenSim.Tests.Common/Mock/TestClient.cs` 409–413). A run
+        // that gave the presence a group would regenerate a consistent file
+        // and fail here. The object path's mutation is not one this
+        // recording tells apart: `Populate` answers a detected object with
+        // the object's own `GroupID` (230), and the harness never gives its
+        // part one. `_groupID` sits at its `UUID.Zero` default
+        // (`SceneObjectPart.cs` 548), and nothing on the construction path
+        // assigns it: the group's constructor only calls `SetRootPart`
+        // (`SceneObjectGroup.cs` 2251–2254), which sets `LinkNum` (2898),
+        // the scene's `AddNewSceneObject` (`Scene.cs` 2821) does not either,
+        // and the run's `RezScriptInto` (pin `SchedulerHarness.cs` 311) adds
+        // the script and calls `OnRezScript`. A run that read the object's
+        // `GroupID` would therefore regenerate this same zero and pass. The
+        // group is not among the behaviours the row names (TASKS.md P4.19a:
+        // one touch, the empty array, the out-of-range face and ST/UV, keys
+        // and link numbers), so the assertion below pins the recording's
+        // value: the pin's answer for a presence with no active group.
+        assert_eq!(
+            touch.linknum, 0,
+            "the touch record's link number is not the one-part group's"
+        );
+        assert_eq!(
+            touch.group, ZERO_KEY,
+            "the touch record's group is not the harness client's active group"
+        );
+
+        // The record's key and owner are the toucher's agent id: the scene knows
+        // the toucher as a presence, so BuildTouchDetectParams takes them from it
+        // and not from the object touched (Helpers.cs Populate). The id is
+        // TOUCHER_ID, the constant Sets/Detect.cs declares, and not the recording's
+        // own `toucher` line, which the run wrote and which would therefore match
+        // anything. The prim line names that object and its own owner, and neither
+        // is the toucher, so a record built from the prim or from a null presence
+        // does not match.
+        let (prim_id, prim_owner) = prim.expect("the recording names no prim");
+        let touched = toucher.expect("the recording names no toucher");
+        assert!(
+            looks_like_key(prim_id),
+            "the prim id is not a key: {prim_id}"
+        );
+        assert!(
+            looks_like_key(prim_owner),
+            "the prim's owner is not a key: {prim_owner}"
+        );
+        assert!(
+            looks_like_key(touched),
+            "the toucher id is not a key: {touched}"
+        );
+        assert_ne!(prim_id, touched, "the toucher is the prim, not a presence");
+        assert_ne!(
+            prim_owner, touched,
+            "the toucher is the prim's owner, not a presence"
+        );
+        // The recording's own `toucher` line is the run's, and this constant is
+        // the id the harness declares; they must be the same run before either
+        // can say anything about the record.
+        assert_eq!(
+            touched, TOUCHER_ID,
+            "the recording's toucher is not the presence Sets/Detect.cs touches with"
+        );
+        assert_eq!(
+            touch.key.as_str(),
+            TOUCHER_ID,
+            "the record's key is not the toucher's agent id"
+        );
+        assert_eq!(
+            touch.owner.as_str(),
+            TOUCHER_ID,
+            "the record's owner is not the toucher's agent id"
+        );
 
         // The script's touch reads are the record's fields: keys and link
         // numbers exactly, and the face, ST and UV it holds.
@@ -230,23 +419,35 @@ mod tests {
         assert_eq!(triple(&read("touch st")), touch.st);
         assert_eq!(triple(&read("touch uv")), touch.uv);
 
-        // The link message reads index 0 of an empty array: out of range, the
-        // touch face is −1 and the touch ST and UV are (−1, −1, 0), as the row
-        // names. Its keys and link number are the recording's own; the digest
-        // pins them.
+        // The link message reads index 0 of an empty array, so `GetDetect`
+        // (5196–5200) answers `InvalidDetect()` (5207–5212), and all six of
+        // its reads are the pin's own constants rather than the recording's:
+        // face −1 and ST/UV (−1, −1, 0); the two keys `NULL_KEY`, because
+        // `DetectVariables`' `Key` and `Owner` are null and `llDetectedKey`
+        // and `llDetectedOwner` fall back to `UUID.Zero.ToString()` (5215,
+        // 5216); and the link number 0, which `LinkNumber`'s absent
+        // initializer leaves it (`DetectVariables.cs` 53, answered at 5247).
+        // The digest does not pin these three: `generate` rewrites
+        // `detect.txt` and `detect.sha256` together, so a run that recorded
+        // the prim's ids for the keys, or a link number other than the root
+        // part's, would rewrite both and still match.
         assert_eq!(read("link face").parse::<i64>().unwrap(), -1);
         assert_eq!(triple(&read("link st")), [-1.0, -1.0, 0.0]);
         assert_eq!(triple(&read("link uv")), [-1.0, -1.0, 0.0]);
-        let link_key = read("link key");
-        let link_owner = read("link owner");
-        assert!(
-            looks_like_key(&link_key),
-            "the link key is not a key: {link_key}"
+        assert_eq!(
+            read("link key"),
+            ZERO_KEY,
+            "the link message's key is not the pin's NULL_KEY"
         );
-        assert!(
-            looks_like_key(&link_owner),
-            "the link owner is not a key: {link_owner}"
+        assert_eq!(
+            read("link owner"),
+            ZERO_KEY,
+            "the link message's owner is not the pin's NULL_KEY"
         );
-        assert!(read("link linknum").parse::<i64>().is_ok());
+        assert_eq!(
+            read("link linknum"),
+            "0",
+            "the link message's link number is not the pin's default"
+        );
     }
 }
