@@ -377,6 +377,16 @@ mod tests {
     /// message's own `ParentID` field (`LLClientView.cs` 7537–7541), where a
     /// standing one carries the `AddZeros(4)` of 7540. The id is not a byte of
     /// the 76-byte block: that block ends at the angular-velocity zeros.
+    ///
+    /// The wire form is the protocol's job, not this test's: `ObjectUpdate` is
+    /// generated from `message_template.msg`, whose block carries `ParentID U32`
+    /// after the variable-length data, and the circuit writes it through
+    /// `encode_payload`. `the_circuit_sends_the_captured_full_before_terse_and_resends_the_same_body`
+    /// re-encodes a captured `ObjectData` byte for byte along that path, so a
+    /// `ParentID` the encoder dropped or altered reddens it against the C#
+    /// server (`LLUDPZeroEncoder.cs` 358–363). What this test pins is the half
+    /// `live_update` owns: the id read off the seat group rather than the
+    /// standing zero.
     #[test]
     fn a_seated_live_update_carries_the_seat_group() {
         let wire = AvatarWire::standing(Uuid::from_u128(7), 7, "Test", "User");
