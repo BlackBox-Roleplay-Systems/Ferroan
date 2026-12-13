@@ -306,7 +306,7 @@ pub fn parse_marker_line(text: &str, line: usize) -> Result<Marker, String> {
     // scene marker off the `ossl` table gets no generated test to suppress —
     // on either, the key would claim a shape nothing reads.
     let gate = match fields.get("gate").copied() {
-        Some(value) if value == "none" => {
+        Some("none") => {
             if !is_scene {
                 return Err(format!(
                     "line {line}: `gate` is a scene marker's key; a pure marker's body runs the pin's gate test itself"
