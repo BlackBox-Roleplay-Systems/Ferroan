@@ -6,10 +6,16 @@
 // `llGetAnimation(string id)` (LSLSystemAPI.cs 4653-4666 at Pin10
 // 7dbaf74dd6): an id that does not parse is "", an avatar the region does
 // not hold or holds as a child is "", and the answer is the presence's
-// `CurrentMovementAnimation`. The engine declares the parameter `key` where
-// Phlox declares it `string` (builtins.txt 95); a canonical UUID text
-// literal crosses as the key it names, and the frame handler parses the
-// text with the pin's UUID grammar. The frame thread answers this call
+// `CurrentMovementAnimation`, judged with the OpenMetaverse UUID.TryParse
+// (the body's `using OpenMetaverse` at line 56). Both engines declare the
+// parameter `key` (builtins.txt 95; Defaults.cs 1161-1167), and a string
+// argument crosses the desugared `(key)` cast: a text the engine's strict
+// parse accepts — the canonical spelling, whose dashes sit at 8, 13, 18
+// and 23 — compresses and crosses as the key it names, and any other text
+// crosses raw (ll-uuid-dash-check.patch keeps the strict parse from
+// compressing a spelling with another character in a dash slot), where the
+// frame handler parses it with the pin's UUID grammar, answering as the
+// pin's body answers the same raw text. The frame thread answers this call
 // (D39): the handler in crates/ferroan-scene/src/frame.rs runs that rule
 // against the presence.
 //
