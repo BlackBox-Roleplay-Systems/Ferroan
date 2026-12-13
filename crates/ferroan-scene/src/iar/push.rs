@@ -66,7 +66,7 @@
 use ferroan_protocol::msgs;
 use uuid::Uuid;
 
-use crate::create_update::{CreateUpdateItem, inventory_crc_with_mask, text_field_with};
+use crate::create_update::{CreateUpdateItem, inventory_crc, text_field_with};
 
 /// The pin's `MAX_ITEMS_PER_PACKET` (LLClientView.cs 2734).
 const MAX_ITEMS_PER_PACKET: usize = 5;
@@ -250,8 +250,7 @@ fn item_block(item: &PushItem) -> msgs::bulk_update_inventory::ItemData {
         name: bulk_text(&item.name),
         description: bulk_text(&item.description),
         creation_date: item.creation_date,
-        crc: inventory_crc_with_mask(
-            PACKET_MASK_PERMISSIONS,
+        crc: inventory_crc(
             item.inv_type,
             item.asset_type,
             item.asset_id,
@@ -260,6 +259,7 @@ fn item_block(item: &PushItem) -> msgs::bulk_update_inventory::ItemData {
             item.creator_id,
             item.item_id,
             item.folder,
+            PACKET_MASK_PERMISSIONS,
         ),
     }
 }
@@ -348,8 +348,7 @@ pub fn item_event(agent: Uuid, item: &PushItem, transaction: Uuid) -> Vec<u8> {
     binary_elem(
         &mut out,
         "CRC",
-        inventory_crc_with_mask(
-            EVENT_MASK_PERMISSIONS,
+        inventory_crc(
             item.inv_type,
             item.asset_type,
             item.asset_id,
@@ -358,6 +357,7 @@ pub fn item_event(agent: Uuid, item: &PushItem, transaction: Uuid) -> Vec<u8> {
             item.creator_id,
             item.item_id,
             item.folder,
+            EVENT_MASK_PERMISSIONS,
         ),
     );
     out.push_str("</map></array>");

@@ -263,36 +263,6 @@ pub(crate) fn inventory_crc(
     folder_id: Uuid,
     mask: u32,
 ) -> u32 {
-    inventory_crc_with_mask(
-        FULL_MASK_PERMISSIONS,
-        inv_type,
-        type_,
-        asset_id,
-        group_id,
-        owner_id,
-        creator_id,
-        item_id,
-        folder_id,
-    )
-}
-
-/// [`inventory_crc`] with the permission mask left to the caller: the
-/// bulk-update packet's `GenerateBulkUpdateItemDataBlock` (Q683) passes
-/// `(uint)PermissionMask.All` like this call site, but the bulk-update
-/// event's own `FULL_MASK_PERMISSIONS` constant (`EventQueueGetHandlers.cs`
-/// 468) is `0x7ffffff` — seven digits, one short of the packet path's eight.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn inventory_crc_with_mask(
-    mask: u32,
-    inv_type: i8,
-    type_: i8,
-    asset_id: Uuid,
-    group_id: Uuid,
-    owner_id: Uuid,
-    creator_id: Uuid,
-    item_id: Uuid,
-    folder_id: Uuid,
-) -> u32 {
     let mut crc = 0u32;
     // The ids: asset, folder, item, creator, owner, group.
     crc = crc.wrapping_add(uuid_crc(asset_id));
