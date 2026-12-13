@@ -320,9 +320,22 @@ mod tests {
         // 221), and the harness's mock client answers `UUID.Zero`
         // unconditionally with an empty setter
         // (`Tests/OpenSim.Tests.Common/Mock/TestClient.cs` 409–413). A run
-        // that gave the presence a group, or read the object's own
-        // `GroupID` the way `Populate` does for a detected object (230),
-        // would regenerate a consistent file and fail here.
+        // that gave the presence a group would regenerate a consistent file
+        // and fail here. The object path's mutation is not one this
+        // recording tells apart: `Populate` answers a detected object with
+        // the object's own `GroupID` (230), and the harness never gives its
+        // part one. `_groupID` sits at its `UUID.Zero` default
+        // (`SceneObjectPart.cs` 548), and nothing on the construction path
+        // assigns it: the group's constructor only calls `SetRootPart`
+        // (`SceneObjectGroup.cs` 2251–2254), which sets `LinkNum` (2898),
+        // the scene's `AddNewSceneObject` (`Scene.cs` 2821) does not either,
+        // and the run's `RezScriptInto` (pin `SchedulerHarness.cs` 311) adds
+        // the script and calls `OnRezScript`. A run that read the object's
+        // `GroupID` would therefore regenerate this same zero and pass. The
+        // group is not among the behaviours the row names (TASKS.md P4.19a:
+        // one touch, the empty array, the out-of-range face and ST/UV, keys
+        // and link numbers), so the assertion below pins the recording's
+        // value: the pin's answer for a presence with no active group.
         assert_eq!(
             touch.linknum, 0,
             "the touch record's link number is not the one-part group's"
