@@ -459,8 +459,11 @@ impl XmlValue {
 /// where the routes differ and the outcome does not: the pin's parser throws,
 /// `ferroan_llsd::xml` makes no control-character check so this module sees the
 /// text, and the five-point trim does not cover it. Recorded in
-/// [docs/found/Q568.md](../../../docs/found/Q568.md).
-fn trim_pin_whitespace(text: &str) -> &str {
+/// [docs/found/Q568.md](../../../docs/found/Q568.md). The grid range read in
+/// [`crate::grid`] shares it: `IGridService.cs` 331-352 reads `locX`, `locY`,
+/// `sizeX`, `sizeY` and `access` through the same `Convert.ToInt32` and
+/// `Convert.ToByte`, and one cell it refuses empties the whole range.
+pub(crate) fn trim_pin_whitespace(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_ascii_whitespace())
 }
 

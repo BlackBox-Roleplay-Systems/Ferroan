@@ -369,6 +369,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask grid cross postgres
        cargo xtask grid service-generate|service-verify
        cargo xtask grid host-names-generate|host-names-verify
+       cargo xtask world-map generate|verify
        cargo xtask presence cross mysql
        cargo xtask presence cross postgres
        cargo xtask session-zone
@@ -447,6 +448,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask vector-render generate|verify
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
+       cargo xtask parcel-props generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask wind generate|verify
@@ -574,6 +576,12 @@ fn main() -> ExitCode {
         }
         ["oar-parcels", "generate"] => access_oracle::run("oar-parcels", "OarParcelsOracle", true),
         ["oar-parcels", "verify"] => access_oracle::run("oar-parcels", "OarParcelsOracle", false),
+        ["parcel-props", "generate"] => {
+            access_oracle::run("parcel-props", "ParcelPropsOracle", true)
+        }
+        ["parcel-props", "verify"] => {
+            access_oracle::run("parcel-props", "ParcelPropsOracle", false)
+        }
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
         ["oar-settings", "generate"] => {
@@ -751,6 +759,12 @@ fn main() -> ExitCode {
         ["grid", "service-verify"] => asset_oracle::grid_service(false),
         ["grid", "host-names-generate"] => host_names::run(true),
         ["grid", "host-names-verify"] => host_names::run(false),
+        ["world-map", "generate"] => {
+            access_oracle::run_into("world-map", "WorldMapOracle", "world-map", true)
+        }
+        ["world-map", "verify"] => {
+            access_oracle::run_into("world-map", "WorldMapOracle", "world-map", false)
+        }
         ["presence", "cross", "mysql"] => asset_oracle::presence_mysql_cross(),
         ["presence", "generate"] => fixture_oracle::run(
             "presence",

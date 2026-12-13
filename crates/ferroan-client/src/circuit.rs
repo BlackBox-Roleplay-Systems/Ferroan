@@ -87,6 +87,7 @@ use crate::throttle::{
 use crate::viewer_bakes::{
     MAX_PENDING_WEARABLES, WEARABLES_DELAY, cached_texture_response, wearables_update,
 };
+use crate::world_map::{CircuitWorldMap, MapBlockRequestData, WorldMap};
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
     self, Kind, REGION_INBOUND_RETRY, UDP_CIRCUIT_INBOX, UDP_DATAGRAM, UDP_PENDING_LOGIN_BURST,
@@ -97,14 +98,14 @@ use ferroan_protocol::msgs::{
     AgentResume, AgentSetAppearance, AgentThrottle, AgentUpdate, AgentWearablesRequest,
     ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject, DisableSimulator,
     EconomyDataRequest, EstateOwnerMessage, ImprovedInstantMessage, KickUser, LayerData,
-    LogoutReply, LogoutRequest, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectBuy,
-    ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDuplicate,
-    ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName,
-    ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck, ParcelOverlay,
-    ParcelPropertiesRequest, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
-    packet_ack, start_ping_check,
+    LogoutReply, LogoutRequest, MapBlockRequest, MoneyBalanceRequest, MultipleObjectUpdate,
+    ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect,
+    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial,
+    ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
+    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelSetOtherCleanTime,
+    RegionHandshakeReply, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
+    RezObject, SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -439,6 +440,16 @@ pub enum SceneCall {
         category: Uuid,
         blocks: Vec<(u32, u8, i32)>,
     },
+    /// `ParcelPropertiesUpdate` (Q647). The parcel's local id and the packet's
+    /// fields as `LandUpdateArgs`, the pin's own handler builds them
+    /// (`LLClientView.cs` 10908-10930). One post, no answer.
+    ParcelPropertiesUpdate {
+        local_id: i32,
+        args: ferroan_scene::parcels::edit::LandUpdateArgs,
+    },
+    /// `ParcelSetOtherCleanTime` (Q647). One post, no answer. The general id
+    /// check already covered the agent and the session.
+    ParcelSetOtherCleanTime { local_id: i32, seconds: i32 },
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
@@ -1048,6 +1059,8 @@ struct State {
     handshake_reply: Option<(Uuid, u32)>,
     /// `UUIDNameRequest` answers. Absent when the region has no name lookup.
     names: Option<CircuitNames>,
+    /// `MapBlockRequest` answers. Absent when the region has no world map.
+    map_blocks: Option<CircuitWorldMap>,
     /// `HandlerDeRezObject`'s multi-packet collection, keyed by TransactionID.
     derez: HashMap<Uuid, DeRezCollect>,
     /// `HandleObjectImage`'s per-local-id sequence, cleared after 30 seconds.
@@ -1166,6 +1179,7 @@ impl State {
             queue_empty_at: now,
             handshake_reply: None,
             names: None,
+            map_blocks: None,
             derez: HashMap::new(),
             image_seq: ImageSequences::default(),
             bake: None,
@@ -1234,6 +1248,7 @@ impl State {
     async fn maintain(&mut self, sock: &impl DatagramIo) -> Result<(), CircuitError> {
         self.flush_motion();
         self.drain_hop(sock).await?;
+        self.drain_map_blocks().await?;
         if self.leave {
             return Err(CircuitError::Departed);
         }
@@ -1356,6 +1371,12 @@ impl State {
                 // `UpdateCreateInventoryItemPacket`'s constructor sets both
                 // the reliable flag and zero coding, as the template says.
                 AvatarPacket::CreateUpdate(packet) => encode_payload(packet.as_ref())?,
+                // The walk's packets set `Header.Zerocoded` themselves
+                // (`LLClientView.cs` 2706 and 2748) and go out through
+                // `OutPacket` on the `Asset` category, reliable and
+                // zero-coded as the template marks 281. Ferroan's circuit
+                // carries them on the task outbox, the Q213 deviation.
+                AvatarPacket::BulkUpdate(packet) => encode_payload(packet.as_ref())?,
                 // `SendEconomyData` sets the reliable flag and the packet is
                 // zero-coded (`LLClientView.cs` 3062–3088), as the template
                 // says.
@@ -1412,6 +1433,15 @@ impl State {
                 // template declares it zerocoded, so the default
                 // `encode_payload` gives is the wire's.
                 AvatarPacket::Descendents(packet) => encode_payload(packet.as_ref())?,
+
+                // `SendParcelOverlay` (Q647): the same reliable, zero-coded
+                // encoding the arrival path stages with, per 1024-cell chunk.
+                AvatarPacket::ParcelOverlay { sequence_id, data } => {
+                    let mut message = ParcelOverlay::default();
+                    message.parcel_data.sequence_id = *sequence_id;
+                    message.parcel_data.data = data.to_vec();
+                    encode_payload(&message)?
+                }
             };
             self.pending_task.push_back(payload);
         }
@@ -1956,6 +1986,24 @@ impl State {
         self.enqueue_task(&crate::names::name_reply(id, name))
     }
 
+    /// `HandleMapBlockRequest` (`LLClientView.cs` 10693-10698) into
+    /// `RequestMapBlocks` (`WorldMapModule.cs` 911-984). The queue belongs to
+    /// the region's world map, so a second circuit for one agent shares it, and
+    /// nothing is sent here: the worker answers on its own pass.
+    fn request_map_blocks(&mut self, request: &MapBlockRequest) {
+        let Some(map_blocks) = self.map_blocks.as_mut() else {
+            return;
+        };
+        let data = MapBlockRequestData {
+            min_x: request.position_data.min_x,
+            max_x: request.position_data.max_x,
+            min_y: request.position_data.min_y,
+            max_y: request.position_data.max_y,
+            flags: request.agent_data.flags,
+        };
+        map_blocks.request(data);
+    }
+
     /// `LLClientView.HandleUUIDNameRequest`: ignored while the avatar is on
     /// its way to another region, otherwise one lookup per block.
     fn request_names(&mut self, packet: &IncomingPacket) -> Result<(), CircuitError> {
@@ -2299,6 +2347,43 @@ impl State {
             if let Ok(request) = packet.decode::<TeleportLocationRequest>() {
                 self.local_teleport(sock, from, expect, &request).await?;
             }
+        } else if packet.id == ParcelPropertiesUpdate::ID {
+            // HandleParcelPropertiesUpdate drops a session or agent mismatch
+            // (LLClientView.cs 10905-10907); NeedValidateIDs already did, and
+            // the arm checks again as the pin does. The four `Variable`
+            // strings are bounded before the frame copies them
+            // (`parcel.update-text`, docs/LIMITS.md).
+            if let Ok(request) = packet.decode::<ParcelPropertiesUpdate>()
+                && same_agent(
+                    request.agent_data.agent_id,
+                    request.agent_data.session_id,
+                    expect,
+                )
+                && update_text_within_bounds(&request.parcel_data.name, "Name")
+                && update_text_within_bounds(&request.parcel_data.desc, "Desc")
+                && update_text_within_bounds(&request.parcel_data.music_url, "MusicURL")
+                && update_text_within_bounds(&request.parcel_data.media_url, "MediaURL")
+            {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelPropertiesUpdate {
+                        local_id: request.parcel_data.local_id,
+                        args: parcel_update_args(&request.parcel_data),
+                    },
+                );
+            }
+        } else if packet.id == ParcelSetOtherCleanTime::ID {
+            // HandleParcelSetOtherCleanTime reads no AgentData id;
+            // NeedValidateIDs already did.
+            if let Ok(request) = packet.decode::<ParcelSetOtherCleanTime>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelSetOtherCleanTime {
+                        local_id: request.parcel_data.local_id,
+                        seconds: request.parcel_data.other_clean_time,
+                    },
+                );
+            }
         } else if packet.id == ParcelPropertiesRequest::ID {
             if let Ok(request) = packet.decode::<ParcelPropertiesRequest>() {
                 self.forward_parcel_request(expect, &request).await?;
@@ -2310,6 +2395,10 @@ impl State {
         } else if packet.id == RequestMultipleObjects::ID {
             if let Ok(request) = packet.decode::<RequestMultipleObjects>() {
                 self.forward_object_request(expect, &request).await?;
+            }
+        } else if packet.id == MapBlockRequest::ID {
+            if let Ok(request) = packet.decode::<MapBlockRequest>() {
+                self.request_map_blocks(&request);
             }
         } else if packet.id == UUIDNameRequest::ID {
             self.request_names(packet)?;
@@ -3301,6 +3390,21 @@ impl State {
         });
     }
 
+    /// The world-map replies the region's worker finished. `SendMapBlock` only
+    /// queues on the Land category (`LLClientView.cs` 2209 and 2238), so each
+    /// reply joins `pending_land` behind the arrival's own land packets.
+    async fn drain_map_blocks(&mut self) -> Result<(), CircuitError> {
+        let Some(map_blocks) = self.map_blocks.as_mut() else {
+            return Ok(());
+        };
+        for replies in map_blocks.drain() {
+            for message in replies.messages {
+                self.pending_land.push_back(encode_payload(&message)?);
+            }
+        }
+        Ok(())
+    }
+
     async fn drain_hop(&mut self, sock: &impl DatagramIo) -> Result<(), CircuitError> {
         let mut commands = Vec::new();
         if let Some(rx) = self.hop_rx.as_mut() {
@@ -3570,6 +3674,63 @@ fn rez_request(message: &ObjectAdd) -> AddedPrim {
     }
 }
 
+/// The `parcel.update-text` bound (docs/LIMITS.md): the bytes one `Variable`
+/// string field of a `ParcelPropertiesUpdate` may carry. The pin bounds none;
+/// it stores whatever a reliable packet holds. The first field over the bound
+/// refuses the whole update, reported through `ferroan_diag`.
+/// The template gives the packet's four text fields a one-byte length
+/// (`Variable 1` in message_template.msg), so a decoded string can never
+/// exceed 255 bytes and the pin stores at most that. The check is a backstop
+/// at the copy site: if a template move widens a field, the update reports
+/// `parcel.update-text` instead of growing the parcel past the headroom
+/// `parcel.text` keeps (docs/LIMITS.md).
+const PARCEL_UPDATE_TEXT_MAX: usize = 255;
+
+fn update_text_within_bounds(bytes: &[u8], field: &'static str) -> bool {
+    if bytes.len() > PARCEL_UPDATE_TEXT_MAX {
+        ferroan_diag::refuse(
+            ferroan_diag::PARCEL_UPDATE_TEXT,
+            Kind::Hard,
+            PARCEL_UPDATE_TEXT_MAX as u64,
+            bytes.len() as u64,
+            field,
+        );
+        return false;
+    }
+    true
+}
+
+/// The args `LLClientView.HandleParcelPropertiesUpdate` (10908-10930) builds
+/// from the packet: every field is always set from it, the media details and
+/// the avatar settings are not in the packet so they stay at their defaults
+/// and the flag stays true. The packet's `Flags` field is not read by the
+/// handler (docs/found/Q647.md).
+fn parcel_update_args(
+    data: &ferroan_protocol::msgs::parcel_properties_update::ParcelData,
+) -> ferroan_scene::parcels::edit::LandUpdateArgs {
+    ferroan_scene::parcels::edit::LandUpdateArgs {
+        auth_buyer: data.auth_buyer_id,
+        category: data.category,
+        desc: field_str(&data.desc),
+        group: data.group_id,
+        landing_type: data.landing_type,
+        media_auto_scale: data.media_auto_scale,
+        media_id: data.media_id,
+        media_url: field_str(&data.media_url),
+        music_url: field_str(&data.music_url),
+        name: field_str(&data.name),
+        parcel_flags: data.parcel_flags,
+        pass_hours: data.pass_hours,
+        pass_price: data.pass_price,
+        sale_price: data.sale_price,
+        snapshot: data.snapshot_id,
+        user_location: data.user_location.to_array(),
+        user_look_at: data.user_look_at.to_array(),
+        without_media_details: true,
+        ..Default::default()
+    }
+}
+
 fn same_agent(agent_id: Uuid, session_id: Uuid, expect: &CircuitExpect) -> bool {
     agent_id == expect.agent_id && session_id == expect.session_id
 }
@@ -3792,6 +3953,8 @@ struct CircuitInner {
     login_scene: Mutex<Option<LoginScene>>,
     /// Name lookups for `UUIDNameRequest`. Empty until the region installs its cache.
     names: Mutex<Option<RegionNames>>,
+    /// World-map blocks for `MapBlockRequest`. Empty until the region installs it.
+    world_map: Mutex<Option<WorldMap>>,
 }
 
 impl Drop for CircuitInner {
@@ -4114,6 +4277,7 @@ impl CircuitServer {
                 waiting_chat: Mutex::new(HashMap::new()),
                 login_scene: Mutex::new(None),
                 names: Mutex::new(None),
+                world_map: Mutex::new(None),
             }),
         })
     }
@@ -4220,6 +4384,36 @@ impl CircuitServer {
     /// already installed is left as it was.
     pub fn enable_names(&self, source: Arc<dyn crate::NameSource>) {
         self.install_names(RegionNames::start(source));
+    }
+
+    /// Keep `world` when this listener has none yet. A second install leaves
+    /// the installed map as it was — [`Self::install_names`] leaves its cache
+    /// the same way — and ends the discarded map's worker: `WorldMap::start`
+    /// spawns on every call, and a worker whose map was never stored would
+    /// otherwise run for the life of the process holding state nothing reads.
+    /// A clone of the installed map shares its worker, which the discard
+    /// leaves running.
+    pub fn install_world_map(&self, world: WorldMap) {
+        let mut slot = self
+            .inner
+            .world_map
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if slot.is_none() {
+            *slot = Some(world);
+        } else if let Some(stored) = slot.as_ref() {
+            world.displaced(stored);
+        }
+    }
+
+    /// Answer `MapBlockRequest` on every later serve, from `source`. Call it on
+    /// the tokio runtime: it starts the region's map-block worker, which is the
+    /// one thread `MapBlocksProcess` runs on. A world map already installed is
+    /// left as it was; the map this call starts is then discarded, and its
+    /// worker ends with the discard, so a repeated call leaves no worker
+    /// running.
+    pub fn enable_world_map(&self, source: Arc<dyn crate::world_map::MapBlockSource>, scope: Uuid) {
+        self.install_world_map(WorldMap::start(source, scope));
     }
 
     /// `Scene.CacheUserName` for a resident of this grid: the arrival's names.
@@ -4510,6 +4704,12 @@ impl CircuitServer {
             .unwrap_or_else(|poison| poison.into_inner())
             .as_ref()
             .map(RegionNames::circuit);
+        let world_map = self
+            .inner
+            .world_map
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
         serve_socket_reporting(
             &session,
             expect,
@@ -4527,6 +4727,7 @@ impl CircuitServer {
                 chat,
                 login_scene,
                 names,
+                world_map,
                 throttles: Some(Arc::clone(&self.inner.throttles)),
                 #[cfg(test)]
                 seated: None,
@@ -4545,6 +4746,7 @@ struct ServeExtra<'a> {
     chat: Option<(RegionChat, String)>,
     login_scene: Option<LoginScene>,
     names: Option<(CircuitNames, mpsc::Receiver<(Uuid, UserName)>)>,
+    world_map: Option<WorldMap>,
     throttles: Option<Arc<ThrottleBoard>>,
     /// A viewer already seated, so the first reliable send can be its chat.
     #[cfg(test)]
@@ -4581,6 +4783,7 @@ async fn serve_socket(
             chat: None,
             login_scene: None,
             names: None,
+            world_map: None,
             throttles: None,
             #[cfg(test)]
             seated: None,
@@ -4645,6 +4848,9 @@ async fn serve_socket_reporting(
         }
         None => None,
     };
+    state.map_blocks = extra
+        .world_map
+        .map(|world| CircuitWorldMap::new(world, expect.agent_id));
     let mut hop_rx = state.hop_rx.take();
     let entity_wake = state.feed.as_ref().map(|feed| Arc::clone(&feed.wake));
     state.pending_chat = extra.chat;
@@ -5189,6 +5395,7 @@ impl SeatedSend {
                     chat: None,
                     login_scene: None,
                     names: None,
+                    world_map: None,
                     throttles: None,
                     seated: Some(SeatedViewer { peer, seat }),
                 },
@@ -5502,6 +5709,8 @@ mod tests {
                 | SceneCall::ObjectDescription(_)
                 | SceneCall::ObjectSaleInfo(_)
                 | SceneCall::ObjectBuy { .. }
+                | SceneCall::ParcelPropertiesUpdate { .. }
+                | SceneCall::ParcelSetOtherCleanTime { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)

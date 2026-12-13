@@ -30,6 +30,7 @@ mod source_hop;
 mod teleport;
 mod throttle;
 mod viewer_bakes;
+mod world_map;
 
 pub use agent_animations::{AgentAnimations, Anim};
 pub use appearance::{
@@ -73,3 +74,7 @@ pub use throttle::{
     ThrottleShare, child_throttle_factor,
 };
 pub use viewer_bakes::{BakeSnapshot, CacheItem, TEXTURE_COUNT, WornLayer};
+pub use world_map::{
+    CircuitWorldMap, MapBlockRequestData, MapBlockRequested, MapBlockRow, MapBlockSource,
+    REGION_SIZE, WorldMap,
+};
