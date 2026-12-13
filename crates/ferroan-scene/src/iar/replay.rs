@@ -119,7 +119,23 @@ fn the_iar_sources_match_the_pin10_record() {
     for source in sources {
         let name = text_field(&source["name"], "sources").to_owned();
         assert!(seen.insert(name.clone()), "duplicate source {name}");
-        let path = text_field(&source["path"], &name)
+        let recorded = text_field(&source["path"], &name);
+        // Windows: a `file` scheme case whose path carries `{scratch}` is a
+        // Linux-only observable, and this host skips it rather than relaxes
+        // it. The fixture recorded the pin's Linux runtime, where `{scratch}`
+        // is a rooted path, so `file://{scratch}/x` keeps the whole path as
+        // the target. On Windows the substituted scratch carries
+        // backslashes, which the parse reads as the URI's authority — the
+        // target collapses to a root-relative name — and no substitution
+        // rescues the case: the port's `file` target always leads with a
+        // slash, which resolves against the current drive's root, and on the
+        // runner that is not the drive the temp directory sits on. Every
+        // other source still runs on this host, and the Linux run covers
+        // these.
+        if cfg!(windows) && recorded.starts_with("file://") && recorded.contains("{scratch}") {
+            continue;
+        }
+        let path = recorded
             .replace(
                 "{scratch}",
                 scratch
@@ -275,12 +291,36 @@ fn fixture() -> Value {
 fn run_case(case: &Value, name: &str) {
     let archive = decode_archive(case, name);
     let seed = build_seed(case, name);
-    if let Some(part_a) = case.get("part_a").filter(|value| !value.is_null()) {
+    // Windows: a case whose load path is a `file` scheme URI over
+    // `{scratch}` cannot run its command on this host — the substituted
+    // scratch carries backslashes, which the parse reads as the URI's
+    // authority, and the root-relative target that leaves cannot name a
+    // temp-directory file on the runner (the sources test's note carries the
+    // whole argument). Part A runs the command, which resolves that path, so
+    // it is skipped here; part B runs the request alone over the archive
+    // bytes and is host-neutral, so it still runs. The Linux run covers
+    // part A.
+    let skip_part_a = cfg!(windows) && file_scratch_command(case);
+    if let Some(part_a) = case.get("part_a").filter(|value| !value.is_null())
+        && !skip_part_a
+    {
         run_part_a(case, part_a, &seed, &archive, name);
     }
     if let Some(part_b) = case.get("part_b").filter(|value| !value.is_null()) {
         run_part_b(case, part_b, &seed, &archive, name);
     }
+}
+
+/// Whether the case's command carries a `file` scheme URI over the
+/// `{scratch}` token — the load-path shape Windows cannot resolve, for the
+/// reason [`run_case`] records.
+fn file_scratch_command(case: &Value) -> bool {
+    case["command"].as_array().is_some_and(|arguments| {
+        arguments
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|argument| argument.starts_with("file://") && argument.contains("{scratch}"))
+    })
 }
 
 /// The seed section: the accounts, the folders, and the ids that stay
