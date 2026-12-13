@@ -45,6 +45,6 @@ mod store;
 
 pub use http::ExperienceHttp;
 pub use model::{ExperienceInfo, ExperiencePermission, FormError};
-pub use open::{CONNECTOR, ExperienceError, SECTION};
+pub use open::{CONNECTOR, ExperienceError, SECTION, open_local_service};
 pub use service::{ExperienceService, MAX_QUOTA};
 pub use store::{ExperienceStore, LIST_ROWS, StoreError};
