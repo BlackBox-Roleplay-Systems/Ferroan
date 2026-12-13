@@ -963,6 +963,7 @@ fn a_gone_part_runs_no_write() {
         SceneCall {
             func: SCENE_VOLUME_DETECT,
             owner: SceneOwner::Part(gone),
+            item: None,
             args: SceneArgs {
                 ints: vec![1],
                 ..SceneArgs::default()
@@ -980,6 +981,7 @@ fn a_gone_part_runs_no_write() {
         SceneCall {
             func: SCENE_VOLUME_DETECT,
             owner: SceneOwner::Local(4242),
+            item: None,
             args: SceneArgs {
                 ints: vec![1],
                 ..SceneArgs::default()
@@ -1023,6 +1025,7 @@ fn a_call_without_its_integer_is_refused() {
         SceneCall {
             func: SCENE_VOLUME_DETECT,
             owner: SceneOwner::Part(live),
+            item: None,
             args: SceneArgs::default(),
         },
     );

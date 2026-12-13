@@ -27,7 +27,7 @@ use ferroan_config::Config;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AssetHttp, AuthHttp, AvatarHttp, EstateHttp,
     ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, InventoryHttp, MuteListHttp,
-    PresenceHttp,
+    OfflineImHttp, PresenceHttp,
 };
 
 const BUCKETS: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0];
@@ -82,6 +82,7 @@ pub struct Pools {
     friends: Option<FriendsHttp>,
     inventory: Option<InventoryHttp>,
     mutelist: Option<MuteListHttp>,
+    offlineim: Option<OfflineImHttp>,
     estate: Option<EstateHttp>,
     experience: Option<ExperienceHttp>,
     grid: Option<GridHttp>,
@@ -141,6 +142,11 @@ impl Pools {
 
     pub fn mutelist(mut self, http: MuteListHttp) -> Self {
         self.mutelist = Some(http);
+        self
+    }
+
+    pub fn offlineim(mut self, http: OfflineImHttp) -> Self {
+        self.offlineim = Some(http);
         self
     }
 
@@ -242,6 +248,13 @@ impl RobustMeters {
                     .mutelist
                     .as_ref()
                     .map(MuteListHttp::pool_occupancy),
+            ),
+            (
+                "offlineim",
+                self.pools
+                    .offlineim
+                    .as_ref()
+                    .map(OfflineImHttp::pool_occupancy),
             ),
             (
                 "estate",
@@ -644,6 +657,14 @@ fn prometheus(meters: &RobustMeters) -> String {
                 .mutelist
                 .as_ref()
                 .map(MuteListHttp::pool_occupancy),
+        ),
+        (
+            "offlineim",
+            meters
+                .pools
+                .offlineim
+                .as_ref()
+                .map(OfflineImHttp::pool_occupancy),
         ),
         (
             "estate",
