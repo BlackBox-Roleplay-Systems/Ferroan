@@ -3940,7 +3940,12 @@ pub unsafe extern "C" fn ferroan_pure_free_string(ptr: *mut u8, len: usize, cap:
 /// `ERR_BYTES` - and `ferroan-scene`'s `floor_char_boundary` cuts at its own
 /// limits.
 fn err_cut(msg: &str, err_cap: usize) -> usize {
-    let mut end = msg.len().min(err_cap - 1);
+    // The subtraction is the helper's own and saturating: both writers today
+    // early-return at a zero cap before they reach here, so the value is exactly
+    // `err_cap - 1` for every live caller, and a future writer that forgets that
+    // guard gets 0 back instead of a wrapped `usize::MAX` handing the copy the
+    // whole message past a zero-byte buffer.
+    let mut end = msg.len().min(err_cap.saturating_sub(1));
     while end > 0 && !msg.is_char_boundary(end) {
         end -= 1;
     }
