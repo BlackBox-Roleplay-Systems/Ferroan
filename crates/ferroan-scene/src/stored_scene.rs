@@ -73,7 +73,7 @@ use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleL
 use crate::objects::MAX_REGION_OBJECTS;
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
 use crate::viewer_cache::{self, CacheView};
-use crate::{ObjectGroup, ObjectPart, PriorityEntity};
+use crate::{KeyframeMotion, ObjectGroup, ObjectPart, PriorityEntity};
 
 const PHYSICS: u32 = 1; // PrimFlags.Physics
 const PHANTOM: u32 = 0x400; // PrimFlags.Phantom
@@ -608,6 +608,12 @@ struct RuntimeObjects {
     /// Roots whose physics bodies the frame has not yet brought up to date.
     /// At most one entry per live or removed root.
     physics_dirty: BTreeSet<u32>,
+    /// An admitted part's keyframed motion, written by its own script
+    /// (Q470's `llSetKeyframedMotion`). The admitted group stays immutable, so
+    /// a script's motion rides here and [`StoredScene::part_keyframe`] reads it
+    /// over the stored blob; a runtime part carries its motion on its own live
+    /// part and has no entry. Retired with its owner, beside `text` and `sale`.
+    keyframe: HashMap<u32, Option<KeyframeMotion>>,
     /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`), the group-side flag
     /// the readers read, by root local id, with the attachment point the
     /// `AttachmentPoint` setter wrote into the root's one-byte `Shape.State`.
@@ -2026,6 +2032,60 @@ impl StoredScene {
         Some((position, position))
     }
 
+    /// The keyframed motion the addressed part carries right now (Q470's
+    /// `llSetKeyframedMotion`). The pin holds it on `SceneObjectPart
+    /// .KeyframeMotion` (`SceneObjectPart.cs` 434-437, a plain auto-property):
+    /// the field the region store persists as a KFM1 blob and the viewer cache
+    /// refuses to cache a group with (`compressed_update.rs` 92's
+    /// `root.keyframe.is_none()`). A runtime part reports its live motion; an
+    /// admitted part reports the motion its own script wrote
+    /// (`runtime.keyframe`), over the stored blob the region load read. The
+    /// posed overlay is not consulted: a keyframe motion is not a viewer edit,
+    /// so no `apply_change` writes one. A hidden part is absent, as every
+    /// live-state read is.
+    pub(crate) fn part_keyframe(&self, local_id: u32) -> Option<KeyframeMotion> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return prim.part.keyframe.clone();
+            }
+            if let Some(motion) = runtime.keyframe.get(&local_id) {
+                return motion.clone();
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        entry.snapshot.keyframe.clone()
+    }
+
+    /// One part's keyframed motion, as `llSetKeyframedMotion` leaves it
+    /// (Q470). The pin assigns `SceneObjectPart.KeyframeMotion` and marks no
+    /// group changed, so this stamps nothing either and the write reaches a
+    /// backup with the next edit that does dirty the root, as in C#. A runtime
+    /// part takes the motion on its live part; an admitted part takes it on the
+    /// runtime overlay [`Self::part_keyframe`] reads back, the admitted group
+    /// staying immutable. A hidden or unknown part changes nothing and answers
+    /// false, the pin's null host.
+    pub(crate) fn set_keyframe(&self, local_id: u32, motion: Option<KeyframeMotion>) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let stored = self.by_local_id.contains_key(&local_id);
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part.keyframe = motion;
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        runtime.keyframe.insert(local_id, motion);
+        true
+    }
+
     /// The part a scene call reads render materials and overrides from
     /// (Q505): the live runtime part, the posed overlay over the admitted
     /// snapshot, or the snapshot — the resolution [`Self::part_scale`] runs for
@@ -2307,6 +2367,7 @@ impl StoredScene {
             };
             runtime.text.remove(id);
             runtime.sale.remove(id);
+            runtime.keyframe.remove(id);
             runtime.selected.remove(id);
             runtime.posed.remove(id);
             overrides.forget(*id);
@@ -2360,6 +2421,7 @@ impl StoredScene {
         };
         runtime.text.remove(&id);
         runtime.sale.remove(&id);
+        runtime.keyframe.remove(&id);
         runtime.selected.remove(&id);
         runtime.posed.remove(&id);
         self.actor_overrides().forget(id);
@@ -3829,6 +3891,7 @@ impl StoredScene {
                     runtime.link_meta.remove(id);
                     runtime.text.remove(id);
                     runtime.sale.remove(id);
+                    runtime.keyframe.remove(id);
                     runtime.selected.remove(id);
                     runtime.posed.remove(id);
                     runtime.link_of.remove(id);
