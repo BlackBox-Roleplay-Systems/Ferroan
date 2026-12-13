@@ -18,6 +18,14 @@
 // `register_scene(L, "ossl")` after `register_ossl`, whose placeholder the
 // entry replaces before any script runs. Q531's id block is 53100-53199.
 //
+// The marker's `gate=handler` key records that for the scan: the generated
+// master-switch denial Q530 runs in front of every `ossl` scene arm would
+// turn this row's denial into the pin's kill shape, and the pin's body
+// answers the empty string instead — the handler runs the master-switch and
+// threat tests itself and answers both denial shapes, so the generator must
+// let the call reach it (the recording's `disabled-type` and `engine-`
+// sections carry the two).
+//
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and
 // register_scene site in executor.cpp, where FerroanSceneArgs, scene_invoke
@@ -26,7 +34,7 @@
 // below, so no shared file lists this binding, and a scene binding's row
 // edits no shared Rust file at all: the answer is the frame's handler.
 
-// ferroan-binding id=53100 name=GET_PHYSICS_ENGINE_TYPE args= result=text lsl=osGetPhysicsEngineType cfn=os_get_physics_engine_type tables=ossl scene=read
+// ferroan-binding id=53100 name=GET_PHYSICS_ENGINE_TYPE args= result=text lsl=osGetPhysicsEngineType cfn=os_get_physics_engine_type tables=ossl scene=read gate=handler
 
 int os_get_physics_engine_type(lua_State *L) {
     FerroanSceneArgs args{};

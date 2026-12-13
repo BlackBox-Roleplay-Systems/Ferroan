@@ -476,12 +476,8 @@ pub fn bulk_update_element(agent: Uuid, transaction: Uuid, copy: &GiveCopy) -> S
 /// the creator id text, which leaves the zero uuid when the text does not
 /// parse. The inventory client keeps the same text the service stored.
 ///
-/// `crate::omv_uuid` is that `TryParse` — the OpenMetaverse parser the frame
-/// ports route their string ids through (spaces trimmed from either end, the
-/// hyphenated and the 32-digit form, and the 32-or-36 length gate that
-/// refuses the wrapped forms `Uuid::parse_str` alone takes), and it is used
-/// rather than `Uuid::parse_str` because the two do not accept the same
-/// strings. The
+/// `objects::omv_uuid` is that `TryParse`, and it is used rather than
+/// `Uuid::parse_str` because the two do not accept the same strings. The
 /// pinned `OpenMetaverse.Types` was probed over 22 candidate texts: it takes
 /// the hyphenated and the 32-digit form, in either case, with spaces trimmed
 /// from either end, and refuses braces, a `urn:uuid:` prefix, a tab, a
@@ -492,7 +488,7 @@ pub fn bulk_update_element(agent: Uuid, transaction: Uuid, copy: &GiveCopy) -> S
 /// 423 reads the `CreatorId` field), so the difference is reachable and lands
 /// in the element's `CreatorID` field and in the CRC over it.
 fn creator_uuid(creator_id: &str) -> Uuid {
-    crate::omv_uuid(creator_id)
+    crate::objects::omv_uuid(creator_id)
 }
 
 /// `LLSDxmlEncode2.AddElem(string, UUID, osUTF8)`: a nil id writes an empty

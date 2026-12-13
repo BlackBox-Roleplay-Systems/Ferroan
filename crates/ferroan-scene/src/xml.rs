@@ -549,7 +549,6 @@ fn write_inertia(out: &mut Out, inertia: &PhysicsInertia) {
 /// `PhysicsInertiaData.ToXml2`, which `SQLiteSimulationData` writes to the
 /// column (or `String.Empty` for a null override — a cleared override never
 /// comes through here, the column writer spells that empty).
-#[cfg(test)]
 pub(crate) fn inertia_cell(inertia: &PhysicsInertia) -> String {
     let mut out = Out {
         s: String::new(),
