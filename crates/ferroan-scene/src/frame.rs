@@ -8835,8 +8835,9 @@ impl Scene {
     /// records, when the part's sit target is set and free. The pin calls it
     /// twice per sit (3528 and 3922); the second finds the target taken and
     /// writes nothing more. The group's sitter list (`m_sittingAvatars`) has
-    /// no stored stand-in of its own: [`Self::sitters_of_group`] walks the
-    /// presences for the viewer's seat, and an NPC's sit does not ride it yet.
+    /// no stored stand-in of its own: a group's departure stands up what the
+    /// two presence walks report — [`Self::sitters_of_group`] for the viewer's
+    /// seat and [`Self::npc_sitters_of_group`] for the NPC door's.
     fn add_sitting_avatar(&mut self, facts: &SitFacts, agent: Uuid) {
         if facts.sit_target_set && self.seat_free(facts.uuid) {
             self.sit_claims.insert(facts.uuid, agent);
@@ -9105,7 +9106,12 @@ impl Scene {
     }
 
     /// `StandUp` (`ScenePresence.cs` 3334–3436): the stand the module's `Stand`
-    /// runs and the one a request to sit elsewhere runs first (3597).
+    /// runs, the one a request to sit elsewhere runs first (3597), and the one
+    /// a group's departure runs for an NPC seated on it — `DeleteGroupFromScene`
+    /// stands while every part is still in the scene (`SceneObjectGroup.cs`
+    /// 3029–3032), and a stand run after the group left would hit the
+    /// vanished-part arm below, which clears the seat without a pose or a
+    /// block.
     ///
     /// The pin's `addPhys` parameter (3334) reaches
     /// `AddToPhysicalScene(false)` (3417–3418), which gives a presence with no
@@ -15209,8 +15215,17 @@ impl Scene {
                     .map(|(_, root_part)| root_part.uuid);
                 let claims = self.claims_of_group(root);
                 let sitters = self.sitters_of_group(root);
+                // The NPC sitters stand before the group leaves, on the pin's
+                // own order — C# enqueues the copy before
+                // `DeleteGroupFromScene` stands the sitters up — and through
+                // the whole stand while the parts are still live, as
+                // `delete_without_trash`'s comment records.
+                let npc_sitters = self.npc_sitters_of_group(root);
+                for agent in &npc_sitters {
+                    self.stand_up_presence(*agent);
+                }
                 if self.objects.remove_group(root) {
-                    // The sitters stand up with the group, as
+                    // The viewer sitters stand up with the group, as
                     // `DeleteGroupFromScene` forcibly stands every avatar
                     // sitting on it (`SceneObjectGroup.cs` 3014-3032) — every
                     // one of them, sit-targeted or not, so this reads the
@@ -15314,6 +15329,12 @@ impl Scene {
     /// engine-branch sitter's presence stays on `object_seat` holding a seat
     /// reference to a part that has left, and its viewer keeps the seated block
     /// whose parent names the dead part.
+    ///
+    /// This walk reads the viewer pipeline's seat field, `avatar.seat`. The NPC
+    /// door writes the body's own seat instead, so its sitters are
+    /// [`Self::npc_sitters_of_group`]'s; both removal call sites stand up what
+    /// the two walks report, the pin standing every presence whose parent is one
+    /// of the group's parts on either pipeline.
     fn sitters_of_group(&self, root: u32) -> Vec<(Uuid, Uuid)> {
         self.presences
             .iter()
@@ -15321,6 +15342,33 @@ impl Scene {
             .filter_map(|(agent, avatar)| {
                 let part = avatar.seat.as_ref()?.part;
                 (self.objects.root_of_uuid(part) == Some(root)).then_some((*agent, part))
+            })
+            .collect()
+    }
+
+    /// Every NPC presence seated on a part of the group `root` — the companion
+    /// walk to [`Self::sitters_of_group`] for the NPC door, which writes the
+    /// body's own seat ([`Body::set_sit`], `ParentPart`/`ParentID` of the pin)
+    /// and never the viewer's `avatar.seat`. The pin's `DeleteGroupFromScene`
+    /// stands every presence a part of the group holds — `!IsChildAgent &&
+    /// ParentID == part.LocalId && ParentUUID.IsZero()`
+    /// (`SceneObjectGroup.cs` 3029–3032, the condition at 3031) — and the
+    /// presence's own `ParentID` is written on both pipelines' sits (3750,
+    /// 3924), so the walk reads the presence's seat the way the pin reads its
+    /// parent: a seat whose group resolves to `root` through
+    /// [`StoredScene::root_of_uuid`], the read both other walks use. A ground
+    /// sit has no part to name and the pin's filter passes it over with
+    /// `ParentID == 0`; the child-agent term has the same reading here as in
+    /// [`Self::sitters_of_group`], and `ParentUUID.IsZero()` — the pin's
+    /// pending-sit transfer for a child agent re-seating at a teleport
+    /// destination — has no counterpart, Ferroan holding no such transfer.
+    fn npc_sitters_of_group(&self, root: u32) -> Vec<Uuid> {
+        self.presences
+            .iter()
+            .filter(|(_, avatar)| !avatar.body.child_agent())
+            .filter_map(|(agent, avatar)| {
+                let part = avatar.body.sitting_on()?.part;
+                (self.objects.root_of_uuid(part) == Some(root)).then_some(*agent)
             })
             .collect()
     }
@@ -15376,10 +15424,25 @@ impl Scene {
         let uuid = root_part.uuid;
         let claims = self.claims_of_group(root);
         let sitters = self.sitters_of_group(root);
+        // The NPC sitters stand first, and before the group leaves: the pin's
+        // `DeleteGroupFromScene` runs `StandUp()` while every part is still in
+        // the scene (`SceneObjectGroup.cs` 3029-3032), and the stand's pose,
+        // occupancy release and corrected block all read the part the seat
+        // names (`ScenePresence.cs` 3339-3428). A stand after `remove_group`
+        // would hit the vanished-part arm instead, which clears the seat
+        // without a pose or a block. The NPC door writes the body's own seat,
+        // which [`Self::sitters_of_group`] does not read, so this is its
+        // companion walk; a seated presence proves the group is live, so the
+        // removal below cannot refuse a stand already run, and the claim
+        // retain leaves with the parts either way.
+        let npc_sitters = self.npc_sitters_of_group(root);
+        for agent in &npc_sitters {
+            self.stand_up_presence(*agent);
+        }
         if !self.objects.remove_group(root) {
             return;
         }
-        // The sitters stand up with the group, as `DeleteGroupFromScene`
+        // The viewer sitters stand up with the group, as `DeleteGroupFromScene`
         // forcibly stands every avatar sitting on it
         // (`SceneObjectGroup.cs` 3014-3032) — every one of them,
         // sit-targeted or not, so this reads the presences' own seats and not
@@ -27509,6 +27572,19 @@ mod tests {
         done.blocking_wait().unwrap()
     }
 
+    /// The full avatar blocks a feed carries for one agent, in order — the
+    /// broadcasts `SendAvatarDataToAllAgents` (`ScenePresence.cs`
+    /// 4455–4472) ends the sit and the stand with, read off a viewer's feed.
+    fn avatar_blocks(feed: &Arc<ViewerFeed>, agent: Uuid) -> Vec<AvatarFull> {
+        feed.take_avatar_packets(usize::MAX)
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) if full.agent == agent => Some(full.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The sit fields a test sets on a seat. `blank_part` gives a part no row
     /// wrote a zero stand offset, shape type `prim` (0), no scripted-sit flag
     /// and a solo linkset, and [`Seat::new`] leaves those alone. `stand_offset`
@@ -28607,6 +28683,378 @@ mod tests {
         );
         let avatar = scene.presences.get(&npc).expect("the presence");
         assert!(avatar.body.sitting_on().is_none(), "the seat cleared");
+    }
+
+    /// The group deleted under a seated NPC: `DeleteGroupFromScene`
+    /// (`SceneObjectGroup.cs` 3014–3052) stands every presence a part of the
+    /// group holds — `!IsChildAgent && ParentID == part.LocalId &&
+    /// ParentUUID.IsZero()` (3031) — and the stand it runs is the whole
+    /// `StandUp` (`ScenePresence.cs` 3334–3436): the pose recomputed from the
+    /// seat (3361–3414), the occupancy released (3423) and the corrected block
+    /// sent (3426) with `ParentID` and `ParentPart` already cleared
+    /// (3358–3359). The NPC door writes the body's own seat and the viewer's
+    /// `avatar.seat` never, so the removal stand-up used to walk the viewer
+    /// field alone: the claim left with `sit_claims.retain`, `body.sit`
+    /// stayed, the tick skipped the seated presence (`step_physics`' guard,
+    /// `motion.rs` 1183) and the NPC's block kept naming the dead group as
+    /// its parent (`full_of`' seated read). The stand must run before
+    /// `remove_group`: after it, `sit_facts` answers nothing and the
+    /// vanished-part arm clears the seat without a pose or a block — which is
+    /// what the standing block below separates.
+    #[test]
+    fn a_group_deleted_under_a_seated_npc_stands_it_up() {
+        let seat_uuid = Uuid::from_u128(0x6290_00DE);
+        let viewer = Uuid::from_u128(7309);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [100.0, 100.0, 20.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.5, 0.25, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 2.0;
+        // The derez agent owns the prim, as `CanDeleteObject` reads the owner
+        // (`PermissionsModule.cs` 1256-1292).
+        part.owner_id = viewer;
+        part.last_owner_id = viewer;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        // The NPC is created before the viewer opens, so the arrival's
+        // announcement has no recipient and the feed below carries only the
+        // sit's and the stand's blocks.
+        let npc = create_npc(
+            &mut scene,
+            npc_input(
+                Some(Uuid::from_u128(62948)),
+                "Sitter",
+                "Npc",
+                [100.5, 100.0, 21.0],
+            ),
+        )
+        .expect("the npc");
+        let feed = open_stored_viewer(&mut scene, viewer);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent: viewer,
+                pose: pose_at([100.0, 100.0, 20.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let root_local = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        // The arrival's packets are not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        assert!(npc_sit(&mut scene, npc, seat_uuid));
+        // The premise: the NPC holds the seat, the claim names it, and the
+        // viewer's block carries the seat group as its parent.
+        let seated = scene.presences.get(&npc).expect("the presence");
+        assert_eq!(seated.body.sitting_on().expect("the seat").part, seat_uuid);
+        assert_eq!(scene.sit_claims.get(&seat_uuid), Some(&npc));
+        let sit_block = avatar_blocks(&feed, npc)
+            .into_iter()
+            .next()
+            .expect("the sit's block");
+        assert_eq!(
+            sit_block.parent, root_local,
+            "the seated block names the group that is about to leave"
+        );
+
+        // A plain delete — the trash setting off, as the no-trash path needs —
+        // rides `delete_without_trash`.
+        scene.use_trash_on_delete = false;
+        apply(
+            Inbound::DeRezDelete {
+                agent: viewer,
+                destination_id: Uuid::nil(),
+                local_ids: vec![root_local],
+            },
+            &mut scene,
+        );
+        assert!(scene.objects.view(root_local).is_none(), "the group left");
+        // The NPC stands with it: the seat, the sitting flags and the claim
+        // are gone, and the pose is the stand `StandUp` computes from the
+        // seat — the group's absolute position plus the local offset, plus
+        // the zero-`StandOffset` adjustment <0.65, 0, 1.05 * 0.5 + 0.1>
+        // turned by the yaw of the stand rotation, the identity here
+        // (3361–3414), the same figures
+        // `the_stand_clears_the_seat_and_sends_the_standing_block` reads off
+        // the module's own stand.
+        let avatar = scene.presences.get(&npc).expect("the presence");
+        assert!(avatar.body.sitting_on().is_none(), "the seat cleared");
+        assert!(!avatar.body.is_sitting(), "and the sitting flags with it");
+        assert!(
+            !scene.sit_claims.contains_key(&seat_uuid),
+            "3423: the occupancy went with the stand, before the group left"
+        );
+        close3(
+            "the standing pose",
+            avatar.pose.position,
+            [101.15, 100.25, 21.975],
+        );
+        assert_eq!(
+            avatar.body.animator().current(),
+            crate::animation::Movement::Stand
+        );
+        // The corrected block: the stand `StandUp` ends with
+        // `SendAvatarDataToAllAgents` (3426) sends with `ParentID` cleared
+        // (3358–3359) and the standing pose. A stand run after
+        // `remove_group` reaches the vanished-part arm, which clears the
+        // seat without a block, and this is the line it fails.
+        let stand_block = avatar_blocks(&feed, npc)
+            .into_iter()
+            .next()
+            .expect("the stand's block");
+        assert_eq!(stand_block.parent, 0, "the stand releases the parent");
+        close3(
+            "the standing block",
+            stand_block.position,
+            [101.15, 100.25, 21.975],
+        );
+    }
+
+    /// The same stand on the job path: a Take without a copy removes the
+    /// group in `enqueue_derez_copies`' deletion loop, after the copy job is
+    /// sent — C# enqueues before `DeleteGroupFromScene` — and the NPC seated
+    /// on it stands with it there too, before the parts leave. The viewer's
+    /// own take of a seated part is
+    /// `a_take_of_a_seated_part_evicts_its_sit_claim`; that sitter writes
+    /// `avatar.seat`, the NPC door the body's own seat, and only the
+    /// companion walk reads the second.
+    #[test]
+    fn a_group_taken_under_a_seated_npc_stands_it_up() {
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+        let seat_uuid = Uuid::from_u128(0x6290_00DF);
+        let viewer = Uuid::from_u128(7310);
+        let mut part = crate::xml::blank_part();
+        part.uuid = seat_uuid;
+        part.group_position = [100.0, 100.0, 20.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.5, 0.25, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 2.0;
+        part.owner_id = viewer;
+        part.last_owner_id = viewer;
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let npc = create_npc(
+            &mut scene,
+            npc_input(
+                Some(Uuid::from_u128(62949)),
+                "Sitter",
+                "Npc",
+                [100.5, 100.0, 21.0],
+            ),
+        )
+        .expect("the npc");
+        let feed = open_stored_viewer(&mut scene, viewer);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent: viewer,
+                pose: pose_at([100.0, 100.0, 20.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let root_local = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        assert!(npc_sit(&mut scene, npc, seat_uuid));
+        let seated = scene.presences.get(&npc).expect("the presence");
+        assert_eq!(seated.body.sitting_on().expect("the seat").part, seat_uuid);
+        assert_eq!(scene.sit_claims.get(&seat_uuid), Some(&npc));
+        let sit_block = avatar_blocks(&feed, npc)
+            .into_iter()
+            .next()
+            .expect("the sit's block");
+        assert_eq!(
+            sit_block.parent, root_local,
+            "the seated block names the group that is about to leave"
+        );
+
+        // A Take without a copy joins the queue and deletes the group in the
+        // send's deletion loop.
+        apply(
+            Inbound::DeRezTake {
+                agent: viewer,
+                take_copy: false,
+                destination_id: Uuid::nil(),
+                local_ids: vec![root_local],
+            },
+            &mut scene,
+        );
+        assert!(scene.objects.view(root_local).is_none(), "the group left");
+        let avatar = scene.presences.get(&npc).expect("the presence");
+        assert!(avatar.body.sitting_on().is_none(), "the seat cleared");
+        assert!(!avatar.body.is_sitting(), "and the sitting flags with it");
+        assert!(
+            !scene.sit_claims.contains_key(&seat_uuid),
+            "3423: the occupancy went with the stand, before the group left"
+        );
+        close3(
+            "the standing pose",
+            avatar.pose.position,
+            [101.15, 100.25, 21.975],
+        );
+        let stand_block = avatar_blocks(&feed, npc)
+            .into_iter()
+            .next()
+            .expect("the stand's block");
+        assert_eq!(stand_block.parent, 0, "the stand releases the parent");
+        close3(
+            "the standing block",
+            stand_block.position,
+            [101.15, 100.25, 21.975],
+        );
+    }
+
+    /// The group term of the companion walk: the pin stands the presences a
+    /// part of the group being deleted holds (`SceneObjectGroup.cs` 3031,
+    /// `ParentID == part.LocalId`), so a deletion leaves an NPC seated on a
+    /// group that stays. A walk without the group term would stand every
+    /// seated NPC in the region, and this is the test that reddens: the seat,
+    /// the pose and the claim of the untouched group, and no stand block for
+    /// the NPC the deletion does not touch.
+    #[test]
+    fn deleting_one_group_leaves_an_npc_seated_on_another() {
+        let seat_uuid = Uuid::from_u128(0x6290_00E0);
+        let other_uuid = Uuid::from_u128(0x6290_00E2);
+        let viewer = Uuid::from_u128(7311);
+        let group_part_at = |uuid: Uuid, x: f32| {
+            let mut part = crate::xml::blank_part();
+            part.uuid = uuid;
+            part.group_position = [x, 100.0, 20.0];
+            part.shape.pcode = 9;
+            part.shape.scale = [1.0, 1.0, 1.0];
+            part.sit_target_position = [0.5, 0.25, 1.0];
+            part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+            part.sit_target_active = true;
+            part.sit_active_range = 2.0;
+            part.owner_id = viewer;
+            part.last_owner_id = viewer;
+            part
+        };
+        let groups = vec![
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![group_part_at(seat_uuid, 100.0)],
+            },
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![group_part_at(other_uuid, 110.0)],
+            },
+        ];
+        let mut scene = object_scene(groups, crate::culling::settings(false, false, 5000.0, 32.0));
+        let npc = create_npc(
+            &mut scene,
+            npc_input(
+                Some(Uuid::from_u128(62952)),
+                "Sitter",
+                "Npc",
+                [100.5, 100.0, 21.0],
+            ),
+        )
+        .expect("the npc");
+        let feed = open_stored_viewer(&mut scene, viewer);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent: viewer,
+                pose: pose_at([100.0, 100.0, 20.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let seat_root = scene.objects.root_of_uuid(seat_uuid).unwrap();
+        let other_root = scene.objects.root_of_uuid(other_uuid).unwrap();
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        assert!(npc_sit(&mut scene, npc, seat_uuid));
+        let before = scene
+            .presences
+            .get(&npc)
+            .expect("the presence")
+            .pose
+            .position;
+        let _ = avatar_blocks(&feed, npc);
+
+        // A plain delete of the OTHER group: the trash setting off, as the
+        // no-trash path needs.
+        scene.use_trash_on_delete = false;
+        apply(
+            Inbound::DeRezDelete {
+                agent: viewer,
+                destination_id: Uuid::nil(),
+                local_ids: vec![other_root],
+            },
+            &mut scene,
+        );
+        assert!(
+            scene.objects.view(other_root).is_none(),
+            "the other group left"
+        );
+        assert!(
+            scene.objects.view(seat_root).is_some(),
+            "the seat's group stayed"
+        );
+        let avatar = scene.presences.get(&npc).expect("the presence");
+        assert_eq!(
+            avatar.body.sitting_on().expect("the seat").part,
+            seat_uuid,
+            "the NPC stays seated on its group"
+        );
+        close3("the pose is untouched", avatar.pose.position, before);
+        assert_eq!(
+            scene.sit_claims.get(&seat_uuid),
+            Some(&npc),
+            "the claim of the untouched group stays"
+        );
+        assert!(
+            avatar_blocks(&feed, npc).is_empty(),
+            "the deletion broadcast nothing for the NPC it does not touch"
+        );
     }
 
     /// `ScenePresence.cs` 3586–3588's half of the already-seated branch, and
