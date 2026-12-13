@@ -48,3 +48,4 @@ pub mod status;
 pub mod take_drive;
 pub mod viewer_bakes;
 pub mod xmlrpc;
+pub mod xmlrpc_door;
