@@ -95,17 +95,18 @@ use ferroan_diag::{
 };
 use ferroan_protocol::msgs::{
     AgentAnimation, AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest, AgentPause,
-    AgentResume, AgentSetAppearance, AgentThrottle, AgentUpdate, AgentWearablesRequest,
-    ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject, DisableSimulator,
-    EconomyDataRequest, EstateOwnerMessage, ImprovedInstantMessage, KickUser, LayerData,
-    LogoutReply, LogoutRequest, MapBlockRequest, MoneyBalanceRequest, MultipleObjectUpdate,
-    ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect,
-    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial,
-    ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
-    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelSetOtherCleanTime,
-    RegionHandshakeReply, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
-    RezObject, SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest,
-    UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack, start_ping_check,
+    AgentRequestSit, AgentResume, AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate,
+    AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject,
+    DisableSimulator, EconomyDataRequest, EstateOwnerMessage, ImprovedInstantMessage, KickUser,
+    LayerData, LogoutReply, LogoutRequest, MapBlockRequest, MoneyBalanceRequest,
+    MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription,
+    ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
+    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
+    PacketAck, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, StartPingCheck,
+    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
+    packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -494,6 +495,14 @@ pub enum SceneCall {
     /// full id. The frame answers with the root part's pay price, or
     /// nothing. One post, no answer.
     RequestPayPrice { object_id: Uuid },
+    /// `AgentRequestSit` (Q198a): the viewer asks to sit on the part `target`
+    /// at `offset`. The frame runs the sit pipeline and answers with the
+    /// `AvatarSitResponse` on the viewer's feed. One post, no answer.
+    SitRequest { target: Uuid, offset: [f32; 3] },
+    /// `AgentSit` (Q198a): the viewer confirms the sit. `SendSitResponse`
+    /// already seated the avatar inline, so this is the child and
+    /// already-seated guards and nothing else. One post, no answer.
+    AgentSit,
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
     /// `AgentDataUpdateRequest`. The frame answers with the agent's active
@@ -1420,6 +1429,9 @@ impl State {
                         },
                     })?
                 }
+                // `SendSitResponse` writes the reply on the task throttle
+                // (3498-3512); the template declares it trusted and zero-coded.
+                AvatarPacket::SitResponse(packet) => encode_payload(packet)?,
                 // `SendBlueBoxMessage`'s packet is hand-built, and its header
                 // sets the reliable flag only — "not doing spec zeroencode on
                 // this" (`LLClientView.cs` 1160–1165) — so the template's
@@ -2419,6 +2431,23 @@ impl State {
             if let Ok(update) = packet.decode::<SetAlwaysRun>() {
                 self.forward_always_run(expect, update.agent_data.always_run);
             }
+        } else if packet.id == AgentRequestSit::ID {
+            // `LLClientView.HandleAgentRequestSit` (9477-9491) reads the target
+            // and the offset; the agent id is the circuit's own.
+            if let Ok(request) = packet.decode::<AgentRequestSit>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::SitRequest {
+                        target: request.target_object.target_id,
+                        offset: request.target_object.offset.to_array(),
+                    },
+                );
+            }
+        } else if packet.id == AgentSit::ID {
+            // `LLClientView.HandleAgentSit` (9493-9506) reads only the agent id,
+            // which the authenticated context already holds, so the unencoded
+            // body needs no decode.
+            self.post_scene(expect.agent_id, SceneCall::AgentSit);
         } else if packet.id == RequestObjectPropertiesFamily::ID {
             if let Ok(request) = packet.decode::<RequestObjectPropertiesFamily>() {
                 self.post_scene(
@@ -5721,6 +5750,8 @@ mod tests {
                 | SceneCall::EconomyDataRequest
                 | SceneCall::MoneyBalance { .. }
                 | SceneCall::RequestPayPrice { .. }
+                | SceneCall::SitRequest { .. }
+                | SceneCall::AgentSit
                 | SceneCall::ObjectDuplicate { .. }
                 | SceneCall::SetRegionInfo(_) => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
