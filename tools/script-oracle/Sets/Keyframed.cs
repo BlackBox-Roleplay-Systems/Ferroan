@@ -37,7 +37,7 @@
 //   a non-root part the pin's null-host Void and sets no motion, so its script
 //   runs on too and this section replays like the others; the line it does not
 //   produce is the shout, and SceneAnswer is Value and Failed alone (scene.rs
-//   257-262), Failed stopping the script (executor.rs 4090-4093), so no
+//   257-262), Failed stopping the script (executor.rs 4128-4131), so no
 //   scene-call answer can carry it yet (docs/found/Q470.md).
 //
 // A case is `case <name>`, then the script's SHA-256, then its `said` lines,

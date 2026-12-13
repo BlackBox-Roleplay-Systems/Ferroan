@@ -955,7 +955,7 @@ fn keyframed_command_call(frame: &TerrainFrame, local: u32, command: i32) -> Sce
 }
 
 /// Move the root through the production edit path — the `apply_change` the
-/// frame's own prim-edit handler runs (frame.rs 8715, `ClientChangeObject`
+/// frame's own prim-edit handler runs (frame.rs 9465, `ClientChangeObject`
 /// after its per-viewer decisions) — so the anchor a `STOP` re-reads is a pose
 /// the stored scene really holds and not one the test typed into it. The kind
 /// is `ObjectChangeType.Position | Rotation` (0x01 | 0x02, the two consts are

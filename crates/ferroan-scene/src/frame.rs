@@ -10033,7 +10033,7 @@ impl Scene {
     /// its group's root shouts "Must be used in the root object!" on
     /// DEBUG_CHANNEL and returns (2684-2688); the scene bridge's one refusal
     /// answer stops the script (`SceneAnswer::Failed` becomes `SCENE_THROW`,
-    /// executor.rs 4090-4093) where the pin's shout runs on, so this answers
+    /// executor.rs 4128-4131) where the pin's shout runs on, so this answers
     /// what the call leaves on the part — no motion — and `docs/found/Q470.md`
     /// records the missing shout. Both lists empty stops the motion and clears
     /// it (2692-2699). A `KFM_COMMAND` pair acts on the motion already on the
