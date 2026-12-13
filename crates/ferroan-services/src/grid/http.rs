@@ -26,7 +26,9 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Server.Handlers/Grid/GridServerPostHandler.cs (dispatcher
 //     58–139, register 141, deregister 207, get_neighbours 224,
-//     get_region_by_uuid 261, get_region_by_position 290)
+//     get_region_by_uuid 261, get_region_by_position 290,
+//     get_region_by_name 323, get_localregion_by_name 347,
+//     get_regions_by_name 371)
 //   Source/OpenSim.Framework.Servers.HttpServer/BaseStreamHandler.cs (auth 59–69)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a (Pin10)
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
@@ -36,13 +38,16 @@
 //!
 //! The handler answers 200 `application/xml` for every method, including the
 //! failures: `register` and `deregister` answer the indented `Result` document
-//! through `Util.DocToBytes`, and the three `get_*` methods answer the compact
+//! through `Util.DocToBytes`, and the six `get_*` methods answer the compact
 //! `BuildXmlResponse` document. A body over [`ferroan_http::MAX_QUERY_BYTES`]
 //! is 413 and reports `http.query-bytes`; the pin reads any size, so the bound
-//! is Ferroan's (docs/LIMITS.md). A request that carries `X-SecondLife-Shard`
-//! is 403 `text/plain` with an empty body before the body is read, unless
-//! `AllowllHTTPRequestIn` is true — the pin's `DisallowLlHttpRequest`
-//! authenticator, which `ServiceAuth.Create` adds to every service handler.
+//! is Ferroan's (docs/LIMITS.md). The `NAME` and `MAX` fields of the three
+//! name lookups are bounded there too, by `grid.name-bytes` and
+//! `grid.search-max`, both charged in `service.rs` rather than here. A request
+//! that carries `X-SecondLife-Shard` is 403 `text/plain` with an empty body
+//! before the body is read, unless `AllowllHTTPRequestIn` is true — the pin's
+//! `DisallowLlHttpRequest` authenticator, which `ServiceAuth.Create` adds to
+//! every service handler.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -62,7 +67,7 @@ use crate::regions::RegionStore;
 
 use super::service::{GridClock, GridService, RegisterOutcome, SystemClock};
 use super::wire::{
-    FAILURE_XML, GridRegion, SUCCESS_XML, failure_xml, neighbours_document, region_document,
+    FAILURE_XML, GridRegion, SUCCESS_XML, failure_xml, region_document, regions_document,
     try_parse_i32,
 };
 
@@ -147,7 +152,7 @@ async fn post_grid(State(inner): State<Arc<Inner>>, headers: HeaderMap, body: Bo
 }
 
 /// The dispatcher (`GridServerPostHandler.cs` 73–136): the `METHOD` field
-/// selects one of the five handlers this build serves, and anything else —
+/// selects one of the eight handlers this build serves, and anything else —
 /// an absent method, an unknown one, a parse failure, or a handler error —
 /// answers the bare failure document.
 pub async fn dispatch<D: RegionStore + ?Sized, C: GridClock>(
@@ -173,6 +178,15 @@ pub async fn response_for<D: RegionStore + ?Sized, C: GridClock>(
         "get_neighbours" => get_neighbours(service, fields).await,
         "get_region_by_uuid" => get_region_by_uuid(service, fields).await,
         "get_region_by_position" => get_region_by_position(service, fields).await,
+        // The pin's case labels are `get_region_by_name`,
+        // `get_localregion_by_name` and `get_regions_by_name`
+        // (GridServerPostHandler.cs 95–102). The middle one has no separator
+        // between `local` and `region`; that spelling is the wire's. Its
+        // handler (347–369) is `GetRegionByName` (323–345) with a different
+        // service call and nothing else, so both arms reach one function.
+        "get_region_by_name" => region_by_name(service, fields, false).await,
+        "get_localregion_by_name" => region_by_name(service, fields, true).await,
+        "get_regions_by_name" => get_regions_by_name(service, fields).await,
         _ => {
             tracing::debug!("grid handler: unknown method request {method}");
             FAILURE_XML.to_vec()
@@ -241,7 +255,7 @@ async fn get_neighbours<D: RegionStore + ?Sized, C: GridClock>(
         .and_then(|text| parse_uuid(&text))
         .unwrap_or_else(Uuid::nil);
     match service.get_neighbours(scope, region_id).await {
-        Ok(regions) => document(neighbours_document(&regions), "get_neighbours"),
+        Ok(regions) => document(regions_document(&regions), "get_neighbours"),
         Err(error) => {
             tracing::debug!("grid handler: get_neighbours failed: {error}");
             FAILURE_XML.to_vec()
@@ -283,6 +297,72 @@ async fn get_region_by_position<D: RegionStore + ?Sized, C: GridClock>(
         Ok(region) => document(region_document(region.as_ref()), "get_region_by_position"),
         Err(error) => {
             tracing::debug!("grid handler: get_region_by_position failed: {error}");
+            FAILURE_XML.to_vec()
+        }
+    }
+}
+
+/// `GetRegionByName` (`GridServerPostHandler.cs` 323–345) and
+/// `GetLocalRegionByName` (347–369): the same handler over two service calls,
+/// with `local` choosing between them. An absent `NAME` leaves the pin's
+/// `rinfo` null, so the answer is the `result = "null"` document rather than
+/// the bare failure (336–340).
+///
+/// The pin's two reads here are type tests, not `ToString()`: `scpo is not
+/// string` and `nameo is string` (326 and 330). A repeated key therefore fails
+/// both, and [`field_str`] keeps that: [`field_text`] would read a `List` as
+/// its type name and hand that to the service as a region name. The `SCOPEID`
+/// read needs no such test, because a type name does not parse as a UUID and
+/// the zero the pin keeps is what [`scope_id`] answers anyway.
+async fn region_by_name<D: RegionStore + ?Sized, C: GridClock>(
+    service: &GridService<D, C>,
+    fields: &FieldMap,
+    local: bool,
+) -> Vec<u8> {
+    let scope = scope_id(fields);
+    let what = if local {
+        "get_localregion_by_name"
+    } else {
+        "get_region_by_name"
+    };
+    let Some(name) = field_str(fields, "NAME") else {
+        return document(region_document(None), what);
+    };
+    let found = if local {
+        service.get_local_region_by_name(scope, name).await
+    } else {
+        service.get_region_by_name(scope, name).await
+    };
+    match found {
+        Ok(region) => document(region_document(region.as_ref()), what),
+        Err(error) => {
+            tracing::debug!("grid handler: {what} failed: {error}");
+            FAILURE_XML.to_vec()
+        }
+    }
+}
+
+/// `GetRegionsByName` (`GridServerPostHandler.cs` 371–412).
+///
+/// This handler reads with `ContainsKey` and `ToString()`, not the type test
+/// the two above use, so a repeated `NAME` reaches the service as the list's
+/// type name and an absent one as the empty string (379–382). `MAX` keeps its
+/// declared zero when the key is absent or its text does not parse (384–387),
+/// and `get_regions_by_name` answers `result = "null"` for an empty list
+/// (394–396) exactly as `get_neighbours` does.
+async fn get_regions_by_name<D: RegionStore + ?Sized, C: GridClock>(
+    service: &GridService<D, C>,
+    fields: &FieldMap,
+) -> Vec<u8> {
+    let scope = scope_id(fields);
+    let name = field_text(fields, "NAME").unwrap_or_default();
+    let max = field_text(fields, "MAX")
+        .map(|text| try_parse_i32(&text))
+        .unwrap_or(0);
+    match service.get_regions_by_name(scope, &name, max).await {
+        Ok(regions) => document(regions_document(&regions), "get_regions_by_name"),
+        Err(error) => {
+            tracing::debug!("grid handler: get_regions_by_name failed: {error}");
             FAILURE_XML.to_vec()
         }
     }
@@ -340,6 +420,17 @@ fn field_to_string(value: &Field) -> Option<String> {
 
 fn field_text(fields: &FieldMap, key: &str) -> Option<String> {
     field_to_string(fields.get(key)?)
+}
+
+/// `request.TryGetValue(key, out o) && o is string s`
+/// (`GridServerPostHandler.cs` 330 and 354), the pin's type test. A repeated
+/// key parses to a `Field::List`, which fails it, and [`field_text`] would
+/// instead read that as its type name.
+fn field_str<'a>(fields: &'a FieldMap, key: &str) -> Option<&'a str> {
+    match fields.get(key)? {
+        Field::Str(text) => Some(text),
+        _ => None,
+    }
 }
 
 fn xml(body: Vec<u8>) -> Response {

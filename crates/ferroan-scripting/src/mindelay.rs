@@ -54,7 +54,7 @@
 #![cfg(test)]
 
 mod tests {
-    use crate::events::{EventQueue, Posted};
+    use crate::events::{EventQueue, Posted, PostedEvent};
 
     fn sha256(bytes: &[u8]) -> String {
         use sha2::{Digest, Sha256};
@@ -269,7 +269,7 @@ mod tests {
         for (n, kind, _) in &held_queue {
             let posted = posted_for(kind, &overflow);
             assert!(
-                queue.push(posted),
+                queue.push(PostedEvent::new(posted)),
                 "Phlox queued {n} {kind}, the Rust queue refused it"
             );
         }

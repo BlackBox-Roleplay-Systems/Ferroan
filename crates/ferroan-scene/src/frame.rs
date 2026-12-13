@@ -89,13 +89,16 @@ use ferroan_physics::{
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
     SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_GET_INERTIA_DATA,
-    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_RENDER_MATERIAL,
-    SCENE_GET_SCALE, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE,
-    SCENE_IS_LINK_GLTF_MATERIAL, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_REMOTE_DATA_REPLY,
-    SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL, SCENE_SEND_REMOTE_DATA, SCENE_SET_INERTIA,
-    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
-    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_RENDER_MATERIAL,
-    SCENE_SET_SCALE, SCENE_WATER,
+    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
+    SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GROUND, SCENE_GROUND_CONTOUR,
+    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_LINK_PARTICLE_SYSTEM, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM,
+    SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL,
+    SCENE_SEND_REMOTE_DATA, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
+    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
+    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
+    SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_TEXT,
+    SCENE_SET_TOUCH_TEXT, SCENE_WATER,
 };
 use ferroan_scripting::{
     EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, OsslGate, RegionClock,
@@ -120,6 +123,9 @@ use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z, normal_to_slope};
 use crate::inventory_rez;
 use crate::inventory_transfer;
 use crate::link;
+// The keyframed motion the Q470 replay reads back (Request::PartKeyframe).
+#[cfg(test)]
+use crate::KeyframeMotion;
 use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
 use crate::object_change::{self, Offer, PrimEdit};
@@ -134,7 +140,9 @@ use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
-use crate::stored_scene::{LinkMember, MediaFacts, StoredScene};
+use crate::stored_scene::{
+    LinkMember, MediaFacts, ScriptFieldEdit, ScriptWriteEffect, StoredScene,
+};
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
 };
@@ -424,6 +432,13 @@ const SOURCE_OBJECT: u8 = 2;
 const CHAT_SAY: u8 = 1;
 /// `ChatAudibleLevel.Fully`.
 const AUDIBLE_FULLY: u8 = 1;
+/// The click actions (`SlConst.cs` 43-45, `DefaultConstants.cs` 669-677).
+/// `llSetClickAction` (Q506) stores the int's low byte with no range check,
+/// and `PrimSetClickAction` reverts PAY to NONE unless a declared money
+/// event keeps it — Ferroan carries no declared-event mask, so it always
+/// reverts (docs/found/Q506.md records the divergence).
+const CLICK_ACTION_NONE: i32 = 0;
+const CLICK_ACTION_PAY: i32 = 3;
 /// The refusal `BuySellModule.ObjectSaleInfo` sends when
 /// `CanSellObject` refuses (`BuySellModule.cs` 93). `SendAgentAlertMessage`
 /// adds the leading slash the pin adds for a non-modal alert.
@@ -1492,6 +1507,20 @@ enum Request {
     PartScale {
         local_id: u32,
         reply: oneshot::Sender<Option<[f32; 3]>>,
+    },
+    /// The stored fields of one part Q506's recording compares, for the
+    /// scene-call replay test. Test-only.
+    #[cfg(test)]
+    PartState {
+        local_id: u32,
+        reply: oneshot::Sender<Option<crate::stored_scene::PartState>>,
+    },
+    /// The keyframed motion one part carries, for the scene-call replay test
+    /// (Q470). Test-only.
+    #[cfg(test)]
+    PartKeyframe {
+        local_id: u32,
+        reply: oneshot::Sender<Option<KeyframeMotion>>,
     },
     /// The stored render-material state of one part, for the scene-call
     /// replay test (Q505). Test-only.
@@ -4452,6 +4481,36 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The fields one part reports to Q506's recording, read the way a
+    /// scene call reads them. Tests only: the scene-call replay drives the
+    /// script through the real path and reads the part's fields back
+    /// through the frame, on the frame thread, after the writes the script
+    /// made landed in frame order.
+    #[cfg(test)]
+    pub(crate) fn part_state(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<crate::stored_scene::PartState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartState { local_id, reply })?;
+        Ok(answer)
+    }
+
+    /// The keyframed motion one part carries, for the Q470 scene-call replay:
+    /// the stored scene's own read, on the frame thread, after the write the
+    /// script made landed in frame order. `None` is a part with no motion; the
+    /// request is answered for a part the scene does not carry as `None` too,
+    /// which the replay tells apart by the local id it resolved first.
+    #[cfg(test)]
+    pub(crate) fn part_keyframe(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<KeyframeMotion>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartKeyframe { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// One part's render-material state, read the way the recording's state
     /// lines carry it (Q505). Tests only: the scene-call replay drives the
     /// script through the real path and reads the part's materials back
@@ -5506,6 +5565,16 @@ fn answer(
         Request::PartScale { local_id, reply } => {
             let scale = scene.objects.part_scale(local_id);
             let _ = reply.send(scale);
+        }
+        #[cfg(test)]
+        Request::PartState { local_id, reply } => {
+            let state = scene.objects.part_state(local_id);
+            let _ = reply.send(state);
+        }
+        #[cfg(test)]
+        Request::PartKeyframe { local_id, reply } => {
+            let motion = scene.objects.part_keyframe(local_id);
+            let _ = reply.send(motion);
         }
         #[cfg(test)]
         Request::PartMaterials { local_id, reply } => {
@@ -9532,11 +9601,20 @@ impl Scene {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
+            SCENE_SET_TEXT => self.scene_set_text(call),
+            SCENE_SET_TOUCH_TEXT => self.scene_set_touch_text(call),
+            SCENE_SET_SIT_TEXT => self.scene_set_sit_text(call),
+            SCENE_SET_CLICK_ACTION => self.scene_set_click_action(call),
+            SCENE_PARTICLE_SYSTEM => self.scene_particle_system(call),
+            SCENE_LINK_PARTICLE_SYSTEM => self.scene_link_particle_system(call),
+            SCENE_GET_LINK_SIT_FLAGS => self.scene_get_link_sit_flags(call),
+            SCENE_SET_LINK_SIT_FLAGS => self.scene_set_link_sit_flags(call),
             SCENE_OPEN_REMOTE_DATA_CHANNEL => self.scene_open_remote_data_channel(call),
             SCENE_SEND_REMOTE_DATA => self.scene_send_remote_data(call),
             SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
             SCENE_CLOSE_REMOTE_DATA_CHANNEL => self.scene_close_remote_data_channel(call),
             SCENE_REMOTE_DATA_SET_REGION => self.scene_remote_data_set_region(call),
+            SCENE_SET_KEYFRAMED_MOTION => self.scene_set_keyframed_motion(call),
             SCENE_GET_RENDER_MATERIAL => self.scene_get_render_material(call),
             SCENE_SET_RENDER_MATERIAL => self.scene_set_render_material(call),
             SCENE_IS_LINK_GLTF_MATERIAL => self.scene_is_link_gltf_material(call),
@@ -9637,6 +9715,290 @@ impl Scene {
         );
         self.offer_edit(&applied.offers);
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetText` (Q506): the pin's body at `LSLSystemAPI.cs` 9658-9661,
+    /// its `PrimSetText` at 7559-7573 and `SceneObjectPart.SetText` at
+    /// 4307-4338, which the stored write carries. The null host returns;
+    /// each color component and the alpha clamp into [0, 1] as `Math.Clamp`
+    /// does, passing a NaN through; the ARGB packs the way `SetText` packs
+    /// it — the alpha product in double, as the widened `double` parameter
+    /// computes it, and the color products in float — each truncated as
+    /// C#'s `(int)` casts, which .NET 9 saturates and Rust's `as` answers
+    /// the same. The write cuts to the 254-byte cap and schedules the full
+    /// update only when the color or the text changed (4321/4330).
+    fn scene_set_text(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(text) = call.args.texts.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its text is the shape that check
+            // cannot produce.
+            return SceneAnswer::Failed("llSetText arrived without its text".into());
+        };
+        let Some([x, y, z]) = call.args.vectors.first() else {
+            return SceneAnswer::Failed("llSetText arrived without its color".into());
+        };
+        let Some(alpha) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llSetText arrived without its alpha".into());
+        };
+        let clamped = [
+            x.clamp(0.0, 1.0),
+            y.clamp(0.0, 1.0),
+            z.clamp(0.0, 1.0),
+            alpha.clamp(0.0, 1.0),
+        ];
+        let argb = ((clamped[3] as f64 * 255.0) as u32) << 24
+            | ((clamped[0] * 255.0) as u32) << 16
+            | ((clamped[1] * 255.0) as u32) << 8
+            | ((clamped[2] * 255.0) as u32);
+        let effect = self.objects.apply_script_field(
+            local_id,
+            &ScriptFieldEdit::Text {
+                text: String::from_utf8_lossy(text).into_owned(),
+                color: argb,
+            },
+        );
+        self.offer_script_effect(&effect);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetTouchText` (Q506): the pin's body at `LSLSystemAPI.cs`
+    /// 4140-4159 — the label, the group-changed mark, the scheduled full
+    /// update and the properties push, which carry the name (the
+    /// `ObjectProperties` block reads the stored field). The null host
+    /// returns; the write cuts to the 36-byte cap.
+    fn scene_set_touch_text(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(text) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llSetTouchText arrived without its text".into());
+        };
+        let effect = self.objects.apply_script_field(
+            local_id,
+            &ScriptFieldEdit::TouchText {
+                text: String::from_utf8_lossy(text).into_owned(),
+            },
+        );
+        self.offer_script_effect(&effect);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetSitText` (Q506): the pin's body at `LSLSystemAPI.cs`
+    /// 4128-4138 — the label, the group-changed mark and the properties
+    /// push, and **no** `ScheduleFullUpdate`: the sit label rides the same
+    /// wire as the touch label, and the pin schedules nothing for it. The
+    /// null host returns; the write cuts to the 36-byte cap.
+    fn scene_set_sit_text(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(text) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llSetSitText arrived without its text".into());
+        };
+        let effect = self.objects.apply_script_field(
+            local_id,
+            &ScriptFieldEdit::SitText {
+                text: String::from_utf8_lossy(text).into_owned(),
+            },
+        );
+        self.offer_script_effect(&effect);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetClickAction` (Q506): the pin's body at `LSLSystemAPI.cs`
+    /// 4161-4165 and `PrimSetClickAction` at 4175-4182. The null host
+    /// returns; the action stores as the int's low byte with no range
+    /// check. The PAY fallback reverts `CLICK_ACTION_PAY` to
+    /// `CLICK_ACTION_NONE` unconditionally: the pin keeps PAY only when a
+    /// script in the part or its root declares a money event
+    /// (`HasMoneyEvent`, 4184-4186, over the aggregated `scriptEvents`
+    /// mask), and Ferroan's scene carries no declared-event mask — money
+    /// event delivery is a later row. docs/found/Q506.md records the
+    /// divergence.
+    fn scene_set_click_action(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(action) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetClickAction arrived without its action".into());
+        };
+        let action = if *action == CLICK_ACTION_PAY {
+            CLICK_ACTION_NONE
+        } else {
+            *action
+        };
+        let effect = self.objects.apply_script_field(
+            local_id,
+            &ScriptFieldEdit::ClickAction {
+                action: action as u8,
+            },
+        );
+        self.offer_script_effect(&effect);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llParticleSystem` (Q506): the pin's body at `LSLSystemAPI.cs` 9919
+    /// and `PrimParticleSystem` at 9961-10094. The null host returns; the
+    /// empty rules list clears the blob (`RemoveParticleSystem`), and any
+    /// rules build the SL-default system, apply the pairs and serialize it
+    /// (`crate::particles`). The schedule runs on both branches (10093).
+    fn scene_particle_system(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(rules) = call.args.lists.first() else {
+            return SceneAnswer::Failed("llParticleSystem arrived without its rules".into());
+        };
+        let Some(uuid) = self.objects.part_uuid(local_id) else {
+            // The part the owner named answers no UUID; the write would
+            // land nowhere either.
+            return gone;
+        };
+        let effect = self.objects.apply_script_field(
+            local_id,
+            &ScriptFieldEdit::Particles {
+                blob: Self::particle_blob(rules, uuid),
+            },
+        );
+        self.offer_script_effect(&effect);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llLinkParticleSystem` (Q506): the pin's body at `LSLSystemAPI.cs`
+    /// 9920-9924 — `PrimParticleSystem` on every part `GetLinkParts`
+    /// selects, each with its own UUID as the `SRC_TARGET_KEY` fallback
+    /// (10055-10060). Each part schedules its own full update (10093); an
+    /// empty selection runs nothing, as the pin's foreach does.
+    fn scene_link_particle_system(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llLinkParticleSystem arrived without its link number".into(),
+            );
+        };
+        let Some(rules) = call.args.lists.first() else {
+            return SceneAnswer::Failed("llLinkParticleSystem arrived without its rules".into());
+        };
+        let mut crc_delta = Vec::new();
+        for &local_id in &self.objects.link_parts(host, *link) {
+            let Some(uuid) = self.objects.part_uuid(local_id) else {
+                continue;
+            };
+            let written = self.objects.apply_script_field(
+                local_id,
+                &ScriptFieldEdit::Particles {
+                    blob: Self::particle_blob(rules, uuid),
+                },
+            );
+            crc_delta.extend(written.crc_delta);
+        }
+        self.offer_script_effect(&ScriptWriteEffect {
+            crc_delta,
+            properties: Vec::new(),
+        });
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llGetLinkSitFlags` (Q506): the pin's body at `LSLSystemAPI.cs`
+    /// 17023-17027 — the first part `GetLinkParts` selects answers
+    /// `PartSitFlags` (17034-17041), and no part answers 0, as the null
+    /// host's empty selection does. The read is the stored scene's own,
+    /// runtime first as every live-state read is (Q71).
+    fn scene_get_link_sit_flags(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetLinkSitFlags arrived without its link number".into());
+        };
+        let flags = self
+            .objects
+            .link_parts(host, *link)
+            .first()
+            .and_then(|&local_id| self.objects.part_sit_flags(local_id))
+            .unwrap_or(0);
+        SceneAnswer::Value(SceneValue::Int(flags))
+    }
+
+    /// `llSetLinkSitFlags` (Q506): the pin's body at `LSLSystemAPI.cs`
+    /// 17063-17067 — `PartSetSitFlags` (17048-17054) on every part
+    /// `GetLinkParts` selects. The property setters mark the group changed;
+    /// nothing schedules and no properties push runs. An empty selection
+    /// runs nothing.
+    fn scene_set_link_sit_flags(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetLinkSitFlags arrived without its link number".into());
+        };
+        let Some(flags) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("llSetLinkSitFlags arrived without its flags".into());
+        };
+        for &local_id in &self.objects.link_parts(host, *link) {
+            let _ = self
+                .objects
+                .apply_script_field(local_id, &ScriptFieldEdit::SitFlags { flags: *flags });
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `PrimParticleSystem`'s blob for one part: the empty rules list stores
+    /// the empty vector (`RemoveParticleSystem`, 9963-9967), and the rules
+    /// build the system and serialize it (9968-10092). `host_uuid` is the
+    /// part's own UUID, the `SRC_TARGET_KEY` fallback.
+    fn particle_blob(rules: &[ListValue], host_uuid: Uuid) -> Vec<u8> {
+        if rules.is_empty() {
+            Vec::new()
+        } else {
+            crate::particles::particle_system_bytes(rules, host_uuid)
+        }
+    }
+
+    /// The frame's half of one script field write: the full updates the
+    /// pin's `ScheduleFullUpdate` counts schedule, as `offer_flag_effect`
+    /// offers them for the flag path, and the `SendPropertiesToAllClients`
+    /// pushes the two labels make.
+    fn offer_script_effect(&self, effect: &ScriptWriteEffect) {
+        let offers: Vec<Offer> = effect
+            .crc_delta
+            .iter()
+            .filter(|(_, steps)| *steps > 0)
+            .map(|(id, _)| Offer::Full(*id))
+            .collect();
+        if !offers.is_empty() {
+            self.offer_edit(&offers);
+        }
+        for &local_id in &effect.properties {
+            self.offer_properties_all(local_id);
+        }
+    }
+
+    /// `SendPropertiesToAllClients` (SceneObjectPart.cs 2113): the part's
+    /// object properties to every open viewer's feed, as `offer_properties`
+    /// queues them for the one client that sent an edit.
+    fn offer_properties_all(&self, local_id: u32) {
+        for (viewer_agent, _) in self.viewer_order() {
+            if !self.is_open(&viewer_agent) {
+                continue;
+            }
+            let Some(viewer) = self.viewers.get(&viewer_agent) else {
+                continue;
+            };
+            viewer.link.feed.enqueue_object(local_id);
+        }
     }
 
     /// `llOpenRemoteDataChannel` (Q443): the pin's body at
@@ -10327,6 +10689,125 @@ impl Scene {
                 rotation: [0.0; 4],
             },
         )
+    }
+
+    /// `llSetKeyframedMotion` (Q470): the pin's body at `LSLSystemAPI.cs`
+    /// 2680-2782 at Pin10 `7dbaf74dd6`, whose list rules live in
+    /// [`crate::keyframe`]. The null host returns (2683). A part that is not
+    /// its group's root shouts "Must be used in the root object!" on
+    /// DEBUG_CHANNEL and returns (2684-2688); the scene bridge's one refusal
+    /// answer stops the script (`SceneAnswer::Failed` becomes `SCENE_THROW`,
+    /// executor.rs 4128-4131) where the pin's shout runs on, so this answers
+    /// what the call leaves on the part — no motion — and `docs/found/Q470.md`
+    /// records the missing shout. Both lists empty stops the motion and clears
+    /// it (2692-2699). A `KFM_COMMAND` pair acts on the motion already on the
+    /// part and returns without reading the frame list (2709-2721), and with no
+    /// motion there the pin returns too. Otherwise the call builds the motion
+    /// its options and frames give, stops the one it replaces and starts the
+    /// new one (2726-2776).
+    ///
+    /// The pin consults no physics flag here: the four `UsesPhysics` tests in
+    /// `LSLSystemAPI.cs` are `llSetScale` (2042), two vehicle reads (2215,
+    /// 11312) and `llGetPhysicsMaterial`'s status (11467), and none is
+    /// 2680-2782, so a physical prim takes the motion as any root does. The
+    /// OpenSim-shared body the row's "(refused)" wording comes from does refuse
+    /// one (`LSL_Api.cs` 9410-9411) and an attachment too (9412-9413); D124
+    /// makes Phlox the reference and the recording's physical section holds
+    /// what Phlox does.
+    ///
+    /// Nothing steps the motion. Ferroan has no producer of a body edit and no
+    /// keyframe timer — `crates/ferroan-physics/src/body_flags.rs` 912-916 and
+    /// `docs/found/Q130.md` record that the hint path has no producer, and the
+    /// stage-2 plan section 7 gives the bodies these calls drive to Phase 3 —
+    /// so what this writes is the state the pin's scene holds, and the row's
+    /// live clause is pending on a driver that does not exist yet.
+    fn scene_set_keyframed_motion(&self, call: &SceneCall) -> SceneAnswer {
+        let done = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            // The pin's null host: `m_host?.ParentGroup == null` (2683).
+            return done;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return done;
+        };
+        if !facts.is_root {
+            // `m_host.ParentGroup.RootPart != m_host` (2684-2688). The pin
+            // shouts here; this part is left as it was.
+            return done;
+        }
+        let (Some(frames), Some(options)) = (call.args.lists.first(), call.args.lists.get(1))
+        else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its two lists is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed(
+                "llSetKeyframedMotion arrived without its frame and option lists".into(),
+            );
+        };
+        let anchor = self.keyframed_anchor(local_id);
+        match crate::keyframe::call(frames, options) {
+            crate::keyframe::Call::Clear => {
+                self.objects.set_keyframe(local_id, None);
+            }
+            crate::keyframe::Call::Command(command) => {
+                if let Some(mut motion) = self.objects.part_keyframe(local_id) {
+                    match command {
+                        // Start (527-551): the motion runs again only when it
+                        // carries frames. The pin's `Start` takes
+                        // `m_keyframes != null && m_group != null &&
+                        // m_keyframes.Length > 0` (531) and its else branch
+                        // stops a frame-less motion (545-550), and
+                        // `new_motion` runs a new one only when it has frames;
+                        // a play on the empty-frame-list motion the part can
+                        // hold therefore leaves it stopped, not running.
+                        crate::keyframe::KFM_CMD_PLAY => {
+                            motion.running = motion
+                                .keyframes
+                                .as_ref()
+                                .is_some_and(|frames| !frames.is_empty());
+                        }
+                        // Stop (572-591): the motion stops and re-anchors its
+                        // base to where the part is.
+                        crate::keyframe::KFM_CMD_STOP => {
+                            motion.running = false;
+                            motion.base_position = anchor.0;
+                            motion.base_rotation = anchor.1;
+                        }
+                        // Pause (593-607): the motion stops and keeps its base.
+                        crate::keyframe::KFM_CMD_PAUSE => motion.running = false,
+                        // The pin's switch has no case for it: nothing happens.
+                        _ => {}
+                    }
+                    self.objects.set_keyframe(local_id, Some(motion));
+                }
+            }
+            crate::keyframe::Call::Motion {
+                mode,
+                data,
+                keyframes,
+            } => {
+                // The constructor anchors at the group's pose (438-454), the
+                // replaced motion is stopped (2774) and the new one started
+                // (2776). `set_keyframe` replacing the part's motion is that
+                // stop, as the pin's assignment at 2775 is.
+                let motion = crate::keyframe::new_motion(mode, data, keyframes, anchor.0, anchor.1);
+                self.objects.set_keyframe(local_id, Some(motion));
+            }
+        }
+        done
+    }
+
+    /// The group pose a keyframed motion is anchored to: the part's world
+    /// position and rotation as the stored scene reads them now, which is what
+    /// `KeyframeMotion`'s constructor takes from `grp.AbsolutePosition` and
+    /// `grp.GroupRotation` (`KeyframeMotion.cs` 446-447) and what `Stop`
+    /// re-reads (580-581). The call is root-only, so the part is the group's
+    /// root and `group_position` is the group's own.
+    fn keyframed_anchor(&self, local_id: u32) -> ([f32; 3], [f32; 4]) {
+        match self.objects.view(local_id) {
+            Some(view) => (view.part.group_position, view.part.rotation),
+            None => ([0.0; 3], [0.0, 0.0, 0.0, 1.0]),
+        }
     }
 
     /// The local id a scene call's owner names: a region-start session's
@@ -12421,9 +12902,11 @@ mod tests {
     mod ground_replay;
     mod health_damage;
     mod inertia_replay;
+    mod keyframed_replay;
     mod probes;
     mod scale_replay;
     mod stored_arrival;
+    mod text_replay;
     mod viewer_cache_fixture;
     use std::time::Duration;
 

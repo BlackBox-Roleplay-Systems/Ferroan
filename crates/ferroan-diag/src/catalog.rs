@@ -46,6 +46,11 @@ pub const UDP_PENDING_TELEPORTS: &str = "udp.pending-teleports";
 pub const UDP_DEREZ_TRANSACTIONS: &str = "udp.derez-transactions";
 pub const UDP_IMAGE_SEQUENCES: &str = "udp.image-sequences";
 pub const UDP_WEARABLES_PENDING: &str = "udp.wearables-pending";
+/// Queued world-map block requests for one agent (`WorldMapModule.cs` 975).
+pub const UDP_MAP_BLOCK_QUEUE: &str = "udp.map-block-queue";
+/// A world-map block request dropped for an agent inside its 30 second spam
+/// block (`WorldMapModule.cs` 901 and 979).
+pub const UDP_MAP_BLOCK_SPAM: &str = "udp.map-block-spam";
 pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
@@ -244,6 +249,8 @@ pub const REGION_NAME_LOOKUPS: &str = "region.name-lookups";
 pub const REGION_NAME_CIRCUIT_LOOKUPS: &str = "region.name-circuit-lookups";
 pub const REGION_NAME_CACHE: &str = "region.name-cache";
 pub const REGION_NAME_REPLIES: &str = "region.name-replies";
+/// Finished world-map reply batches one circuit may hold.
+pub const REGION_MAP_BLOCK_REPLIES: &str = "region.map-block-replies";
 pub const PRESENCE_AGENT_IDS: &str = "presence.agent-ids";
 pub const PRESENCE_CACHE: &str = "presence.cache-entries";
 pub const PRESENCE_NULL_SESSIONS: &str = "presence.null-sessions";
@@ -251,6 +258,16 @@ pub const PRESENCE_FIELDS: &str = "presence.fields";
 pub const PRESENCE_ROW_BYTES: &str = "presence.row-bytes";
 pub const PRESENCE_RESULTS: &str = "presence.results";
 pub const GRIDUSER_CACHE_ENTRIES: &str = "griduser.cache-entries";
+
+/// Bytes in the `NAME` field of a grid name lookup, measured before the
+/// `RegionURI` parse and before the `LIKE` pattern is built from it. C# reads
+/// any length the request body carries.
+pub const GRID_NAME_BYTES: &str = "grid.name-bytes";
+
+/// The `MAX` field of `get_regions_by_name`. C# reads any `Int32`; Ferroan
+/// refuses past the rows one regions lookup can return, because a larger value
+/// cannot answer more rows than `regions.results` allows.
+pub const GRID_SEARCH_MAX: &str = "grid.search-max";
 
 /// Rows one `Friends` read may return. C#'s plugins return every row the query
 /// finds; Ferroan refuses past this, because the reply copies every row.
@@ -462,6 +479,8 @@ pub const SCRIPT_MEMORY_GROW: &str = "script.memory-grow";
 pub const SCRIPT_CLOCK_FINITE: &str = "script.clock-finite";
 /// Binary operations the `script-fuzz` eval case will run in one chunk.
 pub const SCRIPT_EVAL_OPS: &str = "script.eval-ops";
+/// Octaves `osPerlinNoise2D` runs for one call (Q345).
+pub const SCRIPT_PERLIN_OCTAVES: &str = "script.perlin-octaves";
 
 /// UTF-16 code units in an `iwParseString2List` source.
 pub const SCRIPT_PARSE_SOURCE_UNITS: &str = "script.parse-source-units";
