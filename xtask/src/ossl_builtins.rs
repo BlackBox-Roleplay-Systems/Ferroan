@@ -277,10 +277,19 @@ fn parse_defaults(text: &str) -> Result<Vec<Signature>, String> {
 /// comment after the `);` (`botCreateBot` 827, `botGetBotOutfits` 874 and
 /// `botSearchBotOutfits` 903) and `botSetProfile` (859-860) spreads its seven
 /// parameters over two lines. A comment tail is cut and a line that opens a
-/// declaration without ending one is held until the line that closes it, so
-/// all four read as the whole signature they are. Anything that is not a
-/// whole declaration — a `using`, a brace, a block-comment line — is skipped
-/// as before.
+/// declaration without ending one is held for exactly one continuation line,
+/// which must close it, so all four read as the whole signature they are.
+/// Anything that is not a whole declaration — a `using`, a brace, a
+/// block-comment line — is skipped as before.
+///
+/// The join is bounded because `ISystemAPI.cs` is outside input from a
+/// reference checkout: a pending declaration holds one continuation, the
+/// continuation must end the declaration, the merged text may hold no second
+/// statement and exactly one `(`, so no slice below is sized by text the row
+/// does not control — an earlier shape accumulated across every skipped line
+/// and folded the first `;`-ending line into the parameter list. A declaration
+/// that breaks these rules is malformed outside input and is reported, the
+/// same reading the `)` check below gives.
 fn parse_system_api(text: &str) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
     // The text of a declaration whose last line has not arrived yet.
@@ -290,17 +299,38 @@ fn parse_system_api(text: &str) -> Result<Vec<(String, String)>, String> {
         if line.is_empty() {
             continue;
         }
-        let decl = match pending.take() {
-            Some(previous) => format!("{previous} {line}"),
-            None => line.to_owned(),
-        };
-        if !decl.ends_with(';') {
-            if opens_declaration(&decl) {
-                pending = Some(decl);
+        let joined = match pending.take() {
+            Some(previous) => {
+                if !line.ends_with(';') {
+                    return Err(format!(
+                        "ISystemAPI.cs declaration `{previous}` does not close on its continuation: `{line}`"
+                    ));
+                }
+                let merged = format!("{previous} {line}");
+                let body = &merged[..merged.len() - 1];
+                if body.contains(';') {
+                    return Err(format!(
+                        "ISystemAPI.cs continuation folds a second statement into the declaration `{previous}`: `{line}`"
+                    ));
+                }
+                if body.matches('(').count() != 1 {
+                    return Err(format!(
+                        "ISystemAPI.cs continuation does not close the declaration's own parameter list: `{line}`"
+                    ));
+                }
+                merged
             }
-            continue;
-        }
-        let decl = &decl[..decl.len() - 1];
+            None => {
+                if !line.ends_with(';') {
+                    if opens_declaration(line) {
+                        pending = Some(line.to_owned());
+                    }
+                    continue;
+                }
+                line.to_owned()
+            }
+        };
+        let decl = &joined[..joined.len() - 1];
         let Some(open) = decl.find('(') else { continue };
         let head: Vec<&str> = decl[..open].split_whitespace().collect();
         let [ret, name] = head.as_slice() else {
@@ -586,6 +616,37 @@ mod tests {
             missing_close.contains("not a whole declaration"),
             "{missing_close}"
         );
+    }
+
+    #[test]
+    fn a_continuation_line_must_close_the_declaration_it_joins() {
+        // The join's own bound: a pending declaration holds exactly one
+        // continuation line, and the merged text is one declaration and one
+        // parameter list. ISystemAPI.cs is outside input from a reference
+        // checkout, so each malformed shape below is reported rather than
+        // accumulated across skipped lines or folded into a parameter list.
+        let unclosed = parse_system_api("void botSetProfile(string botID,\n{\n").unwrap_err();
+        assert!(
+            unclosed.contains("does not close on its continuation"),
+            "{unclosed}"
+        );
+        // A second statement folded into the continuation is refused, not
+        // read as more parameters of the pending declaration.
+        let folded = parse_system_api(
+            "void botSetProfile(string botID,\nstring a); void botOther(string b);\n",
+        )
+        .unwrap_err();
+        assert!(folded.contains("folds a second statement"), "{folded}");
+        // A call-shaped member is refused: its own `(` is not the pending
+        // declaration's closing paren, and the join takes exactly one.
+        let call = parse_system_api("void botSetProfile(string botID,\nstring s = Call(x);\n")
+            .unwrap_err();
+        assert!(
+            call.contains("does not close the declaration's own parameter list"),
+            "{call}"
+        );
+        // The legitimate two-line form still joins, unchanged: the pin's own
+        // `botSetProfile` sample above reads as its seven parameters.
     }
 
     const BOT_DEFAULTS_SAMPLE: &str = r#"
