@@ -26,9 +26,12 @@
 // Copyright (c) 2026 Ferroan contributors
 //
 // Ported to Rust for Ferroan from
-//   Addons/OpenSim.Addons.Groups/GroupsExtendedData.cs 101-535 (the seven
-//   record-to-dictionary forms; the seven dictionary-to-record forms are the
-//   writes, P1.10e, Q33e)
+//   Addons/OpenSim.Addons.Groups/GroupsExtendedData.cs 101-535 (the nine
+//   record-to-dictionary forms this file answers with; of the
+//   dictionary-to-record forms, `GroupRecord(Dictionary)` 133-193 is
+//   `HandleAddOrUpdateGroup`'s request-side parse and lives in `http.rs`
+//   (Q33e), while the other eight belong to the region-side connector that
+//   parses these documents back and are no row of P1.10)
 //   Addons/OpenSim.Addons.Groups/Remote/GroupsServiceRobustConnector.cs
 //     549-553 (the two ban fields, which have no `GroupsDataUtils` form)
 //   Source/OpenSim.Framework/GroupData.cs (the record classes and
@@ -45,8 +48,8 @@
 use ferroan_http::{Field, FieldMap};
 
 use super::service::{
-    BanRecord, FindHit, GroupRecord, MemberRecord, MembershipRecord, NoticeInfo, NoticeRecord,
-    RoleMemberRecord, RoleRecord,
+    BanRecord, FindHit, GroupRecord, InviteInfo, MemberRecord, MembershipRecord, NoticeInfo,
+    NoticeRecord, RoleMemberRecord, RoleRecord,
 };
 
 /// `GroupsDataUtils.Sanitize` (103-106): a null renders as the empty text. The
@@ -315,6 +318,26 @@ pub fn ban_record(record: &BanRecord) -> FieldMap {
     FieldMap::from_iter([
         ("AgentID".to_string(), Field::Str(record.agent_id.clone())),
         ("BanTime".to_string(), Field::Str(record.ban_time.clone())),
+    ])
+}
+
+/// `GroupsDataUtils.GroupInviteInfo(GroupInviteInfo)` (427-437), which
+/// `HandleInvite`'s `op == "GET"` branch (803-814) answers. The four keys keep
+/// the pin's insertion order, which is not alphabetical; `AgentID` is the
+/// stored principal text, unsanitized, because a hypergrid invitee is stored
+/// by its `uuid;url;name` form (434 assigns it without `Sanitize`).
+pub fn invite_info(info: &InviteInfo) -> FieldMap {
+    FieldMap::from_iter([
+        (
+            "InviteID".to_string(),
+            Field::Uuid(info.invite_id.to_string()),
+        ),
+        (
+            "GroupID".to_string(),
+            Field::Uuid(info.group_id.to_string()),
+        ),
+        ("RoleID".to_string(), Field::Uuid(info.role_id.to_string())),
+        ("AgentID".to_string(), Field::Str(info.agent_id.clone())),
     ])
 }
 
