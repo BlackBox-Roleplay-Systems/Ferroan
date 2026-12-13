@@ -58,14 +58,16 @@
 //! `AvatarAnimation` pack path with the part as its object id.
 
 use super::*;
-use ferroan_scripting::{RegionNote, SceneArgs};
+use ferroan_scripting::{RanEvent, RegionNote, SceneArgs};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const ANIM_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 
 /// The longest the replay waits for the frame's say note or a direct call's
 /// answer. The start answer itself is the region start's own wait; the note
-/// rides the same channel.
+/// rides the same channel. It is also the whole bound on a start's drain:
+/// every later drive's note has to arrive inside it, since a slow host splits
+/// one start over several drives (`script.region-start-slices`).
 const ANIM_WAIT: Duration = Duration::from_secs(30);
 
 /// The script item's id in the replay's stored part. The recording carries
@@ -546,7 +548,24 @@ fn anim_frame(parts: Vec<ObjectPart>) -> TerrainFrame {
 }
 
 /// The region start of the section's script through the frame: the answer's
-/// says and the sink's notes, as the scale replay's start.
+/// says and the whole run's, as the scale replay's start.
+///
+/// The answer carries the first drive's says, and a drive is bounded — eight
+/// windows of 2.5 ms of script time, `script.region-start-slices`
+/// (docs/LIMITS.md) — so on a slow or loaded host the first drive stops with
+/// `state_entry` still in flight and the session goes back to the script
+/// thread's run queue, which drives it to the end on its own passes. The
+/// recording's script is the heaviest run in the replays, so this waits for
+/// the run to end rather than reading the first drive as the whole start: the
+/// sink carries every drive's says, and the run ends with the `state_entry`
+/// completion in a [`RegionNote::Ran`]. The script's start is its
+/// `state_entry` alone — no `changed` handler, no timer, no posted event — so
+/// the drive that completes the handler is the drive that finishes, and every
+/// drive hands its says before its ran list, which leaves the run whole by
+/// the time the completion arrives. The frame's held-session readout is not
+/// the signal here: asking the frame for it blocks the frame thread on the
+/// script thread, which a drive in flight is blocking on the frame for the
+/// scene call it makes.
 fn start_anim_script(
     frame: &TerrainFrame,
     part: Uuid,
@@ -566,25 +585,27 @@ fn start_anim_script(
         .unwrap()
         .blocking_wait()
         .unwrap();
-    let says = match outcome {
-        RegionScriptOutcome::Started {
-            says,
-            ran_state_entry,
-            finished,
-            ..
-        } => {
-            assert!(ran_state_entry, "state_entry did not run");
-            assert!(finished, "the region start did not finish");
-            says
-        }
+    let answer = match outcome {
+        RegionScriptOutcome::Started { says, .. } => says,
         other => panic!("the section did not start: {other:?}"),
     };
-    let notes = match rx.recv_timeout(ANIM_WAIT) {
-        Ok(RegionNote::Says(says)) => says,
-        Ok(other) => panic!("the sink got {other:?}"),
-        Err(error) => panic!("no say note arrived: {error}"),
-    };
-    (says, notes)
+    let mut run: Vec<HostSay> = Vec::new();
+    let mut finished = false;
+    let deadline = Instant::now() + ANIM_WAIT;
+    while !finished {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(RegionNote::Says(says)) => run.extend(says),
+            Ok(RegionNote::Ran(ran)) => finished = ran.contains(&RanEvent::StateEntry),
+            Ok(other) => panic!("the sink got {other:?}"),
+            Err(error) => panic!(
+                "the section's start did not finish within {ANIM_WAIT:?}: {error}, \
+                 after {} said lines",
+                run.len()
+            ),
+        }
+    }
+    (answer, run)
 }
 
 /// Every said line against the recording, byte for byte, by position: the
@@ -623,9 +644,18 @@ fn run_anim_section(recording: &AnimRecording, name: &str) {
     let frame = anim_frame(vec![anim_part(section, recording)]);
     login(&frame, section.granter, pose_at(section.granter_at));
     reuse(&frame, section.granter);
-    let (says, notes) = start_anim_script(&frame, section.part, recording.script);
-    assert_anim_says(name, &says, &section.says);
-    assert_anim_says(&format!("{name} sink"), &notes, &section.says);
+    let (answer, run) = start_anim_script(&frame, section.part, recording.script);
+    // The answer is the run's head: the first drive's says, in order. A host
+    // whose first drive finishes the start holds the whole recording in both;
+    // a slow one holds the recording's prefix in the answer and all of it in
+    // the run, which is what the compare below runs against.
+    assert!(
+        run.starts_with(&answer),
+        "the {name} section's answer is not the head of its run: the answer holds {} lines, the run {}",
+        answer.len(),
+        run.len()
+    );
+    assert_anim_says(name, &run, &section.says);
     let state = frame
         .agent_animation_state(section.granter)
         .unwrap()
@@ -1280,8 +1310,8 @@ fn a_scripted_start_reaches_the_viewer_as_an_avatar_animation_pack() {
     // The arrival's own packs, so what follows is the script's alone.
     let _ = feed.take_avatar_packets(usize::MAX);
 
-    let (says, _notes) = start_anim_script(&frame, section.part, recording.script);
-    assert_anim_says("the pack run", &says, &section.says);
+    let (_answer, run) = start_anim_script(&frame, section.part, recording.script);
+    assert_anim_says("the pack run", &run, &section.says);
     // Every change's pack flushes on the ticks after the run; three ticks
     // bound them all in before the read.
     wait_frames(&frame, 3);
