@@ -9022,10 +9022,14 @@ mod animation_tests {
         // The pin's `Dictionary` keeps its freed slots across an emptying and
         // the next inserts take them most recently freed first, so two starts
         // after a full stop enumerate in reverse of the order they were
-        // started. The histories measured on the runtime the pin ships on are
-        // in docs/found/Q477.md: H2 (insert four, remove all four, start two,
-        // the enumeration reversed) and H6 (insert two, remove both, start
-        // them again, reversed again). A `remove` that cleared `slots` and
+        // started. The committed probe measures both histories this case
+        // rests on: `tools/object-animation-oracle`'s "dictionary slot model:
+        // emptied and restarted" section runs this shape — insert three,
+        // remove all three, start two — and the two-entry variant — insert
+        // two, remove both, restart both — printing Count and Capacity
+        // beside the emptying; docs/found/Q477.md quotes the measured
+        // transcript, which answers [e,d] and [y,x] where a fresh dictionary
+        // with no history answers [x,y]. A `remove` that cleared `slots` and
         // `free` once the last live slot went would answer the insertion pair
         // here and leave every other test, both recordings and the committed
         // probe histories passing, because nothing else in the tree starts

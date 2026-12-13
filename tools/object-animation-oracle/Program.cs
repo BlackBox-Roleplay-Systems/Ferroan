@@ -14,7 +14,11 @@
 //   cases and stored_scene's AnimationSet model; a widened block answers the
 //   review round's collision query — the hash weights every byte, the
 //   flagged id families carry distinct hashes, and the slot history holds on
-//   leading-byte and recording-planted ids through a 40-entry resize stress,
+//   leading-byte and recording-planted ids through a 40-entry resize stress;
+//   an emptied-and-restarted block measures the two histories stored_scene's
+//   emptied-set case rests on — the freed slots surviving the emptying, the
+//   restarts answering reversed against the order they were started in, and
+//   a fresh dictionary's baseline —
 //   the UUID.TryParse grammar the stop argument's key rule rides, and
 //   the serialized name path's cap: SerializeAnimations'
 //   `Util.StringToBytes(kvp.Value, 64)` binds Util's ReadOnlySpan overload —
@@ -224,6 +228,65 @@ Console.WriteLine("== dictionary slot model: widened id families ==");
         d2[UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be" + (char)('a' + i))] = (100 + i).ToString();
         Console.WriteLine($"after insert {100 + i} : [" + string.Join(",", d2.Select(kv => kv.Value)) + "]");
     }
+}
+
+Console.WriteLine("== dictionary slot model: emptied and restarted ==");
+{
+    // The two histories stored_scene.rs's
+    // an_emptied_set_reuses_its_slots_in_reverse_of_insertion_order rests
+    // on: a set emptied and then restarted answers its next starts reversed
+    // against the order they were started in, on the runtime the pin ships
+    // on. Count and Capacity print beside the emptying because this is the
+    // case a `Remove` that released its entries at zero count would show —
+    // Capacity holding the grown value says the entries array and the
+    // buckets survive, and the freed slots are what the next inserts reuse.
+    // The fresh pair at the end is the baseline the reversed answers differ
+    // from: no history, the starts enumerate as started.
+
+    // The three-entry history, the Rust case's own shape: insert a, b, c,
+    // remove all three in insertion order, start d and e. The free list is
+    // [0, 1, 2] with its head at 2, so d takes the last freed slot and e
+    // the one before it, and the enumeration walks the slots in array
+    // order: [e, d], not the insertion pair [d, e].
+    var emptied = new Dictionary<UUID, string>();
+    emptied[UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be1")] = "a";
+    emptied[UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be2")] = "b";
+    emptied[UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be3")] = "c";
+    Console.WriteLine("three inserts: [" + string.Join(",", emptied.Select(kv => kv.Value)) + "]");
+    emptied.Remove(UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be1"));
+    emptied.Remove(UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be2"));
+    emptied.Remove(UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be3"));
+    Console.WriteLine($"all three removed: Count={emptied.Count} Capacity={emptied.Capacity}");
+    emptied[UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be4")] = "d";
+    emptied[UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be5")] = "e";
+    Console.WriteLine("two starts after the emptying: ["
+                      + string.Join(",", emptied.Select(kv => kv.Value))
+                      + "] Count=" + emptied.Count + " Capacity=" + emptied.Capacity);
+
+    // The two-entry history: start x and y, stop both, start both again —
+    // the restarts take the freed slots, x the last freed and y the one
+    // before, so the enumeration answers [y, x], reversed against the order
+    // the starts were made in.
+    var pair = new Dictionary<UUID, string>();
+    pair[UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be6")] = "x";
+    pair[UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be7")] = "y";
+    Console.WriteLine("two inserts: [" + string.Join(",", pair.Select(kv => kv.Value)) + "]");
+    pair.Remove(UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be6"));
+    pair.Remove(UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be7"));
+    Console.WriteLine($"both removed: Count={pair.Count} Capacity={pair.Capacity}");
+    pair[UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be6")] = "x";
+    pair[UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be7")] = "y";
+    Console.WriteLine("the two restarted: ["
+                      + string.Join(",", pair.Select(kv => kv.Value))
+                      + "] Count=" + pair.Count + " Capacity=" + pair.Capacity);
+
+    // The baseline: the same two starts on a dictionary with no history
+    // enumerate as started, which is what the reversed answers above differ
+    // from — the reversal is free-list reuse, not the enumeration's shape.
+    var fresh = new Dictionary<UUID, string>();
+    fresh[UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be6")] = "x";
+    fresh[UUID.Parse("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3be7")] = "y";
+    Console.WriteLine("fresh baseline, no history: [" + string.Join(",", fresh.Select(kv => kv.Value)) + "]");
 }
 
 Console.WriteLine("== uuid.TryParse grammar ==");
