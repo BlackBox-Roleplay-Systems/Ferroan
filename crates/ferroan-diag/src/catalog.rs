@@ -423,6 +423,11 @@ pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
 pub const SCRIPT_EVENT_RETAIN: &str = "script.event-retain";
 pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
+/// The bytes a posted `remote_data` event's texts may carry (Q443): the
+/// channel and the message id under the scene-call key cap's number, the
+/// data under the module's own member-value cap. Ferroan's own bound — the
+/// pin's pump passes all three uncapped — refused before the copy.
+pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
