@@ -107,6 +107,7 @@ pub mod iar;
 mod initial;
 pub mod inventory_rez;
 pub mod inventory_transfer;
+mod keyframe;
 pub mod land_id;
 mod link;
 pub mod linkset_store;
