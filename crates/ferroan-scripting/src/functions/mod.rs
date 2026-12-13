@@ -103,6 +103,9 @@ mod ossl_aes;
 // The six deprecated host calls of Q492 (P4.G10.6): the four particle bursts
 // and the prim URL pair, all six stubs at the pin.
 mod prim_url;
+// The four regex calls of P4.F1.13 (Q347), against the `ferroan-regex`
+// engine; the module doc carries the pin's bodies, the shouts and the stops.
+mod regex;
 // The merge of origin/main into this branch met the two `functions` modules:
 // Q341's `src/functions.rs` (the fifteen string bodies of P4.F1.7) and this
 // branch's `src/functions/` directory, and rustc refuses both files for one
@@ -156,6 +159,11 @@ pub use lists::{
 // walk, both checked against the pin's recordings in Q362.
 pub use net::try_parse_float_component;
 pub use omv::uuid_try_parse;
+
+pub(crate) use regex::{
+    ROUTE, RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string,
+    os_regex_is_match, os_replace_string,
+};
 
 // The three local-time bodies of P4.G27.11 (Q567), re-exported for the
 // generated dispatch as every binding row's body is. The two long-date and
