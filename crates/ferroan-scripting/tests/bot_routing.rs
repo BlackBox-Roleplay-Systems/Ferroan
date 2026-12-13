@@ -402,13 +402,19 @@ fn a_bot_call_reaches_the_placeholder() {
 /// answers the placeholder, while the next `os*` call stops the script with the
 /// gate's text. The stop after the bot call is what proves the gate was
 /// installed, so the bot call's survival is not a gate that never ran.
+///
+/// The `os*` half of the pair is `osMatchString`, which Q347 bound, so with the
+/// switch on it answers its own body rather than the placeholder and says the
+/// length of the list it returns instead of the placeholder's shout — the same
+/// repair Q347 made to this pair in `ossl_routing.rs`. The two entries are the
+/// group's value and its absolute index, one group of one match.
 #[test]
 fn the_gate_does_not_stop_a_bot_call() {
     let source = b"default\n{\n    state_entry()\n    {\n\
         key owner = botGetOwner(\"\");\n\
         llSay(0, \"bot \" + (string)owner);\n\
         list l = osMatchString(\"a\", \"a\", 0);\n\
-        llSay(0, \"os\");\n\
+        llSay(0, \"os \" + (string)llGetListLength(l));\n\
     }\n}\n";
     let mut worker = ScriptThread::start().unwrap();
     worker
@@ -450,8 +456,7 @@ fn the_gate_does_not_stop_a_bot_call() {
         [
             shout("botGetOwner"),
             said("bot 00000000-0000-0000-0000-000000000000"),
-            shout("osMatchString"),
-            said("os"),
+            said("os 2"),
         ]
     );
     worker.stop().unwrap();
