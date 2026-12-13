@@ -54,10 +54,10 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use ferroan_http::{Field, FieldMap, MAX_QUERY_BYTES, build_xml_response, parse_query_string};
-use uuid::Uuid;
 
 use super::message::StoredMessage;
 use super::service::OfflineImService;
+use super::uuid_text;
 
 /// `BoolResult(false)`, `Util.DocToBytes`.
 const FAILURE_XML: &[u8] =
@@ -79,7 +79,7 @@ struct Inner {
 }
 
 impl OfflineImHttp {
-    pub fn new(service: OfflineImService, reject_shard_header: bool) -> Self {
+    pub(crate) fn new(service: OfflineImService, reject_shard_header: bool) -> Self {
         Self {
             inner: Arc::new(Inner {
                 service,
@@ -88,7 +88,10 @@ impl OfflineImHttp {
         }
     }
 
-    pub fn service(&self) -> &OfflineImService {
+    /// Test-only: the service behind the router, for the row reads the fixture
+    /// also records.
+    #[cfg(test)]
+    pub(crate) fn service(&self) -> &OfflineImService {
         &self.inner.service
     }
 
@@ -169,16 +172,16 @@ async fn handle_store(service: &OfflineImService, fields: &FieldMap) -> Option<V
 
 /// `HandleGet`.
 async fn handle_get(service: &OfflineImService, fields: &FieldMap) -> Option<Vec<u8>> {
-    // `HandleGet` 142-143 answers `NullResult` only when the key is absent. A
-    // key that is present but not text — which a `PrincipalID[]` term parses
-    // to, a `List<string>` — is present, so the pin reaches
-    // `new UUID(request["PrincipalID"].ToString())` at 146; a list's
-    // `ToString()` is the type name and not a UUID, the constructor throws
-    // into the handler's catch (110-115), and the failure result (186-215) is
-    // the answer. The two outcomes are recorded apart in
-    // `fixtures/offlineim/service.json`: `get without principal` is the NULL
-    // document and `get list principal` the failure document.
-    if !fields.contains_key("PrincipalID") {
+    // `HandleGet` 142-146 answers `NullResult` only when the key is absent. A
+    // key whose value is not a string — which a `PrincipalID[]` term parses to,
+    // a `List<string>` — is present, so the pin reaches
+    // `new UUID(request["PrincipalID"].ToString())`, which throws into the
+    // handler's catch and answers the failure document. Folding the two together
+    // would answer `<RESULT>NULL</RESULT>` with "Bad network data" where the pin
+    // answers `<RESULT>False</RESULT>`, so the `?` below is the failure document
+    // for a key that is present, and the NULL result above is only for one that
+    // is absent.
+    let Some(value) = fields.get("PrincipalID") else {
         let mut map = FieldMap::new();
         map.insert("RESULT".to_string(), Field::Str("NULL".to_string()));
         map.insert(
@@ -186,12 +189,9 @@ async fn handle_get(service: &OfflineImService, fields: &FieldMap) -> Option<Vec
             Field::Str(BAD_NETWORK_DATA.to_string()),
         );
         return document(&map);
-    }
-    // Present: the pin reads the value as text, so a field that is not text —
-    // the list above — fails here, and the post path answers the failure
-    // document, which is what the pin's catch answers for it.
-    let text = string(fields, "PrincipalID")?;
-    let principal = parse_uuid(&text)?;
+    };
+    let text = string_value(value)?;
+    let principal = uuid_text::parse(&text)?;
     let messages = service.get_messages(principal).await.ok()?;
     let mut list = FieldMap::new();
     for (index, message) in messages.iter().enumerate() {
@@ -205,7 +205,7 @@ async fn handle_get(service: &OfflineImService, fields: &FieldMap) -> Option<Vec
 /// `HandleDelete`.
 async fn handle_delete(service: &OfflineImService, fields: &FieldMap) -> Option<Vec<u8>> {
     let text = string(fields, "UserID")?;
-    let user = parse_uuid(&text)?;
+    let user = uuid_text::parse(&text)?;
     service.delete_messages(user).await.ok()?;
     Some(SUCCESS_XML.to_vec())
 }
@@ -215,9 +215,19 @@ fn document(map: &FieldMap) -> Option<Vec<u8>> {
 }
 
 fn string(fields: &FieldMap, key: &str) -> Option<String> {
-    match fields.get(key) {
-        Some(Field::Str(text)) => Some(text.clone()),
-        Some(Field::Uuid(text)) => Some(text.clone()),
+    string_value(fields.get(key)?)
+}
+
+/// The two forms `ServerUtils.ParseQueryString` gives a value the handlers read
+/// as text. Anything else — a `name[]` term, which parses to a list — is not one
+/// the pin's `(string)` cast and `new UUID` read, and each handler answers what
+/// the pin answers for it: `HandleDelete` and the `GET` path's parse failure both
+/// reach the handler's catch and its failure result, while `HandleGet` answers
+/// `NullResult` only for an absent key.
+fn string_value(field: &Field) -> Option<String> {
+    match field {
+        Field::Str(text) => Some(text.clone()),
+        Field::Uuid(text) => Some(text.clone()),
         _ => None,
     }
 }
@@ -229,58 +239,6 @@ fn bool_text(value: bool) -> String {
     } else {
         "False".to_string()
     }
-}
-
-/// OpenMetaverse `new UUID(string)`, the constructor both `HandleGet` and
-/// `HandleDelete` call (`OfflineIMServiceRobustConnector.cs` 146 and 171 at
-/// Pin10).
-///
-/// It is not `UUID.TryParse`. The two differ on the tail, and the difference is
-/// the whole of this function's grammar: the constructor skips leading spaces,
-/// requires 32 characters or 36 with the four hyphens, reads the body through
-/// position 34 hyphenated or 30 plain, and then returns — there is no test past
-/// either, so a tail it cannot use is ignored and the row is answered
-/// (`OpenMetaverse.Types/UUID.cs` 92-147, 237 and 277 at libopenmetaverse
-/// `a3596616c1`). `UUID.TryParse` carries that test in both of its branches
-/// (878 and 1008), and it is the parser the SQLite cell reader runs, which is
-/// why `store::try_parse_cell` refuses what this accepts. Two readings of one
-/// principal therefore differ, and each is recorded: the constructor's are the
-/// two steps `get principal with a trailing tail` and
-/// `get plain principal with a trailing tail` in
-/// `fixtures/offlineim/service.json`, and the store side's is
-/// `row_cells_match_the_capture`, which replays the 35 verdicts
-/// `fixtures/offlineim/row-cells.json` captured from both pinned readers — 22
-/// SQLite, 7 MySQL storable and 6 the MySQL column refuses — while
-/// `cross_row_cells` replays the same capture against the plugins on the live
-/// backends.
-///
-/// A failure is the `FormatException` the handler's catch answers with the
-/// failure result.
-pub(crate) fn parse_uuid(raw: &str) -> Option<Uuid> {
-    let rest = raw.trim_start_matches(' ');
-    let chars: Vec<char> = rest.chars().collect();
-    if chars.len() < 32 {
-        return None;
-    }
-    let hyphenated = chars[8] == '-';
-    let body_len = if hyphenated { 36 } else { 32 };
-    if chars.len() < body_len {
-        return None;
-    }
-    if hyphenated && (chars[13] != '-' || chars[18] != '-' || chars[23] != '-') {
-        return None;
-    }
-    let mut body = String::with_capacity(body_len);
-    for (index, ch) in chars.into_iter().take(body_len).enumerate() {
-        let hyphen_slot = hyphenated && matches!(index, 8 | 13 | 18 | 23);
-        if !hyphen_slot && !ch.is_ascii_hexdigit() {
-            return None;
-        }
-        if !hyphen_slot {
-            body.push(ch.to_ascii_lowercase());
-        }
-    }
-    Uuid::parse_str(&body).ok()
 }
 
 fn xml(body: Vec<u8>) -> Response {

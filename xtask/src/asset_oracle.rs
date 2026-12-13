@@ -89,14 +89,6 @@ const AGENTPREFS_CROSS: PluginCross = PluginCross {
     ado_prefix: "FERROAN_AGENTPREFS_ADO",
 };
 
-const OFFLINEIM_CROSS: PluginCross = PluginCross {
-    label: "offlineim",
-    artifacts: ".scratch/offlineim-oracle/artifacts",
-    project: "tools/offlineim-oracle/OfflineIMOracle.csproj",
-    dll: "bin/OfflineIMOracle/release/OfflineIMOracle.dll",
-    oracle_env: "FERROAN_OFFLINEIM_ORACLE",
-    ado_prefix: "FERROAN_OFFLINEIM_ADO",
-};
 const PROFILES_CROSS: PluginCross = PluginCross {
     label: "profiles",
     artifacts: ".scratch/profiles-oracle/artifacts",
@@ -364,6 +356,7 @@ pub(crate) const INVENTORY_CROSS: PluginCross = PluginCross {
     oracle_env: "FERROAN_INVENTORY_ORACLE",
     ado_prefix: "FERROAN_INVENTORY_ADO",
 };
+
 /// Both providers use the same disposable MySQL connection from the environment. The C# constructor runs the Presence migration.
 pub fn presence_mysql_cross() -> ExitCode {
     run_plugin_cross(
@@ -552,29 +545,6 @@ pub fn agentprefs_cross() -> ExitCode {
     )
 }
 
-/// `POST /offlineim` on SQLite only. The MySQL and PostgreSQL service runs are
-/// not recorded: the forms and the stored XML are the same connector, service
-/// and serializer on all three, and what differs is the store, which
-/// `offlineim_cross` compares against the pinned plugins instead.
-pub fn offlineim_service(writing: bool) -> ExitCode {
-    service_http(
-        &OFFLINEIM_CROSS,
-        writing,
-        &[("service", "service.json", None)],
-    )
-}
-
-/// Rust writes `im_offline` rows and the pinned offline IM plugins read them,
-/// then the reverse, alternating the two implementations on SQLite, MySQL and
-/// PostgreSQL.
-pub fn offlineim_cross() -> ExitCode {
-    run_plugin_cross(
-        &OFFLINEIM_CROSS,
-        "offlineim_plugins_cross_read",
-        "FERROAN_OFFLINEIM_CROSS",
-        true,
-    )
-}
 /// `GET` and `POST /estates` against Pin10 on SQLite, and on MySQL and PostgreSQL when their ADO strings are set.
 pub fn estate_service(writing: bool) -> ExitCode {
     service_http(

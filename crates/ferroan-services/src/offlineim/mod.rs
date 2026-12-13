@@ -27,6 +27,9 @@
 //   Addons/OpenSim.Addons.OfflineIM/
 //   Source/OpenSim.Data/IOfflineIMData.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// and, for the identifier and vector text, from
+//   OpenMetaverse.Types/UUID.cs, Vector3.cs and Utils.cs
+//   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -47,11 +50,10 @@ mod message;
 mod open;
 mod service;
 mod store;
+mod uuid_text;
 
 #[cfg(test)]
 mod tests;
 
 pub use http::OfflineImHttp;
-pub use message::{MESSAGE_BYTE_CAP, StoredMessage};
 pub use open::OfflineImError;
-pub use service::{AT_CAP, ServiceError};

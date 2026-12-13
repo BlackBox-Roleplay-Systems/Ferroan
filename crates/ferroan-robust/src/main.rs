@@ -6,13 +6,7 @@
 //! estate, Experience, friends, inventory, grid and mute-list routes whose ini
 //! sections are present. It also serves the configured XBakes connector on
 //! this listener. When the appearance connector is selected, the viewer bake
-//! read is served on the connector's public port.
-//!
-//! The offline IM route is the exception: a `[Messaging]` section is in the
-//! shipped ini whether or not the service runs, so
-//! `POST /offlineim` is mounted only when a `[ServiceList]` or
-//! `[Startup] ServiceConnectors` entry
-//! names `OfflineIMServiceRobustConnector`. A port of 0, or
+//! read is served on the connector's public port. A port of 0, or
 //! `[Network] port`, shares this listener. Any other port is its own
 //! listener, and `GET /texture` is not mounted here.
 //!
@@ -40,14 +34,13 @@
 //! database must already be a MuteListStore: SQLite version 1, MySQL version 1,
 //! or PostgreSQL version 2. An inventory database must already be a
 //! XInventoryStore: SQLite version 3, the only backend the inventory service
-//! reads have.
-//!
-//! An offline IM database must already be an IM_Store: SQLite version 1,
-//! MySQL version 5, or PostgreSQL version 3. This program does not create or
-//! migrate those files. User aliases need a table the pin does not ship for
-//! SQLite; the process refuses to start that section until the table exists.
-//! Authorization does not open a database. The estate, Experience and
-//! inventory connectors are served only when listed in `[ServiceList]` or
+//! reads have. An offline IM database must already be an IM_Store: SQLite
+//! version 1, MySQL version 5, or PostgreSQL version 3. This program does not
+//! create or migrate those files. User aliases need a table the pin does not
+//! ship for SQLite; the process refuses to start that section until the table
+//! exists. Authorization does not open a database. The estate, Experience,
+//! inventory and offline IM connectors are served only when listed in
+//! `[ServiceList]` or
 //! `[Startup] ServiceConnectors` (or, with no list, when their section is
 //! present). The shipped grid ini comments the first two out and lists the
 //! inventory one on the port `[Network]` itself uses, so it serves
@@ -65,7 +58,8 @@
 //! The Groups V2 connector serves `POST /groups` and is selected the way the
 //! estate and Experience connectors are; it opens a SQLite `os_groups_Store`
 //! (version 2) and the grid-user store its `[GridUserService]` section names.
-//! Its write methods are P1.10e and answer an unknown method until then.
+//! It serves the nine reads and the eleven writes (Q33e); the change notifier
+//! the pin's `[Groups] SecretKey` selects is P1.10f.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -149,14 +143,12 @@ fn run() -> Result<(), String> {
         let mutelist = config
             .section_names()
             .any(|name| name == "MuteListService");
+        let offlineim = OfflineImHttp::selected(config);
         let estates = EstateHttp::selected(config, port).map_err(|error| error.to_string())?;
         let experiences =
             ExperienceHttp::selected(config, port).map_err(|error| error.to_string())?;
         let groups = GroupsHttp::selected(config, port).map_err(|error| error.to_string())?;
         let login = LoginSetup::selected(config, port).map_err(|error| error.to_string())?;
-        // The pin loads this connector from a [ServiceList] entry, which the
-        // shipped ini has commented out, so the section is not the gate.
-        let offlineim = OfflineImHttp::selected(config);
         if !presence
             && !assets
             && !accounts
@@ -170,16 +162,16 @@ fn run() -> Result<(), String> {
             && !friends
             && !inventory
             && !mutelist
+            && !offlineim
             && !estates
             && !experiences
             && !groups
             && !login
-            && !offlineim
             && bakes.is_none()
             && appearance.is_none()
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService or LoginService section, and no [ServiceList] or [Startup] ServiceConnectors entry naming OpenSim.Addons.OfflineIM.dll:OfflineIMServiceRobustConnector"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService or LoginService section, and no offline IM connector"
                     .to_string(),
             );
         }
@@ -323,6 +315,14 @@ fn run() -> Result<(), String> {
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: mute list service on {listen}:{port}");
         }
+        if offlineim {
+            let http = OfflineImHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.offlineim(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: offline IM service on {listen}:{port}");
+        }
         if estates {
             let http = EstateHttp::open(config)
                 .await
@@ -346,14 +346,6 @@ fn run() -> Result<(), String> {
             pools = pools.groups(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: groups service on {listen}:{port}");
-        }
-        if offlineim {
-            let http = OfflineImHttp::open(config)
-                .await
-                .map_err(|error| error.to_string())?;
-            pools = pools.offlineim(http.clone());
-            router = router.merge(http.into_router());
-            tracing::info!("ferroan-robust: offline IM service on {listen}:{port}");
         }
         if let Some(console) = log_guard.console_router() {
             router = router.merge(console);

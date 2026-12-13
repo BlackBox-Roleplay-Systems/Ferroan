@@ -199,8 +199,10 @@
 //!
 //! `groups service-generate` and `groups service-verify` run the pinned
 //! `GroupsServicePostHandler` behind a loopback listener and record or check
-//! the nine `POST /groups` reads and the three `GETMEMBERSHIP` bodies
-//! `fixtures/group-memberships` holds. Neither starts the live harness.
+//! the 221 `POST /groups` steps — the nine reads and the 137 write and
+//! readback steps, 133 of them carrying the dump of the eight
+//! `os_groups_Store` tables the step left — and the three `GETMEMBERSHIP`
+//! bodies `fixtures/group-memberships` holds. Neither starts the live harness.
 //!
 //! `access` builds the C# full-region oracle and generates or verifies
 //! `fixtures/access`. It calls `Scene.CheckLandPositionAccess` with
@@ -271,6 +273,7 @@ mod login_gate;
 mod memory;
 mod nodelay;
 mod oar;
+mod offlineim_oracle;
 mod oracle;
 mod oracle_reference;
 mod ossl_builtins;
@@ -343,8 +346,6 @@ usage: cargo xtask check [--docs-only]
        cargo xtask presence service-generate|service-verify
        cargo xtask agentprefs service-generate|service-verify
        cargo xtask agentprefs cross
-       cargo xtask offlineim service-generate|service-verify
-       cargo xtask offlineim cross
        cargo xtask profiles cross sqlite
        cargo xtask profiles cross mysql
        cargo xtask estate service-generate|service-verify
@@ -355,6 +356,9 @@ usage: cargo xtask check [--docs-only]
        cargo xtask inventory cross sqlite
        cargo xtask inventory cross mysql
        cargo xtask inventory service-generate|service-verify
+       cargo xtask offlineim service-generate|service-verify
+       cargo xtask offlineim parsers-generate|parsers-verify
+       cargo xtask offlineim cross
        cargo xtask presence generate
        cargo xtask presence verify
        cargo xtask grid generate|verify
@@ -753,9 +757,6 @@ fn main() -> ExitCode {
         ["agentprefs", "service-generate"] => asset_oracle::agentprefs_service(true),
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
-        ["offlineim", "service-generate"] => asset_oracle::offlineim_service(true),
-        ["offlineim", "service-verify"] => asset_oracle::offlineim_service(false),
-        ["offlineim", "cross"] => asset_oracle::offlineim_cross(),
         ["profiles", "cross", backend] => asset_oracle::profiles_cross(backend),
         ["estate", "service-generate"] => asset_oracle::estate_service(true),
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
@@ -772,6 +773,11 @@ fn main() -> ExitCode {
         ["inventory", "cross", "postgres"] => inventory_pg::cross(),
         ["inventory", "service-generate"] => inventory_service::inventory_service(true),
         ["inventory", "service-verify"] => inventory_service::inventory_service(false),
+        ["offlineim", "service-generate"] => offlineim_oracle::service(true),
+        ["offlineim", "service-verify"] => offlineim_oracle::service(false),
+        ["offlineim", "parsers-generate"] => offlineim_oracle::parsers(true),
+        ["offlineim", "parsers-verify"] => offlineim_oracle::parsers(false),
+        ["offlineim", "cross"] => offlineim_oracle::cross(),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(

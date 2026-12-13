@@ -1,22 +1,22 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// One IOfflineIMData call against a database Tranquillity already migrated,
-// or the POST /offlineim sequence through the pinned Robust connector.
-// stdout of a store call is one JSON object. The connection string stays in
-// the environment and is not printed.
+// One IOfflineIMData call against a database Tranquillity already migrated, the
+// POST /offlineim sequence through the pinned Robust connector, or the parser
+// probes in Parsers.cs. stdout of a store call is one JSON object. The connection
+// string stays in the environment and is not printed.
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using OpenMetaverse;
 using OpenSim.Data;
 
-if (args.Length == 5 && args[0] == "service"
+if (args.Length == 5 && args[0] is ("service" or "service-mysql" or "service-postgres")
     && ushort.TryParse(args[3], out var port) && port != 0)
 {
     try
     {
-        return ServiceCases.Run(args[1], args[2], port, args[4]);
+        return ServiceCases.Run(args[1], args[2], port, args[4], args[0]);
     }
     catch (Exception error)
     {
@@ -25,97 +25,26 @@ if (args.Length == 5 && args[0] == "service"
     }
 }
 
-// The two OpenMetaverse conversions OfflineIMDataUtils makes on a BinaryBucket
-// and a Position are not documented at the pin, so they are probed rather than
-// assumed. Neither needs a database. `hex` reads a JSON array of strings and
-// writes what HexStringToBytes(s, true) returns for each; `out` reads the same
-// array and writes what BytesToHexString and Vector3.Parse(s).ToString() make
-// of it. tools/offlineim-oracle/README.md records the commands and the results
-// the Rust conversions in message.rs were written from.
-if (args.Length == 1 && args[0] is "hex" or "out")
+// The parser probes need no database and no port.
+if (args.Length == 4 && args[0] == "parsers" && args[1] is ("generate" or "verify"))
 {
-    bool bucket = args[0] == "hex";
     try
     {
-        string text = ReadBounded("json");
-        JsonNode node = JsonNode.Parse(text) ?? throw new InvalidOperationException("empty json");
-        var array = new JsonArray();
-        if (node is not JsonArray inputs)
-            throw new InvalidOperationException("json is not an array");
-        foreach (JsonNode input in inputs)
-        {
-            string value = input?.GetValue<string>() ?? "";
-            var entry = new JsonObject { ["input"] = value };
-            try
-            {
-                byte[] bytes = Utils.HexStringToBytes(value, true);
-                if (bucket)
-                    entry["bytes"] = Convert.ToHexString(bytes);
-                else
-                {
-                    entry["bucket"] = Utils.BytesToHexString(bytes, bytes.Length, null);
-                    entry["position"] = Vector3.Parse(value).ToString();
-                }
-            }
-            catch (Exception error)
-            {
-                entry["error"] = error.GetType().Name;
-            }
-            array.Add(entry);
-        }
-        Write(new JsonObject { [args[0]] = array });
+        return Parsers.Run(args[1], args[2], args[3]);
     }
     catch (Exception error)
     {
         Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
         return 1;
     }
-    return 0;
-}
-
-// What the pinned serializer writes for one message text, so the escaping of
-// the characters XML treats awkwardly is read off the writer rather than
-// guessed. stdin is the text, stdout is the whole document in hex.
-if (args.Length == 1 && args[0] == "xml")
-{
-    try
-    {
-        string text = ReadBounded("text");
-        Console.WriteLine(Convert.ToHexStringLower(
-            OpenSim.Framework.Util.UTF8NoBomEncoding.GetBytes(ServiceCases.Xml(text))));
-    }
-    catch (Exception error)
-    {
-        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
-        return 1;
-    }
-    return 0;
-}
-
-// What the pinned serializer writes for an all-default GridInstantMessage.
-// No store step reaches that document — a store always names its recipient —
-// so the port's default encoder is checked against this capture: stdout is
-// the whole document in hex, and no input is read.
-if (args.Length == 1 && args[0] == "xml-default")
-{
-    try
-    {
-        Console.WriteLine(Convert.ToHexStringLower(
-            OpenSim.Framework.Util.UTF8NoBomEncoding.GetBytes(ServiceCases.XmlAllDefault())));
-    }
-    catch (Exception error)
-    {
-        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
-        return 1;
-    }
-    return 0;
 }
 
 if (args.Length != 1 || args[0] is not ("get" or "store" or "count" or "deleteold"))
 {
     Console.Error.WriteLine(
-        "usage: OfflineIMOracle get|store|count|deleteold|hex|out|xml|xml-default, or "
-        + "service generate|verify <pin> <port> <fixture>");
+        "usage: OfflineIMOracle get|store|count|deleteold, or "
+        + "service|service-mysql|service-postgres generate|verify <pin> <port> <fixture>, or "
+        + "parsers generate|verify <pin> <fixture>");
     return 2;
 }
 
@@ -132,7 +61,9 @@ if (backend.Length == 0 || ado.Length == 0)
 
 try
 {
-    string text = ReadBounded("json");
+    string text = Console.In.ReadToEnd();
+    if (text.Length > 1024 * 1024)
+        throw new InvalidOperationException("json is larger than 1 MiB");
     IOfflineIMData plugin = Open(backend, ado, realm);
     switch (args[0])
     {
@@ -228,30 +159,4 @@ static string Scrub(string text)
     var lower = text.ToLowerInvariant();
     int at = lower.IndexOf("password", StringComparison.Ordinal);
     return at < 0 ? text : text[..at] + "password=redacted";
-}
-
-// The 1 MiB refusal at each read site is only a bound if it runs before the
-// allocation it caps, and `Console.In.ReadToEnd()` buffers the whole of stdin
-// first, so a body past the bound is fully allocated before the refusal
-// arrives. Reading the pipe in fixed pieces is what makes the bound bite. This
-// is the shape `tools/profiles-oracle/Program.cs` `ReadProbeBody` records, for
-// the reason that file gives: the pieces come from `Console.In` itself, so the
-// encoding and the decoder state are the ones `ReadToEnd` had, and so is the
-// predicate — more than 1 MiB counted in characters — which is why no recorded
-// fixture moves. `what` keeps each site's own refusal text.
-static string ReadBounded(string what)
-{
-    const int limit = 1024 * 1024;
-    var buffer = new char[limit + 1];
-    int read = 0;
-    while (read < buffer.Length)
-    {
-        int got = Console.In.ReadBlock(buffer, read, buffer.Length - read);
-        if (got == 0)
-            break;
-        read += got;
-    }
-    if (read > limit)
-        throw new InvalidOperationException($"{what} is larger than 1 MiB");
-    return new string(buffer, 0, read);
 }

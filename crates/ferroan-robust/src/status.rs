@@ -79,10 +79,10 @@ pub struct Pools {
     avatar: Option<AvatarHttp>,
     presence: Option<PresenceHttp>,
     agentprefs: Option<AgentPreferencesHttp>,
-    offlineim: Option<OfflineImHttp>,
     friends: Option<FriendsHttp>,
     inventory: Option<InventoryHttp>,
     mutelist: Option<MuteListHttp>,
+    offlineim: Option<OfflineImHttp>,
     estate: Option<EstateHttp>,
     experience: Option<ExperienceHttp>,
     grid: Option<GridHttp>,
@@ -130,11 +130,6 @@ impl Pools {
         self
     }
 
-    pub fn offlineim(mut self, http: OfflineImHttp) -> Self {
-        self.offlineim = Some(http);
-        self
-    }
-
     pub fn friends(mut self, http: FriendsHttp) -> Self {
         self.friends = Some(http);
         self
@@ -147,6 +142,11 @@ impl Pools {
 
     pub fn mutelist(mut self, http: MuteListHttp) -> Self {
         self.mutelist = Some(http);
+        self
+    }
+
+    pub fn offlineim(mut self, http: OfflineImHttp) -> Self {
+        self.offlineim = Some(http);
         self
     }
 
@@ -232,13 +232,6 @@ impl RobustMeters {
                     .map(AgentPreferencesHttp::pool_occupancy),
             ),
             (
-                "offlineim",
-                self.pools
-                    .offlineim
-                    .as_ref()
-                    .map(OfflineImHttp::pool_occupancy),
-            ),
-            (
                 "friends",
                 self.pools.friends.as_ref().map(FriendsHttp::pool_occupancy),
             ),
@@ -255,6 +248,13 @@ impl RobustMeters {
                     .mutelist
                     .as_ref()
                     .map(MuteListHttp::pool_occupancy),
+            ),
+            (
+                "offlineim",
+                self.pools
+                    .offlineim
+                    .as_ref()
+                    .map(OfflineImHttp::pool_occupancy),
             ),
             (
                 "estate",
@@ -635,14 +635,6 @@ fn prometheus(meters: &RobustMeters) -> String {
                 .map(AgentPreferencesHttp::pool_occupancy),
         ),
         (
-            "offlineim",
-            meters
-                .pools
-                .offlineim
-                .as_ref()
-                .map(OfflineImHttp::pool_occupancy),
-        ),
-        (
             "friends",
             meters
                 .pools
@@ -665,6 +657,14 @@ fn prometheus(meters: &RobustMeters) -> String {
                 .mutelist
                 .as_ref()
                 .map(MuteListHttp::pool_occupancy),
+        ),
+        (
+            "offlineim",
+            meters
+                .pools
+                .offlineim
+                .as_ref()
+                .map(OfflineImHttp::pool_occupancy),
         ),
         (
             "estate",
