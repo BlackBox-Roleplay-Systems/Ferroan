@@ -244,7 +244,10 @@ async fn a_get_whose_principal_is_present_and_not_a_text_is_the_failure_document
     };
     let failure = reply_of("get list principal");
     let null_document = reply_of("get without principal");
-    assert_ne!(failure, null_document, "the two recordings are the two outcomes");
+    assert_ne!(
+        failure, null_document,
+        "the two recordings are the two outcomes"
+    );
     assert!(
         String::from_utf8_lossy(&failure).contains("<RESULT>False</RESULT>"),
         "the recorded list reply is the failure document"
