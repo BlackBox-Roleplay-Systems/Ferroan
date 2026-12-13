@@ -20,8 +20,9 @@
 // the SHA-256 of restoredqueue.lsl, space separated as in variables.txt. Then one
 // "section <name>" line per section - a space, as in the other sets - and every line inside a
 // section is its keyword, a tab,
-// and then tab-separated fields - the values carry spaces, in the vector text and in a detect
-// record's name - so the two sections read the same way:
+// and then tab-separated fields - the vector text carries spaces, which is what the tab
+// separation is for; no record name in this fixture carries one, and a future fixture whose
+// names do would be another case it serves - so the two sections read the same way:
 //
 //   item, asset, requested, held, document, state, running   the run's own ends and the document's hash
 //   state-entry                                              "none": the harness's verdict that a fresh
