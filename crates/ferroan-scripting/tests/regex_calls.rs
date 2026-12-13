@@ -13,10 +13,10 @@
 //! Most tests replay one section: the same source through `region_start` on the
 //! patched engine under the same `[OSSL]` configuration, comparing every say's
 //! bytes and channel in order, the stop's reason where the pin stopped the
-//! script, and the run state where it did not. The master-switch test is the
-//! exception: it drives an inline source through the gate's master switch,
-//! which no recorded section covers for `osReplaceString`. The four calls' own answers are
-//! the unit tests in `src/functions/regex.rs`; this file holds the wiring —
+//! script, and the run state where it did not. The two `osReplaceString` gate
+//! tests are the exceptions: no recorded section stops that call at the gate,
+//! so each drives an inline source. The four calls' own answers are the unit
+//! tests in `src/functions/regex.rs`; this file holds the wiring —
 //! the ABI's list, string and integer returns, the two shouts, the stops, and
 //! the gate facts the region start carries.
 
@@ -481,11 +481,14 @@ fn the_disabled_call_stops_with_the_configuration_text() {
 /// line does: `LSLSystemAPI.cs` 13109-13110 opens the body with
 /// `OsslCheck(TlVeryLow, "osReplaceString")`, and the five-argument `Check`
 /// at `OsslGate.cs` 123-124 throws the master-switch text before `Test`
-/// reads any per-function line. The shipped ceiling allows `VeryLow`, so
-/// this is the one configuration in which the gate's arm for the replace
-/// call is observable: dropped, the call runs, answers `aXc` and the script
-/// survives, while every other test here stays green under a configuration
-/// that allows the call.
+/// reads any per-function line. The shipped ceiling allows `VeryLow`, so the
+/// gate's arm for the replace call is observable only where a configuration
+/// denies it: this test's master switch and the sibling's
+/// `Allow_osReplaceString = false` line. With the arm dropped the call is
+/// unchecked and the script survives it, answers `aXc`: measured on this
+/// file, the mutation runs 9 passed against 2 failed - each gate test red on
+/// `Ok(())` against its configuration's denial, the nine recording replays
+/// green.
 #[test]
 fn the_master_switch_stops_the_replace_call() {
     let source = "default\n{\n    state_entry()\n    {\n        llSay(0, \"before\");\n        string r = osReplaceString(\"abc\", \"b\", \"X\", 1, 0);\n        llSay(0, r);\n    }\n}\n";
