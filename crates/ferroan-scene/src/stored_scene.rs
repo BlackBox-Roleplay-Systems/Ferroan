@@ -2351,6 +2351,26 @@ impl StoredScene {
             .map(|part| part.shape.media_entries.as_ref().map_or(0, Vec::len))
     }
 
+    /// The part's own local id for a full UUID, as `GetSceneObjectPart` resolves
+    /// it (`Scene.cs` 5894), which the sit's clicked target needs: a child part
+    /// is a valid sit target in its own right. A removed group is absent, as
+    /// [`Self::root_of_uuid`] is.
+    pub(crate) fn local_of_uuid(&self, uuid: Uuid) -> Option<u32> {
+        if let Some(local_id) = self.by_uuid.get(&uuid).copied() {
+            return if self.hidden(local_id) {
+                None
+            } else {
+                Some(local_id)
+            };
+        }
+        let runtime = self.runtime();
+        runtime
+            .parts
+            .values()
+            .find(|prim| prim.part.uuid == uuid)
+            .map(|prim| prim.part.local_id)
+    }
+
     pub(crate) fn insert_runtime(
         &self,
         part: ObjectPart,
