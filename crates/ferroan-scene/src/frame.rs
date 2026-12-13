@@ -9606,9 +9606,12 @@ impl Scene {
             // way ("Low; estate form" against "no `OsslCheck`"). The check runs
             // here, before the read, as the pin runs it in the engine before
             // the body reaches `World`. The generator's master-switch test in
-            // front of every `ossl` arm (Q530) runs first and passes under the
-            // stances the recording uses, so the refusals that reach this arm
-            // are the full-check ones the pin's bodies throw.
+            // front of every gated `ossl` arm (Q530) runs first — under the
+            // recording's `switch-off-stamps` stance it is that test that stops
+            // the stamp script, with the master switch's text the pin's bare
+            // `Check` throws (`OsslGate.cs` 115-119) — so under the switch-on
+            // stances the refusals that reach this arm are the full-check ones
+            // the pin's bodies throw.
             SCENE_LOADED_CREATION_DATE => {
                 self.scene_gated(ThreatLevel::Low, "osLoadedCreationDate", || {
                     self.scene_loaded_creation_date()
@@ -9705,10 +9708,14 @@ impl Scene {
 
     /// `osGetPSTWallclock` (Q546): `(float)TimeZoneInfo.ConvertTime(
     /// DateTime.UtcNow, OsslPstZone).TimeOfDay.TotalSeconds`
-    /// (`LSLSystemAPI.cs` 14147), ungated, and reading no scene state at all —
-    /// so neither the pin's null-host rule nor the gone-part rule applies, and
-    /// only the bridge's host-context refusal does (D181: a script the region
-    /// did not start on a part). The conversion is
+    /// (`LSLSystemAPI.cs` 14147), ungated at every layer — the binding
+    /// marker carries `gate=none`, so the generated arm runs no
+    /// master-switch test the pin's body never runs (the review round's fix:
+    /// under `AllowOSFunctions = false` the pin answers the reading, and the
+    /// recording's `switch-off-wallclock` section holds that), and reading no
+    /// scene state at all — so neither the pin's null-host rule nor the
+    /// gone-part rule applies, and only the bridge's host-context refusal does
+    /// (D181: a script the region did not start on a part). The conversion is
     /// [`ferroan_scripting::pst_wallclock_now`], which carries the zone's
     /// 2007-onward daylight rule; the pin's null-zone branch, the host's own
     /// local reading, is a property of a host that resolves neither Pacific id

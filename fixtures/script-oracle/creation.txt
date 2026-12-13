@@ -92,3 +92,26 @@ wallclock-case 2026-year-before 1798703999 86399
 wallclock-case 2027-winter 1800036000 36000
 wallclock-case 2027-spring-before 1805018399 7199
 wallclock-case 2027-spring-at 1805018400 10800
+section switch-off-stamps
+engine InWorldz.Phlox
+ossl AllowOSFunctions = false
+stamp-datetime 1767272709
+stamp-id 00000000-0000-0000-0000-000005460546
+script b9353af2cc3207b9ed02ebbde578e6e52a60994631f8b0c973cd2b0cfadbbead
+asset 00000000-0000-0000-0000-000005460006
+said 0 6265666f7265
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303534363030303620656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a20416c6c20756e73616665204f53534c2066756e74696f6e732064697361626c6564
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: All unsafe OSSL funtions disabled
+on-run-queue false
+queue 0
+section switch-off-wallclock
+engine InWorldz.Phlox
+ossl AllowOSFunctions = false
+script 91d0b6ea3e90e7a16fcf885ad08c83b1f18f10026514aa7a31383427c342408f
+asset 00000000-0000-0000-0000-000005460007
+wallclock-live-range true
+wallclock-live-pacific true
+wallclock-live-not-local true
+state Waiting
+queue 0

@@ -9,7 +9,7 @@
 //! frame owns the scene state, and the script thread blocks for the answer
 //! while this frame thread answers its own request loop).
 //!
-//! The recording holds five sections. `default` is the shipped stance, no
+//! The recording holds seven sections. `default` is the shipped stance, no
 //! `[OSSL]` key at all, on which the pin's gate refuses the three creation
 //! stamps — each body opens with `OsslCheck(TlLow, ...)` (`LSLSystemAPI.cs`
 //! 11938, 11945, 11952) and the gate's own maximum is `VeryLow`
@@ -20,7 +20,13 @@
 //! per-function `Allow_` line both ways. `wallclock` is `osGetPSTWallclock`,
 //! which reaches neither the gate nor a helper that does
 //! (`LSLSystemAPI.cs` 14144-14148) and so answers under the same stance that
-//! refuses the stamps.
+//! refuses the stamps. `switch-off-stamps` and `switch-off-wallclock` are the
+//! review round's stance, the master switch off (`AllowOSFunctions = false`):
+//! the stamps die with the bare `Check()`'s text (`OsslGate.cs` 115-119, the
+//! switch tested first at 121-123), and the wall clock answers — the pin's
+//! side of the shape the binding marker's `gate=none` keeps Ferroan's side
+//! of, the generated arm running no master-switch test the pin's body never
+//! runs.
 //!
 //! # What the wall-clock section carries
 //!
@@ -64,10 +70,11 @@ const CREATION_ITEM: u128 = 0x5460_0011;
 /// `CreationAsset`, one key per section and not one per set: the loader's
 /// bytecode cache is a file keyed on the asset id, so a section that rezzed on
 /// an earlier section's key would start the earlier section's compiled script
-/// and never see its own source). All five sections record theirs on an
+/// and never see its own source). All seven sections record theirs on an
 /// `asset` line and the replay drives the recorded key, so a stop's shout
-/// compares as bytes and not as a shape; the wall-clock section's key is tied
-/// to the pin's run the same way, though being ungated no shout names it.
+/// compares as bytes and not as a shape; the two wall-clock sections' keys
+/// are tied to the pin's run the same way, though being ungated no shout
+/// names them.
 const CREATION_ASSET_PREFIX: &str = "00000000-0000-0000-0000-00000546";
 
 /// The stamp and the id the `stamps` section installs (Creation.cs
@@ -82,6 +89,23 @@ const CREATION_SHIPPED_INI: &str = "[Startup]\nphysics = Jolt\n";
 const CREATION_LOW_INI: &str = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = Low\n";
 const CREATION_ALLOW_INI: &str = "[Startup]\nphysics = Jolt\n[OSSL]\n\
      Allow_osLoadedCreationID = true\nAllow_osLoadedCreationDate = false\n";
+
+/// The review round's stance: the master switch off, the `[OSSL]` key the
+/// pin's gate reads (`AllowOSFunctions`, `OsslGate.cs` 94) set to false.
+/// Under it the stamps die with the switch's own text and the wall clock
+/// answers, which the `switch-off-stamps` and `switch-off-wallclock`
+/// sections record and the two tests below replay.
+const CREATION_SWITCH_OFF_INI: &str =
+    "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = false\n";
+
+/// The master switch's own stop text: the pin's bare `Check()` throws it
+/// (`OsslGate.cs` 115-119), the upstream "funtions" typo and all, and the
+/// switch-off stance's stamps die with it because `Check(level, function,
+/// …)` tests the switch before the per-function test (`OsslGate.cs`
+/// 121-123). Q530's inertia gate section carries the same text for
+/// `osGetInertiaData`; this row's own stamp carries it here.
+const CREATION_SWITCH_OFF_REFUSAL: &str =
+    "OSSL Permission Error: All unsafe OSSL funtions disabled";
 
 /// The gate's refusal of the first stamp at the shipped stance: `Test`'s
 /// reason (`OsslGate.cs` 208-212) inside `Check`'s wrap (121-128), with the
@@ -146,7 +170,7 @@ impl CreationSection {
 }
 
 /// The recording, its digest and its two input files, every tie checked: the
-/// digest over the recording, the pin, the engine, and the shape — five
+/// digest over the recording, the pin, the engine, and the shape — seven
 /// sections in the order the oracle runs them.
 struct CreationRecording {
     sections: Vec<CreationSection>,
@@ -458,7 +482,8 @@ fn assert_says(what: &str, got: &[HostSay], recorded: &CreationSection) {
 }
 
 /// The recording is of the source this test drives, and the stop the pin
-/// recorded is the gate's refusal of one named function for one named reason,
+/// recorded is the gate's — a named function refused for a named reason, or
+/// under the review round's switch-off stance the master switch's own text —
 /// with the script killed and off the run queue.
 fn assert_stop(section: &CreationSection, source: &str, refusal: &str) -> String {
     assert_eq!(
@@ -557,9 +582,9 @@ fn creation_sha256(bytes: &[u8]) -> String {
 
 // ── The recording's own shape ────────────────────────────────────────────────
 
-/// What the row names, on the recording's side: the five sections in the
+/// What the row names, on the recording's side: the seven sections in the
 /// oracle's order, the asset key and the engine every rezzed section carries,
-/// the stamp and the id the two stamp sections set, the zone the pin resolved,
+/// the stamp and the id the stamp sections set, the zone the pin resolved,
 /// and — the row's own distinction — that the region with stamps and the
 /// region without are recorded as **different** text, not as the same text
 /// twice.
@@ -573,8 +598,16 @@ fn the_creation_recording_is_what_the_row_names() {
         .collect();
     assert_eq!(
         names,
-        ["default", "stamps", "nostamps", "allow-line", "wallclock"],
-        "the recording's sections are not the row's five"
+        [
+            "default",
+            "stamps",
+            "nostamps",
+            "allow-line",
+            "wallclock",
+            "switch-off-stamps",
+            "switch-off-wallclock",
+        ],
+        "the recording's sections are not the row's seven"
     );
 
     // One asset key per section, in the oracle's order and all distinct. The
@@ -582,9 +615,17 @@ fn the_creation_recording_is_what_the_row_names() {
     // would run the first section's compiled script under the second, which is
     // what the oracle's first generate run recorded before the keys were split.
     let mut assets = Vec::new();
-    for (index, name) in ["default", "stamps", "nostamps", "allow-line", "wallclock"]
-        .iter()
-        .enumerate()
+    for (index, name) in [
+        "default",
+        "stamps",
+        "nostamps",
+        "allow-line",
+        "wallclock",
+        "switch-off-stamps",
+        "switch-off-wallclock",
+    ]
+    .iter()
+    .enumerate()
     {
         let section = recording.section(name);
         let want = format!("{CREATION_ASSET_PREFIX}{:04}", index + 1);
@@ -624,6 +665,8 @@ fn the_creation_recording_is_what_the_row_names() {
         ("nostamps", CREATION_LOW_INI),
         ("allow-line", CREATION_ALLOW_INI),
         ("wallclock", CREATION_SHIPPED_INI),
+        ("switch-off-stamps", CREATION_SWITCH_OFF_INI),
+        ("switch-off-wallclock", CREATION_SWITCH_OFF_INI),
     ] {
         let recorded: Vec<&str> = recording
             .section(name)
@@ -639,11 +682,11 @@ fn the_creation_recording_is_what_the_row_names() {
     }
 
     let stamps = recording.section("stamps");
-    // The three sections whose script answers a stamp all ran on the one the
-    // replay installs. `default` and `allow-line` are refused before their
-    // bodies read it, so a stamp on the region is what proves the refusal is the
-    // gate's and not a region with nothing to answer.
-    for name in ["default", "stamps", "allow-line"] {
+    // The sections whose script calls a stamp all ran on the one the replay
+    // installs. `default`, `allow-line` and `switch-off-stamps` are refused
+    // before their bodies read it, so a stamp on the region is what proves the
+    // refusal is the gate's and not a region with nothing to answer.
+    for name in ["default", "stamps", "allow-line", "switch-off-stamps"] {
         let section = recording.section(name);
         assert_eq!(
             section.stamp_datetime.as_deref(),
@@ -760,7 +803,7 @@ fn status_fields(status: &str) -> Vec<(&str, &str)> {
     fields
 }
 
-/// The whole run record of all five sections: every field of the `status` line,
+/// The whole run record of all seven sections: every field of the `status` line,
 /// and the `state`, `on-run-queue` and `queue` lines beside it. `assert_stop`
 /// reads two of the status record's seven fields and the stopped sections'
 /// `state` is read nowhere, so a figure the C# side recorded and Ferroan never
@@ -824,6 +867,7 @@ fn every_recorded_run_figure_is_compared() {
             "allow-line",
             "OSSL Permission Error: osLoadedCreationDate disabled in region configuration",
         ),
+        ("switch-off-stamps", CREATION_SWITCH_OFF_REFUSAL),
     ] {
         let section = recording.section(name);
         let status = section
@@ -854,27 +898,25 @@ fn every_recorded_run_figure_is_compared() {
         );
     }
 
-    let wall = recording.section("wallclock");
-    assert!(
-        wall.status.is_none(),
-        "the wall-clock section records a status: {:?}",
-        wall.status
-    );
-    assert!(
-        wall.on_run_queue.is_none(),
-        "the wall-clock section records a run-queue line: {:?}",
-        wall.on_run_queue
-    );
-    assert_eq!(
-        wall.state.as_deref(),
-        Some("Waiting"),
-        "the wall-clock section's state is not the pin's"
-    );
-    assert_eq!(
-        wall.queue,
-        Some(0),
-        "the wall-clock section left events queued"
-    );
+    for name in ["wallclock", "switch-off-wallclock"] {
+        let wall = recording.section(name);
+        assert!(
+            wall.status.is_none(),
+            "the {name} section records a status: {:?}",
+            wall.status
+        );
+        assert!(
+            wall.on_run_queue.is_none(),
+            "the {name} section records a run-queue line: {:?}",
+            wall.on_run_queue
+        );
+        assert_eq!(
+            wall.state.as_deref(),
+            Some("Waiting"),
+            "the {name} section's state is not the pin's"
+        );
+        assert_eq!(wall.queue, Some(0), "the {name} section left events queued");
+    }
 }
 
 // ── The gate ─────────────────────────────────────────────────────────────────
@@ -1366,6 +1408,118 @@ fn the_wallclock_is_ungated_where_the_stamps_are_refused() {
         before,
         after,
         "the wall-clock section's pst line",
+    );
+    assert_eq!(section.state.as_deref(), Some("Waiting"));
+    assert_eq!(section.queue, Some(0));
+}
+
+/// The review round's stance, the stamps' side: the master switch off
+/// (`AllowOSFunctions = false`), the pin's `Check(level, function, …)`
+/// testing the switch before the per-function test (`OsslGate.cs`
+/// 121-123), so the first stamp call dies with the bare `Check()`'s text —
+/// "OSSL Permission Error: All unsafe OSSL funtions disabled", the upstream
+/// typo and all (`OsslGate.cs` 115-119) — and the script stops the way the
+/// `default` section's does, the shout naming this section's own asset key.
+/// The section installs the stamp, as `default` does, so a refusal that came
+/// from a region with nothing to answer instead of from the switch would say
+/// something else and fail. A binding that skipped the master switch, or ran
+/// the per-function test first and threw a different text, is stopped here.
+#[test]
+fn the_switch_off_stamps_die_with_the_master_switch_text() {
+    let recording = creation_recording();
+    let section = recording.section("switch-off-stamps");
+    let source = include_str!("../../../../../fixtures/script-oracle/creation-gated.lsl");
+    let stop = assert_stop(section, source, CREATION_SWITCH_OFF_REFUSAL);
+
+    let frame = creation_frame(CREATION_SWITCH_OFF_INI);
+    install_settings(&frame, CREATION_STAMP_SECONDS, CREATION_STAMP_ID);
+    let (outcome, notes) = start_creation(&frame, section.asset_key(), source);
+    assert_eq!(
+        outcome,
+        RegionScriptOutcome::Refused(stop.clone()),
+        "the switch-off stance did not stop the script with the master switch's text"
+    );
+    assert!(
+        matches!(notes.last(), Some(RegionNote::Killed { message }) if message == &stop),
+        "the last note is not the pin's stop: {notes:?}"
+    );
+    assert_says("switch-off-stamps", &sink_says(&notes), section);
+    assert_eq!(section.queue, Some(0), "the pin's run left events queued");
+}
+
+/// The review round's stance, the wall clock's side: the same
+/// `AllowOSFunctions = false` on which the stamps section above dies, and
+/// `osGetPSTWallclock` answers — its body reaches neither the gate nor a
+/// helper that does (`LSLSystemAPI.cs` 14144-14148), which the binding
+/// marker's `gate=none` keeps the generated arm free of. This is the finding
+/// the review round fixed: before it the arm ran the master-switch test and
+/// killed the script with the switch's text where the pin answered. The
+/// pin's three verdicts sit beside the run and this test asserts the pin
+/// recorded all three as true; the reading itself is compared against the
+/// rule the way the `wallclock` section's is, `pst_wallclock_at` being
+/// pinned bit for bit against the recording's twenty-five cases. The frame
+/// runs without installed stamps, as the pin's section runs: the wall clock
+/// reads no scene state, and a stamp on the region is not what proves the
+/// answer — the rule comparison is.
+#[test]
+fn the_switch_off_wallclock_answers_where_the_stamps_die() {
+    let recording = creation_recording();
+    let section = recording.section("switch-off-wallclock");
+    for (name, verdict) in &section.live {
+        assert_eq!(
+            verdict, "true",
+            "the pin's {name} verdict is not true, so the recording carries no live proof"
+        );
+    }
+    assert_eq!(
+        section.live.len(),
+        3,
+        "the switch-off wall-clock section holds {} verdicts, not the pin's three",
+        section.live.len()
+    );
+
+    let frame = creation_frame(CREATION_SWITCH_OFF_INI);
+    let source = include_str!("../../../../../fixtures/script-oracle/creation-wall.lsl");
+    assert_eq!(
+        section.script.as_deref(),
+        Some(creation_sha256(source.as_bytes()).as_str()),
+        "the switch-off wall-clock section is not the recording of creation-wall.lsl"
+    );
+    // The two instants bracket the whole region start, so the travel the
+    // assertion allows is the run's own duration and not a guess at it.
+    let before = unix_now();
+    let (outcome, notes) = start_creation(&frame, section.asset_key(), source);
+    let after = unix_now();
+    assert!(
+        !notes
+            .iter()
+            .any(|note| matches!(note, RegionNote::Killed { .. })),
+        "the ungated call was stopped under the switch-off stance: {notes:?}"
+    );
+    assert!(
+        matches!(outcome, RegionScriptOutcome::Started { .. }),
+        "the switch-off wall-clock section did not start: {outcome:?}"
+    );
+    let says = sink_says(&notes);
+    assert_eq!(
+        says.len(),
+        1,
+        "the switch-off wall-clock run said {} lines",
+        says.len()
+    );
+    assert_eq!(says[0].channel, 0, "the reading is not on channel 0");
+    let text = String::from_utf8_lossy(&says[0].message).into_owned();
+    let value: f32 = text
+        .strip_prefix("pst ")
+        .unwrap_or_else(|| panic!("the wall-clock line is [{text}]"))
+        .trim()
+        .parse()
+        .unwrap_or_else(|error| panic!("the wall-clock reading [{text}] is not a number: {error}"));
+    assert_live_reading_is_the_pacific_rule(
+        value,
+        before,
+        after,
+        "the switch-off section's pst line",
     );
     assert_eq!(section.state.as_deref(), Some("Waiting"));
     assert_eq!(section.queue, Some(0));

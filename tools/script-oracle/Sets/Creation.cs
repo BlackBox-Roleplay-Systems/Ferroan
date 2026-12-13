@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // creation.txt: Q546's recording (P4.G23.1, Creation stamps and Pacific wall
-// clock), five sections.
+// clock), seven sections.
 //
 // - default: the shipped stance, no `[OSSL]` key at all, so the gate's threat
 //   maximum is its own default `VeryLow` (OsslGate.cs 93-107) and the three
@@ -51,6 +51,24 @@
 //   row's oracle is the conversion at fixed instants, and the live half is the
 //   function's own. `crates/ferroan-scene/src/frame/tests/creation_replay.rs`
 //   replays every section and every case.
+// - switch-off-stamps: the master switch off (`[OSSL] AllowOSFunctions =
+//   false`), on the `stamps` section's stamp and id. The pin's
+//   `Check(level, function, world, host, item)` tests the master switch
+//   first (OsslGate.cs 121-123), so the first stamp call dies with the bare
+//   `Check()`'s text — "OSSL Permission Error: All unsafe OSSL funtions
+//   disabled", the upstream typo and all (OsslGate.cs 115-119) — before any
+//   per-function test, the stop the review round's `gate=none` marker key
+//   must not reach: Q530's inertia gate section carries the same kill for
+//   `osGetInertiaData`, and this section carries it for this row's own
+//   stamps beside the wall clock's answer below.
+// - switch-off-wallclock: the same stance, and `osGetPSTWallclock` answers —
+//   its body reaches neither the gate nor a helper that does, the plan row's
+//   gate column reading "no `OsslCheck`". The same three verdicts the
+//   `wallclock` section holds where the clock's value would be, so a binding
+//   that gated it, or gated it at the wrong level, says nothing here and the
+//   replay fails; this is the pin's side of the stance the review round's
+//   FIX named: under `AllowOSFunctions = false` Ferroan killed the script
+//   with the generated arm's master-switch test where the pin answered.
 //
 // The scripts are creation-gated.lsl, creation-stamps.lsl, creation-allow.lsl
 // and creation-wall.lsl, and creation-cases.txt names the stamp cases and the
@@ -229,6 +247,8 @@ internal static partial class Program
             sb, yengine, "nostamps", "Low", null, CreationStampsScript, CreationAsset(3), expectStop: false, null);
         RunCreationAllow(sb, yengine);
         RunCreationWallclock(sb, yengine, pst);
+        RunCreationSwitchOffStamps(sb, yengine);
+        RunCreationSwitchOffWallclock(sb, yengine, pst);
         return sb.ToString();
     }
 
@@ -471,6 +491,115 @@ internal static partial class Program
             // then `F`, which renders a float round-trippably.
             Line(sb, "wallclock-case " + name + " " + epoch.ToString(CultureInfo.InvariantCulture) + " " + F((float)PacificSeconds(pst, utc)));
         }
+    }
+
+    /// <summary>
+    /// The master-switch-off section for the stamps (the review round's
+    /// stance): `[OSSL] AllowOSFunctions = false`, on the region carrying the
+    /// `stamps` section's stamp and id — installed, as the `default` section
+    /// installs it, so a refusal that came from a region with nothing to
+    /// answer instead of from the gate would say something else and fail. The
+    /// pin's `Check(level, function, world, host, item)` tests the master
+    /// switch before the per-function test (OsslGate.cs 121-123), so the
+    /// first stamp call dies with the bare `Check()`'s text — "OSSL
+    /// Permission Error: All unsafe OSSL funtions disabled", the upstream
+    /// typo and all (115-119) — and the script stops the way the `default`
+    /// section's does, with the same kill shout shape naming this section's
+    /// own asset key.
+    /// </summary>
+    private static void RunCreationSwitchOffStamps(StringBuilder sb, bool yengine)
+    {
+        using var h = new SchedulerHarness(
+            cfg => cfg.AddConfig("OSSL").Set("AllowOSFunctions", "false"),
+            withYEngine: yengine);
+        RequireEngines(h, yengine);
+        RegionSettings settings = h.Scene.RegionInfo?.RegionSettings;
+        Require(settings != null, "the test scene has no RegionInfo.RegionSettings to carry the stamps");
+        settings.LoadedCreationDateTime = CreationStampSeconds;
+        settings.LoadedCreationID = CreationStampId;
+        Line(sb, "section switch-off-stamps");
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "ossl AllowOSFunctions = false");
+        Line(sb, "stamp-datetime " + CreationStampSeconds.ToString(CultureInfo.InvariantCulture));
+        Line(sb, "stamp-id " + CreationStampId);
+        UUID asset = CreationAsset(6);
+        UUID item = h.RezScript(CreationGatedScript, asset);
+        WriteRun(sb, h, item, CreationGatedScript, asset, expectStop: true);
+    }
+
+    /// <summary>
+    /// The master-switch-off section for the wall clock (the review round's
+    /// stance): the same `AllowOSFunctions = false` under which the stamps
+    /// section above dies, on which `osGetPSTWallclock` answers — its body
+    /// reaches neither the gate nor a helper that does (LSLSystemAPI.cs
+    /// 14144-14148). The same three verdicts the `wallclock` section holds
+    /// where the clock's value would be, over the same bracketing instants:
+    /// the reading is inside the day, is the Pacific rule's at the clock's
+    /// travel across the run, and is not the host's local reading. A binding
+    /// that gated this call — at the master switch or at any level — says
+    /// nothing here, the script stops, and the `PumpUntil` below fails.
+    /// </summary>
+    private static void RunCreationSwitchOffWallclock(StringBuilder sb, bool yengine, TimeZoneInfo pst)
+    {
+        using var h = new SchedulerHarness(
+            cfg =>
+            {
+                cfg.AddConfig("Chat");
+                cfg.AddConfig("OSSL").Set("AllowOSFunctions", "false");
+            },
+            withYEngine: yengine);
+        RequireEngines(h, yengine);
+        Line(sb, "section switch-off-wallclock");
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "ossl AllowOSFunctions = false");
+
+        // The clock's travel across the run, bracketing the reading, exactly
+        // as the `wallclock` section brackets its own.
+        double before = PacificSeconds(pst, DateTime.UtcNow);
+        UUID asset = CreationAsset(7);
+        UUID item = h.RezScript(CreationWallScript, asset);
+        var tap = new EventTap(h, item);
+        Require(
+            tap.PumpUntil(() => h.SaidOn.Count >= 1 && h.RunStateOf(item) == "Waiting", Cap),
+            "the switch-off wall-clock script did not say its reading: " + h.Diagnose(item));
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        double after = PacificSeconds(pst, DateTime.UtcNow);
+        Require(h.RunStateOf(item) == "Waiting", "the switch-off wall-clock script is " + h.RunStateOf(item));
+        Require(h.SaidOn.Count == 1, $"the switch-off wall-clock run said {h.SaidOn.Count} lines, not one");
+        var (channel, message) = h.SaidOn[0];
+        Require(channel == 0, "the switch-off wall-clock script said on channel " + channel);
+        Require(
+            message.StartsWith("pst ", StringComparison.Ordinal),
+            "the switch-off wall-clock script's line is [" + message + "]");
+        string text = message["pst ".Length..];
+        Require(
+            double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double reading),
+            "the switch-off wall-clock reading [" + text + "] is not a number");
+
+        // The three verdicts, the same tests the `wallclock` section runs:
+        // the pin's own assertion over the whole day, the zone's own
+        // conversion across the run, and the host's local reading told apart.
+        Require(reading >= 0.0 && reading < 86400.0, "the switch-off reading " + reading + " is outside the day");
+        Require(
+            Math.Min(CreationWrap(reading, before), CreationWrap(reading, after)) <= 10.0,
+            $"the switch-off reading {reading} is neither {before} nor {after}, the zone's own conversion across the run");
+        Require(
+            CreationWrap(reading, DateTime.Now.TimeOfDay.TotalSeconds) > 10.0,
+            $"the switch-off reading {reading} is the host's local reading, so the call answered DateTime.Now and not the zone");
+
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(CreationWallScript))));
+        // The asset the run rez's with, tied to the replay's key the way the
+        // `wallclock` section's is: the item carries the key, so the line is
+        // the item's own and not one written beside the run.
+        UUID carried = h.Prim.Inventory.GetInventoryItem(item)?.AssetID ?? UUID.Zero;
+        Require(carried == asset, $"the item's asset is {carried}, not this section's {asset}");
+        Line(sb, "asset " + carried.ToString());
+
+        Line(sb, "wallclock-live-range true");
+        Line(sb, "wallclock-live-pacific true");
+        Line(sb, "wallclock-live-not-local true");
+        Line(sb, "state " + h.RunStateOf(item));
+        Line(sb, "queue " + tap.Queue().Count);
     }
 
     /// <summary>
