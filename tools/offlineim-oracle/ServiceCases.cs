@@ -330,6 +330,15 @@ static class ServiceCases
             Post("shard refused", "METHOD=GET&PrincipalID=" + Recipient, true);
             Post("get without principal", "METHOD=GET");
             Post("get bad principal", "METHOD=GET&PrincipalID=not-a-uuid");
+            // A `PrincipalID[]` term parses to a `List<string>`, so the key is
+            // present: `HandleGet` reaches
+            // `new UUID(request["PrincipalID"].ToString())`, a list's
+            // `ToString()` is the type name and not a UUID, the constructor
+            // throws into the handler's catch, and the failure result is the
+            // answer. Only the absent key above answers the NULL document.
+            // The step throws before `GetMessages`, so it deletes no row and
+            // moves no snapshot below it.
+            Post("get list principal", "METHOD=GET&PrincipalID[]=" + Recipient);
             Post("get braced principal", "METHOD=GET&PrincipalID={" + Recipient + "}");
             Post("get uppercase principal", "METHOD=GET&PrincipalID=" + Recipient.ToUpperInvariant(), watch: true);
             Post("get empty", "METHOD=GET&PrincipalID=" + Recipient, watch: true);
