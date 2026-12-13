@@ -65,11 +65,9 @@ use uuid::Uuid;
 
 use ferroan_diag::{Kind, OBJECT_MEDIA_LLSD, REGION_OBJECTS, refuse};
 
-#[cfg(test)]
 use crate::PhysicsInertia;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::motion::rotate_by_quat;
-#[cfg(test)]
 use crate::obb::rotate_vec;
 use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleLimits};
 use crate::objects::MAX_REGION_OBJECTS;
@@ -374,6 +372,11 @@ fn scene_prim(
         phantom: root.flags & PHANTOM != 0,
         physical,
         convex: part.physics_shape_type == PHYS_SHAPE_CONVEX,
+        // `PRIM_PHYSICS_SHAPE_NONE`: the part counts nothing toward the
+        // object's complexity (`JoltPrim.ComplexityCount`, `JoltPrim.cs`
+        // 269–277). What a NONE part's body is stays with the shape-type
+        // row (P3.51).
+        shape_none: part.physics_shape_type == PHYS_SHAPE_NONE,
         // Every part of a physical group is a dynamic body: a lone part its
         // own, a linkset's parts welded into their root's compound. The
         // region scene steps it, so a camera ray meets it where it has
@@ -830,8 +833,14 @@ pub struct MediaFacts {
     /// and reaches both ends, so the bound is measured rather than argued and
     /// `region.object-media-llsd` needs no separate id for it.
     pub sides: i32,
-    /// `part.Shape.Media` (`MoapModule.cs` 297). `None` is the pin's null list.
-    pub entries: Option<Vec<crate::payloads::MediaFace>>,
+    /// `part.Shape.Media` (`MoapModule.cs` 297). `None` is the pin's null
+    /// list. An entry is the pin's `MediaEntry`, and `None` inside the list is
+    /// its null entry: the object reader never stores one, but a media update
+    /// or a `SetMediaEntry` does. The get's reply writes `<undef />` for every
+    /// face that is not a stored entry with its `MediaFlags` on: 299 keeps the
+    /// array's own nulls and 311 nulls the unflagged faces, so a null entry
+    /// answers `<undef />` whatever its flag says.
+    pub entries: Option<Vec<Option<crate::payloads::MediaFace>>>,
     /// `TextureEntry.GetFace(face).MediaFlags` for every face below `sides`
     /// (`MoapModule.cs` 307–314), in face order.
     pub flags: Vec<bool>,
@@ -1622,7 +1631,6 @@ impl StoredScene {
     /// as [`Self::group_local_ids`] does: the pin's group method walks the
     /// whole group its address sits in, and the runtime layer wins over the
     /// admitted entry a merged member still keeps for the counts.
-    #[cfg(test)]
     pub(crate) fn group_locals(&self, local_id: u32) -> Option<Vec<u32>> {
         if self.hidden(local_id) {
             return None;
@@ -1647,7 +1655,6 @@ impl StoredScene {
     /// for each store position, the runtime linkset's live parts in link
     /// order for a member (Q71), or the rezzed prim alone. A hidden or
     /// unknown address is absent.
-    #[cfg(test)]
     fn group_parts(&self, local_id: u32) -> Option<(Arc<ObjectPart>, Vec<Arc<ObjectPart>>)> {
         if self.hidden(local_id) {
             return None;
@@ -1709,7 +1716,6 @@ impl StoredScene {
     /// ([`crate::obb::rotate_vec`]), whose association order the recorded
     /// centre bits in `fixtures/regionstore/inertia.json` pin. `states` holds
     /// what the worker reports for the group's part locals.
-    #[cfg(test)]
     pub(crate) fn inertia_data(
         &self,
         local_id: u32,
@@ -1980,6 +1986,46 @@ impl StoredScene {
         Some(part.shape.scale)
     }
 
+    /// `m_host.AbsolutePosition` and `m_host.GetWorldPosition()` of the
+    /// addressed part, the two properties the ground functions read
+    /// (`SceneObjectPart.cs` 1367-1374 and 2747-2753 at Pin10, cited by
+    /// `llGround` at `LSLSystemAPI.cs` 10133 and by `GroundPoint` at 10202).
+    /// For a root and a linkset child the two are the same point. A root
+    /// answers its group position for both — its own offset is not read —
+    /// and a child's `GroupPosition` getter overwrites the part's own stored
+    /// value with the root's before returning it (`SceneObjectPart.cs`
+    /// 873-897: `m_groupPosition = ParentGroup.RootPart.GroupPosition`), so
+    /// `AbsolutePosition` (the root's group position plus the root-turned
+    /// offset) and `GetWorldPosition` (the group's absolute position,
+    /// `SceneObjectGroup.cs` 931-934, plus the same turned offset) agree. A
+    /// child whose own stored group position differs from the root's — the
+    /// link absorb's `LinkNonRootPart` path leaves one — still answers at
+    /// the root-relative position, as the pin does; the part's own field is
+    /// dead state for both reads. A runtime part reports its live state and
+    /// a stored part the state the edit authority reads, as
+    /// [`Self::part_scale`] does, and a hidden part is absent.
+    ///
+    /// The pin's rotation for both is `ParentGroup.RootPart.RotationOffset`,
+    /// which for a root without a physics actor is its `GroupRotation` — the
+    /// rotation this scene holds. No row of this family places a physical
+    /// prim, and the recording carries none.
+    ///
+    /// The pair is `(absolute, world)`; the two entries are equal for every
+    /// part, and each handler reads the entry its pin body names.
+    pub(crate) fn part_positions(&self, local_id: u32) -> Option<([f32; 3], [f32; 3])> {
+        let (part, root) = self.parts_of(local_id)?;
+        if part.local_id == root.local_id {
+            return Some((root.group_position, root.group_position));
+        }
+        let turned = rotate_offset(root.rotation, part.offset);
+        let position = [
+            root.group_position[0] + turned[0],
+            root.group_position[1] + turned[1],
+            root.group_position[2] + turned[2],
+        ];
+        Some((position, position))
+    }
+
     /// The part a scene call reads render materials and overrides from
     /// (Q505): the live runtime part, the posed overlay over the admitted
     /// snapshot, or the snapshot — the resolution [`Self::part_scale`] runs for
@@ -2047,6 +2093,28 @@ impl StoredScene {
         Some(view.part.flags & PHYSICS != 0)
     }
 
+    /// The local id a media read or write resolves its uuid to: the admitted
+    /// rows first, then the runtime parts, a removed part answering `None`
+    /// like a missing one. `GetSceneObjectPart` (351, 471, and the script
+    /// doors' callers) finds every part in the region, and the get's missing
+    /// part (286–292) is the same answer the update and the navigate give
+    /// their bad request for.
+    pub(crate) fn media_local_id(&self, uuid: Uuid) -> Option<u32> {
+        if let Some(local_id) = self.by_uuid.get(&uuid) {
+            let local_id = *local_id;
+            if self.hidden(local_id) {
+                return None;
+            }
+            return Some(local_id);
+        }
+        let runtime = self.runtime();
+        runtime
+            .parts
+            .values()
+            .find(|prim| prim.part.uuid == uuid)
+            .map(|prim| prim.part.local_id)
+    }
+
     /// What `MoapModule.HandleObjectMediaRequest` reads from one part
     /// (`MoapModule.cs` 284–333 at Pin10): the side count, the stored media
     /// list, the `MediaFlags` bit of every face below that count, and the
@@ -2059,24 +2127,7 @@ impl StoredScene {
     /// region per request. [docs/found/Q608.md](../../../docs/found/Q608.md)
     /// records the difference and the one stored shape where it shows.
     pub(crate) fn media_facts(&self, uuid: Uuid) -> Option<MediaFacts> {
-        let local_id = match self.by_uuid.get(&uuid) {
-            Some(local_id) => {
-                let local_id = *local_id;
-                if self.hidden(local_id) {
-                    return None;
-                }
-                local_id
-            }
-            None => {
-                let runtime = self.runtime();
-                runtime
-                    .parts
-                    .values()
-                    .find(|prim| prim.part.uuid == uuid)?
-                    .part
-                    .local_id
-            }
-        };
+        let local_id = self.media_local_id(uuid)?;
         // The reply cap bounds the reply, not this read: a stored list whose
         // entry count alone cannot fit it — every entry writes at least one
         // nulled face, [`MEDIA_MIN_FACE_BYTES`], into the face list — is
@@ -2125,13 +2176,20 @@ impl StoredScene {
         })
     }
 
-    /// One live part by local id, from the runtime layer first and then from
-    /// the admitted groups.
+    /// One live part by local id, from the runtime layer first — the runtime
+    /// set, then the posed overlay an admitted part's edits land in, the same
+    /// two layers [`Self::view`] reads — and then from the admitted groups.
+    /// A read on the frame thread sees every edit the frame has applied (D6),
+    /// so a media write to an admitted part shows up here the way it shows up
+    /// in `view`.
     fn live_part(&self, local_id: u32) -> Option<ObjectPart> {
         {
             let runtime = self.runtime();
             if let Some(prim) = runtime.parts.get(&local_id) {
                 return Some(prim.part.clone());
+            }
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return Some((*posed.part).clone());
             }
         }
         let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
@@ -2140,13 +2198,17 @@ impl StoredScene {
 
     /// The stored media list length of one live part, read by reference so a
     /// get can bound the list before [`Self::live_part`] copies it. The
-    /// runtime layer is checked first, as `live_part` checks it; `None` is a
-    /// part neither layer holds and `Some(0)` a part with no stored list.
+    /// runtime layers are checked first, in the order `live_part` checks
+    /// them; `None` is a part no layer holds and `Some(0)` a part with no
+    /// stored list.
     fn live_media_count(&self, local_id: u32) -> Option<usize> {
         {
             let runtime = self.runtime();
             if let Some(prim) = runtime.parts.get(&local_id) {
                 return Some(prim.part.shape.media_entries.as_ref().map_or(0, Vec::len));
+            }
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return Some(posed.part.shape.media_entries.as_ref().map_or(0, Vec::len));
             }
         }
         let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
@@ -2542,7 +2604,7 @@ impl StoredScene {
     }
 
     /// Mesh-flags entry on the root after `edited` has taken this extra write.
-    fn root_mesh_flags(&self, local_id: u32, edited: &ObjectPart) -> bool {
+    pub(crate) fn root_mesh_flags(&self, local_id: u32, edited: &ObjectPart) -> bool {
         let root_id = self.root_local(local_id).unwrap_or(local_id);
         if root_id == local_id {
             return crate::xml::shape_update_entries(&edited.shape.extra_params).0;
@@ -2748,7 +2810,6 @@ impl StoredScene {
     /// block it rides on is untouched — the wire carries no inertia.
     /// `docs/found/Q573.md` records the evidence. The answer is that root's
     /// local id, or `None` for a hidden or unknown part.
-    #[cfg(test)]
     pub(crate) fn set_inertia_data(&self, local_id: u32, data: &PhysicsInertia) -> Option<u32> {
         if data.mass < 0.0 {
             self.write_inertia(local_id, None)
@@ -2757,7 +2818,6 @@ impl StoredScene {
         }
     }
 
-    #[cfg(test)]
     fn write_inertia(&self, local_id: u32, data: Option<&PhysicsInertia>) -> Option<u32> {
         if self.hidden(local_id) {
             return None;
@@ -3067,6 +3127,70 @@ impl StoredScene {
         effect
     }
 
+    /// One prim media write — an UPDATE, a navigate or a script-driven set —
+    /// applied the way [`Self::apply_appearance`] applies an appearance edit:
+    /// the live part is cloned, `mutate` runs the pin's write against the
+    /// clone, and a clone the write changed replaces the live part with its
+    /// revised update block. A write that changed nothing — a refusal before
+    /// its first face, or the `SetMediaEntry` no-op a null entry on a
+    /// listless prim takes — leaves the part alone.
+    ///
+    /// A refused write that had already changed something keeps those
+    /// changes: the pin mutates the live part in place and an exception cut
+    /// short keeps whatever was written before it (docs/found/Q609.md), so
+    /// the clone writes back and the change stamps the cache clock like any
+    /// other edit. The one difference is the save: the pin's own `HasGroupChanged`
+    /// never runs for a write that threw, and its in-memory partial state is
+    /// lost at a region restart, while Ferroan's persists. The viewer offer
+    /// is the frame's to make, and it offers only on success — the pin's
+    /// schedule never runs for a throw either.
+    ///
+    /// `None` is the pin's missing part: a part that left between the
+    /// caller's resolve and this write, or one the hidden set already holds.
+    pub(crate) fn apply_media(
+        &self,
+        local_id: u32,
+        mutate: impl FnOnce(&mut ObjectPart) -> crate::media_write::MediaRun,
+    ) -> Option<crate::media_write::MediaRun> {
+        let _recount = PhysicalRecount(&self.physical_parts);
+        if self.hidden(local_id) {
+            return None;
+        }
+        let view = self.view(local_id)?;
+        let mut part = (*self.with_edits(Arc::clone(&view.part))).clone();
+        let run = mutate(&mut part);
+        if !run.wrote {
+            return Some(run);
+        }
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        let linkset = self.linkset_for_edit(local_id, &part);
+        let revised = match view.update.as_ref() {
+            Ok(block) => block.revise(&part, &linkset, root, self.is_attachment(root)),
+            Err(err) => Err(copy_update_error(err)),
+        };
+        let revised = Arc::new(revised);
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part = part;
+            prim.update = revised;
+        } else if self.by_local_id.contains_key(&local_id) {
+            runtime.posed.insert(
+                local_id,
+                PosedPart {
+                    part: Arc::new(part),
+                    update: revised,
+                },
+            );
+        } else {
+            // The part left between the resolve and this write; the pin's
+            // request would have missed it too.
+            return None;
+        }
+        self.stamp_changed(&mut runtime, root, window);
+        Some(run)
+    }
+
     /// Applies one render-material edit to a part (Q505): the entries and the
     /// overrides [`crate::gltf`] moved, then the `MatOvrd` column re-serialized
     /// from the override list the edit left, so the runtime part and the stored
@@ -3190,6 +3314,53 @@ impl StoredScene {
         let window = self.persist_sample();
         self.stamp_changed(&mut self.runtime(), root, window);
         effect
+    }
+
+    /// P3.61 (Q181): the `PhysicsTooComplex` guard (`SceneObjectGroup.cs`
+    /// 3462–3465) for one complexity refusal: a deleted group (`hidden`) or
+    /// a group that is already non-physical (`!UsesPhysics`, 510–514) carries
+    /// nothing out, and the frame alerts nobody for it. `Some` is the owner
+    /// the alert goes to; `None` is the guard and an id that names no group.
+    pub(crate) fn refusal_target(&self, root: u32) -> Option<Uuid> {
+        if root == 0 || self.hidden(root) {
+            return None;
+        }
+        self.group_local_ids(root)?;
+        let view = self.view(root)?;
+        (view.part.flags & PHYSICS != 0).then_some(view.part.owner_id)
+    }
+
+    /// P3.61 (Q181): the engine-driven non-physical result —
+    /// `CarryOutPhysicsRefusal`'s `ScriptSetPhysicsStatus(false)`
+    /// (`SceneObjectGroup.cs` 3528–3534, 3536–3544), which is
+    /// `UpdateFlags(false, IsTemporary, IsPhantom, IsVolumeDetect)`: the
+    /// PHYSICS bit clears through the same stored path a viewer's flag edit
+    /// takes, so the changed parts advance their wire CRC and the frame
+    /// offers their full updates, and the root is marked physics dirty so
+    /// the frame's sync gives every part its static body. The temporary and
+    /// phantom bits ride along as the group holds them (498–502, 523–527),
+    /// as C# passes `IsTemporary` and `IsPhantom` unchanged.
+    ///
+    /// The guard is [`Self::refusal_target`]: a group it refuses is left
+    /// alone, so a second refusal for the same object raises nothing.
+    pub(crate) fn clear_physics_refusal(&self, root: u32) -> Option<crate::prim_flags::FlagEffect> {
+        let _recount = PhysicalRecount(&self.physical_parts);
+        self.refusal_target(root)?;
+        let view = self.view(root)?;
+        let edit = crate::prim_flags::PrimFlagEdit::Flags {
+            local_id: root,
+            use_physics: false,
+            temporary: view.part.flags & TEMPORARY_ON_REZ != 0,
+            phantom: view.part.flags & PHANTOM != 0,
+            extra: None,
+        };
+        let effect = self.apply_flag_edit(&edit);
+        // `DoPhysicsPropertyUpdate` takes the parts out of physics
+        // (`SceneObjectPart.cs` 2494+). The frame's sync is this port's
+        // actor path, and it re-syncs the roots marked dirty; the frame
+        // calls it again in the same tick, so the static bodies land there.
+        self.runtime().physics_dirty.insert(root);
+        Some(effect)
     }
 
     /// `BuySellModule.BuyObject`'s original branch (123–156) over one
@@ -4842,11 +5013,11 @@ mod media_read_tests {
         let mut long = crate::xml::blank_part();
         long.uuid = Uuid::from_u128(0x6081);
         long.owner_id = Uuid::from_u128(0x210);
-        long.shape.media_entries = Some(vec![face(); over]);
+        long.shape.media_entries = Some(vec![Some(face()); over]);
         let mut short = crate::xml::blank_part();
         short.uuid = Uuid::from_u128(0x6082);
         short.owner_id = Uuid::from_u128(0x210);
-        short.shape.media_entries = Some(vec![face(); under]);
+        short.shape.media_entries = Some(vec![Some(face()); under]);
 
         let mut next = 10u32;
         let scene = StoredScene::admit(
@@ -6130,6 +6301,39 @@ mod backup_tests {
         let scene = admit(vec![floating]);
         let prims = scene.physics_prims(scene.groups[0].parts[0].local_id);
         assert!(prims[0].physical && prims[0].phantom);
+    }
+
+    /// P3.61 (Q181): the stored part's shape type becomes the two flags the
+    /// worker's complexity count reads: `PRIM_PHYSICS_SHAPE_NONE` is
+    /// `shape_none` — the part counts nothing toward the object's complexity
+    /// (`JoltPrim.ComplexityCount`, `JoltPrim.cs` 269–277; the recorded
+    /// NONE part keeps its flags and its group stays physical) — and
+    /// `PhysShapeType.convex` is `convex`, with neither for a plain part.
+    /// This is the one production path from storage to a `ScenePrim`; the
+    /// worker's own cases build the prim by hand and would not see an
+    /// inverted comparison or a wrong constant here. A NONE part stored as
+    /// the root keeps a body under the default shape; a NONE child gets no
+    /// body at all, which is P3.51's and not asserted here.
+    #[test]
+    fn the_stored_parts_shape_type_becomes_the_workers_convex_and_shape_none_flags() {
+        let mut plain = box_part(1, [1.0; 3]);
+        plain.flags = super::PHYSICS;
+        let mut convex = box_part(2, [1.0; 3]);
+        convex.physics_shape_type = super::PHYS_SHAPE_CONVEX;
+        let scene = admit(vec![plain, convex]);
+        let root_id = scene.groups[0].parts[0].local_id;
+        let prims = scene.physics_prims(root_id);
+        assert_eq!(prims.len(), 2);
+        assert!(prims.iter().all(|prim| prim.physical));
+        assert!(!prims[0].convex && !prims[0].shape_none);
+        assert!(prims[1].convex && !prims[1].shape_none);
+        let mut none = box_part(3, [1.0; 3]);
+        none.flags = super::PHYSICS;
+        none.physics_shape_type = super::PHYS_SHAPE_NONE;
+        let scene = admit(vec![none]);
+        let prims = scene.physics_prims(scene.groups[0].parts[0].local_id);
+        assert_eq!(prims.len(), 1);
+        assert!(prims[0].physical && prims[0].shape_none && !prims[0].convex);
     }
 
     /// A deleted group is marked for the frame's next physics sync, and then

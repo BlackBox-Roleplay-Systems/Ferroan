@@ -450,10 +450,14 @@ mod tests {
         assert!(!scripted_sit_only_refuses_manual_sit(&target_then_flagged));
         // Nothing flagged, and a target that proves the walk reached the end.
         let unflagged_with_targets = [walk_part(1, false, true), walk_part(2, false, true)];
-        assert!(!scripted_sit_only_refuses_manual_sit(&unflagged_with_targets));
+        assert!(!scripted_sit_only_refuses_manual_sit(
+            &unflagged_with_targets
+        ));
         // Nothing flagged and nothing set: still no refusal.
         let unflagged_without_targets = [walk_part(1, false, false), walk_part(2, false, false)];
-        assert!(!scripted_sit_only_refuses_manual_sit(&unflagged_without_targets));
+        assert!(!scripted_sit_only_refuses_manual_sit(
+            &unflagged_without_targets
+        ));
         // The pin walks an empty group to false as well.
         assert!(!scripted_sit_only_refuses_manual_sit(&[]));
     }
