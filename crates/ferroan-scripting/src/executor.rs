@@ -47,7 +47,7 @@ use ferroan_diag::{
     SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES,
     SCRIPT_REGEX_KILL_BYTES, SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES,
     SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS,
-    SCRIPT_STATE_BYTES, drop_bound, hit, refuse,
+    SCRIPT_STAT_DIGITS, SCRIPT_STATE_BYTES, drop_bound, hit, refuse,
 };
 #[cfg(feature = "conformance")]
 use ferroan_diag::{
@@ -294,11 +294,14 @@ pub enum RanEvent {
     Timer,
     /// A posted listen event ran to completion.
     Listen,
+    /// A posted `remote_data` event ran to completion (Q443): the module's
+    /// drained inbound request or send answer, or the open's own channel.
+    RemoteData,
 }
 
 impl RanEvent {
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these five). The codes
+    /// (the drive's own completion list only carries these six). The codes
     /// are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
@@ -307,6 +310,7 @@ impl RanEvent {
             3 => Some(Self::Changed),
             4 => Some(Self::Timer),
             5 => Some(Self::Listen),
+            6 => Some(Self::RemoteData),
             _ => None,
         }
     }
@@ -320,6 +324,7 @@ impl fmt::Display for RanEvent {
             Self::Changed => "CHANGED",
             Self::Timer => "TIMER",
             Self::Listen => "LISTEN",
+            Self::RemoteData => "REMOTE_DATA",
         })
     }
 }
@@ -436,6 +441,45 @@ pub fn admit_memory_grow(bytes: u64) -> Result<(), ExecError> {
 /// stuck script from spinning the script thread.
 pub const QUANTA_RESUMES: u32 = 32;
 
+/// The native limit reporter: the shim calls it on the thread that runs the
+/// script when a bound inside the shim refuses. Today that is the statistics
+/// digit budget, reported on `script.stat-digits`; the route names the LSL
+/// function the bound guards.
+unsafe extern "C" fn native_limit_report(configured: u64, observed: u64) {
+    // SAFETY:
+    // Ownership: the two integers are values the shim computed; this function
+    // borrows and keeps nothing.
+    // Lifetime: no reference crosses the boundary in either direction.
+    // Threading: the shim calls this on the thread that runs the script.
+    // `ferroan_diag::refuse` takes its own mutex and writes through tracing,
+    // and it never calls back into the shim, so there is no re-entry.
+    // Bounds: both values are plain integers; `refuse` dereferences nothing
+    // they name.
+    refuse(
+        SCRIPT_STAT_DIGITS,
+        Kind::Hard,
+        configured,
+        observed,
+        "llListStatistics",
+    );
+}
+
+/// Install the limit reporter before the first shim call that can run a
+/// script. The shim stores the pointer in an atomic, so this is idempotent
+/// and every wrapper may call it.
+fn install_limit_report() {
+    // SAFETY:
+    // Ownership: the shim stores the code pointer and calls it later; it owns
+    // nothing and never frees the pointer.
+    // Lifetime: `native_limit_report` is a code pointer, valid for the
+    // process.
+    // Threading: the shim loads the pointer on the thread that runs the
+    // script; the atomic store makes the handoff defined even if a store and
+    // a load ever overlap.
+    // Bounds: the call takes no buffer.
+    unsafe { ferroan_executor_set_limit_report(Some(native_limit_report)) };
+}
+
 /// Say lines one recorded run keeps. Phlox has no cap on how many lines one
 /// script says. This stops a say loop from filling the script thread's
 /// memory, and reports through `script.say-list`.
@@ -512,6 +556,7 @@ pub(crate) fn run_script(
     lsl: bool,
     clock: crate::stats::RegionClock,
 ) -> Result<HostSay, ExecError> {
+    install_limit_report();
     let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
     if len > CHUNK_BYTES {
         refuse(
@@ -601,6 +646,7 @@ pub(crate) fn run_snapshot_script(
     blob: &[u8],
     clock: crate::stats::RegionClock,
 ) -> Result<HostSay, ExecError> {
+    install_limit_report();
     let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
     if len > CHUNK_BYTES {
         refuse(
@@ -812,7 +858,7 @@ fn read_start(
     report_truncation(trunc_says, trunc_bytes, trunc_observed);
     let mut ran = Vec::with_capacity(ran_codes.len());
     for &code in ran_codes {
-        // The shim writes only the five codes it has; a code outside them is
+        // The shim writes only the six codes it has; a code outside them is
         // the boundary's own bound being crossed, and the event is skipped
         // rather than guessed.
         if let Some(event) = RanEvent::from_code(code) {
@@ -1039,6 +1085,7 @@ fn region_open_inner(
     run: bool,
     clock: crate::stats::RegionClock,
 ) -> Result<(RegionSession, RegionStart), RegionFault> {
+    install_limit_report();
     admit_source_len(source.len())?;
     let text = asset_text(source);
     let mut says = says_buffer();
@@ -1220,9 +1267,9 @@ fn region_continue_inner(
     let mut lane_parked = 0i32;
     let mut err = [0u8; 512];
     // The posted head: the front of the session's queue, handed to the drive
-    // to deliver. The listen payload stays in the queue for the call's
-    // duration; the shim reads it only while the engine sets up the handler's
-    // arguments.
+    // to deliver. The listen and remote_data payloads stay in the queue for
+    // the call's duration; the shim reads them only while the engine sets up
+    // the handler's arguments.
     let (
         head_kind,
         head_channel,
@@ -1231,6 +1278,14 @@ fn region_continue_inner(
         head_key,
         head_message,
         head_message_len,
+        head_rd_type,
+        head_rd_channel,
+        head_rd_channel_len,
+        head_rd_message,
+        head_rd_message_len,
+        head_rd_idata,
+        head_rd_sdata,
+        head_rd_sdata_len,
     );
     match head {
         Some(crate::events::PostRef::Listen(listen)) => {
@@ -1241,6 +1296,14 @@ fn region_continue_inner(
             head_key = listen.key.as_ptr();
             head_message = listen.message.as_ptr();
             head_message_len = listen.message.len();
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
         }
         Some(crate::events::PostRef::Timer) => {
             head_kind = 1;
@@ -1250,6 +1313,31 @@ fn region_continue_inner(
             head_key = core::ptr::null();
             head_message = core::ptr::null();
             head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+        }
+        Some(crate::events::PostRef::RemoteData(remote)) => {
+            head_kind = 3;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = remote.kind;
+            head_rd_channel = remote.channel.as_ptr();
+            head_rd_channel_len = remote.channel.len();
+            head_rd_message = remote.message_id.as_ptr();
+            head_rd_message_len = remote.message_id.len();
+            head_rd_idata = remote.idata;
+            head_rd_sdata = remote.sdata.as_ptr();
+            head_rd_sdata_len = remote.sdata.len();
         }
         None => {
             head_kind = 0;
@@ -1259,6 +1347,14 @@ fn region_continue_inner(
             head_key = core::ptr::null();
             head_message = core::ptr::null();
             head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
         }
     }
     // SAFETY:
@@ -1276,8 +1372,9 @@ fn region_continue_inner(
     // Bounds: `says.len()` is `SAYS_BUFFER`, the
     // record cap the shim packs into. `err.len()` is the capacity the shim
     // writes. The head's lengths are at the caps the shim refuses a longer
-    // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES`), checked when the
-    // event was posted. `ran_codes` is the ran-event array,
+    // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
+    // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443),
+    // checked when the event was posted. `ran_codes` is the ran-event array,
     // and its length crosses the boundary as the fill capacity
     // (`ran_count`), the way `says_cap` and `err_cap` do.
     let code = unsafe {
@@ -1292,6 +1389,14 @@ fn region_continue_inner(
             head_key,
             head_message,
             head_message_len,
+            head_rd_type,
+            head_rd_channel,
+            head_rd_channel_len,
+            head_rd_message,
+            head_rd_message_len,
+            head_rd_idata,
+            head_rd_sdata,
+            head_rd_sdata_len,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -1457,6 +1562,7 @@ pub(crate) fn region_restore(
     state: &[u8],
     clock: crate::stats::RegionClock,
 ) -> Result<(RegionSession, RegionStart), RegionFault> {
+    install_limit_report();
     admit_source_len(source.len())?;
     admit_state_len(state.len())?;
     let mut sleep = 0f32;
@@ -1655,6 +1761,7 @@ impl SavedThread {
     /// `script.restored-memory`, as the region restore entry refuses it. The
     /// reply is the restored registers.
     pub fn open(asset: &[u8], state: &[u8]) -> Result<(Self, SavedRegisters), ExecError> {
+        install_limit_report();
         admit_asset_len(asset.len())?;
         admit_state_len(state.len())?;
         let mut current_handler = 0i64;
@@ -2187,6 +2294,7 @@ pub(crate) fn run_script_says(
     lsl: bool,
     clock: crate::stats::RegionClock,
 ) -> Result<HostScriptRun, ExecError> {
+    install_limit_report();
     let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
     if len > CHUNK_BYTES {
         refuse(
@@ -2502,6 +2610,7 @@ pub struct MemoryPair {
 ///
 /// The script thread is the caller. A public entry point does not call this.
 pub(crate) fn memory_grow(requested: u64, source: &[u8]) -> Result<MemoryGrow, ExecError> {
+    install_limit_report();
     admit_memory_grow(requested)?;
     bound_source(source)?;
     let mut grew = 0;
@@ -2549,6 +2658,7 @@ pub(crate) fn memory_grow(requested: u64, source: &[u8]) -> Result<MemoryGrow, E
 ///
 /// The script thread is the caller. A public entry point does not call this.
 pub(crate) fn memory_host(source: &[u8]) -> Result<MemoryHost, ExecError> {
+    install_limit_report();
     bound_source(source)?;
     let mut limit = 0;
     let mut same = 0;
@@ -2605,6 +2715,7 @@ pub(crate) fn memory_host(source: &[u8]) -> Result<MemoryHost, ExecError> {
 ///
 /// The script thread is the caller. A public entry point does not call this.
 pub(crate) fn memory_fault(source: &[u8]) -> Result<MemoryFault, ExecError> {
+    install_limit_report();
     bound_source(source)?;
     let mut seen = 0;
     let mut fault = [0u8; 512];
@@ -2644,6 +2755,7 @@ pub(crate) fn memory_fault(source: &[u8]) -> Result<MemoryFault, ExecError> {
 ///
 /// The script thread is the caller. A public entry point does not call this.
 pub(crate) fn memory_pair(source: &[u8]) -> Result<MemoryPair, ExecError> {
+    install_limit_report();
     bound_source(source)?;
     let mut first_base = 0;
     let mut second_base = 0;
@@ -2716,6 +2828,7 @@ pub struct Executor {
 impl Executor {
     /// Open one environment. The script thread is the caller.
     pub(crate) fn open() -> Result<Self, ExecError> {
+        install_limit_report();
         // SAFETY:
         // Ownership: the pointer is the one `ferroan_executor_open` allocated.
         // This value frees it in `Drop`, and nowhere else stores it.
@@ -2820,6 +2933,7 @@ pub(crate) fn run_quanta(
     clock_step: f64,
     quanta: f64,
 ) -> Result<QuantaRun, ExecError> {
+    install_limit_report();
     if !clock_step.is_finite() || !quanta.is_finite() || clock_step < 0.0 || quanta <= 0.0 {
         return Err(ExecError::Clock);
     }
@@ -3190,6 +3304,7 @@ pub(crate) fn run_conformance(
     name: &str,
     case: ConformanceCase,
 ) -> Result<ConformanceRun, ExecError> {
+    install_limit_report();
     bound_source(source)?;
     admit_conformance_name(name)?;
     let mut result = vec![0u8; CONFORMANCE_RESULT_BYTES];
@@ -3341,6 +3456,7 @@ struct FerroanExecutor {
 unsafe extern "C" {
     fn ferroan_executor_open() -> *mut FerroanExecutor;
     fn ferroan_executor_close(vm: *mut FerroanExecutor);
+    fn ferroan_executor_set_limit_report(report: Option<unsafe extern "C" fn(u64, u64)>);
     fn ferroan_executor_eval(
         vm: *mut FerroanExecutor,
         chunk: *const u8,
@@ -3403,6 +3519,14 @@ unsafe extern "C" {
         head_key: *const u8,
         head_message: *const u8,
         head_message_len: usize,
+        head_rd_type: i32,
+        head_rd_channel: *const u8,
+        head_rd_channel_len: usize,
+        head_rd_message: *const u8,
+        head_rd_message_len: usize,
+        head_rd_idata: i32,
+        head_rd_sdata: *const u8,
+        head_rd_sdata_len: usize,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,
@@ -4536,6 +4660,11 @@ fn scene_arm(
     match bridge.call(SceneCall {
         func,
         owner,
+        // The calling script's item UUID rides the thread's drive context
+        // (Q443): the arm runs inside the context the drive installed, so
+        // the read is the context's own, and the generated arm's shape is
+        // the one Q432c shipped.
+        item: crate::scene::current_scene_item(),
         args: decoded,
     }) {
         SceneAnswer::Value(value) if value.expect() == expect => Ok(value),
@@ -4778,6 +4907,16 @@ fn encode_scene_result(
 /// [`ferroan_scene_free_result`] after its push copied the bytes.
 fn write_scene_text(bytes: Vec<u8>, result: *mut FerroanSceneResult, status: c_int) -> c_int {
     let mut block = std::mem::ManuallyDrop::new(bytes);
+    if block.is_empty() {
+        // The empty answer still owns a real allocation: the shim hands the
+        // block's pointer and length to the engine's push untouched, and
+        // the free rebuilds a Vec from the recorded pointer, so an empty
+        // Vec's dangling pointer must not cross either boundary. One
+        // reserved byte is the whole difference; the length stays 0, and
+        // the pin's empty-text answers (the send pre-check's refusal,
+        // 15522) ride it.
+        block.reserve(1);
+    }
     // SAFETY: the caller passes a writable result slot for a text-status
     // return, and frees the block with `ferroan_scene_free_result` using
     // the pointer, length and capacity written here. The call runs on the
@@ -6408,6 +6547,7 @@ pub(crate) fn open_session(
     clock_step: f64,
     quanta: f64,
 ) -> Result<(QuantaSession, QuantaSlice), ExecError> {
+    install_limit_report();
     if !clock_step.is_finite() || !quanta.is_finite() || clock_step < 0.0 || quanta <= 0.0 {
         return Err(ExecError::Clock);
     }
