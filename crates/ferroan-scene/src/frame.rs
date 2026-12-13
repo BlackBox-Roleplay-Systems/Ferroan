@@ -21851,6 +21851,71 @@ mod tests {
         );
     }
 
+    /// The flatten gate's stand arm through the wire, which the sit arm and
+    /// `block_rotation`'s own unit test leave untested: `full_of` reads
+    /// `keeps_rotation = flying || sit.is_some()` and `CreateAvatarUpdateBlock`
+    /// zeroes a standing block's X and Y (`LLClientView.cs` 7511–7515), but every
+    /// stand test sits on an identity-orientation seat or a yaw-only root, so the
+    /// value the gate drops is zero either way and a port that kept the rotation
+    /// after a stand would pass them. The seat here is tilted 45 degrees about X
+    /// under an unturned root, so the sit leaves the body rotation at the tilt and
+    /// the stand's product keeps it over the identity root (3364–3365): the seated
+    /// block carries the tilt's X and the standing block must not.
+    #[test]
+    fn a_stand_from_a_tilted_seat_zeroes_the_blocks_x_and_y() {
+        let mut scene = bare_scene();
+        let tilted = [0.382_683_4, 0.0, 0.0, 0.923_879_5];
+        let part = sit_part(
+            &mut scene,
+            0x6290_00C1,
+            121,
+            [100.0, 100.0, 20.0],
+            &Seat::new([0.5, 0.25, 1.0], tilted, 2.0),
+        );
+        let npc = create_npc(
+            &mut scene,
+            npc_input(
+                Some(Uuid::from_u128(62928)),
+                "Sitter",
+                "Npc",
+                [100.5, 100.0, 21.0],
+            ),
+        )
+        .expect("the npc");
+        let viewer = Uuid::from_u128(62929);
+        let (feed, _open) = open_viewer_god_flags(&mut scene, viewer, true, 1 << 7, false);
+        assert!(npc_sit(&mut scene, npc, part));
+        let seated = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .find_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full),
+                _ => None,
+            })
+            .expect("the seated block");
+        // The premise: the seated block keeps the seat's tilt, so its X is the
+        // seat's and not zero.
+        assert!(
+            seated.rotation[0].abs() > 0.1,
+            "the seated block keeps the tilt's X, got {}",
+            seated.rotation[0]
+        );
+        assert!(npc_stand(&mut scene, npc));
+        scene.send_animation_packs();
+        let standing = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .find_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full),
+                _ => None,
+            })
+            .expect("the standing block");
+        // 7511–7515: an avatar that neither flies nor sits carries a block whose
+        // X and Y are zeroed, so the tilt the seated block kept is gone here.
+        assert_eq!(standing.rotation[0], 0.0, "the standing block zeroes X");
+        assert_eq!(standing.rotation[1], 0.0, "and Y");
+    }
+
     /// 3364–3365: `standRotation *= m_bodyRot; m_bodyRot = standRotation;` — the
     /// body rotation a stand leaves is the seat group's root rotation **over**
     /// the one the sit left, not the one the sit left. The seat here is a root
