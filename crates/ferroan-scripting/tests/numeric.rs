@@ -369,6 +369,11 @@ fn start(
             true,
             sink,
             test_routing(),
+            // The URL module the four `ll*` URL calls read (P4.F3.9, Q373);
+            // the numeric row's scripts never call them, so this start is
+            // handed no module and they would answer the pin's no-module
+            // returns (LSLSystemAPI.cs 15393-15422) if one ran.
+            None,
         )
         .map(|_| ());
     (result, notes(&rx))
@@ -504,6 +509,9 @@ fn a_region_start_sees_the_phlox_numeric_values() {
             true,
             sink,
             test_routing(),
+            // No URL module: the numeric row's scripts never call the four
+            // `ll*` URL calls (P4.F3.9, Q373), as in the helper's start above.
+            None,
         )
         .unwrap();
     assert!(opened.finished, "the region start did not finish");
