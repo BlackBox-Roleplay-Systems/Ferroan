@@ -192,11 +192,14 @@ mod tests {
     /// 2026-03-08 to 2026-11-01, and the offset changes across both days).
     #[test]
     fn the_offset_changes_at_the_two_2026_transitions() {
-        // Before the spring switch: standard.
+        // Before the spring switch: standard. The instants the helper names
+        // carry whole minutes — the seconds-field-zero instants one second
+        // before a transition are built with `+ 59` in the wall-clock test
+        // below, not here.
         assert_eq!(
             pacific_offset_seconds(at(2026, 3, 8, 9, 59)),
             PST_SECONDS,
-            "one second before 10:00 UTC is still Pacific Standard Time"
+            "one minute before 10:00 UTC is still Pacific Standard Time"
         );
         // At it, and after: daylight.
         assert_eq!(
