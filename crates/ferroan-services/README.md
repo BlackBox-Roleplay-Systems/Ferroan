@@ -38,7 +38,7 @@ A people-search query is one split pass and one UTF-16 count per word: linear in
 
 A deterministic bounded fuzz (`tests/grid_estates_fuzz.rs`, Q578) drives the regions Null provider, the estate and Experience connectors over Robust and the two form constructors over seeded and edge-case inputs: every store and router operation runs under a wall-clock bound, and every answer is checked against the published `regions.fields`, `regions.row-bytes`, `regions.results`, `estate.list-rows`, `estate.text-bytes` and `http.query-bytes` figures. The pin's Experience store is MySQL only, so the fuzz's pool refuses every store call and `experience.list-rows` stays with the gated MySQL replay. It found no panic, hang or growth past a bound ([found record](../../docs/found/Q578.md)).
 
-The grid name lookups, login, hypergrid and the money server are still planned. Assets, user accounts, the grid-user service, the grid service's registration and id lookups, the Groups service reads and writes, the Presence service on Null, MySQL and PostgreSQL, the agent preferences, friends and mute-list services on SQLite, MySQL and PostgreSQL, the inventory stores on SQLite, MySQL and PostgreSQL, and the inventory service reads and writes and their `POST /xinventory` forms on SQLite are implemented.
+Grid login, hypergrid and the money server are still planned. Assets, user accounts, the grid-user service, the grid service's registration, id lookups and name lookups, the Groups service reads and writes, the Presence service on Null, MySQL and PostgreSQL, the agent preferences, friends and mute-list services on SQLite, MySQL and PostgreSQL, the inventory stores on SQLite, MySQL and PostgreSQL, and the inventory service reads and writes and their `POST /xinventory` forms on SQLite are implemented.
 
 ### Avatars and appearance
 
@@ -132,7 +132,8 @@ stored, and `regions.field-types`, the PostgreSQL realm's field-type map.
 ### Grid service
 
 The grid service serves `POST /grid` over the regions store above:
-registration, deregistration and the three id lookups. `register` and
+registration, deregistration, the three id lookups and the three name
+lookups. `register` and
 `deregister` answer the indented `Result` document through `Util.DocToBytes`,
 and the `get_*` methods answer the compact `BuildXmlResponse` document, all
 200 `application/xml`. The dictionary constructor keeps the pin's failure
@@ -159,8 +160,48 @@ this section with the latter overwriting as the pin's
 `Util.GetConfigVarFromSections` does; an empty value does not refuse, because
 the pin's `ServiceAuth.cs` 51-63 switch has no default arm and installs no
 authenticator for `""` as it does for `None`, while an empty boolean value
-does refuse, the pin's `GetBoolean` throwing on it. The name lookups, the region lists, the flags, the
-extra features and the console commands are later parts of P1.6.
+does refuse, the pin's `GetBoolean` throwing on it. The region lists, the
+flags, the extra features and the console commands are later parts of P1.6.
+
+The three name lookups (`get_region_by_name`, `get_localregion_by_name` and
+`get_regions_by_name`, the middle one spelled without a separator between
+`local` and `region` as the pin's dispatcher spells it) parse their `NAME`
+with `RegionURI` (`grid/region_uri.rs`), the port of `Source/OpenSim.Framework/RegionURI.cs`
+at Pin10, and then answer as the pin answers. `RegionURI` reads its text
+through a port of the libopenmetaverse `osUTF8Slice` window and classifies a
+host with a port of `Uri.CheckHostName` and the three address helpers behind
+it (`grid/host_name.rs`), so the accept and refuse sets are the pin's rather
+than a guess at them. Hypergrid map search stays off before P1.14 (D201): a
+host-bearing URI answers as C# answers a non-local host, null from the two
+single lookups and an empty list from the search, and `AllowHypergridMapSearch`
+is read at open and warned about when it is true rather than acted on. The two
+handlers differ in how they read: `GetRegionByName` and `GetLocalRegionByName`
+use a type test, so a repeated `NAME` never reaches the service, while
+`GetRegionsByName` uses `ToString()`, so the same body arrives as the list's
+type name and the parser reads that as a host. `MAX` keeps its declared zero
+when it is absent or unparsable, and a `MAX` of 0 on an exact match asks the
+pin for `RemoveAt(-1)`, which is the bare failure document. The three
+`!HasRegionName` branches read `GetDefaultRegions` (`GridService.cs` 776–790),
+and a URI that is valid without a region name has a host, so before P1.14 none
+of them is reachable; its `RegionOnline` filter and its `defregs[0]` refusal are
+covered by a store double rather than by the oracle. Three bounds the
+pin does not have report through [docs/LIMITS.md](../../docs/LIMITS.md):
+`grid.name-bytes` (8,192, the `NAME` before the parse) and `grid.search-max`
+(1,024, the `MAX`), beside the body's `http.query-bytes`; the reply rows carry
+no id of their own because `regions.results` already bounds them.
+`cargo xtask grid service-generate` and `service-verify` record the pinned
+service and handler over the Null provider and MySQL into
+`fixtures/grid/service.json` and `service-mysql.json`, and `tests/grid_service.rs`
+replays them byte for byte; the fixture also records the parse of every `NAME`
+form as a `uri` step, because over the wire a name the parser refuses and one
+it accepts with no matching row answer the same document, and eight of those
+forms carry an escape — six the runtime does not decode and two it does — so
+the invalid-escape and reserved-character answers are recorded and not
+hand-written. `fixtures/grid/host-names.txt` is the host
+gate's recording beside them, and `cargo xtask grid host-names-verify`
+regenerates it through the case list in `xtask/src/host_names.rs` and the
+reader in `tools/host-name-oracle` and compares it byte for byte, so the
+runtime it names and every answer are checked by a command.
 
 ### Authorization and authentication
 
