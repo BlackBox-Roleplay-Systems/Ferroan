@@ -1275,6 +1275,102 @@ mod tests {
         chat.close();
     }
 
+    /// Q364's production wiring end to end: a region-start script's
+    /// `llWhisper` is a scene call, so the frame computes the chat line and
+    /// hands it to the scene-chat sink the region installed, the sink queues it
+    /// on the route and returns, and the one delivery thread builds the viewer
+    /// packet for the seated viewer — the whisper reaches a viewer on channel 0
+    /// through the same route and the same delivery thread a say takes, with
+    /// the whisper's own type.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_started_items_whisper_reaches_a_seated_viewer() {
+        let source = b"default { state_entry() { llWhisper(0, \"whisper\"); } }";
+        let asset = Uuid::from_u128(131);
+        let mut bodies = HashMap::new();
+        bodies.insert(asset, asset_body(asset, source));
+        let (base, _fetched, server) = mock_assets(bodies).await;
+
+        let part_id = Uuid::from_u128(132);
+        let owner = Uuid::from_u128(133);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = part_id;
+        part.owner_id = owner;
+        part.name = "Speaker".to_owned();
+        part.group_position = [128.0, 128.0, 25.0];
+        part.items.push(lsl_item(Uuid::from_u128(134), asset, true));
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        );
+
+        // The viewer seated 5 m from the prim, inside the 10 m whisper range.
+        let viewer = Uuid::from_u128(135);
+        frame
+            .post_login(
+                viewer,
+                ferroan_scene::Presence {
+                    position: [133.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let seats: Arc<Mutex<Option<ChatListener>>> =
+            Arc::new(Mutex::new(Some(ChatListener::seat(viewer, "Viewer"))));
+        let mut chat = StartChat::new(&frame);
+        {
+            let seats = Arc::clone(&seats);
+            chat.set_audience(Arc::new(move || {
+                seats
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map_or_else(ChatAudience::empty, ChatListener::audience)
+            }));
+        }
+        // The sink the frame's whisper handler hands the computed chat to.
+        chat.install_chat_sink(&frame).await.unwrap();
+
+        let http = reqwest::Client::new();
+        let assets = AssetClient::new(&base, http).unwrap();
+        let records =
+            start_loaded_scripts(&frame, Some(&assets), false, &shipped_engines(), &mut chat).await;
+        server.abort();
+        assert!(matches!(
+            records[0].outcome,
+            RegionScriptOutcome::Started { .. }
+        ));
+
+        // The whisper built one viewer packet, as a channel-0 say would.
+        wait_built(&chat, 1).await;
+        let heard = seats.lock().unwrap().as_mut().unwrap().take();
+        assert_eq!(heard.len(), 1, "the viewer heard {heard:?}");
+        let packet = &heard[0];
+        assert_eq!(
+            ferroan_protocol::field_str(&packet.chat_data.message),
+            "whisper"
+        );
+        assert_eq!(packet.chat_data.chat_type, 0, "the whisper's own type");
+        assert_eq!(packet.chat_data.source_id, part_id);
+        assert_eq!(packet.chat_data.source_type, 2);
+        assert_eq!(packet.chat_data.owner_id, owner);
+        chat.close();
+    }
+
     /// Closing the route joins its delivery thread. A held session that
     /// says after the close finds the route disconnected: the say is
     /// dropped, nothing panics, and no packet is built.

@@ -967,6 +967,182 @@ mod tests {
         assert!(router.take(edge_item).is_none());
     }
 
+    /// Q364: the viewer packet is built on channel 0 and `DEBUG_CHANNEL` alone.
+    /// A whisper or shout on channel 0 carries the spoken type; a say on a
+    /// non-zero, non-debug channel builds no packet and reaches no viewer; and
+    /// object chat on `DEBUG_CHANNEL` is the speaking part's owner's alone, at
+    /// type 6 (`ChatModule.cs` 189-195, 289-301). The line still reaches the
+    /// listens on every channel — tested beside the ranges.
+    #[tokio::test]
+    async fn typed_chat_reaches_the_viewer_on_zero_and_debug_and_not_other_channels() {
+        let source = Uuid::from_u128(0x1111);
+        let owner = Uuid::from_u128(0x2222);
+        let near_id = Uuid::from_u128(0x3333);
+        let prim_at = [12.5, 40.0, 23.0];
+        let at = [12.5, 45.0, 23.0]; // 5 m from the prim, inside every range
+        let hub = RegionChat::new();
+        let mut owner_seat = hub.seat(owner, "Owner".to_owned());
+        let mut near_seat = hub.seat(near_id, "Near".to_owned());
+        let here = places(&[(owner, at), (near_id, at), (source, prim_at)]);
+        let audience = hub.audience();
+        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
+            max_listens_per_script: 64,
+            ..Default::default()
+        });
+        let chat = |kind: u8, channel: i32, message: &str| ferroan_scene::chat::ScriptChat {
+            kind,
+            channel,
+            message: message.to_owned(),
+            speaker: source,
+            name: "Prim".to_owned(),
+            position: prim_at,
+            owner,
+        };
+
+        // Channel 0 whisper: the whispered type's packet, both viewers hear it.
+        let packet = deliver_object_chat(
+            &audience,
+            &here,
+            &mut router,
+            &chat(ferroan_scripting::CHAT_WHISPER, 0, "w"),
+        )
+        .expect("channel 0 builds a viewer packet");
+        assert_eq!(packet.chat_data.chat_type, WHISPER);
+        assert_eq!(packet.chat_data.owner_id, owner);
+        assert_eq!(packet.chat_data.source_id, source);
+        assert_eq!(chat_of(&take(&mut owner_seat.rx)).len(), 1);
+        assert_eq!(chat_of(&take(&mut near_seat.rx)).len(), 1);
+
+        // A non-zero, non-debug channel: no packet, no viewer.
+        assert!(deliver_object_chat(
+            &audience,
+            &here,
+            &mut router,
+            &chat(ferroan_scripting::CHAT_SAY, 5, "s"),
+        )
+        .is_none());
+        assert!(chat_of(&take(&mut owner_seat.rx)).is_empty());
+        assert!(chat_of(&take(&mut near_seat.rx)).is_empty());
+
+        // `DEBUG_CHANNEL`: type 6, the speaking part's owner's alone.
+        let debug = deliver_object_chat(
+            &audience,
+            &here,
+            &mut router,
+            &chat(ferroan_scripting::CHAT_SAY, ferroan_scene::chat::DEBUG_CHANNEL, "d"),
+        )
+        .expect("DEBUG_CHANNEL builds a viewer packet");
+        assert_eq!(debug.chat_data.chat_type, DEBUG_CHAT_TYPE);
+        assert_eq!(debug.chat_data.owner_id, owner);
+        assert_eq!(
+            chat_of(&take(&mut owner_seat.rx)).len(),
+            1,
+            "the owner hears the debug chat"
+        );
+        assert!(
+            chat_of(&take(&mut near_seat.rx)).is_empty(),
+            "a non-owner does not"
+        );
+    }
+
+    /// Q364: the listens side. The spoken kind fixes the range — whisper 10,
+    /// say 20, shout 100 metres — and the exact range is outside it, so a
+    /// listener exactly at the range hears nothing while one just inside does.
+    /// A non-zero channel reaches the listener registered on it (the row's
+    /// "any other channel reaches listens"), and a prim does not hear its own.
+    #[tokio::test]
+    async fn the_listener_hears_the_spoken_type_at_its_range_on_every_channel() {
+        let source = Uuid::from_u128(0x1111);
+        let owner = Uuid::from_u128(0x2222);
+        let prim_at = [12.5, 40.0, 23.0];
+        // One channel per spoken type, so a wide range cannot reach another
+        // case's listener: the whisper and its edge on 0, the say-out on 1, the
+        // shout on 2, and the non-zero channel on 5.
+        let near_prim = Uuid::from_u128(0x7771); // ch0, 5 m: inside the whisper
+        let edge_prim = Uuid::from_u128(0x7772); // ch0, exactly 10 m: the whisper range
+        let say_out_prim = Uuid::from_u128(0x7774); // ch1, 25 m: outside the 20 m say
+        let shout_prim = Uuid::from_u128(0x7773); // ch2, 50 m: inside the 100 m shout
+        let five_prim = Uuid::from_u128(0x7775); // ch5, 5 m: a non-zero channel
+        let here = places(&[
+            (source, prim_at),
+            (near_prim, [12.5, 45.0, 23.0]),
+            (edge_prim, [12.5, 50.0, 23.0]),
+            (say_out_prim, [12.5, 65.0, 23.0]),
+            (shout_prim, [12.5, 90.0, 23.0]),
+            (five_prim, [12.5, 45.0, 23.0]),
+        ]);
+        let audience = ChatAudience::empty();
+        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
+            max_listens_per_script: 64,
+            ..Default::default()
+        });
+        let near_item = Uuid::from_u128(0x8801);
+        let edge_item = Uuid::from_u128(0x8802);
+        let say_out_item = Uuid::from_u128(0x8804);
+        let shout_item = Uuid::from_u128(0x8803);
+        let five_item = Uuid::from_u128(0x8805);
+        assert!(router.add(near_item, near_prim, 0, "", Uuid::nil(), "") > 0);
+        assert!(router.add(edge_item, edge_prim, 0, "", Uuid::nil(), "") > 0);
+        assert!(router.add(say_out_item, say_out_prim, 1, "", Uuid::nil(), "") > 0);
+        assert!(router.add(shout_item, shout_prim, 2, "", Uuid::nil(), "") > 0);
+        assert!(router.add(five_item, five_prim, 5, "", Uuid::nil(), "") > 0);
+        let chat = |kind: u8, channel: i32, message: &str| ferroan_scene::chat::ScriptChat {
+            kind,
+            channel,
+            message: message.to_owned(),
+            speaker: source,
+            name: "Prim".to_owned(),
+            position: prim_at,
+            owner,
+        };
+
+        // A whisper at 5 m is heard; one exactly at the 10 m range is not.
+        deliver_object_chat(
+            &audience,
+            &here,
+            &mut router,
+            &chat(ferroan_scripting::CHAT_WHISPER, 0, "w"),
+        );
+        assert_eq!(router.queue_len(near_item), 1, "5 m hears the whisper");
+        assert_eq!(router.queue_len(edge_item), 0, "exactly 10 m does not");
+
+        // A say at 25 m is outside the 20 m range, on its own channel.
+        deliver_object_chat(
+            &audience,
+            &here,
+            &mut router,
+            &chat(ferroan_scripting::CHAT_SAY, 1, "sa"),
+        );
+        assert_eq!(router.queue_len(say_out_item), 0, "25 m does not hear the say");
+
+        // A shout at 50 m is heard: the 100 m range.
+        deliver_object_chat(
+            &audience,
+            &here,
+            &mut router,
+            &chat(ferroan_scripting::CHAT_SHOUT, 2, "sh"),
+        );
+        assert_eq!(router.queue_len(shout_item), 1, "50 m hears the shout");
+
+        // A non-zero channel reaches the listener registered on it — the row's
+        // "any other channel reaches listens".
+        deliver_object_chat(
+            &audience,
+            &here,
+            &mut router,
+            &chat(ferroan_scripting::CHAT_SAY, 5, "s"),
+        );
+        assert_eq!(router.queue_len(five_item), 1, "channel 5 reaches its listener");
+
+        // The heard whisper carries the four arguments the handler takes.
+        let event = router.take(near_item).expect("the listener queued nothing");
+        assert_eq!(event.item, near_item);
+        assert_eq!(event.channel, 0);
+        assert_eq!(event.name, "Prim");
+        assert_eq!(event.key, source.to_string());
+        assert_eq!(event.message, "w");
+    }
+
     /// The shipped settings refuse the 65th registration: 64 listens per
     /// script as `RegionServerDefaults.ini` 2184 sets, and the 65th returns
     /// -1 with the readout, as the recording's fill scripts met it.
