@@ -24,14 +24,16 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to Rust for Ferroan from
-//   Source/OpenSim.Services.Connectors/Experience/ExperienceServicesConnector.cs (55–315)
+//   Source/OpenSim.Services.Connectors/Experience/ExperienceServicesConnector.cs (55–315 for Q641, 317–519 for Q642)
 //   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Experience/RemoteExperienceServiceConnector.cs (37–40)
 //   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Experience/LocalExperienceServiceConnector.cs (38–54)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The form builder, the reply reader and the request deadline are the pins'
 // `ServerUtils` and `SynchronousRestFormsRequester` as `ferroan-http` already
 // ports them; the URI is checked without DNS, as the region's other service
-// URIs are. The key-value calls at 317–519 are P5.53 (Q642), not this row.
+// URIs are. The seven key-value calls at 317–519 are P5.53 (Q642); the
+// served handler they call, and the 128 MiB quota it reports, are
+// `crates/ferroan-services`'s and were not changed here.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -61,6 +63,23 @@
 //! (`cargo xtask experience connector-generate|connector-verify`,
 //! `tools/estate-experience-oracle`).
 //!
+//! The seven key-value calls are the connector's 317–519 (P5.53, Q642), all
+//! one `METHOD=accesskvdatabase` post whose `ACTION` names the operation.
+//! They answer the service's own result text — `success`, `exists`,
+//! `missing`, `mismatch`, `full`, `error`, `failed`, and `Failure` when the
+//! service's store failed and its handler caught it — rather than a Rust
+//! enum, because that text is what the pinned connector returns and what a
+//! script's return code is built from. Their capture is
+//! `fixtures/experience/connector-kv.json` from the same pinned connector and
+//! service (`cargo xtask experience connector-kv-generate|connector-kv-verify`),
+//! and the parse rules the service cannot produce — `int.Parse` on the count
+//! it answers, the ordinal `== "success"` compare, and `GetKeys` taking every
+//! value of the reply rather than only the `key_i` ones — are pinned against
+//! `fixtures/experience/replies-kv.json`
+//! (`cargo xtask experience reply-kv-generate|reply-kv-verify`). The row
+//! calls that service; it does not implement the served handler, and the
+//! length checks a script applies before the call stay on P4.S5.
+//!
 //! The service writes bare ids and `True` and `False`, so the three parse
 //! rules it exercises are pinned a second way: `fixtures/experience/replies.json`
 //! answers the same connector with hand-made documents whose ids are padded,
@@ -84,6 +103,10 @@ use ferroan_http::{Field, FieldMap, FormOptions, HttpError, post_form_with};
 use ferroan_services::experience::{
     ExperienceInfo, ExperiencePermission, ExperienceService, StoreError, open_local_service,
 };
+// The acceptance .NET's `int.Parse` shares, already reused by this crate's
+// save path (`appearance_save.rs`); the key-value count reads go through it
+// rather than through a second transcription of the same rule.
+use ferroan_services::parse_i32;
 use uuid::Uuid;
 
 use crate::config::{RegionConfigError, check_uri, value};
@@ -365,6 +388,130 @@ impl ExperienceClient {
             Some(Source::Local(local)) => Ok(local.service.experiences_for_groups(groups).await?),
         }
     }
+
+    /// `GetKeyValue` (317–347): the value under `key`, or the null the pin
+    /// answers for a key the experience does not hold, for a reply whose
+    /// `result` is not the ordinal `success`, and for a `success` that
+    /// carries no `value`.
+    pub async fn get_key_value(
+        &self,
+        experience: Uuid,
+        key: &str,
+    ) -> Result<Option<String>, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.get_key_value(experience, key).await,
+            Some(Source::Local(local)) => Ok(local.service.value(experience, key).await?),
+        }
+    }
+
+    /// `CreateKeyValue` (349–374): the service's own result text — `success`,
+    /// `exists`, `full`, `error`, or `Failure` when the served handler caught
+    /// a store error and answered its failure document. The local arm lets
+    /// the store's failure through, as C#'s local connector does; the remote
+    /// arm reads the document the served handler answers instead.
+    pub async fn create_key_value(
+        &self,
+        experience: Uuid,
+        key: &str,
+        value: &str,
+    ) -> Result<String, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.create_key_value(experience, key, value).await,
+            Some(Source::Local(local)) => Ok(local
+                .service
+                .create_value(experience, key, value)
+                .await?
+                .to_owned()),
+        }
+    }
+
+    /// `UpdateKeyValue` (376–403): the service's result text — `success`,
+    /// `mismatch`, `missing`, `full`, `error`, or `Failure`. `check` posts
+    /// `CHECK=TRUE` or `FALSE` and `ORIGINAL` only carries `original` when
+    /// it is true; the pin still writes the `ORIGINAL` key either way, and an
+    /// empty value goes out as the bare key with no `=`, as
+    /// `BuildQueryString` (ServerUtils.cs 398–410) writes every empty value.
+    pub async fn update_key_value(
+        &self,
+        experience: Uuid,
+        key: &str,
+        value: &str,
+        check: bool,
+        original: &str,
+    ) -> Result<String, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => {
+                remote
+                    .update_key_value(experience, key, value, check, original)
+                    .await
+            }
+            Some(Source::Local(local)) => Ok(local
+                .service
+                .update_value(experience, key, value, check, original)
+                .await?
+                .to_owned()),
+        }
+    }
+
+    /// `DeleteKey` (405–429): `success`, `missing`, `failed`, or `Failure`.
+    pub async fn delete_key(
+        &self,
+        experience: Uuid,
+        key: &str,
+    ) -> Result<String, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.delete_key(experience, key).await,
+            Some(Source::Local(local)) => {
+                Ok(local.service.delete_key(experience, key).await?.to_owned())
+            }
+        }
+    }
+
+    /// `GetKeyCount` (431–460): the number of keys, and 0 for any reply that
+    /// is not the ordinal `success` or carries no `count`. A `count` that is
+    /// not an integer is the throw `int.Parse` makes, which reaches the
+    /// caller as [`ExperienceClientError::Reply`].
+    pub async fn get_key_count(&self, experience: Uuid) -> Result<i32, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.get_key_count(experience).await,
+            Some(Source::Local(local)) => Ok(local.service.key_count(experience).await?),
+        }
+    }
+
+    /// `GetKeys` (462–487): every value of the reply, in reply order, which
+    /// for the served handler is the `key_i` fields and for a failure
+    /// document is the single text `Failure` — the pin filters on no key
+    /// name (480–482). An empty reply is the empty array.
+    pub async fn get_keys(
+        &self,
+        experience: Uuid,
+        start: i32,
+        count: i32,
+    ) -> Result<Vec<String>, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.get_keys(experience, start, count).await,
+            Some(Source::Local(local)) => Ok(local.service.keys(experience, start, count).await?),
+        }
+    }
+
+    /// `GetSize` (489–518): the store's byte size for the experience, and 0
+    /// for any reply that is not the ordinal `success` or carries no `count`.
+    /// The quota the service compares that size with is its own 128 MiB
+    /// constant (`ExperienceService.cs` 21), which this row does not
+    /// restate: the call reports what the service answers.
+    pub async fn get_size(&self, experience: Uuid) -> Result<i32, ExperienceClientError> {
+        match &self.source {
+            None => Err(ExperienceClientError::Disabled),
+            Some(Source::Remote(remote)) => remote.get_size(experience).await,
+            Some(Source::Local(local)) => Ok(local.service.size(experience).await?),
+        }
+    }
 }
 
 /// `LocalExperienceServicesConnector.Initialise` 47–61's own gates: the
@@ -580,6 +727,152 @@ impl Remote {
         }
         let reply = self.post(fields).await?;
         id_list(&reply)
+    }
+
+    /// 317–519: the seven key-value calls, one `POST /experience` each. None
+    /// of them catches: a failed call throws in C# and is
+    /// [`ExperienceClientError::Http`] here, as Q641's reads are, and only
+    /// `update_permission`'s `doSimplePost` fold (152–180) belongs to a
+    /// method outside this range.
+    ///
+    /// 320, 352, 379, 408, 434, 465 and 492 all post the same three fields
+    /// first, in that order, and then the call's own.
+    fn kv_fields(action: &str, experience: Uuid) -> FieldMap {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".into(), Field::Str("accesskvdatabase".into()));
+        fields.insert("ACTION".into(), Field::Str(action.to_owned()));
+        fields.insert("EXPERIENCE".into(), Field::Str(experience.to_string()));
+        fields
+    }
+
+    /// 333, 366, 395, 421, 446, 504: `replyData["result"].ToString()`, which
+    /// every one of the seven reads through a `ContainsKey` guard first.
+    fn kv_result(reply: &FieldMap) -> Option<String> {
+        reply.get("result").map(reply_text)
+    }
+
+    /// 446–455 and 504–513, the two calls that answer a number: the `count`
+    /// under the ordinal `success`, through `int.Parse`, and 0 for any other
+    /// reply, for a `success` with no `count`, and for an empty one. The
+    /// parse is `ferroan_services::parse_i32`, the acceptance .NET's integer
+    /// parsers share and the one `crates/ferroan-region`'s save path already
+    /// reuses; a text it refuses is the `FormatException` or
+    /// `OverflowException` the pin lets reach the caller.
+    fn kv_count(reply: &FieldMap) -> Result<i32, ExperienceClientError> {
+        match Self::kv_result(reply) {
+            Some(result) if result == "success" => match reply.get("count") {
+                Some(count) => parse_i32(&reply_text(count)).ok_or_else(|| {
+                    ExperienceClientError::Reply("a count is not an integer".into())
+                }),
+                None => Ok(0),
+            },
+            _ => Ok(0),
+        }
+    }
+
+    /// 317–347: the `GET` form, then the value under the ordinal `success`.
+    async fn get_key_value(
+        &self,
+        experience: Uuid,
+        key: &str,
+    ) -> Result<Option<String>, ExperienceClientError> {
+        let mut fields = Self::kv_fields("GET", experience);
+        fields.insert("KEY".into(), Field::Str(key.to_owned()));
+        let reply = self.post(fields).await?;
+        // 335 compares the raw text, so a `Success` is not this arm, and 337
+        // reads `value` only inside it: a `success` with no `value` key falls
+        // through to the null at 346 like every other reply.
+        Ok(match Self::kv_result(&reply) {
+            Some(result) if result == "success" => reply.get("value").map(reply_text),
+            _ => None,
+        })
+    }
+
+    /// 349–374: the `CREATE` form and the service's own result text, or the
+    /// `error` at 373 for a reply with no `result` key.
+    async fn create_key_value(
+        &self,
+        experience: Uuid,
+        key: &str,
+        value: &str,
+    ) -> Result<String, ExperienceClientError> {
+        let mut fields = Self::kv_fields("CREATE", experience);
+        fields.insert("KEY".into(), Field::Str(key.to_owned()));
+        fields.insert("VALUE".into(), Field::Str(value.to_owned()));
+        let reply = self.post(fields).await?;
+        Ok(Self::kv_result(&reply).unwrap_or_else(|| "error".to_owned()))
+    }
+
+    /// 376–403: the `UPDATE` form. `CHECK` is the pin's own `TRUE` or `FALSE`
+    /// (384) and `ORIGINAL` is written either way, empty when the check is
+    /// off (385), which `BuildQueryString` posts as the bare key.
+    async fn update_key_value(
+        &self,
+        experience: Uuid,
+        key: &str,
+        value: &str,
+        check: bool,
+        original: &str,
+    ) -> Result<String, ExperienceClientError> {
+        let mut fields = Self::kv_fields("UPDATE", experience);
+        fields.insert("KEY".into(), Field::Str(key.to_owned()));
+        fields.insert("VALUE".into(), Field::Str(value.to_owned()));
+        fields.insert(
+            "CHECK".into(),
+            Field::Str(if check { "TRUE" } else { "FALSE" }.to_owned()),
+        );
+        // 385 writes the key either way and the empty value goes out as the
+        // bare key with no `=`, as `BuildQueryString` (ServerUtils.cs
+        // 398-410) writes every empty value.
+        let posted = if check { original } else { "" };
+        fields.insert("ORIGINAL".into(), Field::Str(posted.to_owned()));
+        let reply = self.post(fields).await?;
+        Ok(Self::kv_result(&reply).unwrap_or_else(|| "error".to_owned()))
+    }
+
+    /// 405–429: the `DELETE` form and the service's result text, or the
+    /// `error` at 428.
+    async fn delete_key(
+        &self,
+        experience: Uuid,
+        key: &str,
+    ) -> Result<String, ExperienceClientError> {
+        let mut fields = Self::kv_fields("DELETE", experience);
+        fields.insert("KEY".into(), Field::Str(key.to_owned()));
+        let reply = self.post(fields).await?;
+        Ok(Self::kv_result(&reply).unwrap_or_else(|| "error".to_owned()))
+    }
+
+    /// 431–460: the `COUNT` form and [`kv_count`].
+    async fn get_key_count(&self, experience: Uuid) -> Result<i32, ExperienceClientError> {
+        let fields = Self::kv_fields("COUNT", experience);
+        let reply = self.post(fields).await?;
+        Self::kv_count(&reply)
+    }
+
+    /// 462–487: the `GETKEYS` form, then **every** value of the reply in
+    /// order. 480–482 filters on no key name and tests no `result`, so the
+    /// served handler's failure document answers the one-element list holding
+    /// its `Failure` text, and a reply carrying both a `result` and keys
+    /// answers the result text among them.
+    async fn get_keys(
+        &self,
+        experience: Uuid,
+        start: i32,
+        count: i32,
+    ) -> Result<Vec<String>, ExperienceClientError> {
+        let mut fields = Self::kv_fields("GETKEYS", experience);
+        fields.insert("START".into(), Field::Str(start.to_string()));
+        fields.insert("COUNT".into(), Field::Str(count.to_string()));
+        let reply = self.post(fields).await?;
+        Ok(reply.values().map(reply_text).collect())
+    }
+
+    /// 489–518: the `SIZE` form and [`kv_count`].
+    async fn get_size(&self, experience: Uuid) -> Result<i32, ExperienceClientError> {
+        let fields = Self::kv_fields("SIZE", experience);
+        let reply = self.post(fields).await?;
+        Self::kv_count(&reply)
     }
 }
 
@@ -861,6 +1154,47 @@ mod tests {
         fixture
     }
 
+    /// `fixtures/experience/connector-kv.json` with its pin (Q642): the seven
+    /// key-value calls' forms, the service's reply bytes and the connector's
+    /// own answers, recorded by `cargo xtask experience
+    /// connector-kv-generate`. A second capture and not more cases in
+    /// [`connector_fixture`], because that file's case count and byte size are
+    /// quoted in five documents and regenerating them would make those quotes
+    /// stale.
+    fn connector_kv_fixture() -> Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/experience/connector-kv.json"
+        );
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        assert_eq!(fixture["backend"], json!("mysql"));
+        fixture
+    }
+
+    /// `fixtures/experience/replies-kv.json` with its pin (Q642): the same
+    /// seven calls answering hand-made documents, recorded by `cargo xtask
+    /// experience reply-kv-generate`. No store runs, so this is where the
+    /// ordinal `success` compare, the `int.Parse` of the count and `GetKeys`'
+    /// "every value" rule are told apart from the readings a capture of the
+    /// real service cannot reach.
+    fn replies_kv_fixture() -> Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/experience/replies-kv.json"
+        );
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        assert_eq!(fixture["backend"], json!("loopback"));
+        fixture
+    }
+
     /// A loopback service on `/experience`: keeps every form it receives and
     /// answers every call with the prepared reply bytes and status.
     struct Stub {
@@ -1066,6 +1400,165 @@ mod tests {
         task.abort();
     }
 
+    /// Every recorded key-value case (Q642, P5.53): the client posts the
+    /// pinned connector's `METHOD=accesskvdatabase` form to the stub, which
+    /// answers the pinned service's reply bytes, and both the form and the
+    /// parsed answer equal the capture's. The capture records what the row
+    /// names — `GET`, `CREATE`, `UPDATE`, `DELETE`, `COUNT`, `GETKEYS` and
+    /// `SIZE`, `missing` and `exists` among them — and two answers the served
+    /// handler gives only when its store failed: the `Failure` document read
+    /// as a write's result text, and `GetKeys` answering it as a one-element
+    /// list because 480–482 filters on no key name and tests no `result`.
+    #[tokio::test]
+    async fn the_kv_capture_pins_every_form_and_answer_the_row_names() {
+        let fixture = connector_kv_fixture();
+        let cases = fixture["cases"].as_array().expect("the cases");
+        assert_eq!(cases.len(), 31, "the recorded case count");
+
+        // The row names seven actions and two result texts. A capture that
+        // missed one of them would still pass the loop below, so each is
+        // required to be present before the loop runs.
+        let mut calls: Vec<&str> = Vec::new();
+        let mut answers: Vec<String> = Vec::new();
+        for case in cases {
+            calls.push(case["call"].as_str().expect("a call"));
+            match &case["result"] {
+                Value::String(text) => answers.push(text.clone()),
+                Value::Null => {}
+                other => answers.push(other.to_string()),
+            }
+        }
+        for call in [
+            "getkeyvalue",
+            "createkeyvalue",
+            "updatekeyvalue",
+            "deletekey",
+            "getkeycount",
+            "getkeys",
+            "getsize",
+        ] {
+            assert!(
+                calls.contains(&call),
+                "the capture records no {call} case: {calls:?}"
+            );
+        }
+        for answer in ["success", "exists", "missing", "Failure"] {
+            assert!(
+                answers.iter().any(|text| text == answer),
+                "the capture records no {answer:?} answer, which the row names: {answers:?}"
+            );
+        }
+
+        let (stub, port, task) = Stub::spawn().await;
+        let client = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
+            .await
+            .unwrap();
+        assert!(client.enabled());
+        for case in cases {
+            let label = case["label"].as_str().expect("a label");
+            stub.set_reply(&hex_decode(case["reply"].as_str().expect("a reply")));
+            let outcome = call(&client, case, label).await;
+            let bodies = stub.take_bodies();
+            assert_eq!(
+                bodies.len(),
+                1,
+                "{label}: the client posted {} forms",
+                bodies.len()
+            );
+            assert_eq!(
+                bodies[0],
+                case["form"].as_str().expect("a form"),
+                "{label}: the form differs from the pinned connector's"
+            );
+            if case["threw"].as_bool().expect("a threw flag") {
+                // The seven calls let every throw reach the caller, and the
+                // only parse in the range is `int.Parse` of the count, so the
+                // recorded type must be one of the two it throws.
+                let threw_type = case["threw_type"].as_str().expect("a threw type");
+                assert!(
+                    matches!(threw_type, "FormatException" | "OverflowException"),
+                    "{label}: the recorded throw {threw_type} is not one the pinned parse throws"
+                );
+                assert!(
+                    matches!(outcome, Err(ExperienceClientError::Reply(_))),
+                    "{label}: the pinned connector threw {threw_type} and Ferroan answered {outcome:?}"
+                );
+            } else {
+                let answer = outcome.unwrap_or_else(|error| panic!("{label}: {error}"));
+                assert_eq!(
+                    answer, case["result"],
+                    "{label}: the answer differs from the pinned connector's"
+                );
+            }
+        }
+        task.abort();
+    }
+
+    /// Every recorded hand-made key-value reply (Q642, P5.53). The pinned
+    /// service writes a lower-case `success`, an integer `count` and only
+    /// `key_i` fields, so none of this capture's readings is observable
+    /// through it: the ordinal `== "success"` compare at 335, 448 and 506
+    /// against a case-folded one, the `ContainsKey("value")` guard at 337,
+    /// `int.Parse` at 452 and 510 against a parse that answers 0 or truncates,
+    /// and `GetKeys` at 480–482 against a rule that kept only the `key_i`
+    /// fields. Each wrong reading answers a different value here and the case
+    /// below goes red on it.
+    #[tokio::test]
+    async fn the_kv_replies_pin_the_parse_rules_the_service_cannot_reach() {
+        let fixture = replies_kv_fixture();
+        let cases = fixture["cases"].as_array().expect("the cases");
+        assert_eq!(cases.len(), 32, "the recorded case count");
+        let (stub, port, task) = Stub::spawn().await;
+        let client = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
+            .await
+            .unwrap();
+        assert!(client.enabled());
+        let mut threw_count = 0;
+        for case in cases {
+            let label = case["label"].as_str().expect("a label");
+            stub.set_reply(&hex_decode(case["reply"].as_str().expect("a reply")));
+            let outcome = call(&client, case, label).await;
+            let bodies = stub.take_bodies();
+            assert_eq!(
+                bodies.len(),
+                1,
+                "{label}: the client posted {} forms",
+                bodies.len()
+            );
+            assert_eq!(
+                bodies[0],
+                case["form"].as_str().expect("a form"),
+                "{label}: the form differs from the pinned connector's"
+            );
+            if case["threw"].as_bool().expect("a threw flag") {
+                threw_count += 1;
+                // The three are the count's own parse: `FormatException` for a
+                // text that is not an integer, `1,024` among them because
+                // `NumberStyles.Integer` takes no group separator, and
+                // `OverflowException` past the Int32 range.
+                let threw_type = case["threw_type"].as_str().expect("a threw type");
+                assert!(
+                    matches!(threw_type, "FormatException" | "OverflowException"),
+                    "{label}: the recorded throw {threw_type} is not one the pinned parse throws"
+                );
+                assert!(
+                    matches!(outcome, Err(ExperienceClientError::Reply(_))),
+                    "{label}: the pinned connector threw {threw_type} and Ferroan answered {outcome:?}"
+                );
+            } else {
+                let answer = outcome.unwrap_or_else(|error| panic!("{label}: {error}"));
+                assert_eq!(
+                    answer, case["result"],
+                    "{label}: the answer differs from the pinned connector's"
+                );
+            }
+        }
+        // The capture is only worth its runs if its throws are real: a harness
+        // that recorded no throw at all would leave `int.Parse` unpinned.
+        assert_eq!(threw_count, 3, "the recorded throw count");
+        task.abort();
+    }
+
     /// One recorded call through the client, its answer as a JSON value.
     async fn call(
         client: &ExperienceClient,
@@ -1115,8 +1608,68 @@ mod tests {
                 .get_experiences_for_groups(&ids(input, "groups", label))
                 .await
                 .map(ids_answer),
+            // Q642's seven, whose answers are the service's own text, the
+            // stored value, the two numbers and the key list.
+            "getkeyvalue" => client
+                .get_key_value(id(input, "experience", label), text(input, "key", label))
+                .await
+                .map(|value| value.map_or(Value::Null, Value::String)),
+            "createkeyvalue" => client
+                .create_key_value(
+                    id(input, "experience", label),
+                    text(input, "key", label),
+                    text(input, "value", label),
+                )
+                .await
+                .map(Value::String),
+            "updatekeyvalue" => client
+                .update_key_value(
+                    id(input, "experience", label),
+                    text(input, "key", label),
+                    text(input, "value", label),
+                    input["check"]
+                        .as_bool()
+                        .unwrap_or_else(|| panic!("{label}: check is not a flag")),
+                    text(input, "original", label),
+                )
+                .await
+                .map(Value::String),
+            "deletekey" => client
+                .delete_key(id(input, "experience", label), text(input, "key", label))
+                .await
+                .map(Value::String),
+            "getkeycount" => client
+                .get_key_count(id(input, "experience", label))
+                .await
+                .map(|count| json!(count)),
+            "getkeys" => client
+                .get_keys(
+                    id(input, "experience", label),
+                    number(input, "start", label),
+                    number(input, "count", label),
+                )
+                .await
+                .map(|keys| Value::Array(keys.into_iter().map(Value::String).collect())),
+            "getsize" => client
+                .get_size(id(input, "experience", label))
+                .await
+                .map(|count| json!(count)),
             other => panic!("{label}: unrecorded call {other}"),
         }
+    }
+
+    /// One recorded input string, borrowed from the case rather than copied.
+    fn text<'a>(input: &'a Value, key: &str, label: &str) -> &'a str {
+        input[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("{label}: {key} is not text"))
+    }
+
+    /// One recorded input integer, which the key-window cases carry.
+    fn number(input: &Value, key: &str, label: &str) -> i32 {
+        input[key]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{label}: {key} is not a number")) as i32
     }
 
     fn id(input: &Value, key: &str, label: &str) -> Uuid {
@@ -1352,6 +1905,142 @@ mod tests {
                 .unwrap()
                 .contains(&(experience, true))
         );
+    }
+
+    /// The local connector's seven key-value methods over a real migrated
+    /// MySQL store (Q642, P5.53). This is the arm neither capture reaches: a
+    /// capture of the pinned connector always selects the *remote* connector,
+    /// because that is what the region's ini names, so a dispatch wired to the
+    /// wrong service method — `get_size` answering the key count, `get_keys`
+    /// answering the values, `delete_key` answering the create's — stays green
+    /// under both captures and reddens only here. The service's own key-value
+    /// answers are Q640's capture's, replayed by `ferroan-services`; what this
+    /// pins is that the client's local arm reaches each of them.
+    ///
+    /// `experience_kv` has no foreign key to `experiences`
+    /// (`Experience.migrations` 33–38), so no info row is written and none is
+    /// left behind, and the keys the run creates are deleted at the end. The
+    /// size assertion is the byte one and not the character one: `été` is three
+    /// characters and five UTF-8 bytes, so a store that counted characters
+    /// would answer 8 where the pin's `SUM(LENGTH(key) + LENGTH(value))`
+    /// answers 10. Skips, saying so, when `FERROAN_EXPERIENCE_ADO_MYSQL` is
+    /// unset.
+    #[tokio::test]
+    async fn the_local_connector_key_value_round_trips_over_mysql() {
+        let Ok(ado) = std::env::var("FERROAN_EXPERIENCE_ADO_MYSQL") else {
+            eprintln!("FERROAN_EXPERIENCE_ADO_MYSQL unset; local key-value connector skipped");
+            return;
+        };
+        let mut config = Config::default();
+        config.set(
+            "Modules",
+            "ExperienceService",
+            "LocalExperienceServicesConnector",
+        );
+        config.set(
+            "ExperienceService",
+            "LocalServiceModule",
+            "OpenSim.Services.ExperienceService.dll:ExperienceService",
+        );
+        config.set(
+            "ExperienceService",
+            "StorageProvider",
+            "OpenSim.Data.MySQL.dll:MySqlExperienceData",
+        );
+        config.set(
+            "ExperienceService",
+            "ConnectionString",
+            &without_pooling(&ado),
+        );
+        let client = ExperienceClient::open(&config).await.unwrap();
+        assert!(client.enabled(), "the local service did not load");
+        // An id of this run: the store keeps earlier runs' rows, and this one
+        // leaves none of its own.
+        let experience = Uuid::new_v4();
+        assert_eq!(
+            client.get_key_value(experience, "alpha").await.unwrap(),
+            None,
+            "a key the experience does not hold"
+        );
+        assert_eq!(client.get_key_count(experience).await.unwrap(), 0);
+        assert_eq!(client.get_size(experience).await.unwrap(), 0);
+        assert!(client.get_keys(experience, 0, 10).await.unwrap().is_empty());
+        assert_eq!(
+            client
+                .create_key_value(experience, "alpha", "one")
+                .await
+                .unwrap(),
+            "success"
+        );
+        assert_eq!(
+            client
+                .create_key_value(experience, "alpha", "two")
+                .await
+                .unwrap(),
+            "exists",
+            "the second create of a held key"
+        );
+        assert_eq!(
+            client
+                .get_key_value(experience, "alpha")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("one"),
+            "the create did not replace the held value"
+        );
+        assert_eq!(
+            client
+                .update_key_value(experience, "alpha", "été", false, "")
+                .await
+                .unwrap(),
+            "success"
+        );
+        assert_eq!(
+            client
+                .get_key_value(experience, "alpha")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("été"),
+            "the unchecked update did not write"
+        );
+        assert_eq!(
+            client
+                .update_key_value(experience, "alpha", "x", true, "one")
+                .await
+                .unwrap(),
+            "mismatch",
+            "the checked update with a stale original"
+        );
+        assert_eq!(client.get_key_count(experience).await.unwrap(), 1);
+        assert_eq!(
+            client.get_size(experience).await.unwrap(),
+            10,
+            "the pin's SUM(LENGTH(key) + LENGTH(value)) counts bytes: \
+             `alpha` is 5 and `été` is 5, where the characters would be 5 and 3"
+        );
+        assert_eq!(
+            client.get_keys(experience, 0, 10).await.unwrap(),
+            vec!["alpha".to_string()]
+        );
+        assert_eq!(
+            client.get_keys(experience, 1, 10).await.unwrap(),
+            Vec::<String>::new(),
+            "a start past the last key"
+        );
+        assert_eq!(
+            client.delete_key(experience, "alpha").await.unwrap(),
+            "success"
+        );
+        assert_eq!(
+            client.delete_key(experience, "alpha").await.unwrap(),
+            "missing",
+            "the second delete of a gone key"
+        );
+        assert_eq!(client.get_key_count(experience).await.unwrap(), 0);
+        assert_eq!(client.get_size(experience).await.unwrap(), 0);
+        assert!(client.get_keys(experience, 0, 10).await.unwrap().is_empty());
     }
 
     /// Ferroan refuses `Pooling` and `Maximum Pool Size`; the C# oracle keeps
