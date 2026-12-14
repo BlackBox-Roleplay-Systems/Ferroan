@@ -26,9 +26,10 @@ re-formats identically, and never the timestamp. The database path is
 against, so `defaults`, `explicit-values` and `dotfile-database` record the
 created file's *base* name — `botpersistence_00000632-0000-4000-8000-000000a00001.db`,
 `custom_00000632-0000-4000-8000-000000a00001.db` and
-`_00000632-0000-4000-8000-000000a00001.hidden`, the region id being a fixed
-literal this tool chooses — and record its directory only as
-`db_dir_matches_resolved true`. Every UUID in the run is likewise a fixed
+`_00000632-0000-4000-8000-000000a00001.hidden` — and their directory only as
+`db_dir_matches_resolved true`; `file-name-split` records the base names of its own
+three the same way and no directory line. The region id in all of them is a fixed
+literal this tool chooses. Every UUID in the run is likewise a fixed
 literal, so no scenario draws one.
 
 ## What each scenario proves
@@ -66,23 +67,24 @@ not produce them. `defaults` also records `journal_mode wal`, the mode the
 `.hidden`; the join at 151–152 then writes `_00000632-0000-4000-8000-000000a00001.hidden`
 and the pin opens it. The recorded `db_basename` is `Path.GetFileName` of the file
 that run created on disk, not a re-derivation, so a port that read the leading dot
-as part of the name would find no such file and fail `file_created`. The three
-awkward names the oracle does not cover — `trailing.`, `..` and `a..b` — are
-checked against measured .NET 10 behaviour, recorded as the table in
-`split_stem_and_extension`'s doc comment and asserted in
-`the_last_dot_wins_and_a_leading_one_is_an_extension`. The measurement itself was
-a throwaway console program and is not in this fixture. None of the three is a
-file name a region would really be configured with and still open a database.
+as part of the name would find no such file and fail `file_created`.
+`file-name-split` below records the other three awkward names the split has to get
+right.
 
-The same measurement answers three names where the pin and Ferroan build
-*different* paths — `..`, an empty value and `data/` — because the pin reads the
+The pin's split was measured against .NET 10 rather than assumed, and the same
+measurement answers three names where the pin and Ferroan build *different* paths —
+`..`, an empty value and `data/` — because the pin reads the
 name parts off the configured string (149–150) while Ferroan reads them off Rust's
-`Path` decomposition of the combined path. Those three are not in this fixture and
-are not proposed for it: `three_configured_names_build_a_different_file_than_the_pin`
-holds Ferroan's column, the table in its doc comment holds the pin's, and
-[D247](../../docs/DECISIONS.md) keeps the decision and
-[docs/found/Q632.md](../../docs/found/Q632.md) the measurement, including the
-migration consequence of the empty-value case.
+`Path` decomposition of the combined path. Only `..` produces a file to read a base
+name off, and `file-name-split` records it, so
+`three_configured_names_build_a_different_file_than_the_pin` holds this port's column
+for all three, the pin's column for `..` off that recorded base name, and asserts the
+two disagree. The pin's other two are not in the fixture and cannot be: an empty
+value makes the pin build a path above its own base directory, and `data/` one inside
+a directory SQLite cannot create, so neither leaves a file to read. Both rest on the
+measured table in that test's doc comment. [D247](../../docs/DECISIONS.md) keeps the
+decision and [docs/found/Q632.md](../../docs/found/Q632.md) the measurement,
+including the migration consequence of the empty-value case.
 
 `remove-persistent` is the only scenario that runs the pinned `RemovePersistent`
 (385–422), and it counts rows *per bot* rather than counting the table: three bots
@@ -103,10 +105,13 @@ the pin's permission test reads the scene through `BotManager.CheckPermission`.
 `row-columns` dumps every column of one row with `SELECT *`, so the column list
 comes from the table the pin created rather than from a list kept in step with it,
 and `columns_dumped` names the nineteen that are not the run's four drawn
-timestamps and appearance. The insert at 322–364 binds nineteen values in a fixed
-order and nine of them come from the presence — the two creator keys, the two
-names, the three position components and the four rotation components — so this
-scenario's bot sits at an explicit position under explicit names, every value
+timestamps and appearance. The insert at 318–364 names 22 of the table's 23
+columns and binds 21 parameters in a fixed order; the column it omits is
+`deactivation_reason`, and the 22nd column it writes is the literal `1` for
+`active` at 336. Nine of those binds come from the presence — the two names, the
+three position components and the four rotation components — and the two creator
+keys come from the method's arguments, so this scenario's bot sits at an explicit
+position under explicit names, every value
 distinct from every other and every one exactly representable in a float. That is
 what makes the comparison a transposition test rather than a count: `the_row_columns_match_the_persistence_oracle`
 writes the same values and asserts each column holds the one the pin held, and
@@ -253,11 +258,15 @@ trailing newline, the same convention `fixtures/npc` uses. The fixture records n
 runtime line on purpose: no Nini read, no field assignment, no schema dump, no
 capacity COUNT and no TTL difference consults a runtime table, so a .NET 10 patch
 change alters no byte and `verify` stays green across one. The run is
-reproducible — six runs over the same pin wrote identical bytes, one digest
-`2a682762876877e025ba6370c482d7bc70782afe5cdac0af33eb73c649cfacc9`, which is also
-the SHA-256 of `store.txt` itself — and regenerating over the committed files
-leaves `git status` clean. The one relation that could in principle be
-timing-sensitive, `heartbeat_advances_updated_at`, held true in all six.
+reproducible at this revision: two fresh generations over the committed files both
+wrote `c8f758a35a3eb9240b5c660650940eb54b5cf23bcbcc0b04a0a72d71a2d403ef` into
+`store-digest.txt`, which is also the SHA-256 of `store.txt` itself — the file
+already ends in the newline the convention adds — and both left `git status` clean
+for the fixture. The six-run measurement an earlier revision of this paragraph
+reported belongs to the twelve-scenario fixture, whose digest began `2a682762`; it
+is not a claim about this one and is not carried over. The one relation that could
+in principle be timing-sensitive, `heartbeat_advances_updated_at`, held true in
+both generations above.
 
 The database files the run creates are deleted before the next scenario and after
 it, and the build output goes to `.scratch`, so no database file is ever left in
