@@ -997,9 +997,12 @@ fn required_attr<'a>(element: &'a Element, name: &str) -> Result<&'a str, ()> {
     element.attr(name).ok_or(())
 }
 
-/// `new UUID(text)` inside a detect record: a throw skips the record.
+/// `new UUID(text)` inside a detect record: a throw skips the record. The
+/// constructor skips leading U+0020 only and ignores everything after the
+/// first 36 or 32 characters (`UUID.cs` 92-118 at the pinned `a3596616`),
+/// which [`ferroan_llsd::parse_uuid_lenient_str`] is.
 fn parse_uuid_lenient(text: &str) -> Result<Uuid, ()> {
-    ferroan_llsd::parse_uuid_str(text).ok_or(())
+    ferroan_llsd::parse_uuid_lenient_str(text).ok_or(())
 }
 
 /// `Int32.Parse` inside a detect record: a throw skips the record.
@@ -2023,13 +2026,22 @@ mod tests {
         let bad_int = good.replace("linkNum=\"1\"", "linkNum=\"abc\"");
         // A vector whose text ends at its separator: the constructor throws.
         let throw_text = good.replace("position=\"&lt;256, 128, 30&gt;\"", "position=\"12,3,\"");
-        assert!(bad_uuid != good && bad_int != good && throw_text != good);
+        // A UUID carrying a tail: the pin reads the record's UUIDs with
+        // `new UUID`, which ignores everything after the first 36 or 32
+        // characters (`UUID.cs` 92-118 at the pinned `a3596616`;
+        // `XMRInstCtor.cs` 1284-1286), so the pin keeps this record.
+        let tailed = good.replace(
+            &format!("key=\"{GRANTER}\""),
+            &format!("key=\"{GRANTER}xyz\""),
+        );
+        assert!(bad_uuid != good && bad_int != good && throw_text != good && tailed != good);
 
-        let array =
-            format!("<DetectArray>{good}{missing}{bad_uuid}{bad_int}{throw_text}</DetectArray>");
+        let array = format!(
+            "<DetectArray>{good}{tailed}{missing}{bad_uuid}{bad_int}{throw_text}</DetectArray>"
+        );
         let text = document(&minimal_blob(), &format!("{REQUIRED_HEAD}{array}"));
         let parsed = parse(text.as_bytes()).unwrap();
-        assert_eq!(parsed.detect.len(), 1);
+        assert_eq!(parsed.detect.len(), 2);
         assert_eq!(parsed.detect_skipped, 4);
         let record = &parsed.detect[0];
         assert_eq!(record.key, GRANTER.parse::<Uuid>().unwrap());
@@ -2042,6 +2054,8 @@ mod tests {
         assert_eq!(record.rotation, [0.0, 0.0, 0.0, 1.0]);
         assert_eq!(record.kind, 35);
         assert_eq!(record.velocity, [1.5, 0.0, 0.0]);
+        // The tailed record: the constructor read GRANTER and ignored the tail.
+        assert_eq!(parsed.detect[1].key, GRANTER.parse::<Uuid>().unwrap());
     }
 
     #[test]
