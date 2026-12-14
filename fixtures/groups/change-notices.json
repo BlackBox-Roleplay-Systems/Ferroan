@@ -494,12 +494,12 @@
       "posts": [
         {
           "url": "http://sim-a.example:9000/groups-changed",
-          "body": "GroupIDs=00000000-0000-4000-8000-ffff00000006%2C00000000-0000-4000-8000-ffff00000005",
+          "body": "GroupIDs=00000000-0000-4000-8000-ffff00000005%2C00000000-0000-4000-8000-ffff00000006",
           "key": "the groups key"
         },
         {
           "url": "http://sim-b.example:9010/groups-changed",
-          "body": "GroupIDs=00000000-0000-4000-8000-ffff00000006%2C00000000-0000-4000-8000-ffff00000005",
+          "body": "GroupIDs=00000000-0000-4000-8000-ffff00000005%2C00000000-0000-4000-8000-ffff00000006",
           "key": "the groups key"
         }
       ],
@@ -548,7 +548,7 @@
       "posts": [
         {
           "url": "http://sim-c.example:9020/groups-changed",
-          "body": "GroupIDs=00000000-0000-4000-8000-ffff00000006%2C00000000-0000-4000-8000-ffff00000005\u0026AgentIDs=00000000-0000-4000-8000-ffff00000008%3Bhttp%3A%2F%2Felsewhere.example%3A8002%2F%3BVisiting\u002BPerson%2C00000000-0000-4000-8000-ffff00000007",
+          "body": "GroupIDs=00000000-0000-4000-8000-ffff00000005%2C00000000-0000-4000-8000-ffff00000006\u0026AgentIDs=00000000-0000-4000-8000-ffff00000007%2C00000000-0000-4000-8000-ffff00000008%3Bhttp%3A%2F%2Felsewhere.example%3A8002%2F%3BVisiting\u002BPerson",
           "key": "the groups key"
         }
       ],

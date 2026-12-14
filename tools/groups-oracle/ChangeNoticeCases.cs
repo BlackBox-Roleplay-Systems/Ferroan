@@ -21,7 +21,12 @@
 //
 // Every recorded body is deterministic: no UUID.Random() and no stamp enters
 // any step, so the fixture needs none of the service shape's placeholders and
-// the ids below are fixed (the ff01-ff08 range, which nothing else uses).
+// the ids below are fixed (the ff01-ff08 range, which nothing else uses). The
+// one body the pin does not fix is the gathered notice: its two fields' values
+// come out of unordered ConcurrentDictionaries (201-202), so the recorded
+// gathered bodies carry their values in sorted order — the comparison the
+// pin's own tests make (GroupsChangeNoticeTests.cs 170) — and the verify
+// compares that canonical form, not one run's enumeration.
 
 using System.Collections.Concurrent;
 using System.Net;
@@ -719,7 +724,12 @@ static class ChangeNoticeCases
             changeNodes.Add(new JsonObject { ["group"] = group, ["agent"] = agent });
         var postNodes = new JsonArray();
         foreach ((string url, string body, string key) in posts)
-            postNodes.Add(new JsonObject { ["url"] = url, ["body"] = body, ["key"] = key });
+            postNodes.Add(new JsonObject
+            {
+                ["url"] = url,
+                ["body"] = CanonicalNoticeBody(body),
+                ["key"] = key,
+            });
         var reachedNodes = new JsonArray();
         if (reached != null)
             foreach (string url in reached)
@@ -744,6 +754,28 @@ static class ChangeNoticeCases
         if (listingFails)
             step["listing_fails"] = true;
         return step;
+    }
+
+    /// <summary>
+    /// The gathered body with its two fields' values in sorted order. The
+    /// pin's pending sets are unordered ConcurrentDictionaries (201-202) and
+    /// its own tests compare gathered bodies as sorted sets
+    /// (GroupsChangeNoticeTests.cs 170), so the enumeration order a run sees
+    /// is not fixed and the recorded order is one arbitrary enumeration of
+    /// them. The values go through the pin's own readers and body builder, so
+    /// the canonical body is what the pin would send had its sets iterated in
+    /// sorted order; a single-value body is unchanged by the sort, and the
+    /// wire capture keeps the pin's literal bytes.
+    /// </summary>
+    static string CanonicalNoticeBody(string body)
+    {
+        List<UUID> groups = GroupsChangeNotice.Groups(body)
+            .OrderBy(g => g.ToString(), StringComparer.Ordinal)
+            .ToList();
+        List<string> agents = GroupsChangeNotice.Agents(body)
+            .OrderBy(agent => agent, StringComparer.Ordinal)
+            .ToList();
+        return GroupsChangeNotice.Body(groups, agents);
     }
 
     // The wire step: the notifier's real Post (post seam omitted, 279-284)

@@ -53,7 +53,13 @@ refusal reads nothing; the expectation beside them is the pin's own
 `GroupsChangeNotice.Groups`/`Agents` parse, not the handler's answer. Seven
 `GroupsChangeNotifier` steps through the constructor's test seams
 (`GroupsChangeNotice.cs` 207-215, "replaced in tests") with fixed ids, each
-pinning one behaviour of the pin's own `GroupsChangeNoticeTests.cs`. And one
+pinning one behaviour of the pin's own `GroupsChangeNoticeTests.cs`. The
+gathered bodies are recorded in sorted order, because the pin's pending
+dictionaries are unordered (201-202) and its own tests compare sorted sets
+(`GroupsChangeNoticeTests.cs` 170): the oracle writes each post's body through
+the pin's own readers and `Body` builder with both fields' values sorted, so
+generate and verify build the same canonical form and a fresh run's
+enumeration cannot fail the gate. And one
 wire capture: the real `Post` (279-284) against a raw loopback stub, so the
 recorded request is the bytes `WebUtil.MakeRequest` (`WebUtil.cs` 1227-1315)
 puts on the wire. Both handlers share one `BaseHttpServer`, whose
