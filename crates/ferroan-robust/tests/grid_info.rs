@@ -17,8 +17,14 @@
 //! compares Ferroan's bytes — [`ferroan_http::serialize_reply`] writes the
 //! members in that order — against it. The request bodies travel as hex
 //! because the gzip steps compress one.
+//!
+//! Beside the replay, the root dispatch's two refusals of its own bound —
+//! the wire body and the decompressed body past `http.post-body` — are
+//! exercised on the same real listener: the fixture records no oversized
+//! body, so nothing else in this file reaches those paths.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
@@ -226,4 +232,105 @@ async fn the_grid_info_surface_matches_the_pin() {
         "the fixture replayed {routes} route steps and {calls} XML-RPC calls"
     );
     server.abort();
+}
+
+/// The refusals of `http.post-body` on this listener's own paths: the wire
+/// body past the 1 MiB bound (`root_body_answer`'s limit arm) and the
+/// decompressed body past it (`root_gunzip`'s `TooLarge` arm). Each answers
+/// 413 with the server's default content type, a closed connection and an
+/// empty body — the refusal family's shape, the 404s' and 405s' alike — and
+/// each rises the `http.post-body` refuse counter by exactly one, the way
+/// `the_range_area_bound_refuses_and_reports` pins `grid.range-area`. The
+/// login root carries the same bound and the same test shape
+/// (`oversized_bodies_are_refused_and_counted`); the pin reads both bodies
+/// without a bound (`docs/found/Q29e.md`).
+#[tokio::test]
+async fn the_root_bodies_past_the_bound_are_refused_and_counted() {
+    let fixture = fixture("gridinfo.json");
+    let config = config_from_fixture(&fixture);
+    let router = status_router(&config);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = serve(listener, router).await;
+    });
+
+    let before = refuse_count();
+
+    // The wire body: one byte past the bound. The read stops at the bound,
+    // so the whole body above travels and is consumed.
+    let oversized = vec![b'A'; 1024 * 1024 + 1];
+    let reply = exchange(
+        addr,
+        "POST",
+        "/",
+        &[("Content-Type", "text/xml")],
+        &oversized,
+    )
+    .await;
+    assert_eq!(reply.status, 413, "the wire body past the bound");
+    assert_eq!(
+        reply.header("content-type"),
+        "text/html;charset=UTF-8",
+        "the server's default content type"
+    );
+    assert_eq!(
+        reply.header("connection"),
+        "close",
+        "the non-2xx switch closes the connection"
+    );
+    assert!(reply.body.is_empty(), "the refusal carries no body");
+    assert_eq!(
+        refuse_count() - before,
+        1,
+        "the wire-body refusal is counted once"
+    );
+
+    // The decompression bound: two megabytes of zeros gzip to a few
+    // kilobytes and decode past the cap.
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder
+        .write_all(&vec![0u8; 2 * 1024 * 1024])
+        .expect("write");
+    let bomb = encoder.finish().expect("finish");
+    let reply = exchange(
+        addr,
+        "POST",
+        "/",
+        &[("Content-Type", "text/xml"), ("Content-Encoding", "gzip")],
+        &bomb,
+    )
+    .await;
+    assert_eq!(reply.status, 413, "the decompressed body past the bound");
+    assert_eq!(
+        reply.header("content-type"),
+        "text/html;charset=UTF-8",
+        "the server's default content type"
+    );
+    assert_eq!(
+        reply.header("connection"),
+        "close",
+        "the non-2xx switch closes the connection"
+    );
+    assert!(reply.body.is_empty(), "the refusal carries no body");
+    assert_eq!(
+        refuse_count() - before,
+        2,
+        "the decompression refusal is counted once more"
+    );
+
+    server.abort();
+}
+
+/// The `http.post-body` refuse counter, as the login root's bound test reads
+/// it: the counter is process-wide, so every assertion above is a delta.
+fn refuse_count() -> u64 {
+    let prefix = format!(
+        "ferroan_limit_hits_total{{limit=\"{}\",action=\"refuse\"}} ",
+        ferroan_diag::HTTP_POST_BODY
+    );
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+        .unwrap_or(0)
 }
