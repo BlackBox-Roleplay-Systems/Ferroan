@@ -1,6 +1,6 @@
 {
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
-  "note": "The reply\u0027s two key sets and both serializers (P1.13f, Q36f). Each case builds the pin\u0027s real LLLoginResponse through its twenty-nine-argument constructor (LLLoginResponse.cs 238-316) over the fixed inputs recorded below, with the two things LLLoginService.cs does around it: the welcome message\u0027s \u0022\u003CUSERNAME\u003E\u0022 replacement (664-667), whose replacement text is .NET\u0027s own String.Replace, and AgentAppearanceServiceURL assigned after the constructor returns (684-685). Each case is recorded twice: reply-keys-\u003Ccase\u003E.xml is ToHashtable (492-610) as BaseHttpServer serializes it, and reply-keys-\u003Ccase\u003E.llsd is ToOSDMap (612-732) through OSDParser.SerializeLLSDXmlBytes. Every case fixes DSTZone to \u0022none\u0022, whose arm (281-283) consults neither a zone nor the clock, so daylight_savings is the N the constructor wrote and the only member that reads the wall clock is seconds_since_epoch (525, 631), which both files fix as reply-success.xml and reply-sections-*.xml already fix it; the LLSD form\u0027s copy is written only when the member is there, because the no-library case answers the catch\u0027s InternalError map (726-731) and has none. WHAT THE MEMBER ORDER IS: both files fold every map\u0027s members into ordinal key order. The XML-RPC half would be folded anyway, because a Hashtable of strings enumerates in a per-process order and XmlRpcResponseSerializer writes members in ordinal key order. The LLSD half needs the fold for a second reason: the hashes inside its arrays come from ArrayListToOSDArray (734-747), which walks a real Hashtable at 740, so their member order is not fixed by the pin either. The top level of an OSDMap does keep insertion order, so osd_top_level_keys records the pin\u0027s own order for every case and that is the order Ferroan\u0027s to_osd_map reproduces; the folded files are what verify re-derives. WHAT EACH CASE PROVES: bare is the minimal key set with a library and the full buddy list and every conditional URL text empty, so the only conditional keys it carries are buddy-list and classified_fee, whose input is the default 0; the nine single-key cases turn one on or off beside it - seven a URL the pin writes only when the text is not empty, currency, and the empty classified_fee - so a key written for the wrong field differs; all-urls turns all ten on at once, which is what tells a first-conditional-only implementation from one that tests each. no-friends-service models 656-662\u0027s false arm by configuring a list the service never read, so the reply carries the empty one ConvertFriendListItem (777-794) answers for none and buddy-list is present and empty rather than absent; no-buddy-list nulls the BuddList setter (1117-1120), which no path the service runs reaches, and the key is then absent from both forms; no-library leaves inventoryLibRoot null (141), so 675\u0027s walk throws into the catch at 726-731 and the LLSD file is failed-internal-error.llsd\u0027s three members while the XML-RPC file carries the reply with a nil inventory-lib-root (541) - TB350. no-endpoint leaves SimAddress null (400), which is a nil member at 517 and an empty String at 624. negative-region drives the (uint) cast at 409-410 through both the (Int32) at 551-552 and OSD.FromInteger at 690-691. The three welcome cases are the replacement\u0027s one pass: twice, absent, and a first name that is itself the token, which String.Replace leaves as written.",
+  "note": "The reply\u0027s two key sets and both serializers (P1.13f, Q36f). Each case builds the pin\u0027s real LLLoginResponse through its twenty-nine-argument constructor (LLLoginResponse.cs 238-316) over the fixed inputs recorded below, with the two things LLLoginService.cs does around it: the welcome message\u0027s \u0022\u003CUSERNAME\u003E\u0022 replacement (664-667), whose replacement text is .NET\u0027s own String.Replace, and AgentAppearanceServiceURL assigned after the constructor returns (684-685). Each case is recorded twice: reply-keys-\u003Ccase\u003E.xml is ToHashtable (492-610) as BaseHttpServer serializes it, and reply-keys-\u003Ccase\u003E.llsd is ToOSDMap (612-732) through OSDParser.SerializeLLSDXmlBytes. Every case fixes DSTZone to \u0022none\u0022, whose arm (281-283) consults neither a zone nor the clock, so daylight_savings is the N the constructor wrote and the only member that reads the wall clock is seconds_since_epoch (525, 631), which both files fix as reply-success.xml and reply-sections-*.xml already fix it; the LLSD form\u0027s copy is written only when the member is there, because the no-library case answers the catch\u0027s InternalError map (726-731) and has none. WHAT THE MEMBER ORDER IS: both files fold every map\u0027s members into ordinal key order. The XML-RPC half would be folded anyway, because a Hashtable of strings enumerates in a per-process order and XmlRpcResponseSerializer writes members in ordinal key order. The LLSD half needs the fold for a second reason: the hashes inside its arrays come from ArrayListToOSDArray (734-747), which walks a real Hashtable at 740, so their member order is not fixed by the pin either. The top level of an OSDMap does keep insertion order, so osd_top_level_keys records the pin\u0027s own order for every case and that is the order Ferroan\u0027s to_osd_map reproduces; the folded files are what verify re-derives. WHAT EACH CASE PROVES: bare is the minimal key set with a library and the full buddy list and every conditional URL text empty, so the only conditional keys it carries are buddy-list and classified_fee, whose input is the default 0; the nine single-key cases turn one on or off beside it - seven a URL the pin writes only when the text is not empty, currency, and the empty classified_fee - so a key written for the wrong field differs; all-urls turns all ten on at once, which is what tells a first-conditional-only implementation from one that tests each. buddies carries two rows of its own, not the shared seven: stored identifiers in upper and mixed-case hex, so its recorded BuddyIDs are the canonical lower-case texts 788\u0027s friendID.ToString() answers; every other case\u0027s identifiers are lower-case already, so an implementation that echoed the stored text or kept its case matches all nineteen of them and differs from this recording alone. no-friends-service models 656-662\u0027s false arm by configuring a list the service never read, so the reply carries the empty one ConvertFriendListItem (777-794) answers for none and buddy-list is present and empty rather than absent; no-buddy-list nulls the BuddList setter (1117-1120), which no path the service runs reaches, and the key is then absent from both forms; no-library leaves inventoryLibRoot null (141), so 675\u0027s walk throws into the catch at 726-731 and the LLSD file is failed-internal-error.llsd\u0027s three members while the XML-RPC file carries the reply with a nil inventory-lib-root (541) - TB350. no-endpoint leaves SimAddress null (400), which is a nil member at 517 and an empty String at 624. negative-region drives the (uint) cast at 409-410 through both the (Int32) at 551-552 and OSD.FromInteger at 690-691. The three welcome cases are the replacement\u0027s one pass: twice, absent, and a first name that is itself the token, which String.Replace leaves as written.",
   "fixed_members": {
     "seconds_since_epoch": 1796000000,
     "dst_zone": "none",
@@ -1562,76 +1562,26 @@
       "region_loc_y": 2000,
       "friends_configured": [
         {
-          "friend": "00000000-0000-4000-8000-000000000030",
+          "friend": "00000000-0000-4000-8000-00000000003A",
           "my_flags": 7,
-          "their_flags": -1
-        },
-        {
-          "friend": "00000000-0000-4000-8000-000000000031;http://grid.example/;Fixture;Resident;secret",
-          "my_flags": 5,
-          "their_flags": 3
-        },
-        {
-          "friend": "not-a-uuid",
-          "my_flags": 1,
-          "their_flags": 1
-        },
-        {
-          "friend": "zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzzz",
-          "my_flags": 1,
-          "their_flags": 1
-        },
-        {
-          "friend": "00000000-0000-4000-8000-000000000032",
-          "my_flags": 4,
           "their_flags": 2
         },
         {
-          "friend": "00000000-0000-4000-8000-000000000032",
-          "my_flags": 4,
-          "their_flags": 2
-        },
-        {
-          "friend": "00000000000040008000000000000033",
-          "my_flags": 1,
-          "their_flags": 6
+          "friend": "0000000A-000b-4000-8000-00000000003C;http://grid.example/;Fixture;Resident;secret",
+          "my_flags": 6,
+          "their_flags": 5
         }
       ],
       "friends_fetched": [
         {
-          "friend": "00000000-0000-4000-8000-000000000030",
+          "friend": "00000000-0000-4000-8000-00000000003A",
           "my_flags": 7,
-          "their_flags": -1
-        },
-        {
-          "friend": "00000000-0000-4000-8000-000000000031;http://grid.example/;Fixture;Resident;secret",
-          "my_flags": 5,
-          "their_flags": 3
-        },
-        {
-          "friend": "not-a-uuid",
-          "my_flags": 1,
-          "their_flags": 1
-        },
-        {
-          "friend": "zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzzz",
-          "my_flags": 1,
-          "their_flags": 1
-        },
-        {
-          "friend": "00000000-0000-4000-8000-000000000032",
-          "my_flags": 4,
           "their_flags": 2
         },
         {
-          "friend": "00000000-0000-4000-8000-000000000032",
-          "my_flags": 4,
-          "their_flags": 2
-        },
-        {
-          "friend": "00000000000040008000000000000033",
-          "my_flags": 1,
-          "their_flags": 6
+          "friend": "0000000A-000b-4000-8000-00000000003C;http://grid.example/;Fixture;Resident;secret",
+          "my_flags": 6,
+          "their_flags": 5
         }
       ],
       "osd_top_level_keys": [

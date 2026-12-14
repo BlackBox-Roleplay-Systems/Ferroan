@@ -28,8 +28,14 @@
 //! structural cases are the buddy list's three outcomes, the no-library reply
 //! whose LLSD form is the catch's `InternalError` (TB350), the null
 //! `SimAddress` the two serializers spell differently, and the negative region
-//! coordinate both integer casts carry as bits. The three welcome cases are
-//! `String.Replace`'s one pass.
+//! coordinate both integer casts carry as bits. `buddies` is the three
+//! outcomes' entries-present half and not a copy of `bare`: it carries two
+//! rows of its own whose stored identifiers are upper and mixed-case hex, so
+//! its recorded `BuddyID`s are the canonical lower-case texts `friendID.ToString()`
+//! (788) answers, and every other case's identifiers are lower-case already —
+//! an implementation that echoed the stored text or kept its case matches all
+//! nineteen of them and differs from this recording alone. The three welcome
+//! cases are `String.Replace`'s one pass.
 //!
 //! One thing is folded and two are not. The member order is folded on both
 //! sides, because `XmlRpcResponseSerializer` writes struct members in ordinal

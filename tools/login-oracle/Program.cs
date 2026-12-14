@@ -1047,7 +1047,12 @@ static class Program
         // ClassifiedFee's default is "0" (487), so the absent half of this key
         // is the empty text the service's config answer can be (136).
         ("classified-fee-empty", new KeyInput { Friends = BuddyFriends(), ClassifiedFee = "" }),
-        ("buddies", new KeyInput { Friends = BuddyFriends() }),
+        // The case's own two rows, not the shared seven: stored identifiers in
+        // upper and mixed-case hex, so BuddyID is the canonical lower-case text
+        // 788's ToString answers and not the stored spelling. Every other case's
+        // identifiers are lower-case already, so this is the only recording that
+        // tells a case-keeping BuddyID apart.
+        ("buddies", new KeyInput { Friends = BuddyCaseFriends() }),
         // The fetch's false arm (656-662): a configured list the service never
         // read, so the reply carries the empty one ConvertFriendListItem
         // answers for none.
@@ -1067,14 +1072,16 @@ static class Program
     ];
 
     /// <summary>
-    /// The friends rows the buddy cases carry. Three of the seven reach the
-    /// reply: <c>TheirFlags == -1</c> is skipped at 782-783, the three junk
-    /// identifiers at 785-786 (the short one, the long one whose head is not a
-    /// uuid, and the thirty-two-character flat spelling the length test
-    /// refuses), and the two rows with the same identifier and the same flags
-    /// are both kept, because <c>AddNewBuddy</c>'s <c>Contains</c> test (1168)
-    /// compares references on a class that overrides neither <c>Equals</c> nor
-    /// <c>GetHashCode</c> (TB349).
+    /// The seven friends rows the shared buddy list carries: every case but
+    /// <c>buddies</c>, which has its own two (<see cref="BuddyCaseFriends"/>).
+    /// Three of the seven reach the reply: <c>TheirFlags == -1</c> is skipped
+    /// at 782-783, the three junk identifiers at 785-786 (the short one, the
+    /// long one whose head is not a uuid, and the thirty-two-character flat
+    /// spelling the length test refuses), and the two rows with the same
+    /// identifier and the same flags are both kept, because
+    /// <c>AddNewBuddy</c>'s <c>Contains</c> test (1168) compares references on
+    /// a class that overrides neither <c>Equals</c> nor <c>GetHashCode</c>
+    /// (TB349).
     /// </summary>
     static OpenSim.Services.Interfaces.FriendInfo[] BuddyFriends() =>
     [
@@ -1099,6 +1106,36 @@ static class Program
         // Thirty-two characters, so the length test at 4335-4338 refuses it
         // before any parse: a flat spelling is junk to this method.
         Friend("00000000000040008000000000000033", myFlags: 1, theirFlags: 6),
+    ];
+
+    /// <summary>
+    /// The two friends rows the <c>buddies</c> case carries, apart from the
+    /// seven <see cref="BuddyFriends"/> rows every other case shares. Both
+    /// stored identifiers are uuids the length test accepts and the parse
+    /// accepts, written in upper and mixed-case hex: the first is thirty-six
+    /// characters, so <c>ParseUniversalUserIdentifier</c> (4333-4340) parses
+    /// the whole string, and the second carries the universal identifier's
+    /// other halves, so it parses the head. The pin's <c>BuddyID</c> is
+    /// <c>friendID.ToString()</c> (788), which answers the canonical lower-case
+    /// text whatever case the stored identifier was written in, and the
+    /// recording is the measurement: <c>request-keys.json</c> carries the upper
+    /// and mixed-case spellings and <c>reply-keys-buddies.xml</c> and
+    /// <c>.llsd</c> carry the lower-case <c>BuddyID</c>s the pin answered,
+    /// re-derivable by <c>cargo xtask login verify</c>. Every other case's
+    /// identifiers are lower-case already, so an implementation that echoed the
+    /// stored text or kept its case matches all nineteen of them and differs
+    /// from this recording alone.
+    /// </summary>
+    static OpenSim.Services.Interfaces.FriendInfo[] BuddyCaseFriends() =>
+    [
+        // Upper-case hex, thirty-six characters: the whole-string parse path.
+        Friend("00000000-0000-4000-8000-00000000003A", myFlags: 7, theirFlags: 2),
+        // A mixed-case head beside the universal identifier's name, URL and
+        // secret halves: the head-slice parse path.
+        Friend(
+            "0000000A-000b-4000-8000-00000000003C;http://grid.example/;Fixture;Resident;secret",
+            myFlags: 6,
+            theirFlags: 5),
     ];
 
     /// <summary>
@@ -1299,7 +1336,13 @@ static class Program
                 "writes only when the text is not empty, currency, and the empty classified_fee " +
                 "- so a key written for the wrong field differs; " +
                 "all-urls turns all ten on at once, which is what tells a first-conditional-only " +
-                "implementation from one that tests each. no-friends-service models 656-662's " +
+                "implementation from one that tests each. buddies carries two rows of its own, " +
+                "not the shared seven: stored identifiers in upper and mixed-case hex, so its " +
+                "recorded BuddyIDs are the canonical lower-case texts 788's friendID.ToString() " +
+                "answers; every other case's identifiers are lower-case already, so an " +
+                "implementation that echoed the stored text or kept its case matches all " +
+                "nineteen of them and differs from this recording alone. no-friends-service " +
+                "models 656-662's " +
                 "false arm by configuring a list the service never read, so the reply carries the " +
                 "empty one ConvertFriendListItem (777-794) answers for none and buddy-list is " +
                 "present and empty rather than absent; no-buddy-list nulls the BuddList setter " +
