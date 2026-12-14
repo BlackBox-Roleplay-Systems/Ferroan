@@ -12509,12 +12509,12 @@ impl Scene {
         };
         let part = self.objects.with_edits(view.part);
         for item in &part.items {
-            if item.inv_type == crate::region_start::INV_TYPE_LSL {
-                if let Err(error) = thread.post_changed(item.item_id, change) {
-                    log::warn!(
-                        "ferroan-scene: a changed event did not reach the script thread: {error}"
-                    );
-                }
+            if item.inv_type == crate::region_start::INV_TYPE_LSL
+                && let Err(error) = thread.post_changed(item.item_id, change)
+            {
+                log::warn!(
+                    "ferroan-scene: a changed event did not reach the script thread: {error}"
+                );
             }
         }
     }

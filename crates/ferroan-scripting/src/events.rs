@@ -2169,10 +2169,9 @@ mod tests {
     }
 
     /// `has_control` spots a queued control and nothing else — the read the
-    /// command loop takes for the pin's zero-change rule (`IsNullChangeControl`
-    /// + `ControlQueued`, `PhloxExecutionScheduler.cs` 1860-1865 and
-    /// 2000-2008): a changed mask and a timer are not controls, and an empty
-    /// queue holds none.
+    /// command loop takes for the pin's zero-change rule (`IsNullChangeControl` +
+    /// `ControlQueued`, `PhloxExecutionScheduler.cs` 1860-1865 and 2000-2008):
+    /// a changed mask and a timer are not controls, and an empty queue holds none.
     #[test]
     fn has_control_spots_only_a_queued_control() {
         let mut queue = PostedQueue::new();

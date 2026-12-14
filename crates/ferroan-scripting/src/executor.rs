@@ -10859,6 +10859,10 @@ seen = 1
             };
             assert_eq!(text, want, "the refusal is not the contract's text");
             assert!(held[0] == 0, "the refused call wrote the shout slot");
+            // SAFETY: the slot is this test's own and came from the `ferroan_scene_call`
+            // above; the free releases whatever the call wrote at most once — a refusal
+            // answers no value, so it finds the null slots this test initialised. This
+            // test thread ran the call and runs the free alone; no other call frees it.
             unsafe { ferroan_scene_free_result(&mut result) };
         }
     }
