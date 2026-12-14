@@ -3,7 +3,9 @@
 The output of [tools/npc-oracle](../../tools/npc-oracle/README.md) on Pin10
 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: the configuration verdicts Q627
 compares against, the create, appearance and delete verdicts Q628 compares
-against, and the bot-session verdicts Q631 compares against. The stack is .NET 10 (no patch recorded, see below), Nini
+against, the move, sit and stand verdicts Q629 compares against, and the
+bot-session verdicts Q631 compares against. The stack is .NET 10 (no patch
+recorded, see below), Nini
 0.9.2.16 and OpenMetaverse 1.2.9; the first lines of every file here record the
 pin, the two packages and the sender.
 
@@ -51,8 +53,9 @@ off five lines, and the boundary pair at each of the two caps is what tells a `>
 from a `>=`.
 
 `digest.txt` is the lowercase hex SHA-256 of `config.txt`'s text plus a
-newline, `create-digest.txt` the same of `create.txt` and `session-digest.txt`
-the same of `session.txt`. The fixtures record
+newline, `create-digest.txt` the same of `create.txt`,
+`move-sit-stand-digest.txt` the same of `move-sit-stand.txt` and
+`session-digest.txt` the same of `session.txt`. The fixtures record
 no runtime line on purpose: neither a Nini read nor the module's field
 assignment nor a create verdict consults a runtime table, so a .NET 10 patch
 change alters no byte and `verify` stays green across one. The run is
@@ -82,6 +85,18 @@ are stable across runs. The arrival's look and turn are not fixture keys: the
 pinned look chain is cited and its constants recorded in
 [DECISIONS.md](../../docs/DECISIONS.md) (D193), and the scene tests pin the
 constant and the formula's f32 result themselves.
+
+`move-sit-stand.txt` is Q629's: sixteen scenarios that run the pinned
+`MoveToTarget` (246–266), `Sit` (329–340) and `Stand` (364–375) over the Q628
+doubles and record the module's own verdicts — the record check, the presence
+check and the `IsSatOnObject || SitGround` refusal, each single-flag case apart
+so the disjunction is told from a conjunction; the four arguments the presence
+move is handed, each on its own line and with two mixed cases so a swapped pair
+cannot match; the zero offset the sit passes; and the three answers. The
+presence-level half of the row is not here: `ScenePresence.cs` is not compiled,
+so the clamp, the terrain lift, the fly rule, the sit pose and the stand pose
+are ported constants cited in the scene tests, as
+[DECISIONS.md](../../docs/DECISIONS.md) (D193) records.
 
 `session.txt` is Q631's: twenty-one scenarios that run the pinned `BotManager`
 (`CreateBot`'s two doors 423–431 and 434–446 over the shared body `CreateBotIn`
@@ -123,12 +138,15 @@ is the one variant it skips, so nothing the pin recorded goes unchecked.
 `create_verdicts_match_the_create_oracle`,
 `set_appearance_verdicts_match_the_create_oracle` and
 `delete_verdicts_match_the_create_oracle` in `crates/ferroan-scene/src/frame.rs`
-run all sixteen scenarios through the Ferroan doors and compare every recorded
+run their sixteen scenarios through the Ferroan doors and compare every recorded
 verdict that has a counterpart; the keys without one — the four log-wording
 lines, the object-identity appearance verdicts, and the pin's movement and
-module-call counts — are skipped with the reasons recorded at the tests. The frame-side behaviour the fixtures cannot show (the
+module-call counts — are skipped with the reasons recorded at the tests.
+`move_sit_stand_verdicts_match_the_move_sit_stand_oracle` does the same for
+`move-sit-stand.txt`. The frame-side behaviour the fixtures cannot show (the
 seat with no viewer circuit, the module-off refusal, the bounds and the
-attachments door order) is in `crates/ferroan-scene/src/frame.rs`. `session_verdicts_match_the_session_oracle` in `crates/ferroan-scene/src/frame.rs`
+attachments door order, and the sit and stand poses) is in
+`crates/ferroan-scene/src/frame.rs`. `session_verdicts_match_the_session_oracle` in `crates/ferroan-scene/src/frame.rs`
 runs the other nineteen scenarios through the Ferroan doors and compares every
 recorded verdict that has a counterpart. Two scenarios are not reproduced —
 `create-child-owner-service`, which needs an avatar-service door Ferroan does not
@@ -143,5 +161,5 @@ and `service_asks` and `service_asked_for_the_owner`, which sit in
 `create-child-owner-service`, the scenario that is not reproduced.
 The findings
 these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md),
-[docs/found/Q628.md](../../docs/found/Q628.md) and
+[docs/found/Q628.md](../../docs/found/Q628.md), [docs/found/Q629.md](../../docs/found/Q629.md) and
 [docs/found/Q631.md](../../docs/found/Q631.md).

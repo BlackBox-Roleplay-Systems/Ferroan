@@ -196,6 +196,11 @@ pub const OBJECT_MEDIA_WHITELIST_ENTRIES: &str = "region.object-media-whitelist-
 pub const REGION_CHILD_DESTINATIONS: &str = "region.child-destinations";
 pub const REGION_CHILD_NOTICES: &str = "region.child-notices";
 pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
+/// Transport attempts one serve-end Presence logout may make
+/// (`region.presence-logout`, Q269). Only a transport failure retries; a
+/// refused reply is the service's verdict and is returned without one. The
+/// report counts the attempts the exhausted logout spent.
+pub const REGION_PRESENCE_LOGOUT: &str = "region.presence-logout";
 pub const PROBE_SERVICE_ATTEMPT: &str = "probe.service-attempt";
 pub const REGION_PARCELS: &str = "region.parcels";
 pub const REGION_SPAWN_POINTS: &str = "region.spawn-points";
@@ -263,6 +268,10 @@ pub const REGION_DAMAGE_BATCH: &str = "region.damage-batch";
 /// has not taken yet (`region.appearance-saves`).
 pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 pub const REGION_AGENT_ANIMATIONS: &str = "region.agent-animations";
+/// Animation overrides one presence keeps (`region.animation-overrides`, Q476).
+/// The pin's `MovementAnimationOverrides` dictionary is uncapped; a script may
+/// set an override per call, so Ferroan refuses a set past the count.
+pub const REGION_ANIMATION_OVERRIDES: &str = "region.animation-overrides";
 pub const REGION_NAME_LOOKUPS: &str = "region.name-lookups";
 pub const REGION_NAME_CIRCUIT_LOOKUPS: &str = "region.name-circuit-lookups";
 pub const REGION_NAME_CACHE: &str = "region.name-cache";
@@ -464,6 +473,11 @@ pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
 pub const SCRIPT_EVENT_RETAIN: &str = "script.event-retain";
 pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
+pub const SCRIPT_LISTEN_PER_SCRIPT: &str = "script.listen-per-script";
+pub const SCRIPT_LISTEN_PER_REGION: &str = "script.listen-per-region";
+pub const SCRIPT_LISTEN_RATE: &str = "script.listen-rate";
+pub const SCRIPT_LISTEN_FILTER_BYTES: &str = "script.listen-filter-bytes";
+pub const SCRIPT_LISTEN_TEXT_BYTES: &str = "script.listen-text-bytes";
 /// The bytes a posted `remote_data` event's texts may carry (Q443): the
 /// channel and the message id under the scene-call key cap's number, the
 /// data under the module's own member-value cap. Ferroan's own bound — the
@@ -498,6 +512,12 @@ pub const SCRIPT_PERMS_KEY: &str = "script.perms-key";
 pub const SCRIPT_PERMS_SLICES: &str = "script.perms-slices";
 pub const SCRIPT_MEMORY_GROW: &str = "script.memory-grow";
 pub const SCRIPT_CLOCK_FINITE: &str = "script.clock-finite";
+/// `http_request` posts the URL calls queue for a region-start session
+/// (P4.F3.9): the pin's per-script event depth the posts wait behind.
+pub const SCRIPT_URL_EVENTS: &str = "script.url-events";
+/// The engine's answer buffers for one URL call (P4.F3.9): the key, the
+/// status word and the event body the module's post carries.
+pub const SCRIPT_URL_ANSWER: &str = "script.url-answer";
 /// Binary operations the `script-fuzz` eval case will run in one chunk.
 pub const SCRIPT_EVAL_OPS: &str = "script.eval-ops";
 /// Octaves `osPerlinNoise2D` runs for one call (Q345).
@@ -513,6 +533,13 @@ pub const SCRIPT_PARSE_DELIMITER_UNITS: &str = "script.parse-delimiter-units";
 pub const SCRIPT_PARSE_RESULT_ITEMS: &str = "script.parse-result-items";
 /// Code points the `iwParseString2List` delimiter searches decode or compare in one call.
 pub const SCRIPT_PARSE_SEARCH_STEPS: &str = "script.parse-search-steps";
+/// Code points one `iwMatchString` culture-aware comparison decodes or compares.
+pub const SCRIPT_MATCH_SEARCH_STEPS: &str = "script.match-search-steps";
+/// Bytes one of the four regex calls' incoming subject, pattern or replacement may hold.
+pub const SCRIPT_REGEX_BYTES: &str = "script.regex-bytes";
+/// Bytes a regex call's kill text may hold before the shim's fixed error buffer
+/// cuts it; the cut reports with the observed length.
+pub const SCRIPT_REGEX_KILL_BYTES: &str = "script.regex-kill-bytes";
 /// Estimated heap bytes a list match and edit result may hold.
 pub const SCRIPT_LISTEDIT_HEAP_BYTES: &str = "script.listedit-heap-bytes";
 pub const SCRIPT_REGION_PUMP_PASSES: &str = "script.region-pump-passes";

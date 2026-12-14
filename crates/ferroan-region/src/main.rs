@@ -941,6 +941,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         .router()
         .merge(caps.router())
         .merge(region_router(status));
+    // `SampleMoneyModule.AddRegion` (130–171) puts `/currency.php` and
+    // `/landtool.php` on the default server inside its `if (m_enabled)` guard,
+    // so a region whose `[Economy]` section names another module serves neither
+    // path and a request to one is not a currency reply, and `RegionLoaded`
+    // (177–190) publishes `currency-base-uri`. Both are the one call, which a
+    // test drives (Q709).
+    app = ferroan_region::currency::attach(app, &config, &simulation);
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }
@@ -1487,6 +1494,29 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The script engine's god-function switch (Q496, D222):
+    // `PhloxEngine.Initialise` reads `AllowGodFunctions` from
+    // `[InWorldz.Phlox]` then `[YEngine]` before anything runs
+    // (`PhloxEngine.cs` 293-298), and `llSetObjectPermMask` gates on it
+    // before the administrator rule. Installed before logins, as the
+    // engine's own `Initialise` is; false until then, as the engine's
+    // default is.
+    frame
+        .set_allow_god_functions(config.allow_god_functions)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // `Scene.LegacySitOffsets` (`Scene.cs` 236, 985): the seated pose lift the
+    // region's config picks, installed before logins as the pin's `Initialise`
+    // runs before the first client and each presence copies the scene's value
+    // at its login (`ScenePresence.cs` 1205).
+    frame
+        .set_legacy_sit_offsets(config.legacy_sit_offsets)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame
         .set_use_trash_on_delete(config.use_trash_on_delete)
         .map_err(|error| RunError::Terrain(error.to_string()))?
@@ -2028,6 +2058,10 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::RequestPayPrice { object_id } => {
             queued(frame.request_pay_price(agent, object_id))
         }
+        SceneCall::SitRequest { target, offset } => {
+            queued(frame.sit_request(agent, target, offset))
+        }
+        SceneCall::AgentSit => queued(frame.agent_sit(agent)),
         SceneCall::MultipleObjectUpdate(edits) => {
             queued(frame.object_change(agent, edits_of(edits)))
         }
@@ -2833,6 +2867,31 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                     queued,
                     cachable,
                 } => {
+                    // An animations-only word (Q477): the pin's
+                    // `SendEntityUpdate` masks a word with no full-update
+                    // bit to None (`LLClientView.cs` 5239-5244), so no
+                    // entity update rides it — only the dequeue reservation
+                    // (5196-5203, charged before the packet is chosen and
+                    // kept when the packet is skipped) and the
+                    // `ObjectAnimation` body, which the root's mesh-flags
+                    // entry and the viewer's support gate (5698-5700). The
+                    // branch runs before the update block is read: the
+                    // packet does not depend on the part's block, even a
+                    // refused one.
+                    if queued.flags & ferroan_scene::FULL_UPDATE == 0 {
+                        batch.push_animation_reservation(animation_count);
+                        if let Some(anims) = animations.as_deref() {
+                            let listed: Vec<(uuid::Uuid, i32)> =
+                                anims.iter().map(|anim| (anim.id, anim.sequence)).collect();
+                            batch.push_animation(ferroan_client::object_animation_payload(
+                                part.uuid, &listed,
+                            ));
+                        }
+                        if pbr && queued.flags & ferroan_scene::MATERIAL_OVR != 0 {
+                            push_part_material(batch, part.as_ref());
+                        }
+                        return;
+                    }
                     let Ok(update) = update.as_ref().as_ref() else {
                         return;
                     };
@@ -2907,12 +2966,16 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         position: full.position,
                         velocity: full.velocity,
                         rotation: full.rotation,
+                        parent: full.parent,
                     };
                     out.push(ferroan_client::AvatarPacket::Full(wire.live_update(
                         self.region_handle,
                         &live,
                         self.feed.time_dilation(),
                     )));
+                }
+                ferroan_scene::AvatarPacket::SitResponse(response) => {
+                    out.push(ferroan_client::AvatarPacket::SitResponse(response));
                 }
                 ferroan_scene::AvatarPacket::Appearance { agent, look } => {
                     out.push(ferroan_client::AvatarPacket::Appearance(
@@ -5096,6 +5159,482 @@ mod tests {
         };
         assert_eq!(waiting.local_id, second.local_id);
         assert!(feed.take_update().is_none());
+    }
+
+    /// An animations-only word (Q477: a script's start or stop landing on a
+    /// part whose group is no attachment) sends its `ObjectAnimation` and no
+    /// entity update at all: the pin's `SendEntityUpdate` masks a word with
+    /// no full-update bit to None (`LLClientView.cs` 5239-5244), so the block
+    /// never rides, while the dequeue reservation and the packet do
+    /// (5196-5203, 5685-5727). A viewer that never negotiated the capability
+    /// takes the word and sends nothing (`LLClientView.cs` 5196-5203).
+    #[tokio::test]
+    async fn an_animation_only_word_sends_the_packet_and_no_entity_update() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use ferroan_protocol::msgs::ObjectAnimation;
+        use ferroan_protocol::{PacketFlags, parse_packet};
+        use ferroan_scene::{ObjectAnimation as StoredAnimation, ObjectStoreKind};
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-anim-only");
+        let path = dir.path().join("scene.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/prim-updates/scene.db"),
+            &path,
+        )
+        .unwrap();
+        let region = uuid::Uuid::from_u128(0x6d1a7f4e_0c3b_4f53_9a1e_5f0e3c2a9b01);
+        let mut groups = ferroan_scene::open_objects(
+            &format!("Data Source={};Version=3", path.display()),
+            region,
+            ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        let known = uuid::Uuid::from_u128(0x0d44);
+        let mut armed = false;
+        for group in &mut groups {
+            let Some(part) = group
+                .parts
+                .iter_mut()
+                .find(|part| part.shape.extra_params.contains(&0x70))
+            else {
+                continue;
+            };
+            part.animations = Some(vec![StoredAnimation {
+                id: known,
+                name: "turn".into(),
+                sequence: 41,
+            }]);
+            armed = true;
+            break;
+        }
+        assert!(armed, "animesh root");
+        let frame = TerrainFrame::with_objects(None, std::sync::Arc::new(groups), None).unwrap();
+        let part = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| {
+                part.animations
+                    .as_ref()
+                    .is_some_and(|anims| anims.iter().any(|anim| anim.id == known))
+            })
+            .expect("animated mesh")
+            .clone();
+        let feed = frame.new_feed();
+        let support = std::sync::Arc::new(AtomicBool::new(true));
+        let scene = SceneFeed {
+            object_animations: std::sync::Arc::clone(&support),
+            supports_pbr: std::sync::Arc::new(AtomicBool::new(false)),
+            viewer: part.owner_id,
+            feed: std::sync::Arc::clone(&feed),
+            region_handle: 0,
+            events: None,
+            viewer_objects_cache: false,
+        };
+        feed.offer_animation(4, part.local_id);
+        let on = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
+        // The packet, with the part as its sender and the entry's own id and
+        // sequence.
+        assert_eq!(on.animations.len(), 1);
+        let mut wire = vec![PacketFlags::RELIABLE, 0, 0, 0, 1, 0];
+        wire.extend_from_slice(&on.animations[0]);
+        let message = parse_packet(&wire)
+            .unwrap()
+            .decode::<ObjectAnimation>()
+            .unwrap();
+        assert_eq!(message.sender.id, part.uuid);
+        assert_eq!(message.animation_list.len(), 1);
+        assert_eq!(message.animation_list[0].anim_id, known);
+        assert_eq!(message.animation_list[0].anim_sequence_id, 41);
+        // And no entity update: neither the full list nor the compressed one
+        // holds anything — the animations-only word rides alone.
+        assert!(
+            on.full.is_empty(),
+            "an animations-only word sent a full update"
+        );
+        assert!(
+            on.compressed.is_empty(),
+            "an animations-only word sent a compressed update"
+        );
+
+        // The viewer that never negotiated the capability takes the word and
+        // sends nothing, reservation and packet both.
+        support.store(false, Ordering::Release);
+        feed.offer_animation(4, part.local_id);
+        let off = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
+        assert!(off.animations.is_empty());
+        assert!(off.full.is_empty());
+        assert!(off.compressed.is_empty());
+        assert!(
+            !feed.has_updates(),
+            "the unsupported viewer's word stayed queued"
+        );
+    }
+
+    /// The dequeue reservation on an animations-only word (Q477): the same
+    /// `24 + 20 * count` the full and compressed pushes charge, taken at the
+    /// dequeue before the packet is chosen. A 44-byte budget — exactly one
+    /// one-animation reservation — therefore takes one of two queued
+    /// animations-only words and leaves the other queued, and the two passes
+    /// together send exactly the one packet the mesh-flags entry allows.
+    /// Without the reservation both words would leave in the first pass.
+    #[tokio::test]
+    async fn an_animation_only_reservation_is_charged_at_dequeue() {
+        use std::sync::atomic::AtomicBool;
+
+        use ferroan_scene::{ObjectAnimation as StoredAnimation, ObjectStoreKind};
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-anim-only-budget");
+        let path = dir.path().join("scene.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/prim-updates/scene.db"),
+            &path,
+        )
+        .unwrap();
+        let region = uuid::Uuid::from_u128(0x6d1a7f4e_0c3b_4f53_9a1e_5f0e3c2a9b01);
+        let mut groups = ferroan_scene::open_objects(
+            &format!("Data Source={};Version=3", path.display()),
+            region,
+            ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        let known = uuid::Uuid::from_u128(0x0e55);
+        // One animesh root and one ordinary root: whichever leaves first, the
+        // mesh-flags entry decides only whether that pass carries a packet,
+        // and the reservation is charged either way.
+        let mut meshed = false;
+        let mut plain = false;
+        for group in &mut groups {
+            for part in group.parts.iter_mut() {
+                if matches!(part.shape.pcode, 95 | 111 | 255) {
+                    continue;
+                }
+                let is_mesh = part.shape.extra_params.contains(&0x70);
+                if (is_mesh && meshed) || (!is_mesh && plain) {
+                    continue;
+                }
+                part.animations = Some(vec![StoredAnimation {
+                    id: known,
+                    name: "turn".into(),
+                    sequence: 41,
+                }]);
+                if is_mesh {
+                    meshed = true;
+                } else {
+                    plain = true;
+                }
+                if meshed && plain {
+                    break;
+                }
+            }
+            if meshed && plain {
+                break;
+            }
+        }
+        assert!(meshed && plain, "an animesh root and an ordinary root");
+        let frame = TerrainFrame::with_objects(None, std::sync::Arc::new(groups), None).unwrap();
+        let parts: Vec<_> = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .filter(|part| {
+                part.animations
+                    .as_ref()
+                    .is_some_and(|anims| anims.iter().any(|anim| anim.id == known))
+            })
+            .cloned()
+            .collect();
+        assert_eq!(parts.len(), 2, "both armed roots are live");
+        let feed = frame.new_feed();
+        let scene = SceneFeed {
+            object_animations: std::sync::Arc::new(AtomicBool::new(true)),
+            supports_pbr: std::sync::Arc::new(AtomicBool::new(false)),
+            viewer: parts[0].owner_id,
+            feed: std::sync::Arc::clone(&feed),
+            region_handle: 0,
+            events: None,
+            viewer_objects_cache: false,
+        };
+        for part in &parts {
+            feed.offer_animation(4, part.local_id);
+        }
+        // The first pass: one reservation fits, so exactly one word leaves —
+        // the other waits, which is the reservation's proof.
+        let first = ferroan_client::TaskBatch::drain(&scene, 0, 44, 8);
+        assert!(
+            first.animations.len() <= 1,
+            "the 44-byte budget drained both animations-only words"
+        );
+        assert!(first.full.is_empty());
+        assert!(first.compressed.is_empty());
+        assert!(
+            feed.has_updates(),
+            "the second animations-only word left with the first"
+        );
+        // The second pass takes the rest, and the two passes together carry
+        // exactly the one packet the mesh-flags entry allows.
+        let second = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
+        assert!(second.full.is_empty());
+        assert!(second.compressed.is_empty());
+        assert_eq!(
+            first.animations.len() + second.animations.len(),
+            1,
+            "the two passes did not carry exactly one ObjectAnimation"
+        );
+        assert!(!feed.has_updates());
+    }
+
+    /// A root without the mesh-flags entry still reserves the animation at
+    /// the dequeue and sends no packet (Q477, `LLClientView.cs` 5196-5203,
+    /// then 5698-5700): with two queued animations-only words on two such
+    /// roots, a 44-byte budget takes exactly one — the reservation, charged
+    /// with the packet suppressed — and leaves the other queued.
+    #[tokio::test]
+    async fn a_root_without_the_mesh_entry_reserves_the_animation_and_sends_no_packet() {
+        use std::sync::atomic::AtomicBool;
+
+        use ferroan_scene::{ObjectAnimation as StoredAnimation, ObjectStoreKind};
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-anim-only-no-mesh");
+        let path = dir.path().join("scene.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/prim-updates/scene.db"),
+            &path,
+        )
+        .unwrap();
+        let region = uuid::Uuid::from_u128(0x6d1a7f4e_0c3b_4f53_9a1e_5f0e3c2a9b01);
+        let mut groups = ferroan_scene::open_objects(
+            &format!("Data Source={};Version=3", path.display()),
+            region,
+            ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        let known = uuid::Uuid::from_u128(0x0a77);
+        // Two ordinary roots: the frame's allocator gives the parts their
+        // local ids, so the armed pair is found frame-side by the animation
+        // it carries, the way the reservation test above finds its pair.
+        let mut armed = 0;
+        for group in &mut groups {
+            for part in group.parts.iter_mut() {
+                if part.shape.extra_params.contains(&0x70)
+                    || matches!(part.shape.pcode, 95 | 111 | 255)
+                {
+                    continue;
+                }
+                part.animations = Some(vec![StoredAnimation {
+                    id: known,
+                    name: "turn".into(),
+                    sequence: 41,
+                }]);
+                armed += 1;
+                if armed == 2 {
+                    break;
+                }
+            }
+            if armed == 2 {
+                break;
+            }
+        }
+        assert_eq!(armed, 2, "two plain roots");
+        let frame = TerrainFrame::with_objects(None, std::sync::Arc::new(groups), None).unwrap();
+        let parts: Vec<_> = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .filter(|part| {
+                part.animations
+                    .as_ref()
+                    .is_some_and(|anims| anims.iter().any(|anim| anim.id == known))
+            })
+            .cloned()
+            .collect();
+        assert_eq!(parts.len(), 2, "both armed roots are live");
+        for part in &parts {
+            assert!(
+                !part.shape.extra_params.contains(&0x70),
+                "an armed root still has the mesh-flags entry"
+            );
+        }
+        let feed = frame.new_feed();
+        let scene = SceneFeed {
+            object_animations: std::sync::Arc::new(AtomicBool::new(true)),
+            supports_pbr: std::sync::Arc::new(AtomicBool::new(false)),
+            viewer: parts[0].owner_id,
+            feed: std::sync::Arc::clone(&feed),
+            region_handle: 0,
+            events: None,
+            viewer_objects_cache: false,
+        };
+        for part in &parts {
+            feed.offer_animation(4, part.local_id);
+        }
+        let sent = ferroan_client::TaskBatch::drain(&scene, 0, 44, 8);
+        // No packet on either root — the mesh-flags gate suppresses it — but
+        // the reservation was charged: one word left the queue, the other
+        // waits, and a budget that took both would prove no reservation.
+        assert!(sent.animations.is_empty());
+        assert!(sent.full.is_empty());
+        assert!(sent.compressed.is_empty());
+        assert!(
+            feed.has_updates(),
+            "the suppressed packet's reservation was not charged"
+        );
+    }
+
+    /// The zero-count half of a landed stop's wire path (Q477): the pin's
+    /// `RemoveAnimation` empties the dictionaries and leaves them non-null
+    /// (`SceneObjectPart.cs` 6042-6076), so the part still schedules — the
+    /// bit's strip runs only for a null collection (3471-3482) — the
+    /// dequeue still charges `24 + 20 * 0` (`LLClientView.cs`
+    /// 5196-5203) and the `ObjectAnimation` packet still goes out with its
+    /// count byte zero (5684-5727, over `GetAnimations`' 0 for the empty
+    /// dictionary, 6096-6115). The frame test
+    /// `stopping_the_last_animation_offers_the_word_with_the_emptied_collection`
+    /// proves a landed stop leaves the part in the state armed here — the
+    /// emptied collection materialized, the animations-only word offered
+    /// with a zero count — and the stored scene's
+    /// `stop_of_a_part_that_plays_nothing_is_false` pins the
+    /// materialization; this is the drain half. A 24-byte budget takes
+    /// exactly one of the two queued zero-count words — the reservation,
+    /// charged at the dequeue; a drain that skipped it for an empty
+    /// collection would take both — and the two passes together carry
+    /// exactly the one zero-entry packet the mesh-flags entry allows, with
+    /// no entity update on either pass.
+    #[tokio::test]
+    async fn the_emptied_collection_still_charges_the_reservation_and_sends_the_zero_count_packet()
+    {
+        use std::sync::atomic::AtomicBool;
+
+        use ferroan_protocol::msgs::ObjectAnimation;
+        use ferroan_protocol::{PacketFlags, parse_packet};
+        use ferroan_scene::ObjectStoreKind;
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-anim-zero-count");
+        let path = dir.path().join("scene.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/prim-updates/scene.db"),
+            &path,
+        )
+        .unwrap();
+        let region = uuid::Uuid::from_u128(0x6d1a7f4e_0c3b_4f53_9a1e_5f0e3c2a9b01);
+        let mut groups = ferroan_scene::open_objects(
+            &format!("Data Source={};Version=3", path.display()),
+            region,
+            ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        // One animesh root and one ordinary root, both carrying the state a
+        // landed stop of the last animation leaves: the collection emptied
+        // and materialized, never nulled.
+        let mut mesh_uuid = None;
+        let mut plain_uuid = None;
+        for group in &mut groups {
+            for part in group.parts.iter_mut() {
+                if matches!(part.shape.pcode, 95 | 111 | 255) {
+                    continue;
+                }
+                let is_mesh = part.shape.extra_params.contains(&0x70);
+                if (is_mesh && mesh_uuid.is_some()) || (!is_mesh && plain_uuid.is_some()) {
+                    continue;
+                }
+                part.animations = Some(Vec::new());
+                if is_mesh {
+                    mesh_uuid = Some(part.uuid);
+                } else {
+                    plain_uuid = Some(part.uuid);
+                }
+                if mesh_uuid.is_some() && plain_uuid.is_some() {
+                    break;
+                }
+            }
+            if mesh_uuid.is_some() && plain_uuid.is_some() {
+                break;
+            }
+        }
+        let (Some(mesh_uuid), Some(plain_uuid)) = (mesh_uuid, plain_uuid) else {
+            panic!("no animesh root and no ordinary root to arm");
+        };
+        let frame = TerrainFrame::with_objects(None, std::sync::Arc::new(groups), None).unwrap();
+        let parts: Vec<_> = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .filter(|part| part.uuid == mesh_uuid || part.uuid == plain_uuid)
+            .cloned()
+            .collect();
+        assert_eq!(parts.len(), 2, "both armed roots are live");
+        for part in &parts {
+            assert_eq!(
+                part.animations.as_deref(),
+                Some(&[][..]),
+                "the armed root did not keep the emptied collection"
+            );
+        }
+        let mesh = parts
+            .iter()
+            .find(|part| part.uuid == mesh_uuid)
+            .expect("the mesh root");
+        let feed = frame.new_feed();
+        let scene = SceneFeed {
+            object_animations: std::sync::Arc::new(AtomicBool::new(true)),
+            supports_pbr: std::sync::Arc::new(AtomicBool::new(false)),
+            viewer: mesh.owner_id,
+            feed: std::sync::Arc::clone(&feed),
+            region_handle: 0,
+            events: None,
+            viewer_objects_cache: false,
+        };
+        for part in &parts {
+            feed.offer_animation(4, part.local_id);
+        }
+        // The first pass: the zero-count reservation is 24 bytes, so exactly
+        // one of the two queued words leaves — the other waits, which is the
+        // charge's proof.
+        let first = ferroan_client::TaskBatch::drain(&scene, 0, 24, 8);
+        assert!(first.full.is_empty());
+        assert!(first.compressed.is_empty());
+        assert!(first.animations.len() <= 1);
+        assert!(
+            feed.has_updates(),
+            "the 24-byte zero-count reservation was not charged"
+        );
+        // The second pass takes the rest, and the two passes together carry
+        // exactly the one packet the mesh-flags entry allows: the zero-entry
+        // `ObjectAnimation` of the emptied collection, from the mesh root.
+        let second = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
+        assert!(second.full.is_empty());
+        assert!(second.compressed.is_empty());
+        let mut bodies = first.animations;
+        bodies.extend(second.animations);
+        assert_eq!(
+            bodies.len(),
+            1,
+            "the two passes did not carry exactly one zero-entry packet"
+        );
+        let mut wire = vec![PacketFlags::RELIABLE, 0, 0, 0, 1, 0];
+        wire.extend_from_slice(&bodies[0]);
+        let message = parse_packet(&wire)
+            .unwrap()
+            .decode::<ObjectAnimation>()
+            .unwrap();
+        assert_eq!(
+            message.sender.id, mesh_uuid,
+            "the zero-entry packet's sender is not the mesh root"
+        );
+        assert!(
+            message.animation_list.is_empty(),
+            "the packet carried entries for the emptied collection"
+        );
+        assert!(!feed.has_updates());
     }
 
     async fn elapse(duration: Duration) {
@@ -8594,6 +9133,110 @@ mod tests {
             };
             assert_eq!(kill.object_data[0].id, local_id);
         });
+    }
+
+    /// The region's `SceneFeed` copies the seat group's root local id from the
+    /// scene's seated avatar block into the viewer's update, as
+    /// `LLClientView.cs` 7537–7541 reads `ParentPart.ParentGroup.LocalId`. The
+    /// scene produces this block for a real sit and the client encodes
+    /// `parent_id` into the block, each asserted in its own crate; this is the
+    /// pass-through between them, so a `parent_id` that a literal `0` replaces
+    /// fails here.
+    #[test]
+    fn the_scene_feed_carries_a_seated_avatars_seat_group_root() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let feed = frame.new_feed();
+        let agent = Uuid::from_u128(62918);
+        let look = Arc::new(ferroan_scene::AvatarLook {
+            first_name: "Sitter".to_string(),
+            last_name: "Npc".to_string(),
+            title: String::new(),
+            visual_params: Vec::new(),
+            texture: Vec::new(),
+            height: 1.8,
+            hover: 0.0,
+        });
+        // The seated block the scene's sit test produces: the group-local offset
+        // and the seat's tilted rotation, with the seat group's root local id as
+        // the parent rather than the zero of a standing avatar.
+        let seated = ferroan_scene::AvatarFull {
+            agent,
+            local_id: 200,
+            look: Arc::clone(&look),
+            collision_plane: [0.0, 0.0, 0.0, 1.0],
+            position: [0.0, 0.035_355_34, 1.364_644_7],
+            velocity: [0.0; 3],
+            rotation: [0.382_683_4, 0.0, 0.0, 0.923_879_5],
+            parent: 112,
+        };
+        feed.send_avatar_packet(ferroan_scene::AvatarPacket::Full(seated));
+        let scene_feed = SceneFeed {
+            viewer: Uuid::from_u128(91),
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            viewer_objects_cache: false,
+            feed,
+            region_handle: 77,
+            events: None,
+        };
+        let packets = scene_feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1);
+        let ferroan_client::AvatarPacket::Full(update) = &packets[0] else {
+            panic!("the seated avatar's full update");
+        };
+        assert_eq!(
+            update.object_data[0].parent_id, 112,
+            "the seat group's root local id reaches the viewer"
+        );
+    }
+
+    /// Q198a: the seated parent rides the bridge. A full update whose
+    /// `AvatarFull.parent` is a linkset root's local id reaches the wire
+    /// block's `ParentID` field (`CreateAvatarUpdateBlock` 7537-7541) through
+    /// `take_avatar_packets`: dropping the `parent: full.parent` copy would
+    /// leave the block's default 0 and this test red.
+    #[test]
+    fn the_seated_parent_rides_the_bridge_into_the_block() {
+        let feed = Arc::new(ferroan_scene::terse::ViewerFeed::new(
+            ferroan_scene::terse::AvatarBoard::default(),
+        ));
+        let look = ferroan_scene::AvatarLook {
+            first_name: "Seated".to_string(),
+            last_name: "Resident".to_string(),
+            title: String::new(),
+            visual_params: vec![7, 8],
+            texture: vec![1; 64],
+            height: 1.9,
+            hover: 0.0,
+        };
+        feed.send_avatar_packet(ferroan_scene::AvatarPacket::Full(
+            ferroan_scene::AvatarFull {
+                agent: Uuid::from_u128(90),
+                local_id: 77,
+                look: Arc::new(look),
+                collision_plane: [0.0, 0.0, 0.0, 1.0],
+                // A seated block's position is the group-relative seat offset.
+                position: [0.0, 0.0, 1.05],
+                velocity: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                parent: 5,
+            },
+        ));
+        let scene_feed = SceneFeed {
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            viewer_objects_cache: false,
+            viewer: Uuid::from_u128(91),
+            feed,
+            region_handle: 77,
+            events: None,
+        };
+        let packets = scene_feed.take_avatar_packets(1);
+        assert_eq!(packets.len(), 1);
+        let ferroan_client::AvatarPacket::Full(update) = &packets[0] else {
+            panic!("the full update comes through, got {:?}", packets[0]);
+        };
+        assert_eq!(update.object_data[0].parent_id, 5);
     }
 
     fn override_list(faces: &[(u8, &str)]) -> ferroan_scene::RenderMaterials {

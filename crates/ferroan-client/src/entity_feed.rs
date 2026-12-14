@@ -59,9 +59,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionData};
 use ferroan_protocol::msgs::{
-    AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, CameraConstraint,
-    CoarseLocationUpdate, EconomyData, ImprovedInstantMessage, ImprovedTerseObjectUpdate,
-    KillObject, MoneyBalanceReply, ObjectUpdate, PayPriceReply, avatar_animation, kill_object,
+    AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, AvatarSitResponse,
+    CameraConstraint, CoarseLocationUpdate, EconomyData, ImprovedInstantMessage,
+    ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply, ObjectUpdate, PayPriceReply,
+    avatar_animation, kill_object,
 };
 use ferroan_protocol::str_field;
 use tokio::sync::Notify;
@@ -153,6 +154,10 @@ pub enum AvatarPacket {
     /// the damage door hand the presence's own viewer. Reliable, and zero-coded
     /// as the template declares it (`LLClientView.cs` 3439–3445).
     Health(f32),
+    /// `SendSitResponse` (Q198a): the sit response the frame builds for a viewer
+    /// that asked to sit. `LLClientView.SendSitResponse` (3498–3512) writes it on
+    /// the task throttle; the packet class is zero-coded and trusted.
+    SitResponse(AvatarSitResponse),
     /// `SendBlueBoxMessage` (Q711): the money module's buy refusal. The pin
     /// hand-builds the packet with a header that sets the reliable flag only —
     /// "not doing spec zeroencode on this" (`LLClientView.cs` 1160–1165) — so

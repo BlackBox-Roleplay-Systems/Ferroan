@@ -100,6 +100,11 @@
 //! bound, refuses an oversize input before dispatch, drives these refusals, and
 //! restricts its own eval case to bounded straight-line arithmetic; `cargo xtask
 //! check` compiles it.
+//! [`ListenManager`] holds the region's listens and delivers
+//! chat to them under the shipped caps (P4.7), and the P4.19c recording is
+//! its pass; [`ListenRouter`] is the region-owned unit the channel-0 object
+//! say path delivers through: the manager and the per-script event queues a
+//! delivered listen posts to, one owner on the script thread.
 //! The memory account runs on that thread. Ordinary evaluation installs the
 //! memory functions, and the mailbox copies a source only after its one slot
 //! is free. The script stats account runs there too:
@@ -126,6 +131,7 @@ mod functions;
 mod json;
 mod lane;
 mod link_message;
+mod listens;
 mod mindelay;
 mod number;
 mod object;
@@ -134,6 +140,7 @@ mod permissions;
 mod routing;
 mod scene;
 mod sensors;
+mod sleeps;
 mod slots;
 mod snapshot;
 mod stats;
@@ -141,6 +148,7 @@ mod thread;
 mod throttles;
 mod timers;
 mod tokenize;
+mod touchcollision;
 mod write;
 
 // The `script.replace-chars` refusal counter is process-global, and two
@@ -171,7 +179,8 @@ pub use executor::{
     HeadOutcome, HostSay, HostScriptRun, MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost,
     MemoryPair, PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun, QUANTA_RESUMES,
     QuantaRun, RanEvent, RegionStart, SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS,
-    STATE_BYTES, admit_asset_len, admit_memory_grow, admit_source_len, admit_state_len,
+    STATE_BYTES, UrlHost, UrlRequestAnswer, admit_asset_len, admit_memory_grow, admit_source_len,
+    admit_state_len,
 };
 #[cfg(feature = "conformance")]
 pub use executor::{ConformanceCase, ConformanceRun, set_conformance_coroutine_finally};
@@ -208,9 +217,16 @@ pub use lane::{
     LaneOutcome, LaneRegistration, LaneStats, SERVICE_CALL_THREADS, SERVICE_CALL_TIMEOUT_MS,
     SERVICE_THREAD_IDLE_MS,
 };
+pub use listens::{
+    CHAT_DIRECT, CHAT_REGION, CHAT_SAY, CHAT_SHOUT, CHAT_WHISPER, Chat,
+    DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND, DEFAULT_MAX_LISTENS_PER_REGION,
+    DEFAULT_MAX_LISTENS_PER_SCRIPT, DEFAULT_SAY_DISTANCE, DEFAULT_SHOUT_DISTANCE,
+    DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_TEXT_BYTES, ListenEvent, ListenLimits,
+    ListenManager, ListenRouter, ListenSink,
+};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use ossl_gate::{
-    CallContext, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
+    CallContext, GateFacts, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
     OSSL_LIST_ENTRIES, OsslConfigError, OsslError, OsslGate, OsslWorld, ThreatLevel,
 };
 pub use routing::{

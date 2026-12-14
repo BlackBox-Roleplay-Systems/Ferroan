@@ -140,6 +140,7 @@ fn a_script_asleep_inside_a_handler_resumes_inside_that_handler() {
             true,
             sink,
             test_routing(),
+            None,
         )
         .unwrap();
     assert_eq!(
@@ -232,6 +233,7 @@ fn save_scripts_saves_every_held_scripts_thread() {
             true,
             sink_a,
             test_routing(),
+            None,
         )
         .unwrap();
     thread
@@ -243,6 +245,7 @@ fn save_scripts_saves_every_held_scripts_thread() {
             true,
             sink_b,
             test_routing(),
+            None,
         )
         .unwrap();
 
@@ -322,6 +325,7 @@ fn a_save_while_the_thread_is_busy_restores_cleanly() {
             true,
             sink,
             test_routing(),
+            None,
         )
         .unwrap();
 
@@ -371,6 +375,7 @@ fn restore_refuses_an_item_already_held() {
             true,
             sink,
             test_routing(),
+            None,
         )
         .unwrap();
     let saved = thread.save_scripts().unwrap();
@@ -480,6 +485,7 @@ fn restore_refuses_a_payload_above_the_default_memory_limit() {
             true,
             sink,
             test_routing(),
+            None,
         )
         .unwrap();
     let saved = thread.save_scripts().unwrap();

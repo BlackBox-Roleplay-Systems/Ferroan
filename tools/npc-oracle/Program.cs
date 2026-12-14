@@ -25,9 +25,20 @@
 // born instants are inputs the scenarios do not control, so the fixture
 // records that they are nonzero, distinct or matching, never their values.
 //
+// Q629 (P5.42) adds the third fixture, move-sit-stand.txt: the pinned
+// `MoveToTarget` (246-266), `Sit` (329-340) and `Stand` (364-375) run over
+// the same doubles, and each scenario records the module's answer, the move's
+// refusal on a seated or ground-sitting presence, and the arguments handed
+// the presence — the position and the three flags each on its own line, the
+// sit's own-record avatar, agent id, part id and zero offset. `ScenePresence.cs`
+// is not compiled here (D193, D13): the sit the presence would perform, the
+// packets it would send and the pose it would compute are the scene tests'
+// and the cited lines', not this fixture's.
+//
 // It writes fixtures/npc/. Ordinary `cargo xtask check` does not run it.
 // See README.md.
 
+using System.Globalization;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -46,6 +57,8 @@ static class NpcOracle
     const string DigestFile = "digest.txt";
     const string CreateFile = "create.txt";
     const string CreateDigestFile = "create-digest.txt";
+    const string MoveSitStandFile = "move-sit-stand.txt";
+    const string MoveSitStandDigestFile = "move-sit-stand-digest.txt";
     const string SessionFile = "session.txt";
     const string SessionDigestFile = "session-digest.txt";
 
@@ -83,17 +96,19 @@ static class NpcOracle
     {
         string config = Render(revision);
         string create = RenderCreate(revision);
+        string moveSitStand = RenderMoveSitStand(revision);
         string session = RenderSession(revision);
         string scratch = directory + ".partial";
         if (Directory.Exists(scratch))
             Directory.Delete(scratch, true);
         Directory.CreateDirectory(scratch);
-        WriteAll(scratch, config, create, session);
+        WriteAll(scratch, config, create, moveSitStand, session);
         Publish(scratch, directory);
         Directory.Delete(scratch, true);
         Console.WriteLine(
             "generate: " + Variants().Count + " NPC configuration variants, "
             + CreateScenarios().Count + " create and delete scenarios, "
+            + MoveSitStandScenarios().Count + " move, sit and stand scenarios, "
             + SessionScenarios().Count + " bot session scenarios");
     }
 
@@ -101,10 +116,17 @@ static class NpcOracle
     {
         Compare(directory, ConfigFile, DigestFile, ReadAll(directory), Render(revision));
         Compare(directory, CreateFile, CreateDigestFile, ReadCreate(directory), RenderCreate(revision));
+        Compare(
+            directory,
+            MoveSitStandFile,
+            MoveSitStandDigestFile,
+            ReadMoveSitStand(directory),
+            RenderMoveSitStand(revision));
         Compare(directory, SessionFile, SessionDigestFile, ReadSession(directory), RenderSession(revision));
         Console.WriteLine(
             "verify: " + Variants().Count + " NPC configuration variants, "
-            + CreateScenarios().Count + " create and delete scenarios and "
+            + CreateScenarios().Count + " create and delete scenarios, "
+            + MoveSitStandScenarios().Count + " move, sit and stand scenarios and "
             + SessionScenarios().Count + " bot session scenarios match the pin");
     }
 
@@ -133,12 +155,14 @@ static class NpcOracle
             throw new InvalidOperationException($"{digestFile} does not match {file}");
     }
 
-    static void WriteAll(string directory, string config, string create, string session)
+    static void WriteAll(string directory, string config, string create, string moveSitStand, string session)
     {
         File.WriteAllText(Path.Combine(directory, ConfigFile), config);
         File.WriteAllText(Path.Combine(directory, DigestFile), Sha256Line(config));
         File.WriteAllText(Path.Combine(directory, CreateFile), create);
         File.WriteAllText(Path.Combine(directory, CreateDigestFile), Sha256Line(create));
+        File.WriteAllText(Path.Combine(directory, MoveSitStandFile), moveSitStand);
+        File.WriteAllText(Path.Combine(directory, MoveSitStandDigestFile), Sha256Line(moveSitStand));
         File.WriteAllText(Path.Combine(directory, SessionFile), session);
         File.WriteAllText(Path.Combine(directory, SessionDigestFile), Sha256Line(session));
     }
@@ -159,6 +183,11 @@ static class NpcOracle
         return File.ReadAllText(Path.Combine(directory, CreateFile));
     }
 
+    static string ReadMoveSitStand(string directory)
+    {
+        return File.ReadAllText(Path.Combine(directory, MoveSitStandFile));
+    }
+
     static string ReadSession(string directory)
     {
         return File.ReadAllText(Path.Combine(directory, SessionFile));
@@ -167,8 +196,19 @@ static class NpcOracle
     static void Publish(string scratch, string directory)
     {
         Directory.CreateDirectory(directory);
-        foreach (string name in new[]
-            { ConfigFile, DigestFile, CreateFile, CreateDigestFile, SessionFile, SessionDigestFile })
+        foreach (
+            string name in new[]
+            {
+                ConfigFile,
+                DigestFile,
+                CreateFile,
+                CreateDigestFile,
+                MoveSitStandFile,
+                MoveSitStandDigestFile,
+                SessionFile,
+                SessionDigestFile,
+            }
+        )
         {
             string from = Path.Combine(scratch, name);
             string to = Path.Combine(directory, name);
@@ -243,6 +283,42 @@ static class NpcOracle
         text.Append("sender NPCModule.CreateNPC NPCModule.SetNPCAppearance NPCModule.DeleteNPC\n");
         text.Append("module-section [NPC]\n");
         foreach ((string id, Action<CreateRun> run) in CreateScenarios())
+        {
+            var verdicts = new CreateRun();
+            run(verdicts);
+            text.Append("scenario ").Append(id).Append('\n');
+            foreach (string line in verdicts.Lines)
+                text.Append(line).Append('\n');
+        }
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// The Q629 fixture text: the stack, the doubled world, the sender, and one
+    /// block per scenario. Each block records what the pinned module decided
+    /// and the arguments it handed the doubled presence — the move's position
+    /// and its three flags each on its own line, so a swapped pair cannot
+    /// match, and the sit's avatar, agent id, part id and zero offset. The
+    /// drawn ids are recorded as relations, never as values, so the bytes are
+    /// stable. `ScenePresence.cs` is not compiled here (D193, D13): the sit
+    /// the presence would perform, the packets it would send and the pose it
+    /// would compute are the scene tests' and the cited lines', not this
+    /// fixture's.
+    /// </summary>
+    static string RenderMoveSitStand(string revision)
+    {
+        var text = new StringBuilder();
+        text.Append("pin ").Append(revision).Append('\n');
+        // The scenarios initialise the module through Nini like the other two
+        // fixtures, so the stack line names it too.
+        text.Append("nini 0.9.2.16\n");
+        text.Append("openmetaverse 1.2.9\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/INPCModule.cs\n");
+        text.Append("doubles Scene ScenePresence NPCAvatar AuthenticateHandler AvatarAppearance\n");
+        text.Append("sender NPCModule.MoveToTarget NPCModule.Sit NPCModule.Stand\n");
+        text.Append("module-section [NPC]\n");
+        foreach ((string id, Action<CreateRun> run) in MoveSitStandScenarios())
         {
             var verdicts = new CreateRun();
             run(verdicts);
@@ -715,6 +791,275 @@ static class NpcOracle
             run.Num("kill_calls", observer.Killed.Count);
         }),
     };
+
+    /// <summary>The position the move scenarios pass: every component is
+    /// exactly representable as an f32, so the recorded bytes are stable and
+    /// the Rust comparison reads the same value back.</summary>
+    static readonly Vector3 MoveTargetPosition = new(150.25f, 120.5f, 30.75f);
+
+    /// <summary>The presence the pinned create seated, or a named failure.
+    /// `CreateNPC` refuses without seating at the cap (162-166), on an id that
+    /// already has a presence (170-176) or when the avatar constructor throws
+    /// (188-192), and a scenario that reads the seat back dereferences it. The
+    /// check names the scenario the way `Compare` names a differing line, so a
+    /// pin change that stops the seating fails as a named line rather than a
+    /// null dereference carrying no fixture line and no digest.</summary>
+    static ScenePresence SeatedPresence(Scene scene, UUID agentId, string scenario)
+    {
+        ScenePresence sp = scene.GetScenePresence(agentId);
+        if (sp == null)
+        {
+            throw new InvalidOperationException(
+                $"{scenario}: the scene holds no presence for {agentId}; "
+                + "the pinned create did not seat it");
+        }
+        return sp;
+    }
+
+    /// <summary>A doubled scene with the shipped module and one created NPC:
+    /// the world the move, sit and stand scenarios drive. The module is the
+    /// Q627 `bare` section; the create is the chosen-id overload, so the
+    /// scenario knows the agent id, and the presence is the seat
+    /// `AddNewAgent` gave it.</summary>
+    static (NPCModule Module, Scene Scene, UUID AgentId, ScenePresence Presence) MoveSitScene()
+    {
+        var scene = new Scene();
+        var module = ShippedModule();
+        var agentId = UUID.Random();
+        module.CreateNPC(
+            "Walker",
+            "Npc",
+            ScenarioPosition,
+            agentId,
+            UUID.Random(),
+            "- NPC -",
+            UUID.Random(),
+            true,
+            scene,
+            new AvatarAppearance());
+        return (module, scene, agentId, SeatedPresence(scene, agentId, "MoveSitScene"));
+    }
+
+    /// <summary>
+    /// The Q629 scenarios. Each runs the pinned module's real move, sit or
+    /// stand over the doubled world and records what it decided and the
+    /// arguments it handed the presence: the module's two checks and its
+    /// seated/ground-sitting refusal (`NPCModule.cs` 251, 254, 256-257), the zero
+    /// offset the sit passes (338), and the answers (266, 340, 375). The
+    /// flags are recorded each on its own line and the two mixed cases give
+    /// every flag a value different from its neighbours, so a swapped pair,
+    /// a dropped call or a wrong record cannot match.
+    /// </summary>
+    static List<(string Id, Action<CreateRun> Run)> MoveSitStandScenarios() => new()
+    {
+        // MoveToTarget (246-266) on a standing NPC: both checks pass and the
+        // refusal does not fire, so the presence move runs with all four
+        // arguments passed through (264).
+        ("move-flags-true", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            bool returned = module.MoveToTarget(agentId, scene, MoveTargetPosition, true, true, true);
+            AppendMoveVerdicts(run, returned, sp);
+        }),
+
+        ("move-flags-false", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            bool returned = module.MoveToTarget(agentId, scene, MoveTargetPosition, false, false, false);
+            AppendMoveVerdicts(run, returned, sp);
+        }),
+
+        // The two mixed cases: with all-true and all-false alone every flag
+        // carries the same value, so a swapped pair would still match; here
+        // noFly differs from landAtTarget and running, in both directions.
+        ("move-flags-mixed", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            bool returned = module.MoveToTarget(agentId, scene, MoveTargetPosition, true, false, true);
+            AppendMoveVerdicts(run, returned, sp);
+        }),
+
+        ("move-flags-mixed-2", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            bool returned = module.MoveToTarget(agentId, scene, MoveTargetPosition, false, true, false);
+            AppendMoveVerdicts(run, returned, sp);
+        }),
+
+        // The refusal (256-257): a seated NPC and a ground-sitting NPC each
+        // answer false before the move call, and so does one holding both
+        // flags. The test is `IsSatOnObject || SitGround`; each single-flag
+        // case tells the two flags apart, and the both-flag case tells the
+        // disjunction from a conjunction.
+        ("move-seated", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            sp.IsSatOnObject = true;
+            bool returned = module.MoveToTarget(agentId, scene, MoveTargetPosition, true, true, true);
+            run.Flag("returned", returned);
+            run.Num("move_calls", sp.MoveToTargetCalls);
+        }),
+
+        ("move-ground", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            sp.SitGround = true;
+            bool returned = module.MoveToTarget(agentId, scene, MoveTargetPosition, true, true, true);
+            run.Flag("returned", returned);
+            run.Num("move_calls", sp.MoveToTargetCalls);
+        }),
+
+        ("move-seated-ground", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            sp.IsSatOnObject = true;
+            sp.SitGround = true;
+            bool returned = module.MoveToTarget(agentId, scene, MoveTargetPosition, true, true, true);
+            run.Flag("returned", returned);
+            run.Num("move_calls", sp.MoveToTargetCalls);
+        }),
+
+        // The record test (251) comes first: a viewer presence the module does
+        // not know answers false, and the viewer's presence is never moved.
+        ("move-viewer", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            var viewerId = UUID.Random();
+            StandinViewer(scene, viewerId, out _);
+            var sp = SeatedPresence(scene, viewerId, "move-viewer");
+            bool returned = module.MoveToTarget(viewerId, scene, MoveTargetPosition, true, true, true);
+            run.Flag("returned", returned);
+            run.Num("move_calls", sp.MoveToTargetCalls);
+            run.Flag("viewer_not_npc", !sp.IsNPC);
+        }),
+
+        // The presence test (254): a record whose presence is gone answers
+        // false and nothing is moved — the module reads the presence through
+        // `TryGetScenePresence`, not through its own dictionary.
+        ("move-record-without-presence", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            scene.Presences.Remove(agentId);
+            bool returned = module.MoveToTarget(agentId, scene, MoveTargetPosition, true, true, true);
+            run.Flag("returned", returned);
+            run.Num("move_calls", sp.MoveToTargetCalls);
+        }),
+
+        // Neither test (251, 254): an unknown id answers false. A port that
+        // skipped the presence test would dereference nothing and answer the
+        // same here — the case above is the one that tells the tests apart.
+        ("move-unknown", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            bool returned = module.MoveToTarget(UUID.Random(), scene, MoveTargetPosition, true, true, true);
+            run.Flag("returned", returned);
+        }),
+
+        // Sit (329-340): both checks pass, and the module hands the presence
+        // its own record's avatar (338 — the second NPC's, not the first's),
+        // the agent id, the part id and `Vector3.Zero`, the zero offset the
+        // row names. The module answers true whatever the presence does with
+        // the request (340).
+        ("sit-npc", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            var firstId = UUID.Random();
+            var secondId = UUID.Random();
+            var partId = UUID.Random();
+            module.CreateNPC(
+                "First", "Npc", ScenarioPosition, firstId, UUID.Random(), "- NPC -", UUID.Random(),
+                true, scene, new AvatarAppearance());
+            module.CreateNPC(
+                "Second", "Npc", ScenarioPosition, secondId, UUID.Random(), "- NPC -", UUID.Random(),
+                true, scene, new AvatarAppearance());
+            var sp = SeatedPresence(scene, secondId, "sit-npc");
+            var firstClient = SeatedPresence(scene, firstId, "sit-npc").ControllingClient;
+            bool returned = module.Sit(secondId, partId, scene);
+            run.Flag("returned", returned);
+            run.Num("sit_calls", sp.SitCalls);
+            run.Flag("avatar_is_record", ReferenceEquals(sp.LastSitAvatar, sp.ControllingClient));
+            run.Flag("avatar_not_first", !ReferenceEquals(sp.LastSitAvatar, firstClient));
+            run.Flag("agent_matches", sp.LastSitAgentId == secondId);
+            run.Flag("part_matches", sp.LastSitPartId == partId);
+            run.Flag("offset_zero", sp.LastSitOffset == Vector3.Zero);
+            run.Set("offset_x", sp.LastSitOffset.X.ToString(CultureInfo.InvariantCulture));
+            run.Set("offset_y", sp.LastSitOffset.Y.ToString(CultureInfo.InvariantCulture));
+            run.Set("offset_z", sp.LastSitOffset.Z.ToString(CultureInfo.InvariantCulture));
+        }),
+
+        // The record test (333): a viewer presence the module does not know
+        // answers false and the sit never runs.
+        ("sit-viewer", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            var viewerId = UUID.Random();
+            StandinViewer(scene, viewerId, out _);
+            var sp = SeatedPresence(scene, viewerId, "sit-viewer");
+            bool returned = module.Sit(viewerId, UUID.Random(), scene);
+            run.Flag("returned", returned);
+            run.Num("sit_calls", sp.SitCalls);
+        }),
+
+        // Neither test: an unknown id answers false.
+        ("sit-unknown", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            bool returned = module.Sit(UUID.Random(), UUID.Random(), scene);
+            run.Flag("returned", returned);
+        }),
+
+        // Stand (364-375): both checks pass and the presence stands (373);
+        // the module answers true. The sit state the pinned
+        // `ScenePresence.StandUp` (3334-3436) clears is the scene test's —
+        // `ScenePresence.cs` is not compiled here.
+        ("stand-npc", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            bool returned = module.Stand(agentId, scene);
+            run.Flag("returned", returned);
+            run.Num("stand_calls", sp.StandUpCalls);
+        }),
+
+        ("stand-viewer", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            var viewerId = UUID.Random();
+            StandinViewer(scene, viewerId, out _);
+            var sp = SeatedPresence(scene, viewerId, "stand-viewer");
+            bool returned = module.Stand(viewerId, scene);
+            run.Flag("returned", returned);
+            run.Num("stand_calls", sp.StandUpCalls);
+        }),
+
+        ("stand-unknown", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            bool returned = module.Stand(UUID.Random(), scene);
+            run.Flag("returned", returned);
+        }),
+    };
+
+    /// <summary>The verdicts an admitted move records: the answer, the call
+    /// count, the position and each flag on its own line.</summary>
+    static void AppendMoveVerdicts(CreateRun run, bool returned, ScenePresence sp)
+    {
+        run.Flag("returned", returned);
+        run.Num("move_calls", sp.MoveToTargetCalls);
+        run.Flag("move_pos_matches", sp.LastMoveTarget == MoveTargetPosition);
+        run.Set("move_pos_x", sp.LastMoveTarget.X.ToString(CultureInfo.InvariantCulture));
+        run.Set("move_pos_y", sp.LastMoveTarget.Y.ToString(CultureInfo.InvariantCulture));
+        run.Set("move_pos_z", sp.LastMoveTarget.Z.ToString(CultureInfo.InvariantCulture));
+        run.Flag("no_fly", sp.LastMoveNoFly);
+        run.Flag("land_at_target", sp.LastMoveLandAtTarget);
+        run.Flag("running", sp.LastMoveRunning);
+    }
 
     /// <summary>
     /// The verdicts every admitted create records, chosen id or drawn: the
