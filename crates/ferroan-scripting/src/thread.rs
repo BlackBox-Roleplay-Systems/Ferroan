@@ -149,8 +149,8 @@ use crate::ossl_gate::{CallContext, GateFacts, NoWorld, OsslError, OsslGate, Thr
 use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
 use crate::runtime::SharedRuntime;
 use crate::scene::{SceneBridge, SceneOwner, SessionId, drive_context};
-use crate::snapshot::SNAPSHOT_BYTES;
 use crate::slots::{assign_global_slots, state_names};
+use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 use crate::throttles::EngineThrottles;
 use crate::tokenize::tokenize;
@@ -3609,7 +3609,10 @@ impl ScriptThread {
         // queued command — has been dropped, so the command and its `done`
         // are gone and no worker ever answers it, as in
         // `region_start_async`.
-        if body_tx.send((owned_source(source), document.to_vec())).is_err() {
+        if body_tx
+            .send((owned_source(source), document.to_vec()))
+            .is_err()
+        {
             return Err(ScheduleError::Closed);
         }
         Ok(())
@@ -4883,16 +4886,16 @@ fn script_main(
                                                 // other fault is the start's
                                                 // answer.
                                                 let failure = match &fault.error {
-                                                    ExecError::SnapshotParse => Some(
-                                                        DocumentError::Bound {
+                                                    ExecError::SnapshotParse => {
+                                                        Some(DocumentError::Bound {
                                                             id: SCRIPT_SNAPSHOT_PARSE_BYTES,
-                                                        },
-                                                    ),
-                                                    ExecError::SnapshotDepth => Some(
-                                                        DocumentError::Bound {
+                                                        })
+                                                    }
+                                                    ExecError::SnapshotDepth => {
+                                                        Some(DocumentError::Bound {
                                                             id: SCRIPT_SNAPSHOT_DEPTH,
-                                                        },
-                                                    ),
+                                                        })
+                                                    }
                                                     _ => None,
                                                 };
                                                 match failure {

@@ -352,7 +352,10 @@ pub fn plan_document(
     // The inner Engine attribute: "YEngine" sends LoadScriptState to the
     // native capture reader (XMRInstCtor.cs 617-626), a different row's;
     // this reader takes the external <Variables> form only.
-    if script_state.attr("Engine").is_some_and(|name| name == "YEngine") {
+    if script_state
+        .attr("Engine")
+        .is_some_and(|name| name == "YEngine")
+    {
         return Err(DocumentError::Form(
             "<ScriptState> Engine=\"YEngine\" is the native capture form".to_owned(),
         ));
@@ -507,8 +510,7 @@ fn read_variables(
 fn slot_of(entry: &Entry, globals: &[Global]) -> Option<usize> {
     let array = route(&entry.read)?;
     globals.iter().position(|global| {
-        global.name == entry.name
-            && GlobalArray::from_type_name(&global.type_name) == Some(array)
+        global.name == entry.name && GlobalArray::from_type_name(&global.type_name) == Some(array)
     })
 }
 
@@ -681,7 +683,7 @@ fn build_dom(text: &str) -> Result<Node, DocumentError> {
                     None => {
                         return Err(DocumentError::Form(
                             "text outside the root element".to_owned(),
-                        ))
+                        ));
                     }
                 }
             }
@@ -806,8 +808,9 @@ fn read_typed(node: &Node) -> Result<Read, DocumentError> {
         XSL_INTEGER => Ok(Read::Lsl(Lsl::Int(lsl_integer(&node.inner_text())))),
         XSL_FLOAT => Ok(Read::Lsl(Lsl::Float(lsl_float(&node.inner_text())))),
         XSL_STRING => Ok(Read::Lsl(Lsl::Str(node.inner_text()))),
-        XSL_VECTOR => vector3_construct(&node.inner_text())
-            .map(|(x, y, z)| Read::Lsl(Lsl::Vector(x, y, z))),
+        XSL_VECTOR => {
+            vector3_construct(&node.inner_text()).map(|(x, y, z)| Read::Lsl(Lsl::Vector(x, y, z)))
+        }
         XSL_ROTATION => quaternion_construct(&node.inner_text())
             .map(|(x, y, z, w)| Read::Lsl(Lsl::Rotation(x, y, z, w))),
         XSL_LIST => {
@@ -847,9 +850,7 @@ fn check_list_size(items: &[Read]) -> Result<(), DocumentError> {
     for item in items {
         match item {
             Read::Null => {
-                return Err(DocumentError::Decode(
-                    "null entry in List.Size".to_owned(),
-                ));
+                return Err(DocumentError::Decode("null entry in List.Size".to_owned()));
             }
             Read::Uuid(_) => {
                 return Err(DocumentError::Decode(
@@ -986,7 +987,11 @@ fn dotnet_float(text: &str, allow_thousands: bool) -> Option<f64> {
             break;
         }
     }
-    if j == 0 || !rb[..j.min(rb.len())].iter().all(|b| b.is_ascii_digit() || b == &b',') {
+    if j == 0
+        || !rb[..j.min(rb.len())]
+            .iter()
+            .all(|b| b.is_ascii_digit() || b == &b',')
+    {
         // The integer part carries digits and grouping commas only.
         return None;
     }
@@ -1473,8 +1478,8 @@ fn write_doc_value(out: &mut Vec<u8>, read: &Read, depth: u32) -> Result<(), Doc
         }
         Read::Lsl(Lsl::Str(text)) | Read::Uuid(text) | Read::Clr(Clr::Str(text)) => {
             blob_append(out, &[3])?;
-            let len =
-                u32::try_from(text.len()).map_err(|_| DocumentError::Decode("the string".to_owned()))?;
+            let len = u32::try_from(text.len())
+                .map_err(|_| DocumentError::Decode("the string".to_owned()))?;
             blob_append(out, &len.to_le_bytes())?;
             blob_append(out, text.as_bytes())?;
             Ok(())
@@ -1495,8 +1500,8 @@ fn write_doc_value(out: &mut Vec<u8>, read: &Read, depth: u32) -> Result<(), Doc
         }
         Read::Lsl(Lsl::List(items)) => {
             blob_append(out, &[6])?;
-            let count =
-                u32::try_from(items.len()).map_err(|_| DocumentError::Decode("the list".to_owned()))?;
+            let count = u32::try_from(items.len())
+                .map_err(|_| DocumentError::Decode("the list".to_owned()))?;
             blob_append(out, &count.to_le_bytes())?;
             for item in items {
                 write_doc_value(out, item, depth + 1)?;
@@ -1505,11 +1510,9 @@ fn write_doc_value(out: &mut Vec<u8>, read: &Read, depth: u32) -> Result<(), Doc
         }
         // Placement refuses these: check_list_size threw on a routed list's
         // null, UUID or unlisted item, and an unrouted read places nothing.
-        Read::Null | Read::Clr(Clr::Long(_)) | Read::Clr(Clr::Bool(_)) => {
-            Err(DocumentError::Decode(
-                "the placed value has no encoding".to_owned(),
-            ))
-        }
+        Read::Null | Read::Clr(Clr::Long(_)) | Read::Clr(Clr::Bool(_)) => Err(
+            DocumentError::Decode("the placed value has no encoding".to_owned()),
+        ),
     }
 }
 

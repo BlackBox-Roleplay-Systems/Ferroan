@@ -1774,6 +1774,7 @@ pub(crate) struct DocumentRestore {
 /// the says the drive made before the fault and the kill flag as
 /// [`region_open`] does; [`ExecError::SnapshotParse`] and
 /// [`ExecError::SnapshotDepth`] mark the blob's bound crossings.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn region_open_document(
     source: &[u8],
     blob: &[u8],
@@ -1791,6 +1792,7 @@ pub(crate) fn region_open_document(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn region_open_document_inner(
     source: &[u8],
     blob: &[u8],

@@ -83,7 +83,10 @@ fn recorded_section(section: &str) -> Vec<String> {
             lines.push(line.to_owned());
         }
     }
-    assert!(!lines.is_empty(), "the recording carries no {section} entries");
+    assert!(
+        !lines.is_empty(),
+        "the recording carries no {section} entries"
+    );
     lines
 }
 
@@ -165,7 +168,10 @@ fn engine_renders(recorded: &str) -> String {
         if i > 0 {
             out.push_str(", ");
         }
-        let value: f64 = part.trim().parse().expect("a recorded component is a number");
+        let value: f64 = part
+            .trim()
+            .parse()
+            .expect("a recorded component is a number");
         out.push_str(&format!("{value:.5}"));
     }
     out.push('>');
@@ -243,7 +249,10 @@ fn the_blob_carries_the_seven_placed_globals() {
     assert_eq!(name_len, b"_ggi".len());
     assert_eq!(&rest[2..2 + name_len], b"_ggi");
     assert_eq!(rest[2 + name_len], 1);
-    assert_eq!(i32::from_le_bytes(rest[3 + name_len..7 + name_len].try_into().unwrap()), 7);
+    assert_eq!(
+        i32::from_le_bytes(rest[3 + name_len..7 + name_len].try_into().unwrap()),
+        7
+    );
     // Every placed name is a `_g` global of the script.
     let _ = &globals;
 }
@@ -265,11 +274,9 @@ fn a_restore_by_name_alone_is_the_second_gi() {
         }
     );
     // And the held value the comparison saw is still the first entry's 7.
-    assert!(plan
-        .outcomes
-        .iter()
-        .any(|o| o.name == "gi"
-            && o.kind == OutcomeKind::Global {
+    assert!(plan.outcomes.iter().any(|o| o.name == "gi"
+        && o.kind
+            == OutcomeKind::Global {
                 array: "iarIntegers",
                 value: "7".to_owned()
             }));
@@ -300,18 +307,15 @@ fn a_document_the_pin_fails_is_refused_whole() {
     assert_ne!(unrouted, DOCUMENT);
     let plan = plan_document(unrouted.as_bytes(), &globals, &names)
         .expect("the unrouted null-item list must drop, not fail");
-    assert!(plan
-        .outcomes
-        .iter()
-        .any(|o| o.name == "gv" && o.kind == OutcomeKind::Refused {
-            why: EntryRefusal::TypeNotAccepted
-        }));
+    assert!(plan.outcomes.iter().any(|o| o.name == "gv"
+        && o.kind
+            == OutcomeKind::Refused {
+                why: EntryRefusal::TypeNotAccepted
+            }));
     // And the vector the first gv entry placed still holds.
-    assert!(plan
-        .outcomes
-        .iter()
-        .any(|o| o.name == "gv"
-            && o.kind == OutcomeKind::Global {
+    assert!(plan.outcomes.iter().any(|o| o.name == "gv"
+        && o.kind
+            == OutcomeKind::Global {
                 array: "iarVectors",
                 value: "<1.5, 2.5, 3.5>".to_owned()
             }));
@@ -415,7 +419,10 @@ fn the_restore_end_to_end_says_the_recording_lines() {
         .iter()
         .map(|line| engine_renders(line))
         .collect();
-    assert_eq!(says, want, "the changed handler must say the recording's lines");
+    assert_eq!(
+        says, want,
+        "the changed handler must say the recording's lines"
+    );
     // The session stays held, as the pin's registered interpreter does.
     let held = thread.region_state(item).expect("the read").expect("held");
     assert!(held.finished && !held.paused);
@@ -454,7 +461,10 @@ fn the_stopped_section_holds_paused_without_a_say() {
     assert!(!start.start.ran_changed);
     assert!(!start.start.finished);
     let says = start_says(&notes);
-    assert!(says.is_empty(), "the stopped section says nothing: {says:?}");
+    assert!(
+        says.is_empty(),
+        "the stopped section says nothing: {says:?}"
+    );
     let held = thread.region_state(item).expect("the read").expect("held");
     assert!(held.paused, "the stopped script holds paused");
 }
@@ -501,9 +511,14 @@ fn a_refused_document_falls_back_to_the_fresh_default_start() {
     assert!(start.start.ran_state_entry);
     let says: Vec<String> = start_says(&notes).iter().map(say_text).collect();
     assert!(says.iter().any(|s| s == "entry"), "{says:?}");
-    assert!(says.iter().any(|s| s.starts_with("default gi ")), "{says:?}");
     assert!(
-        !says.iter().any(|s| s == "entry two" || s.starts_with("two ")),
+        says.iter().any(|s| s.starts_with("default gi ")),
+        "{says:?}"
+    );
+    assert!(
+        !says
+            .iter()
+            .any(|s| s == "entry two" || s.starts_with("two ")),
         "the fallback must not import state two: {says:?}"
     );
 }
