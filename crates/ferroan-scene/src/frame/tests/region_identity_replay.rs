@@ -992,6 +992,7 @@ fn a_gone_part_refuses_script_danger_and_leaves_the_region_reads_answering() {
         SceneCall {
             func: SCENE_SCRIPT_DANGER,
             owner: gone,
+            item: None,
             args: SceneArgs {
                 vectors: vec![[10.0, 128.0, 0.0]],
                 ..SceneArgs::default()
@@ -1008,6 +1009,7 @@ fn a_gone_part_refuses_script_danger_and_leaves_the_region_reads_answering() {
         SceneCall {
             func: SCENE_SCRIPT_DANGER,
             owner: SceneOwner::Local(4242),
+            item: None,
             args: SceneArgs {
                 vectors: vec![[10.0, 128.0, 0.0]],
                 ..SceneArgs::default()
@@ -1062,6 +1064,7 @@ fn a_gone_part_refuses_script_danger_and_leaves_the_region_reads_answering() {
             SceneCall {
                 func,
                 owner: gone,
+                item: None,
                 args,
             },
         );

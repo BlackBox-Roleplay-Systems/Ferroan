@@ -4128,6 +4128,8 @@ mod tests {
             flags: 0,
             experience_id: Uuid::nil(),
             running: true,
+            perms_granter: Uuid::nil(),
+            perms_mask: 0,
         };
         let mut part = ferroan_scene::blank_part();
         part.uuid = Uuid::from_u128(45900);

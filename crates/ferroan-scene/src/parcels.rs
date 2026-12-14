@@ -648,9 +648,13 @@ pub fn test_parcel_bands(bands: &[ParcelBand]) -> ParcelMap {
         map.parcels.push(parcel);
         let first = (band.min_x / 4).max(0) as usize;
         let last = ((band.max_x - 1) / 4).clamp(0, map.width as i32 - 1) as usize;
+        // The cells are shared through an `Arc` since Q647's row: write them
+        // through `make_mut`, the way `test_parcel_cover` does, so the builder
+        // works on the unique map it just created and never on a shared copy.
+        let cells = Arc::make_mut(&mut map.cells);
         for row in 0..rows {
             for column in first..=last {
-                map.cells[row * map.width + column] = id;
+                cells[row * map.width + column] = id;
             }
         }
     }
