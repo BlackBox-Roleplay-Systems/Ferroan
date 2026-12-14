@@ -326,6 +326,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask throttle verify
        cargo xtask login generate
        cargo xtask login verify
+       cargo xtask remote-admin generate
+       cargo xtask remote-admin verify
        cargo xtask compressed-split generate
        cargo xtask compressed-split verify
        cargo xtask viewer-cache generate
@@ -665,6 +667,18 @@ fn main() -> ExitCode {
             "xmlrpc",
             "XmlRpcOracle.csproj",
             &repo_root().join("fixtures/xmlrpc"),
+            "verify",
+        ),
+        ["remote-admin", "generate"] => fixture_oracle::run(
+            "remote-admin",
+            "RemoteAdminOracle.csproj",
+            &repo_root().join("fixtures/remote-admin"),
+            "generate",
+        ),
+        ["remote-admin", "verify"] => fixture_oracle::run(
+            "remote-admin",
+            "RemoteAdminOracle.csproj",
+            &repo_root().join("fixtures/remote-admin"),
             "verify",
         ),
         ["throttle", "generate"] => fixture_oracle::run(

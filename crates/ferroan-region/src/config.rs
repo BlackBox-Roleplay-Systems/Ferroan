@@ -246,6 +246,9 @@ pub struct RegionConfig {
     pub library_file: Option<PathBuf>,
     pub cap_grants: CapGrantSet,
     pub monitoring: MonitoringSettings,
+    /// `[RemoteAdmin]`. The XML-RPC admin listener and its password and address
+    /// checks (P5.74, Q688). Not `Debug`: `access_password` is private.
+    pub remote_admin: RemoteAdminSettings,
     /// Stdout, `LOGDIR`, JSON, OTLP and the remote console. Not `Debug`.
     pub logs: ferroan_log::Settings,
     /// `[Terrain] InitialTerrain` (`pinhead-island` when absent): the map a
@@ -379,6 +382,35 @@ pub struct MonitoringSettings {
     pub managed_stats_password: String,
     /// `[WebStats] enabled`. Absent means false.
     pub web_stats: bool,
+}
+
+/// `[RemoteAdmin]`, read as `RemoteAdminPlugin.Initialise` reads it at Pin10
+/// `7dbaf74dd6` (`RemoteAdminPlugin.cs` 91–121 and 170). Not `Debug`:
+/// `access_password` is the admin password.
+#[derive(Clone)]
+pub struct RemoteAdminSettings {
+    /// `[RemoteAdmin] enabled`. Absent means false, as at `RemoteAdminPlugin.cs`
+    /// 91–92, where a missing section or a false key leaves the plugin off.
+    pub enabled: bool,
+    /// `[RemoteAdmin] port`. Zero means the region's own HTTP server:
+    /// `MainServer.GetHttpServer` answers `DefaultServer` for port 0
+    /// (`MainServer.cs` 377–380) and ignores the bind address in that case.
+    pub port: u16,
+    /// `[RemoteAdmin] bind_ip_address`, trimmed as at `RemoteAdminPlugin.cs`
+    /// 119. Empty means the server binds where `[Network] bind_ip_address`
+    /// says, because the plugin passes `null` for the address (120).
+    pub bind_ip_address: String,
+    /// `[RemoteAdmin] access_password`. Not trimmed: the pin compares the key
+    /// as written (`RemoteAdminPlugin.cs` 100). Empty is the pin's default.
+    pub access_password: String,
+    /// `[RemoteAdmin] access_ip_addresses`, split on commas and trimmed with
+    /// empty entries dropped (`RemoteAdminPlugin.cs` 102–115,
+    /// `Util.SplitCommaArray` is `','`). Empty means every address is allowed.
+    pub access_ip_addresses: Vec<String>,
+    /// `[RemoteAdmin] enabled_methods`. Absent means `"all"`
+    /// (`RemoteAdminPlugin.cs` 170). Not trimmed and not lower-cased here: the
+    /// pin lower-cases only the comparison against `"all"` (181).
+    pub enabled_methods: String,
 }
 
 impl RegionConfig {
@@ -691,6 +723,7 @@ impl RegionConfig {
             library_file: None,
             cap_grants: crate::caps_policy::cap_grants(server)?,
             monitoring: monitoring_settings(server)?,
+            remote_admin: remote_admin_settings(server)?,
             logs: ferroan_log::Settings::from_config(
                 "ferroan-region",
                 server,
@@ -1345,6 +1378,63 @@ fn monitoring_settings(server: &Config) -> Result<MonitoringSettings, RegionConf
         managed_stats_password,
         web_stats: boolean(server, "WebStats", "enabled")?,
     })
+}
+
+/// `[RemoteAdmin]`, as `RemoteAdminPlugin.Initialise` reads it at Pin10
+/// `7dbaf74dd6` (`RemoteAdminPlugin.cs` 98–121 and 170). A key the pin reads as
+/// a string is kept as written: only `bind_ip_address` is trimmed, because only
+/// that one is trimmed at 119.
+///
+/// 91–92 gates the whole section, and every read below sits inside that gate's
+/// `else`: a missing section or a false `enabled` takes the pin's "No config or
+/// disabled" branch, which reaches neither the password at 100 nor the port at
+/// 101 nor the address list at 103 nor the method table at 170. A section that
+/// is off is therefore not validated here either, because a typo in a port would
+/// otherwise stop a region whose listener the operator has disabled, where the
+/// pin starts. [`bind_policy`] answers `Off` before it reads any of these, so
+/// the values a disabled section is given are never used: the empty password and
+/// the empty address list are the field defaults the disabled branch leaves
+/// (`m_requiredPassword = String.Empty` at 61, `m_accessIP` never built at 62),
+/// and the port 0 and `"all"` are the defaults the reads at 101 and 170 would
+/// give.
+fn remote_admin_settings(server: &Config) -> Result<RemoteAdminSettings, RegionConfigError> {
+    let enabled = boolean(server, "RemoteAdmin", "enabled")?;
+    if !enabled {
+        return Ok(RemoteAdminSettings {
+            enabled: false,
+            port: 0,
+            bind_ip_address: String::new(),
+            access_password: String::new(),
+            access_ip_addresses: Vec::new(),
+            enabled_methods: "all".to_owned(),
+        });
+    }
+    let raw = |key: &'static str| server.get("RemoteAdmin", key).unwrap_or("").to_owned();
+    Ok(RemoteAdminSettings {
+        enabled,
+        port: remote_admin_port(server)?,
+        bind_ip_address: raw("bind_ip_address").trim().to_owned(),
+        access_password: raw("access_password"),
+        access_ip_addresses: raw("access_ip_addresses")
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        enabled_methods: server
+            .get("RemoteAdmin", "enabled_methods")
+            .unwrap_or("all")
+            .to_owned(),
+    })
+}
+
+/// `[RemoteAdmin] port`. Unlike [`port`], zero is allowed: it is the shipped
+/// value and it means the region's own HTTP server
+/// (`MainServer.GetHttpServer` 377–380). A value outside `u16` stops startup,
+/// as the pin's `(uint)port` cast and the listener's bind fail there.
+fn remote_admin_port(server: &Config) -> Result<u16, RegionConfigError> {
+    let port = number(server, "RemoteAdmin", "port", "0")?;
+    u16::try_from(port).map_err(|_| value("RemoteAdmin", "port", "expected a port from 0 to 65535"))
 }
 
 fn metrics_listen_address(server: &Config) -> Result<SocketAddr, RegionConfigError> {
@@ -4129,5 +4219,270 @@ mod tests {
             Err(RegionConfigError::XmlRegions)
         ));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Every answer `fixtures/remote-admin/ini.json` records from the pin's own
+    /// Nini, driven through the reader the region actually uses. The fixture's
+    /// probes are of `GetBoolean`, `GetInt` and `GetString`; each is mapped onto
+    /// the key the plugin reads it for, so a change to `remote_admin_settings`
+    /// cannot leave the fixture's claims standing next to it.
+    #[test]
+    fn the_remote_admin_reader_gives_every_answer_the_pins_nini_gives() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/remote-admin/ini.json"
+        );
+        let text = fs::read_to_string(path).expect("the fixture");
+        let fixture: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
+        let probes = |name: &str| {
+            fixture[name]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name} is an array"))
+                .clone()
+        };
+        let read = |key: &str, value: &str| {
+            let mut server = server();
+            // 91–92 gates the section, so the pin reaches the port at 101, the
+            // address list at 103 and the method table at 170 only inside an
+            // enabled one. A probe of a key other than `enabled` has to enable
+            // the section, or the comparison is against a reader that gives up
+            // earlier than the pin does and never reaches the key.
+            if key != "enabled" {
+                server.set("RemoteAdmin", "enabled", "true");
+            }
+            server.set("RemoteAdmin", key, value);
+            RegionConfig::from_configs(&server, &regions()).map(|config| config.remote_admin)
+        };
+
+        // `enabled`, as `GetBoolean` reads it (92). Nini accepts only true and
+        // false in any case and throws on anything else.
+        for probe in probes("boolean_probes") {
+            let written = probe["text"].as_str().expect("text");
+            let outcome = read("enabled", written);
+            if probe["ok"].as_bool().expect("ok") {
+                assert_eq!(
+                    outcome.expect("Nini accepted it").enabled,
+                    probe["value"].as_str().expect("value") == "True",
+                    "{written:?}"
+                );
+            } else {
+                assert!(
+                    outcome.is_err(),
+                    "{written:?} is refused, as Nini refuses it, and the plugin's throw escapes its catch"
+                );
+            }
+        }
+
+        // `port`, as `GetInt` reads it (101). Nini accepts a number outside a
+        // port and the plugin casts it to `uint` at 121; Ferroan refuses one.
+        for probe in probes("int_probes") {
+            let written = probe["text"].as_str().expect("text");
+            let outcome = read("port", written);
+            if !probe["ok"].as_bool().expect("ok") {
+                assert!(outcome.is_err(), "{written:?}");
+                continue;
+            }
+            let number: i64 = probe["value"]
+                .as_str()
+                .expect("value")
+                .parse()
+                .expect("an int");
+            match u16::try_from(number) {
+                Ok(expected) => assert_eq!(
+                    outcome.expect("inside a port").port,
+                    expected,
+                    "{written:?}"
+                ),
+                Err(_) => assert!(
+                    outcome.is_err(),
+                    "{written:?} is not a port, and the cast at 121 would carry it to a listener"
+                ),
+            }
+        }
+
+        // 91–92 gates the section, and the gate is what a disabled one buys: the
+        // pin's "No config or disabled" branch reads nothing, so a port outside
+        // `u16` cannot stop a region whose listener is off. The same value in an
+        // enabled section still refuses, which is what says the gate changed the
+        // disabled case and not the validation.
+        let mut disabled = server();
+        disabled.set("RemoteAdmin", "enabled", "false");
+        disabled.set("RemoteAdmin", "port", "99999999");
+        let outcome = RegionConfig::from_configs(&disabled, &regions())
+            .map(|config| config.remote_admin)
+            .expect("a disabled section is not validated");
+        assert!(!outcome.enabled, "the section is off");
+        assert_eq!(outcome.port, 0, "the unread port is the shipped one");
+        let mut enabled = server();
+        enabled.set("RemoteAdmin", "enabled", "true");
+        enabled.set("RemoteAdmin", "port", "99999999");
+        assert!(
+            RegionConfig::from_configs(&enabled, &regions()).is_err(),
+            "an enabled section still refuses a port outside u16, as the cast at 121 would"
+        );
+
+        // The string keys, as `GetString` reads them (100, 103, 119, 170).
+        // `bind_ip_address` is the one the pin trims at 119, and `ferroan-config`
+        // trims the end of every value, so both sides meet at the same text.
+        for probe in probes("string_probes") {
+            let written = probe["text"].as_str().expect("text");
+            let settings = read("bind_ip_address", written).expect("a string is always read");
+            assert_eq!(
+                settings.bind_ip_address,
+                probe["value"].as_str().expect("value").trim(),
+                "{written:?}"
+            );
+        }
+
+        // The shipped section's six keys, as the fixture records Nini answering
+        // them from `RegionServerDefaults.ini`. 91–92 gates the section, and the
+        // shipped file's `enabled = False` takes the "No config or disabled"
+        // branch, which reads none of them, so the comparison reads the file's
+        // values with the section on, as the probe loops above do. The off file
+        // itself is `the_shipped_section_is_off_and_keeps_its_word` in the
+        // integration tests, and the disabled gate is the port block above.
+        let mut server = server();
+        let shipped = fixture["shipped"].as_object().expect("an object");
+        for (key, answer) in shipped {
+            if key == "section_present" || key == "keys" {
+                continue;
+            }
+            let value = answer["value"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{key} has a value"));
+            server.set("RemoteAdmin", key, value);
+        }
+        server.set("RemoteAdmin", "enabled", "True");
+        let loaded = RegionConfig::from_configs(&server, &regions())
+            .expect("the shipped section loads")
+            .remote_admin;
+        let answer = |key: &str| shipped[key]["value"].as_str().expect("a value");
+        assert!(loaded.enabled, "the cross-read reads the section enabled");
+        assert_eq!(loaded.port, answer("port").parse::<u16>().expect("a port"));
+        assert_eq!(loaded.access_password, answer("access_password"));
+        assert_eq!(loaded.bind_ip_address, answer("bind_ip_address").trim());
+        assert_eq!(loaded.enabled_methods, answer("enabled_methods"));
+        assert!(
+            loaded.access_ip_addresses.is_empty(),
+            "the shipped file comments the list out, so Nini answers an empty string and no entry survives"
+        );
+        assert_eq!(shipped["section_present"].as_bool(), Some(true));
+        assert_eq!(shipped["keys"].as_array().expect("an array").len(), 7);
+    }
+
+    /// The address list `Initialise` builds at 102–115 from the `GetString`
+    /// value: the empty guard, the split on the pin's own comma, the trim per
+    /// part and the non-empty parts kept in split order, compared entry by
+    /// entry against what the oracle recorded. The pin adds what it keeps to a
+    /// `HashSet`, so a repeated address collapses to one membership;
+    /// Ferroan's list keeps the repeat and the membership is the same, which
+    /// is all the check at 246 reads.
+    #[test]
+    fn the_address_list_reader_builds_what_initialise_builds() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/remote-admin/ini.json"
+        );
+        let text = fs::read_to_string(path).expect("the fixture");
+        let fixture: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
+        let probes = fixture["address_list_probes"]
+            .as_array()
+            .unwrap_or_else(|| panic!("address_list_probes is an array"))
+            .clone();
+        assert!(!probes.is_empty(), "the fixture records the construction");
+        for probe in probes {
+            let written = probe["text"].as_str().expect("text");
+            let recorded: Vec<&str> = probe["entries"]
+                .as_array()
+                .unwrap_or_else(|| panic!("entries is an array"))
+                .iter()
+                .map(|entry| entry.as_str().expect("an entry"))
+                .collect();
+            let mut server = server();
+            // 91–92 gates the section, so the construction at 103–115 runs
+            // only inside an enabled one.
+            server.set("RemoteAdmin", "enabled", "true");
+            server.set("RemoteAdmin", "access_ip_addresses", written);
+            let loaded = RegionConfig::from_configs(&server, &regions())
+                .expect("the section loads")
+                .remote_admin;
+            let built: Vec<&str> = loaded
+                .access_ip_addresses
+                .iter()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(built, recorded, "{written:?}");
+        }
+    }
+
+    /// The reader-to-listener seam end to end: the config entry ` 127.0.0.1 `
+    /// with its spaces is trimmed by the reader, and a listener built from
+    /// what the reader loaded admits the loopback caller the entry names.
+    ///
+    /// `ini.json`'s spaced-entry auth case records the check against a raw
+    /// field — the membership comparison reads the entry as written, so a
+    /// field nobody trimmed refuses its own caller. The production path never
+    /// presents that state: the pin's construction trims every split part
+    /// (102–115) and this reader trims too, so the case and this test pin the
+    /// two halves together — the raw field refuses, and the reader never
+    /// produces one. The serve setup mirrors the integration harness; the
+    /// production wiring it mirrors is now mounted by a test of its own —
+    /// `shared_http_service` in `main.rs`, which `serve` calls and the binary's
+    /// `the_shared_mount_dispatches_the_root` drives over a real socket (Q688's
+    /// first-pass review).
+    #[tokio::test]
+    async fn a_spaced_entry_reaches_the_listener_trimmed() {
+        let mut server = server();
+        server.set("RemoteAdmin", "enabled", "true");
+        server.set("RemoteAdmin", "access_password", "s3cret-pass");
+        server.set("RemoteAdmin", "access_ip_addresses", " 127.0.0.1 ");
+        let loaded = RegionConfig::from_configs(&server, &regions())
+            .expect("the section loads")
+            .remote_admin;
+        assert_eq!(
+            loaded.access_ip_addresses,
+            vec!["127.0.0.1".to_owned()],
+            "the reader trims the split part"
+        );
+        let admin = crate::remote_admin::RemoteAdmin::new(&loaded).expect("the listener builds");
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind an ephemeral port");
+        let address = socket.local_addr().expect("the bound address");
+        tokio::spawn(async move {
+            axum::serve(
+                socket,
+                crate::remote_admin::RemoteAdmin::router(std::sync::Arc::new(admin))
+                    .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .expect("the listener serves");
+        });
+        let response = reqwest::Client::new()
+            .post(format!("http://{address}/"))
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(
+                "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct>\
+                <member><name>password</name><value><string>s3cret-pass</string></value></member>\
+                <member><name>message</name><value><string>hello</string></value></member>\
+                </struct></value></param></params></methodCall>",
+            )
+            .send()
+            .await
+            .expect("the request sends");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let text = response.text().await.expect("the reply text");
+        assert!(
+            !text.contains("not authorized"),
+            "the trimmed entry admits the caller: {text}"
+        );
+        assert!(
+            !text.contains("accepted"),
+            "the passing checks leave no accepted member: {text}"
+        );
+        assert!(
+            text.contains("method admin_broadcast is not implemented in this build"),
+            "the dispatch reached the body stub: {text}"
+        );
     }
 }

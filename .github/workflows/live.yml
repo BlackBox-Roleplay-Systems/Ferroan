@@ -116,6 +116,7 @@ jobs:
           cargo xtask offlineim parsers-verify
           cargo xtask sit-oracle verify
           cargo xtask sit-height verify
+          cargo xtask remote-admin verify
       - name: Run the live harness
         run: |
           set -euo pipefail
