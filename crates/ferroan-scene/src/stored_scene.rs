@@ -70,7 +70,7 @@ use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::motion::rotate_by_quat;
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleLimits};
-use crate::objects::MAX_REGION_OBJECTS;
+use crate::objects::{InventoryItem, MAX_REGION_OBJECTS};
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
 use crate::viewer_cache::{self, CacheView};
 use crate::{KeyframeMotion, ObjectAnimation, ObjectGroup, ObjectPart, PriorityEntity};
@@ -84,6 +84,21 @@ const FLEXIBLE: u8 = 0x80; // Extrusion.Flexible
 const TEMPORARY_ON_REZ: u32 = 0x2000_0000; // PrimFlags.TemporaryOnRez
 /// `SceneObjectPart` cuts Description to 127 UTF-8 bytes on assignment.
 const DESCRIPTION_LIMIT: usize = 127;
+/// `AssetType.LSLText`: the asset type a script's own inventory item carries,
+/// the one check the pin's `GetInventorySelf` makes on the item it finds
+/// (`TaskInventoryItem.Type`, `LSLSystemAPI.cs` 544 at Pin10 — Q476).
+const ASSET_TYPE_LSL_TEXT: i32 = 10;
+
+/// The grant one task-inventory row carries, as the pin's `GetInventorySelf`
+/// reads it (Q476): the row with the given item id whose asset type is
+/// `AssetType.LSLText`, and nothing else — an item the part does not hold, or
+/// one that is not a script item, is the pin's null item.
+fn script_item_grant(items: &[InventoryItem], item_id: Uuid) -> Option<(Uuid, i32)> {
+    items
+        .iter()
+        .find(|item| item.item_id == item_id && item.asset_type == ASSET_TYPE_LSL_TEXT)
+        .map(|item| (item.perms_granter, item.perms_mask))
+}
 
 /// `region.object-media-llsd`, the reply cap `ObjectMedia::handle` enforces
 /// (`crates/ferroan-region/src/object_media.rs` `MAX_LLSD`). The read bounds
@@ -2539,6 +2554,38 @@ impl StoredScene {
             .map(|posed| Arc::clone(&posed.part))
             .unwrap_or_else(|| Arc::clone(&entry.snapshot));
         Some((*part).clone())
+    }
+
+    /// The grant one script item of the addressed part carries (Q476): the
+    /// `TaskInventoryItem.PermsGranter` and `PermsMask` the pin's
+    /// `GetInventorySelf` hands to the permission-gated calls
+    /// (`LSLSystemAPI.cs` 527-554 at Pin10 — the item the script is stored
+    /// in, and only an item whose asset type is `AssetType.LSLText`). `None`
+    /// when the part is hidden or unknown, the item is not the part's, or the
+    /// item is not a script item: the pin's null item, whose branches the
+    /// gated calls answer silent. The resolution is [`Self::script_part`]'s —
+    /// runtime first, then the posed overlay over the admitted snapshot, then
+    /// the snapshot — without cloning the part: the two words read here are
+    /// runtime-only state the stores never keep (`objects::InventoryItem`).
+    pub(crate) fn part_item_grant(&self, local_id: u32, item_id: Uuid) -> Option<(Uuid, i32)> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return script_item_grant(&prim.part.items, item_id);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        {
+            let runtime = self.runtime();
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return script_item_grant(&posed.part.items, item_id);
+            }
+        }
+        script_item_grant(&entry.snapshot.items, item_id)
     }
 
     /// The root's `PrimFlags.Physics` bit for the addressed part, as

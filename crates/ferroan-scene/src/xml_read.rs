@@ -984,6 +984,8 @@ pub(crate) fn blank_item(now: u32) -> InventoryItem {
         flags: 0,
         experience_id: Uuid::nil(),
         running: true,
+        perms_granter: Uuid::nil(),
+        perms_mask: 0,
     }
 }
 

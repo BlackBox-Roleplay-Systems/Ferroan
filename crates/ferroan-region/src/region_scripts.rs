@@ -768,6 +768,8 @@ mod tests {
             flags: 0,
             experience_id: Uuid::nil(),
             running,
+            perms_granter: Uuid::nil(),
+            perms_mask: 0,
         }
     }
 
