@@ -26,6 +26,8 @@ mod rez_prim;
 mod rez_ray;
 #[path = "seated_cross.rs"]
 mod seated_cross;
+#[path = "seeded_sit.rs"]
+mod seeded_sit;
 mod set_appearance;
 use observer::{ObservedAvatar, ObserverSession};
 pub use parcel_properties::parcel_properties;
@@ -204,6 +206,7 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         }
         Some(Bot::ObjectCross) => object_cross::run(&http, harness).await,
         Some(Bot::SeatedCross) => seated_cross::run(&http, harness).await,
+        Some(Bot::SeatedSit) => seeded_sit::run(&http, harness).await,
         Some(Bot::PrimArrival) => prim_arrival::run(&http, harness).await,
         Some(Bot::MaterialOverride) => material_override::run(&http, harness).await,
         Some(Bot::ObjectProperties) => object_properties::run(&http, harness).await,
