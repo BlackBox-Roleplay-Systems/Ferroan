@@ -3084,10 +3084,19 @@ mod replay {
             input.folder_child && !input.child_denied_type,
             "{name}: a child that was not refused is copied under the top"
         );
+        // The only agent alert a completed give makes is a refused item's
+        // (1578), and the comparison is against the constant the way the
+        // refusal branch above compares the module's: the recording carries
+        // the pin's own `GiveInventoryItem` reason, so a folder path that
+        // wrapped or reworded it fails here rather than passing on emptiness.
+        let completed_alerts: Vec<String> = if input.top_item_no_transfer {
+            vec![REFUSE_TRANSFER.to_owned()]
+        } else {
+            Vec::new()
+        };
         assert_eq!(
-            expected.agent_alerts.is_empty(),
-            !input.top_item_no_transfer,
-            "{name}: a refused item's alert is the only one"
+            expected.agent_alerts, completed_alerts,
+            "{name}: a completed give alerts a refused item's pin text and nothing else"
         );
 
         // 211-214: the walk, reproduced. The tree is every recorded folder's
