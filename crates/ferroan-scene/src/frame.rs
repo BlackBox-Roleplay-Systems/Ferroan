@@ -1982,8 +1982,10 @@ enum Inbound {
     /// `ParcelInfoRequest` (Q701b): the requested parcel id, answered by a
     /// `ParcelInfoReply` from the 30-second cache or a fresh lookup
     /// (`LandManagementModule.cs` 2296-2373). The zero id, a failed parse, a
-    /// foreign handle and an unmarked cell each answer nothing, three of
-    /// them caching the pin's null.
+    /// foreign handle and an unmarked cell each answer nothing; two of them
+    /// cache the pin's null — the failed parse and the foreign handle — while
+    /// the zero id returns before the cache is touched (2298-2299) and the
+    /// unmarked cell throws before the `Add` (2339).
     ParcelInfoRequest {
         agent: Uuid,
         parcel_id: Uuid,
