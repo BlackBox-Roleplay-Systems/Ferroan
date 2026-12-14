@@ -215,21 +215,25 @@ impl HostUri {
 }
 
 /// The ASCII white space the pin's port parse trims, measured on the
-/// recording runtime (.NET 10.0.15, en-US — the probe `docs/found/Q544.md`
-/// names): `NumberStyles.Integer`'s white space is this ASCII set, and not
-/// the wider one `Char.IsWhiteSpace` answers — NBSP, U+0085 and the
-/// Unicode spaces are white space to it and the parse still refuses them.
+/// recording runtime (.NET 10.0.15, en-US) and committed as
+/// `fixtures/grid-port/measurements.txt`'s `sweep` section, written by
+/// `tools/grid-port-oracle`: `NumberStyles.Integer`'s white space is this
+/// ASCII set, and not the wider one `Char.IsWhiteSpace` answers — NBSP,
+/// U+0085 and the Unicode spaces are white space to it and the parse still
+/// refuses them.
 fn port_space(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r' | ' ')
 }
 
-/// The pin's `int.TryParse(sport, out tmp)` at `GridInfo.cs` 232, measured
-/// on the recording runtime: leading ASCII white space, the optional sign
+/// The pin's `int.TryParse(sport, out tmp)` at `GridInfo.cs` 234, measured
+/// on the recording runtime and committed as
+/// `fixtures/grid-port/measurements.txt`, written by
+/// `tools/grid-port-oracle`: leading ASCII white space, the optional sign
 /// and the digits, then trailing ASCII white space and NULs — in that
 /// order and nothing else. The NULs ride only behind the white space: the
-/// probe's `"8080 \0"` answers and its `"8080\0 "` does not, so the two
-/// trims cannot be one. A leading NUL is not white space and refuses, and
-/// an i64 overflow refuses as the pin's i32 one does; the caller's
+/// measurement's `"8080 \0"` answers and its `"8080\0 "` does not, so the
+/// two trims cannot be one. A leading NUL is not white space and refuses,
+/// and an i64 overflow refuses as the pin's i32 one does; the caller's
 /// `0..=65535` check is the pin's `tmp < 0 || tmp > 65535`.
 fn try_parse_port(text: &str) -> Option<i64> {
     let trimmed = text
@@ -451,37 +455,180 @@ mod tests {
         assert_eq!(HostUri::parse("http://127.0.0.1:abc"), Parsed::Invalid);
     }
 
-    /// The port's own grammar, measured at the pin: `int.TryParse` under
-    /// en-US on .NET 10.0.15 answers leading and trailing ASCII white
-    /// space around the digits, refuses the Unicode spaces
-    /// `Char.IsWhiteSpace` also names, and takes NULs only behind the
-    /// white space, never before it (the probe `docs/found/Q544.md` names,
-    /// every case below one of its measured inputs).
+    /// The port's own grammar, measured at the pin and committed as
+    /// `fixtures/grid-port/measurements.txt` (written by
+    /// `tools/grid-port-oracle` on .NET 10.0.15 under en-US): every verdict
+    /// this test holds is read from that file and re-driven through the
+    /// production parse — the sweep's nineteen characters at each end of
+    /// `8080`, and each port case's raw parse and then the whole
+    /// `HostUri::parse` against the pin's verdict chain — with the file's
+    /// SHA-256 against the digest committed beside it, so neither side moves
+    /// without the other failing.
     #[test]
     fn the_port_parse_follows_the_pins_try_parse_grammar() {
-        let uri = |url: &str| match HostUri::parse(url) {
-            Parsed::Valid(host) => host.uri(),
-            Parsed::Empty | Parsed::Invalid => String::new(),
+        use sha2::{Digest, Sha256};
+        use std::path::Path;
+
+        let text = include_str!("../../../fixtures/grid-port/measurements.txt");
+
+        // The digest: the file moved only together with its digest.
+        let digest = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/grid-port/measurements.sha256"),
+        )
+        .expect("the measurement's digest");
+        let computed: String = Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            digest,
+            format!("{computed}\n"),
+            "the measurement moved without its digest"
+        );
+
+        // The sections: comment lines describe, and `# section <name>`
+        // opens one.
+        let mut sections: Vec<(&str, Vec<&str>)> = Vec::new();
+        for line in text.lines() {
+            if let Some(name) = line.strip_prefix("# section ") {
+                sections.push((name, Vec::new()));
+            } else if line.starts_with('#') || line.trim().is_empty() {
+                continue;
+            } else {
+                sections
+                    .last_mut()
+                    .expect("a section header precedes every line")
+                    .1
+                    .push(line);
+            }
+        }
+        let section = |name: &str| -> Vec<&str> {
+            sections
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("the measurement holds no {name} section"))
+                .1
+                .clone()
         };
-        // The white space a config value can carry around the port: the pin
-        // trims it, so the same host and port answer.
-        assert_eq!(uri("http://127.0.0.1: 9000/"), "http://127.0.0.1:9000");
-        assert_eq!(uri("http://127.0.0.1:9000 /"), "http://127.0.0.1:9000");
-        assert_eq!(uri("http://127.0.0.1:\t9000/"), "http://127.0.0.1:9000");
-        assert_eq!(uri("http://127.0.0.1: +9000/"), "http://127.0.0.1:9000");
-        // The spaces `Char.IsWhiteSpace` names and the parse still refuses.
-        assert_eq!(uri("http://127.0.0.1:\u{a0}9000/"), "");
-        assert_eq!(uri("http://127.0.0.1:9000\u{2000}/"), "");
-        // The NULs: behind the white space they answer, before it they do not.
-        assert_eq!(uri("http://127.0.0.1:9000\u{0}/"), "http://127.0.0.1:9000");
-        assert_eq!(uri("http://127.0.0.1:9000 \u{0}/"), "http://127.0.0.1:9000");
-        assert_eq!(uri("http://127.0.0.1:9000\u{0} /"), "");
-        // All-white-space port text is not a number, as the pin's fails.
-        assert_eq!(uri("http://127.0.0.1:   /"), "");
-        // The sign: `AllowLeadingSign` takes it before the digits, and the
-        // pin's own range check refuses the negative.
-        assert_eq!(uri("http://127.0.0.1:-9000/"), "");
-        assert_eq!(uri("http://127.0.0.1:- 9000/"), "");
+        fn value<'a>(line: &'a str, key: &str) -> &'a str {
+            for word in line.split(' ') {
+                if let Some(rest) = word.strip_prefix(key)
+                    && let Some(found) = rest.strip_prefix('=')
+                {
+                    return found;
+                }
+            }
+            panic!("the line holds no {key}=: {line}");
+        }
+        fn boolean(word: &str) -> bool {
+            match word {
+                "True" => true,
+                "False" => false,
+                other => panic!("the measurement's boolean {other}"),
+            }
+        }
+        /// The fixture's `in="..."` field, last on the line so its spaces
+        /// are safe: the oracle's escapes (\t, \uXXXX, \\, \") decoded.
+        fn input(line: &str) -> String {
+            let (_, rest) = line
+                .split_once(" in=\"")
+                .unwrap_or_else(|| panic!("the port line holds no in= field: {line}"));
+            let escaped = rest
+                .strip_suffix('"')
+                .unwrap_or_else(|| panic!("the in= field is not closed: {line}"));
+            let mut decoded = String::new();
+            let mut chars = escaped.chars();
+            while let Some(c) = chars.next() {
+                if c != '\\' {
+                    decoded.push(c);
+                    continue;
+                }
+                match chars.next() {
+                    Some('t') => decoded.push('\t'),
+                    Some('\\') => decoded.push('\\'),
+                    Some('"') => decoded.push('"'),
+                    Some('u') => {
+                        let hex: String = chars.by_ref().take(4).collect();
+                        let cp = u32::from_str_radix(&hex, 16)
+                            .unwrap_or_else(|e| panic!("the measurement's \\u field {hex}: {e}"));
+                        let c =
+                            char::from_u32(cp).unwrap_or_else(|| panic!("the code point {hex}"));
+                        decoded.push(c);
+                    }
+                    other => panic!("the measurement's escape \\{other:?}"),
+                }
+            }
+            decoded
+        }
+
+        // The sweep: which characters the parse trims at each end, against
+        // the production trim set. Every line is re-driven through
+        // `try_parse_port` with the digits beside the character.
+        let sweep = section("sweep");
+        assert_eq!(sweep.len(), 19, "the sweep section's line count moved");
+        for line in sweep {
+            let cp = u32::from_str_radix(value(line, "cp"), 16)
+                .unwrap_or_else(|e| panic!("the measurement's cp {line}: {e}"));
+            let c = char::from_u32(cp).expect("the measurement's code point");
+            let lead = boolean(value(line, "lead"));
+            let trail = boolean(value(line, "trail"));
+            assert_eq!(
+                try_parse_port(&format!("{c}8080")).is_some(),
+                lead,
+                "the leading trim at {line}"
+            );
+            assert_eq!(
+                try_parse_port(&format!("8080{c}")).is_some(),
+                trail,
+                "the trailing trim at {line}"
+            );
+        }
+
+        // The port cases: each re-driven twice — the raw parse against the
+        // measurement's own `parsed` and `tmp` (skipped where the pin's i32
+        // parse refused an overflow the i64 one reads), and the whole
+        // `HostUri` parse against the pin's verdict chain, which is what the
+        // two URI getters answer.
+        let ports = section("port");
+        assert_eq!(ports.len(), 39, "the port section's line count moved");
+        for line in ports {
+            let parsed = boolean(value(line, "parsed"));
+            let verdict = boolean(value(line, "verdict"));
+            let tmp_word = value(line, "tmp");
+            let tmp = if tmp_word == "-" {
+                None
+            } else {
+                Some(
+                    tmp_word
+                        .parse::<i64>()
+                        .unwrap_or_else(|e| panic!("the measurement's tmp {line}: {e}")),
+                )
+            };
+            let port_text = input(line);
+            if parsed {
+                assert_eq!(
+                    try_parse_port(&port_text),
+                    Some(tmp.expect("a parsed line carries its value")),
+                    "the port parse at {line}"
+                );
+            }
+            let got = try_parse_port(&port_text).is_some_and(|port| (0..=65535).contains(&port));
+            assert_eq!(got, verdict, "the pin's verdict at {line}");
+            let uri = match HostUri::parse(&format!("http://127.0.0.1:{port_text}/")) {
+                Parsed::Valid(host) => host.uri(),
+                Parsed::Empty | Parsed::Invalid => String::new(),
+            };
+            let expected = if verdict {
+                format!(
+                    "http://127.0.0.1:{}",
+                    tmp.expect("a verdict line carries its value")
+                )
+            } else {
+                String::new()
+            };
+            assert_eq!(uri, expected, "the URI the verdict answers at {line}");
+        }
     }
 
     /// `GridInfo.cs` 434-441: with no `HomeURI` the home is the gatekeeper's
