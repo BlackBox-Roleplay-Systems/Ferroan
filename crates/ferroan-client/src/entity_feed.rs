@@ -173,6 +173,11 @@ pub enum AvatarPacket {
     /// `ParcelOverlay`; the circuit encodes the chunk the way the arrival
     /// path stages its copies.
     ParcelOverlay { sequence_id: i32, data: Vec<u8> },
+    /// `SendParcelInfo` (Q701b): the `ParcelInfoReply` the frame's
+    /// `ParcelInfoRequest` handler answers with, already built. C# writes it
+    /// on the land category as a reliable, zero-coded packet; the circuit
+    /// carries it on the task outbox the way `ParcelOverlay` does.
+    ParcelInfoReply(Box<ferroan_protocol::msgs::ParcelInfoReply>),
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty

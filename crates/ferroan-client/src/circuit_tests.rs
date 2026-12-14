@@ -771,6 +771,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ObjectBuy { .. }
             | SceneCall::ParcelPropertiesUpdate { .. }
             | SceneCall::ParcelSetOtherCleanTime { .. }
+            | SceneCall::ParcelInfoRequest(_)
             | SceneCall::ObjectDeselect(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
@@ -4274,6 +4275,68 @@ async fn the_parcel_packets_forward_and_the_update_bounds_its_text() {
         .unwrap();
     let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(calls.len(), 3, "the clean-time mismatch posted nothing");
+}
+
+/// Q701b: `ParcelInfoRequest` posts the requested parcel id — the one field
+/// `HandleParcelInfoRequest` reads (`LLClientView.cs` 10828-10836). The arm
+/// re-reads no id; the general check is the packet's only gate, and a
+/// mismatched session posts nothing there too. The answer is the
+/// `ParcelInfoReply` on the agent's feed, which the frame's handler sends.
+#[tokio::test]
+async fn a_parcel_info_request_posts_the_requested_id() {
+    let expect = identity(Uuid::from_u128(701));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut request = ferroan_protocol::msgs::ParcelInfoRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.data.parcel_id = Uuid::from_u128(0x51ee);
+    let bytes = wire(&request, 5, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        match &calls[0] {
+            SceneCall::ParcelInfoRequest(parcel_id) => {
+                assert_eq!(*parcel_id, Uuid::from_u128(0x51ee));
+            }
+            other => panic!("expected a parcel-info post, got {other:?}"),
+        }
+    }
+
+    // A mismatched session drops at the generic check: the arm reads no
+    // AgentData, so the general check is the packet's only gate.
+    let mut foreign = ferroan_protocol::msgs::ParcelInfoRequest::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(99);
+    foreign.data.parcel_id = Uuid::from_u128(0xdead);
+    let bytes = wire(&foreign, 6, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the mismatch posted nothing");
+    }
 }
 
 fn animation_blocks(expect: &CircuitExpect, sequence: u32, blocks: &[(u128, bool)]) -> Vec<u8> {

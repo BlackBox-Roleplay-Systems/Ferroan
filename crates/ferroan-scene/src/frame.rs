@@ -1664,6 +1664,11 @@ enum Request {
         location: [u32; 2],
         reply: oneshot::Sender<()>,
     },
+    /// `RegionInfo.RegionHandle`, installed at startup (Q701b).
+    RegionHandle {
+        handle: u64,
+        reply: oneshot::Sender<()>,
+    },
     /// The pair the last frame posted to the script thread.
     ScriptClock {
         reply: oneshot::Sender<RegionClock>,
@@ -1925,6 +1930,15 @@ enum Inbound {
         agent: Uuid,
         local_id: i32,
         seconds: i32,
+    },
+    /// `ParcelInfoRequest` (Q701b): the requested parcel id, answered by a
+    /// `ParcelInfoReply` from the 30-second cache or a fresh lookup
+    /// (`LandManagementModule.cs` 2296-2372). The zero id, a failed parse, a
+    /// foreign handle and an unmarked cell each answer nothing, three of
+    /// them caching the pin's null.
+    ParcelInfoRequest {
+        agent: Uuid,
+        parcel_id: Uuid,
     },
     /// `ObjectDescription`. A later properties reply carries the text.
     ObjectDescription {
@@ -2303,6 +2317,19 @@ struct Scene {
     /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
     /// and replaced when a write lands.
     region_info: crate::region_info::RegionInfoModel,
+    /// `Scene.RegionInfo.RegionHandle` (`RegionInfo.cs` 427-430): the world
+    /// metres packed by `Util.UIntsToLong(WorldLocX, WorldLocY)`, the value
+    /// the region installs from its config at startup — the same word
+    /// `RegionConfig::handle` packs and the handshake advertises. A fresh
+    /// frame reports 0. The `ParcelInfoRequest` handler compares the parsed
+    /// handle against it (`LandManagementModule.cs` 2317) and derives the
+    /// reply's `GlobalX/Y` from its world metres (Q701b).
+    region_handle: u64,
+    /// The `ParcelInfoRequest` reply cache (`LandManagementModule.cs` 99,
+    /// Q701b). The frame thread owns it: no lock and no timer thread, the
+    /// purge riding the frame tick the way `appearance_due` stands in for
+    /// the C# timer.
+    parcel_info: crate::parcels::info::ParcelInfoCache,
     /// The region's OSSL gate (Q418, D167), the one built from the region ini
     /// at the start and given to the script thread for its pure `os*` bodies.
     /// The frame's scene-call handler reads this same gate for the gated
@@ -3057,6 +3084,8 @@ impl TerrainFrame {
             stats_region_flags: 0,
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            region_handle: 0,
+            parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             ossl: Arc::clone(&ossl),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -4246,6 +4275,16 @@ impl TerrainFrame {
         })
     }
 
+    /// `ParcelInfoRequest` (Q701b). One inbound slot; the answer is the
+    /// `ParcelInfoReply` on the agent's feed when the lookup finds land.
+    pub fn parcel_info_request(
+        &self,
+        agent: Uuid,
+        parcel_id: Uuid,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelInfoRequest { agent, parcel_id })
+    }
+
     /// `ObjectDeselect`. One inbound slot, no answer.
     pub fn object_deselect(&self, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectDeselect { local_ids })
@@ -4873,6 +4912,17 @@ impl TerrainFrame {
     pub fn set_region_location(&self, location: [u32; 2]) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::RegionLocation { location, reply })?;
+        Ok(answer)
+    }
+
+    /// `RegionInfo.RegionHandle` (`RegionInfo.cs` 427-430), which the
+    /// `ParcelInfoRequest` handler compares the parsed id against and derives
+    /// the reply's `GlobalX/Y` from (Q701b). The region installs it beside
+    /// [`set_region_location`](Self::set_region_location) at startup; a fresh
+    /// frame reports 0.
+    pub fn set_region_handle(&self, handle: u64) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RegionHandle { handle, reply })?;
         Ok(answer)
     }
 
@@ -5617,6 +5667,9 @@ fn apply(post: Inbound, scene: &mut Scene) {
             local_id,
             seconds,
         } => scene.apply_parcel_clean_time(agent, local_id, seconds),
+        Inbound::ParcelInfoRequest { agent, parcel_id } => {
+            scene.apply_parcel_info_request(agent, parcel_id, Instant::now())
+        }
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
@@ -6508,6 +6561,10 @@ fn answer(
         }
         Request::RegionLocation { location, reply } => {
             scene.script_clock.location = location;
+            let _ = reply.send(());
+        }
+        Request::RegionHandle { handle, reply } => {
+            scene.region_handle = handle;
             let _ = reply.send(());
         }
         Request::ScriptClock { reply } => {
@@ -8175,6 +8232,10 @@ fn tick(scene: &mut Scene, map: Option<&Heightmap>, frames: u64) -> u64 {
     // row write. C#'s timer is a separate 500 ms loop; the frame's tick stands
     // in for it, so each fires at the first tick past its deadline.
     scene.appearance_due(Instant::now());
+    // `ExpiringCacheOS`'s 10 s purge timer (`ExpiringCacheOS.cs` 66-70,
+    // 104-143), for the `ParcelInfoRequest` reply cache (Q701b): the same
+    // stand-in, each purge running at the first tick past its deadline.
+    scene.parcel_info.purge(Instant::now());
     // `Scene.Update` counts the frame first, then tests it.
     let frames = frames.saturating_add(1);
     if frames.is_multiple_of(COARSE_EVERY_FRAMES) {
@@ -10793,6 +10854,143 @@ impl Scene {
         if let Some(next) = map.replaced(local_id, updated) {
             self.parcels = Some(Arc::new(next));
         }
+    }
+
+    /// `ClientOnParcelInfoRequest` (`LandManagementModule.cs` 2296-2372,
+    /// Q701b): the 30-second cache first, then the fake-id parse, the handle
+    /// check, the clipped lookup, and the send path.
+    ///
+    /// The zero id answers nothing and caches nothing (2297-2298). A cache
+    /// hit refreshes the entry and answers from its snapshot; the pin's edit
+    /// replaces the `LandData` object rather than mutating it
+    /// (`UpdateLandObject` 265), so a snapshot gone stale is the pin's own
+    /// staleness, not a deviation. A miss parses the id
+    /// (`Util.ParseFakeParcelID`, 2310-2313), compares the handle against
+    /// the region's (2317), and resolves the point with the clipped lookup;
+    /// a failed parse and a foreign handle each cache the pin's null and
+    /// answer nothing.
+    ///
+    /// Two pin paths have no Ferroan counterpart and answer the same: the
+    /// foreign handle goes through the stock region's local land service,
+    /// which answers null for a region it does not host (Q701c owns the real
+    /// remote branch), and an unmarked cell throws `KeyNotFoundException`
+    /// out of `GetLandObjectClippedXY` — `m_landList[0]`, and the pin's
+    /// catch takes only `IndexOutOfRangeException` — which the inbox drops:
+    /// no reply, and the `Add` at 2339 never runs, so nothing is cached.
+    fn apply_parcel_info_request(&mut self, agent: Uuid, parcel_id: Uuid, now: Instant) {
+        // 2297-2298: the zero id answers nothing and caches nothing.
+        if parcel_id.is_nil() {
+            return;
+        }
+        // 2301: `TryGetValue(parcelID, 30000, out data)` — a present entry
+        // refreshes and answers whatever its expiry state; a null entry
+        // answers nothing (the pin's LogDebug at 2370 is its only trace).
+        if let Some(entry) = self.parcel_info.get(parcel_id, now) {
+            if let Some(data) = entry.data {
+                self.send_parcel_info(agent, parcel_id, &data);
+            }
+            return;
+        }
+        // The miss path, the pin's `while (true)` with its two breaks.
+        let Some((handle, x, y)) = crate::land_id::parse_fake_parcel_id(parcel_id) else {
+            // 2311-2313: a failed parse caches the null and answers nothing.
+            self.parcel_info.insert(parcel_id, None, now);
+            return;
+        };
+        if handle != self.region_handle {
+            // 2331-2338: the foreign handle. The stock region's
+            // `LocalLandServicesConnector` answers null for a region it does
+            // not host, so the pin caches the null and answers nothing; the
+            // no-connector variant throws instead and caches nothing
+            // (docs/found/Q701b.md).
+            self.parcel_info.insert(parcel_id, None, now);
+            return;
+        }
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        // 2319: `GetLandObjectByfakeID`. Its exact-fake-id map step and its
+        // clipped fallback converge on the same parcel for every id a
+        // lookup can reach — a parcel's fake id packs its last marked cell,
+        // which the parcel marks — so the clipped lookup alone resolves it
+        // (`GetLandObjectClippedXY` 985-1018, the round-and-clamp form). An
+        // unmarked cell is the pin's throw path above: no reply, no cache.
+        let Some(parcel) = map.at_metres_clipped(x as f32, y as f32) else {
+            return;
+        };
+        // 2321-2324: the snapshot, with the access level captured here — a
+        // later maturity change does not refresh it; the entry keeps it.
+        let data = crate::parcels::info::ParcelInfoData {
+            land: crate::parcels::info::ParcelInfoLand::from_parcel(parcel),
+            local_id: parcel.local_id,
+            map,
+            region_handle: handle,
+            x,
+            y,
+            region_access: self.region_info.sim_access(),
+        };
+        // 2339: the Add runs before the send path's dwell truncation, whose
+        // write-back to the entry (`set_dwell`) lands on the stored copy.
+        self.parcel_info.insert(parcel_id, Some(data.clone()), now);
+        self.send_parcel_info(agent, parcel_id, &data);
+    }
+
+    /// The send path both the fresh miss and the cache hit reach
+    /// (2345-2369): the dwell truncation, then [`reply_packet`]
+    /// (`LLClientView.SendParcelInfo` 3836-3868) with the live region inputs
+    /// and the miss-time access level.
+    fn send_parcel_info(
+        &mut self,
+        agent: Uuid,
+        parcel_id: Uuid,
+        data: &crate::parcels::info::ParcelInfoData,
+    ) {
+        // 2347-2361: the remote-handle branch resolves the cached foreign
+        // handle through `GridService.GetRegionByHandle`. Ferroan has no grid
+        // service (Q701c), and the stock connector's null for a foreign
+        // handle means an entry with a foreign handle is never stored with a
+        // payload, so the branch is unreachable here.
+        if data.region_handle != self.region_handle {
+            return;
+        }
+        // 2350-2356: the local branch. The stock region's dwell module
+        // truncates `data.LandData.Dwell` in place on every send; the
+        // entry's snapshot takes the truncated value, and the store takes it
+        // too while the entry's map generation is still the frame's — an
+        // edit replaces the map (`UpdateLandObject` 265), and the pin's
+        // mutation then lands on the detached object the cache holds.
+        let dwell = crate::parcels::info::truncated_dwell(data.land.dwell);
+        if dwell != data.land.dwell {
+            self.parcel_info.set_dwell(parcel_id, dwell);
+            if let Some(map) = self.parcels.clone()
+                && Arc::ptr_eq(&data.map, &map)
+                && let Some(parcel) = map.by_local_id(data.local_id)
+            {
+                let mut updated = parcel.clone();
+                updated.dwell = dwell;
+                if let Some(next) = map.replaced(data.local_id, updated) {
+                    self.parcels = Some(Arc::new(next));
+                }
+            }
+        }
+        // 2364-2369: the HACK RegionInfo — the live region name and the
+        // handle's world metres, the miss-time access level.
+        let mut land = data.land.clone();
+        land.dwell = dwell;
+        let input = crate::parcels::info::ParcelInfoInput {
+            parcel_id,
+            agent_id: agent,
+            x: data.x,
+            y: data.y,
+            land: &land,
+            sim_name: &self.region_info.sim_name,
+            world_loc: [(self.region_handle >> 32) as u32, self.region_handle as u32],
+            region_access: data.region_access,
+        };
+        let reply = crate::parcels::info::reply_packet(&input);
+        // 3867: `OutPacket(reply, ThrottleOutPacketType.Land)`. The reply
+        // rides the avatar feed the way `AvatarPacket::ParcelOverlay` does.
+        self.send(&agent, AvatarPacket::ParcelInfoReply(Box::new(reply)));
     }
 
     /// `LandManagementModule.UpdateLandProperties` (1648-1680): to every
@@ -17263,6 +17461,8 @@ mod tests {
             stats_region_flags: 0,
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            region_handle: 0,
+            parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -31944,8 +32144,9 @@ mod tests {
     }
 
     /// The agent ids of the full updates, appearances, animations, kills,
-    /// create-update and region-info replies, in the order a feed holds them. A
-    /// parcel overlay chunk reports its sequence number under `O`.
+    /// create-update, region-info and parcel-info replies, in the order a
+    /// feed holds them. A parcel overlay chunk reports its sequence number
+    /// under `O`.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -31959,6 +32160,9 @@ mod tests {
                 }
                 AvatarPacket::RegionInfo(packet) => {
                     Some(('R', packet.agent_data.agent_id.as_u128()))
+                }
+                AvatarPacket::ParcelInfoReply(packet) => {
+                    Some(('I', packet.agent_data.agent_id.as_u128()))
                 }
                 AvatarPacket::ParcelOverlay { sequence_id, .. } => {
                     Some(('O', u128::try_from(sequence_id).unwrap_or(u128::MAX)))
@@ -32491,6 +32695,8 @@ mod tests {
             stats_region_flags: 0,
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            region_handle: 0,
+            parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -33390,6 +33596,411 @@ mod tests {
 
     fn chunk_sequences(chunks: &[(i32, [u8; 1024])]) -> Vec<i32> {
         chunks.iter().map(|(sequence, _)| *sequence).collect()
+    }
+
+    /// The `ParcelInfoReply` packets a feed holds, in arrival order (Q701b).
+    fn parcel_info_replies(
+        feed: &ViewerFeed,
+    ) -> Vec<ferroan_protocol::msgs::ParcelInfoReply> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::ParcelInfoReply(reply) => Some(*reply),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A scene holding the cover parcel tweaked through `tweak`, with the
+    /// region handle installed the way startup installs it (Q701b): world
+    /// metres 1024 and 2048, so a reply's `GlobalX/Y` is the handle's world
+    /// loc plus the parsed point.
+    fn info_scene(
+        owner: Uuid,
+        flags: u32,
+        tweak: impl FnOnce(&mut crate::parcels::Parcel),
+    ) -> Scene {
+        let map = crate::parcels::ParcelMap::test_cover(owner, flags);
+        let mut parcel = map.parcels()[0].clone();
+        tweak(&mut parcel);
+        let updated = map.replaced(parcel.local_id, parcel).expect("the cover parcel");
+        let mut scene = scene_with(&Arc::new(updated));
+        scene.region_handle = (1024 << 32) | 2048;
+        scene.region_info.sim_name = "Test Region".into();
+        scene
+    }
+
+    /// The cover region's fake id at a point inside it — a synthetic id the
+    /// way a landmark carries one, not the parcel's own last-cell id.
+    fn info_request(scene: &Scene, x: u32, y: u32) -> Uuid {
+        crate::land_id::build_fake_parcel_id(scene.region_handle, x, y)
+    }
+
+    /// Q701b: the reply answers the requesting viewer with the requested id
+    /// echoed — "we need to transfer the fake parcelID, not the one in
+    /// landData, so the viewer can match it to the landmark" (2362-2363) —
+    /// and the parcel's stored fields, cut and cast as `SendParcelInfo`
+    /// (3836-3868) does. Another open viewer's feed holds nothing.
+    #[test]
+    fn the_parcel_info_reply_answers_the_requested_id_from_the_parcels() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let stranger = Uuid::from_u128(7013);
+        let mut scene = info_scene(owner, 0, |parcel| {
+            parcel.name = "Sunset Home".into();
+            parcel.description = "A quiet parcel".into();
+            parcel.area = 65536;
+            parcel.sale_price = 1500;
+            parcel.dwell = 2.5;
+            parcel.auction = 9;
+            parcel.snapshot = Uuid::from_u128(77);
+            parcel.location = [130.0, 130.0, 25.0];
+        });
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let (other, _other_open) = open_viewer(&mut scene, stranger, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let _ = other.take_avatar_packets(usize::MAX);
+
+        let requested = info_request(&scene, 130, 130);
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: requested,
+            },
+            &mut scene,
+        );
+
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1, "the reply rides the requesting viewer's feed");
+        assert!(
+            parcel_info_replies(&other).is_empty(),
+            "another viewer's feed holds nothing"
+        );
+        let reply = &replies[0];
+        assert_eq!(reply.agent_data.agent_id, agent);
+        assert_eq!(
+            reply.data.parcel_id, requested,
+            "the requested id, not the land's own"
+        );
+        assert_eq!(reply.data.owner_id, owner);
+        assert_eq!(reply.data.name, b"Sunset Home\0".to_vec());
+        assert_eq!(reply.data.desc, b"A quiet parcel\0".to_vec());
+        assert_eq!(reply.data.actual_area, 65536);
+        assert_eq!(reply.data.billable_area, 65536);
+        assert_eq!(reply.data.global_x, 1024.0 + 130.0);
+        assert_eq!(reply.data.global_y, 2048.0 + 130.0);
+        assert_eq!(reply.data.global_z, 25.0, "the user location's Z");
+        assert_eq!(reply.data.sim_name, b"Test Region\0".to_vec());
+        assert_eq!(reply.data.snapshot_id, Uuid::from_u128(77));
+        assert_eq!(reply.data.dwell, 2.0, "the dwell truncation (2355)");
+        assert_eq!(reply.data.sale_price, 1500);
+        assert_eq!(reply.data.auction_id, 9);
+        assert_eq!(reply.data.flags, 0, "maturity 0, no bits");
+    }
+
+    /// The zero id (2297-2298) answers nothing and caches nothing.
+    #[test]
+    fn the_zero_id_answers_nothing_and_caches_nothing() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |_| {});
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: Uuid::nil(),
+            },
+            &mut scene,
+        );
+        assert!(parcel_info_replies(&feed).is_empty());
+        assert!(scene.parcel_info.is_empty(), "the zero id caches nothing");
+    }
+
+    /// An id that fails `Util.ParseFakeParcelID` (2311-2313) caches the pin's
+    /// null and never answers: byte 9 at 64 puts x past the 16 km the
+    /// validation allows.
+    #[test]
+    fn the_unparseable_id_caches_the_null_and_never_answers() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |_| {});
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let mut bytes = [0u8; 16];
+        bytes[9] = 64;
+        let bad = Uuid::from_bytes(bytes);
+
+        for _ in 0..2 {
+            apply(
+                Inbound::ParcelInfoRequest {
+                    agent,
+                    parcel_id: bad,
+                },
+                &mut scene,
+            );
+            assert!(parcel_info_replies(&feed).is_empty());
+        }
+        assert_eq!(scene.parcel_info.len(), 1, "the null entry is cached once");
+    }
+
+    /// A foreign handle (2331-2338) takes the stock region's local land
+    /// service's null: the null is cached and nothing answers. The handle
+    /// parses — both world metres are multiples of 256 — and differs from
+    /// the region's own.
+    #[test]
+    fn the_foreign_handle_caches_the_null_and_never_answers() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |_| {});
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let foreign = crate::land_id::build_fake_parcel_id((2048u64 << 32) | 4096, 100, 100);
+        let parsed = crate::land_id::parse_fake_parcel_id(foreign).expect("the foreign id parses");
+        assert_ne!(parsed.0, scene.region_handle);
+
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: foreign,
+            },
+            &mut scene,
+        );
+        assert!(parcel_info_replies(&feed).is_empty());
+        assert_eq!(scene.parcel_info.len(), 1, "the null entry is cached");
+    }
+
+    /// The unmarked east half of `test_west_only` is the pin's throw path:
+    /// `GetLandObjectClippedXY` indexes `m_landList[0]`, the
+    /// `KeyNotFoundException` escapes its `IndexOutOfRangeException` catch and
+    /// the inbox drops the packet — no reply, and the `Add` at 2339 never
+    /// runs, so nothing is cached. The marked west half still answers.
+    #[test]
+    fn the_gap_cell_answers_nothing_and_caches_nothing() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let map = Arc::new(crate::parcels::ParcelMap::test_west_only(owner));
+        let mut scene = scene_with(&map);
+        scene.region_handle = (1024 << 32) | 2048;
+        scene.region_info.sim_name = "Test Region".into();
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        // x = 200 is in the unmarked east half.
+        let gap = info_request(&scene, 200, 100);
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: gap,
+            },
+            &mut scene,
+        );
+        assert!(parcel_info_replies(&feed).is_empty());
+        assert!(scene.parcel_info.is_empty(), "the throw path caches nothing");
+
+        // The west half answers.
+        let west = info_request(&scene, 100, 100);
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: west,
+            },
+            &mut scene,
+        );
+        assert_eq!(parcel_info_replies(&feed).len(), 1);
+        assert_eq!(scene.parcel_info.len(), 1);
+    }
+
+    /// The cache serves the miss-time snapshot until it expires: an edit
+    /// between two requests — which replaces the stored parcel the way the
+    /// pin's `UpdateLandObject` replaces the `LandData` object (265) — is
+    /// invisible to the cached entry, and a hit refreshes the entry's 30
+    /// seconds (the `TryGetValue` rule the handler relies on). The region
+    /// name is the one field that is live at send time (2350, 2365): the
+    /// HACK RegionInfo reads it off the scene, not off the entry.
+    #[test]
+    fn the_cache_serves_the_miss_time_snapshot_until_it_expires() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |parcel| {
+            parcel.name = "First".into();
+        });
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let requested = info_request(&scene, 100, 100);
+        let t0 = Instant::now();
+
+        // The handler directly with a controlled clock: the apply arm reads
+        // the host clock, and the cache's 30 seconds are not wall time here.
+        scene.apply_parcel_info_request(agent, requested, t0);
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].data.name, b"First\0".to_vec());
+
+        // The edit: the stored parcel is replaced, as an edit replaces the
+        // pin's LandData object.
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(1)
+            .expect("the cover parcel")
+            .clone();
+        let mut updated = current;
+        updated.name = "Second".into();
+        let map = scene.parcels.as_ref().unwrap();
+        let next = map.replaced(1, updated).expect("the parcel");
+        scene.parcels = Some(Arc::new(next));
+
+        // 29 s later, inside the cache: the stale snapshot still answers,
+        // the hit refreshes the entry, and the live region name is fresh.
+        scene.region_info.sim_name = "Renamed".into();
+        scene.apply_parcel_info_request(agent, requested, t0 + Duration::from_secs(29));
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].data.name, b"First\0".to_vec(), "the cached snapshot");
+        assert_eq!(
+            replies[0].data.sim_name,
+            b"Renamed\0".to_vec(),
+            "the region name is live at send time"
+        );
+
+        // A purge past the original expiry keeps the refreshed entry.
+        scene.parcel_info.purge(t0 + Duration::from_secs(31));
+        assert_eq!(scene.parcel_info.len(), 1);
+        // At 59 s the refresh has expired too; the purge takes it.
+        scene.parcel_info.purge(t0 + Duration::from_secs(59) + Duration::from_millis(1));
+        assert!(scene.parcel_info.is_empty());
+
+        // The next request re-looks-up and reads the stored parcel.
+        scene.apply_parcel_info_request(agent, requested, t0 + Duration::from_secs(60));
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].data.name, b"Second\0".to_vec(), "the fresh lookup");
+    }
+
+    /// The dwell truncation writes back: the pin mutates the live `LandData`
+    /// on every send (2355), so the store takes the truncated value while
+    /// the entry's map generation is still the frame's, and later sends —
+    /// cached or fresh — read it.
+    #[test]
+    fn the_dwell_truncation_writes_back_to_the_store() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |parcel| {
+            parcel.dwell = 12.7;
+        });
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let requested = info_request(&scene, 100, 100);
+        let t0 = Instant::now();
+
+        scene.apply_parcel_info_request(agent, requested, t0);
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies[0].data.dwell, 12.0);
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(1)
+            .expect("the cover parcel");
+        assert_eq!(stored.dwell, 12.0, "the store took the truncated dwell");
+
+        // A cached send serves the truncated value.
+        scene.apply_parcel_info_request(agent, requested, t0 + Duration::from_secs(1));
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies[0].data.dwell, 12.0);
+
+        // After the cache expires, the fresh lookup still reads 12.0: the
+        // truncation persisted through the store, not just the reply.
+        scene.parcel_info.purge(t0 + Duration::from_secs(40));
+        scene.apply_parcel_info_request(agent, requested, t0 + Duration::from_secs(41));
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies[0].data.dwell, 12.0);
+    }
+
+    /// The maturity byte through the frame: the installed settings' maturity
+    /// runs the pin's chain, and the `ForSale` and group-owned bits ride
+    /// after it. Maturity 3 and -1 land on a base of 0 — an implementation
+    /// that wrote the stored maturity, or the access level, straight into the
+    /// byte answers 3 here.
+    #[test]
+    fn the_maturity_byte_follows_the_settings_through_the_chain() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        // With the bits: ForSale (flags 4) and group-owned, over each base.
+        for (maturity, expected) in [
+            (0i32, 0x84u8),
+            (1, 0x85),
+            (2, 0x86),
+            (3, 0x84),
+            (-1, 0x84),
+        ] {
+            let mut scene = info_scene(owner, 4, |parcel| {
+                parcel.group_owned = true;
+            });
+            scene.region_info.settings.maturity = maturity;
+            let (feed, _open) = open_viewer(&mut scene, agent, true);
+            let _ = feed.take_avatar_packets(usize::MAX);
+            let requested = info_request(&scene, 100, 100);
+            scene.apply_parcel_info_request(agent, requested, Instant::now());
+            let replies = parcel_info_replies(&feed);
+            assert_eq!(replies.len(), 1, "maturity {maturity}");
+            assert_eq!(replies[0].data.flags, expected, "maturity {maturity}");
+        }
+        // Without the bits: the base alone.
+        for (maturity, expected) in [(0i32, 0x00u8), (1, 0x01), (2, 0x02), (3, 0x00)] {
+            let mut scene = info_scene(owner, 0, |_| {});
+            scene.region_info.settings.maturity = maturity;
+            let (feed, _open) = open_viewer(&mut scene, agent, true);
+            let _ = feed.take_avatar_packets(usize::MAX);
+            let requested = info_request(&scene, 100, 100);
+            scene.apply_parcel_info_request(agent, requested, Instant::now());
+            let replies = parcel_info_replies(&feed);
+            assert_eq!(replies[0].data.flags, expected, "maturity {maturity}");
+        }
+    }
+
+    /// The clipped lookup clamps where the truncating `at_metres` refuses:
+    /// x = 300 is past the 256 m region, the clip takes it to 255 and finds
+    /// the east parcel, and the reply's `GlobalX` is the world loc plus the
+    /// **parsed** x, not the clamped one. An implementation that resolved
+    /// with `at_metres` answers nothing here; one that echoed the clamped
+    /// position answers 1279.
+    #[test]
+    fn the_clipped_lookup_clamps_where_the_truncating_one_refuses() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut map = crate::parcels::ParcelMap::test_east_west(owner, 0);
+        let east = map
+            .parcels()
+            .iter()
+            .find(|parcel| parcel.local_id == 2)
+            .expect("the east parcel")
+            .clone();
+        let mut east = east;
+        east.name = "East Land".into();
+        map = map.replaced(2, east).expect("the east parcel");
+        let mut scene = scene_with(&Arc::new(map));
+        scene.region_handle = (1024 << 32) | 2048;
+        scene.region_info.sim_name = "Test Region".into();
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        let requested = info_request(&scene, 300, 100);
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: requested,
+            },
+            &mut scene,
+        );
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1, "the clipped lookup found the east parcel");
+        assert_eq!(replies[0].data.name, b"East Land\0".to_vec());
+        assert_eq!(replies[0].data.global_x, 1024.0 + 300.0);
+        assert_eq!(replies[0].data.global_y, 2048.0 + 100.0);
     }
 
     /// The estate agent `region_parcel_map` installs, which is the default

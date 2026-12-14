@@ -269,6 +269,19 @@ async fn install_region_values(
             tracing::warn!("ferroan-region: region location was not installed: {error}");
         }
     }
+    // `RegionInfo.RegionHandle` (Q701b): the word the handshake advertises
+    // and the `ParcelInfoRequest` handler compares the parsed parcel id
+    // against, deriving the reply's `GlobalX/Y` from its world metres.
+    match frame.set_region_handle(config.handle()) {
+        Ok(pending) => {
+            if let Err(error) = pending.wait().await {
+                tracing::warn!("ferroan-region: the region handle was not installed: {error}");
+            }
+        }
+        Err(error) => {
+            tracing::warn!("ferroan-region: the region handle was not installed: {error}");
+        }
+    }
     // `RegionInfo.RegionSettings.RegionUUID`, which the pin's
     // `GridInstantMessage` constructor reads for every instant message it
     // builds (Q625). The id is always the region's own, with or without a
@@ -2041,6 +2054,9 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
             queued(frame.parcel_clean_time(agent, local_id, seconds))
         }
+        SceneCall::ParcelInfoRequest(parcel_id) => {
+            queued(frame.parcel_info_request(agent, parcel_id))
+        }
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
@@ -3068,6 +3084,12 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         sequence_id,
                         data: data.to_vec(),
                     });
+                }
+                // The frame already built the reply from the cache snapshot
+                // and the live region inputs (Q701b); the circuit encodes it
+                // reliable and zero-coded as packet 55 is.
+                ferroan_scene::AvatarPacket::ParcelInfoReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ParcelInfoReply(packet));
                 }
             }
         }

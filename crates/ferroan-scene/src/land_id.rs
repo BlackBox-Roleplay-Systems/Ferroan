@@ -106,6 +106,36 @@ pub fn bytes_to_u64_big(bytes: &[u8]) -> u64 {
         | (bytes[7] as u64)
 }
 
+/// `Util.ParseFakeParcelID`, `Util.cs` 2509-2519: the inverse read of
+/// [`build_fake_parcel_id`]. The handle comes back little-endian from bytes
+/// 0-7 (`Utils.BytesToUInt64`), x from the little-endian pair at 8-9 and y
+/// from the pair at 12-13, each masked to sixteen bits. The id counts as a
+/// fake one only when bytes 0 and 4 are zero (the world location's low bytes,
+/// a multiple of 256 the packing leaves there), x and y are below 16384
+/// (bytes 9 and 13 below 64) and bytes 14-15 are zero; every other id fails
+/// the validation, which the comment at 2517 says only reduces the odds of
+/// reading a real UUID as an encoded parcel.
+///
+/// `ClientOnParcelInfoRequest` (`LandManagementModule.cs` 2308) reads a
+/// viewer's `ParcelInfoRequest` with it, and `GetLandObjectByfakeID` (947)
+/// reads the same id again for the clipped fallback.
+pub fn parse_fake_parcel_id(id: Uuid) -> Option<(u64, u32, u32)> {
+    let bytes = id.as_bytes();
+    let region_handle = u64::from_le_bytes(bytes[0..8].try_into().ok()?);
+    let x = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
+    let y = u16::from_le_bytes([bytes[12], bytes[13]]) as u32;
+    // bytes[0] == 0 && bytes[4] == 0 && bytes[9] < 64 && bytes[13] < 64 &&
+    // bytes[14] == 0 && bytes[15] == 0. The x/y masks at 2513-2514 are the
+    // sixteen-bit pairs already read, so the `& 0xffff` never narrows.
+    if bytes[0] != 0 || bytes[4] != 0 || bytes[9] >= 64 || bytes[13] >= 64 {
+        return None;
+    }
+    if bytes[14] != 0 || bytes[15] != 0 {
+        return None;
+    }
+    Some((region_handle, x, y))
+}
+
 /// `GetLandObjectClippedXY`'s cell arithmetic, `LandManagementModule.cs`
 /// 985-1018. `(int)MathF.Round(x)` rounds half to even; the cap reaches this
 /// with whole-metre values (it casts the LLSD real to `uint` first), so the

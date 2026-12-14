@@ -215,6 +215,10 @@ pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
 pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
+/// Entries the `ParcelInfoRequest` reply cache holds (Q701b). One entry is
+/// one parcel id's snapshot of the land, its parsed x/y and the region access
+/// the miss captured; the pin's cache is unbounded, so the bound is Ferroan's.
+pub const REGION_PARCEL_INFO_CACHE: &str = "region.parcel-info-cache";
 pub const REGION_OBJECTS: &str = "region.objects";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 /// Buy jobs the frame's queue holds (`region.buy-jobs`, Q711). One job is one
@@ -347,6 +351,10 @@ pub const PARCEL_TEXT: &str = "parcel.text";
 /// Bytes one `Variable` string of an inbound `ParcelPropertiesUpdate` may
 /// carry before the update is refused (Q647).
 pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
+/// Bytes one text field of the `ParcelInfoReply` may carry before the pin's
+/// own `StringToBytes` cut reports it (Q701b): 63 for the name, 255 for the
+/// description.
+pub const PARCEL_INFO_TEXT: &str = "parcel.info-text";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";
