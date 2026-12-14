@@ -1888,12 +1888,17 @@ mod tests {
         // described above, so the three the derez removed are dirty and hidden
         // and stay out, and the survivor is the only save: a frame that left a
         // removed group in the batch would put its row back.
-        let batch = frame
+        let answer = frame
             .force_backup()
             .expect("the frame takes the backup request")
             .wait()
             .await
             .expect("the frame answers the backup");
+        assert!(
+            answer.land.is_none(),
+            "object edits queue no default-parcel store write"
+        );
+        let batch = answer.batch;
         assert_eq!(
             batch.save.len(),
             1,

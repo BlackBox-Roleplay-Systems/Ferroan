@@ -134,6 +134,19 @@ pub struct StoredLand {
     pub bitmap: Option<Vec<u8>>,
 }
 
+/// The `Backup(true)` answer (Q648): the batch the frame collected and the
+/// default-parcel store write that was still pending when the shutdown flush
+/// found the writer's channel full. The region task writes the batch and
+/// carries `land` on that same message: its blocking send puts the write on
+/// the channel before the finish message, and the writer exits on finish
+/// without ever seeing the frame's pending slot. When the flush had room, the
+/// write is already on the channel ahead of the batch and `land` is `None`.
+#[derive(Debug)]
+pub struct ForcedBackupAnswer {
+    pub batch: BackupBatch,
+    pub land: Option<StoredLand>,
+}
+
 /// The frame's one pending default-parcel store write (Q648). The frame holds
 /// at most this: while the writer's channel is full the latest edit replaces
 /// the pending one — a row upsert is idempotent and the newer parcel already
@@ -141,8 +154,9 @@ pub struct StoredLand {
 /// the warning [`dropped_warned`] records, because no writer is left to take
 /// it. C#'s `StoreLandObject` is the synchronous call on the edit's own thread;
 /// the frame runs no SQL (D39, Q74), so the write trails the edit by however
-/// long the writer takes, and the shutdown flush puts it ahead of the finish
-/// message.
+/// long the writer takes. At shutdown the flush either puts the write on the
+/// channel ahead of the region's messages, or — channel full — hands it back
+/// in the [`ForcedBackupAnswer`] the region carries before the finish message.
 #[derive(Debug, Default)]
 pub struct LandQueue {
     pub pending: Option<StoredLand>,

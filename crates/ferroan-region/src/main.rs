@@ -1291,9 +1291,14 @@ async fn finish_object_backup(
     if let Some(frame) = frame.as_ref() {
         match frame.force_backup() {
             Ok(pending) => match pending.wait().await {
-                Ok(batch) => {
+                Ok(answer) => {
+                    // Q648: the answer's land write rides the batch message —
+                    // this blocking send puts it on the channel before the
+                    // finish message below, so a full channel at the frame's
+                    // flush cannot lose the edit.
                     if let Some(live) = backup.as_ref()
-                        && let Err(error) = send_backup(live, batch, false).await
+                        && let Err(error) =
+                            send_backup(live, answer.batch, answer.land, false).await
                     {
                         tracing::error!("ferroan-region: shutdown backup failed: {error}");
                         remember(&mut failure, error);
@@ -1313,7 +1318,8 @@ async fn finish_object_backup(
         }
     }
     if let Some(live) = backup.as_ref()
-        && let Err(error) = send_backup(live, ferroan_scene::BackupBatch::default(), true).await
+        && let Err(error) =
+            send_backup(live, ferroan_scene::BackupBatch::default(), None, true).await
     {
         tracing::error!("ferroan-region: shutdown backup did not finish: {error}");
         remember(&mut failure, error);
@@ -1340,13 +1346,14 @@ fn remember(failure: &mut Option<String>, error: String) {
 async fn send_backup(
     live: &LiveBackup,
     batch: ferroan_scene::BackupBatch,
+    land: Option<ferroan_scene::StoredLand>,
     finish: bool,
 ) -> Result<(), String> {
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     live.tx
         .send(ferroan_scene::QueuedBackup {
             batch,
-            land: None,
+            land,
             done: Some(done_tx),
             finish,
         })
@@ -3771,7 +3778,7 @@ mod tests {
         // Shutdown: the finish message goes out behind the writes and the
         // writer exits on it.
         let live = backup.take().unwrap();
-        send_backup(&live, ferroan_scene::BackupBatch::default(), true)
+        send_backup(&live, ferroan_scene::BackupBatch::default(), None, true)
             .await
             .unwrap();
         drop(live.tx);
@@ -3799,6 +3806,120 @@ mod tests {
             Some(vec![0xff_u8; 512]),
             "the row's own bitmap comes back"
         );
+    }
+
+    /// The shutdown path with a full writer channel (Q648 review round). The
+    /// receiver is held and the writer spawns only after the shutdown answer
+    /// is taken, so the full channel is the state the frame's flush provably
+    /// meets — the state a loaded region reaches at shutdown. The `Backup(true)`
+    /// answer carries the pending write, the region's blocking send puts it on
+    /// the channel before the finish message, and the reopened store holds the
+    /// edit.
+    #[tokio::test]
+    async fn a_full_channel_at_shutdown_still_stores_the_default_parcel_edit() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-land-shutdown");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000074").unwrap();
+        let owner = Uuid::parse_str("00000000-0000-0000-0000-000000000210").unwrap();
+
+        let parcels = ferroan_scene::parcels::open_stored_parcels(
+            Some(&connection),
+            ferroan_scene::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            owner,
+        )
+        .await
+        .unwrap();
+        let current = parcels.by_local_id(1).cloned().unwrap();
+        let frame = Arc::new(TerrainFrame::start_region(None, Some(parcels)).unwrap());
+        let inbox = frame.take_backup_inbox().expect("backup inbox");
+
+        // Four fillers, then the edit: its own flush finds the channel full
+        // and the write stays pending. Nothing drains until the writer spawns
+        // below, so the full channel cannot heal before the shutdown.
+        for _ in 0..4 {
+            frame
+                .backup_sender()
+                .try_send(ferroan_scene::QueuedBackup {
+                    batch: ferroan_scene::BackupBatch::default(),
+                    land: None,
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+        frame.parcel_clean_time(owner, 1, 4242).unwrap();
+        let members = std::collections::BTreeSet::new();
+        let _overlay = frame
+            .arrival_overlay(owner, [128.0, 128.0, 25.0], false, &members)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        // The shutdown answer carries the write the full channel kept.
+        let answer = frame
+            .force_backup()
+            .expect("the frame takes the backup request")
+            .wait()
+            .await
+            .expect("the frame answers the backup");
+        let land = answer
+            .land
+            .expect("the full channel left the write for the answer to carry");
+        assert_eq!(land.parcel.other_clean_time, 4242);
+
+        // The writer starts now: the fillers, then the batch message carrying
+        // the answer's land write, then the finish message it exits on.
+        let live = LiveBackup {
+            tx: frame.backup_sender(),
+            task: ferroan_region::objects::spawn_backup_writer(
+                inbox,
+                ferroan_region::config::ObjectStore {
+                    connection: connection.clone(),
+                    kind: ferroan_scene::ObjectStoreKind::Sqlite,
+                },
+                region,
+                ferroan_scene::DefaultParcel {
+                    id: current.id,
+                    owner: current.owner,
+                    claim_date: current.claim_date,
+                    local_id: current.local_id,
+                },
+            ),
+        };
+        send_backup(&live, answer.batch, Some(land), false)
+            .await
+            .unwrap();
+        send_backup(&live, ferroan_scene::BackupBatch::default(), None, true)
+            .await
+            .unwrap();
+        drop(live.tx);
+        live.task.await.unwrap();
+        drop(frame);
+
+        // The reopened store holds the edit.
+        let map = ferroan_scene::parcels::open_stored_parcels_at(
+            Some(&connection),
+            ferroan_scene::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            owner,
+            1_700_000_000,
+        )
+        .await
+        .unwrap();
+        let stored = map.default_parcel().cloned().unwrap();
+        assert_eq!(
+            stored.other_clean_time, 4242,
+            "the shutdown delivered the edit"
+        );
+        assert_eq!(stored.name, current.name, "the unedited fields stay");
     }
 
     #[tokio::test]

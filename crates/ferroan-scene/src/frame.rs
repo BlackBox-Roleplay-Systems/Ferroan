@@ -1649,9 +1649,11 @@ enum Request {
         policy: crate::persist::BackupPolicy,
         reply: oneshot::Sender<()>,
     },
-    /// `Backup(true)`. The batch is collected here. The region task writes it.
+    /// `Backup(true)`. The batch is collected here, and a pending
+    /// default-parcel write the flush could not send rides along (Q648). The
+    /// region task writes them.
     ForcedBackup {
-        reply: oneshot::Sender<crate::persist::BackupBatch>,
+        reply: oneshot::Sender<crate::persist::ForcedBackupAnswer>,
     },
     /// `RequestMultipleObjects`. The answer follows the queued full updates.
     Objects {
@@ -3253,10 +3255,15 @@ impl TerrainFrame {
         Ok(answer)
     }
 
-    /// `Backup(true)` after circuits have drained. The returned batch is what
-    /// the region task writes. Dirty groups are cleared as C# clears
+    /// `Backup(true)` after circuits have drained. The returned answer is what
+    /// the region task writes: the collected batch, plus the pending
+    /// default-parcel store write when the shutdown flush found the writer's
+    /// channel full (Q648 — the region's blocking sends put it on the channel
+    /// before the finish message). Dirty groups are cleared as C# clears
     /// `HasGroupChanged` before `StoreObject`.
-    pub fn force_backup(&self) -> Result<Pending<crate::persist::BackupBatch>, TerrainError> {
+    pub fn force_backup(
+        &self,
+    ) -> Result<Pending<crate::persist::ForcedBackupAnswer>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ForcedBackup { reply })?;
         Ok(answer)
@@ -6492,10 +6499,13 @@ fn answer(
         }
         Request::ForcedBackup { reply } => {
             scene.backup_stopped = true;
-            // Q648: the pending default-parcel write goes ahead of the batch
-            // the region sends after this answer, so the writer's FIFO applies
-            // the edit before it exits on the finish message.
+            // Q648: the pending default-parcel write goes on the channel when
+            // there is room. A full channel keeps it, and the answer carries
+            // it: the region's blocking sends then put it on the channel ahead
+            // of the finish message — the writer exits on finish and never
+            // sees the frame's pending slot (docs/found/Q648.md).
             scene.flush_pending_land();
+            let land = scene.land_queue.pending.take();
             scene.note_occupancy();
             let mut clock = crate::viewer_cache::utc_ticks;
             let prepared = scene.objects.collect_backup(
@@ -6509,7 +6519,10 @@ fn answer(
                 scene.offer_edit(&[Offer::Full(*id)]);
             }
             scene.objects.commit_backup(&prepared.roots);
-            let _ = reply.send(prepared.batch);
+            let _ = reply.send(crate::persist::ForcedBackupAnswer {
+                batch: prepared.batch,
+                land,
+            });
         }
         Request::Objects { agent, ids, reply } => {
             scene.request_objects(agent, &ids);
@@ -16163,11 +16176,13 @@ impl Scene {
     }
 
     /// Try the pending default-parcel write. A full channel keeps it for the
-    /// next flush — the heartbeat and `ForcedBackup` both flush, and the
-    /// latest edit has already replaced anything older, the row upsert being
-    /// idempotent. A closed channel drops it once with a warning: no writer is
-    /// left to take it, and C#'s synchronous store has no window like this one
-    /// (docs/found/Q648.md records the difference).
+    /// next flush — the heartbeat and `ForcedBackup` both flush, the latest
+    /// edit has already replaced anything older, the row upsert being
+    /// idempotent, and `ForcedBackup` hands back whatever is still pending in
+    /// its answer (Q648) so the region's blocking sends deliver it before the
+    /// finish message. A closed channel drops it once with a warning: no writer
+    /// is left to take it, and C#'s synchronous store has no window like this
+    /// one (docs/found/Q648.md records the difference).
     fn flush_pending_land(&mut self) {
         let Some(land) = self.land_queue.pending.take() else {
             return;
@@ -34157,6 +34172,78 @@ mod tests {
         );
         assert!(scene.land_queue.pending.is_none());
         assert!(take_queued(&mut scene).is_none());
+    }
+
+    /// The shutdown answer carries a write the full channel kept pending
+    /// (Q648): the region's blocking sends then put it on the channel before
+    /// the finish message — the writer exits on finish and never sees the
+    /// frame's pending slot.
+    #[tokio::test]
+    async fn the_shutdown_answer_carries_a_pending_land_write() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        for _ in 0..4 {
+            scene
+                .backup_tx
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: west_owner(),
+                local_id: 1,
+                seconds: 66,
+            },
+            &mut scene,
+        );
+        assert!(
+            scene.land_queue.pending.is_some(),
+            "the full channel kept the write pending"
+        );
+
+        let (reply, answer_rx) = pending();
+        assert!(answer(
+            Request::ForcedBackup { reply },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let answer = answer_rx.wait().await.expect("the frame answers the backup");
+        assert_eq!(
+            answer
+                .land
+                .expect("the answer carries the pending write")
+                .parcel
+                .other_clean_time,
+            66
+        );
+        assert!(
+            scene.land_queue.pending.is_none(),
+            "the answer took the pending write"
+        );
+        assert!(
+            answer.batch.save.is_empty() && answer.batch.delete.is_empty(),
+            "the test scene holds no dirty group"
+        );
+        // The fillers are still the channel's only messages: the flush could
+        // not add the write, and the answer carried it instead.
+        let rx = scene
+            ._backup_hold
+            .as_mut()
+            .expect("the test scene holds the receiver");
+        for _ in 0..4 {
+            rx.try_recv().expect("the four fillers leave");
+        }
+        assert!(rx.try_recv().is_err(), "the land write did not sneak in");
     }
 
     /// A closed channel — the writer is gone, as on a store the backup does

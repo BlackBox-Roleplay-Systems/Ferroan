@@ -91,8 +91,9 @@ async fn run_backup_writer(
     }
     while let Some(queued) = rx.recv().await {
         // Q648: a land write runs before the batch in the same message; an
-        // edit queues it alone, and the shutdown flush puts it ahead of the
-        // finish message the region sends.
+        // edit queues it alone, and at shutdown the region's batch message
+        // carries whatever the frame's flush could not send (the `Backup(true)`
+        // answer's land write), ahead of the finish message this loop exits on.
         let mut result = match queued.land {
             Some(land) => write_land(&store, region, &land).await,
             None => Ok(()),
