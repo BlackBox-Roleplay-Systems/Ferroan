@@ -81,5 +81,7 @@ tools/object-animation-oracle/bin/
 tools/object-animation-oracle/obj/
 tools/world-map-oracle/bin/
 tools/world-map-oracle/obj/
+tools/time-oracle/bin/
+tools/time-oracle/obj/
 tools/sit-oracle/bin/
 tools/sit-oracle/obj/

@@ -100,6 +100,11 @@
 //! bound, refuses an oversize input before dispatch, drives these refusals, and
 //! restricts its own eval case to bounded straight-line arithmetic; `cargo xtask
 //! check` compiles it.
+//! [`ListenManager`] holds the region's listens and delivers
+//! chat to them under the shipped caps (P4.7), and the P4.19c recording is
+//! its pass; [`ListenRouter`] is the region-owned unit the channel-0 object
+//! say path delivers through: the manager and the per-script event queues a
+//! delivered listen posts to, one owner on the script thread.
 //! The memory account runs on that thread. Ordinary evaluation installs the
 //! memory functions, and the mailbox copies a source only after its one slot
 //! is free. The script stats account runs there too:
@@ -133,6 +138,7 @@ mod object;
 mod ossl_gate;
 mod permissions;
 mod routing;
+mod runtime;
 mod scene;
 mod sensors;
 mod sleeps;
@@ -144,6 +150,7 @@ mod throttles;
 mod timers;
 mod tokenize;
 mod touchcollision;
+mod wallclock;
 mod write;
 
 // The `script.replace-chars` refusal counter is process-global, and two
@@ -212,6 +219,13 @@ pub use lane::{
     LaneOutcome, LaneRegistration, LaneStats, SERVICE_CALL_THREADS, SERVICE_CALL_TIMEOUT_MS,
     SERVICE_THREAD_IDLE_MS,
 };
+pub use listens::{
+    CHAT_DIRECT, CHAT_REGION, CHAT_SAY, CHAT_SHOUT, CHAT_WHISPER, Chat,
+    DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND, DEFAULT_MAX_LISTENS_PER_REGION,
+    DEFAULT_MAX_LISTENS_PER_SCRIPT, DEFAULT_SAY_DISTANCE, DEFAULT_SHOUT_DISTANCE,
+    DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_TEXT_BYTES, ListenEvent, ListenLimits,
+    ListenManager, ListenRouter, ListenSink,
+};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use ossl_gate::{
     CallContext, GateFacts, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
@@ -222,8 +236,9 @@ pub use routing::{
     YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
     refuse_yengine_only_if, resolve_engine, yengine_only,
 };
+pub use runtime::SharedRuntime;
 pub use scene::{
-    ListValue, SceneAnswer, SceneArgs, SceneBridge, SceneCall, SceneOwner, SceneValue,
+    ListValue, SceneAnswer, SceneArgs, SceneBridge, SceneCall, SceneOwner, SceneValue, SessionId,
 };
 /// The scene-call function ids (Q432c), generated from the binding markers
 /// by build.rs from the one scan the pure ids and the shim's enums come
@@ -254,5 +269,9 @@ pub use thread::{
 pub use throttles::{EngineThrottleError, EngineThrottles};
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,
+};
+pub use wallclock::{
+    WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text,
+    unix_seconds, wallclock_seconds,
 };
 pub use write::{ArrayData, Encode, ListData, MigrateWriter, write_migrate_arrays};

@@ -38,7 +38,7 @@ use super::*;
 use crate::entity_queue::{ANIMATIONS, FULL_UPDATE_WITH_ANIM};
 use crate::objects::InventoryItem;
 use crate::terse::ViewerUpdate;
-use ferroan_scripting::{ListValue, RegionNote, SceneArgs};
+use ferroan_scripting::{ListValue, RegionNote, SceneArgs, SessionId};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const OBJ_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -527,6 +527,7 @@ fn call(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
 fn text_call(func: i32, owner: SceneOwner, text: &str) -> SceneCall {
     SceneCall {
         func,
+        session: SessionId::Item(Uuid::nil()),
         owner,
         item: None,
         args: SceneArgs {
@@ -743,6 +744,7 @@ fn a_gone_part_answers_the_pins_null_host() {
             &frame,
             SceneCall {
                 func: SCENE_GET_OBJECT_ANIMATION_NAMES,
+                session: SessionId::Item(Uuid::nil()),
                 owner,
                 item: None,
                 args: SceneArgs::default(),
@@ -1181,6 +1183,7 @@ fn the_names_read_answers_the_list_in_order() {
         &frame,
         SceneCall {
             func: SCENE_GET_OBJECT_ANIMATION_NAMES,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(live),
             item: None,
             args: SceneArgs::default(),
