@@ -74,8 +74,50 @@ The defaults cases are what settles the dropping rule: a default
 that field is a `string` holding the zero UUID's text while a `UUID` field at the
 zero UUID is dropped.
 
+The file carries two more arrays beside `members`, both about a map whose member
+is the wrong OSD type for the field it lands in. `DeserializeMembers` reads a
+field by the type the field declares, so such a member is coerced rather than
+skipped, and the coercion is the rule `wire/members.rs` implements.
+
+`mismatch` is one map per class in which every member carries the same OSD type:
+
+| field | meaning |
+| --- | --- |
+| `label` | the class |
+| `variant` | the OSD type every member carries: `OSDString`, `OSDInteger`, `OSDReal` or `OSDBoolean` |
+| `value` | that variant's own `SerializeJsonString` text, which is what the Rust side rebuilds the map from |
+| `after` | what `SerializeMembers` and `SerializeJsonString` write for the instance `DeserializeMembers` left, or `{ok: false, error, message}` where the pin threw |
+
+`coerce` is one row per (declared kind, form a body can carry that field), and
+it is the finer record: which of the five kinds and the one field whose C#
+default is null, and what the field holds afterwards.
+
+| field | meaning |
+| --- | --- |
+| `kind` | `uuid`, `int`, `byte`, `bool`, `string`, or `string, null default` for `UserProfileNotes.Notes` |
+| `field` | the field the row reads, which the test asserts against the kind so a cell cannot be read by a kind that does not carry it |
+| `input` | the OSD type the member carries |
+| `text` | its `SerializeJsonString` text |
+| `bits` | on a Real only, its IEEE-754 bits: `NaN` and the two infinities have no JSON number that round trips to them |
+| `value` | the field afterwards, or `{ok: false, error, message}` where the pin threw |
+
+`coerce_numbers` is the JSON number texts a body can carry where an `int` field
+is expected, and what the pin's reader boxes each into:
+
+| field | meaning |
+| --- | --- |
+| `text` | the number as a body writes it |
+| `type` | the OSD type it becomes — an `OSDInteger` is thirty-two bits wide, so `2147483648` and the values around it are a Long |
+| `osd` | `SerializeJsonString` of that value |
+| `field` | what a fresh `UserClassifiedAdd`'s `CreationDate` holds after the read |
+
+The one text the pin's cast throws on, `9223372036854775808`, is recorded as
+`{ok: false, error, message}`; it is the literal `service.json`'s "number past
+long" step carries, and the capture answers it 500 with no body.
+
 `scalars.json` is `ProfilesOracle.dll scalars` at the same revision: the two
-texts a Real goes out as, and the answer to a UUID text. Every value is a
+texts a Real goes out as, the answer to a UUID text, and what the pin's own JSON
+reader makes of an `id` number. Every value is a
 literal in `ScalarCases.cs`, so the file is that mode's stdout byte for byte and
 carries no clock, no database and no server. `reals` is
 
@@ -97,6 +139,24 @@ and `uuid_text` is
 | `new_uuid` | the same of `new UUID(string)` |
 | `field` | what `OSD.DeserializeMembers` leaves in a fresh `UserClassifiedAdd`'s `ClassifiedId` after reading `input` as a map member |
 
+and `json_id` is the bodies the wire layer's end-to-end test posts, read by the
+pin's own `OSDParser.DeserializeJson` — the call `BaseHttpServer.cs` 1433 makes
+inside a `try` that catches only `LitJson.JsonException`:
+
+| field | meaning |
+| --- | --- |
+| `literal` | the `id` the body sends |
+| `body` | the whole request body, which is what the test posts |
+| `id_type` | the OSD type the reader boxed the `id` as |
+| `as_string` | `OSD.AsString` of that value, which is what `HandleJsonRpcRequests` copies into the reply's `id` |
+| `error` / `message` | where the reader threw, in place of the three above |
+| `json_exception` | whether the throw is a `LitJson.JsonException`, the one type the catch clause names |
+
+`json_exception` is what decides the status, and the record says so rather than
+assuming it: the one body it is false for, `9223372036854775808`, throws
+`System.InvalidCastException`, escapes the catch clause, and answers the 500 with
+no body that `service.json` records for the same literal.
+
 `as_string` and `json` are **not** the same text for the same value. Over the
 thirty-two values the record shows the exponent letter's case (`1e-05` against
 `1E-05`) and what an infinity is (U+221E against `Infinity`) as their only two
@@ -112,4 +172,8 @@ steps that reach a handler and the eighteen handlers themselves are P1.11e.
 `conv.json` is read by `convert.rs`'s tests, and `members.json` and
 `scalars.json` by the wire layer's member and scalar tests, each through
 `include_str!`, so a missing file fails the build rather than skipping the
-check.
+check. `scalars.json`'s `uuid_text` array is read by `convert.rs`'s tests as
+well, so both UUID readers are proved against the record and not only against
+the literals beside their assertions; every array in `members.json` and
+`scalars.json` is read by a test, and one that is not would be a column nobody
+checks.

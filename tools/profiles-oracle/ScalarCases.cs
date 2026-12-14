@@ -17,6 +17,8 @@
 // pin refuses is a refusal in the fixture and not the end of the run.
 
 using System.Globalization;
+using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using OpenMetaverse;
@@ -76,6 +78,11 @@ static class ScalarCases
     {
         "11111111-1111-4111-8111-111111111111",
         "11111111111111111111111111111111",
+        // The simple spelling one digit too many and one too few: `TryParse`
+        // needs exactly thirty-two and the constructor takes the first
+        // thirty-two, so these two decide between the two readers.
+        "111111111111411181111111111111111",
+        "1111111111114111811111111111111",
         "{11111111-1111-4111-8111-111111111111}",
         "urn:uuid:11111111-1111-4111-8111-111111111111",
         "AABBCCDD-EEFF-4111-8111-111111111111",
@@ -88,6 +95,7 @@ static class ScalarCases
         "",
         "not-a-uuid",
         "  11111111-1111-4111-8111-111111111111  ",
+        " 11111111-1111-4111-8111-111111111111",
         "11111111-1111-4111-8111-111111111111 ",
         // The simple spelling with digits that are not the same in every
         // position, which is what decides the byte order rather than only the
@@ -116,11 +124,77 @@ static class ScalarCases
         "11111111-1111-4111-8111-111111111111  ",
     };
 
+    /// The `id` literals the wire layer's end-to-end test sends, and the one
+    /// `fixtures/profiles/service.json` already records: its "number past long"
+    /// step is `9223372036854775808` inside `params`, answered 500 with no body.
+    /// `HandleJsonRpcRequests` (BaseHttpServer.cs 1433-1441) calls
+    /// `OSDParser.DeserializeJson` inside a `try` that catches only
+    /// `LitJson.JsonException`, so that step says the reader's throw there was
+    /// some other type and escaped to the 500. Recording the same question for
+    /// each literal is what decides whether a number past `double`'s range
+    /// reaches the reply as an infinity or never reaches it at all.
+    static readonly string[] IdLiterals =
+    {
+        "2.0",
+        "1e15",
+        "1e16",
+        "1e17",
+        "1e-5",
+        "0.5",
+        "-0.0",
+        "1e400",
+        "9223372036854775808",
+    };
+
     public static int Run()
     {
-        var json = new JsonObject { ["reals"] = RealRows(), ["uuid_text"] = UuidText() };
+        var json = new JsonObject
+        {
+            ["reals"] = RealRows(),
+            ["uuid_text"] = UuidText(),
+            ["json_id"] = JsonId(),
+        };
         Console.WriteLine(json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         return 0;
+    }
+
+    /// What the pin's own reader makes of each body, and whether the throw it
+    /// raises is the one `HandleJsonRpcRequests` catches. A body it reads answers
+    /// 200 with the `id`'s `AsString`; a `LitJson.JsonException` is caught and
+    /// answered `-32604` with the message; any other throw escapes to the 500
+    /// with no body, which is the shape the capture records.
+    static JsonArray JsonId()
+    {
+        var rows = new JsonArray();
+        foreach (string literal in IdLiterals)
+        {
+            string body = "{\"jsonrpc\":\"2.0\",\"id\":" + literal + ",\"method\":\"no_such\"}";
+            var row = new JsonObject { ["literal"] = literal, ["body"] = body };
+            try
+            {
+                using var stream = new MemoryStream(Encoding.UTF8.GetBytes(body));
+                OSDMap map = (OSDMap)OSDParser.DeserializeJson(stream);
+                OSD id = map["id"];
+                row["ok"] = true;
+                row["id_type"] = id.Type.ToString();
+                row["as_string"] = id.AsString();
+            }
+            catch (Exception error)
+            {
+                row["ok"] = false;
+                row["error"] = error.GetType().FullName;
+                row["message"] = error.Message;
+                // The catch clause names `LitJson.JsonException`, so the type is
+                // matched by name up the chain rather than referenced: the
+                // oracle then needs no compile-time dependency on the lexer.
+                bool jsonException = false;
+                for (Type type = error.GetType(); type is not null; type = type.BaseType)
+                    jsonException |= type.FullName == "LitJson.JsonException";
+                row["json_exception"] = jsonException;
+            }
+            rows.Add(row);
+        }
+        return rows;
     }
 
     static JsonArray RealRows()

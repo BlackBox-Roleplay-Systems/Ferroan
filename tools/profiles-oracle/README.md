@@ -48,18 +48,29 @@ height walk reads are the only ones it needs, and the action's
 dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll members
 ```
 
-`members` writes one JSON object. For each class it gives `serialized` (the
-`OSD.SerializeMembers` text), `types` (each key's `OSDType`), `round_trip`
-(the same map deserialized into a fresh instance and serialized again) and
-`same`. It also runs every class at its C# defaults, which is how the
-serializer's dropping of default values is observed.
+`members` writes one JSON object with four arrays. `members` itself gives, for
+each class, `serialized` (the `OSD.SerializeMembers` text), `types` (each key's
+`OSDType`), `round_trip` (the same map deserialized into a fresh instance and
+serialized again) and `same`. It also runs every class at its C# defaults, which
+is how the serializer's dropping of default values is observed.
+
+The other three are about a map whose member is the wrong OSD type for the field
+it lands in, because `OSD.DeserializeMembers` reads a field by the type the field
+declares and coerces rather than skipping: `mismatch` is one map per class in
+which every member carries the same type and records what the instance holds
+afterwards, `coerce` is one row per (declared kind, form a body can carry that
+field) and records the field, and `coerce_numbers` is the JSON number texts a
+body can carry where an `int` field is expected, the OSD type each becomes and
+the field's value after the read. A Real in `coerce` carries its `bits` as well
+as its text, because `NaN` and the two infinities have no JSON number that round
+trips to them.
 
 ```sh
 # The OSD scalar forms the wire layer writes and reads, printed as JSON.
 dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll scalars
 ```
 
-`scalars` writes one JSON object with two arrays and needs no database, no
+`scalars` writes one JSON object with three arrays and needs no database, no
 server and no stdin: every value is a literal in `ScalarCases.cs`, so the run is
 deterministic and [`fixtures/profiles/scalars.json`](../../fixtures/profiles/scalars.json)
 is its stdout byte for byte.
@@ -73,7 +84,7 @@ of the same value) and the two .NET texts the port's own doc comment names,
 beside the OSD ones is what tells a divergence from the OSD writer apart from a
 reading of the wrong target: the two are not the same text.
 
-`uuid_text` gives, for each of the twenty-eight texts, `try_parse`
+`uuid_text` gives, for each of the thirty-one texts, `try_parse`
 (`UUID.TryParse`), `new_uuid` (`new UUID(string)`) and `field` — the
 `ClassifiedId` of a fresh `UserClassifiedAdd` after `OSD.DeserializeMembers` read
 the text as a map member, which is the form a request body carries a UUID field
@@ -81,6 +92,17 @@ in. The thirty-six-character bodies whose hyphens are not at indexes 8, 13, 18
 and 23 are there because they decide between the two readings of the rule, and
 the tab, newline, NUL and space tails because they decide which characters are
 trimmed.
+
+`json_id` gives, for each `id` number a request body can send, what
+`OSDParser.DeserializeJson` — the call `BaseHttpServer.cs` 1433 makes — boxes it
+as and what `OSD.AsString` of that value is, which is the text
+`HandleJsonRpcRequests` copies into the reply's `id`. A body the reader refuses
+is recorded as `{ok: false, error, message}` together with `json_exception`,
+whether the throw is the one type the catch clause names; that flag is what
+decides between the `-32604` a caught throw answers and the 500 with no body an
+escaping one does, and the array carries the literal `service.json`'s "number
+past long" step already records so the mapping is checked against the capture
+rather than assumed.
 
 ```sh
 # One IProfilesData call against a database Tranquillity already migrated.
