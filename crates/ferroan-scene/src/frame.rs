@@ -95,20 +95,21 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
     SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
     SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_PST_WALLCLOCK,
-    SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
-    SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
-    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL,
-    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
-    SCENE_LOADED_CREATION_TIME, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM,
-    SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL,
-    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_SEND_REMOTE_DATA,
-    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
-    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
-    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
-    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_RENDER_MATERIAL,
-    SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
-    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
-    SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
+    SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS,
+    SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GET_SIM_STATS,
+    SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME,
+    SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL,
+    SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL, SCENE_LINK_PARTICLE_SYSTEM,
+    SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME,
+    SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
+    SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
+    SCENE_RESET_TIME, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE,
+    SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
+    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
+    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
+    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT,
+    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION,
+    SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
     CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, NoWorld, OsslGate,
@@ -373,6 +374,37 @@ const EMERGENCY: [f32; 3] = [128.0, 128.0, 128.0];
 /// The region size the minimap scales to. `ferroan-region` refuses any
 /// other size.
 const REGION_SIZE: [u32; 2] = [256, 256];
+/// The six `REGION_FLAG_*` bits `llGetRegionFlags` ORs for the region
+/// settings it holds (`LSL_Constants.cs` 617-625 at Pin10 `7dbaf74dd6`, the
+/// same six `SlConst.cs` 355-360 declares, and the six
+/// `LSLSystemAPI.cs` 1873-1878 names). A region that registered an
+/// `IEstateModule` answers that module's wider word instead
+/// (`EstateManagementModule.cs` 134-191, ported as
+/// [`crate::estate::estate_region_flags`]); Ferroan's region registers none,
+/// so this fold is the rule the binding follows (Q459,
+/// `docs/found/Q459.md`).
+const REGION_FLAG_ALLOW_DAMAGE: i32 = 0x1;
+const REGION_FLAG_SANDBOX: i32 = 0x100;
+const REGION_FLAG_DISABLE_COLLISIONS: i32 = 0x1000;
+const REGION_FLAG_DISABLE_PHYSICS: i32 = 0x4000;
+const REGION_FLAG_BLOCK_FLY: i32 = 0x80_000;
+const REGION_FLAG_RESTRICT_PUSHOBJECT: i32 = 0x40_0000;
+/// The two parcel bits `llScriptDanger` tests (`LSLSystemAPI.cs` 11104-11111
+/// at Pin10 `7dbaf74dd6`). The body tests the literals `0x4` and `0x8`, and
+/// the comment above them names them `PARCEL_FLAG_ALLOW_OTHER_SCRIPTS` and
+/// `PARCEL_FLAG_ALLOW_GROUP_SCRIPTS`. Neither name owns those bits: the
+/// pin's own constant table has no `PARCEL_FLAG_ALLOW_OTHER_SCRIPTS`, gives
+/// `PARCEL_FLAG_ALLOW_SCRIPTS` `0x2` and `PARCEL_FLAG_ALLOW_LANDMARK` `0x8`
+/// (`LSL_Constants.cs` 601-602), and gives `PARCEL_FLAG_ALLOW_GROUP_SCRIPTS`
+/// as `0x2000000` (612) — which is what the `ParcelFlags` enum the land data
+/// carries gives too, `AllowOtherScripts` 2 and `AllowGroupScripts`
+/// 33554432, both read out of the assemblies the oracle built and printed by
+/// `fixtures/script-oracle/region-identity.txt`. The literals are what the
+/// body tests and what the recording pins, so they are what this ports;
+/// TB349 in `docs/TRANQUILLITY_BUGS.md` records the mismatch and the
+/// behaviour a fixed pin would answer.
+const PARCEL_FLAG_ALLOW_OTHER_SCRIPTS: u32 = 0x4;
+const PARCEL_FLAG_ALLOW_GROUP_SCRIPTS: u32 = 0x8;
 /// `TeleportFlags.IsFlying`.
 pub const TELEPORT_IS_FLYING: u32 = 1 << 13;
 
@@ -1673,6 +1705,13 @@ enum Request {
         location: [u32; 2],
         reply: oneshot::Sender<()>,
     },
+    /// `RegionInfo.ExternalHostName`, for `llGetSimulatorHostname` (Q459).
+    /// Installed by the region from its `ExternalHostName` config key before
+    /// logins.
+    SimulatorHostname {
+        hostname: String,
+        reply: oneshot::Sender<()>,
+    },
     /// The pair the last frame posted to the script thread.
     ScriptClock {
         reply: oneshot::Sender<RegionClock>,
@@ -1729,6 +1768,15 @@ enum Request {
     PartScale {
         local_id: u32,
         reply: oneshot::Sender<Option<[f32; 3]>>,
+    },
+    /// The array the region's stats reporter last published, for the
+    /// scene-call replay test (Q459). Test-only: the publish closure writes
+    /// the real one, and a replay installs the recording's own array instead
+    /// of waiting for a beat the harness's inactive scene never publishes.
+    #[cfg(test)]
+    ReportedStats {
+        values: Option<[f32; ferroan_scripting::VIEWER_STAT_IDS.len()]>,
+        reply: oneshot::Sender<()>,
     },
     /// The stored fields of one part Q506's recording compares, for the
     /// scene-call replay test. Test-only.
@@ -2304,6 +2352,12 @@ struct Scene {
     /// estate settings before logins; the parcel element keeps
     /// [`parcel_region`](Self::parcel_region)'s D108 word.
     stats_region_flags: u32,
+    /// `RegionInfo.ExternalHostName`, the host name `llGetSimulatorHostname`
+    /// answers (`LSLSystemAPI.cs` 1882 at Pin10 `7dbaf74dd6`). Installed from
+    /// the region's `ExternalHostName` config key before logins; the empty
+    /// text until then, as the pin answers a scene whose region info carries
+    /// none (Q459).
+    external_hostname: String,
     /// The region's money module (`SampleMoneyModule`), installed from the
     /// resolved `[Economy]` section before logins. The default is the shipped
     /// region: the module registered with the Nini-default prices.
@@ -3064,6 +3118,7 @@ impl TerrainFrame {
             im_region_id: Uuid::nil(),
             im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
             stats_region_flags: 0,
+            external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
             ossl: Arc::clone(&ossl),
@@ -4942,6 +4997,17 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `RegionInfo.ExternalHostName`, the host name `llGetSimulatorHostname`
+    /// answers (Q459). The region installs it from its `ExternalHostName`
+    /// config key beside [`set_region_location`](Self::set_region_location),
+    /// before logins. A fresh frame answers the empty text, as the pin
+    /// answers a scene whose region info carries none.
+    pub fn set_simulator_hostname(&self, hostname: String) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SimulatorHostname { hostname, reply })?;
+        Ok(answer)
+    }
+
     /// The sim FPS and dilation the last frame posted to the script thread.
     pub fn script_clock(&self) -> Result<Pending<RegionClock>, TerrainError> {
         let (reply, answer) = pending();
@@ -5336,6 +5402,21 @@ impl TerrainFrame {
     ) -> Result<Pending<Option<[f32; 3]>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::PartScale { local_id, reply })?;
+        Ok(answer)
+    }
+
+    /// The array the region's stats reporter last published, installed for the
+    /// scene-call replay (Q459's `llGetSimStats`). Tests only: the publish
+    /// closure writes the real array on every beat, and a replay installs the
+    /// recording's own instead of waiting three seconds for a beat the
+    /// harness's inactive scene never publishes.
+    #[cfg(test)]
+    pub(crate) fn set_reported_stats(
+        &self,
+        values: Option<[f32; ferroan_scripting::VIEWER_STAT_IDS.len()]>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ReportedStats { values, reply })?;
         Ok(answer)
     }
 
@@ -6579,6 +6660,10 @@ fn answer(
             scene.script_clock.location = location;
             let _ = reply.send(());
         }
+        Request::SimulatorHostname { hostname, reply } => {
+            scene.external_hostname = hostname;
+            let _ = reply.send(());
+        }
         Request::ScriptClock { reply } => {
             // The read runs as a completion on the script thread, not a wait
             // here (Q432c): the command waits for a drive to end, and a
@@ -6633,6 +6718,11 @@ fn answer(
         Request::PartScale { local_id, reply } => {
             let scale = scene.objects.part_scale(local_id);
             let _ = reply.send(scale);
+        }
+        #[cfg(test)]
+        Request::ReportedStats { values, reply } => {
+            crate::sim_stats::lock(&scene.script_clock.stats).set_last_reported(values);
+            let _ = reply.send(());
         }
         #[cfg(test)]
         Request::PartState { local_id, reply } => {
@@ -8508,12 +8598,11 @@ impl Scene {
     /// child counts, every part, the physical parts, the region words, and
     /// the open root viewers `ForEachRootClient` reaches.
     fn live_stats(&self) -> LiveScene {
-        let (mut root_agents, mut child_agents) = (0_i32, 0_i32);
+        let root_agents = self.root_agent_count();
+        let mut child_agents = 0_i32;
         for avatar in self.presences.values() {
             if avatar.body.is_child() {
                 child_agents = child_agents.saturating_add(1);
-            } else {
-                root_agents = root_agents.saturating_add(1);
             }
         }
         let feeds = self
@@ -12388,6 +12477,13 @@ impl Scene {
             SCENE_GET_MATERIAL_OVERRIDE => self.scene_get_material_override(call),
             SCENE_SET_LINK_RENDER_MATERIAL => self.scene_set_link_render_material(call),
             SCENE_GET_LINK_GLTF_OVERRIDES => self.scene_get_link_gltf_overrides(call),
+            SCENE_GET_REGION_CORNER => self.scene_get_region_corner(call),
+            SCENE_GET_REGION_NAME => self.scene_get_region_name(call),
+            SCENE_SCRIPT_DANGER => self.scene_script_danger(call),
+            SCENE_GET_SIMULATOR_HOSTNAME => self.scene_get_simulator_hostname(call),
+            SCENE_GET_REGION_FLAGS => self.scene_get_region_flags(call),
+            SCENE_GET_REGION_AGENT_COUNT => self.scene_get_region_agent_count(call),
+            SCENE_GET_SIM_STATS => self.scene_get_sim_stats(call),
             SCENE_START_ANIMATION => self.scene_start_animation(call),
             SCENE_STOP_ANIMATION => self.scene_stop_animation(call),
             SCENE_GET_ANIMATION => self.scene_get_animation(call),
@@ -13734,6 +13830,194 @@ impl Scene {
             SceneOwner::Part(uuid) => self.objects.local_id_of_uuid(*uuid),
             SceneOwner::Local(id) => u32::try_from(*id).ok(),
         }
+    }
+
+    // ── The Q459 region identity and flags bindings ───────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 1851, 1854-1861, 1862,
+    // 1867-1881, 1882, 11099-11115 and 16955-16969 at Pin10 `7dbaf74dd6`.
+    // Six of the seven read region state the frame holds and not a part's,
+    // so a script the region did not start on a part is refused by the
+    // bridge's entry before any of them runs; `llScriptDanger` alone reads
+    // the calling part, for its owner and group against the parcel's.
+
+    /// `llGetRegionName` (Q459): `World?.RegionInfo?.RegionName ??
+    /// string.Empty` (`LSLSystemAPI.cs` 1851). The name the region installed
+    /// on the [`RegionInfoModel`](crate::region_info::RegionInfoModel) from
+    /// `Regions.ini`'s section name, and the empty text a region info with
+    /// no name answers.
+    fn scene_get_region_name(&self, _call: &SceneCall) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(
+            self.region_info.sim_name.as_bytes().to_vec(),
+        ))
+    }
+
+    /// `llGetRegionCorner` (Q459): the region's grid position in metres
+    /// (`LSLSystemAPI.cs` 1854-1861) — `RegionLocX * Constants.RegionSize`
+    /// on X, `RegionLocY * Constants.RegionSize` on Y and 0 on Z, with
+    /// `Vector3.Zero` for a scene that has no region info, which is what a
+    /// frame whose location was never installed answers. Both multiplies are
+    /// `uint * uint` in the pin (`Constants.cs` 46), so they wrap at 2^32
+    /// rather than overflowing, and so do these.
+    fn scene_get_region_corner(&self, _call: &SceneCall) -> SceneAnswer {
+        let [x, y] = self.script_clock.location;
+        SceneAnswer::Value(SceneValue::Vector([
+            (x.wrapping_mul(REGION_SIZE[0])) as f32,
+            (y.wrapping_mul(REGION_SIZE[1])) as f32,
+            0.0,
+        ]))
+    }
+
+    /// `llGetRegionAgentCount` (Q459): `World?.GetRootAgentCount() ?? 0`
+    /// (`LSLSystemAPI.cs` 1862), the count `SceneGraph.GetRootAgentCount`
+    /// (`SceneGraph.cs` 862-866) reports and
+    /// [`live_stats`](Self::live_stats) carries as `root_agents`.
+    fn scene_get_region_agent_count(&self, _call: &SceneCall) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Int(self.root_agent_count()))
+    }
+
+    /// `llGetSimulatorHostname` (Q459): `World?.RegionInfo?.ExternalHostName
+    /// ?? string.Empty` (`LSLSystemAPI.cs` 1882), the host name on its own —
+    /// not `ServerURI`, which the pin builds from it (`RegionInfo.cs`
+    /// 197-206, 374-379). The empty text a region that installed none
+    /// answers.
+    fn scene_get_simulator_hostname(&self, _call: &SceneCall) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(self.external_hostname.as_bytes().to_vec()))
+    }
+
+    /// `llGetRegionFlags` (Q459): the six `REGION_FLAG_*` bits the region
+    /// settings hold (`LSLSystemAPI.cs` 1867-1881), ORed in the pin's order
+    /// — AllowDamage, BlockFly, RestrictPushing, DisableCollisions,
+    /// DisablePhysics, Sandbox — and 0 for a region whose settings hold none,
+    /// which is what the pin's fresh `RegionSettings` defaults answer
+    /// (`RegionSettings.cs` 134-218, 370).
+    ///
+    /// The pin answers `IEstateModule.GetRegionFlags()` instead when the
+    /// region registered one (`EstateManagementModule.cs` 134-191, the wider
+    /// word Ferroan ports as [`estate_region_flags`](crate::estate::estate_region_flags)
+    /// and carries for the `SimStats` report). Ferroan's region registers no
+    /// estate module, so this fold is the rule the binding follows; the
+    /// branch and the six bit positions the two words share are recorded in
+    /// `docs/found/Q459.md`.
+    fn scene_get_region_flags(&self, _call: &SceneCall) -> SceneAnswer {
+        let settings = &self.region_info.settings;
+        let mut flags: i32 = 0;
+        if settings.allow_damage {
+            flags |= REGION_FLAG_ALLOW_DAMAGE;
+        }
+        if settings.block_fly {
+            flags |= REGION_FLAG_BLOCK_FLY;
+        }
+        if settings.restrict_pushing {
+            flags |= REGION_FLAG_RESTRICT_PUSHOBJECT;
+        }
+        if settings.disable_collisions {
+            flags |= REGION_FLAG_DISABLE_COLLISIONS;
+        }
+        if settings.disable_physics {
+            flags |= REGION_FLAG_DISABLE_PHYSICS;
+        }
+        if settings.sandbox {
+            flags |= REGION_FLAG_SANDBOX;
+        }
+        SceneAnswer::Value(SceneValue::Int(flags))
+    }
+
+    /// `llScriptDanger` (Q459): the parcel under `pos` and the calling part's
+    /// own owner and group (`LSLSystemAPI.cs` 11099-11115). No parcel answers
+    /// 0, a parcel whose flags carry `PARCEL_FLAG_ALLOW_OTHER_SCRIPTS`
+    /// answers 0, a parcel that allows group scripts answers 0 when its group
+    /// is the part's own non-nil group, a parcel the part's owner owns answers
+    /// 0, and anything else answers 1.
+    ///
+    /// The stored scene holds no removed part, so a call whose part is gone
+    /// or hidden has no host to compare against and answers the refusal. The
+    /// pin's `m_host` there is the detached part object, whose `GroupID` and
+    /// `OwnerID` it still reads (`LSLSystemAPI.cs` 199, 231), so this is a
+    /// Ferroan-only state with no pin counterpart; the recording does not
+    /// reach it (`docs/found/Q459.md`).
+    fn scene_script_danger(&self, call: &SceneCall) -> SceneAnswer {
+        let Some([x, y, _]) = call.args.vectors.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its vector is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llScriptDanger arrived without its position".into());
+        };
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Failed("llScriptDanger has no host part".into());
+        };
+        let Some(part) = self.objects.script_part(local_id) else {
+            return SceneAnswer::Failed("llScriptDanger has no host part".into());
+        };
+        // `World.LandChannel` answers no parcel: the region installed no
+        // parcel map, or the position is outside it. Both are the pin's
+        // `parcel == null` answer.
+        let Some(parcels) = &self.parcels else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        let Some(parcel) = parcels.at_metres(*x, *y) else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        if parcel.flags & PARCEL_FLAG_ALLOW_OTHER_SCRIPTS != 0 {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        }
+        if parcel.flags & PARCEL_FLAG_ALLOW_GROUP_SCRIPTS != 0
+            && parcel.group == part.group_id
+            && part.group_id != Uuid::nil()
+        {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        }
+        if parcel.owner == part.owner_id {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        }
+        SceneAnswer::Value(SceneValue::Int(1))
+    }
+
+    /// `llGetSimStats` (Q459): one code of the array the region's stats
+    /// reporter published at its last beat (`LSLSystemAPI.cs` 16955-16969).
+    /// No reporter, or no beat yet, answers 0 for every code — the pin's
+    /// `lastReportedSimStats` starts at the all-zero `ViewerArraySize`
+    /// entries (`SimStatsReporter.cs` 123) and a region with no reporter
+    /// answers 0 at 16965. A negative code and one at or past the array's
+    /// length answer 0 at 16967, the bound being against the array's own
+    /// length: Ferroan's report carries the forty-one viewer slots, so a code
+    /// at or past 41 answers the out-of-range zero here exactly as it answers
+    /// before the pin's first beat republishes the array at `ArraySize` (48),
+    /// whose extra seven slots are the reporter's internal stats no viewer
+    /// stat reads (`SimStats.cs` 150-160).
+    fn scene_get_sim_stats(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(&stat_type) = call.args.ints.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its code is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llGetSimStats arrived without its code".into());
+        };
+        let values = crate::sim_stats::lock(&self.script_clock.stats).last_reported();
+        let answer = match values {
+            // `None` is the untouched array: every code answers its zero.
+            None => 0.0,
+            Some(_) if stat_type < 0 => 0.0,
+            Some(array) => {
+                let index = stat_type as usize;
+                array.get(index).copied().unwrap_or(0.0)
+            }
+        };
+        SceneAnswer::Value(SceneValue::Float(answer))
+    }
+
+    /// `SceneGraph.GetRootAgentCount` (`SceneGraph.cs` 862-866 at Pin10
+    /// `7dbaf74dd6`): the avatars seated on root prims. [`live_stats`]
+    /// reports the same count beside the child agents and the feeds a report
+    /// needs; `llGetRegionAgentCount` (Q459) reads it alone, so the two share
+    /// this one rule.
+    fn root_agent_count(&self) -> i32 {
+        let mut root_agents = 0_i32;
+        for avatar in self.presences.values() {
+            if !avatar.body.is_child() {
+                root_agents = root_agents.saturating_add(1);
+            }
+        }
+        root_agents
     }
 
     // ── The Q476 animation bindings ───────────────────────────────────────
@@ -17324,6 +17608,7 @@ mod tests {
     mod object_details_replay;
     mod ossl_info_replay;
     mod probes;
+    mod region_identity_replay;
     mod scale_replay;
     mod stored_arrival;
     mod text_replay;
@@ -17387,6 +17672,7 @@ mod tests {
             im_region_id: Uuid::nil(),
             im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
             stats_region_flags: 0,
+            external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
             ossl: bare_gate(),
@@ -32838,6 +33124,7 @@ mod tests {
             im_region_id: Uuid::nil(),
             im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
             stats_region_flags: 0,
+            external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
             ossl: bare_gate(),
