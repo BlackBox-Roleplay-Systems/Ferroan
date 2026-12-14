@@ -11092,10 +11092,11 @@ impl Scene {
         let Some(parcels) = &self.parcels else {
             return HashMap::new();
         };
-        let (selected, live, shadowed) = self.objects.count_inputs();
+        let (selected, live, shadowed, attached) = self.objects.count_inputs();
         let live: Vec<crate::parcels::LivePrim> = live
             .into_iter()
             .map(|prim| crate::parcels::LivePrim {
+                root: prim.root,
                 position: prim.position,
                 owner: prim.owner,
                 group: prim.group,
@@ -11104,8 +11105,45 @@ impl Scene {
                 selected: prim.selected,
             })
             .collect();
-        let posed = self.objects.posed_root_positions();
-        crate::parcels::prim_counts(parcels, &self.groups, &selected, &live, &posed, &shadowed)
+        let posed = self.objects.posed_roots();
+        let sitting = self.sitting_roots();
+        crate::parcels::prim_counts(
+            parcels,
+            &self.groups,
+            &selected,
+            &live,
+            &posed,
+            &shadowed,
+            &sitting,
+            &attached,
+        )
+    }
+
+    /// The roots of the groups a sitting avatar occupies, across the viewer's
+    /// `avatar.seat` and the NPC door's body seat, keyed by root local id. The
+    /// parcel tally counts a group as selected when its `GetSittingAvatarsCount`
+    /// is non-zero (`PrimCountModule.AddObject` 209–210), and that count covers
+    /// every sitter on any part of the group, so a seat on a child part resolves
+    /// to the root here as [`Self::sitters_of_group`] does.
+    fn sitting_roots(&self) -> HashSet<u32> {
+        let mut roots = HashSet::new();
+        for (_, avatar) in self.presences.iter() {
+            if avatar.body.child_agent() {
+                continue;
+            }
+            let part = avatar
+                .seat
+                .as_ref()
+                .map(|seat| seat.part)
+                .or_else(|| avatar.body.sitting_on().map(|sitting| sitting.part));
+            let Some(part) = part else {
+                continue;
+            };
+            if let Some(root) = self.objects.root_of_uuid(part) {
+                roots.insert(root);
+            }
+        }
+        roots
     }
 
     fn emit_parcel(&self, agent: Uuid, element: &[u8]) {
@@ -46501,6 +46539,358 @@ mod tests {
         assert!(
             after.contains("<key>OwnerPrims</key><integer>2</integer>"),
             "{after}"
+        );
+    }
+
+    /// A sitting avatar counts the prim as selected (`AddObject` 209–210:
+    /// `IsSelected || GetSittingAvatarsCount() > 0`). The seat carries an
+    /// explicit sit target with no range limit, so the sit succeeds without a
+    /// proximity check, and the sitter does not remove the prim from the
+    /// owner's tally.
+    #[test]
+    fn a_sitting_avatar_counts_the_prim_as_selected() {
+        let owner = Uuid::from_u128(95);
+        let mut seat = crate::xml::blank_part();
+        seat.uuid = Uuid::from_u128(96);
+        seat.owner_id = owner;
+        seat.group_position = [10.0, 2.0, 30.0];
+        seat.shape.pcode = 9;
+        seat.shape.scale = [1.0, 1.0, 1.0];
+        seat.sit_target_position = [0.0, 0.0, 1.0];
+        seat.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        seat.sit_target_active = true;
+        seat.sit_active_range = 0.0;
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 29)),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seat],
+            }],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([10.0, 2.0, 32.0]));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 8.0,
+                        south: 0.0,
+                        east: 12.0,
+                        north: 4.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>SelectedPrims</key><integer />"),
+            "{before}"
+        );
+        frame
+            .sit_request(owner, Uuid::from_u128(96), [0.0, 0.0, 0.0])
+            .unwrap();
+        wait_frames(&frame, 5);
+        let after = ask();
+        assert!(
+            after.contains("<key>SelectedPrims</key><integer>1</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{after}"
+        );
+    }
+
+    /// An attachment is not counted (`AddObject` 169–170 skips `IsAttachment`).
+    /// The attachment registry is the flag's writer (Q571a); a rezzed prim the
+    /// registry carries leaves the parcel tally until it is cleared.
+    #[test]
+    fn an_attachment_is_not_counted_on_the_parcel_tally() {
+        let owner = Uuid::from_u128(93);
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(
+                owner,
+                1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+            ),
+            vec![],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame
+            .object_add(owner, rez::tests_request(0.5, 0))
+            .unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 128.0,
+                        south: 128.0,
+                        east: 132.0,
+                        north: 132.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{before}"
+        );
+        frame.objects.set_attachment(local_id, 4);
+        let attached = ask();
+        assert!(
+            attached.contains("<key>OwnerPrims</key><integer />"),
+            "{attached}"
+        );
+        frame.objects.clear_attachment(local_id);
+        let cleared = ask();
+        assert!(
+            cleared.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{cleared}"
+        );
+    }
+
+    /// A buy's `SetOwner` moves the prim between the owner and other buckets on
+    /// the parcel it occupies: the parcel owner buys a stranger's for-sale prim,
+    /// and the next parcel properties count it as the owner's. The pin's
+    /// `PrimCountModule` keeps its stale tally here — `SetOwner`
+    /// (SceneObjectGroup.cs 3918–3944) writes no taint — so Ferroan's on-read
+    /// recount is the fresh one (Q656, docs/found).
+    #[test]
+    fn a_buy_moves_the_count_from_others_to_owner() {
+        let owner = Uuid::from_u128(97);
+        let stranger = Uuid::from_u128(98);
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(99);
+        part.name = "stranger's box".to_owned();
+        part.owner_id = stranger;
+        part.group_id = Uuid::nil();
+        part.group_position = [130.0, 130.0, 30.0];
+        part.shape.pcode = 9;
+        part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.owner_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.next_owner_mask = 0;
+        part.everyone_mask = 0;
+        part.group_mask = 0;
+        part.sale_type = crate::buy::SALE_TYPE_ORIGINAL;
+        part.sale_price = 0;
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(
+                owner,
+                1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+            ),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        frame
+            .set_money_config(crate::money::MoneyModuleConfig::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame.set_propagate_permissions(false);
+        frame.set_bypass_permissions(true);
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([130.0, 130.0, 25.0]));
+        frame
+            .arrive(owner, pose_at([130.0, 130.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 6);
+        let root = frame.stored_groups()[0].parts[0].local_id;
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 128.0,
+                        south: 128.0,
+                        east: 132.0,
+                        north: 132.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OtherPrims</key><integer>1</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer />"),
+            "{before}"
+        );
+        frame
+            .object_buy(
+                owner,
+                Uuid::nil(),
+                vec![(root, crate::buy::SALE_TYPE_ORIGINAL, 0)],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert_eq!(
+            frame.objects.parts_of(root).unwrap().0.owner_id,
+            owner,
+            "the transfer moves the owner to the buyer"
+        );
+        let after = ask();
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OtherPrims</key><integer />"),
+            "{after}"
+        );
+    }
+
+    /// A linkset that moves across a boundary: both parcels' counts follow the
+    /// root, where the group counts. The runtime linkset counts once at its root
+    /// with its member count (Q71), so moving the root moves the whole count
+    /// from the parcel it left to the parcel it entered.
+    #[test]
+    fn a_linkset_moved_across_the_boundary_moves_both_counts() {
+        let owner = Uuid::from_u128(91);
+        let flags = 1 | 2 | 8 | (1 << 13) | (1 << 29);
+        let root = link_part(81, owner, [10.0, 2.0, 30.0]);
+        let child = link_part(82, owner, [12.0, 2.0, 30.0]);
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_east_west(owner, flags),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 2.0, 30.0]));
+        let root_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = |west: f32, east: f32| {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west,
+                        south: 0.0,
+                        east,
+                        north: 4.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        frame
+            .object_link(owner, root_id, vec![child_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![root_id, child_id])
+        });
+        let west_before = ask(0.0, 8.0);
+        assert!(
+            west_before.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{west_before}"
+        );
+        let east_before = ask(132.0, 140.0);
+        assert!(
+            east_before.contains("<key>OwnerPrims</key><integer />"),
+            "{east_before}"
+        );
+        let crossed = [140.0, 2.0, 30.0];
+        frame
+            .object_change(owner, vec![prim_edit(root_id, 9, crossed)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(root_id).unwrap().part.group_position == crossed
+        });
+        let west_after = ask(0.0, 8.0);
+        assert!(
+            west_after.contains("<key>OwnerPrims</key><integer />"),
+            "{west_after}"
+        );
+        let east_after = ask(132.0, 140.0);
+        assert!(
+            east_after.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{east_after}"
         );
     }
 

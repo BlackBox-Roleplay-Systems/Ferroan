@@ -53,6 +53,13 @@
 // ConvertLandBitmapToBytes, and OpenMetaverse.StructuredData.LLSDxmlEncode2
 // at Tranquillity c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // libopenmetaverse LLSDxmlEncode.cs uintToByteArray is lines 961–969.
+//
+// The parcel prim count additions follow
+//   Source/OpenSim.Region.CoreModules/World/Land/PrimCountModule.cs
+//   (87–90, 167–217, 279–290 and 445–460) at OpenSim-NGC/OpenSim-Tranquillity
+//   7dbaf74dd6d4c520d31875b7e37a31fade29323a (Pin10); the file is identical at
+//   KanikaBreed/OpenSim-Tranquillity 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+//   (Pin9). No C# source is copied.
 
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
@@ -110,11 +117,19 @@ pub struct PropertiesRequest {
 /// The tally walks the groups admitted at startup and the prims rezzed since.
 /// A stored group is counted even when its root pcode is 9 and `State` is
 /// non-zero: `PrimCountModule` skips `IsAttachment`, and a group restored from
-/// storage never has that flag. `TemporaryOnRez` on the root is skipped.
-/// Owner, group and other follow the land owner and group, and the part count
-/// is the group's length. Selected is that count again when any part is
-/// selected. Sitting avatars are not tracked. Simulator is that land owner's
-/// total on every parcel they own. A parcel with nothing counted stays at zero.
+/// storage never has that flag; the attachment registry is the flag's writer
+/// here (Q571a). A registered attachment is skipped (AddObject 169–170).
+/// `TemporaryOnRez` on the root is skipped (171–172). Owner, group and other
+/// follow the land owner and group (212–217), and the part count is the
+/// group's length (201). Selected is that count again when any part is
+/// selected or a sitting avatar holds the group (209–210;
+/// `GetSittingAvatarsCount` counts every sitter on any part). An admitted
+/// root's current owner and group ride the posed overlay, so a buy's
+/// `SetOwner` moves the count: the pin's module keeps its tally until the
+/// next taint and `SetOwner` never taints it, so the on-read recount is a
+/// documented divergence (Q656). Simulator is that land owner's total on
+/// every parcel they own (203, 388–411). A parcel with nothing counted stays
+/// at zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PrimCounts {
     pub owner: i32,
@@ -231,6 +246,8 @@ const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
 /// One rezzed prim. `PrimCountModule.AddObject` counts it with the stored groups.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LivePrim {
+    /// The root's local id: the key the sitting and attachment sets use.
+    pub root: u32,
     pub position: [f32; 3],
     pub owner: Uuid,
     pub group: Uuid,
@@ -239,17 +256,37 @@ pub(crate) struct LivePrim {
     pub selected: bool,
 }
 
+/// An admitted root the runtime has moved, re-owned or both: what
+/// `AddObject` would see at the posed position and owner. `position` lands
+/// the group on the parcel it now occupies; `owner` and `group` decide the
+/// owner/group/other bucket. `SceneObjectGroup.SetOwner` (3918–3944) writes
+/// no taint and no recount, so Ferroan's on-read tally is the fresh one
+/// (Q656).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PosedRoot {
+    pub position: [f32; 3],
+    pub owner: Uuid,
+    pub group: Uuid,
+}
+
 /// `PrimCountModule.Recount` over admitted groups and prims rezzed since startup.
 /// `shadowed` holds the roots of admitted groups the runtime set has taken
 /// over through a link or a delink; those groups count through the `live`
-/// records instead (Q71).
+/// records instead (Q71). `posed` overlays the position, owner and group an
+/// admitted root carries in the runtime set (Q656). `sitting` holds the roots
+/// a sitting avatar occupies and `attached` the roots the attachment registry
+/// carries (Q571a). AddObject skips an attachment (169–170) and a
+/// `TemporaryOnRez` root (171–172); a group counts into `Selected` when any
+/// part is selected or a sitting avatar holds it (209–210).
 pub(crate) fn prim_counts(
     map: &ParcelMap,
     groups: &[ObjectGroup],
     selected: &HashSet<u32>,
     live: &[LivePrim],
-    posed: &HashMap<u32, [f32; 3]>,
+    posed: &HashMap<u32, PosedRoot>,
     shadowed: &HashSet<u32>,
+    sitting: &HashSet<u32>,
+    attached: &HashSet<u32>,
 ) -> HashMap<Uuid, PrimCounts> {
     let mut counts: HashMap<Uuid, PrimCounts> = HashMap::new();
     let mut simwide: HashMap<Uuid, i32> = HashMap::new();
@@ -264,31 +301,39 @@ pub(crate) fn prim_counts(
         if shadowed.contains(&root.local_id) {
             continue;
         }
+        if attached.contains(&root.local_id) {
+            continue;
+        }
         if root.flags & TEMPORARY_ON_REZ != 0 {
             continue;
         }
-        let group_selected = group
-            .parts
-            .iter()
-            .any(|part| selected.contains(&part.local_id));
+        let group_selected = sitting.contains(&root.local_id)
+            || group
+                .parts
+                .iter()
+                .any(|part| selected.contains(&part.local_id));
+        let overlay = posed.get(&root.local_id);
         add_counted(
             map,
             &mut counts,
             &mut simwide,
             Counted {
-                position: posed
-                    .get(&root.local_id)
-                    .copied()
+                position: overlay
+                    .map(|posed| posed.position)
                     .unwrap_or(root.group_position),
-                owner: root.owner_id,
-                group: root.group_id,
+                owner: overlay
+                    .map(|posed| posed.owner)
+                    .unwrap_or(root.owner_id),
+                group: overlay
+                    .map(|posed| posed.group)
+                    .unwrap_or(root.group_id),
                 parts: i32::try_from(group.parts.len()).unwrap_or(i32::MAX),
                 selected: group_selected,
             },
         );
     }
     for prim in live {
-        if prim.temporary {
+        if prim.temporary || attached.contains(&prim.root) {
             continue;
         }
         add_counted(
@@ -300,7 +345,7 @@ pub(crate) fn prim_counts(
                 owner: prim.owner,
                 group: prim.group,
                 parts: prim.parts,
-                selected: prim.selected,
+                selected: prim.selected || sitting.contains(&prim.root),
             },
         );
     }
@@ -1231,6 +1276,8 @@ mod tests {
             &[],
             &HashMap::new(),
             &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
         );
         let west_id = map.at_metres(1.0, 1.0).unwrap().id;
         let east_id = map.at_metres(5.0, 1.0).unwrap().id;
@@ -1278,6 +1325,7 @@ mod tests {
         selected.insert(5);
         let live = [
             LivePrim {
+                root: 100,
                 position: [20.0, 20.0, 1.0],
                 owner: alice,
                 group: Uuid::nil(),
@@ -1286,6 +1334,7 @@ mod tests {
                 selected: true,
             },
             LivePrim {
+                root: 101,
                 position: [30.0, 30.0, 1.0],
                 owner: alice,
                 group: Uuid::nil(),
@@ -1301,6 +1350,8 @@ mod tests {
             &live,
             &HashMap::new(),
             &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
         );
         let id = map.at_metres(10.0, 10.0).unwrap().id;
         assert_eq!(
@@ -1314,6 +1365,185 @@ mod tests {
                 simulator: 3,
             }
         );
+    }
+
+    #[test]
+    fn a_sitting_avatar_counts_the_group_as_selected() {
+        let alice = uuid::uuid!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        let map = ParcelMap::test_cover(alice, 0);
+        let mut root = crate::xml::blank_part();
+        root.owner_id = alice;
+        root.group_position = [10.0, 10.0, 1.0];
+        root.local_id = 7;
+        let mut child = crate::xml::blank_part();
+        child.local_id = 8;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root, child],
+        }];
+        let live = [LivePrim {
+            root: 9,
+            position: [20.0, 20.0, 1.0],
+            owner: alice,
+            group: Uuid::nil(),
+            parts: 1,
+            temporary: false,
+            selected: false,
+        }];
+        let mut sitting = HashSet::new();
+        sitting.insert(7);
+        sitting.insert(9);
+        let counts = prim_counts(
+            &map,
+            &groups,
+            &HashSet::new(),
+            &live,
+            &HashMap::new(),
+            &HashSet::new(),
+            &sitting,
+            &HashSet::new(),
+        );
+        let id = map.at_metres(10.0, 10.0).unwrap().id;
+        assert_eq!(
+            counts[&id],
+            PrimCounts {
+                owner: 3,
+                group: 0,
+                others: 0,
+                selected: 3,
+                total: 3,
+                simulator: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn an_attachment_is_not_counted() {
+        let alice = uuid::uuid!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        let map = ParcelMap::test_cover(alice, 0);
+        let mut root = crate::xml::blank_part();
+        root.owner_id = alice;
+        root.group_position = [10.0, 10.0, 1.0];
+        root.local_id = 7;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root],
+        }];
+        let live = [LivePrim {
+            root: 9,
+            position: [20.0, 20.0, 1.0],
+            owner: alice,
+            group: Uuid::nil(),
+            parts: 1,
+            temporary: false,
+            selected: false,
+        }];
+        let mut attached = HashSet::new();
+        attached.insert(7);
+        attached.insert(9);
+        let counts = prim_counts(
+            &map,
+            &groups,
+            &HashSet::new(),
+            &live,
+            &HashMap::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &attached,
+        );
+        let id = map.at_metres(10.0, 10.0).unwrap().id;
+        assert_eq!(counts[&id], PrimCounts::default());
+    }
+
+    #[test]
+    fn a_posed_owner_overlay_moves_the_bucket() {
+        let alice = uuid::uuid!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        let bob = uuid::uuid!("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        let map = ParcelMap::test_cover(alice, 0);
+        let mut root = crate::xml::blank_part();
+        root.owner_id = bob;
+        root.group_position = [10.0, 10.0, 1.0];
+        root.local_id = 7;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root],
+        }];
+        let mut posed = HashMap::new();
+        posed.insert(
+            7,
+            PosedRoot {
+                position: [10.0, 10.0, 1.0],
+                owner: alice,
+                group: Uuid::nil(),
+            },
+        );
+        let counts = prim_counts(
+            &map,
+            &groups,
+            &HashSet::new(),
+            &[],
+            &posed,
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+        let id = map.at_metres(10.0, 10.0).unwrap().id;
+        assert_eq!(
+            counts[&id],
+            PrimCounts {
+                owner: 1,
+                group: 0,
+                others: 0,
+                selected: 0,
+                total: 1,
+                simulator: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn a_posed_position_overlay_moves_the_count_across_the_boundary() {
+        let alice = uuid::uuid!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        let map = ParcelMap::test_east_west(alice, 0);
+        let mut root = crate::xml::blank_part();
+        root.owner_id = alice;
+        root.group_position = [10.0, 10.0, 1.0];
+        root.local_id = 7;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root],
+        }];
+        let mut posed = HashMap::new();
+        posed.insert(
+            7,
+            PosedRoot {
+                position: [200.0, 10.0, 1.0],
+                owner: alice,
+                group: Uuid::nil(),
+            },
+        );
+        let counts = prim_counts(
+            &map,
+            &groups,
+            &HashSet::new(),
+            &[],
+            &posed,
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+        let west = map.at_metres(10.0, 10.0).unwrap().id;
+        let east = map.at_metres(200.0, 10.0).unwrap().id;
+        // The posed root left the west parcel and landed on the east one. Both
+        // parcels are alice's, so the simwide total is 1 on either and the
+        // bucket fields, not the simwide, carry the move.
+        assert_eq!(counts[&west].total, 0, "the posed root left the west");
+        assert_eq!(counts[&east].total, 1, "the posed root landed on the east");
+        assert_eq!(counts[&east].owner, 1, "alice owns east, her bucket");
     }
 
     #[test]
