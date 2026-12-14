@@ -3,8 +3,9 @@
 
 // The pinned UserProfiles wire forms: one JSON-RPC sequence against a real
 // BaseHttpServer, one IProfilesData call against a database Tranquillity
-// already migrated, or the OSD member forms of the six model classes. stdout
-// is one JSON object; the connection string stays in the environment.
+// already migrated, the OSD member forms of the six model classes, or the OSD
+// scalar forms the wire layer writes and reads. stdout is one JSON object; the
+// connection string stays in the environment.
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -29,6 +30,19 @@ if (args.Length == 1 && args[0] == "members")
     try
     {
         return MemberCases.Run();
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+}
+
+if (args.Length == 1 && args[0] == "scalars")
+{
+    try
+    {
+        return ScalarCases.Run();
     }
     catch (Exception error)
     {
@@ -115,7 +129,7 @@ if (args.Length == 1 && args[0] == "mysql-fill")
 if (args.Length != 1 || args[0] is not ("get" or "store"))
 {
     Console.Error.WriteLine(
-        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members, or service|service-mysql|service-postgres generate|verify <pin> <port> <fixture>");
+        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars, or service|service-mysql|service-postgres generate|verify <pin> <port> <fixture>");
     return 2;
 }
 
