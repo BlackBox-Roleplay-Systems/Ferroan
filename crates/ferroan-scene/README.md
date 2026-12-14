@@ -43,7 +43,7 @@ row supplies one. `llGetVisualParams` (5048-5066) answers the look's bytes at
 the converted indices and -1 out of range, reading no child state where the
 other two presence reads refuse a child. The recording
 (`fixtures/script-oracle/agentinfo.txt`, two sections — the pin's
-`FriendsModule` registered and not — 31 identical lines) is replayed by
+`FriendsModule` registered and not — 32 identical lines) is replayed by
 `frame/tests/agent_info_replay.rs` through the region-start entry: the replay
 seats the fifteen presences and the two prims, drives the flag cases through
 Ferroan's own paths — the state byte and control flags on an agent update, the

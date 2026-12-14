@@ -95,6 +95,19 @@
 // docs/found/Q483.md, not reproduced: Ferroan's list answer carries no byte
 // kind.
 //
+// `visual_index_casts` walks the index list through every member kind a
+// literal can carry: text through `Encoding.CastToInt`'s hex, decimal,
+// no-match, empty and overflow shapes, floats through
+// `LslConvert.FloatToInteger`'s fraction-drop and `int.MinValue` arms, and a
+// vector through GetLSLIntegerItem's 0 fall-through. The pin's compiler
+// takes no nested-list literal — "A list can not contain another list"
+// (`Compiler/TypesVisitor.cs` 853, measured on this run) — so the
+// fall-through's nested-list arm stays code-parity, and the one text shape
+// the pin cannot record is a hex run with a leading space (" 0x1"), whose
+// `Substring(2)` cuts into the `x` and throws the `FormatException` its
+// `OverflowException`-only catch does not take; docs/found/Q483.md records
+// that divergence, and Ferroan answers the digits its own scan matched.
+//
 // The list order is the scene graph's: GetScenePresences hands back the
 // presence dictionary's values in insertion order (SceneGraph.cs 963-977), and
 // the tool adds its presences in ascending agent id, so the recording's order
@@ -263,6 +276,7 @@ internal static partial class Program
         ("visual_standing", "dumpS(llGetVisualParams(\"" + Stand + "\", [0, 1, 2, 3, 9, 255]))"),
         ("visual_absent", "dumpS(llGetVisualParams(\"" + Absent + "\", [0]))"),
         ("visual_unparsable", "dumpS(llGetVisualParams(\"not a key\", [0]))"),
+        ("visual_index_casts", "dumpS(llGetVisualParams(\"" + Stand + "\", [\"2\", \"+3\", \"0x0\", \"0X2\", \"0x\", \"-3\", \"abc\", \"\", \"99999999999\", 1.5, -0.5, 2147483648.0, <1, 2, 3>]))"),
         ("friend", "(string)llIsFriend(\"" + Friend + "\")"),
         ("friend_nx", "(string)llIsFriend(\"" + Stranger + "\")"),
         ("friend_zero", "(string)llIsFriend(\"00000000-0000-0000-0000-000000000000\")"),

@@ -69,6 +69,7 @@ default
         llSay(0, "visual_standing " + dumpS(llGetVisualParams("00000000-0000-0000-0000-000004830001", [0, 1, 2, 3, 9, 255])));
         llSay(0, "visual_absent " + dumpS(llGetVisualParams("00000000-0000-0000-0000-00000483000c", [0])));
         llSay(0, "visual_unparsable " + dumpS(llGetVisualParams("not a key", [0])));
+        llSay(0, "visual_index_casts " + dumpS(llGetVisualParams("00000000-0000-0000-0000-000004830001", ["2", "+3", "0x0", "0X2", "0x", "-3", "abc", "", "99999999999", 1.5, -0.5, 2147483648.0, <1, 2, 3>])));
         llSay(0, "friend " + (string)llIsFriend("00000000-0000-0000-0000-00000483000a"));
         llSay(0, "friend_nx " + (string)llIsFriend("00000000-0000-0000-0000-00000483000b"));
         llSay(0, "friend_zero " + (string)llIsFriend("00000000-0000-0000-0000-000000000000"));

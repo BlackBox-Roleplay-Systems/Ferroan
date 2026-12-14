@@ -9,7 +9,7 @@
 //! frame owns the scene state, and the script thread blocks for the answer
 //! while this frame thread answers its own request loop).
 //!
-//! The recording holds two sections and they are the same 31 lines: the first
+//! The recording holds two sections and they are the same 32 lines: the first
 //! runs on a scene with the pin's `FriendsModule` registered and the second on
 //! one without it, and `llIsFriend` answers 0 on both because the registered
 //! module reads a friends cache the harness never primes (`LSLSystemAPI.cs`
@@ -649,7 +649,7 @@ fn assert_says(what: &str, cases: &[(String, String)], got: &[HostSay], recorded
     }
 }
 
-/// The recording's 31 cases against the frame, in both of its sections. One
+/// The recording's 32 cases against the frame, in both of its sections. One
 /// replay answers both, because Ferroan holds no friends module for either
 /// section to turn on; the parse above says so when the pin's two sections ever
 /// stop agreeing.
