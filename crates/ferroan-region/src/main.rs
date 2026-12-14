@@ -3948,9 +3948,12 @@ mod tests {
     /// and its `terrain_start_heights` and `terrain_height_ranges` as eight
     /// values of 10 and 60, which is what `RegionSettings.cs` 286-340 declares.
     /// `ferroan-scene`'s own test reads those eight and the four details off the
-    /// wire; this one adds the `pbr` half, which has no capture behind it because
-    /// the pin's `TerrainPBR1` to `_4` start at `UUID.Zero` (257-282) and only
-    /// `Scene`'s texture fill puts the defaults there.
+    /// wire. This one adds the `pbr` half, which has no capture behind it: the
+    /// pin's `TerrainPBR1` to `_4` start at `UUID.Zero` (257-282) and the fill
+    /// at `Scene.cs` 923-931 puts the classics in their place, measured by
+    /// `regionstore_empty_pbr_matches_the_csharp_scene_save` against
+    /// `fixtures/regionstore/settings.json`. So the `pbr` assertion below is the
+    /// consistency claim and nothing more; the value behind it is measured there.
     #[test]
     fn the_default_and_the_login_config_start_from_one_region() {
         let default = ferroan_scene::TerrainSettings::default();

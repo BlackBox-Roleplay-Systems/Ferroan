@@ -104,9 +104,20 @@ pub struct TerrainSettings {
 
 impl Default for TerrainSettings {
     /// A region whose store gave nothing: the four default terrain textures on
-    /// both sets and the fresh elevation pair, which is what
-    /// `HandshakeConfig::for_region` (`ferroan-client`) and a fresh
-    /// `RegionSettings` after `Scene`'s texture fill both start from.
+    /// both sets and the fresh elevation pair.
+    ///
+    /// Neither set is a Ferroan choice. A nil `TerrainTexture` takes
+    /// `DEFAULT_TERRAIN_TEXTURE_n` through its setter (`RegionSettings.cs` 230,
+    /// 238, 246, 254; the constants at 109-112), and a row whose four
+    /// `TerrainPBR` are all nil takes the classics in their place (`Scene.cs`
+    /// 923-931) — the fill `crate::settings` applies on load, measured by
+    /// `regionstore_empty_pbr_matches_the_csharp_scene_save` against
+    /// `fixtures/regionstore/settings.json`. The elevations are
+    /// `RegionSettings.cs` 286-340, and the test below reads the eight and the
+    /// four detail ids off the capture. `HandshakeConfig::for_region`
+    /// (`ferroan-client`) is the same region written by the other builder, and
+    /// `ferroan-region`'s `the_default_and_the_login_config_start_from_one_region`
+    /// asserts the two agree.
     fn default() -> Self {
         let textures = DEFAULT_TEXTURES.map(Uuid::from_u128);
         Self {
@@ -270,9 +281,11 @@ mod tests {
     /// nothing starts from this default, so none of it is a Ferroan choice, and
     /// reading the values off the capture rather than off `Default`'s own
     /// literals is what makes each assertion below able to fail. The `pbr` half
-    /// has no capture to read — the pin's `TerrainPBR1` to `_4` start at
-    /// `UUID.Zero` (257-282) and only `Scene`'s texture fill puts the defaults
-    /// there — so `ferroan-region`'s cross-crate test pins it against
+    /// has no capture to read: the pin's `TerrainPBR1` to `_4` start at
+    /// `UUID.Zero` (257-282) and only the fill at `Scene.cs` 923-931 puts the
+    /// classics in their place, which `crate::settings` measures in
+    /// `regionstore_empty_pbr_matches_the_csharp_scene_save`. So this test does
+    /// not assert it, and `ferroan-region`'s cross-crate test pins it against
     /// `HandshakeConfig::for_region`, the other place the pair is written.
     #[test]
     fn the_default_is_the_fresh_region_the_handshake_starts_from() {
