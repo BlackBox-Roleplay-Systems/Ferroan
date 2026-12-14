@@ -36,6 +36,13 @@
 //! sender is then a fact about targeting and not about handlers, and a
 //! delivery that posted to every prim, or to none, or to the wrong one, would
 //! match neither test.
+//!
+//! Another such rule is the walk's type filter: the pin posts only to a row
+//! whose type is `AssetType.LSLText` or `10` (`PhloxEngine.cs` 2042), and the
+//! recording's prims hold scripts only, so a test holds one script beside one
+//! captured notecard row — `InvType` 7, the type the captured C# inventory
+//! names "note" (`fixtures/take/cases.json`) — and requires the reply to
+//! count the script alone.
 
 use super::*;
 use ferroan_scripting::{LinkMessagePost, POST_LINK_TEXT_BYTES, RanEvent, RegionNote};
@@ -1080,6 +1087,101 @@ fn every_script_of_the_targeted_prim_takes_the_message() {
         "the two scripts did not each take the message, in the stored order"
     );
     assert_eq!(ran, 2, "both scripts did not run their handler");
+}
+
+/// A row of the targeted prim that is not an LSL script takes nothing.
+///
+/// Every part the replay builds holds running LSL items only — `link_part`
+/// types every row it pushes — so a walk that offered every inventory row
+/// would match this file's tests and the recording alike, and the filter
+/// that keeps the prim's non-script rows out would be untested. The pin's
+/// walk posts only to a row whose type is `AssetType.LSLText` or `10`
+/// (`PhloxEngine.cs` 2042 at Pin10 `7dbaf74dd6`), and the captured C#
+/// inventory names its notecard rows `InvType` 7 (`fixtures/take/cases.json`,
+/// the row named "note"), so this part holds the prim's first script beside
+/// one such row: the reply counts the script alone, the script takes the
+/// message, and nothing else of the prim ran.
+const LINK_ITEM_NOTECARD: u128 = 0x2430_0023;
+
+#[test]
+fn a_non_lsl_row_of_the_targeted_prim_takes_nothing() {
+    let recording = link_recording();
+    let part = Uuid::from_u128(LINK_PART_BOTH);
+    let mut mixed = link_part(part, 1, &[LINK_ITEM_BOTH_FIRST]);
+    let mut note = crate::xml::blank_item(1);
+    note.item_id = Uuid::from_u128(LINK_ITEM_NOTECARD);
+    note.inv_type = 7; // the captured inventory's notecard type, not 10
+    note.running = false;
+    mixed.items.push(note);
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![mixed],
+        }]),
+        None,
+    )
+    .unwrap();
+
+    let (tx, rx) = mpsc::channel();
+    match start_link_script_shared(&frame, part, LINK_ITEM_BOTH_FIRST, BOTH_FIRST, tx.clone()) {
+        RegionScriptOutcome::Started {
+            ran_state_entry,
+            finished,
+            ..
+        } => {
+            assert!(ran_state_entry, "the script ran no state_entry");
+            assert!(finished, "the script's region start did not finish");
+        }
+        other => panic!("the script did not start: {other:?}"),
+    }
+    drop(tx);
+
+    let offered = frame
+        .post_link_message(part, recording.args("target").post())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert_eq!(
+        offered, 1,
+        "the walk offered the message to the prim's notecard row too"
+    );
+
+    let thread = link_thread(&frame);
+    let report = thread.set_region_clock(Some(1_000)).unwrap();
+    assert!(!report.capped, "the drain hit a cap");
+
+    let mut says: Vec<Vec<u8>> = Vec::new();
+    let mut ran = 0;
+    loop {
+        match rx.recv_timeout(LINK_QUIET) {
+            Ok(RegionNote::Says(sunk)) => {
+                for say in &sunk {
+                    assert_eq!(say.channel, 0, "a script said off channel 0");
+                    says.push(say.message.clone());
+                }
+            }
+            Ok(RegionNote::Ran(events)) => {
+                ran += events
+                    .iter()
+                    .filter(|event| **event == RanEvent::LinkMessage)
+                    .count();
+            }
+            Ok(RegionNote::Fault(text)) => panic!("a script faulted: {text}"),
+            Ok(RegionNote::Killed { message }) => panic!("a script was killed: {message}"),
+            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    assert_eq!(
+        says,
+        vec![
+            "first entry".as_bytes().to_vec(),
+            "first got 42 hello".as_bytes().to_vec(),
+        ],
+        "the script did not take the message alone"
+    );
+    assert_eq!(ran, 1, "the notecard's phantom post ran a handler");
 }
 
 /// A part id no stored group holds. The replay's own prims and items take
