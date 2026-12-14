@@ -1418,7 +1418,7 @@ fn every_write_that_reaches_the_granter_fans_out_to_every_open_viewer() {
             .pose
             .rotation,
         product,
-        "the relative write did not multiply sp.Rotation * rot"
+        "the relative write did not store the compose of the stored rotation and its argument"
     );
     drain("relative");
 }
