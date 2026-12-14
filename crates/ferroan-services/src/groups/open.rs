@@ -44,10 +44,10 @@
 use ferroan_config::Config;
 use ferroan_db::{Backend, Pool};
 
+use super::backend::GroupsStoreBackend;
 use super::http::GroupsHttp;
 use super::model::DEFAULT_REALM;
 use super::service::{GroupsError, GroupsService};
-use super::store::GroupsStore;
 use crate::connector;
 use crate::griduser::{GridUserStore, StoreError as GridUserStoreError};
 
@@ -102,7 +102,7 @@ impl GroupsHttp {
         let backend = groups_backend(&provider)?;
         let realm = setting(config, SECTION, "Realm", DEFAULT_REALM);
         let pool = Pool::open(backend, &connection, &["os_groups_Store"]).await?;
-        let store = GroupsStore::new(pool, &realm)?;
+        let store = GroupsStoreBackend::open(pool, &realm)?;
 
         let user_backend = griduser_backend(&user_provider)?;
         let user_realm = setting(config, "GridUserService", "Realm", USER_REALM);
@@ -291,17 +291,21 @@ fn setting(config: &Config, section: &str, key: &str, default: &str) -> String {
     }
 }
 
-/// The service reads over the concrete SQLite `GroupsStore`, so this maps
-/// SQLite only. `PgGroupsStore` (Q33c, P1.10c) exists with its own oracle
-/// and cross-read, but mounting it needs a store abstraction; the MySQL
-/// store is P1.10b. `GroupsStore::new` refuses another backend.
+/// The provider names the plugin class, and the three stores are the ports of
+/// the pin's three `IGroupsData` plugins: this maps each name to the engine
+/// its store opens, and an unknown provider is a configuration mistake that
+/// names what the service opens, as `griduser_backend` does. The mapping is
+/// the name only — each store's own `new` refuses a pool of another engine.
 fn groups_backend(provider: &str) -> Result<Backend, GroupsOpenError> {
     if provider.contains("SQLite") {
         Ok(Backend::Sqlite)
+    } else if provider.contains("MySQL") {
+        Ok(Backend::Mysql)
+    } else if provider.contains("PGSQL") || provider.contains("Postgres") {
+        Ok(Backend::Postgres)
     } else {
         Err(GroupsOpenError::Config(
-            "this groups service opens a SQLite store; MySQL is P1.10b and PostgreSQL needs a store abstraction"
-                .to_string(),
+            "this groups service opens SQLite, MySQL and PostgreSQL stores".to_string(),
         ))
     }
 }
@@ -731,12 +735,20 @@ mod tests {
     }
 
     #[test]
-    fn a_backend_the_groups_store_refuses_is_named() {
-        assert!(groups_backend("OpenSim.Data.MySQL.dll").is_err());
+    fn the_three_provider_names_map_to_their_engines() {
         assert_eq!(
             groups_backend("OpenSim.Data.SQLite.dll").ok(),
             Some(Backend::Sqlite)
         );
+        assert_eq!(
+            groups_backend("OpenSim.Data.MySQL.dll").ok(),
+            Some(Backend::Mysql)
+        );
+        assert_eq!(
+            groups_backend("OpenSim.Data.PGSQL.dll").ok(),
+            Some(Backend::Postgres)
+        );
+        assert!(groups_backend("OpenSim.Data.InMemory.dll").is_err());
         assert!(griduser_backend("OpenSim.Data.PGSQL.dll").is_ok());
         assert!(griduser_backend("OpenSim.Data.InMemory.dll").is_err());
     }

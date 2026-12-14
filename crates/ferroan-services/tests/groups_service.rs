@@ -35,9 +35,9 @@ use ferroan_db::{Backend, Pool};
 use ferroan_services::griduser::{GridUser, GridUserStore};
 use ferroan_services::groups::{
     BanData, ChangeNotifier, GATHER, GroupData, GroupsCache, GroupsChangeNotifier,
-    GroupsChangedHandler, GroupsHttp, GroupsService, GroupsStore, KEY_HEADER, MembershipData,
-    NoticeData, PATH, Poster, PrincipalData, RoleData, RoleMembershipData, ServerLister, agents_of,
-    groups_of, register_cache,
+    GroupsChangedHandler, GroupsHttp, GroupsService, GroupsStore, GroupsStoreBackend, KEY_HEADER,
+    MembershipData, NoticeData, PATH, Poster, PrincipalData, RoleData, RoleMembershipData,
+    ServerLister, agents_of, groups_of, register_cache,
 };
 use serde_json::Value;
 use sqlx::Row;
@@ -2411,7 +2411,7 @@ async fn change_notices_groups_steps_match_pin10() {
     )
     .await
     .expect("groups pool");
-    let store = GroupsStore::new(pool, "os_groups").expect("groups store");
+    let store = GroupsStoreBackend::open(pool, "os_groups").expect("groups store");
     let user_pool = Pool::open(
         Backend::Sqlite,
         &connection(&sealed.user_db),
@@ -2897,7 +2897,10 @@ async fn change_notices_wire_matches_pin10() {
     // after the capture the stub sent; wait the outcome out, bounded.
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline
-        && outcomes.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        && outcomes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
