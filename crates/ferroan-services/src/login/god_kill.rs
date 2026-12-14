@@ -364,10 +364,22 @@ fn read_reply(bytes: &[u8]) -> Outcome {
     Outcome::NoAnswer
 }
 
+/// The transport's own text, with its line breaks flattened and its length
+/// capped at 500 bytes — the cap `ferroan_http::error::scrub` applies, which
+/// is `pub(crate)` there and so cannot be named from here.
+///
+/// The cut is on a character boundary. The text is a `reqwest` error's own
+/// and the URL it is asked to drop was the region's `ServerURI`, a database
+/// row, so a non-ASCII host reaches it; `String::truncate` panics when the
+/// offset is not on a boundary, and a panic on the god-kill path would take
+/// the login with it for a log line.
 fn failed(text: &str) -> Outcome {
-    let mut scrubbed = text.replace(['\n', '\r'], " ");
-    scrubbed.truncate(500);
-    Outcome::Failed(scrubbed)
+    let scrubbed = text.replace(['\n', '\r'], " ");
+    let mut end = scrubbed.len().min(500);
+    while end > 0 && !scrubbed.is_char_boundary(end) {
+        end -= 1;
+    }
+    Outcome::Failed(scrubbed[..end].to_string())
 }
 
 /// `Convert.ToBase64String(new byte[] { value }, Base64FormattingOptions.None)`
@@ -543,6 +555,34 @@ mod tests {
         .unwrap();
         assert_eq!(unkeyed.matches("<member><name>").count(), 17);
         assert!(!unkeyed.contains("message_key"));
+    }
+
+    #[test]
+    fn a_failure_text_is_capped_on_a_character_boundary() {
+        // Three-byte characters: 500 bytes is not on a boundary here, because
+        // the characters fall at every third byte, and `truncate` would panic
+        // at that offset.
+        let long = "世".repeat(400);
+        assert_eq!(long.len(), 1200);
+        let Outcome::Failed(text) = failed(&long) else {
+            panic!("a failure text answers Failed");
+        };
+        // 166 whole characters are 498 bytes; the 167th would end at 501.
+        assert_eq!(
+            text.len(),
+            498,
+            "the cap is not the byte count it should be"
+        );
+        assert!(text.is_char_boundary(text.len()));
+        assert_eq!(text.chars().count(), 166, "a partial character was kept");
+
+        // Line breaks are flattened first, so the cap is over the text the
+        // operator reads and not over the one the transport wrote.
+        let Outcome::Failed(broken) = failed(&"a\r\nb".repeat(400)) else {
+            panic!("a failure text answers Failed");
+        };
+        assert!(!broken.contains('\n') && !broken.contains('\r'));
+        assert!(broken.len() <= 500);
     }
 
     #[test]

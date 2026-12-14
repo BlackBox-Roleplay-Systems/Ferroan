@@ -1089,16 +1089,46 @@ async fn the_console_commands_match_the_recording() {
         index += 1;
         if argv.first().is_some_and(|part| *part == "state") {
             // The oracle's own dump of the service's state, not a command.
-            assert_eq!(
-                service.welcome_message(),
-                "typed\nstored",
-                "{id}: 1219–1222 prints what was typed and then replaces it"
-            );
-            assert_eq!(
-                service.welcome_message().chars().count(),
-                12,
-                "{id}: the stored message is not the length the recording names"
-            );
+            // Every value it names is read out of the recording rather than
+            // hardcoded, and `min_login_level` is the field the admission's
+            // level rule (450) reads and the two commands above changed, so a
+            // console write nothing can observe is a red line here.
+            let mut state: Vec<(String, String)> = Vec::new();
+            while index < console.len() && !console[index].starts_with("--- ") {
+                let (key, value) = console[index].split_once('=').unwrap_or_else(|| {
+                    panic!("{id}: the state line {:?} carries no key", console[index])
+                });
+                state.push((key.to_string(), value.to_string()));
+                index += 1;
+            }
+            assert!(!state.is_empty(), "{id}: the recording dumped no state");
+            for (key, value) in &state {
+                let number = |what: &str| {
+                    value
+                        .parse::<i64>()
+                        .unwrap_or_else(|error| panic!("{id}: {what} is not a number: {error}"))
+                };
+                match key.as_str() {
+                    "welcome" => assert_eq!(
+                        service.welcome_message(),
+                        *value,
+                        "{id}: 1219–1222 prints what was typed and then replaces it"
+                    ),
+                    "welcome_length" => assert_eq!(
+                        service.welcome_message().chars().count() as i64,
+                        number("welcome_length"),
+                        "{id}: the stored message is not the length the recording names"
+                    ),
+                    "min_login_level" => assert_eq!(
+                        service.min_login_level() as i64,
+                        number("min_login_level"),
+                        "{id}: the level the commands left is not the one the recording reads"
+                    ),
+                    other => {
+                        panic!("{id}: the recording dumps {other}, which Ferroan does not expose")
+                    }
+                }
+            }
             break;
         }
         let outcome = service.command(&argv);

@@ -769,6 +769,21 @@ impl LLLoginService {
             .unwrap_or_else(|error| error.into_inner().clone())
     }
 
+    /// `m_MinLoginLevel` (123), which `login level` (1204–1209) and
+    /// `login reset` (1210–1213) change and the admission's level rule (450)
+    /// reads.
+    ///
+    /// A getter beside [`Self::welcome_message`] because the recording's state
+    /// dump names it: a write nothing can read is a write nothing can check,
+    /// and `console-commands` drives `login level`, `login reset` and the
+    /// admission's own read of the same field through it.
+    pub fn min_login_level(&self) -> i32 {
+        self.min_login_level
+            .lock()
+            .map(|level| *level)
+            .unwrap_or_else(|error| *error.into_inner())
+    }
+
     /// `m_MaxAgentGroups` (198–201), for the reply's `max_agent_groups`.
     pub fn max_agent_groups(&self) -> i32 {
         self.startup.max_agent_groups
