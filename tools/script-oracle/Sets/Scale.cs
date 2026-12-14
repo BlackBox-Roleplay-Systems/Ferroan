@@ -12,9 +12,12 @@
 //   the [0.01, 64] the function applies per axis (LSLSystemAPI.cs
 //   2045-2047), then the scene's nonphysical resize limits 0.001/256
 //   (SceneObjectPart.cs Resize, Scene.cs 206/211) — below, above, at the
-//   bounds, with a NaN axis (which rides both clamps to 256: .NET's
-//   Math.Min/Max answer NaN and Util.cs 644-653's CompareTo passes it to
-//   the maximum) and with an infinite one. The Q498 cases then read the two
+//   bounds, with a NaN axis (which rides both clamps to 256: .NET 10's
+//   Math.Min/Max answer NaN — the oracle's runtime propagates it — and
+//   OpenMetaverse's Utils.Clamp, the class Resize resolves to, tests
+//   value < max first, so the maximum answers; the generic Util.Clamp<T>
+//   at Util.cs 644-653 is a different class Resize never calls) and with
+//   an infinite one. The Q498 cases then read the two
 //   factor folds, set the scale to two values whose quotients make the
 //   five-place rounding observable (64/0.75f and 1/(1.9f/0.01f)), and walk
 //   llScaleByFactor: a factor at or below zero, one crossing 64, one the

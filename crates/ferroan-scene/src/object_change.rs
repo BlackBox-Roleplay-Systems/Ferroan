@@ -663,7 +663,11 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-/// `Utils.Clamp`. The upper bound is tested first, so a NaN returns `max`.
+/// OpenMetaverse's `Utils.Clamp` (`OpenMetaverse.Types/Utils.cs` 87-90 at
+/// libopenmetaverse `a3596616c` — the class `SceneObjectPart.Resize`'s
+/// `using OpenMetaverse;` resolves to; the generic `Util.Clamp<T>` at
+/// `OpenSim.Framework/Util.cs` 644-653 is a different class `Resize` never
+/// calls). The upper bound is tested first, so a NaN returns `max`.
 fn utils_clamp(value: f32, min: f32, max: f32) -> f32 {
     if value < max { value.max(min) } else { max }
 }
@@ -966,8 +970,10 @@ mod tests {
     fn scale_by_factor_rides_a_nan_factor_to_the_clamp_limit() {
         // The pin's NaN hole (2053 and 2062-2063): `factor <= 0f` and both bound
         // comparisons are false against a NaN, so the factor passes every
-        // test, `Resize` clamps the NaN product to the limit (Util.cs
-        // 644-653 passes NaN to the maximum) and the child's offset goes NaN
+        // test, `Resize` clamps the NaN product to the limit (OpenMetaverse's
+        // `Utils.Clamp`, `OpenMetaverse.Types/Utils.cs` 87-90 at libopenmetaverse
+        // `a3596616c`, tests `value < max` first — false for a NaN — so the
+        // maximum answers) and the child's offset goes NaN
         // with the multiplication. The recording carries it: every section
         // runs the same case list, the NaN factor is its last case, and the
         // linkset section's final child-offset line is the three NaNs this
