@@ -1157,6 +1157,114 @@ mod tests {
         assert_eq!(event.message, "w");
     }
 
+    /// Q364: the viewer-side range filter, the `TrySendChatMessage` cap the
+    /// spoken type carries (whisper 10 m, shout 100 m). A viewer just inside
+    /// the range and a viewer exactly at it are sent to — the pin's strict `<`
+    /// leaves the exact range in — and a viewer just outside is not. The say
+    /// capture (`default.txt`) only pins the channel-0 say's far viewer; this
+    /// pins the whisper and shout caps on the typed object path, where a wrong
+    /// or absent cap would otherwise pass.
+    #[tokio::test]
+    async fn the_viewer_hears_a_typed_chat_up_to_its_range_and_not_beyond() {
+        let source = Uuid::from_u128(0x1111);
+        let owner = Uuid::from_u128(0x2222);
+        let prim_at = [0.0, 0.0, 0.0];
+        // The whisper range (10 m): inside 9, exactly at 10, outside 11.
+        let w_in = Uuid::from_u128(0x9001);
+        let w_edge = Uuid::from_u128(0x9002);
+        let w_out = Uuid::from_u128(0x9003);
+        // The shout range (100 m): inside 99, exactly at 100, outside 101.
+        let s_in = Uuid::from_u128(0x9004);
+        let s_edge = Uuid::from_u128(0x9005);
+        let s_out = Uuid::from_u128(0x9006);
+        let hub = RegionChat::new();
+        let mut w_in_seat = hub.seat(w_in, "w_in".to_owned());
+        let mut w_edge_seat = hub.seat(w_edge, "w_edge".to_owned());
+        let mut w_out_seat = hub.seat(w_out, "w_out".to_owned());
+        let mut s_in_seat = hub.seat(s_in, "s_in".to_owned());
+        let mut s_edge_seat = hub.seat(s_edge, "s_edge".to_owned());
+        let mut s_out_seat = hub.seat(s_out, "s_out".to_owned());
+        let here = places(&[
+            (source, prim_at),
+            (w_in, [9.0, 0.0, 0.0]),
+            (w_edge, [10.0, 0.0, 0.0]),
+            (w_out, [11.0, 0.0, 0.0]),
+            (s_in, [99.0, 0.0, 0.0]),
+            (s_edge, [100.0, 0.0, 0.0]),
+            (s_out, [101.0, 0.0, 0.0]),
+        ]);
+        let audience = hub.audience();
+        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
+            max_listens_per_script: 64,
+            ..Default::default()
+        });
+        let chat = |kind: u8, channel: i32, message: &str| ferroan_scene::chat::ScriptChat {
+            kind,
+            channel,
+            message: message.to_owned(),
+            speaker: source,
+            name: "Prim".to_owned(),
+            position: prim_at,
+            owner,
+        };
+
+        // A whisper on channel 0: the 9 m and the exactly-10 m viewers hear it,
+        // the 11 m viewer does not, and the three shout-range viewers are past
+        // the whisper range and hear nothing.
+        deliver_object_chat(
+            &audience,
+            &here,
+            &mut router,
+            &chat(ferroan_scripting::CHAT_WHISPER, 0, "w"),
+        )
+        .expect("channel 0 builds a viewer packet");
+        assert_eq!(chat_of(&take(&mut w_in_seat.rx)).len(), 1, "9 m hears");
+        assert_eq!(
+            chat_of(&take(&mut w_edge_seat.rx)).len(),
+            1,
+            "exactly 10 m hears"
+        );
+        assert!(
+            chat_of(&take(&mut w_out_seat.rx)).is_empty(),
+            "11 m does not"
+        );
+        assert!(chat_of(&take(&mut s_in_seat.rx)).is_empty());
+        assert!(chat_of(&take(&mut s_edge_seat.rx)).is_empty());
+        assert!(chat_of(&take(&mut s_out_seat.rx)).is_empty());
+
+        // A shout on channel 0: its 100 m range reaches the 99 m and the
+        // exactly-100 m viewers and the three whisper-range viewers inside it,
+        // and stops at the 101 m viewer.
+        deliver_object_chat(
+            &audience,
+            &here,
+            &mut router,
+            &chat(ferroan_scripting::CHAT_SHOUT, 0, "sh"),
+        )
+        .expect("channel 0 builds a viewer packet");
+        assert_eq!(
+            chat_of(&take(&mut w_in_seat.rx)).len(),
+            1,
+            "9 m is inside the shout"
+        );
+        assert_eq!(chat_of(&take(&mut w_edge_seat.rx)).len(), 1);
+        assert_eq!(
+            chat_of(&take(&mut w_out_seat.rx)).len(),
+            1,
+            "11 m is inside the shout"
+        );
+        assert_eq!(chat_of(&take(&mut s_in_seat.rx)).len(), 1, "99 m hears");
+        assert_eq!(
+            chat_of(&take(&mut s_edge_seat.rx)).len(),
+            1,
+            "exactly 100 m hears"
+        );
+        assert!(
+            chat_of(&take(&mut s_out_seat.rx)).is_empty(),
+            "101 m does not"
+        );
+    }
+
     /// The shipped settings refuse the 65th registration: 64 listens per
     /// script as `RegionServerDefaults.ini` 2184 sets, and the 65th returns
     /// -1 with the readout, as the recording's fill scripts met it.
