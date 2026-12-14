@@ -65,6 +65,14 @@ the field's value after the read. A Real in `coerce` carries its `bits` as well
 as its text, because `NaN` and the two infinities have no JSON number that round
 trips to them.
 
+The string forms carry the spellings that decide the text-to-number rule: the
+whole infinity word with or without a sign and in any casing, which the pin takes
+as a number, beside the `inf` abbreviation with or without a sign, which it
+refuses and leaves the field at its default. Rust's float parse takes every one
+of them, so the rule is only visible by measuring it. `"42."`, `".5"` and
+`"42 "` are recorded beside them because the two sides agree on those, and a rule
+measured only where it differs cannot show an agreement.
+
 ```sh
 # The OSD scalar forms the wire layer writes and reads, printed as JSON.
 dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll scalars
