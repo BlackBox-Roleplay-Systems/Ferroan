@@ -121,13 +121,14 @@ use std::time::{Duration, Instant};
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES,
     SCRIPT_COMMAND_QUEUE, SCRIPT_PERMS_SESSIONS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES,
-    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REZZED, SCRIPT_RUN_QUEUE,
-    SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, hit, refuse,
+    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED,
+    SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, hit, refuse,
 };
 use uuid::Uuid;
 
 use crate::events::{
-    ListenPost, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, PostedQueue, SessionPost,
+    ListenPost, POST_DATA_BYTES, POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef,
+    PostedQueue, RemoteDataPost, SessionPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
@@ -142,7 +143,7 @@ use crate::lane::{
     Lane, LaneClock, LaneCore, LaneFault, LaneMode, LanePark, LaneRegistration, LaneStats,
     parse_request,
 };
-use crate::ossl_gate::{OsslError, OsslGate};
+use crate::ossl_gate::{CallContext, GateFacts, NoWorld, OsslError, OsslGate, ThreatLevel};
 use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
 use crate::scene::{SceneBridge, SceneOwner, drive_context};
 use crate::snapshot::SNAPSHOT_BYTES;
@@ -151,6 +152,19 @@ use crate::throttles::EngineThrottles;
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
+
+/// The names whose bodies gate on a key of their own, and the key each passes
+/// to the pin's gate (Q345). `osMax` is the only one of the row's eleven:
+/// `LSLSystemAPI.cs` 12406-12410 calls
+/// `OsslCheck(ThreatLevel.None, "osGetRezzingObject")`, the key upstream
+/// copy-pastes there and the pin honours (TB288), so `Allow_osMax` is not the
+/// line that is read and the recording's `max-other-key` section proves it.
+/// The threat level is `None`, which sits below every configured maximum but
+/// `NoAccess` (`OsslGate.cs` 96-108 defaults to `VeryLow`), so the only denial
+/// this name reaches is a key the operator turned off. A name the shim's
+/// bodies do not ask about is not here, and a name here the shim does not ask
+/// about is never read.
+const NAMED_GATE_KEYS: [(&str, &str); 1] = [("osMax", "osGetRezzingObject")];
 
 /// Pending wakes the script thread will hold.
 ///
@@ -431,7 +445,9 @@ enum Command {
     },
     /// One fresh region start of a loaded prim's LSL item, kept by `item`.
     /// `run` false is the parcel-paused start: compiled and queued, not run.
-    /// `sink` takes every drive's says.
+    /// `sink` takes every drive's says. `url` is the region's URL module for
+    /// the session's four URL calls (P4.F3.9, Q373); `None` is the missing
+    /// module.
     RegionStart {
         item: Uuid,
         asset: Uuid,
@@ -442,6 +458,10 @@ enum Command {
         /// The part, flags and engine layout the YEngine-only refusal names
         /// and reads when the compile refuses.
         routing: StartRouting,
+        /// The host and item facts the OSSL gate reads for this session's
+        /// gated calls (Q347). `None` drives with the nil host and no item.
+        facts: Option<GateFacts>,
+        url: Option<Arc<dyn executor::UrlHost>>,
         /// Runs on this worker with the record, after the start ran or was
         /// refused. A completion, not a reply channel (Q432c): the region
         /// frame answers its own request loop while the start runs, so a
@@ -486,6 +506,20 @@ enum Command {
         item: Uuid,
         body: Receiver<ListenBody>,
         reply: Sender<Result<(), ScheduleError>>,
+    },
+    /// Post one `remote_data` event to the held region-start session
+    /// `item` (Q443's pump seam: the frame's XML-RPC pump posts the
+    /// module's completed requests and answers, and the open's own body
+    /// posts the channel event). Unlike `PostListen` this carries no reply
+    /// and is never blocked on: the frame posts it while the script thread
+    /// sits inside a scene call whose answer the frame owes, so a wait for
+    /// this command's admission would deadlock the call in flight. An item
+    /// the thread does not hold is dropped, as the pin's `PostScriptEvent`
+    /// answers false and its pump ignores the answer
+    /// (`XmlRequest.cs` 126).
+    PostRemoteData {
+        item: Uuid,
+        post: RemoteDataPost,
     },
     /// The timer state of the held region-start session `item`, if it is
     /// held (P4.6's observation seam: the recording's engine read-backs).
@@ -617,14 +651,20 @@ enum Command {
         sim_fps: Option<f32>,
         publish: Box<dyn FnOnce(ScriptWire) + Send>,
     },
-    /// The OSSL gate's master switch for the scripts this thread runs from
-    /// now on (Q418): `None` on, `Some` the gate's denial text. The reply is
-    /// whether the shim took it. Since Q348 the command also carries the
-    /// gate itself: the bound `os*` bodies (`osFormatString`, P4.F1.13b) run
-    /// the whole [`OsslGate::check_call`], master switch and per-function
-    /// test, against it.
+    /// The OSSL gate for the scripts this thread runs from now on (Q418,
+    /// Q345, Q348): `denial` is the master switch, `None` on and `Some` the
+    /// gate's denial text, `named` the verdicts for the names whose bodies
+    /// pass a key of their own to the pin's gate — Q345's `osMax`, which
+    /// `LSLSystemAPI.cs` 12406-12410 gates on `osGetRezzingObject` (TB288).
+    /// Each entry is the name the shim asks about and the gate's denial text
+    /// for it; a name the gate allows is left out. Since Q348 the command
+    /// also carries the gate itself: the bound `os*` bodies (`osFormatString`,
+    /// P4.F1.13b) run the whole [`OsslGate::check_call`], master switch and
+    /// per-function test, against it. The reply is whether the shim took
+    /// both.
     Ossl {
         denial: Option<String>,
+        named: Vec<(String, String)>,
         gate: Option<Arc<OsslGate>>,
         reply: Sender<bool>,
     },
@@ -1074,6 +1114,12 @@ struct RegionHeld {
     owner: Option<SceneOwner>,
     sink: RegionSink,
     state: RegionStart,
+    /// The host and item facts the OSSL gate reads for this session's gated
+    /// calls (Q347), set around every drive. `None` is a restored thread,
+    /// whose payload carries no facts: it drives with the nil host and no
+    /// item, which refuses the owner and creator grants those reads would
+    /// have answered.
+    facts: Option<GateFacts>,
     posted: PostedQueue,
     timer: TimerState,
 }
@@ -1414,11 +1460,15 @@ fn drive_held(
     let head_timer = matches!(held.posted.front(), Some(PostRef::Timer));
     // The drive runs under the session's scene-call context (Q432c): a
     // scene call the drive's script makes is answered by the bridge the
-    // region frame installed, for the part the session belongs to. A
-    // restored session has no owner yet and runs without one.
+    // region frame installed, for the part the session belongs to and the
+    // item its script is held under — the map key the session was started
+    // by (Q476), and the pin's `m_itemID` the remote-data bodies post
+    // events to, which the bridge carries so a handler can name the script
+    // that called (Q443). A restored session has no owner yet and runs
+    // without one.
     let continued = {
-        let _context = drive_context(bridge, held.owner);
-        executor::region_continue(&mut held.session, clock, held.posted.front())
+        let _context = drive_context(bridge, held.owner, Some(item));
+        executor::region_continue(&mut held.session, clock, held.facts, held.posted.front())
     };
     match continued {
         Ok(mut state) => {
@@ -2446,6 +2496,15 @@ impl ScriptThread {
     /// carries `ScriptAsset.AssetId` (`PhloxExecutionScheduler.cs` 3475,
     /// Q336).
     ///
+    /// `url` is the region's URL module for the session's four URL calls
+    /// (`llGetFreeURLs`, `llRequestURL`, `llRequestSecureURL`,
+    /// `llReleaseURL` — P4.F3.9, Q373); `None` is the missing module, and
+    /// the calls answer the pin's no-module returns
+    /// (`LSLSystemAPI.cs` 15393-15422). The bridge runs on the script
+    /// thread inside the calls, as the pin's inline shims run
+    /// (`SyscallShim.cs` 4397-4428), and the module's `http_request` posts
+    /// ride this thread's event queue, not the service lane.
+    ///
     /// The started instance is kept by `item` until the thread stops or the
     /// script faults, as the pin keeps the interpreter in `m_AllScripts`;
     /// `ActiveScripts` does not count it. The length is checked before the
@@ -2471,6 +2530,7 @@ impl ScriptThread {
         run: bool,
         sink: RegionSink,
         routing: StartRouting,
+        url: Option<Arc<dyn executor::UrlHost>>,
     ) -> Result<RegionStart, ScheduleError> {
         let (reply, rx) = mpsc::channel();
         self.region_start_async(
@@ -2481,6 +2541,50 @@ impl ScriptThread {
             run,
             sink,
             routing,
+            None,
+            url,
+            Box::new(move |result| {
+                let _ = reply.send(result);
+            }),
+        )?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// [`Self::region_start`] with the OSSL gate facts (Q347).
+    ///
+    /// `facts` are the host and item the pin's gate reads for this session's
+    /// gated `os*` calls (`OsslGate.cs` 121): the prim's owner, its position
+    /// and the item's identity. The thread holds them for the session and
+    /// sets them around every drive; `None` — a caller that holds no facts —
+    /// drives with the nil host and no item, which refuses the owner and
+    /// creator grants those reads would have answered and leaves the threat
+    /// test and the `Allow_` lines standing. The region frame builds them
+    /// from the part and the item as it rezzes.
+    /// Q432c made the start itself asynchronous, so this synchronous form
+    /// rides the same completion and waits for it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn region_start_with(
+        &self,
+        item: Uuid,
+        asset: Uuid,
+        source: &[u8],
+        change: i32,
+        run: bool,
+        sink: RegionSink,
+        routing: StartRouting,
+        facts: Option<GateFacts>,
+    ) -> Result<RegionStart, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.region_start_async(
+            item,
+            asset,
+            source,
+            change,
+            run,
+            sink,
+            routing,
+            facts,
+            None,
             Box::new(move |result| {
                 let _ = reply.send(result);
             }),
@@ -2497,6 +2601,14 @@ impl ScriptThread {
     /// a full command queue, a stopped thread) comes back as the `Err` of
     /// this call and `done` does not run; once the command is queued,
     /// `done` runs whichever way the start goes.
+    ///
+    /// `facts` are the OSSL gate's host and item facts for the session
+    /// (Q347), which the thread holds for every drive; `None` drives with
+    /// the nil host and no item, as [`Self::region_start`] does.
+    ///
+    /// `url` is the region's URL module for the session's four URL calls
+    /// (P4.F3.9, Q373); `None` is the missing module, and the calls answer
+    /// the pin's no-module returns, as they do on [`Self::region_start`].
     #[allow(clippy::too_many_arguments)]
     pub fn region_start_async(
         &self,
@@ -2507,6 +2619,8 @@ impl ScriptThread {
         run: bool,
         sink: RegionSink,
         routing: StartRouting,
+        facts: Option<GateFacts>,
+        url: Option<Arc<dyn executor::UrlHost>>,
         done: Box<dyn FnOnce(Result<RegionStart, ScheduleError>) + Send>,
     ) -> Result<(), ScheduleError> {
         let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
@@ -2529,6 +2643,8 @@ impl ScriptThread {
             run,
             sink,
             routing,
+            facts,
+            url,
             done,
         })?;
         // The send fails only once the receiver — which rides inside the
@@ -2646,6 +2762,77 @@ impl ScriptThread {
             .send((channel, name.to_vec(), key, message.to_vec()))
             .map_err(|_| ScheduleError::Closed)?;
         rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Post one `remote_data` event to the held region-start session `item`
+    /// (Q443's pump seam): the frame posts the module's completed inbound
+    /// requests and outbound answers, and the open's own body posts the
+    /// channel event, through here.
+    ///
+    /// Unlike [`ScriptThread::post_listen`] this never waits. The frame
+    /// posts while the script thread sits inside a scene call whose answer
+    /// the frame owes, and the command loop only runs between execute
+    /// calls, so a wait for admission would deadlock the call in flight;
+    /// the send is the queue's own `try_send`, and a full queue is
+    /// [`ScheduleError::Backlog`] the caller can log. An item the thread
+    /// does not hold is dropped on the command loop, as the pin's
+    /// `PostScriptEvent` answers false and its pump ignores the answer
+    /// (`XmlRequest.cs` 121-126).
+    ///
+    /// The caps are Ferroan's own bounds on outside input, not the pin's:
+    /// the channel and message id at most [`POST_KEY_BYTES`] bytes and the
+    /// data at most [`POST_DATA_BYTES`], refused before the command queues
+    /// and reported under `script.remote-data-post-bytes`. The kind must be
+    /// one of the three the pin posts — 1 the channel opened, 2 an inbound
+    /// request, 3 an outbound answer (`LSLSystemAPI.cs` 15497,
+    /// `XmlRequest.cs` 78 and 100); any other value is a caller fault and is
+    /// refused without a readout, the shape of the not-held refusal.
+    pub fn post_remote_data(&self, item: Uuid, post: RemoteDataPost) -> Result<(), ScheduleError> {
+        if !matches!(post.kind, 1..=3) {
+            return Err(ScheduleError::Engine(
+                "remote_data event kind is not one the pin posts".to_owned(),
+            ));
+        }
+        let channel_len = u64::try_from(post.channel.len()).unwrap_or(u64::MAX);
+        if channel_len > count(POST_KEY_BYTES) {
+            refuse(
+                SCRIPT_REMOTE_DATA_POST,
+                Kind::Hard,
+                count(POST_KEY_BYTES),
+                channel_len,
+                "remote-data-post",
+            );
+            return Err(ScheduleError::Engine(
+                "remote_data channel exceeds the cap".to_owned(),
+            ));
+        }
+        let message_len = u64::try_from(post.message_id.len()).unwrap_or(u64::MAX);
+        if message_len > count(POST_KEY_BYTES) {
+            refuse(
+                SCRIPT_REMOTE_DATA_POST,
+                Kind::Hard,
+                count(POST_KEY_BYTES),
+                message_len,
+                "remote-data-post",
+            );
+            return Err(ScheduleError::Engine(
+                "remote_data message id exceeds the cap".to_owned(),
+            ));
+        }
+        let sdata_len = u64::try_from(post.sdata.len()).unwrap_or(u64::MAX);
+        if sdata_len > count(POST_DATA_BYTES) {
+            refuse(
+                SCRIPT_REMOTE_DATA_POST,
+                Kind::Hard,
+                count(POST_DATA_BYTES),
+                sdata_len,
+                "remote-data-post",
+            );
+            return Err(ScheduleError::Engine(
+                "remote_data data exceeds the cap".to_owned(),
+            ));
+        }
+        self.submit(Command::PostRemoteData { item, post })
     }
 
     /// Save every held script's thread, the region stop's save half.
@@ -2771,30 +2958,66 @@ impl ScriptThread {
         self.submit_stats(Command::Derez { id, done })
     }
 
-    /// Puts `gate`'s master switch in front of every `os*` name the scripts
-    /// on this thread call from now on (Q418, D167). While
-    /// `AllowOSFunctions` is false ([`OsslGate::check`] refuses), a call of
-    /// an `os*` name that no row has bound yet kills the script with the
-    /// gate's exact text, the pin's `TerminateWithError` stop, through the
-    /// same path as any other kill. While it is true, that call answers as
-    /// Phlox answers a function it does not implement. Since Q348 the
-    /// command carries the gate itself as well: the bound `os*` bodies run
-    /// the whole [`OsslGate::check_call`], master switch and per-function
-    /// test, against it. A thread that never
-    /// gets a gate runs with the switch on, as the pin's `OsslGate(null)`
-    /// does. Commands run in order, so a script started after this returns
-    /// sees it. The region frame (`ferroan-scene`) calls this with the gate
-    /// read from the region ini as soon as it starts the thread.
+    /// Puts `gate` in front of every `os*` name the scripts on this thread
+    /// call from now on (Q418, D167, Q345). While `AllowOSFunctions` is false
+    /// ([`OsslGate::check`] refuses), a call of an `os*` name that no row has
+    /// bound yet kills the script with the gate's exact text, the pin's
+    /// `TerminateWithError` stop, through the same path as any other kill.
+    /// While it is true, that call answers as Phlox answers a function it does
+    /// not implement. Since Q348 the command carries the gate itself as
+    /// well: the bound `os*` bodies run the whole [`OsslGate::check_call`],
+    /// master switch and per-function test, against it.
+    ///
+    /// A name whose own body passes a key to the pin's gate is checked here
+    /// too, through [`NAMED_GATE_KEYS`], and its verdict goes across beside
+    /// the master switch: `osMax` gates on `osGetRezzingObject`
+    /// (`LSLSystemAPI.cs` 12406-12410), so `Allow_osGetRezzingObject = false`
+    /// stops a script that calls `osMax` with the pin's text and `Allow_osMax`
+    /// does not (TB288, and the recording's `max-other-key` section shows it).
+    /// The threat levels and `Allow_` lines are each function's own row. A
+    /// thread that never gets a gate runs with the switch on, as the pin's
+    /// `OsslGate(null)` does. Commands run in order, so a script started after
+    /// this returns sees it. The region frame (`ferroan-scene`) calls this with
+    /// the gate read from the region ini as soon as it starts the thread.
+    ///
+    /// A named verdict is computed once, for the thread, with no caller: the
+    /// pin reads `host.OwnerID`, the land at the host position and the estate
+    /// and god roles per call ([`OsslGate::test`]), and none of those reach the
+    /// script thread. A key the operator set to `false`, to `true` or left out
+    /// is therefore exact, and a key listing role tokens or UUIDs is refused
+    /// with the pin's text where the pin would allow it. [`NoWorld`] is the
+    /// same stub Q418 shipped for every other `os*` name; `docs/found/Q345.md`
+    /// records the gap and the row that closes it.
     pub fn set_ossl_gate(&self, gate: Arc<OsslGate>) -> Result<(), ScheduleError> {
         let denial = match gate.check() {
             Ok(()) => None,
             Err(OsslError::Denied { message }) => Some(message),
             Err(other) => return Err(ScheduleError::Engine(other.to_string())),
         };
+        // With the master switch off every gated body stops on it first, so no
+        // named verdict is read and none is computed.
+        let mut named: Vec<(String, String)> = Vec::new();
+        if denial.is_none() {
+            let caller = CallContext {
+                host_owner: Uuid::nil(),
+                host_position: [0.0; 3],
+                item: None,
+            };
+            for &(name, key) in &NAMED_GATE_KEYS {
+                match gate.check_call(ThreatLevel::None, key, &caller, &NoWorld) {
+                    Ok(()) => {}
+                    Err(OsslError::Denied { message }) => {
+                        named.push((name.to_owned(), message));
+                    }
+                    Err(other) => return Err(ScheduleError::Engine(other.to_string())),
+                }
+            }
+        }
         let (reply, rx) = mpsc::channel();
         match self.send_reserved(
             Command::Ossl {
                 denial,
+                named,
                 gate: Some(Arc::clone(&gate)),
                 reply,
             },
@@ -2807,7 +3030,8 @@ impl ScriptThread {
         match rx.recv() {
             Ok(true) => Ok(()),
             Ok(false) => Err(ScheduleError::Engine(
-                "the OSSL gate's denial text is longer than the shim takes".to_owned(),
+                "the OSSL gate's denial text or a named verdict is longer than the shim takes"
+                    .to_owned(),
             )),
             Err(_) => Err(ScheduleError::Closed),
         }
@@ -3293,6 +3517,8 @@ fn script_main(
                 run,
                 mut sink,
                 routing,
+                facts,
+                url,
                 done,
             } => {
                 let result = match source.recv() {
@@ -3319,11 +3545,16 @@ fn script_main(
                             // context (Q432c): a `state_entry` that makes a scene
                             // call is answered by the bridge for the part the
                             // item belongs to, and the session keeps the owner
-                            // for its later drives.
+                            // for its later drives. The item rides the context
+                            // too (Q476, Q443): the call carries the pin's
+                            // `m_itemID` — the key the script's own permissions
+                            // hang off, and the target the pin's remote-data
+                            // bodies name for the event.
                             let owner = SceneOwner::Part(routing.object);
                             let opened = {
-                                let _context = drive_context(scene_bridge.as_ref(), Some(owner));
-                                executor::region_open(&source, change, run, clock)
+                                let _context =
+                                    drive_context(scene_bridge.as_ref(), Some(owner), Some(item));
+                                executor::region_open(&source, change, run, clock, facts, url)
                             };
                             match opened {
                                 Ok((mut session, mut state)) => {
@@ -3424,6 +3655,7 @@ fn script_main(
                                                 owner: Some(owner),
                                                 sink,
                                                 state: state.clone(),
+                                                facts,
                                                 posted,
                                                 timer,
                                             },
@@ -3578,6 +3810,11 @@ fn script_main(
                                             owner: None,
                                             sink,
                                             state: state.clone(),
+                                            // A restored thread carries no
+                                            // facts: its payload holds the
+                                            // engine state, not the prim's
+                                            // identity (Q347).
+                                            facts: None,
                                             posted: PostedQueue::new(),
                                             timer: TimerState::default(),
                                         },
@@ -3658,6 +3895,23 @@ fn script_main(
                     Err(_) => Err(ScheduleError::Closed),
                 };
                 let _ = reply.send(result);
+            }
+            Command::PostRemoteData { item, post } => {
+                // The pin's pump posts through `PostScriptEvent`, which
+                // answers false when the scheduler is gone or the item is
+                // not registered, and the pump ignores the answer
+                // (`XmlRequest.cs` 121-126): a script removed between the
+                // module's drain and the post loses the event with no
+                // readout, and this does the same. A queued event makes the
+                // session runnable for its next drive, as the listen post
+                // does (`PhloxExecutionScheduler.PostEvent` →
+                // `m_WorkArrived`).
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::RemoteData(post));
+                    if queued {
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
             }
             Command::SessionState { item, reply } => {
                 let state = started.get(&item).map(|held| SessionState {
@@ -3754,11 +4008,17 @@ fn script_main(
                 // The rezzed script's `state_entry` runs under the scene-call
                 // context of its part (Q432c): `RezRouting.object` is the
                 // part's local id, the `LocalId` the pin's `TriggerRezScript`
-                // posts (`SceneObjectPartInventory.cs` 557-558).
+                // posts (`SceneObjectPartInventory.cs` 557-558). The drive
+                // carries no script item (Q476, Q443): `Command::Rez`
+                // carries the script's local id (`u64`), not its item UUID,
+                // so a scene call that reads the item finds none — the pin's
+                // null item, whose branches answer silent, and a remote-data
+                // call refuses the ways the pin's bodies need an item id for.
                 let ran_result = {
                     let _context = drive_context(
                         scene_bridge.as_ref(),
                         Some(SceneOwner::Local(routing.object)),
+                        None,
                     );
                     timed_run(&mut account, &source, lsl)
                 };
@@ -3820,12 +4080,22 @@ fn script_main(
             }
             Command::Ossl {
                 denial,
+                named,
                 gate,
                 reply,
             } => {
                 note(&ran);
+                // The gate itself for the per-function checks the `os*` rows
+                // make (Q347), then the master switch's text for the
+                // shim's placeholders (Q418).
                 executor::set_ossl_gate_state(gate);
-                let _ = reply.send(executor::set_ossl_denial(denial.as_deref()));
+                let verdicts: Vec<(&str, &str)> = named
+                    .iter()
+                    .map(|(name, text)| (name.as_str(), text.as_str()))
+                    .collect();
+                let verdicts = executor::set_ossl_named_verdicts(&verdicts);
+                let denial = executor::set_ossl_denial(denial.as_deref());
+                let _ = reply.send(verdicts && denial);
             }
             Command::Throttles { throttles, reply } => {
                 note(&ran);
@@ -4257,6 +4527,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.finished, "the region start ran to its end");
@@ -4310,6 +4581,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.finished, "the region start ran to its end");
@@ -4479,6 +4751,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.queued_state_entry);
@@ -4516,6 +4789,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.queued_state_entry);
@@ -4592,6 +4866,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.lane_parked, "the lane call did not park the script");
@@ -4682,6 +4957,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         // Wait until a worker is inside the body, so the stop below waits for
@@ -4781,6 +5057,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     true,
                     collect(),
                     test_routing(),
+                    None,
                 )
                 .unwrap();
         }
@@ -4859,6 +5136,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         // A refused answer faults the session instead of resuming the handler,
@@ -5027,6 +5305,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         let until = Instant::now() + NOTE_WAIT;
@@ -5110,6 +5389,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         let says = collect_says(&notes, 3);
@@ -5192,6 +5472,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.lane_parked, "the lane call did not park the script");
@@ -5318,6 +5599,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         let says = collect_says(&notes, 4);
@@ -5400,6 +5682,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         // The published cap, not the constant under test: the same shape as the
@@ -5483,7 +5766,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             )
             .unwrap();
         // The handler says a counter and not the answer, so the says stay
-        // inside the drive's 65,536 message-byte outbox (`script.start-says`)
+        // inside the drive's 131,072 message-byte outbox (`script.start-says`)
         // while still naming every event that dispatched, in order.
         let source = b"integer gSeen;\
             default {\
@@ -5510,6 +5793,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         // The published cap, not the constant under test, as the count cap's
@@ -5560,7 +5844,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// `MAX_EXPERIENCE_VALUE_BYTES` 4,095 maximum (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs`
     /// 20571, 20596), so 4,097 bytes beside the 16-byte query key and 263,232
     /// for the whole queue. The handler says a counter and not the answer,
-    /// because the drive's outbox stops at 65,536 message bytes
+    /// because the drive's outbox stops at 131,072 message bytes
     /// (`script.start-says`) and 64 says of a 4,100-byte answer would truncate
     /// it and lose the very events this counts.
     ///
@@ -5631,6 +5915,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         // The published cap, not the constant under test, as the other two
@@ -5733,6 +6018,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         let mut expected = vec![say(0, b"done")];
@@ -5784,6 +6070,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     true,
                     sink,
                     test_routing(),
+                    None,
                 )
                 .expect_err("a call with no registered body must fault the session");
             match &error {
@@ -5925,6 +6212,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     true,
                     sink,
                     test_routing(),
+                    None,
                 )
                 .expect("the parked start opens");
         }
@@ -6052,6 +6340,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.ran_state_entry);
@@ -6073,6 +6362,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 false,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.queued_state_entry);
@@ -6114,6 +6404,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     true,
                     none(),
                     routing(flags),
+                    None,
                 )
                 .unwrap_err();
             let ScheduleError::Refused(refusal) = error else {
@@ -6148,6 +6439,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 routing(0),
+                None,
             )
             .unwrap_err();
         assert!(matches!(phlox, ScheduleError::Engine(_)), "{phlox:?}");
@@ -6162,6 +6454,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 routing(0),
+                None,
             )
             .unwrap_err();
         assert!(matches!(fault, ScheduleError::Engine(_)), "{fault:?}");
@@ -6180,6 +6473,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
@@ -6195,6 +6489,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 false,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(paused, ScheduleError::Engine(_)), "{paused}");
@@ -6215,6 +6510,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Chunk));
@@ -6250,6 +6546,263 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// The remote-data post caps refuse before the queue (Q443): the channel
+    /// and the message id at the key cap and the data at the data cap — the
+    /// bounds the limits table records (`script.remote-data-post-bytes`),
+    /// reported on the `remote-data-post` route — and a kind the pin does not
+    /// post is refused without a readout, as the not-held refusal is. The
+    /// engine boundary refuses the same caps on the drive's read.
+    #[test]
+    fn an_oversize_remote_data_post_is_refused_before_it_is_queued() {
+        let mut thread = ScriptThread::start().unwrap();
+        let long_channel = vec![b'a'; POST_KEY_BYTES + 1];
+        let error = thread
+            .post_remote_data(
+                item(245),
+                RemoteDataPost {
+                    kind: 2,
+                    channel: long_channel,
+                    message_id: b"msg".to_vec(),
+                    idata: 0,
+                    sdata: b"s".to_vec(),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("channel exceeds the cap")),
+            "the over-long channel was not refused by the key cap: {error}"
+        );
+        let long_message = vec![b'b'; POST_KEY_BYTES + 1];
+        let error = thread
+            .post_remote_data(
+                item(245),
+                RemoteDataPost {
+                    kind: 2,
+                    channel: b"ch".to_vec(),
+                    message_id: long_message,
+                    idata: 0,
+                    sdata: b"s".to_vec(),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("message id exceeds the cap")),
+            "the over-long message id was not refused by the key cap: {error}"
+        );
+        let long_sdata = vec![b'c'; POST_DATA_BYTES + 1];
+        let error = thread
+            .post_remote_data(
+                item(245),
+                RemoteDataPost {
+                    kind: 3,
+                    channel: b"ch".to_vec(),
+                    message_id: b"msg".to_vec(),
+                    idata: 0,
+                    sdata: long_sdata,
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("data exceeds the cap")),
+            "the over-long data was not refused by the data cap: {error}"
+        );
+        let error = thread
+            .post_remote_data(
+                item(245),
+                RemoteDataPost {
+                    kind: 4,
+                    channel: b"ch".to_vec(),
+                    message_id: b"msg".to_vec(),
+                    idata: 0,
+                    sdata: b"s".to_vec(),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("kind is not one the pin posts")),
+            "the unknown kind was not refused: {error}"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The caps at their recorded sizes (Q443): docs/LIMITS.md's
+    /// `script.remote-data-post-bytes` row holds 64-byte keys and 8,192-byte
+    /// data, and this test pins those numbers by literal — a bound test
+    /// built from the constant itself follows the constant up and down and
+    /// kills no mutation of it. A post at a cap is accepted (the item is not
+    /// held, so the command loop drops it as the pin's pump drops an
+    /// unregistered item's post, `XmlRequest.cs` 121-126), and one byte past
+    /// each cap is refused on that cap's own text.
+    #[test]
+    fn the_remote_data_post_caps_hold_at_their_recorded_sizes() {
+        let mut thread = ScriptThread::start().unwrap();
+        for (channel, message_id, sdata) in [
+            (vec![b'a'; 64], b"msg".to_vec(), b"s".to_vec()),
+            (b"ch".to_vec(), vec![b'b'; 64], b"s".to_vec()),
+            (b"ch".to_vec(), b"msg".to_vec(), vec![b'c'; 8192]),
+        ] {
+            thread
+                .post_remote_data(
+                    item(245),
+                    RemoteDataPost {
+                        kind: 2,
+                        channel,
+                        message_id,
+                        idata: 0,
+                        sdata,
+                    },
+                )
+                .unwrap_or_else(|error| panic!("a post at the recorded cap was refused: {error}"));
+        }
+        for (channel, message_id, sdata, needle) in [
+            (
+                vec![b'a'; 65],
+                b"msg".to_vec(),
+                b"s".to_vec(),
+                "channel exceeds the cap",
+            ),
+            (
+                b"ch".to_vec(),
+                vec![b'b'; 65],
+                b"s".to_vec(),
+                "message id exceeds the cap",
+            ),
+            (
+                b"ch".to_vec(),
+                b"msg".to_vec(),
+                vec![b'c'; 8193],
+                "data exceeds the cap",
+            ),
+        ] {
+            let error = match thread.post_remote_data(
+                item(245),
+                RemoteDataPost {
+                    kind: 2,
+                    channel,
+                    message_id,
+                    idata: 0,
+                    sdata,
+                },
+            ) {
+                Ok(()) => panic!("the byte-past-cap post was accepted: the cap moved"),
+                Err(error) => error,
+            };
+            assert!(
+                matches!(&error, ScheduleError::Engine(text) if text.contains(needle)),
+                "the byte-past-cap post was not refused on its own cap: {error}"
+            );
+        }
+        thread.stop().unwrap();
+    }
+
+    /// A posted `remote_data` event reaches the held session's handler with
+    /// its arguments (Q443): the pin's pump posts the module's completed
+    /// requests to the one script they are for (`XmlRequest.cs` 55-112 at
+    /// Pin10), and the delivery runs the handler the state declares with the
+    /// six arguments the engine's event carries (`builtins.txt` 1644: type,
+    /// channel, message id, the empty sender, the integer and the data). The
+    /// event makes the session runnable, as the listen post does, and the
+    /// queue empties on the outcome.
+    #[test]
+    fn a_posted_remote_data_event_reaches_its_handler() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"entered\"); }\
+            remote_data(integer event_type, key channel, key message_id, string sender, integer idata, string sdata) {\
+                llSay(0, (string)event_type + \"|\" + (string)channel + \"|\" + (string)message_id + \"|\" + sender + \"|\" + (string)idata + \"|\" + sdata);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(246),
+                asset(246),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished);
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        thread
+            .post_remote_data(
+                item(246),
+                RemoteDataPost {
+                    kind: 2,
+                    channel: b"ch-1".to_vec(),
+                    message_id: b"msg-1".to_vec(),
+                    idata: 42,
+                    sdata: b"sdata-1".to_vec(),
+                },
+            )
+            .unwrap();
+        // The handler says its six arguments, the empty sender between two
+        // bars. The start's say already left the channel, so this collects
+        // the handler's alone.
+        assert_eq!(
+            collect_says(&notes, 1),
+            vec![say(0, b"2|ch-1|msg-1||42|sdata-1")],
+            "the posted event did not reach its handler with its arguments"
+        );
+        assert_quiet(&notes);
+        let state = thread
+            .session_state(item(246))
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "the delivered event stayed in the posted queue"
+        );
+        assert_eq!(state.runstate, RunState::Waiting);
+        thread.stop().unwrap();
+    }
+
+    /// A post to an item the thread does not hold is dropped, not refused:
+    /// the pin's `PostScriptEvent` answers false when the item is not
+    /// registered and the pump ignores the answer (`XmlRequest.cs` 121-126
+    /// at Pin10), so a script removed between the module's drain and the
+    /// post loses the event with no readout (Q443).
+    #[test]
+    fn a_remote_data_post_to_a_gone_item_is_dropped() {
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .post_remote_data(
+                item(247),
+                RemoteDataPost {
+                    kind: 1,
+                    channel: b"ch".to_vec(),
+                    message_id: b"msg".to_vec(),
+                    idata: 0,
+                    sdata: Vec::new(),
+                },
+            )
+            .unwrap();
+        // The drop is silent: no session was made, and the thread still
+        // serves the next command.
+        assert!(thread.region_state(item(247)).unwrap().is_none());
+        thread
+            .region_start(
+                item(247),
+                asset(247),
+                REGION_START_ENTRY_ONLY,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(thread.region_state(item(247)).unwrap().is_some());
+        thread.stop().unwrap();
+    }
+
     /// A posted event the current state has no handler for is dropped, not
     /// run, and the queue moves on the outcome (P4.6): the pin's delivery
     /// drops an event `FindEventHandler` finds no handler for
@@ -6272,6 +6825,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.finished);
@@ -6321,6 +6875,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         let kept = thread.region_state(item(8)).unwrap();
@@ -6334,6 +6889,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             true,
             none(),
             test_routing(),
+            None,
         );
         assert!(matches!(again, Err(ScheduleError::Engine(_))), "{again:?}");
         // The held session survived the refused second start.
@@ -6367,6 +6923,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.ran_state_entry);
@@ -6413,6 +6970,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert_eq!(start.says, vec![say(0, b"a")]);
@@ -6450,6 +7008,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.ran_state_entry);
@@ -6484,6 +7043,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         // The slice cap stopped the first drive. A loaded host can also make
@@ -6549,6 +7109,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(
@@ -6635,6 +7196,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     true,
                     sink,
                     test_routing(),
+                    None,
                 )
                 .unwrap();
             assert!(
@@ -6719,6 +7281,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.ran_state_entry);
@@ -6771,6 +7334,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 false,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.paused);
@@ -6787,6 +7351,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 busy_sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert_eq!(collect_says(&busy_notes, 1), vec![say(0, b"busy")]);
@@ -6817,6 +7382,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         let note = notes.recv_timeout(NOTE_WAIT).unwrap();
@@ -6844,6 +7410,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         match notes.recv_timeout(NOTE_WAIT).unwrap() {
@@ -6873,6 +7440,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
@@ -6900,8 +7468,15 @@ print(ll.UnescapeURL(\"%FF%41\"))
             time_dilation: account.region_time_dilation(),
         };
         let open = |source: &[u8]| {
-            let (session, state) =
-                executor::region_open(source, executor::CHANGED_REGION_START, true, clock).unwrap();
+            let (session, state) = executor::region_open(
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                clock,
+                None,
+                None,
+            )
+            .unwrap();
             assert!(state.sleep > 0.0, "the first drive did not sleep");
             (session, state)
         };
@@ -6927,6 +7502,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 owner: None,
                 sink: slow_sink,
                 state: slow_state,
+                facts: None,
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
             },
@@ -6941,6 +7517,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 owner: None,
                 sink,
                 state,
+                facts: None,
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
             },
@@ -7058,6 +7635,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
@@ -7082,6 +7660,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     false,
                     none(),
                     test_routing(),
+                    None,
                 )
                 .unwrap_or_else(|error| panic!("start {id} refused: {error}"));
         }
@@ -7094,20 +7673,21 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 false,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Held), "{error}");
         thread.stop().unwrap();
     }
 
-    /// One drive's say outbox stops at the 64-say cap: the 65th say of the
+    /// One drive's say outbox stops at the 128-say cap: the 129th say of the
     /// drive is dropped, `says_truncated` tells the caller the outbox is
     /// not the whole set, and the run itself is not refused.
     #[test]
     fn the_start_record_stops_at_the_say_cap() {
         let mut thread = ScriptThread::start().unwrap();
         let source = b"default {\
-            state_entry() { integer i; for (i = 0; i < 65; i++) { llSay(0, \"x\"); } }\
+            state_entry() { integer i; for (i = 0; i < 129; i++) { llSay(0, \"x\"); } }\
         }";
         let start = thread
             .region_start(
@@ -7118,12 +7698,13 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.says_truncated);
-        // The literal pins the 64 docs/LIMITS.md states for
+        // The literal pins the 128 docs/LIMITS.md states for
         // `script.start-says`, not whatever the constant says.
-        assert_eq!(start.says.len(), 64);
+        assert_eq!(start.says.len(), 128);
         assert!(start.ran_state_entry);
         assert!(start.finished);
         thread.stop().unwrap();
@@ -7694,6 +8275,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     true,
                     none(),
                     test_routing(),
+                    None,
                 )
                 .unwrap_or_else(|error| panic!("session {k} refused: {error}"));
         }
@@ -7708,6 +8290,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap_or_else(|error| panic!("session 32 refused: {error}"));
         let state = thread

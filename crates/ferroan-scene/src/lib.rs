@@ -85,6 +85,7 @@
 pub mod animation;
 pub mod avatars;
 mod bits;
+pub mod bot;
 pub mod buy;
 pub mod client_flags;
 pub mod coarse;
@@ -99,6 +100,7 @@ mod environment;
 mod error;
 mod estate;
 mod estate_store;
+pub mod features;
 mod frame;
 mod gltf;
 pub mod health;
@@ -107,6 +109,7 @@ pub mod iar;
 mod initial;
 pub mod inventory_rez;
 pub mod inventory_transfer;
+mod keyframe;
 pub mod land_id;
 mod link;
 pub mod linkset_store;
@@ -123,6 +126,7 @@ pub mod object_permissions;
 pub mod object_properties;
 mod objects;
 pub mod parcels;
+mod particles;
 mod payloads;
 mod persist;
 mod prim_appearance;
@@ -132,12 +136,14 @@ pub mod prioritizer;
 mod raw32;
 pub mod region_info;
 mod region_start;
+pub mod remote_data;
 mod rez;
 mod row_cell;
 mod script_clock;
 pub mod set_appearance;
 mod settings;
 mod sim_stats;
+pub mod sit;
 mod sky;
 mod store;
 mod stored_scene;
@@ -191,7 +197,7 @@ pub use estate::{
 };
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
-pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings};
+pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings, RegionInfoWrite};
 // The frame's script-thread types cross to the region walk through the
 // scene's own API (`RegionScriptOutcome`), so the walk names them here and
 // the engine stays linked through the scene alone (P4.17, D123). The frame's
@@ -206,14 +212,15 @@ pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings};
 // second time. `crates/ferroan-scripting/tests/script_thread.rs` asserts
 // that only the scene and `tools/script-link` carry one.
 pub use ferroan_scripting::{
-    EngineLayout, HostSay, RegionNote, RegionSink, RezRouting, VIEWER_SLOT_ACTIVE_PRIM,
-    VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_AGENT_MS, VIEWER_SLOT_AGENT_UPDATES,
-    VIEWER_SLOT_AGENTS, VIEWER_SLOT_CHILD_AGENTS, VIEWER_SLOT_FRAME_MS, VIEWER_SLOT_IMAGE_MS,
-    VIEWER_SLOT_IN_PACKETS_PER_SECOND, VIEWER_SLOT_NET_MS, VIEWER_SLOT_OTHER_MS,
-    VIEWER_SLOT_OUT_PACKETS_PER_SECOND, VIEWER_SLOT_PENDING_DOWNLOADS, VIEWER_SLOT_PENDING_UPLOADS,
-    VIEWER_SLOT_PHYSICS_FPS, VIEWER_SLOT_PHYSICS_MS, VIEWER_SLOT_PHYSICS_STEP_MS,
-    VIEWER_SLOT_SCRIPT_EPS, VIEWER_SLOT_SCRIPT_MS, VIEWER_SLOT_SIM_FPS, VIEWER_SLOT_SIM_SPARE_MS,
-    VIEWER_SLOT_TIME_DILATION, VIEWER_SLOT_TOTAL_PRIM, VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS,
+    EngineLayout, HostSay, RegionNote, RegionSink, RemoteDataPost, RezRouting,
+    VIEWER_SLOT_ACTIVE_PRIM, VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_AGENT_MS,
+    VIEWER_SLOT_AGENT_UPDATES, VIEWER_SLOT_AGENTS, VIEWER_SLOT_CHILD_AGENTS, VIEWER_SLOT_FRAME_MS,
+    VIEWER_SLOT_IMAGE_MS, VIEWER_SLOT_IN_PACKETS_PER_SECOND, VIEWER_SLOT_NET_MS,
+    VIEWER_SLOT_OTHER_MS, VIEWER_SLOT_OUT_PACKETS_PER_SECOND, VIEWER_SLOT_PENDING_DOWNLOADS,
+    VIEWER_SLOT_PENDING_UPLOADS, VIEWER_SLOT_PHYSICS_FPS, VIEWER_SLOT_PHYSICS_MS,
+    VIEWER_SLOT_PHYSICS_STEP_MS, VIEWER_SLOT_SCRIPT_EPS, VIEWER_SLOT_SCRIPT_MS,
+    VIEWER_SLOT_SIM_FPS, VIEWER_SLOT_SIM_SPARE_MS, VIEWER_SLOT_TIME_DILATION,
+    VIEWER_SLOT_TOTAL_PRIM, VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS,
 };
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
@@ -260,6 +267,7 @@ pub use rez::RezRequest;
 pub use script_clock::region_clock;
 pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
+    store_region_settings_on,
 };
 pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, MCoefData, SkyData};
 pub use store::{
@@ -275,6 +283,7 @@ pub use walk::AVATAR_SIZE_Z;
 pub use water::WaterData;
 pub use xml::blank_part;
 pub use xml::{
-    from_coalesced_xml, from_coalesced_xml_data, from_original_xml, from_xml2, to_coalesced_xml,
-    to_original_xml, to_original_xml_in_region, to_xml2, to_xml2_in_region,
+    CreatorNames, ObjectXmlOptions, from_coalesced_xml, from_coalesced_xml_data, from_original_xml,
+    from_xml2, to_coalesced_xml, to_original_xml, to_original_xml_in_region, to_xml2,
+    to_xml2_in_region, to_xml2_in_region_with, to_xml2_with,
 };

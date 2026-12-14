@@ -97,6 +97,7 @@ jobs:
           cargo xtask vector-render verify
           cargo xtask linkset-data verify
           cargo xtask oar-parcels verify
+          cargo xtask parcel-props verify
           cargo xtask oar-assets verify
           cargo xtask oar-settings verify
           cargo xtask raw32 verify
@@ -111,6 +112,10 @@ jobs:
           cargo xtask friends parse-verify
           cargo xtask xmlrpc verify
           cargo xtask wind verify
+          cargo xtask region-write verify
+          cargo xtask offlineim parsers-verify
+          cargo xtask sit-oracle verify
+          cargo xtask sit-height verify
       - name: Run the live harness
         run: |
           set -euo pipefail
@@ -454,6 +459,20 @@ jobs:
           export FERROAN_PRESENCE_ADO_MYSQL="Server=127.0.0.1;Database=ferroan_assets;Uid=ferroan;Password=$PRESENCE_MYSQL_PASSWORD;SslMode=None"
           cargo xtask presence service-verify
           cargo test -p ferroan-services --test presence_service
+      - name: Compare offline IM HTTP against Pin10 on three stores
+        env:
+          PGPASSWORD: *services_pg_password
+          OFFLINEIM_MYSQL_PASSWORD: *services_mysql_password
+          UseSharedCompilation: "false"
+        run: |
+          set -euo pipefail
+          createdb -h 127.0.0.1 -U ferroan ferroan_offlineim_ci
+          export FERROAN_OFFLINEIM_ADO_POSTGRES="Host=127.0.0.1;Database=ferroan_offlineim_ci;Username=ferroan;Password=$PGPASSWORD"
+          export FERROAN_OFFLINEIM_ADO_MYSQL="Server=127.0.0.1;Database=ferroan_assets;Uid=ferroan;Password=$OFFLINEIM_MYSQL_PASSWORD;SslMode=None"
+          cargo xtask offlineim service-verify
+          export FERROAN_MYSQL_URL="mysql://ferroan:ferroan@127.0.0.1:3306/ferroan_assets?ssl-mode=disabled"
+          export FERROAN_POSTGRES_URL="postgres://ferroan:ferroan@127.0.0.1:5432/ferroan_offlineim_ci?sslmode=disable"
+          cargo test -p ferroan-services --lib offlineim::tests::offlineim_service
       - name: Compare XAsset on MySQL
         if: success()
         run: cargo xtask live assets --backend xasset --db mysql
