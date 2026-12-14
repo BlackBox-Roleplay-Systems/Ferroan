@@ -17464,6 +17464,7 @@ mod tests {
     mod health_damage;
     mod inertia_replay;
     mod keyframed_replay;
+    mod listen_handles_replay;
     mod object_animation_replay;
     mod object_details_replay;
     mod ossl_info_replay;

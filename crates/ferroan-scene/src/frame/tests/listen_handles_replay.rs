@@ -1,0 +1,1234 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q366's (P4.F3.3) listen recording against the pin:
+//! `fixtures/script-oracle/listen-handles.txt`, written by `tools/script-oracle`
+//! from a real Phlox engine on the Tranquillity pin, replayed here on the
+//! Ferroan frame — the four listen calls through the region-start path and the
+//! frame's own scene-call channel (D39: the frame owns the scene state, and
+//! the region's listen manager is scene state), and the manager's own
+//! registrations, controls, removals and deliveries beside them.
+//!
+//! The recording holds what the row names and nothing of P4.19c's: two
+//! identical `llListen` calls and the one handle they share, the lowest free
+//! handle after a remove, handle 0 never issued, the 65th call's -1 with the
+//! script running on past it, the control off and on around a chat the listen
+//! does not hear, the removal and the silence after it, `osListenRegex` over
+//! bit 1, bit 2, both and neither, an empty name with bit 1, a bad pattern's
+//! shout and -1 with the script running, a bad key's -1 with no shout, and one
+//! run under `Allow_osListenRegex = false` that stops the script with the
+//! disabled-in-configuration text instead of reaching the pattern check.
+//!
+//! The two halves are two mechanisms because the recording's lines are two
+//! kinds of fact. The `reg`, `shout` and `gate` lines are what the four calls
+//! answered, and only the real path produces them: the gate run is the
+//! recording's own script through the frame's region start, and the other
+//! three calls go over the frame's own request channel in the shape the
+//! generated arm hands the bridge, so a binding, an arm, a handler or a bridge
+//! that answers differently fails. The `held`, `state`, `listen` and
+//! `held-count` lines are what the manager holds and delivers, and no Ferroan
+//! path reads them back — the chat wiring that would deliver a line to a
+//! listen is P4.F3.1 (Q364) — so they replay through [`ListenManager`] itself,
+//! the manager the frame's handlers own, with the registrations the calls made.
+//!
+//! Every expected value is the recording's, not the C# lines the plan cites.
+//! Every line of the file is parsed strictly against the sixteen families below
+//! and the families are counted, so a line the parse does not know fails
+//! instead of passing unseen, and a case the file dropped fails its count.
+
+use super::*;
+use ferroan_scripting::{
+    CHAT_REGION, Chat, DEBUG_CHANNEL, ListenEvent, ListenLimits, ListenManager, ListenSink,
+    RegionNote, SceneArgs,
+};
+use std::sync::mpsc;
+
+const LISTEN_HANDLES_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+const LISTEN_HANDLES_ENGINE: &str = "InWorldz.Phlox";
+const LISTEN_HANDLES_WAIT: Duration = Duration::from_secs(90);
+const LISTEN_HANDLES_SETTLE: Duration = Duration::from_millis(500);
+
+/// The recording's three prims and the speaker its deliveries name (Q366). The
+/// file spells each id `00000000-0000-0000-0000-00000036600N`, so the low half
+/// is `0x36600N`: the row's number and the set's index run together with no
+/// separator between them, which is not where an underscore wants to fall.
+const HANDLES_PART: u128 = 0x366001;
+const CAP_PART: u128 = 0x366002;
+const REGEX_PART: u128 = 0x366003;
+const SPEAKER: u128 = 0x366005;
+
+/// The asset the recording's gate script was rez'd under. The pin's kill shout
+/// names it, so the file carries it and the run checks the shout whole against
+/// it; the frame's own gate run rez's under [`ASSET`] instead, which is the one
+/// field the two disagree on.
+const GATE_ASSET: &str = "00000000-0000-0000-0000-000000366004";
+
+/// The prim, item, owner and asset the frame's own runs use. The recording's
+/// gate script ran on the harness prim under a random item id, and none of the
+/// four appears in the file, so these are this test's alone — drawn from the
+/// same block, and [`GATE_PART`] sharing [`GATE_ASSET`]'s number by that
+/// block's reckoning and not by any relation between the two.
+const GATE_PART: u128 = 0x366004;
+const ITEM: u128 = 0x366010;
+const OWNER: u128 = 0x366020;
+const ASSET: u128 = 0x366030;
+
+const RECORDING: &str = include_str!("../../../../../fixtures/script-oracle/listen-handles.txt");
+const DIGEST: &str = include_str!("../../../../../fixtures/script-oracle/listen-handles.sha256");
+const HANDLES_LSL: &str = include_str!("../../../../../fixtures/script-oracle/listen-handles.lsl");
+const CAP_LSL: &str = include_str!("../../../../../fixtures/script-oracle/listen-cap.lsl");
+const REGEX_LSL: &str = include_str!("../../../../../fixtures/script-oracle/listen-regex.lsl");
+const GATE_LSL: &str = include_str!("../../../../../fixtures/script-oracle/listen-gate.lsl");
+
+/// The region the recording ran under: the shipped caps and chat ranges
+/// (`RegionServerDefaults.ini` 996-1007, 2180-2184) and the shipped
+/// `Allow_osListenRegex` line (`config-include/osslDefaultEnable.ini` 118).
+/// The line matters twice over: it is what permits a Low-threat function at
+/// the default ceiling, because a line that parses true leaves the function's
+/// control at `ALL` and the threat test never runs (`OsslGate.cs` 173-176,
+/// 213-216), and turning it off is the recording's gate run.
+const LISTEN_HANDLES_INI: &str = "[Startup]\n\
+                                 physics = Jolt\n\
+                                 \n\
+                                 [LL-Functions]\n\
+                                 max_listens_per_region = 1000\n\
+                                 max_listens_per_script = 64\n\
+                                 \n\
+                                 [Chat]\n\
+                                 whisper_distance = 10\n\
+                                 say_distance = 20\n\
+                                 shout_distance = 100\n\
+                                 \n\
+                                 [OSSL]\n\
+                                 Allow_osListenRegex = true\n";
+
+/// The same region with the shipped line turned off
+/// (`docs/plans/PHASE4-FUNCTIONS-COMMS.md` 74).
+const LISTEN_DENIED_INI: &str = "[Startup]\n\
+                                 physics = Jolt\n\
+                                 \n\
+                                 [LL-Functions]\n\
+                                 max_listens_per_region = 1000\n\
+                                 max_listens_per_script = 64\n\
+                                 \n\
+                                 [Chat]\n\
+                                 whisper_distance = 10\n\
+                                 say_distance = 20\n\
+                                 shout_distance = 100\n\
+                                 \n\
+                                 [OSSL]\n\
+                                 Allow_osListenRegex = false\n";
+
+/// The families the recording is written in. A line outside them fails the
+/// parse, so a fact the file dropped or changed cannot pass unseen.
+const LISTEN_HANDLES_FAMILIES: [&str; 16] = [
+    "pin ",
+    "engine ",
+    "script ",
+    "capscript ",
+    "regexscript ",
+    "gatescript ",
+    "caps ",
+    "ranges ",
+    "prim ",
+    "reg ",
+    "held ",
+    "held-count ",
+    "state ",
+    "listen ",
+    "shout ",
+    "gate ",
+];
+
+/// The four registrations the handle script leaves the manager holding, as the
+/// file's `held` lines name them: the label, the handle and the channel. The
+/// two reads the tool takes mid-run are why `first` and `freed` are the same
+/// handle on two channels, and `removed` is the handle the removal then drops.
+const HANDLES_HELD: [(&str, i32, i32); 4] = [
+    ("first", 1, 51),
+    ("other", 2, 52),
+    ("freed", 1, 53),
+    ("removed", 3, 54),
+];
+
+/// The five `osListenRegex` registrations, as the file's `held` lines name
+/// them: the label, the handle, the channel, the name filter, the message
+/// filter and the bitfield. The last row is the empty name with bit 1, which
+/// the pin stores as the wildcard after the pattern check
+/// (`PhloxListenManager.cs` 288-289).
+const REGEX_HELD: [(&str, i32, i32, &str, &str, i32); 5] = [
+    ("name", 1, 71, "Reg.*", "", 1),
+    ("msg", 2, 72, "", "match.*", 2),
+    ("both", 3, 73, "Reg.*", "match.*", 3),
+    ("neither", 4, 74, "Exact", "text", 0),
+    ("empty", 5, 75, "", "", 1),
+];
+
+/// The nine deliveries the tool made inside the regex script's park: the
+/// channel, the speaker, the message, and whether the manager must post one.
+/// Each refusal answers a wrong implementation rather than only the right one
+/// — "Other" is heard by a name filter that ignored bit 1 only if the pattern
+/// were the empty wildcard, "nope" on 73 by a listener that ran bit 2 alone,
+/// and "Exacta" by one that built a regex where bit 0 says exact.
+const REGEX_DELIVERIES: [(i32, &str, &str, bool); 9] = [
+    (71, "Regexp", "matches", true),
+    (71, "Other", "matches", false),
+    (72, "Anyone", "matched", true),
+    (72, "Anyone", "nope", false),
+    (73, "Regexp", "nope", false),
+    (73, "Regexp", "matched", true),
+    (74, "Exacta", "text", false),
+    (74, "Exact", "text", true),
+    (75, "Anyone", "", true),
+];
+
+// ── The recording ───────────────────────────────────────────────────────────
+
+/// Every line of the recording, in order, against its own digest.
+fn listen_handles_lines() -> Vec<String> {
+    assert_eq!(
+        listen_handles_sha256(RECORDING.as_bytes()),
+        DIGEST.trim(),
+        "listen-handles.sha256 does not cover listen-handles.txt"
+    );
+    let mut lines = Vec::new();
+    for line in RECORDING.lines() {
+        assert!(
+            LISTEN_HANDLES_FAMILIES
+                .iter()
+                .any(|family| line.starts_with(family)),
+            "an unknown line in listen-handles.txt: {line}"
+        );
+        lines.push(line.to_owned());
+    }
+    lines
+}
+
+/// The lines of one family, each with its prefix stripped.
+fn listen_handles_after<'a>(lines: &'a [String], family: &str) -> Vec<&'a str> {
+    lines
+        .iter()
+        .filter_map(|line| line.strip_prefix(family))
+        .collect()
+}
+
+/// The `reg` lines as (label, answer) pairs, in the file's order.
+fn listen_handles_regs(lines: &[String]) -> Vec<(String, String)> {
+    listen_handles_after(lines, "reg ")
+        .into_iter()
+        .map(|line| {
+            let (label, answer) = line
+                .split_once(' ')
+                .unwrap_or_else(|| panic!("a reg line has no answer: reg {line}"));
+            (label.to_owned(), answer.to_owned())
+        })
+        .collect()
+}
+
+/// One answer the file recorded for a label, as a number.
+fn listen_handles_want(lines: &[String], label: &str) -> i32 {
+    listen_handles_regs(lines)
+        .iter()
+        .find(|(held, _)| held == label)
+        .unwrap_or_else(|| panic!("the file holds no reg {label} line"))
+        .1
+        .parse()
+        .unwrap_or_else(|error| panic!("the reg {label} answer is not a number: {error}"))
+}
+
+/// One `held` line's fields, each read by its own label so an empty filter's
+/// `-` is one token and no field is read by position alone.
+fn listen_handles_held(lines: &[String]) -> Vec<Vec<String>> {
+    listen_handles_after(lines, "held ")
+        .into_iter()
+        .map(|line| line.split(' ').map(str::to_owned).collect())
+        .collect()
+}
+
+/// One `held` line's field, read by its own label. The first word is the line's
+/// own label, and the regex set's `name` and `msg` rows share that word with two
+/// of the fields, so the search starts past it; no value collides with a field
+/// label, a value being a number, hex, a key, `-` or `yes`/`no`.
+fn listen_handles_field(words: &[String], label: &str) -> String {
+    let at = words
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, word)| *word == label)
+        .map(|(at, _)| at)
+        .unwrap_or_else(|| panic!("a held line has no {label} field: {}", words.join(" ")));
+    words
+        .get(at + 1)
+        .cloned()
+        .unwrap_or_else(|| panic!("the {label} field of a held line is empty"))
+}
+
+/// The `listen` lines, with the hex decoded.
+fn listen_handles_listens(lines: &[String]) -> Vec<(i32, String, Uuid, String)> {
+    listen_handles_after(lines, "listen ")
+        .into_iter()
+        .map(|line| {
+            let words: Vec<&str> = line.split(' ').collect();
+            assert_eq!(
+                words.len(),
+                4,
+                "a listen line does not carry four fields: {line}"
+            );
+            (
+                words[0].parse().expect("a listen channel"),
+                listen_handles_text(words[1]),
+                words[2].parse().expect("a listen speaker key"),
+                listen_handles_text(words[3]),
+            )
+        })
+        .collect()
+}
+
+/// One text field: lowercase hex, or `-` for the empty text.
+fn listen_handles_text(field: &str) -> String {
+    if field == "-" {
+        return String::new();
+    }
+    String::from_utf8(listen_handles_hex(field))
+        .unwrap_or_else(|error| panic!("a text field is not UTF-8: {error}"))
+}
+
+fn listen_handles_hex(text: &str) -> Vec<u8> {
+    assert!(text.len().is_multiple_of(2), "hex with a half byte: {text}");
+    (0..text.len() / 2)
+        .map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).expect("a hex byte"))
+        .collect()
+}
+
+fn listen_handles_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+// ── The frame ───────────────────────────────────────────────────────────────
+
+/// A frame holding one stored part with one running LSL item, on the region's
+/// config.
+fn listen_handles_frame(ini: &str, part: u128) -> TerrainFrame {
+    let mut stored = crate::xml::blank_part();
+    stored.uuid = Uuid::from_u128(part);
+    stored.owner_id = Uuid::from_u128(OWNER);
+    let mut item = crate::xml::blank_item(1);
+    item.item_id = Uuid::from_u128(ITEM);
+    item.inv_type = INV_TYPE_LSL;
+    item.running = true;
+    stored.items.push(item);
+    let group = ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts: vec![stored],
+    };
+    TerrainFrame::with_object_settings(
+        None,
+        None,
+        Arc::new(vec![group]),
+        None,
+        crate::PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        ferroan_config::Config::parse(ini).expect("the recording's ini parses"),
+    )
+    .expect("the frame starts")
+}
+
+/// One script through the frame's region start — the production path's, as the
+/// ossl-info replay's start runs it — and the notes the sink carried.
+fn listen_handles_start(frame: &TerrainFrame, part: u128, source: &str) -> Vec<RegionNote> {
+    let item = RegionScriptItem {
+        item_id: Uuid::from_u128(ITEM),
+        part_id: Uuid::from_u128(part),
+        asset_id: Uuid::from_u128(ASSET),
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: ferroan_scripting::RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    frame
+        .start_region_script(item, source.as_bytes(), true, sink, shipped_layout())
+        .expect("the start opens")
+        .blocking_wait()
+        .expect("the start answers");
+    let mut notes = Vec::new();
+    let mut wait = LISTEN_HANDLES_WAIT;
+    while let Ok(note) = rx.recv_timeout(wait) {
+        notes.push(note);
+        wait = LISTEN_HANDLES_SETTLE;
+    }
+    notes
+}
+
+/// Every said line the run carried, in order.
+fn listen_handles_says(notes: &[RegionNote]) -> Vec<ferroan_scripting::HostSay> {
+    notes
+        .iter()
+        .flat_map(|note| match note {
+            RegionNote::Says(says) => says.clone(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// One scene call on the frame's own request channel, as the bridge's shape.
+fn listen_handles_scene_call(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene { call, reply: tx })
+        .expect("the frame is running");
+    rx.recv_timeout(LISTEN_HANDLES_WAIT)
+        .expect("the frame answered")
+}
+
+/// One scene call in the shape the generated arm hands the bridge: the
+/// marker's text and integer slots, the part's owner and the script's item.
+fn listen_handles_call(func: i32, part: u128, texts: Vec<Vec<u8>>, ints: Vec<i32>) -> SceneCall {
+    SceneCall {
+        func,
+        owner: SceneOwner::Part(Uuid::from_u128(part)),
+        session: ferroan_scripting::SessionId::Item(Uuid::from_u128(ITEM)),
+        item: Some(Uuid::from_u128(ITEM)),
+        args: SceneArgs {
+            texts,
+            ints,
+            ..SceneArgs::default()
+        },
+    }
+}
+
+/// The all-zeros key text the engine renders for `NULL_KEY`.
+const NIL_KEY: &str = "00000000-0000-0000-0000-000000000000";
+
+// ── The recording against the row ───────────────────────────────────────────
+
+/// The file ties to the pin, the engine and the four scripts, and carries the
+/// caps, the ranges and the prims the row names.
+#[test]
+fn the_listen_handles_recording_matches_the_p4_f3_3_row() {
+    let lines = listen_handles_lines();
+    assert_eq!(listen_handles_after(&lines, "pin "), [LISTEN_HANDLES_PIN]);
+    assert_eq!(
+        listen_handles_after(&lines, "engine "),
+        [LISTEN_HANDLES_ENGINE]
+    );
+    // The four scripts behind the four `*script` lines are the four the
+    // recording hashes, so a section cannot be compared against a script the
+    // run never made.
+    for (family, script) in [
+        ("script ", HANDLES_LSL),
+        ("capscript ", CAP_LSL),
+        ("regexscript ", REGEX_LSL),
+        ("gatescript ", GATE_LSL),
+    ] {
+        let recorded = listen_handles_after(&lines, family);
+        assert_eq!(
+            recorded.len(),
+            1,
+            "the file holds {} {family}lines",
+            recorded.len()
+        );
+        assert_eq!(
+            recorded[0],
+            listen_handles_sha256(script.as_bytes()),
+            "the {family}line is not the hash of this script"
+        );
+    }
+
+    // The caps and the ranges are the ones the config gives, read the way the
+    // pin reads them: a limit that hard-coded them fails here.
+    let limits = ListenLimits::from_config(
+        &ferroan_config::Config::parse(LISTEN_HANDLES_INI).expect("the ini parses"),
+    );
+    let caps = listen_handles_after(&lines, "caps ");
+    assert_eq!(caps.len(), 1);
+    assert_eq!(
+        caps[0].split(' ').collect::<Vec<_>>(),
+        ["per-script", "64", "per-region", "1000", "rate", "20"]
+    );
+    assert_eq!(limits.max_listens_per_script, 64);
+    assert_eq!(limits.max_listens_per_region, 1000);
+    assert_eq!(limits.max_listen_events_per_second, 20);
+    let ranges = listen_handles_after(&lines, "ranges ");
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(
+        ranges[0].split(' ').collect::<Vec<_>>(),
+        ["whisper", "10", "say", "20", "shout", "100"]
+    );
+    assert_eq!(limits.whisper_distance, 10);
+    assert_eq!(limits.say_distance, 20);
+    assert_eq!(limits.shout_distance, 100);
+
+    // The four prims and the speaker the deliveries name.
+    let prims = listen_handles_after(&lines, "prim ");
+    assert_eq!(prims.len(), 4);
+    for (index, (role, name, part)) in [
+        ("handles", "Handles", HANDLES_PART),
+        ("cap", "Cap", CAP_PART),
+        ("regex", "Regex", REGEX_PART),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            prims[index].starts_with(&format!("{role} {name} {}", Uuid::from_u128(part))),
+            "the {role} prim is not {name}: {}",
+            prims[index]
+        );
+    }
+    assert!(prims[3].starts_with(&format!("speaker Speaker {}", Uuid::from_u128(SPEAKER))));
+
+    // The families the row's cases live in, counted: a case the file dropped
+    // fails here rather than passing as an absent line.
+    assert_eq!(listen_handles_after(&lines, "reg ").len(), 15);
+    assert_eq!(listen_handles_after(&lines, "held ").len(), 9);
+    assert_eq!(listen_handles_after(&lines, "held-count "), ["cap 64"]);
+    assert_eq!(listen_handles_after(&lines, "state ").len(), 7);
+    assert_eq!(listen_handles_after(&lines, "listen ").len(), 6);
+    assert_eq!(listen_handles_after(&lines, "shout ").len(), 2);
+    assert_eq!(listen_handles_after(&lines, "gate ").len(), 8);
+
+    // Every `reg` label the file holds is one a replay below compares, so a
+    // case neither mechanism reads cannot sit in the file unseen.
+    let compared = [
+        "first", "same", "other", "freed", "next", "held", "refused", "name", "msg", "both",
+        "neither", "empty", "badname", "badmsg", "badkey",
+    ];
+    let regs = listen_handles_regs(&lines);
+    let recorded: Vec<&str> = regs.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(recorded, compared);
+}
+
+// ── The four calls through the frame ────────────────────────────────────────
+
+/// `llListen`, `llListenControl` and `llListenRemove` over the frame's own
+/// scene-call channel: the handles the region's manager answers, the control
+/// and the removal, the no-op shapes, and the calls a binding's marker cannot
+/// produce.
+#[test]
+fn the_listen_calls_answer_through_the_frame() {
+    let lines = listen_handles_lines();
+    let frame = listen_handles_frame(LISTEN_HANDLES_INI, HANDLES_PART);
+    let listen = |channel: i32| {
+        listen_handles_scene_call(
+            &frame,
+            listen_handles_call(
+                SCENE_LISTEN,
+                HANDLES_PART,
+                vec![Vec::new(), NIL_KEY.as_bytes().to_vec(), Vec::new()],
+                vec![channel],
+            ),
+        )
+    };
+    let handle = |answer: SceneAnswer| -> i32 {
+        match answer {
+            SceneAnswer::Value(SceneValue::Int(value)) => value,
+            other => panic!("llListen answered {other:?}, not a handle"),
+        }
+    };
+
+    // The first registration takes handle 1, so handle 0 is never issued; the
+    // identical call answers the handle the first took, and the next channel
+    // takes the next free one. These are the file's own five answers.
+    assert_eq!(handle(listen(51)), listen_handles_want(&lines, "first"));
+    assert_eq!(handle(listen(51)), listen_handles_want(&lines, "same"));
+    assert_eq!(handle(listen(52)), listen_handles_want(&lines, "other"));
+    assert_eq!(
+        listen_handles_scene_call(
+            &frame,
+            listen_handles_call(SCENE_LISTEN_REMOVE, HANDLES_PART, Vec::new(), vec![1]),
+        ),
+        SceneAnswer::Value(SceneValue::Void)
+    );
+    assert_eq!(handle(listen(53)), listen_handles_want(&lines, "freed"));
+    assert_eq!(handle(listen(54)), listen_handles_want(&lines, "next"));
+
+    // The control answers nothing, at either switch, and a handle the script
+    // does not hold is a no-op as the pin's is.
+    for active in [0, 1] {
+        assert_eq!(
+            listen_handles_scene_call(
+                &frame,
+                listen_handles_call(
+                    SCENE_LISTEN_CONTROL,
+                    HANDLES_PART,
+                    Vec::new(),
+                    vec![1, active]
+                ),
+            ),
+            SceneAnswer::Value(SceneValue::Void)
+        );
+    }
+    assert_eq!(
+        listen_handles_scene_call(
+            &frame,
+            listen_handles_call(SCENE_LISTEN_REMOVE, HANDLES_PART, Vec::new(), vec![99]),
+        ),
+        SceneAnswer::Value(SceneValue::Void)
+    );
+    // A negative switch is off, as `active != 0` reads it: the file's
+    // `control-off disabled` is the switch at 0.
+    assert_eq!(
+        listen_handles_scene_call(
+            &frame,
+            listen_handles_call(SCENE_LISTEN_CONTROL, HANDLES_PART, Vec::new(), vec![-7, 0]),
+        ),
+        SceneAnswer::Value(SceneValue::Void)
+    );
+
+    // The shapes the generated arm's count check cannot produce: a call
+    // without its arguments, and one without the part its listen belongs to.
+    assert!(matches!(
+        listen_handles_scene_call(
+            &frame,
+            listen_handles_call(SCENE_LISTEN, HANDLES_PART, Vec::new(), vec![])
+        ),
+        SceneAnswer::Failed(_)
+    ));
+    assert!(matches!(
+        listen_handles_scene_call(
+            &frame,
+            SceneCall {
+                item: None,
+                ..listen_handles_call(
+                    SCENE_LISTEN,
+                    HANDLES_PART,
+                    vec![Vec::new(), NIL_KEY.as_bytes().to_vec(), Vec::new()],
+                    vec![55]
+                )
+            }
+        ),
+        SceneAnswer::Failed(_)
+    ));
+    // A registration under the cap is never refused, so the loop below takes
+    // every handle it asks for.
+    for channel in 60..70 {
+        assert!(handle(listen(channel)) > 0, "channel {channel} was refused");
+    }
+}
+
+/// `osListenRegex` over the frame's own scene-call channel: the four
+/// bitfields and the empty name, the two pattern shouts beside their -1, the
+/// bad key's -1 with no shout, and the gate's two stances.
+#[test]
+fn oslistenregex_answers_through_the_frame() {
+    let lines = listen_handles_lines();
+    let frame = listen_handles_frame(LISTEN_HANDLES_INI, REGEX_PART);
+    let regex = |channel: i32, name: &str, key: &str, msg: &str, bits: i32| {
+        listen_handles_scene_call(
+            &frame,
+            listen_handles_call(
+                SCENE_OS_LISTEN_REGEX,
+                REGEX_PART,
+                vec![
+                    name.as_bytes().to_vec(),
+                    key.as_bytes().to_vec(),
+                    msg.as_bytes().to_vec(),
+                ],
+                vec![channel, bits],
+            ),
+        )
+    };
+    let handle = |call: SceneAnswer| -> i32 {
+        match call {
+            SceneAnswer::Value(SceneValue::Int(value)) => value,
+            other => panic!("osListenRegex answered {other:?}, not a handle"),
+        }
+    };
+    let name = ferroan_scripting::OS_LISTEN_REGEX_NAME;
+    let message = ferroan_scripting::OS_LISTEN_REGEX_MESSAGE;
+
+    // The four bitfields and the empty name, each taking the next handle —
+    // the file's own five answers.
+    assert_eq!(
+        handle(regex(71, "Reg.*", NIL_KEY, "", name)),
+        listen_handles_want(&lines, "name")
+    );
+    assert_eq!(
+        handle(regex(72, "", NIL_KEY, "match.*", message)),
+        listen_handles_want(&lines, "msg")
+    );
+    assert_eq!(
+        handle(regex(73, "Reg.*", NIL_KEY, "match.*", 3)),
+        listen_handles_want(&lines, "both")
+    );
+    assert_eq!(
+        handle(regex(74, "Exact", NIL_KEY, "text", 0)),
+        listen_handles_want(&lines, "neither")
+    );
+    assert_eq!(
+        handle(regex(75, "", NIL_KEY, "", name)),
+        listen_handles_want(&lines, "empty")
+    );
+
+    // The two bad patterns: the shout beside the -1, in the body's order. A
+    // handler that refused without the shout, that put the message's sentence
+    // first, or that carried an engine message beside it fails here.
+    let shouted = |call: SceneAnswer| -> String {
+        match call {
+            SceneAnswer::Valued { value, shout } => {
+                assert!(
+                    matches!(value, SceneValue::Int(-1)),
+                    "a shout rode a value that is not -1"
+                );
+                shout.into_owned()
+            }
+            other => panic!("osListenRegex answered {other:?}, not a shout beside -1"),
+        }
+    };
+    assert_eq!(
+        shouted(regex(76, "(unclosed", NIL_KEY, "", name)),
+        "Name regex is invalid."
+    );
+    assert_eq!(
+        shouted(regex(77, "", NIL_KEY, "(unclosed", message)),
+        "Message regex is invalid."
+    );
+    // The bad key: -1 with no shout, whatever the bitfield names.
+    match regex(78, "(unclosed", "not-a-key", "(unclosed", 3) {
+        SceneAnswer::Value(SceneValue::Int(-1)) => {}
+        other => panic!("a bad key answered {other:?}, not -1"),
+    }
+    // A refused call registered nothing, so the next handle is the one after
+    // the five that took.
+    assert_eq!(handle(regex(79, "", NIL_KEY, "", 0)), 6);
+
+    // The file's three refusals and its two shouts, in order.
+    assert_eq!(listen_handles_want(&lines, "badname"), -1);
+    assert_eq!(listen_handles_want(&lines, "badmsg"), -1);
+    assert_eq!(listen_handles_want(&lines, "badkey"), -1);
+    let file_shouts: Vec<String> = listen_handles_after(&lines, "shout ")
+        .into_iter()
+        .map(|line| listen_handles_text(line))
+        .collect();
+    // The file's two shouts are the whole DEBUG_CHANNEL lines the run raised:
+    // `Script error: ` beside the sentence the handler answers with
+    // (`LSLSystemAPI.cs` 658-662), and not the handler's own text alone.
+    assert_eq!(
+        file_shouts,
+        [
+            "Script error: Name regex is invalid.",
+            "Script error: Message regex is invalid."
+        ]
+    );
+
+    // The gate's two stances on one call. The shipped line permits at any
+    // ceiling because the function's control is `ALL` once it parses true
+    // (`OsslGate.cs` 173-176, 213-216); turning it off leaves the control at
+    // zero, and the threat level never comes into it.
+    let denied = listen_handles_frame(LISTEN_DENIED_INI, GATE_PART);
+    match listen_handles_scene_call(
+        &denied,
+        listen_handles_call(
+            SCENE_OS_LISTEN_REGEX,
+            GATE_PART,
+            vec![
+                "(unclosed".as_bytes().to_vec(),
+                NIL_KEY.as_bytes().to_vec(),
+                Vec::new(),
+            ],
+            vec![81, name],
+        ),
+    ) {
+        SceneAnswer::Failed(text) => assert!(
+            text.contains("osListenRegex disabled in region configuration"),
+            "the denied call's text is not the pin's: {text}"
+        ),
+        other => panic!("the denied call answered {other:?}, not a stop"),
+    }
+    // The master switch is the first test the generated arm runs, and its text
+    // is the pin's bare `Check()`'s.
+    let off = listen_handles_frame(
+        "[Startup]\nphysics = Jolt\n\n[OSSL]\nAllowOSFunctions = false\n",
+        GATE_PART,
+    );
+    match listen_handles_scene_call(
+        &off,
+        listen_handles_call(
+            SCENE_OS_LISTEN_REGEX,
+            GATE_PART,
+            vec![
+                "(unclosed".as_bytes().to_vec(),
+                NIL_KEY.as_bytes().to_vec(),
+                Vec::new(),
+            ],
+            vec![82, name],
+        ),
+    ) {
+        SceneAnswer::Failed(text) => assert!(
+            text.contains("OSSL Permission Error: All unsafe OSSL funtions disabled"),
+            "the switch-off call's text is not the pin's: {text}"
+        ),
+        other => panic!("the switch-off call answered {other:?}, not a stop"),
+    }
+}
+
+/// The gate run: the recording's own gate script through the frame's region
+/// start, under `Allow_osListenRegex = false`. The pin's body runs `OsslCheck`
+/// before it builds either pattern (`LSLSystemAPI.cs` 14058, 14061-14062), so
+/// the script stops with the disabled-in-configuration text and never answers
+/// -1; the file holds the stop's shout, the run state, the full status, that
+/// the script is off the run queue and that its queue is empty.
+#[test]
+fn the_denied_call_stops_the_script_through_the_frame() {
+    let lines = listen_handles_lines();
+    let frame = listen_handles_frame(LISTEN_DENIED_INI, GATE_PART);
+    let notes = listen_handles_start(&frame, GATE_PART, GATE_LSL);
+    let says = listen_handles_says(&notes);
+
+    // The script's own line before the call ran, and the gate's text ran in
+    // its place: the pin's kill shout rides the says on the debug channel.
+    assert!(
+        says.iter()
+            .any(|say| say.channel == 0 && String::from_utf8_lossy(&say.message) == "mark before"),
+        "the denied script never said its line before the call: {says:?}"
+    );
+    assert!(
+        says.iter().any(|say| String::from_utf8_lossy(&say.message)
+            .contains("osListenRegex disabled in region configuration")),
+        "the stopped script never shouted the gate's text: {says:?}"
+    );
+    // The same shout whole, as Ferroan's kill shout builds it: `Script error: `
+    // beside the asset the script was rez'd under and the engine's message
+    // (`thread.rs`'s `kill_shout`, from `PhloxExecutionScheduler.cs` 3475 and
+    // `LSLSystemAPI.cs` 658-662). The file's gate say carries the pin's text
+    // under the asset the tool rez'd it under, so the two agree on every field
+    // but that one.
+    let wanted = format!(
+        "Script error: Script {} encountered a problem and was stopped: \
+         OSSL Permission Error: osListenRegex disabled in region configuration",
+        Uuid::from_u128(ASSET)
+    );
+    assert!(
+        says.iter()
+            .any(|say| say.channel == DEBUG_CHANNEL
+                && String::from_utf8_lossy(&say.message) == wanted),
+        "the stopped script never shouted the pin's whole kill text: {says:?}"
+    );
+    assert!(
+        !says
+            .iter()
+            .any(|say| String::from_utf8_lossy(&say.message).contains("Name regex is invalid")),
+        "the denied run reached the pattern check"
+    );
+    assert!(
+        !says
+            .iter()
+            .any(|say| String::from_utf8_lossy(&say.message).contains("mark after")),
+        "the denied script ran on past the call"
+    );
+    // The stop is the pin's `TerminateWithError`: the session is killed and
+    // the note carries the engine's message.
+    assert!(
+        notes.iter().any(|note| matches!(
+            note,
+            RegionNote::Killed { message }
+                if message.contains("osListenRegex disabled in region configuration")
+        )),
+        "the denied session raised no kill note carrying the gate's text: {notes:?}"
+    );
+
+    // The file's gate lines.
+    assert_eq!(listen_handles_after(&lines, "gate state "), ["Killed"]);
+    assert_eq!(
+        listen_handles_after(&lines, "gate on-run-queue "),
+        ["false"]
+    );
+    assert_eq!(listen_handles_after(&lines, "gate queue "), ["0"]);
+    let status = listen_handles_after(&lines, "gate status ");
+    assert_eq!(status.len(), 1);
+    assert!(
+        status[0].contains("RunState=Killed"),
+        "the status is {status:?}"
+    );
+    assert!(
+        status[0].contains("GeneralEnable=False"),
+        "the status is {status:?}"
+    );
+    assert!(
+        status[0].contains("osListenRegex disabled in region configuration"),
+        "the status carries no terminated reason: {status:?}"
+    );
+    // The two says the file holds, in the order the run raised them: the
+    // script's own line on channel 0, then the pin's kill shout on the debug
+    // channel. Each line is the channel and then the text in hex, so both
+    // halves are read, and the shout is the pin's whole text and not a
+    // fragment of it.
+    let gate_says = listen_handles_after(&lines, "gate say ");
+    assert_eq!(
+        gate_says.len(),
+        2,
+        "the file holds {} gate says",
+        gate_says.len()
+    );
+    assert_eq!(
+        gate_says[0].strip_prefix("0 ").map(listen_handles_text),
+        Some("mark before".to_owned()),
+        "the first gate say is not the script's own line on channel 0"
+    );
+    let debug = format!("{DEBUG_CHANNEL} ");
+    assert_eq!(
+        gate_says[1]
+            .strip_prefix(debug.as_str())
+            .map(listen_handles_text),
+        Some(format!(
+            "Script error: Script {GATE_ASSET} encountered a problem and was stopped: \
+             OSSL Permission Error: osListenRegex disabled in region configuration"
+        )),
+        "the second gate say is not the pin's whole kill text"
+    );
+    // The asset the gate script was rez'd under, which is what makes the shout
+    // above reproducible: the harness randomises it unless the run names one.
+    assert_eq!(listen_handles_after(&lines, "gate asset "), [GATE_ASSET]);
+}
+
+// ── The manager's own state ─────────────────────────────────────────────────
+
+/// A sink that collects what the manager posted.
+#[derive(Default)]
+struct ListenCollector(Vec<ListenEvent>);
+
+impl ListenSink for ListenCollector {
+    fn post(&mut self, event: ListenEvent) {
+        self.0.push(event);
+    }
+}
+
+/// One region-chat delivery through the manager, as the tool's made it: the
+/// region-chat entry point's infinite range skips the distance check and the
+/// speaker's position lookup, so no speaker prim is rez'd.
+fn listen_collect(
+    listens: &mut ListenManager,
+    channel: i32,
+    speaker: &str,
+    message: &str,
+) -> Vec<ListenEvent> {
+    let mut collector = ListenCollector::default();
+    listens.deliver_chat(
+        &Chat {
+            kind: CHAT_REGION,
+            channel,
+            speaker_name: speaker,
+            speaker_key: Uuid::from_u128(SPEAKER),
+            message,
+            speaker_position: [0.0; 3],
+        },
+        &|_| None,
+        &mut collector,
+    );
+    collector.0
+}
+
+fn listen_manager() -> ListenManager {
+    ListenManager::new(ListenLimits::from_config(
+        &ferroan_config::Config::parse(LISTEN_HANDLES_INI).expect("the ini parses"),
+    ))
+}
+
+/// The allocation rule, the reuse, the freed handle, the control, the removal
+/// and the cap, replayed on the manager the frame's handlers own: every `reg`,
+/// `held`, `state` and `held-count` line of the handles and cap scripts, and
+/// the one `listen` line their three deliveries earn.
+#[test]
+fn the_handles_replay_through_ferroan_listens() {
+    let lines = listen_handles_lines();
+    let mut listens = listen_manager();
+    let item = Uuid::from_u128(ITEM);
+    let host = Uuid::from_u128(HANDLES_PART);
+    let nil = Uuid::nil();
+
+    // The five registrations, in the script's order, each answer the file's.
+    assert_eq!(
+        listens.add(item, host, 51, "", nil, ""),
+        listen_handles_want(&lines, "first")
+    );
+    assert_eq!(
+        listens.add(item, host, 51, "", nil, ""),
+        listen_handles_want(&lines, "same")
+    );
+    assert_eq!(
+        listens.add(item, host, 52, "", nil, ""),
+        listen_handles_want(&lines, "other")
+    );
+    listens.remove(item, listen_handles_want(&lines, "first"));
+    assert_eq!(
+        listens.add(item, host, 53, "", nil, ""),
+        listen_handles_want(&lines, "freed")
+    );
+    assert_eq!(
+        listens.add(item, host, 54, "", nil, ""),
+        listen_handles_want(&lines, "next")
+    );
+
+    // The four registrations the manager holds at the file's two reads, field
+    // for field: the label, the handle, the channel, the three filters, the
+    // bitfield and the two pattern marks. A plain registration carries none.
+    let held = listen_handles_held(&lines);
+    assert_eq!(held.len(), 9, "the file's nine held lines");
+    for (words, (label, handle, channel)) in held.iter().zip(HANDLES_HELD).take(4) {
+        assert_eq!(
+            words[0], label,
+            "the held lines are not in the file's order"
+        );
+        assert_eq!(listen_handles_field(words, "handle"), handle.to_string());
+        assert_eq!(listen_handles_field(words, "channel"), channel.to_string());
+        assert_eq!(listen_handles_field(words, "name"), "-");
+        assert_eq!(listen_handles_field(words, "msg"), "-");
+        assert_eq!(listen_handles_field(words, "key"), nil.to_string());
+        assert_eq!(listen_handles_field(words, "bits"), "0");
+        assert_eq!(listen_handles_field(words, "name-regex"), "no");
+        assert_eq!(listen_handles_field(words, "msg-regex"), "no");
+    }
+
+    // The control off, the chat the listen does not hear, the control on and
+    // the chat it does hear: the file's `control-off disabled`, `while-on`
+    // heard and `control-on active`.
+    listens.set_active(item, 1, false);
+    assert!(
+        listen_collect(&mut listens, 53, "Speaker", "while-off").is_empty(),
+        "the switched-off listen heard a chat"
+    );
+    listens.set_active(item, 1, true);
+    assert_eq!(
+        listen_collect(&mut listens, 53, "Speaker", "while-on").len(),
+        1,
+        "the switched-on listen heard nothing"
+    );
+
+    // The removal takes one handle and leaves the script's others, and the
+    // channel goes silent: the file's `removed gone` and `kept active`.
+    listens.remove(item, 3);
+    assert!(
+        listen_collect(&mut listens, 54, "Speaker", "after-remove").is_empty(),
+        "the removed listen heard a chat"
+    );
+    assert_eq!(
+        listen_collect(&mut listens, 52, "Speaker", "kept").len(),
+        1,
+        "the removal took a handle the script did not remove"
+    );
+    // A negative handle and a repeated removal are no-ops, as the pin's
+    // `TryGetValue` pair is.
+    listens.remove(item, 99);
+    listens.remove(item, 3);
+    assert_eq!(listens.listen_count(), 2);
+
+    // The file's state lines, the cap's count, and the one heard line.
+    let states = listen_handles_after(&lines, "state ");
+    assert_eq!(states.len(), 7);
+    for want in [
+        "other active",
+        "control-off disabled",
+        "control-on active",
+        "removed gone",
+        "kept active",
+    ] {
+        assert!(states.contains(&want), "the file holds no `{want}` line");
+    }
+    assert_eq!(listen_handles_after(&lines, "held-count "), ["cap 64"]);
+    let file_listens = listen_handles_listens(&lines);
+    assert_eq!(file_listens.len(), 6, "the recording's six heard lines");
+    assert_eq!(file_listens[0].0, 53);
+    assert_eq!(file_listens[0].1, "Speaker");
+    assert_eq!(file_listens[0].2, Uuid::from_u128(SPEAKER));
+    assert_eq!(file_listens[0].3, "while-on");
+}
+
+/// The per-script cap: 64 registrations, the 65th refused with -1, and the
+/// item's own count — the file's `held 64`, `refused 64`, `held-count cap 64`
+/// and `state cap Waiting`.
+#[test]
+fn the_cap_replay_through_ferroan_listens() {
+    let lines = listen_handles_lines();
+    let mut listens = listen_manager();
+    let item = Uuid::from_u128(ITEM);
+    let host = Uuid::from_u128(CAP_PART);
+    let mut held = 0;
+    let mut refused = -2;
+    for index in 0..70 {
+        let answer = listens.add(item, host, 200 + index, "", Uuid::nil(), "");
+        if answer < 0 {
+            refused = index as i32;
+            break;
+        }
+        held = index + 1;
+    }
+    assert_eq!(held as i32, listen_handles_want(&lines, "held"));
+    assert_eq!(refused, listen_handles_want(&lines, "refused"));
+    assert_eq!(held, 64, "the loop did not reach the shipped cap");
+    assert_eq!(refused, 64, "the refusal is not the 65th call");
+    // The manager counts in a usize and the script's own answer is an integer,
+    // so the count is converted; `held` is the loop's index plus one, and the
+    // assert above just pinned it at the shipped cap.
+    assert_eq!(
+        listens.listen_count(),
+        usize::try_from(held).expect("the cap replay counted")
+    );
+    assert_eq!(listen_handles_after(&lines, "held-count "), ["cap 64"]);
+    // The script ran on past its refusal: the file's run state is Waiting, and
+    // the region-start run below is what proves a refusal does not stop one.
+    assert_eq!(
+        listen_handles_after(&lines, "state "),
+        [
+            "other active",
+            "control-off disabled",
+            "control-on active",
+            "removed gone",
+            "kept active",
+            "cap Waiting",
+            "regex Waiting"
+        ]
+    );
+}
+
+/// The five regex registrations and the nine deliveries: the file's `held`
+/// lines proved through what the manager lets through, and its `listen` lines
+/// in post order.
+#[test]
+fn the_regex_replay_through_ferroan_listens() {
+    let lines = listen_handles_lines();
+    let mut listens = listen_manager();
+    let item = Uuid::from_u128(ITEM);
+    let host = Uuid::from_u128(REGEX_PART);
+    let nil = Uuid::nil();
+    let pattern = |text: &str| ferroan_regex::prepare_match(text).ok();
+    let mut register = |channel: i32, name: &str, msg: &str, bits: i32| {
+        // Both patterns are handed over whenever one compiles, whatever the
+        // bitfield says and however short the filter is, so the storage rule
+        // the file's `name-regex` and `msg-regex` marks record — and the filter
+        // the nine deliveries below run — is the manager's own
+        // (`PhloxListenManager.cs` 288-289) and not a copy made here. Bit 0 with
+        // a name that would match stores nothing, and bit 1 with an empty name
+        // stores nothing; a closure that pre-filtered would pass both and the
+        // rule would go untested. The handler's own bit test is a different
+        // check and a different one's: it is what keeps a bad pattern in an
+        // unnamed slot from shouting, and `oslistenregex_answers_through_the_frame`
+        // proves it.
+        listens.add_regex(
+            item,
+            host,
+            channel,
+            name,
+            nil,
+            msg,
+            bits,
+            pattern(name),
+            pattern(msg),
+        )
+    };
+
+    for (label, _handle, channel, name, msg, bits) in REGEX_HELD {
+        assert_eq!(
+            register(channel, name, msg, bits),
+            listen_handles_want(&lines, label),
+            "the {label} registration is not the handle the file holds"
+        );
+    }
+
+    // The file's five `held` lines, field for field.
+    let held = listen_handles_held(&lines);
+    assert_eq!(held.len(), 9);
+    for (words, (label, handle, channel, name, msg, bits)) in held.iter().skip(4).zip(REGEX_HELD) {
+        assert_eq!(
+            words[0], label,
+            "the held lines are not in the file's order"
+        );
+        assert_eq!(listen_handles_field(words, "handle"), handle.to_string());
+        assert_eq!(listen_handles_field(words, "channel"), channel.to_string());
+        assert_eq!(
+            listen_handles_field(words, "name"),
+            listen_handles_hex_field(name)
+        );
+        assert_eq!(
+            listen_handles_field(words, "msg"),
+            listen_handles_hex_field(msg)
+        );
+        assert_eq!(listen_handles_field(words, "key"), nil.to_string());
+        assert_eq!(listen_handles_field(words, "bits"), bits.to_string());
+        // The pin builds a pattern only when its bit is set and the filter is
+        // not empty, so the empty name with bit 1 carries `no` and the exact
+        // pair carries `no` at bitfield 0.
+        assert_eq!(
+            listen_handles_field(words, "name-regex"),
+            if bits & 1 != 0 && !name.is_empty() {
+                "yes"
+            } else {
+                "no"
+            }
+        );
+        assert_eq!(
+            listen_handles_field(words, "msg-regex"),
+            if bits & 2 != 0 && !msg.is_empty() {
+                "yes"
+            } else {
+                "no"
+            }
+        );
+    }
+
+    // The nine deliveries: five heard, four refused, each in the file's order.
+    let mut heard = 0;
+    for (channel, speaker, message, expected) in REGEX_DELIVERIES {
+        let posted = listen_collect(&mut listens, channel, speaker, message);
+        assert_eq!(
+            posted.len(),
+            usize::from(expected),
+            "the delivery on {channel} from {speaker} was {}posted, the filters say it is {expected}",
+            if posted.is_empty() { "not " } else { "" }
+        );
+        heard += usize::from(expected);
+        if expected {
+            assert_eq!(posted[0].channel, channel);
+            assert_eq!(posted[0].name, speaker);
+            assert_eq!(posted[0].key, Uuid::from_u128(SPEAKER).to_string());
+            assert_eq!(posted[0].message, message);
+        }
+    }
+    assert_eq!(heard, 5);
+
+    // The file's six `listen` lines: the handles script's one heard delivery
+    // first, then the regex script's five, in post order. Each channel and each
+    // speaker is read as a list rather than by index, because the handles
+    // script's line shifts every index the regex script's would otherwise have.
+    let file_listens = listen_handles_listens(&lines);
+    assert_eq!(
+        file_listens.iter().map(|line| line.0).collect::<Vec<i32>>(),
+        [53, 71, 72, 73, 74, 75]
+    );
+    assert_eq!(
+        file_listens
+            .iter()
+            .map(|line| line.1.as_str())
+            .collect::<Vec<_>>(),
+        ["Speaker", "Regexp", "Anyone", "Regexp", "Exact", "Anyone"]
+    );
+    assert!(
+        file_listens
+            .iter()
+            .all(|line| line.2 == Uuid::from_u128(SPEAKER)),
+        "a delivery is not attributed to the speaker the run named"
+    );
+    assert_eq!(
+        file_listens[5].3, "",
+        "the wildcard delivery's message is not empty"
+    );
+    assert_eq!(
+        file_listens[4].3, "text",
+        "the exact delivery's message is not the exact pair's"
+    );
+}
+
+/// A filter text as the file writes it: hex, or `-` when empty.
+fn listen_handles_hex_field(text: &str) -> String {
+    if text.is_empty() {
+        "-".to_owned()
+    } else {
+        text.bytes().map(|byte| format!("{byte:02x}")).collect()
+    }
+}

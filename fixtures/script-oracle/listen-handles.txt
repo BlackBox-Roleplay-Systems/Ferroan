@@ -1,0 +1,60 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+script 4f46ba4804dcb1187a39456e5a8b9747c70b67aef814027d282cfd73cf8e7f2b
+capscript fe158d5ab88751922a829b1ac8e6113900f9ec5b7b85517536cdc7a7989e58c0
+regexscript 3869149ea4d1f7ad0ece89bf4cc5b6ab103327362f696dc8321dd985f6db8efe
+gatescript 8c31c3e1a33833726ba69c1b0bfdfcac1f99eb38205561039efac6a900cae3e9
+caps per-script 64 per-region 1000 rate 20
+ranges whisper 10 say 20 shout 100
+prim handles Handles 00000000-0000-0000-0000-000000366001 at 12.5 40 23
+prim cap Cap 00000000-0000-0000-0000-000000366002 at 200 200 23
+prim regex Regex 00000000-0000-0000-0000-000000366003 at 12.5 50 23
+prim speaker Speaker 00000000-0000-0000-0000-000000366005
+reg first 1
+reg same 1
+reg other 2
+reg freed 1
+reg next 3
+reg held 64
+reg refused 64
+reg name 1
+reg msg 2
+reg both 3
+reg neither 4
+reg empty 5
+reg badname -1
+reg badmsg -1
+reg badkey -1
+held first handle 1 channel 51 name - key 00000000-0000-0000-0000-000000000000 msg - bits 0 name-regex no msg-regex no
+held other handle 2 channel 52 name - key 00000000-0000-0000-0000-000000000000 msg - bits 0 name-regex no msg-regex no
+held freed handle 1 channel 53 name - key 00000000-0000-0000-0000-000000000000 msg - bits 0 name-regex no msg-regex no
+held removed handle 3 channel 54 name - key 00000000-0000-0000-0000-000000000000 msg - bits 0 name-regex no msg-regex no
+held name handle 1 channel 71 name 5265672e2a key 00000000-0000-0000-0000-000000000000 msg - bits 1 name-regex yes msg-regex no
+held msg handle 2 channel 72 name - key 00000000-0000-0000-0000-000000000000 msg 6d617463682e2a bits 2 name-regex no msg-regex yes
+held both handle 3 channel 73 name 5265672e2a key 00000000-0000-0000-0000-000000000000 msg 6d617463682e2a bits 3 name-regex yes msg-regex yes
+held neither handle 4 channel 74 name 4578616374 key 00000000-0000-0000-0000-000000000000 msg 74657874 bits 0 name-regex no msg-regex no
+held empty handle 5 channel 75 name - key 00000000-0000-0000-0000-000000000000 msg - bits 1 name-regex no msg-regex no
+held-count cap 64
+state other active
+state control-off disabled
+state control-on active
+state removed gone
+state kept active
+state cap Waiting
+state regex Waiting
+listen 53 537065616b6572 00000000-0000-0000-0000-000000366005 7768696c652d6f6e
+listen 71 526567657870 00000000-0000-0000-0000-000000366005 6d617463686573
+listen 72 416e796f6e65 00000000-0000-0000-0000-000000366005 6d617463686564
+listen 73 526567657870 00000000-0000-0000-0000-000000366005 6d617463686564
+listen 74 4578616374 00000000-0000-0000-0000-000000366005 74657874
+listen 75 416e796f6e65 00000000-0000-0000-0000-000000366005 -
+shout 536372697074206572726f723a204e616d6520726567657820697320696e76616c69642e
+shout 536372697074206572726f723a204d65737361676520726567657820697320696e76616c69642e
+gate asset 00000000-0000-0000-0000-000000366004
+gate engine InWorldz.Phlox
+gate say 0 6d61726b206265666f7265
+gate say 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303033363630303420656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a206f734c697374656e52656765782064697361626c656420696e20726567696f6e20636f6e66696775726174696f6e
+gate state Killed
+gate status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osListenRegex disabled in region configuration
+gate on-run-queue false
+gate queue 0
