@@ -68,7 +68,7 @@
 //! decision against the stale parcel, and meets the parcel of its current
 //! position in the `DeRezObjects` recheck (`Scene.Inventory.cs` 2974). A
 //! position-read selection cannot stale, so the frame does not repeat the
-//! recheck; [docs/found/Q657.md](../../../../../docs/found/Q657.md) records the
+//! recheck; [docs/found/Q657.md](../../../../docs/found/Q657.md) records the
 //! decision.
 //!
 //! The section 5 answer to question 14 (decided 10 December 2026, #627) changes
@@ -992,7 +992,7 @@ mod tests {
         /// The exception the pin's handler threw while logging a refusal
         /// (TB351); Ferroan logs the count and the owner key instead, so the
         /// replay asserts the calls and leaves the throw to
-        /// [docs/found/Q657.md](../../../../../docs/found/Q657.md).
+        /// [docs/found/Q657.md](../../../../docs/found/Q657.md).
         #[allow(dead_code)]
         thrown: Option<String>,
     }
