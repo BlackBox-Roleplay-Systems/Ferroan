@@ -12644,8 +12644,8 @@ impl Scene {
         }
         // 17600-17619: the option walk, the clamp and the count refusal. The
         // refusal's DEBUG_CHANNEL shout and its 15 ms chat sleep have no
-        // counterpart in the bridge (docs/found/Q471.md), and the empty list
-        // is the answer the pin gives after them.
+        // counterpart in the bridge (D244, docs/found/Q471.md), and the empty
+        // list is the answer the pin gives after them.
         let opts = cast_ray::parse_options(options);
         if opts.invalid_count {
             return list(Vec::new());
