@@ -51,6 +51,25 @@ static class LandEditRunner
 
         JsonDocument edit = JsonDocument.Parse(File.ReadAllText(editPath));
 
+        // The seeded parcel stores no access rows, so the leg's edit JSON
+        // carries the access list this leg and the Ferroan leg both hand
+        // their stores: a duplicate pair plus two distinct entries. The
+        // injection lands on the loaded LandData before the chain runs, so
+        // the pin's LandData.Copy carries it through UpdateLandProperties
+        // and StoreLandObject dedups it by (AgentID, Flags) first occurrence
+        // (SQLiteSimulationData.cs 1114-1124). The flags stay off
+        // AccessList.Ban (2) so HasBanEntry (LandObject.cs 727-735) does not
+        // fold a ban-flag delta into the record's flags.
+        foreach (JsonElement entry in edit.RootElement.GetProperty("access").EnumerateArray())
+        {
+            parcelData.ParcelAccessList.Add(new LandAccessEntry
+            {
+                AgentID = new UUID(entry.GetProperty("agent").GetString()),
+                Expires = entry.GetProperty("expires").GetInt32(),
+                Flags = (AccessList)entry.GetProperty("flags").GetUInt32(),
+            });
+        }
+
         // The scene the pin's LandObject runs in: a real RegionInfo over the
         // fixture's estate — the owner is the estate owner, so the owner edit
         // needs no role to pass — and the real DefaultPermissionsModule

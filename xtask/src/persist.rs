@@ -39,6 +39,45 @@ const EDIT_DESC: &str = "edited through the pin";
 const EDIT_PASS_HOURS: f32 = 1.5;
 const CLEAN_SECONDS: i32 = 4242;
 
+/// The two avatars of the access list the land-edit leg hands both stores.
+const ACCESS_ONE: &str = "00000000-0000-0000-0000-000000000a11";
+const ACCESS_TWO: &str = "00000000-0000-0000-0000-000000000a12";
+
+/// The access list the land-edit leg injects into both stores, in order: a
+/// duplicate pair (`ACCESS_ONE` at flags 1 twice — the case the pin's
+/// comment at SQLiteSimulationData.cs 1112-1113 describes), an entry for a
+/// second avatar, and the same avatar again under different flags, so the
+/// dedup key is the `(agent, flags)` pair and not the agent alone. The
+/// flags stay off `AccessList.Ban` (2): `HasBanEntry` (LandObject.cs
+/// 727-735) and its port set `UseBanList` on either store's flags, and the
+/// record's flags assertion is about the edit's own delta. The pin's
+/// `StoreLandObject` writes the first occurrence of each pair (1114-1124);
+/// `store_land_object` must write the same three rows in the same order.
+fn access_list() -> Result<Vec<ferroan_scene::parcels::LandAccess>, String> {
+    Ok(vec![
+        ferroan_scene::parcels::LandAccess {
+            agent: id(ACCESS_ONE)?,
+            flags: 1,
+            expires: 0,
+        },
+        ferroan_scene::parcels::LandAccess {
+            agent: id(ACCESS_TWO)?,
+            flags: 8,
+            expires: 0,
+        },
+        ferroan_scene::parcels::LandAccess {
+            agent: id(ACCESS_ONE)?,
+            flags: 1,
+            expires: 0,
+        },
+        ferroan_scene::parcels::LandAccess {
+            agent: id(ACCESS_ONE)?,
+            flags: 8,
+            expires: 0,
+        },
+    ])
+}
+
 pub fn verify() -> ExitCode {
     run(false)
 }
@@ -179,7 +218,7 @@ fn run_inner(generate: bool) -> Result<(), String> {
     let land_rust = work.join("land-rust.db");
     fs::copy(&seeded, &land_csharp).map_err(|error| error.to_string())?;
     fs::copy(&seeded, &land_rust).map_err(|error| error.to_string())?;
-    let (edit_json, edit_args) = build_edit(&snapshot_land(&seeded_snapshot)?)?;
+    let (edit_json, edit_args, access) = build_edit(&snapshot_land(&seeded_snapshot)?)?;
     let edit_path = work.join("land-edit.json");
     fs::write(
         &edit_path,
@@ -195,7 +234,7 @@ fn run_inner(generate: bool) -> Result<(), String> {
         &land_csharp,
         &[edit_path.display().to_string()],
     )?;
-    block_on(land_edit_rust(&land_rust, &edit_args))?;
+    block_on(land_edit_rust(&land_rust, &edit_args, &access))?;
     let land_csharp_snapshot = oracle(
         &root,
         &reference,
@@ -449,6 +488,7 @@ fn build_edit(
     (
         serde_json::Value,
         ferroan_scene::parcels::edit::LandUpdateArgs,
+        Vec<ferroan_scene::parcels::LandAccess>,
     ),
     String,
 > {
@@ -486,6 +526,17 @@ fn build_edit(
         Ok(out)
     };
     let flags = number("flags")? as u32 ^ ferroan_scene::parcels::edit::flags::SOUND_LOCAL;
+    let access = access_list()?;
+    let access_json: Vec<serde_json::Value> = access
+        .iter()
+        .map(|entry| {
+            serde_json::json!({
+                "agent": entry.agent.to_string(),
+                "flags": entry.flags,
+                "expires": entry.expires,
+            })
+        })
+        .collect();
     let json = serde_json::json!({
         "name": EDIT_NAME,
         "desc": EDIT_DESC,
@@ -505,6 +556,7 @@ fn build_edit(
         "passHours": EDIT_PASS_HOURS,
         "snapshotId": text("snapshot_id")?,
         "cleanSeconds": CLEAN_SECONDS,
+        "access": access_json,
     });
     let args = ferroan_scene::parcels::edit::LandUpdateArgs {
         name: EDIT_NAME.to_owned(),
@@ -527,7 +579,7 @@ fn build_edit(
         without_media_details: true,
         ..Default::default()
     };
-    Ok((json, args))
+    Ok((json, args, access))
 }
 
 /// Direction A's Ferroan leg: the same edit through Ferroan's port of the
@@ -535,10 +587,14 @@ fn build_edit(
 /// time's store half. The frame's doors, the queue and the writer task run
 /// around these two calls in the region's own end-to-end test; this leg is
 /// the edit and the store statements themselves, so it needs no frame thread
-/// and runs on every host.
+/// and runs on every host. `access` is the leg's access list, injected
+/// before the edit port runs — as the C# leg injects it into the loaded
+/// `LandData` before the pin's chain — so the port's edit carries it and
+/// the store dedups it like the pin's.
 async fn land_edit_rust(
     path: &Path,
     args: &ferroan_scene::parcels::edit::LandUpdateArgs,
+    access: &[ferroan_scene::parcels::LandAccess],
 ) -> Result<(), String> {
     let region = id(REGION)?;
     let owner = id(OWNER)?;
@@ -553,10 +609,14 @@ async fn land_edit_rust(
     )
     .await
     .map_err(|error| format!("parcel load: {error}"))?;
-    let current = map
+    let mut current = map
         .default_parcel()
         .cloned()
         .ok_or_else(|| "the store holds no default parcel".to_owned())?;
+    // The seeded parcel stores no access rows; the leg's list replaces what
+    // loaded, exactly as the C# leg's injection replaces the loaded list
+    // before the pin's chain runs.
+    current.access = access.to_vec();
     let memberships = |_: Uuid| -> Option<u64> { None };
     let contains = |_: i32, _: i32| -> bool { true };
     let outcome = ferroan_scene::parcels::edit::update_land_properties(
@@ -1029,7 +1089,7 @@ fn fixture_readme() -> String {
 
 `seeded.db` is that linkset as the pinned `StoreObject` wrote it. `edited-columns.txt` is `quote()` of every column of `prims`, `primshapes`, `primitems`, `land` and `landaccesslist` after the pin loads that file, sets the root name to `edited root`, and assigns every part's `PseudoCRC` to the low 32 bits of one shared UTC tick count, then stores the group and its task inventory. A REAL whose `%!.15g` text does not read back exactly is written as its shortest exact digits in `quote()`'s `d.ddde-XX` form instead of SQLite's `%!.20e` fallback, whose digits differ between x86 Linux and macOS or Windows. A Ferroan save of the same edit matches that text. That shared stamp is the `edit` comparison. A live backup samples the clock inside each part copy and leaves the live stored revision unchanged.
 
-`land-after.json` is the pinned `LandObject.UpdateLandProperties` and `SQLiteSimulationData.StoreLandObject` record of the Q648 viewer edit: the `LandData` the first store received, the record after `SetParcelOtherCleanTime`'s second store, and whether the edit stored. The edit renames the parcel, sets its description, moves the pass hours to 1.5 and toggles the SoundLocal bit; the clean time is 4242. `land-digest.txt` is the SHA-256 of that file, including its trailing newline.
+`land-after.json` is the pinned `LandObject.UpdateLandProperties` and `SQLiteSimulationData.StoreLandObject` record of the Q648 viewer edit: the `LandData` the first store received, the record after `SetParcelOtherCleanTime`'s second store, and whether the edit stored. The edit renames the parcel, sets its description, moves the pass hours to 1.5 and toggles the SoundLocal bit; the clean time is 4242. The record's `access` lists are the four-entry list the leg hands both stores — a duplicate pair plus two distinct entries, in injection order — before the pin's first-occurrence dedup writes three rows; the direction-A column dump and snapshot comparisons check that Ferroan's store wrote the same three rows from the same list. `land-digest.txt` is the SHA-256 of that file, including its trailing newline.
 
 The linkset is a parent and a child. The child's task inventory holds a notecard named `child-note`. The parcel is the 256 m whole-region parcel: 512 bytes of `0xFF`, area 65536, local id 1, and no access row. A removed group is absent from a second snapshot and the parcel remains. That second snapshot is checked by `cargo xtask persist verify` and is not stored here.
 
@@ -1321,7 +1381,37 @@ mod tests {
             record["cleanStored"]["otherCleanTime"].as_i64(),
             Some(i64::from(CLEAN_SECONDS))
         );
-        assert_eq!(record["stored"]["access"].as_array().map(Vec::len), Some(0));
+        // The access lists the record carries are the leg's injection: the
+        // list handed to the store before its dedup, in injection order — a
+        // duplicate pair plus two distinct entries. What the pin's store
+        // wrote from it (three rows, first occurrence) is what the direction
+        // A column dump and snapshot comparisons check against Ferroan's.
+        let access = record["stored"]["access"]
+            .as_array()
+            .expect("the record carries the injected access list");
+        assert_eq!(access.len(), 4);
+        for (index, (agent, flags)) in [
+            (ACCESS_ONE, 1u64),
+            (ACCESS_TWO, 8),
+            (ACCESS_ONE, 1),
+            (ACCESS_ONE, 8),
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(
+                access[index]["agentId"].as_str(),
+                Some(*agent),
+                "access row {index} is the injected agent"
+            );
+            assert_eq!(access[index]["flags"].as_u64(), Some(*flags));
+            assert_eq!(access[index]["expires"].as_i64(), Some(0));
+        }
+        assert_eq!(
+            record["cleanStored"]["access"].as_array().map(Vec::len),
+            Some(4),
+            "the clean-time store received the same list"
+        );
     }
 
     #[test]
