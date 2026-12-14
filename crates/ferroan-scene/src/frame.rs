@@ -18440,6 +18440,9 @@ mod tests {
                 .request(Request::ScriptScene {
                     call: ferroan_scripting::SceneCall {
                         func: SCENE_WHISPER,
+                        // The nil form the sibling replays hold for a
+                        // handler that never reads the call's session (Q510).
+                        session: ferroan_scripting::SessionId::Item(Uuid::nil()),
                         owner,
                         item: None,
                         args: ferroan_scripting::SceneArgs {
