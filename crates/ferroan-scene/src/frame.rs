@@ -46646,9 +46646,7 @@ mod tests {
             .unwrap()
             .blocking_wait()
             .unwrap();
-        frame
-            .object_add(owner, rez::tests_request(0.5, 0))
-            .unwrap();
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
         wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
         let local_id = frame.objects.runtime_ids()[0];
         let ask = || {
@@ -46858,9 +46856,7 @@ mod tests {
                 .unwrap();
             String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
         };
-        frame
-            .object_link(owner, root_id, vec![child_id])
-            .unwrap();
+        frame.object_link(owner, root_id, vec![child_id]).unwrap();
         wait_frames(&frame, 3);
         wait_until(&frame, |frame| {
             frame.objects.group_local_ids(child_id) == Some(vec![root_id, child_id])

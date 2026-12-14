@@ -322,12 +322,8 @@ pub(crate) fn prim_counts(
                 position: overlay
                     .map(|posed| posed.position)
                     .unwrap_or(root.group_position),
-                owner: overlay
-                    .map(|posed| posed.owner)
-                    .unwrap_or(root.owner_id),
-                group: overlay
-                    .map(|posed| posed.group)
-                    .unwrap_or(root.group_id),
+                owner: overlay.map(|posed| posed.owner).unwrap_or(root.owner_id),
+                group: overlay.map(|posed| posed.group).unwrap_or(root.group_id),
                 parts: i32::try_from(group.parts.len()).unwrap_or(i32::MAX),
                 selected: group_selected,
             },
@@ -1681,11 +1677,7 @@ mod tests {
         let cells = Arc::make_mut(&mut map.cells);
         for y in 0..height {
             for x in 0..width {
-                cells[y * width + x] = if east_west && x >= width / 2 {
-                    2
-                } else {
-                    1
-                };
+                cells[y * width + x] = if east_west && x >= width / 2 { 2 } else { 1 };
             }
         }
         map
