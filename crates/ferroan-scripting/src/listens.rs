@@ -2913,4 +2913,338 @@ could be what refuses it and the name check would show nothing"
             "the drop left no readout"
         );
     }
+
+    /// The bitfield is one of the settings the reuse rule compares
+    /// (`PhloxListenManager.cs` 246), so a plain `llListen` and an
+    /// `osListenRegex` of the same channel, host, key, name and message are
+    /// two registrations and two handles, in either order. A rule that left
+    /// the bitfield out would hand the second call back the first listen's
+    /// handle and store its pattern on it, so the script would hold one listen
+    /// under two names and the plain filter would silently become a regex.
+    /// Both orders run because the scan finds the first held listen that
+    /// matches, and the two hear differently afterwards: the regex name
+    /// matches every speaker whose name it searches true for, the ordinal one
+    /// only the exact name.
+    #[test]
+    fn a_plain_and_a_regex_listen_of_the_same_filters_are_two_registrations() {
+        let item = Uuid::from_u128(0x3661);
+        let host = Uuid::from_u128(0x3662);
+        let speaker = Uuid::from_u128(0x3663);
+        let places = |who: Uuid| {
+            if who == host {
+                Some([0.0_f32; 3])
+            } else {
+                None
+            }
+        };
+        let name_pattern = || ferroan_regex::prepare_match("Reg.*").ok();
+        // (plain first, then the regex) and (the regex first, then the plain):
+        // each pair answers two handles and a count of two.
+        for regex_first in [false, true] {
+            let mut manager = ListenManager::new(ListenLimits::default());
+            let plain =
+                |manager: &mut ListenManager| manager.add(item, host, 71, "Reg.*", Uuid::nil(), "");
+            let regex = |manager: &mut ListenManager| {
+                manager.add_regex(
+                    item,
+                    host,
+                    71,
+                    "Reg.*",
+                    Uuid::nil(),
+                    "",
+                    OS_LISTEN_REGEX_NAME,
+                    name_pattern(),
+                    None,
+                )
+            };
+            let (first, second) = if regex_first {
+                let held = regex(&mut manager);
+                let other = plain(&mut manager);
+                (held, other)
+            } else {
+                let held = plain(&mut manager);
+                let other = regex(&mut manager);
+                (held, other)
+            };
+            let order = if regex_first {
+                "regex first"
+            } else {
+                "plain first"
+            };
+            assert!(
+                first > 0 && second > 0,
+                "{order}: a registration was refused"
+            );
+            assert_ne!(
+                first, second,
+                "{order}: the bitfield is not part of the reuse rule"
+            );
+            assert_eq!(
+                manager.listen_count(),
+                2,
+                "{order}: the reuse rule collapsed the two registrations"
+            );
+            // The two are independent: a speaker whose name the regex searches
+            // true for but is not ordinal-equal to the filter reaches the
+            // regex listen alone.
+            let mut sink = ReplaySink::new();
+            manager.deliver_chat(
+                &Chat {
+                    kind: CHAT_REGION,
+                    channel: 71,
+                    speaker_name: "Reggie",
+                    speaker_key: speaker,
+                    message: "hello",
+                    speaker_position: [0.0, 0.0, 0.0],
+                },
+                &places,
+                &mut sink,
+            );
+            assert_eq!(
+                sink.delivered.len(),
+                1,
+                "{order}: the exact-name listen heard a name it is not equal to, \
+                 or the regex listen did not hear it"
+            );
+            // And the ordinal name reaches both: the plain listen's filter is
+            // equal to it and the regex searches true for it, so the second
+            // registration is live and not merely counted.
+            let mut both = ReplaySink::new();
+            manager.deliver_chat(
+                &Chat {
+                    kind: CHAT_REGION,
+                    channel: 71,
+                    speaker_name: "Reg.*",
+                    speaker_key: speaker,
+                    message: "hello",
+                    speaker_position: [0.0, 0.0, 0.0],
+                },
+                &places,
+                &mut both,
+            );
+            assert_eq!(
+                both.delivered.len(),
+                2,
+                "{order}: the exact name did not reach both registrations"
+            );
+        }
+    }
+
+    /// The timeout arm of the chain (`PhloxListenManager.cs` 619–642 and the
+    /// caller's `Chain::Timeout`): a stored pattern that backtracks past the
+    /// engine's 250 ms is not a match, the chat is not posted, the listen is
+    /// switched off by the match itself and not by `llListenControl`, and the
+    /// rest of the channel carries on. `set_active(.., true)` turns it back
+    /// on, which is what proves the off state is the entry's own active flag.
+    ///
+    /// The pattern is `(a+)+b` and the subject is a run of `a` with no `b` in
+    /// it, so no prefix matches and every split of the run is explored:
+    /// `fixtures/regex-timeout/cases.json` records this pair timing out on
+    /// .NET 10.0.14 at the same 250 ms bound with 24 units. Thirty units are
+    /// used here, the same pattern with 64 times the work, so the deadline is
+    /// crossed with margin in a release build and not only in a debug one.
+    /// The readout is `regex.match-timeout`, which `ferroan-regex` reports on
+    /// the bound the clock was built with.
+    #[test]
+    fn a_pattern_that_times_out_switches_the_listener_off() {
+        let item = Uuid::from_u128(0x3664);
+        let host = Uuid::from_u128(0x3665);
+        let speaker = Uuid::from_u128(0x3666);
+        let places = |who: Uuid| {
+            if who == host {
+                Some([0.0_f32; 3])
+            } else {
+                None
+            }
+        };
+        let run = "a".repeat(30);
+        assert_eq!(run.len(), 30);
+        let short = "ab";
+        let mut manager = ListenManager::new(ListenLimits::default());
+        // The pattern first, so the plain listen behind it is what the chain
+        // reaches after the timeout and not before it. Bit 2 with a message
+        // that is not empty stores the pattern; the name is empty, so the
+        // wildcard answers that filter without a match.
+        let regex = manager.add_regex(
+            item,
+            host,
+            76,
+            "",
+            Uuid::nil(),
+            "a",
+            OS_LISTEN_REGEX_MESSAGE,
+            None,
+            ferroan_regex::prepare_match("(a+)+b").ok(),
+        );
+        assert!(regex > 0, "the registration was refused");
+        let plain = manager.add(item, host, 76, "", Uuid::nil(), "");
+        assert!(
+            plain > regex,
+            "the plain listen did not take the next handle"
+        );
+        let deliver = |manager: &mut ListenManager, message: &str| {
+            let mut sink = ReplaySink::new();
+            manager.deliver_chat(
+                &Chat {
+                    kind: CHAT_REGION,
+                    channel: 76,
+                    speaker_name: "Reggie",
+                    speaker_key: speaker,
+                    message,
+                    speaker_position: [0.0, 0.0, 0.0],
+                },
+                &places,
+                &mut sink,
+            );
+            sink.delivered.len()
+        };
+        // Both hear the short line while both are active, so the pattern and
+        // the registration are shown to work before the deadline is crossed.
+        let mut control = ListenManager::new(ListenLimits::default());
+        assert!(
+            control.add_regex(
+                item,
+                host,
+                76,
+                "",
+                Uuid::nil(),
+                "a",
+                OS_LISTEN_REGEX_MESSAGE,
+                None,
+                ferroan_regex::prepare_match("(a+)+b").ok()
+            ) > 0
+        );
+        assert!(control.add(item, host, 76, "", Uuid::nil(), "") > 0);
+        assert_eq!(
+            deliver(&mut control, short),
+            2,
+            "the control did not hear the short line twice"
+        );
+        // The run of a's: the pattern times out, so only the plain listen
+        // behind it posts.
+        assert_eq!(
+            deliver(&mut manager, &run),
+            1,
+            "a pattern that timed out posted, or the channel did not carry on \
+             past it"
+        );
+        // The listen is off: the short line it would have matched now reaches
+        // the plain listen alone.
+        assert_eq!(
+            deliver(&mut manager, short),
+            1,
+            "a timed-out listen was still active"
+        );
+        // And `llListenControl` turns it back on, as the pin's SetActive does.
+        manager.set_active(item, regex, true);
+        assert_eq!(
+            deliver(&mut manager, short),
+            2,
+            "turning the listen back on did not deliver to it"
+        );
+    }
+
+    /// `[LL-Functions]`'s pair is one read inside one `try`, as
+    /// `ReadListenCaps` reads it (`PhloxListenManager.cs` 152–165): a value
+    /// that does not parse ends the read there, so the key that failed keeps
+    /// its default and the key after it is never read. A reader that took each
+    /// key on its own would answer the malformed region's script cap from the
+    /// file; one that gave up on the whole section would lose the region cap
+    /// the read had already taken. The other four keys are `GetInt(key,
+    /// default)` reads, each on its own, so a value that does not parse leaves
+    /// that key's default and the rest stand. The distances below differ from
+    /// the code defaults, which is what tells a config read from a hard-coded
+    /// figure.
+    #[test]
+    fn a_cap_that_does_not_parse_ends_the_pair_read() {
+        let limits =
+            |text: &str| ListenLimits::from_config(&Config::parse(text).expect("the ini parses"));
+        // Both keys well formed: the file's values stand over the code
+        // defaults 1000 and 65.
+        let both = limits(
+            "[LL-Functions]\n\
+             max_listens_per_region = 7\n\
+             max_listens_per_script = 3\n",
+        );
+        assert_eq!(
+            (both.max_listens_per_region, both.max_listens_per_script),
+            (7, 3),
+            "a well-formed pair did not come from the file"
+        );
+        // The second key malformed: the first keeps what it parsed and the
+        // second keeps its default.
+        let second = limits(
+            "[LL-Functions]\n\
+             max_listens_per_region = 7\n\
+             max_listens_per_script = many\n",
+        );
+        assert_eq!(
+            (second.max_listens_per_region, second.max_listens_per_script),
+            (7, DEFAULT_MAX_LISTENS_PER_SCRIPT),
+            "a malformed second cap did not end the read"
+        );
+        // The first key malformed: the read ends before the second is asked,
+        // so it keeps its default and not the file's.
+        let first = limits(
+            "[LL-Functions]\n\
+             max_listens_per_region = none\n\
+             max_listens_per_script = 3\n",
+        );
+        assert_eq!(
+            (first.max_listens_per_region, first.max_listens_per_script),
+            (
+                DEFAULT_MAX_LISTENS_PER_REGION,
+                DEFAULT_MAX_LISTENS_PER_SCRIPT
+            ),
+            "a malformed first cap did not end the read"
+        );
+        // The first key absent: the read moves on, so the second still comes
+        // from the file.
+        let absent = limits("[LL-Functions]\nmax_listens_per_script = 3\n");
+        assert_eq!(
+            (absent.max_listens_per_region, absent.max_listens_per_script),
+            (DEFAULT_MAX_LISTENS_PER_REGION, 3),
+            "an absent first cap ended the read"
+        );
+        // A section the file does not hold leaves both at their defaults.
+        let none = limits("[Startup]\nphysics = Jolt\n");
+        assert_eq!(
+            (none.max_listens_per_region, none.max_listens_per_script),
+            (
+                DEFAULT_MAX_LISTENS_PER_REGION,
+                DEFAULT_MAX_LISTENS_PER_SCRIPT
+            ),
+            "an absent section did not leave the defaults"
+        );
+        // The rate and the three distances are one read each: a value that
+        // does not parse leaves that key's default and the others stand.
+        let rate = limits(
+            "[InWorldz.Phlox]\nMaxListenEventsPerSecond = many\n\
+             [Chat]\nwhisper_distance = 4\nsay_distance = 8\nshout_distance = 16\n",
+        );
+        assert_eq!(
+            rate.max_listen_events_per_second, DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND,
+            "a malformed rate did not keep its default"
+        );
+        assert_eq!(
+            (
+                rate.whisper_distance,
+                rate.say_distance,
+                rate.shout_distance
+            ),
+            (4, 8, 16),
+            "the distances did not come from the file"
+        );
+        let distance =
+            limits("[Chat]\nwhisper_distance = none\nsay_distance = 8\nshout_distance = 16\n");
+        assert_eq!(
+            distance.whisper_distance, DEFAULT_WHISPER_DISTANCE,
+            "a malformed distance did not keep its own default"
+        );
+        assert_eq!(
+            (distance.say_distance, distance.shout_distance),
+            (8, 16),
+            "a malformed distance ended the reads beside it"
+        );
+    }
 }
