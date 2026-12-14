@@ -155,7 +155,7 @@ const SCRIPT_LINK_SEGMENT: &[u8] = br#"default {
 }"#;
 
 /// The link segment miss reader: link 99 names no prim of the linkset and
-/// the name names no notecard — the no-pause gate's miss (6373).
+/// the name names no notecard — the no-pause gate's miss (6378).
 const SCRIPT_LINK_SEGMENT_MISS: &[u8] = br#"default {
     state_entry() {
         key q = iwGetLinkNotecardSegment(99, "nope", 0, 2, 3);
@@ -175,7 +175,7 @@ const SCRIPT_LINK_COUNT: &[u8] = br#"default {
 }"#;
 
 /// The link count miss reader: a name the one-prim linkset holds no notecard
-/// under — the `Take(2).Count() == 1` gate's hundred (6337).
+/// under — the `Take(2).Count() == 1` gate's hundred (6339).
 const SCRIPT_LINK_COUNT_MISS: &[u8] = br#"default {
     state_entry() {
         key q = iwGetLinkNumberOfNotecardLines(-1, "nope");
@@ -207,7 +207,7 @@ const SCRIPT_SEGMENT_BIG: &[u8] = br#"default {
     dataserver(key query_id, string data) { llSay(0, "seg-heard: " + data); }
 }"#;
 
-/// The empty-name reader: the segment call's silent gate (5832) — NULL_KEY
+/// The empty-name reader: the segment call's silent gate (5833) — NULL_KEY
 /// inside the call, with no shout and no pause.
 const SCRIPT_EMPTY: &[u8] = br#"default {
     state_entry() {
@@ -666,7 +666,7 @@ fn a_cached_card_answers_with_the_cached_line_pause() {
 
 /// The call-time miss: the name the prim holds no notecard under and that
 /// is not a key. The line read's miss shouts with the 15 ms `ChatSleep`
-/// (`llGetNotecardLine` 5821-5825: `ScriptShoutError` and nothing else),
+/// (`llGetNotecardLine` 5821-5822: `ScriptShoutError` and nothing else),
 /// answers NULL_KEY, and queues no fetch — there is nothing to fetch.
 #[test]
 fn a_missing_card_shouts_the_fifteen_and_answers_null_key() {
@@ -713,7 +713,7 @@ fn a_missing_card_shouts_the_fifteen_and_answers_null_key() {
     run.assert_quiet();
 }
 
-/// The count miss's hundred: `llGetNumberOfNotecardLines` 5799-5804 — the
+/// The count miss's hundred: `llGetNumberOfNotecardLines` 5799-5800 — the
 /// shout's 15 ms replaced by the count miss's 100 under `NotecardThrottle`
 /// (`NotecardSleep(100)`), NULL_KEY, and no fetch.
 #[test]
@@ -851,7 +851,7 @@ fn the_answer_fans_out_to_every_script_of_the_prim() {
 
 /// The fan-out's name order is the pin's `string.CompareOrdinal` — the
 /// UTF-16 code-unit order of `PostDataserverToPrim`'s comparator
-/// (`PhloxEngine.cs` 2149-2153 at Pin10) — not Rust's byte-wise `str` order,
+/// (`PhloxEngine.cs` 2148-2152 at Pin10) — not Rust's byte-wise `str` order,
 /// which is code-point order. The two disagree exactly where an astral name
 /// meets a BMP name above U+E000: the captured reference (the review round's
 /// dotnet probe, quoted in docs/found/Q375.md) gives
@@ -938,9 +938,9 @@ fn the_fanout_answers_in_the_pins_utf16_ordinal_name_order() {
 }
 
 /// The link read: the notecard lives in the child's inventory, the asker in
-/// the root's. `LinkNotecardAssets` (6387-6398) walks the link's prims and
+/// the root's. `LinkNotecardAssets` (6387-6399) walks the link's prims and
 /// finds the child's asset; the job carries it; and the answer fans out on
-/// the asker's prim — `m_host`, the root (19546) — not on the prim that
+/// the asker's prim — `m_host`, the root (19545) — not on the prim that
 /// held the card.
 #[test]
 fn a_link_read_fetches_the_child_card_and_answers_on_the_asker_s_prim() {
@@ -979,7 +979,7 @@ fn a_link_read_fetches_the_child_card_and_answers_on_the_asker_s_prim() {
 }
 
 /// The link segment read: the same walk as the link line read —
-/// `LinkNotecardAssets` (6387-6398) finds the child's card, the job carries
+/// `LinkNotecardAssets` (6387-6399) finds the child's card, the job carries
 /// it, and the answer fans out on the asker's prim — carrying the segment's
 /// substring. The review round's second finding: this is the handler's only
 /// end-to-end drive, and the one the recording's trimmed path named.
@@ -1028,7 +1028,7 @@ fn a_link_segment_read_fetches_the_child_card_and_answers_on_the_asker_s_prim() 
     run.assert_quiet();
 }
 
-/// The segment handler's no-pause gate (6373): the miss shout's 15 ms follows
+/// The segment handler's no-pause gate (6378): the miss shout's 15 ms follows
 /// only when the selector names at least one prim, and link 99 names none —
 /// the shout still carries the link's text and the call still answers
 /// NULL_KEY, with no pause behind either.
@@ -1107,7 +1107,7 @@ fn a_link_count_read_answers_the_line_count() {
     run.assert_quiet();
 }
 
-/// The count handler's `Take(2).Count() == 1` gate (6337): the miss shout's
+/// The count handler's `Take(2).Count() == 1` gate (6339): the miss shout's
 /// hundred ms follows only when the selector names exactly one prim — the
 /// link variant of the prim-wide hundred, on the one-prim root.
 #[test]
@@ -1149,7 +1149,7 @@ fn a_link_count_miss_on_one_prim_pauses_the_full_hundred() {
 /// The segment read: the job carries the segment's three numbers
 /// (`iwGetNotecardSegment` 5830-5843), and the event carries the substring
 /// they name — `ne ` of `line one` from offset 2, three units long
-/// (`NotecardSegmentAnswer` 510-527, uncapped).
+/// (`NotecardSegmentAnswer` 509-525, uncapped).
 #[test]
 fn a_segment_read_answers_the_substring_it_named() {
     let frame = notecard_frame(notecard_config(""), vec![notecard_part()]);
@@ -1311,7 +1311,7 @@ fn a_count_read_answers_the_line_count() {
     run.assert_quiet();
 }
 
-/// The segment call's silent gate (5832): the empty name answers NULL_KEY
+/// The segment call's silent gate (5833): the empty name answers NULL_KEY
 /// inside the call — no shout, no pause, no fetch — and the handler runs to
 /// its end within the start.
 #[test]

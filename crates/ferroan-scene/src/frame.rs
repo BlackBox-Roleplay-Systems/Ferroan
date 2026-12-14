@@ -3133,7 +3133,7 @@ impl TerrainFrame {
         let throttles = EngineThrottles::from_config(&frame_physics.config)?;
         // The notecard knobs (Q375): `NotecardThrottle`, `NotecardPause` and
         // `NotecardCache` beside the gate's, and the line cap the pin reads
-        // lazily on the first read (`LSLSystemAPI.cs` 466-484 at Pin10) —
+        // lazily on the first read (`LSLSystemAPI.cs` 466-485 at Pin10) —
         // Ferroan resolves it here, once per scene open, as it resolves
         // `GetWallclockTimeZone` below. A value the pin's Nini reads throw
         // on stops the open instead of the first call.
@@ -13307,9 +13307,10 @@ impl Scene {
     // after a thread-pool fetch whose answer fans out through
     // `PostDataserverToPrim` (`PhloxEngine.cs` 2137-2163): every script item
     // of the asker's prim — `m_host`, whatever prim held the notecard
-    // (`PostDataserverEvent` 19538-19546) — sorted by Name in the pin's
-    // `CompareOrdinal` order (UTF-16 code units, not UTF-8 bytes) then
-    // ItemID, the asker's own copy unmarked and the others' marked
+    // (`PostDataserverEvent`, `LSLSystemAPI.cs` 19538-19546) — sorted by
+    // Name in the pin's `CompareOrdinal` order (UTF-16 code units, not
+    // UTF-8 bytes) then ItemID, the asker's own copy unmarked and the
+    // others' marked
     // `answersOtherScript`. The frame's half of the split (D39): the lookup,
     // the cache and the queue run inside the call; the fetch runs on the
     // region's notecard worker, and its answer comes back through
@@ -13327,11 +13328,11 @@ impl Scene {
     //
     // The reads that name no notecard split two ways, as the pin's bodies
     // do: the empty name is the miss and shouts on the two ll calls
-    // (`NotecardAssetIn` 5777-5787 reads empty as `UUID.Zero`, and 5800,
+    // (`NotecardAssetIn` 5777-5785 reads empty as `UUID.Zero`, and 5799,
     // 5821 shout it), while the segment and the three link calls answer
-    // NULL_KEY silently before any lookup (5832, 6326, 6344, 6363). A gone
-    // host answers NULL_KEY silently everywhere (5794, 5816, 5832, 6326,
-    // 6344, 6363 — the pin's `m_host == null`).
+    // NULL_KEY silently before any lookup (5833, 6327, 6345, 6364). A gone
+    // host answers NULL_KEY silently everywhere (5794, 5816, 5833, 6327,
+    // 6345, 6364 — the pin's `m_host == null`).
 
     /// The pin's null-host and empty-name answer: NULL_KEY, with no shout and
     /// no pause (`m_host == null` returns `UUID.Zero.ToString()` before any
@@ -13340,7 +13341,7 @@ impl Scene {
         SceneAnswer::Value(SceneValue::Key(Uuid::nil().to_string().into_bytes()))
     }
 
-    /// `llGetNotecardLine` (`LSLSystemAPI.cs` 5814-5828 at Pin10): the
+    /// `llGetNotecardLine` (`LSLSystemAPI.cs` 5814-5829 at Pin10): the
     /// prim's notecard named `name`, the line at `line`. The empty name is
     /// the miss (`NotecardAssetIn` reads it as `UUID.Zero`) and shouts; the
     /// answer is the query key with the line read's pause, and the event
@@ -13376,10 +13377,10 @@ impl Scene {
         )
     }
 
-    /// `llGetNumberOfNotecardLines` (`LSLSystemAPI.cs` 5792-5806 at Pin10):
+    /// `llGetNumberOfNotecardLines` (`LSLSystemAPI.cs` 5792-5807 at Pin10):
     /// the prim's notecard named `name`, the event carrying its line count.
     /// The miss's pause is the count miss's: `ScriptShoutError`'s 15 ms
-    /// replaced by the 100 ms under `NotecardThrottle` (5800-5804).
+    /// replaced by the 100 ms under `NotecardThrottle` (5799-5800).
     fn scene_get_number_of_notecard_lines(&mut self, call: &SceneCall) -> SceneAnswer {
         let Some(item) = call.item else {
             return SceneAnswer::Failed(
@@ -13413,7 +13414,7 @@ impl Scene {
     /// `iwGetNotecardSegment` (`LSLSystemAPI.cs` 5830-5843 at Pin10): a
     /// segment of one line — `[startOffset, startOffset+maxLength)` in UTF-16
     /// units, uncapped as the pin's is. The empty name answers NULL_KEY
-    /// silently before any lookup (5832); the miss shouts with the line
+    /// silently before any lookup (5833); the miss shouts with the line
     /// read's 15 ms (5835), and the found card's pause takes the segments'
     /// cached-line rule whatever `NotecardPause` says.
     fn scene_get_notecard_segment(&mut self, call: &SceneCall) -> SceneAnswer {
@@ -13460,14 +13461,14 @@ impl Scene {
         )
     }
 
-    /// `iwGetLinkNumberOfNotecardLines` (`LSLSystemAPI.cs` 6324-6339 at
+    /// `iwGetLinkNumberOfNotecardLines` (`LSLSystemAPI.cs` 6324-6341 at
     /// Pin10): the notecard of `name` in the link `linknumber`'s prims —
     /// the first named notecard of the first prim that holds one
-    /// (`LinkNotecardAssets` 6387-6398), else the name read as an asset key.
-    /// The empty name answers NULL_KEY silently (6326); the miss shouts with
-    /// the link's text (6334) and the 100 ms follows only when the selector
+    /// (`LinkNotecardAssets` 6387-6399), else the name read as an asset key.
+    /// The empty name answers NULL_KEY silently (6327); the miss shouts with
+    /// the link's text (6336) and the 100 ms follows only when the selector
     /// names exactly one prim (`GetLinkParts(linknumber).Take(2).Count() ==
-    /// 1`, 6337 — a link of several prims was refused before any read).
+    /// 1`, 6339 — a link of several prims was refused before any read).
     fn scene_get_link_number_of_notecard_lines(&mut self, call: &SceneCall) -> SceneAnswer {
         let Some(item) = call.item else {
             return SceneAnswer::Failed(
@@ -13507,10 +13508,10 @@ impl Scene {
         )
     }
 
-    /// `iwGetLinkNotecardLine` (`LSLSystemAPI.cs` 6342-6357 at Pin10): one
+    /// `iwGetLinkNotecardLine` (`LSLSystemAPI.cs` 6342-6360 at Pin10): one
     /// line of the link's notecard. The miss shouts with the link's text
-    /// (6351) and the shout's 15 ms follows only when the selector names at
-    /// least one prim (`GetLinkParts(linknumber).Any()`, 6354 — a link
+    /// (6355) and the shout's 15 ms follows only when the selector names at
+    /// least one prim (`GetLinkParts(linknumber).Any()`, 6358 — a link
     /// number with no prim returns without an error or a pause).
     fn scene_get_link_notecard_line(&mut self, call: &SceneCall) -> SceneAnswer {
         let Some(item) = call.item else {
@@ -13548,10 +13549,10 @@ impl Scene {
         )
     }
 
-    /// `iwGetLinkNotecardSegment` (`LSLSystemAPI.cs` 6361-6376 at Pin10): a
+    /// `iwGetLinkNotecardSegment` (`LSLSystemAPI.cs` 6361-6380 at Pin10): a
     /// segment of one line of the link's notecard. The miss shouts with the
-    /// link's text (6371) and the 15 ms follows only when the selector names
-    /// at least one prim (6373), as the line link variant's does.
+    /// link's text (6377) and the 15 ms follows only when the selector names
+    /// at least one prim (6378), as the line link variant's does.
     fn scene_get_link_notecard_segment(&mut self, call: &SceneCall) -> SceneAnswer {
         let Some(item) = call.item else {
             return SceneAnswer::Failed(
@@ -13603,7 +13604,7 @@ impl Scene {
     /// it: the miss shouts and answers NULL_KEY with the call's miss pause;
     /// the card the cache holds answers now, the event posted inline before
     /// the pause is left (410-413); the card the cache does not hold queues
-    /// the region's fetch and leaves the fetch's pause (415-436), the sweep
+    /// the region's fetch and leaves the fetch's pause (415-439), the sweep
     /// running as the pin's `CacheCheck` does after a miss.
     ///
     /// The query key is the pin's `NewDataserverQuery` (846-850): a random
@@ -13627,8 +13628,8 @@ impl Scene {
     ) -> SceneAnswer {
         let Some(asset) = asset else {
             // The call-time miss: the shout and its pause, NULL_KEY, and no
-            // query and no event (5800-5804, 5821-5825, 5835-5839, 6333-6338,
-            // 6350-6355, 6370-6374).
+            // query and no event (5799-5800, 5821-5822, 5835, 6336-6339,
+            // 6355-6358, 6377-6378).
             return SceneAnswer::ValueDelayed {
                 value: SceneValue::Key(Uuid::nil().to_string().into_bytes()),
                 sleep_ms: miss_sleep,
@@ -13647,7 +13648,7 @@ impl Scene {
                     shout: None,
                 };
             }
-            // The pin sweeps after the miss (`cache?.CacheCheck()`, 436).
+            // The pin sweeps after the miss (`cache?.CacheCheck()`, 440).
             self.notecard_cache.cache_check(now_ms);
         }
         // The fetch's own pause and the miss shout: the shape every refusal
@@ -13722,7 +13723,7 @@ impl Scene {
     /// first group as uint, then the second, then the third, then the
     /// trailing eight bytes — which for a canonical key is the order the
     /// whole key reads as, the u128. An item the thread does not hold drops
-    /// the post where the pin's `HasOrIsLoading` skips it (2155), and a gone
+    /// the post where the pin's `HasOrIsLoading` skips it (2157), and a gone
     /// part posts nothing at all (2139).
     fn notecard_fanout(&self, asker_part: u32, asker: Uuid, query: &[u8; 16], text: &str) {
         let Some(thread) = self.script_clock.thread.as_ref() else {
@@ -13788,7 +13789,7 @@ impl Scene {
     }
 
     /// The fetch's answer — the frame's half of `AnswerNotecardRead`'s
-    /// thread-pool body (415-436 at Pin10): the card is cached as the pin
+    /// thread-pool body (415-439 at Pin10): the card is cached as the pin
     /// caches it before the post (429-430), the answer's text is computed
     /// where the card lands, and the fan-out runs on the asker's prim. The
     /// failure logs as the pin's `LogNotecardFetchFailed` does (449-456) so

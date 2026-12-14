@@ -3,10 +3,10 @@
 //
 // iwGetLinkNotecardSegment (Q375, P4.F3.11): a segment of one line of the
 // notecard named `name` in the link `linknumber` selects (`GetLinkParts`,
-// LSLSystemAPI.cs 7050-7079 at Pin10 7dbaf74dd6), read from the first prim of
+// LSLSystemAPI.cs 7050-7080 at Pin10 7dbaf74dd6), read from the first prim of
 // the selection that holds one, else the name read as an asset key
-// (`LinkNotecardAssets`, 6387-6398) — `[startOffset, startOffset+maxLength)`
-// in UTF-16 code units (`NotecardSegmentAnswer`, 510-527), answered as a
+// (`LinkNotecardAssets`, 6387-6399) — `[startOffset, startOffset+maxLength)`
+// in UTF-16 code units (`NotecardSegmentAnswer`, 509-525), answered as a
 // dataserver query key. An empty name answers NULL_KEY with no shout (6364);
 // a selection that holds no such notecard shouts `iwGetLinkNotecardSegment:
 // Notecard '<name>' not found in link N.` (6377) — `ShoutError`, whose pause

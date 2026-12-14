@@ -3,9 +3,9 @@
 //
 // iwGetLinkNumberOfNotecardLines (Q375, P4.F3.11): the line count of the
 // notecard named `name` in the link `linknumber` selects (`GetLinkParts`,
-// LSLSystemAPI.cs 7050-7079 at Pin10 7dbaf74dd6), read from the first prim of
+// LSLSystemAPI.cs 7050-7080 at Pin10 7dbaf74dd6), read from the first prim of
 // the selection that holds one, else the name read as an asset key
-// (`LinkNotecardAssets`, 6387-6398) — answered as a dataserver query key. An
+// (`LinkNotecardAssets`, 6387-6399) — answered as a dataserver query key. An
 // empty name answers NULL_KEY with no shout (6327); a selection that holds no
 // such notecard shouts `iwGetLinkNumberOfNotecardLines: Link number N does
 // not contain notecard '<name>'.` (6336) and pauses 100 ms only when the

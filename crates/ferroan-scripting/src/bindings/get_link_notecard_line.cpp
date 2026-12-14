@@ -3,9 +3,9 @@
 //
 // iwGetLinkNotecardLine (Q375, P4.F3.11): a line of the notecard named `name`
 // in the link `linknumber` selects (`GetLinkParts`, LSLSystemAPI.cs
-// 7050-7079 at Pin10 7dbaf74dd6), read from the first prim of the selection
+// 7050-7080 at Pin10 7dbaf74dd6), read from the first prim of the selection
 // that holds one, else the name read as an asset key (`LinkNotecardAssets`,
-// 6387-6398) — answered as a dataserver query key; the event carries the line
+// 6387-6399) — answered as a dataserver query key; the event carries the line
 // (`NotecardLineAnswer`, 498-507, cut to `NotecardLineReadCharsMax`). An
 // empty name answers NULL_KEY with no shout (6345); a selection that holds no
 // such notecard shouts `iwGetLinkNotecardLine: Notecard '<name>' not found in

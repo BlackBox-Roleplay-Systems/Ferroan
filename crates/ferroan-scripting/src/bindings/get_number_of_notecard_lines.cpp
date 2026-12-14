@@ -3,7 +3,7 @@
 //
 // llGetNumberOfNotecardLines (Q375, P4.F3.11): the prim's notecard named
 // `name`, or the name read as an asset key (`NotecardAssetIn`,
-// LSLSystemAPI.cs 5775-5785 at Pin10 7dbaf74dd6), answered as a dataserver
+// LSLSystemAPI.cs 5777-5785 at Pin10 7dbaf74dd6), answered as a dataserver
 // query key; the `dataserver` event carries the line count (the card's lines,
 // `PhloxNotecardCache.Card.LineCount`). A name that names no notecard shouts
 // `Notecard '<name>' could not be found.` on DEBUG_CHANNEL, then pauses 100 ms

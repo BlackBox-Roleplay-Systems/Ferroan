@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 //
 // llGetNotecardLine (Q375, P4.F3.11): the prim's notecard named `name`, or
-// the name read as an asset key (`NotecardAssetIn`, LSLSystemAPI.cs 5775-5785
+// the name read as an asset key (`NotecardAssetIn`, LSLSystemAPI.cs 5777-5785
 // at Pin10 7dbaf74dd6), answered as a dataserver query key; the `dataserver`
-// event carries the line — cut to `NotecardLineReadCharsMax` (455-484,
+// event carries the line — cut to `NotecardLineReadCharsMax` (458-485,
 // default SL's 1024 bytes), the EOF marker past the end and `""` for a
 // negative line (`NotecardLineAnswer`, 498-507). A name that names no notecard
 // shouts `Notecard '<name>' could not be found.` on DEBUG_CHANNEL with the

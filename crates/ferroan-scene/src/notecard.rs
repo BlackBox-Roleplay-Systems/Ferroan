@@ -49,7 +49,7 @@
 //! scene handlers stay thin.
 //!
 //! The parse is Halcyon's: `HasEmbeddedItems` and `StripNotecardHeader`
-//! (`LSLSystemAPI.cs` 19550-19597 at Pin10) read the asset's bytes the way
+//! (`LSLSystemAPI.cs` 19558-19596 at Pin10) read the asset's bytes the way
 //! libomv's `AssetNotecard.Encode` and OSSL's SaveNotecard write them, and
 //! `PhloxNotecardCache.Card` (the whole file at Pin10) splits the text the
 //! way YEngine's reader does — a `'\n'` ends the line before it and does not
@@ -60,11 +60,11 @@
 //!
 //! The answers are the pin's: `NotecardLineAnswer` (498-507) cuts a line to
 //! the configured byte cap and answers `"\n\n\n"` past the end and `""` for a
-//! negative index; `NotecardSegmentAnswer` (510-527) takes a
+//! negative index; `NotecardSegmentAnswer` (509-525) takes a
 //! `[startOffset, startOffset+maxLength)` slice of one line, in UTF-16 code
 //! units as C# strings count them, with `""` for a negative line or a
 //! maxLength of zero or less and `"\n\n\n"` past the end. `CutToUtf8Bytes`
-//! (486-495) and `CapUtf8Bytes` (1573-1581) are one algorithm: the text
+//! (487-496) and `CapUtf8Bytes` (1573-1582) are one algorithm: the text
 //! whole when its UTF-8 fits, else cut at the cap with a split multibyte
 //! character dropped whole.
 //!
@@ -90,9 +90,9 @@
 //! but not cached, reported under `region.notecard-cache-entries` /
 //! `region.notecard-cache-bytes` (docs/found/Q375.md records the divergence).
 //!
-//! The asset lookups are the pin's: `NotecardAssetIn` (5777-5787) takes the
+//! The asset lookups are the pin's: `NotecardAssetIn` (5777-5785) takes the
 //! first notecard item of that name in the prim's inventory, else the name
-//! read as an asset key; `LinkNotecardAssets` (6387-6398) walks the link's
+//! read as an asset key; `LinkNotecardAssets` (6387-6399) walks the link's
 //! prims in order for the first named notecard, else the name as a key. The
 //! key parse itself is the caller's: the frame hands these functions the
 //! OpenMetaverse `UUID.TryParse` port's answer ([`crate::omv_uuid`], nil on
@@ -112,13 +112,13 @@ use uuid::Uuid;
 use crate::objects::InventoryItem;
 
 /// The asset type number of a notecard (`AssetType.Notecard`, the pin's
-/// `kvp.Value.Type == (int)AssetType.Notecard` at 5780 and 6393; the same 7
+/// `kvp.Value.Type == (int)AssetType.Notecard` at 5782 and 6393; the same 7
 /// the inventory paths carry).
 pub const ASSET_TYPE_NOTECARD: i32 = 7;
 
 /// The asset type number of a script's own inventory item
 /// (`AssetType.LSLText`, the pin's `item.Type == (int)AssetType.LSLText ||
-/// item.Type == 10` at `PhloxEngine.cs` 2145 — the two tests are the same
+/// item.Type == 10` at `PhloxEngine.cs` 2146 — the two tests are the same
 /// number and the fan-out walks them as one). `TaskInventoryItem.Type` is
 /// the stored row's `asset_type`, as the XML reader (`xml_read.rs`'s `Type`
 /// element) and Q476's grant read carry it.
@@ -145,19 +145,19 @@ pub const NOTECARD_CACHE_BYTES: usize = 8 * 1024 * 1024;
 /// for the byte budget, not an accounting of the allocator.
 const LINE_OVERHEAD_BYTES: usize = 32;
 
-/// SL's notecard line limit (`NOTECARD_LINE_BYTES_DEFAULT`, 466): the most
+/// SL's notecard line limit (`NOTECARD_LINE_BYTES_DEFAULT`, 459): the most
 /// bytes a line read returns when no config names one.
 pub const NOTECARD_LINE_BYTES_DEFAULT: i32 = 1024;
 
 /// The ceiling on `NotecardLineReadCharsMax` (`NOTECARD_LINE_BYTES_MAX`,
-/// 467): YEngine's cap for the same key, the largest the pin's read takes.
+/// 462): YEngine's cap for the same key, the largest the pin's read takes.
 pub const NOTECARD_LINE_BYTES_MAX: i32 = 65_535;
 
 /// `MaxChatBytes` (1563): SL's 1024 bytes of UTF-8 for a chat line, which
 /// the DEBUG_CHANNEL error shout is cut to (`ShoutError`, 658-663).
 pub const MAX_CHAT_BYTES: usize = 1024;
 
-/// The pin's five pause numbers (`LSLSystemAPI.cs` 348-359): the count miss's
+/// The pin's five pause numbers (`LSLSystemAPI.cs` 347-353): the count miss's
 /// 100, Halcyon's fetched and cached counts (50, 25), Halcyon's fetched line
 /// and cached-line tick (25, 1), and the 16 lines one cached tick covers.
 const NOTECARD_COUNT_ERROR_DELAY_MS: u32 = 100;
@@ -167,15 +167,15 @@ const NOTECARD_LINE_LONG_DELAY_MS: u32 = 25;
 const NOTECARD_LINE_FAST_DELAY_MS: u32 = 1;
 const NOTECARD_LINES_PER_DELAY: i32 = 16;
 
-/// `NOTECARD_SL_DELAY` (357-359): SL's 0.1 s, the shipped `NotecardPause = sl`
+/// `NOTECARD_SL_DELAY` (355-359): SL's 0.1 s, the shipped `NotecardPause = sl`
 /// pause for every count and line answer, cached or fetched.
 const NOTECARD_SL_DELAY_MS: u32 = 100;
 
-/// `ChatSleep`'s 15 ms (263-266) under `ChatThrottle`, the pause a shout
+/// `ChatSleep`'s 15 ms (258-261) under `ChatThrottle`, the pause a shout
 /// error carries.
 const CHAT_SLEEP_MS: u32 = 15;
 
-/// The EOF answer past the end of a card (`NotecardLineAnswer`, 503).
+/// The EOF answer past the end of a card (`NotecardLineAnswer`, 506).
 pub const NOTECARD_EOF: &str = "\n\n\n";
 
 /// The marker before the text's byte count (`NotecardTextLengthMarker`,
@@ -331,8 +331,8 @@ impl Card {
 }
 
 /// Text cut to `max` bytes of UTF-8; a multibyte character the cut would
-/// split is dropped whole (`CutToUtf8Bytes` 486-495 and `CapUtf8Bytes`
-/// 1573-1581 are this one algorithm: in Rust the encoded length is the
+/// split is dropped whole (`CutToUtf8Bytes` 487-496 and `CapUtf8Bytes`
+/// 1573-1582 are this one algorithm: in Rust the encoded length is the
 /// string's own byte length, so both of the pin's fast paths land on the
 /// same answer as the single check here).
 #[must_use]
@@ -371,7 +371,7 @@ pub fn notecard_not_found_body(name: &str) -> String {
 }
 
 /// `iwGetLinkNumberOfNotecardLines: Link number <n> does not contain
-/// notecard '<name>'.` (6334).
+/// notecard '<name>'.` (6336).
 #[must_use]
 pub fn link_count_not_found_body(linknumber: i32, name: &str) -> String {
     format!(
@@ -379,14 +379,14 @@ pub fn link_count_not_found_body(linknumber: i32, name: &str) -> String {
     )
 }
 
-/// `iwGetLinkNotecardLine: Notecard '<name>' not found in link <n>.` (6354).
+/// `iwGetLinkNotecardLine: Notecard '<name>' not found in link <n>.` (6355).
 #[must_use]
 pub fn link_line_not_found_body(linknumber: i32, name: &str) -> String {
     format!("iwGetLinkNotecardLine: Notecard '{name}' not found in link {linknumber}.")
 }
 
 /// `iwGetLinkNotecardSegment: Notecard '<name>' not found in link <n>.`
-/// (6375).
+/// (6377).
 #[must_use]
 pub fn link_segment_not_found_body(linknumber: i32, name: &str) -> String {
     format!("iwGetLinkNotecardSegment: Notecard '{name}' not found in link {linknumber}.")
@@ -435,7 +435,7 @@ pub fn notecard_line_answer(card: &Card, line: i32, cap: usize) -> String {
     }
 }
 
-/// What iwGetNotecardSegment answers (`NotecardSegmentAnswer`, 510-527):
+/// What iwGetNotecardSegment answers (`NotecardSegmentAnswer`, 509-525):
 /// the part of the line from `start_offset` (a negative offset reads the
 /// whole line, an offset at or past the end is `""`), at most `maxLength`
 /// UTF-16 units, `""` for a negative line or a maxLength of zero or less,
@@ -597,7 +597,7 @@ impl NotecardCache {
 /// the pin reads them (`PhloxEngine.Initialise` 304-323): `NotecardThrottle`
 /// and `NotecardCache`, both default true, and `NotecardPause`, `sl` unless
 /// it says `halcyon` (anything else is `sl` with a warning). The line cap is
-/// the pin's lazy `NotecardLineCap` (466-484): `NotecardLineReadCharsMax`
+/// the pin's lazy `NotecardLineCap` (466-485): `NotecardLineReadCharsMax`
 /// from `[InWorldz.Phlox]`, else the same key from `[YEngine]` so one setting
 /// governs both engines, else SL's 1024; a value of zero or less is 1024 and
 /// the read never exceeds 65535. The pin reads the cap on the first notecard
@@ -710,7 +710,7 @@ fn yengine_line_cap(config: &Config) -> Result<i32, NotecardConfigError> {
     }
 }
 
-/// The pin's cap rules (480-483): a value of zero or less is SL's 1024, and
+/// The pin's cap rules (481-482): a value of zero or less is SL's 1024, and
 /// the read never exceeds YEngine's 65535 ceiling.
 fn normalised_cap(cap: i32) -> usize {
     let cap = if cap <= 0 {
@@ -844,8 +844,8 @@ pub fn line_answer_sleep(cfg: &NotecardConfig, cached: bool, line: i32) -> u32 {
     }
 }
 
-/// The segment answer's pause (`iwGetNotecardSegment` 5838-5840 and
-/// `iwGetLinkNotecardSegment` 6372-6374): the cached-line rule when the
+/// The segment answer's pause (`iwGetNotecardSegment` 5840-5841 and
+/// `iwGetLinkNotecardSegment` 6372-6373): the cached-line rule when the
 /// cache answered, Halcyon's 25 ms when the fetch will. Zero with the
 /// throttle off. The segments take these delays whatever `NotecardPause`
 /// says — the pin's two segment calls do not consult
@@ -878,8 +878,8 @@ fn cached_line_sleep(line: i32, start_offset: i32) -> u32 {
     }
 }
 
-/// The pause a count miss leaves (`llGetNumberOfNotecardLines` 5800-5804 and
-/// `iwGetLinkNumberOfNotecardLines` 6333-6338): the shout's 15 ms under
+/// The pause a count miss leaves (`llGetNumberOfNotecardLines` 5799-5800 and
+/// `iwGetLinkNumberOfNotecardLines` 6336-6339): the shout's 15 ms under
 /// `ChatThrottle`, replaced by the miss's 100 ms under `NotecardThrottle`
 /// when `sleep_100` — the ll call always, the link call only when its
 /// selector is one prim (`GetLinkParts(linknumber).Take(2).Count() == 1`).
@@ -894,7 +894,7 @@ pub fn count_miss_sleep(cfg: &NotecardConfig, chat_throttle: bool, sleep_100: bo
     }
 }
 
-/// The pause a line or segment miss leaves (`llGetNotecardLine` 5821-5825,
+/// The pause a line or segment miss leaves (`llGetNotecardLine` 5821-5822,
 /// `iwGetNotecardSegment` 5835): the shout's 15 ms under `ChatThrottle` and
 /// nothing else — `ScriptShoutError` is `ShoutError` then `ChatSleep`, and
 /// the miss paths take no `NotecardSleep`.
@@ -904,7 +904,7 @@ pub fn line_miss_sleep(chat_throttle: bool) -> u32 {
 }
 
 /// The pause a link line or segment miss leaves (`iwGetLinkNotecardLine`
-/// 6353-6358 and `iwGetLinkNotecardSegment` 6374-6376): the shout carries no
+/// 6355-6358 and `iwGetLinkNotecardSegment` 6377-6378): the shout carries no
 /// pause of its own, and the 15 ms follows only when the link selector names
 /// at least one prim (`GetLinkParts(linknumber).Any()`).
 #[must_use]
@@ -916,7 +916,7 @@ pub fn link_miss_sleep(chat_throttle: bool, any_part: bool) -> u32 {
     }
 }
 
-/// The notecard an ll call reads (`NotecardAssetIn` 5777-5787): the asset id
+/// The notecard an ll call reads (`NotecardAssetIn` 5777-5785): the asset id
 /// of the first notecard item of `name` in the prim's inventory, else
 /// `key` — the name read as an asset key, the caller's OpenMetaverse
 /// `UUID.TryParse` port ([`crate::omv_uuid`]), nil when the name is not one
@@ -935,7 +935,7 @@ pub fn notecard_asset_in(items: &[InventoryItem], name: &str, key: Uuid) -> Uuid
     key
 }
 
-/// The notecard an iwGetLink call reads (`LinkNotecardAssets` 6387-6398):
+/// The notecard an iwGetLink call reads (`LinkNotecardAssets` 6387-6399):
 /// the asset id of the first notecard item of `name` in the link's prims, in
 /// order, else `key` when the name reads as a non-nil asset key, else `None`
 /// — the caller's miss. The pin returns a list of at most one id and the
@@ -963,10 +963,10 @@ pub enum NotecardRead {
     /// the card's line count as text.
     Count,
     /// `llGetNotecardLine` and `iwGetLinkNotecardLine`: the line at the
-    /// number, cut to the configured cap (`NotecardLineAnswer` 502-508).
+    /// number, cut to the configured cap (`NotecardLineAnswer` 502-507).
     Line(i32),
     /// `iwGetNotecardSegment` and `iwGetLinkNotecardSegment`: the segment of
-    /// the line (`NotecardSegmentAnswer` 510-527), uncapped as the pin's is.
+    /// the line (`NotecardSegmentAnswer` 509-525), uncapped as the pin's is.
     Segment {
         /// The line the segment is cut from.
         line: i32,
@@ -980,7 +980,7 @@ pub enum NotecardRead {
 impl NotecardRead {
     /// The pause the call leaves after the answer, as the pin's callers do
     /// (`NotecardCountSleep` 365-371, `NotecardLineSleep` 377-386, and the
-    /// two segment callers' cached-line rule at 5838-5841 and 6372-6374):
+    /// two segment callers' cached-line rule at 5840-5841 and 6372-6373):
     /// the count and line reads take `NotecardPause`'s numbers, the segments
     /// Halcyon's whatever that key says. `cached` is [`NotecardCache::try_get`]'s
     /// answer — true when the cache held the card.
@@ -1025,7 +1025,7 @@ pub struct NotecardJob {
     /// (`PostDataserverToPrim`'s `asker`, `PhloxEngine.cs` 2137).
     pub asker: Uuid,
     /// The asker's part's local id. The fan-out runs on the asker's prim
-    /// (`PostDataserverEvent` posts to `m_host`, `LSLSystemAPI.cs` 19546),
+    /// (`PostDataserverEvent` posts to `m_host`, `LSLSystemAPI.cs` 19545),
     /// whatever prim held the notecard.
     pub asker_part: u32,
     /// The query key the call drew (`NewDataserverQuery` 846-850), compact:

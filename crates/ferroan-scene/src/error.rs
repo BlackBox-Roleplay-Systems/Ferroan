@@ -42,7 +42,7 @@ pub enum TerrainError {
     /// `NotecardPause` or `NotecardCache` is neither `true` nor `false`, or
     /// `NotecardLineReadCharsMax` is not a signed 32-bit integer. The pin's
     /// Nini reads throw the same way (`PhloxEngine.cs` 304-323, the lazy cap
-    /// at `LSLSystemAPI.cs` 466-484), and the region does not start (Q375).
+    /// at `LSLSystemAPI.cs` 466-485), and the region does not start (Q375).
     #[error("notecard configuration: {0}")]
     Notecard(#[from] crate::notecard::NotecardConfigError),
 }

@@ -3,7 +3,7 @@
 //
 // iwGetNotecardSegment (Q375, P4.F3.11): a segment of one line of the prim's
 // notecard named `name` — `[startOffset, startOffset+maxLength)` in UTF-16
-// code units (`NotecardSegmentAnswer`, LSLSystemAPI.cs 510-527 at Pin10
+// code units (`NotecardSegmentAnswer`, LSLSystemAPI.cs 509-525 at Pin10
 // 7dbaf74dd6: `""` for a negative line or a maxLength of zero or less, the
 // EOF marker past the end, and no byte cut — the pin cuts only line reads) —
 // answered as a dataserver query key. An empty name answers NULL_KEY with no
