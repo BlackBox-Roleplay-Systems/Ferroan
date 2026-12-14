@@ -56,6 +56,16 @@
 //! and against Rust `f32` on the same host before it was written: the
 //! recorded bits are in the tests below, and [`fixtures/jolt-record/script-force.txt`]
 //! closes the whole path end to end.
+//!
+//! Regenerating those bits needs no probe the tree does not carry. The
+//! System.Numerics rows — the Concatenate table, the reversed multiply, the
+//! conjugate, axis-angle, the lengths, the division and the sin/cos digest —
+//! come from the .NET 10 BCL: a `dotnet run` file-based probe calling those
+//! operators on linux-x64 reproduces them. The `om_rotate` and `om_inverse`
+//! rows come from `UtopiaSkye.OpenMetaverse` 1.2.9, the package the
+//! `tools/*-oracle` projects reference, over its `Vector3.cs` 1557–1582 and
+//! `Quaternion.Inverse`. Every recorded-bits test below is self-checking: a
+//! literal that drifted from its runtime turns its own row red.
 
 use crate::native::{StepBody, StepForceProvider, StepInfo};
 
