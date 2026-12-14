@@ -353,6 +353,21 @@ enum Job {
         index: usize,
         reply: Sender<Result<Option<f32>, Refusal>>,
     },
+    /// The gravity factor a placed body carries, written as the pin's buoyancy or
+    /// gravity modifier writes it (`JoltPrim.cs` 1813–1820, pushed at 891).
+    PlacedGravitySet {
+        index: usize,
+        factor: f32,
+        reply: Sender<Result<bool, Refusal>>,
+    },
+    /// A spin written on a placed body, marked as one a script wrote
+    /// (`JoltPrim.cs` 1594–1604) so the rotation target gives it back at a
+    /// let-go instead of ending it.
+    PlacedAngular {
+        index: usize,
+        angular: [f32; 3],
+        reply: Sender<Result<bool, Refusal>>,
+    },
     ArmTarget {
         index: usize,
         settings: crate::target_body::TargetSettings,
@@ -883,6 +898,35 @@ impl Physics {
     pub fn placed_gravity(&self, index: usize) -> Result<Option<f32>, Refusal> {
         self.share
             .call(move |reply| Job::PlacedGravity { index, reply })
+    }
+
+    /// Write the gravity factor one stored body carries, as the pin writes it from
+    /// buoyancy and the gravity modifier (`JoltPrim.cs` 891, 1813–1820). A missing
+    /// body or a factor that is not finite returns false and writes nothing.
+    pub fn set_placed_gravity(&self, index: usize, factor: f32) -> Result<bool, Refusal> {
+        if !factor.is_finite() {
+            return Ok(false);
+        }
+        self.share.call(move |reply| Job::PlacedGravitySet {
+            index,
+            factor,
+            reply,
+        })
+    }
+
+    /// Write a spin on one stored body the way a script's `RotationalVelocity`
+    /// does (`JoltPrim.cs` 1594–1604): the rotation target takes such a spin as
+    /// the speed it starts from, and gives it back when it is let go. A missing
+    /// body or a component that is not finite returns false and writes nothing.
+    pub fn set_placed_angular(&self, index: usize, angular: [f32; 3]) -> Result<bool, Refusal> {
+        if !angular.iter().all(|component| component.is_finite()) {
+            return Ok(false);
+        }
+        self.share.call(move |reply| Job::PlacedAngular {
+            index,
+            angular,
+            reply,
+        })
     }
 
     /// Attach the move, hover and grab controller to one stored body.
@@ -2415,6 +2459,24 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
         Job::PlacedGravity { index, reply } => {
             debug_assert!(on_physics_thread());
             let _ = reply.send(Ok(engine.owner.gravity_factor(index)));
+        }
+        Job::PlacedGravitySet {
+            index,
+            factor,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            let wrote = engine.owner.set_gravity_factor(index, factor);
+            let _ = reply.send(Ok(wrote));
+        }
+        Job::PlacedAngular {
+            index,
+            angular,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            let wrote = engine.owner.script_angular_velocity(index, angular);
+            let _ = reply.send(Ok(wrote));
         }
         Job::ArmTarget {
             index,

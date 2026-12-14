@@ -102,6 +102,31 @@ pub enum TargetCommand {
         /// Angular velocity, radians per second, written before the heartbeat.
         angular: [f32; 3],
     },
+    /// `APIDTarget` (`JoltPrim.AngularTarget.cs` 102–112): the orientation the
+    /// rotation look-at turns to, normalised as the setter stores it. A quaternion
+    /// that is not finite, or whose squared length is under the minimum, is
+    /// refused and stores nothing.
+    RotTarget {
+        /// World orientation, x y z w.
+        rotation: [f32; 4],
+    },
+    /// `APIDStrength` (113–122), the seconds the Second Life spring takes.
+    RotStrength {
+        /// Strength. Under the 0.0445 minimum the Second Life law acts nothing and
+        /// keeps the request; InWorldz holds it to 0.1..1.
+        strength: f32,
+    },
+    /// `APIDDamping` (123–132).
+    RotDamping {
+        /// Damping. InWorldz holds it to 0.1..100.
+        damping: f32,
+    },
+    /// `APIDActive` (133–141). True adds the prim to the scene's target list;
+    /// false ends the spin the target set, unless a script wrote one since.
+    RotActive {
+        /// On or off.
+        active: bool,
+    },
 }
 
 /// Numbers the step reads. A flat span does not sample terrain.
@@ -119,6 +144,11 @@ pub struct TargetSettings {
     pub max_linear_speed: f32,
     /// The body's linear damping, per second.
     pub linear_damping: f32,
+    /// `[Jolt] PrimAngularDamping`, per second. The rotation laws take the body's
+    /// spin through this over each slice (`JoltPrim.Targets.cs` 190–196).
+    pub angular_damping: f32,
+    /// `[Jolt] BodyMaxAngularSpeed`. Both laws cap the command at it.
+    pub max_angular_speed: f32,
     /// What the hover measures.
     pub measure: HoverMeasure,
     /// Volume detect may hover below the ground. A solid prim may not.
@@ -134,6 +164,10 @@ pub struct TargetPose {
     pub velocity: [f32; 3],
     /// Angular velocity, radians per second.
     pub angular: [f32; 3],
+    /// World orientation, x y z w. The rotation laws read it as the body's
+    /// rotation, which for a box is the orientation the axis correction gives
+    /// (`JoltPrim.cs` 236–237); a box carries the identity correction.
+    pub rotation: [f32; 4],
     /// The backend reports the body active.
     pub awake: bool,
 }
@@ -158,6 +192,9 @@ pub struct TargetFlags {
     pub move_on: bool,
     /// The hover acted.
     pub hover: bool,
+    /// The rotation look-at acted. `angular-target.txt` writes this flag as
+    /// `rot_acting`, because every sample's `angular` line is the body's spin.
+    pub angular: bool,
     /// The move was a drag.
     pub grab: bool,
     /// InWorldz laws, rather than the Second Life spring.
@@ -196,6 +233,43 @@ pub struct TargetDrive {
     plan_tau: f32,
     plan_hover_tau: f32,
     plan_repel: bool,
+    /// `_apidTarget` (`JoltPrim.AngularTarget.cs` 92), normalised as the setter
+    /// stores it. The identity is the pin's default, so a prim that was never
+    /// handed a target turns to no particular orientation and is refused anyway
+    /// until one is.
+    apid_target: [f32; 4],
+    /// `_apidStrength` (93).
+    apid_strength: f32,
+    /// `_apidDamping` (94).
+    apid_damping: f32,
+    /// `_apidActive` (95).
+    apid_active: bool,
+    /// `_apidChanged` (96): a request arrived since the last step. Separate from
+    /// the linear `changed`, which the move and hover requests set.
+    apid_changed: bool,
+    /// `_apidSpunByScript` (97): a spin was written since the step read it.
+    spun: bool,
+    /// `_angActing` (100): the controller set the body's spin in the last step.
+    ang_acting: bool,
+    /// The two laws' carry, shared across a mode switch as the pin's is.
+    ang: crate::angular_spring::AngularSpringState,
+    plan_angular: bool,
+    plan_goal: [f32; 4],
+    plan_strength: f32,
+    plan_damping: f32,
+}
+
+/// Reports one refused script request or setting as `physics.prim-finite`
+/// (`docs/LIMITS.md`): `measured` is the number of floats the request carried
+/// and `failed` the number that broke the pin's rule. The request is refused
+/// either way and the controller keeps what it held, as the pin's does, so the
+/// report changes no outcome.
+pub(crate) fn report_refused(measured: usize, failed: usize) {
+    crate::native::report_prim_finite(
+        measured as u64,
+        failed as u64,
+        crate::native::ROUTE_SCRIPT,
+    );
 }
 
 impl TargetDrive {
@@ -228,14 +302,34 @@ impl TargetDrive {
             plan_tau: 0.0,
             plan_hover_tau: 0.0,
             plan_repel: false,
+            apid_target: [0.0, 0.0, 0.0, 1.0],
+            apid_strength: 0.0,
+            apid_damping: 0.0,
+            apid_active: false,
+            apid_changed: false,
+            spun: false,
+            ang_acting: false,
+            ang: crate::angular_spring::AngularSpringState::new(),
+            plan_angular: false,
+            plan_goal: [0.0, 0.0, 0.0, 1.0],
+            plan_strength: 0.0,
+            plan_damping: 0.0,
         }
     }
 
-    /// Store one script request. A non-finite number is refused and stored nothing.
+    /// Store one script request. A non-finite number is refused and stored
+    /// nothing, and so is a rotation whose length squared is under the minimum:
+    /// the pin's setters refuse both and keep the request they had
+    /// (`JoltPrim.AngularTarget.cs` 106, 117, 127). Every refusal of a
+    /// non-finite number reports `physics.prim-finite` on the script route, as
+    /// the pin's `NonFiniteGuard.Rejected` logs it (`NonFiniteGuard.cs` 68-72).
     pub fn apply(&mut self, command: TargetCommand) -> bool {
         match command {
             TargetCommand::Move { target, tau } => {
-                if !target.iter().all(|component| component.is_finite()) || !tau.is_finite() {
+                let failed =
+                    crate::native::unusable_floats(&target, false) + usize::from(!tau.is_finite());
+                if failed > 0 {
+                    report_refused(4, failed);
                     return false;
                 }
                 self.move_target = target;
@@ -249,10 +343,12 @@ impl TargetDrive {
                 repel,
                 water,
             } => {
-                if !height.is_finite()
-                    || !tau.is_finite()
-                    || water.is_some_and(|level| !level.is_finite())
-                {
+                let failed = usize::from(!height.is_finite())
+                    + usize::from(!tau.is_finite())
+                    + usize::from(water.is_some_and(|level| !level.is_finite()));
+                if failed > 0 {
+                    // The water level is one float only when the request carries one.
+                    report_refused(2 + usize::from(water.is_some()), failed);
                     return false;
                 }
                 self.hover_height = height;
@@ -273,15 +369,59 @@ impl TargetDrive {
             TargetCommand::SecondLife => self.inworldz = false,
             TargetCommand::InWorldz => self.inworldz = true,
             TargetCommand::SpinGrab { angular } => {
-                if !angular.iter().all(|component| component.is_finite()) {
+                let failed = crate::native::unusable_floats(&angular, false);
+                if failed > 0 {
+                    report_refused(3, failed);
                     return false;
                 }
                 self.move_on = true;
                 self.grab = true;
             }
+            TargetCommand::RotTarget { rotation } => {
+                let failed = crate::native::unusable_floats(&rotation, false);
+                if failed > 0 {
+                    report_refused(4, failed);
+                    return false;
+                }
+                if !crate::angular_spring::quaternion_admitted(rotation) {
+                    // A finite quaternion under `MinQuaternionLengthSq` is a
+                    // degenerate rotation rather than a non-finite input, and
+                    // `physics.prim-finite` does not claim it: the refusal is
+                    // silent here as `edit_pose`'s rotation refusal is.
+                    return false;
+                }
+                // The setter normalises what it stores
+                // (`JoltPrim.AngularTarget.cs` 109), and a quarter turn's last bit
+                // moves under that normalisation.
+                self.apid_target = crate::angular_spring::quat_normalize(rotation);
+                self.apid_changed = true;
+            }
+            TargetCommand::RotStrength { strength } => {
+                if !strength.is_finite() {
+                    report_refused(1, 1);
+                    return false;
+                }
+                self.apid_strength = strength;
+                self.apid_changed = true;
+            }
+            TargetCommand::RotDamping { damping } => {
+                if !damping.is_finite() {
+                    report_refused(1, 1);
+                    return false;
+                }
+                self.apid_damping = damping;
+                self.apid_changed = true;
+            }
+            TargetCommand::RotActive { active } => {
+                // `APIDActive` carries no guard: a bool is finite
+                // (`JoltPrim.AngularTarget.cs` 133-141).
+                self.apid_active = active;
+                self.apid_changed = true;
+            }
         }
         // PIDActive, PIDHoverActive and Grabbed add the prim (`JoltPrim.Targets.cs`
-        // 116 and 171, `JoltPrim.cs` 1841). A mode change does not.
+        // 116 and 171, `JoltPrim.cs` 1841), and so does `APIDActive` true
+        // (`JoltPrim.AngularTarget.cs` 140). A mode change does not.
         if matches!(
             command,
             TargetCommand::Move { .. }
@@ -289,11 +429,48 @@ impl TargetDrive {
                 | TargetCommand::Grab
                 | TargetCommand::Release
                 | TargetCommand::SpinGrab { .. }
+                | TargetCommand::RotActive { active: true }
         ) {
             self.targeted = true;
         }
-        self.changed = true;
+        // The rotation request carries its own changed flag, `_apidChanged`
+        // (`JoltPrim.AngularTarget.cs` 96), which `PrepareAngularTarget` reads
+        // alone; `_targetsChanged` is the move and hover one.
+        if !matches!(
+            command,
+            TargetCommand::RotTarget { .. }
+                | TargetCommand::RotStrength { .. }
+                | TargetCommand::RotDamping { .. }
+                | TargetCommand::RotActive { .. }
+        ) {
+            self.changed = true;
+        }
         true
+    }
+
+    /// The stored rotation request, normalised as the setter stores it.
+    ///
+    /// A test seam, and the only way to see this: `PrepareAngularTarget`
+    /// normalises the stored request again (`JoltPrim.AngularTarget.cs` 194), and
+    /// that second pass is the identity on a unit request, so no trajectory can
+    /// tell a setter that stored the request as it came from one that normalises
+    /// it. The two differ only for a request whose normalisation is not
+    /// idempotent, which `the_rotation_request_is_stored_normalised` pins.
+    #[cfg(test)]
+    pub(crate) fn stored_rot_target(&self) -> [f32; 4] {
+        self.apid_target
+    }
+
+    /// Mark a spin written since the last step (`_apidSpunByScript`,
+    /// `JoltPrim.AngularTarget.cs` 97, written by the `RotationalVelocity` setter
+    /// at 1602). The rotation target takes such a spin as the speed it starts
+    /// from, and a let-go gives it back instead of ending it.
+    ///
+    /// This is the script's write, not the controller's: the pin marks the flag in
+    /// the property setter, and the laws write the body through the backend
+    /// directly, so [`Self::on_slice`] and a let-go leave it alone.
+    pub(crate) fn mark_spun(&mut self) {
+        self.spun = true;
     }
 
     /// Decide the plan for this heartbeat from the pose before its slices.
@@ -303,11 +480,22 @@ impl TargetDrive {
         self.plan_move = false;
         self.plan_hover = false;
         self.plan_grab = false;
+        self.plan_angular = false;
         if self.targeted {
             self.reported_inworldz = self.inworldz;
         }
         let changed = self.changed;
         self.changed = false;
+        let apid_changed = self.apid_changed;
+        self.apid_changed = false;
+        // `_apidSpunByScript` is exchanged at the top of `PrepareAngularTarget`,
+        // before its usable check, so a spin written since the last step is
+        // consumed whether or not the target acts
+        // (`JoltPrim.AngularTarget.cs` 163).
+        let spun = std::mem::replace(&mut self.spun, false);
+        // `StepTargets` prepares the rotation target first and the linear one
+        // second (`JoltPrim.Targets.cs` 188–189).
+        let angular = self.prepare_angular(pose, apid_changed, spun, &mut write);
 
         let (moving, hovering) = if self.inworldz {
             let moving = self.move_on && self.move_tau > STEP_SECONDS * 2.0;
@@ -326,11 +514,16 @@ impl TargetDrive {
         };
         if !moving && !hovering {
             self.let_go(pose, &mut write);
-            // `PrepareLinearTargets` returns `move || hover` here, and the scene
-            // drops the prim when that is false (`JoltScene.cs` 2635–2636).
-            if !self.move_on && !self.hover_on {
+            // `PrepareLinearTargets` returns `move || hover` here and
+            // `PrepareAngularTarget` returns whether the rotation request is still
+            // one the scene steps; the scene drops the prim when `StepTargets`
+            // answers false for both (`JoltScene.cs` 2635–2636).
+            if !self.move_on && !self.hover_on && !angular {
                 self.targeted = false;
             }
+            // `plan.Arm` runs on Move, Hover or Angular alone
+            // (`JoltPrim.Targets.cs` 190), and neither linear controller acts here.
+            self.armed = self.plan_angular;
             return write;
         }
         if !self.held || moving != self.last_was_move {
@@ -388,6 +581,7 @@ impl TargetDrive {
         TargetFlags {
             move_on: self.plan_move,
             hover: self.plan_hover,
+            angular: self.plan_angular,
             grab: self.plan_grab,
             inworldz: self.reported_inworldz,
         }
@@ -399,14 +593,174 @@ impl TargetDrive {
         if !self.armed || !step_seconds.is_finite() || step_seconds <= 0.0 {
             return write;
         }
+        // `OnStep` runs the linear law and then the rotation one in both modes
+        // (`BasicForcesStepProvider.cs` 219–227), so a body with a move and a
+        // look-at takes both.
         if self.inworldz {
             self.step_halcyon(pose, step_seconds, &mut write);
-        } else if self.plan_move {
-            self.step_move_spring(pose, step_seconds, &mut write);
-        } else if self.plan_hover {
-            self.step_hover_spring(pose, step_seconds, &mut write);
+            if self.plan_angular {
+                self.step_angular_halcyon(pose, step_seconds, &mut write);
+            }
+        } else {
+            if self.plan_move {
+                self.step_move_spring(pose, step_seconds, &mut write);
+            } else if self.plan_hover {
+                self.step_hover_spring(pose, step_seconds, &mut write);
+            }
+            if self.plan_angular {
+                self.step_angular_spring(pose, step_seconds, &mut write);
+            }
         }
         write
+    }
+
+    /// The plan the rotation laws read (`JoltPrim.Targets.cs` 190–196 fills it).
+    fn angular_plan(&self) -> crate::angular_spring::AngularPlan {
+        crate::angular_spring::AngularPlan {
+            goal: self.plan_goal,
+            strength: self.plan_strength,
+            damping: self.plan_damping,
+            angular_damping: self.settings.angular_damping,
+            max_angular_speed: self.settings.max_angular_speed,
+        }
+    }
+
+    /// `StepAngularSpring` over one slice: the command it answers replaces the
+    /// body's spin.
+    fn step_angular_spring(
+        &mut self,
+        pose: TargetPose,
+        step_seconds: f32,
+        write: &mut TargetWrite,
+    ) {
+        let plan = self.angular_plan();
+        let command = crate::angular_spring::step_angular_spring(
+            &mut self.ang,
+            pose.rotation,
+            pose.angular,
+            &plan,
+            step_seconds,
+        );
+        write.angular = Some(command);
+    }
+
+    /// `StepRotLookHalcyon` over one slice. The pin leaves the spin unwritten when
+    /// the command equals it (`BasicForcesStepProvider.cs` 378–379), so the
+    /// slice writes nothing then.
+    fn step_angular_halcyon(
+        &mut self,
+        pose: TargetPose,
+        step_seconds: f32,
+        write: &mut TargetWrite,
+    ) {
+        let plan = self.angular_plan();
+        if let Some(command) = crate::angular_spring::step_rot_look_halcyon(
+            &mut self.ang,
+            pose.rotation,
+            pose.angular,
+            &plan,
+            step_seconds,
+        ) {
+            write.angular = Some(command);
+        }
+    }
+
+    /// `PrepareAngularTarget` (`JoltPrim.AngularTarget.cs` 148–226): read the
+    /// request, wake or let go of the body, and fill in the plan the slices carry
+    /// out. The answer is the rotation half of what `StepTargets` returns, which
+    /// is whether the scene keeps stepping this prim.
+    ///
+    /// Two branches the pin has are not here. A vehicle's rotation target belongs
+    /// to the vehicle row, and `_selected` holds the body still in the build tool;
+    /// the placed seam has neither. Axis locks are P3.44 (Q125), so the plan's
+    /// `LockX`, `LockY` and `LockZ` stay false and `Free` is the identity.
+    fn prepare_angular(
+        &mut self,
+        pose: TargetPose,
+        changed: bool,
+        spun: bool,
+        write: &mut TargetWrite,
+    ) -> bool {
+        if !self.apid_active {
+            // `!active || !_isPhysical || !_body.IsValid || vehicle || !TryGetBodyState`
+            // (161–165): at the placed seam the body is physical, valid and in the
+            // table, so only the off switch reaches here. The pin returns the
+            // `active` flag it read, which is false, and lets go with
+            // `keepVelocity: spun` (164): a spin a script wrote since the last step
+            // is the one the body keeps.
+            self.angular_let_go(spun, write);
+            return false;
+        }
+        if self.inworldz && self.grab {
+            // A mouse drag overrides the rotation target: the request is kept and
+            // acts again when the drag ends, and the drag takes the spin away
+            // itself (171–175).
+            self.angular_let_go(true, write);
+            return true;
+        }
+        // "The minimum value for strength seems to be 0.0445 for the function to
+        // have any effect": under it the request is kept and nothing acts
+        // (186–193). InWorldz holds the strength to 0.1..1 and acts on whatever it
+        // is given. The pin reads it as `!(strength >= MinLookAtStrength)`, which a
+        // strength that is not finite also answers, so the comparison is kept in
+        // that direction.
+        let strong_enough = self.inworldz
+            || self.apid_strength >= crate::angular_spring::MIN_LOOK_AT_STRENGTH;
+        if !strong_enough {
+            self.angular_let_go(false, write);
+            return true;
+        }
+        // `BodyOrientationOf` over the stored request. A box carries the identity
+        // axis correction, so this is the stored orientation normalised again, as
+        // the pin normalises it (194); the measurement is in
+        // `docs/found/Q129.md`.
+        let goal = crate::angular_spring::quat_normalize(self.apid_target);
+        let q = crate::angular_spring::quat_normalize(pose.rotation);
+        let mut fresh = !self.ang_acting || spun;
+        if !pose.awake {
+            // Halcyon's look-at stops the turn within a degree of the target
+            // (AtRotTolerance), so a body that has settled anywhere inside it is at
+            // its target; the Second Life spring settles much closer (HoldAngle).
+            let hold = if self.inworldz {
+                crate::angular_spring::AT_ROT_TOLERANCE
+            } else {
+                crate::angular_spring::HOLD_ANGLE
+            };
+            if !changed && !spun && crate::angular_spring::angle_between(q, goal) <= hold {
+                return true; // asleep at its target
+            }
+            write.wake = true;
+            fresh = true;
+        }
+        if fresh {
+            // `plan.ResetAngular`: the spring starts again from the body. The
+            // plan's `AngularApproaching` goes only to `ApplySleepRule`, which has
+            // no seam here.
+            self.ang.reset_angular = true;
+        }
+        self.ang_acting = true;
+        self.plan_angular = true;
+        self.plan_goal = goal;
+        self.plan_strength = self.apid_strength;
+        self.plan_damping = self.apid_damping;
+        true
+    }
+
+    /// `AngularLetGo` (`JoltPrim.AngularTarget.cs` 233–248): the spring's state is
+    /// dropped whether or not the target was acting, and the spin it set is ended
+    /// unless a script wrote one since. `keep_velocity` is the core's
+    /// llTargetOmega give-back.
+    fn angular_let_go(&mut self, keep_velocity: bool, write: &mut TargetWrite) {
+        self.ang.reset_state();
+        if !self.ang_acting {
+            return;
+        }
+        self.ang_acting = false;
+        if !keep_velocity {
+            write.angular = Some([0.0; 3]);
+        }
+        // `ApplySleepRule` reads the approaching flags and nothing else does;
+        // Rust has no allow-sleeping seam (Q128's precedent).
     }
 
     fn let_go(&mut self, pose: TargetPose, write: &mut TargetWrite) {
@@ -621,12 +975,23 @@ fn ground_at(settings: &TargetSettings, x: f32, y: f32) -> f32 {
     settings.span.height_at(x, y, settings.ground)
 }
 
-pub(crate) fn settings_admitted(settings: &TargetSettings) -> bool {
-    settings.ground.is_finite()
-        && settings.water.is_finite()
-        && settings.script_gravity.is_finite()
-        && settings.max_linear_speed.is_finite()
-        && settings.linear_damping.is_finite()
+/// The number of the seven setting floats the pin's non-finite guard refuses
+/// before it stores a controller's settings (`JoltPrim.Targets.cs` guards every
+/// one). Zero admits them, and `TargetDrive::new` then holds the request.
+#[must_use]
+pub(crate) fn refused_settings(settings: &TargetSettings) -> usize {
+    [
+        settings.ground,
+        settings.water,
+        settings.script_gravity,
+        settings.max_linear_speed,
+        settings.linear_damping,
+        settings.angular_damping,
+        settings.max_angular_speed,
+    ]
+    .iter()
+    .filter(|value| !value.is_finite())
+    .count()
 }
 
 /// Halcyon takes this share of a dragged body's spin away in one 15 ms step
@@ -639,7 +1004,11 @@ fn grab_angular_kept(step_seconds: f32) -> f32 {
     (1.0 - GRAB_ANGULAR_DAMPING).powf(step_seconds / STEP_SECONDS)
 }
 
-fn move_over(error: f64, rate: f64, tau: f64, step_seconds: f64) -> (f64, f64) {
+/// `VehicleSpring.MoveOver` at the efficiency 1.0 every caller in the pin passes
+/// (`BasicForcesStepProvider.cs` 463-465 for the rotation spring, the move and
+/// hover targets for the linear one): the frequency is both the spring's `w` and
+/// its drag, so the drag is `w` and the stiffness `w w`.
+pub(crate) fn move_over(error: f64, rate: f64, tau: f64, step_seconds: f64) -> (f64, f64) {
     let frequency = 1.0 / tau;
     move_over_general(error, rate, frequency * frequency, frequency, step_seconds)
 }
@@ -678,7 +1047,10 @@ fn step_general(error: f64, rate: f64, stiffness: f64, drag: f64, step: f64) -> 
     )
 }
 
-fn damping_q(damping: f32, step_seconds: f32) -> f32 {
+/// `DampingFor(c, h).Mean` (`BasicForcesStepProvider.cs` 551–556), the share of a
+/// spin the engine keeps over one slice. The pin's own comment reads "linear or
+/// angular", and the rotation laws take their `scale` through it.
+pub(crate) fn damping_q(damping: f32, step_seconds: f32) -> f32 {
     let mut keep = 1.0 - f64::from(damping.max(0.0) * step_seconds);
     if keep <= 0.0 {
         keep = 1.0;
@@ -729,6 +1101,9 @@ mod tests {
             script_gravity: 1.0,
             max_linear_speed: cap,
             linear_damping: 0.0,
+            // The pin's defaults; these tests do not turn the body.
+            angular_damping: 0.05,
+            max_angular_speed: 47.12389,
             measure,
             volume_detect: false,
         }
@@ -817,6 +1192,8 @@ mod tests {
             script_gravity,
             max_linear_speed: max_linear,
             linear_damping: damping,
+            angular_damping: 0.05,
+            max_angular_speed: 47.12389,
             measure: HoverMeasure::Ground,
             volume_detect: false,
         };
@@ -905,6 +1282,7 @@ mod tests {
             position: [128.0, 128.0, z],
             velocity: [0.0; 3],
             angular: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
             awake: true,
         };
         let _prepared = drive.prepare(pose);
@@ -1125,6 +1503,8 @@ mod tests {
                         script_gravity,
                         max_linear_speed: max_linear,
                         linear_damping: damping,
+                        angular_damping: 0.05,
+                        max_angular_speed: 47.12389,
                         measure: HoverMeasure::Ground,
                         volume_detect: false,
                     },
@@ -1257,6 +1637,756 @@ mod tests {
         let later_spin = spin[spin.len() - 1].angular[2].abs();
         assert!(later_spin < first_spin, "grab damps spin");
         drop(physics);
+    }
+
+    /// The slice runs the rotation law only while it acts (`OnStep`'s
+    /// `if (Angular)`, `BasicForcesStepProvider.cs` 220–226). The recorded channel
+    /// cannot show this: every sample where the request is off has no linear
+    /// controller either, so the provider is not armed and the slice answers
+    /// before the law. Here a move holds the body while the request is off, so the
+    /// provider is armed and the stale plan would be stepped.
+    #[test]
+    fn a_switched_off_request_is_not_stepped() {
+        let mut drive = super::TargetDrive::new(settings(HoverMeasure::Ground, 250.0));
+        let pose = super::TargetPose {
+            position: [128.0, 128.0, 40.0],
+            velocity: [0.0; 3],
+            angular: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            awake: true,
+        };
+        // A 90 degree request that acts, at strength and damping 0.2: a quarter
+        // turn about Z, whose sine and cosine are the same number.
+        let quarter = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(drive.apply(TargetCommand::RotTarget {
+            rotation: [0.0, 0.0, quarter, quarter],
+        }));
+        assert!(drive.apply(TargetCommand::RotStrength { strength: 0.2 }));
+        assert!(drive.apply(TargetCommand::RotDamping { damping: 0.2 }));
+        assert!(drive.apply(TargetCommand::RotActive { active: true }));
+        drive.prepare(pose);
+        assert!(drive.armed(), "the request arms the provider");
+        assert!(
+            drive.on_slice(pose, 0.015).angular.is_some(),
+            "the request did not write a spin"
+        );
+        // Switched off, with a move now holding the body.
+        assert!(drive.apply(TargetCommand::RotActive { active: false }));
+        assert!(drive.apply(TargetCommand::Move {
+            target: [129.0, 128.0, 40.0],
+            tau: 0.5,
+        }));
+        drive.prepare(pose);
+        assert!(drive.armed(), "the move arms the provider");
+        let stopped = drive.on_slice(pose, 0.015);
+        assert_eq!(
+            stopped.angular, None,
+            "the switched-off request was stepped"
+        );
+        assert!(stopped.velocity.is_some(), "the move did not act");
+    }
+
+    /// The rotation request's own seam (P3.48): the setter normalises what it
+    /// stores (`JoltPrim.AngularTarget.cs` 109) and refuses a quaternion the
+    /// guard will not admit (`NonFiniteGuard.cs` 48-51), keeping the request the
+    /// drive already had. The bits are the .NET 10 x64 ones measured for a 45
+    /// degree turn about Z written with a length of 2.5.
+    #[test]
+    fn the_rotation_request_is_stored_normalised() {
+        let mut drive = super::TargetDrive::new(settings(HoverMeasure::Ground, 250.0));
+        // A 45 degree turn about Z written with a length of 2.5: the same
+        // orientation, and not unit. Both bit patterns are the .NET 10 x64 ones
+        // the probe measured for that request.
+        let raw = [
+            f32::from_bits(0x00000000),
+            f32::from_bits(0x00000000),
+            f32::from_bits(0x3F74EADC),
+            f32::from_bits(0x4013D21B),
+        ];
+        let normalised = [
+            f32::from_bits(0x00000000),
+            f32::from_bits(0x00000000),
+            f32::from_bits(0x3EC3EF16),
+            f32::from_bits(0x3F6C835E),
+        ];
+        assert!(drive.apply(TargetCommand::RotTarget { rotation: raw }));
+        assert_eq!(
+            drive.stored_rot_target(),
+            normalised,
+            "the request was not stored normalised"
+        );
+        // A zero quaternion, a non-finite one and one under the minimum squared
+        // length are all refused, and the request that stands is the one before.
+        for refused in [
+            [0.0f32, 0.0, 0.0, 0.0],
+            [f32::NAN, 0.0, 0.0, 1.0],
+            [f32::INFINITY, 0.0, 0.0, 1.0],
+            [1.0e-5, 0.0, 0.0, 0.0],
+        ] {
+            assert!(
+                !drive.apply(TargetCommand::RotTarget { rotation: refused }),
+                "refused {refused:?}"
+            );
+            assert_eq!(
+                drive.stored_rot_target(),
+                normalised,
+                "a refusal stored {refused:?}"
+            );
+        }
+        // A squared length at the minimum is admitted: the guard compares against
+        // it, not above it.
+        assert!(drive.apply(TargetCommand::RotTarget {
+            rotation: [2.0e-4, 0.0, 0.0, 0.0],
+        }));
+        assert_eq!(
+            drive.stored_rot_target(),
+            [1.0, 0.0, 0.0, 0.0],
+            "the admitted request was not normalised"
+        );
+        // A strength that is not finite is refused like the quaternion's; the
+        // switch carries no guard, being a bool.
+        assert!(!drive.apply(TargetCommand::RotStrength { strength: f32::NAN }));
+        assert!(drive.apply(TargetCommand::RotDamping { damping: 0.5 }));
+        assert!(drive.apply(TargetCommand::RotActive { active: true }));
+    }
+
+    /// The pose's rotation is normalised before it is measured against the goal
+    /// (`JoltPrim.AngularTarget.cs` 194). A body asleep on a rotation that is a
+    /// scaled turn of the goal is at its target and stays asleep; measured from
+    /// the raw components it would be 90 degrees away, and `AngleBetween` clamps
+    /// its dot, so the normalised measurement is the only one that tells the two
+    /// apart. No trajectory shows it: the engine hands the pose a unit rotation.
+    #[test]
+    fn a_body_asleep_on_a_scaled_rotation_is_at_its_target() {
+        let mut drive = super::TargetDrive::new(settings(HoverMeasure::Ground, 250.0));
+        assert!(drive.apply(super::TargetCommand::SecondLife));
+        assert!(drive.apply(super::TargetCommand::RotActive { active: true }));
+        assert!(drive.apply(super::TargetCommand::RotStrength {
+            strength: 0.2
+        }));
+        // A 90 degree turn about +Z at half scale: admitted, its length squared is
+        // 0.5, and it normalises onto the rotation the request stores.
+        let scaled = [0.0f32, 0.0, 0.5, 0.5];
+        assert!(drive.apply(super::TargetCommand::RotTarget { rotation: scaled }));
+        let pose = super::TargetPose {
+            position: [0.0; 3],
+            velocity: [0.0; 3],
+            angular: [0.0; 3],
+            rotation: scaled,
+            awake: false,
+        };
+        let mut write = super::TargetWrite::default();
+        assert!(drive.prepare_angular(pose, false, false, &mut write));
+        assert!(
+            !write.wake,
+            "a body asleep on a rotation that normalises onto the goal is at its target"
+        );
+        assert!(!drive.plan_angular, "and the plan stays off");
+    }
+
+    /// The rotation look-at on one air box, replayed from `angular-target.txt`
+    /// (P3.48). Every sample is compared bit for bit, as the move and hover
+    /// trajectory above is; the row's own criteria are then read off the same
+    /// trace, which the loop has proved is the Rust one: the 90 degree spring
+    /// against the critically damped rule, the cancelled command exact at the
+    /// seam, the strength under the minimum acting nothing and keeping the
+    /// request, the InWorldz law stopping inside its tolerance, and the spin a
+    /// script wrote given back.
+    #[test]
+    fn a_body_follows_the_pinned_rotation_trajectory() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/jolt-record/angular-target.txt"
+        );
+        let text = std::fs::read_to_string(path).expect("angular target fixture");
+        assert!(text.len() < 65_536, "angular target fixture is too large");
+        assert!(text.starts_with("format 1\n"));
+        assert!(text.contains("channel harness\n"));
+        assert!(text.contains("scenario angular-target\n"));
+        assert!(text.contains("terrain not_off_grid\n"));
+        assert!(text.contains("vehicle not_used\n"));
+        assert!(text.contains("native stepped\n"));
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines.len() <= 1600,
+            "angular target fixture has too many lines"
+        );
+
+        let heartbeat = hex1(word(&text, "heartbeat "));
+        let collision_steps: u32 = word(&text, "collision_steps ").parse().expect("steps");
+        assert!((1..=MAX_SLICES).contains(&collision_steps));
+        let gravity = hex3(word(&text, "gravity "));
+        let linear_damping = hex1(word(&text, "linear_damping "));
+        let angular_damping = hex1(word(&text, "angular_damping "));
+        let max_linear = hex1(word(&text, "max_linear_speed "));
+        let max_angular = hex1(word(&text, "max_angular_speed "));
+        let script_gravity = hex1(word(&text, "script_gravity "));
+        let ground = hex1(word(&text, "ground "));
+        let water = hex1(word(&text, "water "));
+        let start = hex3(word(&text, "start "));
+        let half = hex3(word(&text, "half "));
+        // An air box: buoyancy 1 cancels its weight, so it never reaches the ground
+        // and the run is the plan's free-flight channel.
+        assert_eq!(
+            script_gravity.to_bits(),
+            0.0f32.to_bits(),
+            "the box is an air box"
+        );
+
+        let phases = angular_phases_of(&lines);
+        let samples = angular_samples_of(&lines);
+        let scripted: u32 = phases.iter().map(|phase| phase.steps).sum();
+        assert_eq!(scripted as usize, samples.len());
+
+        let ini = format!(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nGravity = {z}\nCollisionSteps = {steps}\nPrimLinearDamping = {linear}\nPrimAngularDamping = {angular}\nPhysicsStepRate = 0\n",
+            z = gravity[2],
+            steps = collision_steps,
+            linear = linear_damping,
+            angular = angular_damping,
+        );
+        let config = ferroan_config::Config::parse(&ini).expect("ini");
+        let physics = Physics::start(&config, heartbeat).expect("physics");
+        assert_eq!(
+            physics.effective_rate(),
+            0.0,
+            "rate 0 is one step per heartbeat"
+        );
+        physics
+            .create_placed(PlacedBody {
+                flags: FlagBody {
+                    physical: true,
+                    phantom: false,
+                    volume_detect: false,
+                    selected: false,
+                    kinematic: false,
+                },
+                position: start,
+                half,
+            })
+            .expect("insert");
+        // `actor.Buoyancy = 1f` before the first look-at, which is what writes the
+        // script gravity factor. Nothing else here touches it: neither rotation law
+        // calls `SetGravity`, so the body keeps the factor for the whole run.
+        assert!(
+            physics
+                .set_placed_gravity(0, script_gravity)
+                .expect("gravity write"),
+            "gravity"
+        );
+        assert!(
+            physics
+                .arm_target(
+                    0,
+                    TargetSettings {
+                        ground,
+                        span: super::GroundSpan::flat(),
+                        water,
+                        script_gravity,
+                        max_linear_speed: max_linear,
+                        linear_damping,
+                        angular_damping,
+                        max_angular_speed: max_angular,
+                        measure: HoverMeasure::Ground,
+                        volume_detect: false,
+                    },
+                )
+                .expect("arm"),
+            "arm"
+        );
+
+        let mut index = 0usize;
+        for phase in &phases {
+            assert!(
+                index + phase.steps as usize <= samples.len(),
+                "phase {} overruns the samples",
+                phase.name
+            );
+            for step in 0..phase.steps {
+                if step == 0 {
+                    // The script's spin is written before the request that gives it
+                    // back, as the fixture's phase writes it.
+                    if let Some(angular) = phase.spin {
+                        assert!(
+                            physics.set_placed_angular(0, angular).expect("spin write"),
+                            "spin"
+                        );
+                    }
+                    for command in &phase.commands {
+                        assert!(
+                            physics.command_target(0, *command).expect("command"),
+                            "apply {}",
+                            phase.name
+                        );
+                    }
+                }
+                let stepped = physics.heartbeat(f64::from(heartbeat)).expect("heartbeat");
+                assert_eq!(stepped.count, 1, "one backend step");
+                let got = &physics.placed_views().expect("views")[0];
+                let gravity_factor = physics.placed_gravity(0).expect("gravity").expect("factor");
+                let flags = physics.target_flags(0).expect("flags");
+                let want = &samples[index];
+                assert_eq!(want.phase, phase.name, "sample {index} phase");
+                same_triple(
+                    &format!("sample {index} position"),
+                    got.position,
+                    want.position,
+                );
+                same_triple(
+                    &format!("sample {index} velocity"),
+                    got.velocity,
+                    want.velocity,
+                );
+                same_triple(
+                    &format!("sample {index} angular"),
+                    got.angular,
+                    want.angular,
+                );
+                same_quad(
+                    &format!("sample {index} rotation"),
+                    got.rotation,
+                    want.rotation,
+                );
+                same_bits(
+                    &format!("sample {index} gravity"),
+                    gravity_factor,
+                    want.gravity,
+                );
+                assert_eq!(got.awake, want.awake, "sample {index} awake");
+                assert_eq!(flags.move_on, want.move_on, "sample {index} move");
+                assert_eq!(flags.hover, want.hover, "sample {index} hover");
+                assert_eq!(flags.grab, want.grab, "sample {index} grab");
+                assert_eq!(flags.angular, want.angular_on, "sample {index} rot_acting");
+                assert_eq!(flags.inworldz, want.inworldz, "sample {index} inworldz");
+                index += 1;
+            }
+        }
+        assert_eq!(index, samples.len(), "every sample was stepped");
+        drop(physics);
+
+        let of_phase = |name: &str| -> Vec<&AngularSample> {
+            samples
+                .iter()
+                .filter(|sample| sample.phase == name)
+                .collect()
+        };
+        let goal_of = |name: &str| -> [f32; 4] {
+            phases
+                .iter()
+                .find(|phase| phase.name == name)
+                .and_then(|phase| phase.goal)
+                .unwrap_or_else(|| panic!("phase {name} carries no goal"))
+        };
+
+        // Free flight: the box never moves, never speeds up, keeps its script
+        // gravity factor and stays awake, as the air box in the recording does.
+        for (index, sample) in samples.iter().enumerate() {
+            same_triple("the box moved", sample.position, start);
+            same_triple("the box sped up", sample.velocity, [0.0; 3]);
+            assert_eq!(
+                sample.gravity.to_bits(),
+                script_gravity.to_bits(),
+                "sample {index} gravity factor"
+            );
+            assert!(sample.awake, "sample {index} slept");
+        }
+
+        // ---- the row's 90 degree rule (AngularTargetTests.cs 126-142) ----------
+        let look = of_phase("look");
+        assert_eq!(look.len(), 72, "the 90 degree spring ran 72 steps");
+        let goal = goal_of("look");
+        let timescale = hex1(
+            word(&text, "phase look ")
+                .split_whitespace()
+                .nth(5)
+                .expect("strength"),
+        );
+        assert_eq!(timescale, 0.2, "the spring's timescale is its strength");
+        // The k-th sample of a phase sits one step after the command, so its time
+        // is (k + 1) heartbeats; the rule is read at the sample's own time, as the
+        // pin's test reads it.
+        for x in [1.0f32, 2.0, 4.0] {
+            let asked = x * timescale;
+            let step = (asked / heartbeat).round() as usize;
+            assert!(
+                (step as f32 * heartbeat - asked).abs() < 1.0e-6,
+                "the rule's {asked} is not a sample time"
+            );
+            assert!(
+                step >= 1 && step <= look.len(),
+                "the rule's step {step} has no sample"
+            );
+            let seconds = step as f32 * heartbeat;
+            let expected = left_error(90.0, timescale, seconds);
+            let left = angle_degrees(look[step - 1].rotation, goal);
+            assert!(
+                (left - expected).abs() <= 3.0,
+                "at t {seconds:.3} {left:.1} degrees are left, the rule says {expected:.1}"
+            );
+        }
+        let identity = [0.0f32, 0.0, 0.0, 1.0];
+        let mut turned = 0.0f32;
+        let mut past = 0.0f32;
+        let mut back = 0.0f32;
+        let mut previous: Option<f32> = None;
+        for sample in &look {
+            let turn = angle_degrees(identity, sample.rotation);
+            past = past.max(turn);
+            if let Some(before) = previous {
+                back = back.max(before - turn);
+            }
+            previous = Some(turn);
+            turned = turn;
+        }
+        assert!(past <= 90.5, "passed the target: {past:.1} degrees");
+        assert!(back <= 0.3, "turned back by {back:.1} degrees");
+        // The final error, and every sample from 1.6 s on, is under two degrees.
+        let final_error = angle_degrees(look[look.len() - 1].rotation, goal);
+        assert!(
+            final_error < 2.0,
+            "{final_error:.2} degrees from the target at the end"
+        );
+        for (step, sample) in look.iter().enumerate() {
+            if (step as f32 + 1.0) * heartbeat >= 1.6 {
+                assert!(
+                    angle_degrees(sample.rotation, goal) < 2.0,
+                    "left the target at t {:.2}",
+                    (step as f32 + 1.0) * heartbeat
+                );
+            }
+        }
+        assert!(
+            turned > 89.0,
+            "the body never reached the target: {turned:.1}"
+        );
+
+        // ---- the cancellation, exact at the seam -------------------------------
+        let cancel = of_phase("cancel");
+        assert_eq!(cancel.len(), 4);
+        for sample in &cancel {
+            assert_eq!(
+                sample.angular.map(f32::to_bits),
+                [0u32; 3],
+                "the spin was not ended"
+            );
+            assert!(!sample.angular_on, "the cancelled command still acts");
+            assert!(
+                !sample.move_on && !sample.hover && !sample.grab,
+                "a linear law acted"
+            );
+        }
+        assert_eq!(
+            cancel[0].rotation,
+            look[look.len() - 1].rotation,
+            "the cancel moved the body"
+        );
+        for pair in cancel.windows(2) {
+            assert_eq!(
+                pair[0].rotation, pair[1].rotation,
+                "the cancel moved the body"
+            );
+        }
+
+        // ---- a strength under the minimum acts nothing and keeps the request ----
+        let weak = of_phase("weak");
+        assert_eq!(weak.len(), 6);
+        let weak_goal = goal_of("weak");
+        assert_eq!(weak_goal, identity, "the kept request is the identity");
+        for sample in &weak {
+            assert!(!sample.angular_on, "the weak request acted");
+            assert_eq!(
+                sample.angular.map(f32::to_bits),
+                [0u32; 3],
+                "the weak request spun the body"
+            );
+        }
+        for pair in weak.windows(2) {
+            assert_eq!(
+                pair[0].rotation, pair[1].rotation,
+                "the weak request moved the body"
+            );
+        }
+
+        // ---- the kept request starts at the raised strength --------------------
+        let strong = of_phase("strong");
+        assert_eq!(strong.len(), 16);
+        assert!(
+            strong.iter().all(|sample| sample.angular_on),
+            "the kept request did not act"
+        );
+        assert!(
+            strong.iter().all(|sample| sample.angular[2] < 0.0),
+            "the body turned away from its kept target"
+        );
+        let far = angle_degrees(strong[0].rotation, weak_goal);
+        let near = angle_degrees(strong[strong.len() - 1].rotation, weak_goal);
+        assert!(
+            near < far,
+            "the kept request did not close: {far:.1} then {near:.1}"
+        );
+
+        // ---- the InWorldz law acts at once and stops inside its tolerance ------
+        let halcyon = of_phase("halcyon");
+        assert_eq!(halcyon.len(), 12);
+        let halcyon_goal = goal_of("halcyon");
+        assert!(
+            halcyon
+                .iter()
+                .all(|sample| sample.angular_on && sample.inworldz)
+        );
+        let closing: Vec<f32> = halcyon
+            .iter()
+            .map(|sample| angle_degrees(sample.rotation, halcyon_goal))
+            .collect();
+        assert!(
+            closing.windows(2).all(|pair| pair[1] <= pair[0] + 1.0e-3),
+            "the Halcyon law did not close: {closing:?}"
+        );
+        assert!(
+            closing[closing.len() - 1] < 1.0,
+            "the law stopped outside AtRotTolerance: {}",
+            closing[closing.len() - 1]
+        );
+        assert_eq!(
+            halcyon[halcyon.len() - 1].angular.map(f32::to_bits),
+            [0u32; 3],
+            "the law did not set zero inside its tolerance"
+        );
+        assert_eq!(
+            halcyon[halcyon.len() - 1].rotation,
+            halcyon[halcyon.len() - 2].rotation,
+            "the body crept inside its tolerance"
+        );
+
+        // ---- the spin a script wrote is given back -----------------------------
+        let spin = of_phase("spin-off");
+        assert_eq!(spin.len(), 6);
+        assert!(!spin[0].angular_on, "the target still acts");
+        let written = phases
+            .iter()
+            .find(|phase| phase.name == "spin-off")
+            .and_then(|phase| phase.spin)
+            .expect("the spin phase");
+        assert_eq!(written[2], 2.0, "the fixture writes a 2 rad/s spin");
+        for sample in &spin {
+            assert!(
+                sample.angular[2].abs() > 1.9,
+                "the given-back spin was ended: {}",
+                sample.angular[2]
+            );
+        }
+        assert!(
+            spin[spin.len() - 1].angular[2].abs() < spin[0].angular[2].abs(),
+            "the given-back spin did not damp"
+        );
+        for pair in spin.windows(2) {
+            assert_ne!(
+                pair[0].rotation, pair[1].rotation,
+                "the body stopped turning"
+            );
+        }
+    }
+
+    /// `Left(e0, T, t)` (`AngularTargetTests.cs` 106): the error a critically
+    /// damped spring leaves at `t` from rest, `e0 (1 + x) e^-x` with `x = t / T`.
+    fn left_error(e0: f32, timescale: f32, t: f32) -> f32 {
+        let x = t / timescale;
+        e0 * (1.0 + x) * (-x).exp()
+    }
+
+    /// The angle between two orientations, the short way, in degrees
+    /// (`JoltPrim.AngularTarget.cs` 251-255).
+    fn angle_degrees(a: [f32; 4], b: [f32; 4]) -> f32 {
+        crate::angular_spring::angle_between(a, b).to_degrees()
+    }
+
+    fn same_bits(label: &str, got: f32, want: f32) {
+        assert_eq!(
+            got.to_bits(),
+            want.to_bits(),
+            "{label}: {got} against {want}"
+        );
+    }
+
+    fn same_triple(label: &str, got: [f32; 3], want: [f32; 3]) {
+        for axis in 0..3 {
+            same_bits(&format!("{label}[{axis}]"), got[axis], want[axis]);
+        }
+    }
+
+    fn same_quad(label: &str, got: [f32; 4], want: [f32; 4]) {
+        for axis in 0..4 {
+            same_bits(&format!("{label}[{axis}]"), got[axis], want[axis]);
+        }
+    }
+
+    struct AngularPhase {
+        name: &'static str,
+        steps: u32,
+        /// The commands the phase writes at its first step, in the order the
+        /// script writes them.
+        commands: Vec<TargetCommand>,
+        /// A spin written on the body before those commands.
+        spin: Option<[f32; 3]>,
+        /// The orientation the request turns to, with its strength and damping,
+        /// when the phase sets a look-at.
+        goal: Option<[f32; 4]>,
+        strength: Option<f32>,
+    }
+
+    struct AngularSample {
+        phase: String,
+        position: [f32; 3],
+        velocity: [f32; 3],
+        angular: [f32; 3],
+        rotation: [f32; 4],
+        gravity: f32,
+        awake: bool,
+        move_on: bool,
+        hover: bool,
+        grab: bool,
+        angular_on: bool,
+        inworldz: bool,
+    }
+
+    fn angular_phases_of(lines: &[&str]) -> Vec<AngularPhase> {
+        let mut phases = Vec::new();
+        for line in lines {
+            let Some(rest) = line.strip_prefix("phase ") else {
+                continue;
+            };
+            let (body, steps) = rest
+                .rsplit_once(" steps ")
+                .unwrap_or_else(|| panic!("phase {line}"));
+            let steps: u32 = steps.parse().expect("phase steps");
+            assert!((1..=MAX_STEPS).contains(&steps), "phase steps {steps}");
+            let words: Vec<&str> = body.split_whitespace().collect();
+            let name: &'static str = match words.first().copied() {
+                Some("mode") => "mode",
+                Some("wake") => "wake",
+                Some("look") => "look",
+                Some("cancel") => "cancel",
+                Some("weak") => "weak",
+                Some("strong") => "strong",
+                Some("halcyon") => "halcyon",
+                Some("spin-off") => "spin-off",
+                other => panic!("unknown phase {line} ({other:?})"),
+            };
+            let mut phase = AngularPhase {
+                name,
+                steps,
+                commands: Vec::new(),
+                spin: None,
+                goal: None,
+                strength: None,
+            };
+            match name {
+                "mode" => {
+                    assert_eq!(words.len(), 2, "mode {body}");
+                    phase.commands.push(match words[1] {
+                        "SecondLife" => TargetCommand::SecondLife,
+                        "InWorldz" => TargetCommand::InWorldz,
+                        other => panic!("unknown mode {other}"),
+                    });
+                }
+                "wake" => assert_eq!(words.len(), 1, "wake {body}"),
+                "cancel" => {
+                    assert_eq!(words.len(), 1, "cancel {body}");
+                    phase
+                        .commands
+                        .push(TargetCommand::RotActive { active: false });
+                }
+                "look" | "weak" | "halcyon" => {
+                    assert_eq!(words.len(), 9, "{name} {body}");
+                    assert_eq!(words[5], "strength");
+                    assert_eq!(words[7], "damping");
+                    phase.goal = Some([
+                        hex1(words[1]),
+                        hex1(words[2]),
+                        hex1(words[3]),
+                        hex1(words[4]),
+                    ]);
+                    phase.commands.push(TargetCommand::RotTarget {
+                        rotation: phase.goal.expect("the goal was just set"),
+                    });
+                    phase.strength = Some(hex1(words[6]));
+                    phase.commands.push(TargetCommand::RotStrength {
+                        strength: phase.strength.expect("the strength was just set"),
+                    });
+                    phase.commands.push(TargetCommand::RotDamping {
+                        damping: hex1(words[8]),
+                    });
+                    phase
+                        .commands
+                        .push(TargetCommand::RotActive { active: true });
+                }
+                "strong" => {
+                    assert_eq!(words.len(), 2, "strong {body}");
+                    phase.strength = Some(hex1(words[1]));
+                    phase.commands.push(TargetCommand::RotStrength {
+                        strength: phase.strength.expect("the strength was just set"),
+                    });
+                }
+                "spin-off" => {
+                    assert_eq!(words.len(), 4, "spin-off {body}");
+                    phase.spin = Some([hex1(words[1]), hex1(words[2]), hex1(words[3])]);
+                    phase
+                        .commands
+                        .push(TargetCommand::RotActive { active: false });
+                }
+                _ => unreachable!("every phase name is matched above"),
+            }
+            phases.push(phase);
+            assert!(phases.len() <= MAX_PHASES, "too many phases");
+        }
+        assert!(!phases.is_empty());
+        phases
+    }
+
+    fn angular_samples_of(lines: &[&str]) -> Vec<AngularSample> {
+        let mut samples = Vec::new();
+        let mut index = 0usize;
+        while index < lines.len() {
+            let Some(rest) = lines[index].strip_prefix("sample ") else {
+                index += 1;
+                continue;
+            };
+            let phase = rest
+                .split_once(" phase ")
+                .unwrap_or_else(|| panic!("sample {}", lines[index]))
+                .1
+                .to_string();
+            let sample = AngularSample {
+                phase,
+                position: hex3(field(lines[index + 1], "position ")),
+                velocity: hex3(field(lines[index + 2], "velocity ")),
+                angular: hex3(field(lines[index + 3], "angular ")),
+                rotation: hex4(field(lines[index + 4], "rotation ")),
+                gravity: hex1(field(lines[index + 5], "gravity ")),
+                awake: field(lines[index + 6], "awake ") == "1",
+                move_on: field(lines[index + 7], "move ") == "1",
+                hover: field(lines[index + 8], "hover ") == "1",
+                grab: field(lines[index + 9], "grab ") == "1",
+                angular_on: field(lines[index + 10], "rot_acting ") == "1",
+                inworldz: field(lines[index + 11], "inworldz ") == "1",
+            };
+            samples.push(sample);
+            assert!(samples.len() <= MAX_SAMPLES, "too many samples");
+            index += 12;
+        }
+        assert!(!samples.is_empty());
+        samples
+    }
+
+    fn hex4(text: &str) -> [f32; 4] {
+        let parts: Vec<&str> = text.split_whitespace().collect();
+        assert_eq!(parts.len(), 4);
+        [
+            hex1(parts[0]),
+            hex1(parts[1]),
+            hex1(parts[2]),
+            hex1(parts[3]),
+        ]
     }
 
     struct Phase {
