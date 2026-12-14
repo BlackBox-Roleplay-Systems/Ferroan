@@ -113,7 +113,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use ferroan_client::{CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget};
 use ferroan_config::Config;
-use ferroan_diag::{self, Kind, EXPERIENCE_LLSD, HTTP_FIELDS, HTTP_QUERY_BYTES};
+use ferroan_diag::{self, EXPERIENCE_LLSD, HTTP_FIELDS, HTTP_QUERY_BYTES, Kind};
 use ferroan_services::experience::ExperienceInfo;
 use uuid::Uuid;
 
@@ -224,10 +224,7 @@ pub struct ExperienceCaps {
 
 impl ExperienceCaps {
     pub fn new(experience: ExperienceClient, groups: GroupsClient) -> Self {
-        Self {
-            experience,
-            groups,
-        }
+        Self { experience, groups }
     }
 
     /// The capability handler for the region's caps chain.
@@ -270,7 +267,10 @@ impl ExperienceCaps {
     /// order under `experiences`, the `false` rows in reply order under
     /// `blocked`, each an array or `<undef />`.
     async fn get_experiences(&self, exchange: &CapExchange) -> CapAnswer {
-        let permissions = match self.experience.fetch_experience_permissions(exchange.agent_id).await
+        let permissions = match self
+            .experience
+            .fetch_experience_permissions(exchange.agent_id)
+            .await
         {
             Ok(permissions) => permissions,
             Err(error) => return service_error(&error),
@@ -343,11 +343,7 @@ impl ExperienceCaps {
         bit: u64,
     ) -> Result<Vec<Uuid>, ExperienceClientError> {
         let owned = self.experience.get_agent_experiences(agent).await?;
-        let powers = self
-            .groups
-            .memberships(agent)
-            .await
-            .unwrap_or_default();
+        let powers = self.groups.memberships(agent).await.unwrap_or_default();
         let groups: Vec<Uuid> = powers
             .iter()
             .filter(|(_, value)| *value & bit != 0)
@@ -389,7 +385,8 @@ impl ExperienceCaps {
         };
         // `GetExperienceInfo(id, false)` answers the one info the service
         // returns for that id, or null; a map is written per non-null.
-        let mut body = String::from("<?xml version=\"1.0\" ?><llsd><map><key>experience_keys</key><array>");
+        let mut body =
+            String::from("<?xml version=\"1.0\" ?><llsd><map><key>experience_keys</key><array>");
         for id in &ids {
             if let Some(info) = infos.iter().find(|info| &info.public_id == id) {
                 body.push_str(&experience_map(info));
@@ -434,11 +431,7 @@ impl ExperienceCaps {
         let Some(experience_id) = omv_try_parse_id(&raw) else {
             return false;
         };
-        let infos = match self
-            .experience
-            .get_experience_infos(&[experience_id])
-            .await
-        {
+        let infos = match self.experience.get_experience_infos(&[experience_id]).await {
             Ok(infos) => infos,
             // A read failure here is the pin's service throw reaching the
             // handler; `IsExperience*` does not catch, so the request fails.
@@ -520,9 +513,7 @@ impl ExperienceCaps {
             .and_then(|text| dotnet_i32(&text))
             .unwrap_or(0);
         let page = if page < 1 { 1 } else { page };
-        let parsed_size = query
-            .get("page_size")
-            .and_then(|text| dotnet_i32(&text));
+        let parsed_size = query.get("page_size").and_then(|text| dotnet_i32(&text));
         let page_size = match parsed_size {
             Some(size) if size > 0 => size,
             _ => 30,
@@ -544,7 +535,8 @@ impl ExperienceCaps {
         let has_next = total > page_i.saturating_mul(size_i);
         let from = start.clamp(0, total);
         let to = end.clamp(from, total);
-        let mut body = String::from("<?xml version=\"1.0\" ?><llsd><map><key>experience_keys</key><array>");
+        let mut body =
+            String::from("<?xml version=\"1.0\" ?><llsd><map><key>experience_keys</key><array>");
         for info in &results[from as usize..to as usize] {
             body.push_str(&experience_map(info));
         }
@@ -583,7 +575,8 @@ impl ExperienceCaps {
             Ok(query) => query,
             Err(answer) => return answer,
         };
-        let mut body = String::from("<?xml version=\"1.0\" ?><llsd><map><key>experiences</key><map>");
+        let mut body =
+            String::from("<?xml version=\"1.0\" ?><llsd><map><key>experiences</key><map>");
         if let Some(csv) = query.get("experiences") {
             for part in csv.split(',') {
                 // `part.Trim()` then `UUID.TryParse`, which trims U+0020 only.
@@ -940,7 +933,10 @@ mod tests {
         );
 
         let mut on = CapGrantSet::default();
-        grant(&mut on, &Config::parse("[Experience]\nEnabled = true\n").unwrap());
+        grant(
+            &mut on,
+            &Config::parse("[Experience]\nEnabled = true\n").unwrap(),
+        );
         for name in READ_CAPS {
             assert!(on.contains(name), "on did not grant {name}");
         }
@@ -1008,7 +1004,10 @@ mod tests {
         );
         // The marketplace sits inside extended_meta, which is HtmlEncode'd, so
         // its `<` and `>` become `&lt;` and `&gt;` within the encoded string.
-        assert!(map.contains("&lt;string&gt;m&lt;s&gt;&lt;/string&gt;"), "{map}");
+        assert!(
+            map.contains("&lt;string&gt;m&lt;s&gt;&lt;/string&gt;"),
+            "{map}"
+        );
     }
 
     /// `HttpUtility.ParseQueryString` semantics the handlers rely on: a
@@ -1033,7 +1032,9 @@ mod tests {
 
     #[test]
     fn the_query_parser_url_decodes_both_halves() {
-        let query = parse_query("q=a%20b+c&n=%3Cx").ok().expect("the query parses");
+        let query = parse_query("q=a%20b+c&n=%3Cx")
+            .ok()
+            .expect("the query parses");
         assert_eq!(query.get("q").as_deref(), Some("a b c"));
         assert_eq!(query.get("n").as_deref(), Some("<x"));
     }
@@ -1115,7 +1116,10 @@ mod tests {
     fn the_page_url_carries_the_escaped_query_html_encoded() {
         let url = page_url_key("/caps/x", "a b", "next_page_url", 2, 30);
         assert!(url.starts_with("<key>next_page_url</key><string>"), "{url}");
-        assert!(url.contains("page=2&amp;page_size=30&amp;query=a%20b"), "{url}");
+        assert!(
+            url.contains("page=2&amp;page_size=30&amp;query=a%20b"),
+            "{url}"
+        );
         assert!(url.ends_with("</string>"), "{url}");
     }
 
