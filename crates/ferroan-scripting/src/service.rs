@@ -83,8 +83,8 @@ use crate::lane::{LaneAnswer, LaneArg, LaneBody, LaneFault, LaneOutcome};
 /// (`EmailModule.cs` 191, which Ferroan ports as `MESSAGE_CHAR_DEFAULT` and
 /// `MESSAGE_CHAR_MAX` in `crates/ferroan-region/src/email.rs`). This bound
 /// counts UTF-8 bytes and the module counts UTF-16 code units, and a code unit
-/// outside ASCII costs up to three of them, so a mail at the configured maximum
-/// carries at most about 12,288 bytes of subject and body at the default; the
+/// outside ASCII costs up to three of them, so a mail at the shipped default
+/// carries at most about 12,288 bytes of subject and body; the
 /// sender is an address under the module's own 320-character cap, at most 960
 /// bytes, and the time is a timestamp text, which leaves the remaining 4,096
 /// bytes of the four times for both. A deployment that raises `email_max_size`
