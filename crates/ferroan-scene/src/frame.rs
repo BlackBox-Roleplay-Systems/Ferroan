@@ -78,8 +78,8 @@ use ferroan_config::Config;
 use ferroan_diag::{
     Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS,
     REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS,
-    REGION_SCENE_INBOUND, REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
-    SCRIPT_REZ_REQUESTS, hit, refuse,
+    REGION_SCENE_INBOUND, REGION_TAKE_JOBS, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES,
+    SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -2555,17 +2555,28 @@ struct Scene {
     /// call (Q471): the pin's `CountRefusedCastRay` counters
     /// (`LSLSystemAPI.cs` 17743-17764 at Pin10), which bound the log a
     /// script casting in a loop can force to one line per script per
-    /// `CastRayRefusedLineIntervalMs`. One entry per session the frame has
-    /// refused a cast for — the region's scripts bound the entries, and only
-    /// refused ones enter.
-    cast_refused_logs: Mutex<HashMap<SessionId, CastRefusedLog>>,
+    /// `CastRayRefusedLineIntervalMs`. Shared with [`TerrainFrame`] for the
+    /// tests' read side, as `wall_override` is, and bounded by
+    /// [`CAST_REFUSED_LOGS`] (`script.cast-refused-logs`): the pin's counters
+    /// die with their script's API object and the frame's map has no such
+    /// owner, so a past-the-bound session clears the state rather than let
+    /// retired sessions accumulate.
+    cast_refused_logs: Arc<Mutex<HashMap<SessionId, CastRefusedLog>>>,
 }
+
+/// The cast-refusal throttle's retained-entry bound
+/// (`script.cast-refused-logs`): twice the sum of the script thread's two
+/// session bounds (`script.region-held` and `script.rezzed`, 64 each), so
+/// the entries of live sessions always fit and retired ones are cleared
+/// past the bound instead of accumulating.
+const CAST_REFUSED_LOGS: usize = 256;
 
 /// One script's cast-refusal log throttle: the pin's
 /// `m_castRayRefusedLineWritten`, `m_castRayRefusedLineDueOn` and
 /// `m_castRayRefusedSinceLine` (`LSLSystemAPI.cs` 17749-17751 at Pin10),
 /// the pin holding them on its per-script API object and the frame on the
 /// map's session key.
+#[derive(Clone, Copy)]
 struct CastRefusedLog {
     /// Whether a line has been written for this session yet: the pin's first
     /// refused cast writes at once, and only a written line's window shuts
@@ -2866,6 +2877,13 @@ pub struct TerrainFrame {
     /// handle side exists for the tests alone.
     #[cfg(test)]
     wall_override: Arc<Mutex<Option<i64>>>,
+    /// The cast-refusal throttle's state shared with the frame's
+    /// [`Scene::cast_refused_logs`] (Q471): the handle side exists for the
+    /// tests alone, reading the map the frame thread's handler writes — the
+    /// wiring side of [`Scene::log_cast_refused`], which no recording can
+    /// show because the log is not a script-visible answer.
+    #[cfg(test)]
+    cast_refused_logs: Arc<Mutex<HashMap<SessionId, CastRefusedLog>>>,
 }
 
 impl TerrainFrame {
@@ -3031,6 +3049,7 @@ impl TerrainFrame {
         // The wall-clock verification cell (Q510), shared with the frame's
         // handle so a test injects the pin's `WallclockUtcNow` instant.
         let wall_override = Arc::new(Mutex::new(None));
+        let cast_refused_logs = Arc::new(Mutex::new(HashMap::new()));
         let has_map = map.is_some();
         let (tx, rx) = mpsc::channel();
         let (inbound, inbound_rx) = mpsc::sync_channel(SCENE_INBOUND);
@@ -3146,7 +3165,7 @@ impl TerrainFrame {
             wallclock_zone,
             wall_override: Arc::clone(&wall_override),
             wind,
-            cast_refused_logs: Mutex::new(HashMap::new()),
+            cast_refused_logs: Arc::clone(&cast_refused_logs),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -3200,6 +3219,8 @@ impl TerrainFrame {
             rez_waiting: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             wall_override,
+            #[cfg(test)]
+            cast_refused_logs,
         })
     }
 
@@ -5386,6 +5407,22 @@ impl TerrainFrame {
             .wall_override
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = nanos;
+    }
+
+    /// The cast-refusal throttle's state for one session (Q471): the read
+    /// side of [`Scene::log_cast_refused`], as `(written, since_line)`, so
+    /// a test can prove the handler's wiring — a refused cast leaves its
+    /// entry behind and the second refusal is counted into the shut window
+    /// — which no recording shows, the log not being a script-visible
+    /// answer. Tests only.
+    #[cfg(test)]
+    pub(crate) fn cast_refused_state(&self, session: SessionId) -> Option<(bool, u64)> {
+        let logs = self
+            .cast_refused_logs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        logs.get(&session)
+            .map(|entry| (entry.written, entry.since_line))
     }
 
     /// One part's flag state, read the way the recording's flags lines carry
@@ -12602,6 +12639,20 @@ impl Scene {
             .cast_refused_logs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !logs.contains_key(&session) && logs.len() >= CAST_REFUSED_LOGS {
+            // The bound is on retained state, never on the answer: the clear
+            // lets each already-refusing script write at most one further
+            // line — the pin's own first-refusal line — every clear reports
+            // here, and the cast proceeds as the pin's does.
+            logs.clear();
+            refuse(
+                SCRIPT_CAST_REFUSED_LOGS,
+                Kind::Hard,
+                CAST_REFUSED_LOGS as u64,
+                (CAST_REFUSED_LOGS as u64).saturating_add(1),
+                "cast-refusal log state",
+            );
+        }
         let entry = logs.entry(session).or_insert(CastRefusedLog {
             written: false,
             due_on: now,
@@ -17522,7 +17573,7 @@ mod tests {
             // An empty ini leaves the module inert: no `[Wind]` section, as
             // the pin's `Initialise` leaves `m_enabled` false.
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
-            cast_refused_logs: Mutex::new(HashMap::new()),
+            cast_refused_logs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -32758,7 +32809,7 @@ mod tests {
             // An empty ini leaves the module inert: no `[Wind]` section, as
             // the pin's `Initialise` leaves `m_enabled` false.
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
-            cast_refused_logs: Mutex::new(HashMap::new()),
+            cast_refused_logs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 

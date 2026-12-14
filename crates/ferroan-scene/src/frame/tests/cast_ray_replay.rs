@@ -785,6 +785,63 @@ fn the_refused_cast_log_is_throttled_per_script() {
     assert_eq!(scene.log_cast_refused(session, "fifth".to_string()), None);
 }
 
+#[test]
+fn the_throttle_state_map_is_bounded_and_a_clear_is_reported() {
+    // The bound the map owes (`script.cast-refused-logs`): the pin's counters
+    // die with their script's API object and the frame's map has no such
+    // owner, so past the bound the state clears rather than grow with
+    // retired sessions — the clear reports the bound once, and no answer
+    // changes, the throttle bounding the log and never the cast.
+    let scene = object_scene(vec![], crate::culling::settings(true, true, 5000.0, 32.0));
+    let limit = u128::try_from(CAST_REFUSED_LOGS).expect("the bound fits a u128");
+    let before = refuse_count(&ferroan_diag::metrics(), SCRIPT_CAST_REFUSED_LOGS);
+    for id in 1..=limit {
+        let session = SessionId::Item(Uuid::from_u128(id));
+        assert_eq!(scene.log_cast_refused(session, "fill".to_string()), Some(1));
+    }
+    // The bound's own session clears the state: the map holds its entry
+    // alone, the report counts the hit once, and a cleared script's next
+    // refusal writes at once, as the pin's first refusal does.
+    let spill = SessionId::Item(Uuid::from_u128(limit + 1));
+    assert_eq!(scene.log_cast_refused(spill, "spill".to_string()), Some(1));
+    let after = refuse_count(&ferroan_diag::metrics(), SCRIPT_CAST_REFUSED_LOGS);
+    assert_eq!(after, before + 1, "the clear reports the bound once");
+    let logs = scene
+        .cast_refused_logs
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert_eq!(logs.len(), 1, "the clear left the spilling session alone");
+    drop(logs);
+    let first = SessionId::Item(Uuid::from_u128(1));
+    assert_eq!(scene.log_cast_refused(first, "again".to_string()), Some(1));
+}
+
+#[test]
+fn the_handler_routes_its_refusals_through_the_throttle() {
+    // The wiring, not just the rule: two refused casts through the real
+    // path — the gone owner's -3 twice — leave the throttle's state behind,
+    // the second refusal counted into the shut window rather than written.
+    // A handler that logged every refusal would leave the map empty, and
+    // the recording cannot show a throttle the log never answers to.
+    let frame = boxes_frame();
+    let gone = Uuid::from_u128(CAST_GONE);
+    for _ in 0..2 {
+        let answer = scene_call_answer(
+            &frame,
+            cast_call(
+                SceneOwner::Part(gone),
+                vec![ListValue::Int(3), ListValue::Int(1)],
+            ),
+        );
+        assert_int_list(&answer, &[-3]);
+    }
+    let (written, since_line) = frame
+        .cast_refused_state(SessionId::Item(Uuid::nil()))
+        .expect("the refusals entered the throttle's map");
+    assert!(written, "the first refusal wrote its line");
+    assert_eq!(since_line, 1, "the second was counted into the shut window");
+}
+
 fn hex_decode(text: &str) -> Vec<u8> {
     assert!(
         text.len().is_multiple_of(2),
