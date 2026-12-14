@@ -83,6 +83,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod animation;
+pub mod attachments;
 pub mod avatars;
 mod bits;
 pub mod bot;
