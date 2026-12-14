@@ -386,7 +386,14 @@ impl SharedRuntime {
             if let Some(mark) = marks.get(&SessionId::Item(*item)) {
                 totals.running += 1;
                 time += mark.exec_ms as f32;
-                totals.memory_used += mark.memory_used;
+                // The pin's sum is an unchecked C# `int` accumulation
+                // (`PhloxEngine.cs` 2278-2290 over `MemInfo.MemoryUsed`, an
+                // `int` at `MemoryInfo.cs` 29), so it wraps past `i32::MAX`
+                // instead of trapping; the frame's code-11 arm wraps its
+                // product the same way. `running` stays a plain `+= 1`: it
+                // counts the loop's own iterations over the items slice,
+                // which the loaded bounds hold in the thousands.
+                totals.memory_used = totals.memory_used.wrapping_add(mark.memory_used);
             }
         }
         totals.time_s = time / 1000.0;
@@ -588,6 +595,35 @@ mod tests {
         assert_eq!(none.running, 0);
         assert_eq!(none.time_s, 0.0);
         assert_eq!(none.memory_used, 0);
+    }
+
+    /// The group's memory sum wraps the way the pin's unchecked `int`
+    /// accumulation wraps (`PhloxEngine.cs` 2278-2290 over the `int
+    /// MemoryUsed` at `MemoryInfo.cs` 29): two samples whose sum passes
+    /// `i32::MAX` answer the wrapped figure — `-2_147_483_647`, `i32::MIN`
+    /// plus one — where a plain `+=` panics in debug and in the
+    /// overflow-checks release, the two profiles the pin never traps in.
+    /// The expected figure is the literal, not a second `wrapping_add`, so
+    /// the test pins the number and not the operation. A plain `+=` fails
+    /// it in both of those profiles; plain release wraps identically and
+    /// cannot tell the two apart, which is where the divergence lives.
+    #[test]
+    fn the_memory_sum_wraps_like_the_pins_unchecked_int() {
+        let runtime = frozen_runtime(1_000_000);
+        let item_a = Uuid::from_u128(77_210);
+        let item_b = Uuid::from_u128(77_211);
+        let a = SessionId::Item(item_a);
+        let b = SessionId::Item(item_b);
+        runtime.mark(a, 1_000_000);
+        runtime.mark(b, 1_000_000);
+        runtime.note_memory(a, i32::MAX);
+        runtime.note_memory(b, 2);
+        let totals = runtime.script_totals(&[item_a, item_b]);
+        assert_eq!(
+            totals.memory_used, -2_147_483_647,
+            "the sum did not wrap the way the pin's unchecked int sum does"
+        );
+        assert_eq!(totals.running, 2, "the wrap lost a held session");
     }
 
     /// The freeze lifts with `None`: the reading falls back to the epoch
