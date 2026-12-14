@@ -62,6 +62,15 @@ cargo xtask login flow verify
   duplicate-presence branch is recorded three ways (stale, live, and switched
   off), and the exception path is recorded twice — once from a null skeleton
   whose count throws at 540 and once from a store that refuses.
+  Each case also carries the `stubs` block its stubs were configured with — the
+  account's level, principal, scope and refusal, the token and real id, the
+  GridUser record, the region's shape and URI, the presence count and the
+  inventory skeleton — so a Rust test can be fed the pin's own inputs and
+  compared on its outputs alone; a recording of outputs only would leave such a
+  test comparing Ferroan against its own expectations. The call log carries the
+  pin's own signature for every call, down to the `out realID` the
+  four-argument `Authenticate` writes and the `(position)` and `(look)` the
+  `LoggedOut` calls carry.
 - `flow/god-kill-request.xml` — the `grid_instant_message` body the pin's
   `InstantMessageServiceConnector.SendInstantMessage` put on the wire, captured
   from a loopback listener rather than read out of the service's fields. This is

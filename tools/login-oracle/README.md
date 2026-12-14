@@ -50,6 +50,15 @@ does not.
 `RegisterCommands` (289–293) dereferences the console and the pin registers its
 commands once per process.
 
+Every admission row also carries the `stubs` block its stubs were configured
+with — the account's level, principal, scope and refusal, the token and real
+id, the GridUser record, the region's shape and URI, the presence count and the
+inventory skeleton — beside the config, the request, the reply, the call
+sequence, the HTTP exchanges and the console transcript. A recording of outputs
+alone would leave a Rust test comparing Ferroan against its own expectations;
+with the inputs beside them the test feeds the pin the same inputs and compares
+only its outputs.
+
 The god-kill's `grid_instant_message` and the `MessageUrl` welcome download are
 real HTTP sends, so both land on a loopback listener the tool runs and the
 request the pin wrote is recorded from the wire. `fixtures/login/flow/manifest.txt`

@@ -46,14 +46,20 @@
 //! Every reply class the row names is recorded from the pinned classes by
 //! `cargo xtask login generate` into `fixtures/login` and compared here
 //! byte for byte; the recordings, not a Ferroan round trip, are the
-//! evidence. The native service's own evidence is **pending**: its row's
-//! acceptance is `tools/login-oracle`'s flow mode — `cargo xtask login
-//! flow-generate` and `flow verify` — recording the pin's real
-//! `LLLoginService` reply and whole call sequence per case under
-//! `fixtures/login/flow/`. That oracle is not landed, so [`startup`],
-//! [`native`] and [`god_kill`] are checked by their own unit tests against
-//! the pin's source lines and not against a recording, and
-//! `docs/found/Q36b.md` says so and records the route the oracle takes.
+//! evidence, and so is the native service's: `tools/login-oracle`'s flow
+//! mode — `cargo xtask login flow generate` and `flow verify` — constructs
+//! the pin's real `LLLoginService` from a `[LoginService]`-shaped config with
+//! six `DispatchProxy` recorders over its protected fields and records, per
+//! case under `fixtures/login/flow/`, the config, the request, the reply, the
+//! stubs' configured inputs, the whole call sequence in order, every HTTP
+//! exchange and the console transcript. `tests/login_flow.rs` feeds Ferroan
+//! those same inputs through [`startup::open`] and [`native::LLLoginService`]
+//! and compares its outputs against them; [`god_kill`]'s body is compared
+//! against `flow/god-kill-request.xml`, the pin's own POST. The row's
+//! admission stops at `LLLoginService.cs` 522 and the pin's does not, so the
+//! nine recorded cases that reach the inventory service are compared against
+//! the recording's prefix and answered with [`Admitted`]; the boundary is
+//! named in `docs/found/Q36b.md` with the rest of what the recording found.
 //!
 //! [`response`] holds the sections themselves: what `LLLoginResponse`'s main
 //! constructor leaves in the reply object, in the order it fills them, and

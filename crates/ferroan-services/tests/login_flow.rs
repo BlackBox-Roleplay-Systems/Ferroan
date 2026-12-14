@@ -399,12 +399,6 @@ async fn the_startup_reads_match_the_recording() {
         let mut compared = 0;
         for (name, read) in FIELD_TO_FIELD {
             let recorded = field_text(&fields[name], name, &id);
-            // The two access-control texts are measured on their own and the
-            // recording carries neither, so they are compared by their own
-            // test below; every other field is the pin's own value.
-            if matches!(name, "m_DeniedMacs" | "m_DeniedID0s") && recorded.is_empty() {
-                continue;
-            }
             assert_eq!(
                 read(&opened),
                 recorded,
@@ -412,9 +406,10 @@ async fn the_startup_reads_match_the_recording() {
             );
             compared += 1;
         }
-        assert!(
-            compared >= 19,
-            "{id}: only {compared} of the twenty-one fields were compared"
+        assert_eq!(
+            compared,
+            FIELD_TO_FIELD.len(),
+            "{id}: not every field the recording carries was compared"
         );
         checked += 1;
     }
@@ -629,7 +624,7 @@ async fn download_cases(port: u16, dead: u16) {
         );
         assert_eq!(
             case["welcome_truncated"].as_bool(),
-            Some(stored.len() > 256),
+            Some(opened.welcome_message.chars().count() > 256),
             "{id}: the recording's truncation flag does not follow its own rule"
         );
 
@@ -696,12 +691,11 @@ async fn the_admission_matches_the_recording() {
     let mut passed = 0;
     for case in cases("admission.json") {
         let id = text_of(&case, "id");
-        if !case["reply"].as_str().is_some_and(|name| {
-            name.starts_with("LLFailedLoginResponse.") || name == "LLFailedLoginResponse.InternalError"
-        }) || matches!(text_of(&case, "reply").as_str(), "console")
-            || text_of(&case, "reply").starts_with("Hashtable")
-        {
-            // SetLevel and the console are their own recordings.
+        // SetLevel answers a Hashtable and the console case answers no reply
+        // at all; both are recorded beside the admission and checked in their
+        // own tests below.
+        let name = text_of(&case, "reply");
+        if !name.starts_with("LLFailedLoginResponse.") {
             continue;
         }
         let recorded: Vec<String> = case["calls"]
@@ -753,7 +747,6 @@ async fn the_admission_matches_the_recording() {
         }
 
         // The reply.
-        let name = text_of(&case, "reply");
         let constructor =
             named_reply(&name).unwrap_or_else(|| panic!("{id}: the recording names no reply"));
         match boundary {
@@ -875,6 +868,28 @@ fn the_god_kill_body_matches_the_capture() {
         members_of(&wrote),
         want,
         "Ferroan's god-kill body is not the body the pin posted"
+    );
+
+    // Byte for byte, envelope included. The capture is the pin's body
+    // re-rendered, so the newlines in the file are the fixture writer's and
+    // not the wire's; with them removed it is what the pin POSTed, and the
+    // length it names is the recording's own `bytes` for the keyed case.
+    let flat: Vec<u8> = captured
+        .bytes()
+        .filter(|byte| !matches!(byte, b'\r' | b'\n'))
+        .collect();
+    assert!(!wrote.contains(&b'\r') && !wrote.contains(&b'\n'), "Ferroan's body carries a line break the pin's does not");
+    assert_eq!(wrote, flat, "Ferroan's body is not the body the pin posted");
+    let keyed = cases("admission.json")
+        .into_iter()
+        .find(|case| text_of(case, "id") == "live-session")
+        .expect("the admission recording lost its live-session case");
+    assert_eq!(
+        wrote.len() as u64,
+        posted(&keyed, 0)["bytes"]
+            .as_u64()
+            .expect("the recording carries no byte count"),
+        "the capture and the recording disagree about the keyed body's length"
     );
 
     // The one member the connector adds, and the one the serializer writes
