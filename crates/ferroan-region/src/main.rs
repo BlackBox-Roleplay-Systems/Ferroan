@@ -7356,10 +7356,16 @@ mod tests {
         assert_eq!(reply.agent_data.agent_id, expect.agent_id);
         assert_eq!(reply.data.local_id, 1);
         assert_eq!(reply.data.dwell, 90.0);
+        // The pin's own value, not the production packer restated: the
+        // `dwell-sent` case records the same full cover at dwell 90 and its
+        // `parcelId` is `00000100-0000-0100-fc00-0000fc000000`
+        // (`fixtures/dwell/observations.json`, and `reply.txt`'s
+        // `parcel_id` line) — an expectation built from `build_fake_parcel_id`
+        // would pass even if the walk or the packing were wrong.
         assert_eq!(
-            reply.data.parcel_id,
-            ferroan_scene::land_id::build_fake_parcel_id(handle, 252, 252),
-            "the full cover's last cell with the installed handle"
+            reply.data.parcel_id.to_string(),
+            "00000100-0000-0100-fc00-0000fc000000",
+            "the pin's dwell-sent parcel id: the full cover's last cell with the installed handle"
         );
         harness.finish().await.unwrap();
     }
