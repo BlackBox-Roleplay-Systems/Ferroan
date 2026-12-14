@@ -245,25 +245,17 @@ pub fn returns_for(
 }
 
 /// The pin's filter chain (1922-1978) for one candidate.
-fn selected(
-    return_type: u32,
-    parcel: &Parcel,
-    object: &ReturnCandidate,
-    owners: &[Uuid],
-) -> bool {
+fn selected(return_type: u32, parcel: &Parcel, object: &ReturnCandidate, owners: &[Uuid]) -> bool {
     match return_type {
         RETURN_TYPE_OWNER => object.owner == parcel.owner,
         // `LandData.GroupID.IsNotZero()` guards the branch (1935): a parcel
         // with no group answers nothing under this type, as the chain's false
         // condition falls through to the next branch and stops.
         RETURN_TYPE_GROUP => {
-            !parcel.group.is_nil()
-                && object.group == parcel.group
-                && object.owner != parcel.owner
+            !parcel.group.is_nil() && object.group == parcel.group && object.owner != parcel.owner
         }
         RETURN_TYPE_OTHER => {
-            object.owner != parcel.owner
-                && (object.group != parcel.group || parcel.group.is_nil())
+            object.owner != parcel.owner && (object.group != parcel.group || parcel.group.is_nil())
         }
         RETURN_TYPE_LIST => owners.contains(&object.owner),
         _ => false,
@@ -459,7 +451,8 @@ mod tests {
         let mut parcel = map.parcels()[0].clone();
         parcel.id = uuid(0xc1);
         setup(&mut parcel);
-        map.replaced(parcel.local_id, parcel).expect("the row swaps")
+        map.replaced(parcel.local_id, parcel)
+            .expect("the row swaps")
     }
 
     /// [`returns_for`] over the test map's single parcel: every candidate sits
@@ -481,7 +474,10 @@ mod tests {
     #[test]
     fn the_owner_type_keeps_only_the_parcel_owns() {
         let map = test_map(|_parcel| {});
-        let objects = vec![candidate(1, 0xa1, Uuid::nil()), candidate(2, 0xb1, Uuid::nil())];
+        let objects = vec![
+            candidate(1, 0xa1, Uuid::nil()),
+            candidate(2, 0xb1, Uuid::nil()),
+        ];
         let groups = returns_for_test(&map, RETURN_TYPE_OWNER, &objects, &[]);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].0, uuid(0xa1));
@@ -499,7 +495,11 @@ mod tests {
         let map = test_map(|parcel| parcel.group = group);
         let groups = returns_for_test(&map, RETURN_TYPE_GROUP, &objects, &[]);
         assert_eq!(groups.len(), 1);
-        assert_eq!(roots(&groups[0]), vec![2], "the owner's own left under Owner");
+        assert_eq!(
+            roots(&groups[0]),
+            vec![2],
+            "the owner's own left under Owner"
+        );
 
         // A parcel with no group answers nothing under this type (1935).
         let map = test_map(|_parcel| {});
@@ -675,7 +675,10 @@ mod tests {
             group_owned: false,
         };
         let mut objects = vec![candidate(1, 0xc1, Uuid::nil())];
-        assert!(!can_return_objects(&ctx, Some(land), &mut objects), "1778-1780");
+        assert!(
+            !can_return_objects(&ctx, Some(land), &mut objects),
+            "1778-1780"
+        );
     }
 
     #[test]
@@ -688,7 +691,10 @@ mod tests {
         let inputs = Inputs::default();
         let ctx = context!(&inputs);
         let mut objects = vec![candidate(1, 0xc1, Uuid::nil())];
-        assert!(!can_return_objects(&ctx, Some(land), &mut objects), "1778-1780");
+        assert!(
+            !can_return_objects(&ctx, Some(land), &mut objects),
+            "1778-1780"
+        );
     }
 
     #[test]
@@ -753,9 +759,7 @@ mod tests {
         // Every bit at once leaves all three.
         let inputs = Inputs {
             power_group: group,
-            power_value: POWER_RETURN_GROUP_OWNED
-                | POWER_RETURN_GROUP_SET
-                | POWER_RETURN_NON_GROUP,
+            power_value: POWER_RETURN_GROUP_OWNED | POWER_RETURN_GROUP_SET | POWER_RETURN_NON_GROUP,
             ..Default::default()
         };
         let ctx = context!(&inputs);
@@ -859,7 +863,10 @@ mod tests {
         };
         let mut objects = vec![on_land.clone(), off_land.clone()];
         assert!(can_return_objects(&ctx, None, &mut objects));
-        assert_eq!(objects.iter().map(|object| object.root).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(
+            objects.iter().map(|object| object.root).collect::<Vec<_>>(),
+            vec![1]
+        );
 
         // A stranger leaves nothing here: the object over the land fails
         // 1778-1780 and the one over no land fails 1725-1729.
@@ -1043,9 +1050,10 @@ mod tests {
 
     #[test]
     fn the_return_fixture_replays_the_pin_s_selection_and_decision() {
-        let fixture: Fixture =
-            serde_json::from_str(include_str!("../../../../fixtures/return/observations.json"))
-                .unwrap();
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../../../../fixtures/return/observations.json"
+        ))
+        .unwrap();
         assert_eq!(fixture.cases.len(), 46);
         for case in &fixture.cases {
             let observed = observe(&case.input, &case.expected);
@@ -1055,8 +1063,10 @@ mod tests {
                     let mut ferroan: Vec<Vec<String>> = boxes
                         .iter()
                         .map(|call| {
-                            let mut texts: Vec<String> =
-                                call.iter().map(|tag| fixture_box(tag).to_string()).collect();
+                            let mut texts: Vec<String> = call
+                                .iter()
+                                .map(|tag| fixture_box(tag).to_string())
+                                .collect();
                             texts.sort();
                             texts
                         })
@@ -1089,7 +1099,11 @@ mod tests {
         } else {
             fixture_identity("landOwner")
         };
-        parcel.group = if input.land_has_group { group } else { Uuid::nil() };
+        parcel.group = if input.land_has_group {
+            group
+        } else {
+            Uuid::nil()
+        };
         parcel.group_owned = input.land_group_owned;
         let map = map.replaced(parcel.local_id, parcel).unwrap();
 
@@ -1158,8 +1172,7 @@ mod tests {
                     .iter()
                     .map(|tag| fixture_identity(tag))
                     .collect();
-                let groups =
-                    returns_for(&map, &parcel, input.return_type, &candidates, &owners);
+                let groups = returns_for(&map, &parcel, input.return_type, &candidates, &owners);
                 for (_owner, list) in groups {
                     let mut objects = list;
                     if can_return_objects(

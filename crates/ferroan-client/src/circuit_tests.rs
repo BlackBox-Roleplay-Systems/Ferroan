@@ -4305,18 +4305,22 @@ async fn the_return_objects_packet_forwards_both_lists() {
     full.agent_data.session_id = expect.session_id;
     full.parcel_data.local_id = 7;
     full.parcel_data.return_type = 16;
-    full.task_i_ds.push(ferroan_protocol::msgs::parcel_return_objects::TaskIDs {
-        task_id: Uuid::from_u128(0x41),
-    });
-    full.task_i_ds.push(ferroan_protocol::msgs::parcel_return_objects::TaskIDs {
-        task_id: Uuid::from_u128(0x42),
-    });
-    full.owner_i_ds.push(ferroan_protocol::msgs::parcel_return_objects::OwnerIDs {
-        owner_id: Uuid::from_u128(0xa1),
-    });
-    full.owner_i_ds.push(ferroan_protocol::msgs::parcel_return_objects::OwnerIDs {
-        owner_id: Uuid::from_u128(0xb1),
-    });
+    full.task_i_ds
+        .push(ferroan_protocol::msgs::parcel_return_objects::TaskIDs {
+            task_id: Uuid::from_u128(0x41),
+        });
+    full.task_i_ds
+        .push(ferroan_protocol::msgs::parcel_return_objects::TaskIDs {
+            task_id: Uuid::from_u128(0x42),
+        });
+    full.owner_i_ds
+        .push(ferroan_protocol::msgs::parcel_return_objects::OwnerIDs {
+            owner_id: Uuid::from_u128(0xa1),
+        });
+    full.owner_i_ds
+        .push(ferroan_protocol::msgs::parcel_return_objects::OwnerIDs {
+            owner_id: Uuid::from_u128(0xb1),
+        });
     let bytes = wire(&full, 5, &[]);
     state
         .handle(

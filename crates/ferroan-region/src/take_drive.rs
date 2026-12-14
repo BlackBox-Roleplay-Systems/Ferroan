@@ -372,8 +372,12 @@ async fn resolve_return_folder(
     returner: Uuid,
     inventory: &InventoryClient,
 ) -> Uuid {
-    if let Some(folder) =
-        folder_lookup(inventory, item_owner, ferroan_scene::FOLDER_TYPE_LOST_AND_FOUND).await
+    if let Some(folder) = folder_lookup(
+        inventory,
+        item_owner,
+        ferroan_scene::FOLDER_TYPE_LOST_AND_FOUND,
+    )
+    .await
     {
         return folder;
     }
@@ -387,7 +391,9 @@ async fn resolve_return_folder(
     } else {
         ferroan_scene::FOLDER_TYPE_OBJECT
     };
-    folder_lookup(inventory, item_owner, type_code).await.unwrap_or_default()
+    folder_lookup(inventory, item_owner, type_code)
+        .await
+        .unwrap_or_default()
 }
 
 /// One type-folder lookup: the id when the service answers one, `None` on a

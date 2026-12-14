@@ -5746,12 +5746,7 @@ impl StoredScene {
             .parts
             .keys()
             .copied()
-            .filter(|id| {
-                !runtime
-                    .link_of
-                    .get(id)
-                    .is_some_and(|root| *root != *id)
-            })
+            .filter(|id| !runtime.link_of.get(id).is_some_and(|root| *root != *id))
             .collect();
         ids.sort_unstable();
         for id in ids {

@@ -17508,7 +17508,9 @@ impl Scene {
                 // silently: the pin logs nothing here, unlike the -1 branch.
                 if crate::parcels::returning::can_return_objects(
                     &ctx,
-                    Some(crate::parcels::returning::ReturnParcel::from_parcel(&parcel)),
+                    Some(crate::parcels::returning::ReturnParcel::from_parcel(
+                        &parcel,
+                    )),
                     &mut objects,
                 ) {
                     self.return_objects(agent, &objects);
@@ -17531,9 +17533,9 @@ impl Scene {
         for &task_id in task_ids {
             match self.objects.return_candidate_of_uuid(task_id) {
                 Some(candidate) => candidates.push(candidate),
-                None => tracing::warn!(
-                    "ferroan-scene: ReturnObjectsInParcel: unknown object {task_id}"
-                ),
+                None => {
+                    tracing::warn!("ferroan-scene: ReturnObjectsInParcel: unknown object {task_id}")
+                }
             }
         }
         for (owner, list) in crate::parcels::returning::group_by_owner(&candidates) {
@@ -17579,7 +17581,11 @@ impl Scene {
     /// roots ride one job to the copy worker the way `takeDeleteGroups`
     /// rides `DeleteToInventory` (2985–2987): the Return action carries the
     /// Lost and Found copy, the item owner and the reply routing.
-    fn return_objects(&mut self, agent: Uuid, objects: &[crate::parcels::returning::ReturnCandidate]) {
+    fn return_objects(
+        &mut self,
+        agent: Uuid,
+        objects: &[crate::parcels::returning::ReturnCandidate],
+    ) {
         let mut admitted: Vec<u32> = Vec::new();
         for object in objects {
             let Some(facts) = self.objects.describe(object.root) else {
@@ -39353,13 +39359,7 @@ mod tests {
         let stranger = Uuid::from_u128(R_STRANGER);
         let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
         frame
-            .parcel_return_objects(
-                stranger,
-                1,
-                RETURN_TYPE_OWNER,
-                Vec::new(),
-                Vec::new(),
-            )
+            .parcel_return_objects(stranger, 1, RETURN_TYPE_OWNER, Vec::new(), Vec::new())
             .unwrap();
         let _ = frames(&frame);
         assert!(return_jobs(&mut inbox).is_empty());
@@ -39415,13 +39415,7 @@ mod tests {
                 )
                 .unwrap();
             frame
-                .parcel_return_objects(
-                    actor,
-                    1,
-                    RETURN_TYPE_LIST,
-                    owners.clone(),
-                    Vec::new(),
-                )
+                .parcel_return_objects(actor, 1, RETURN_TYPE_LIST, owners.clone(), Vec::new())
                 .unwrap();
             let _ = frames(&frame);
             let observed: Vec<(Vec<u32>, Vec<crate::take::TakeBundle>)> = return_jobs(&mut inbox)
@@ -39436,7 +39430,10 @@ mod tests {
                 .map(|boxes| boxes.iter().map(|box_index| roots[*box_index]).collect())
                 .collect();
             assert_eq!(
-                observed.iter().map(|(roots, _)| roots.clone()).collect::<Vec<_>>(),
+                observed
+                    .iter()
+                    .map(|(roots, _)| roots.clone())
+                    .collect::<Vec<_>>(),
                 expected,
                 "powers {powers:#x}"
             );
@@ -39456,7 +39453,10 @@ mod tests {
                         "powers {powers:#x}: the folder"
                     );
                 }
-                assert_eq!(roots.len(), bundles.iter().map(|b| b.groups.len()).sum::<usize>());
+                assert_eq!(
+                    roots.len(),
+                    bundles.iter().map(|b| b.groups.len()).sum::<usize>()
+                );
             }
             let mut expected_kills = vec![(0, 0); roots.len()];
             for (index, root) in roots.iter().enumerate() {
@@ -39630,13 +39630,7 @@ mod tests {
             .blocking_wait()
             .unwrap();
         frame
-            .parcel_return_objects(
-                stranger,
-                1,
-                RETURN_TYPE_OWNER,
-                Vec::new(),
-                Vec::new(),
-            )
+            .parcel_return_objects(stranger, 1, RETURN_TYPE_OWNER, Vec::new(), Vec::new())
             .unwrap();
         let _ = frames(&frame);
         let jobs = return_jobs(&mut inbox);
@@ -39668,11 +39662,7 @@ mod tests {
         let jobs = return_jobs(&mut inbox);
         assert_eq!(
             jobs.iter().map(job_roots).collect::<Vec<_>>(),
-            vec![
-                vec![roots[1]],
-                vec![roots[2]],
-                vec![roots[3], roots[4]],
-            ],
+            vec![vec![roots[1]], vec![roots[2]], vec![roots[3], roots[4]],],
             "the stranger's, the group's and the deeder's boxes, in first-seen order"
         );
         let watched = [roots[0], roots[1], roots[2], roots[3], roots[4]];
