@@ -468,6 +468,8 @@ pub const SCRIPT_CONFORMANCE_MEMORY_BYTES: &str = "script.conformance-memory-byt
 pub const SCRIPT_CONFORMANCE_RECURSION_DEPTH: &str = "script.conformance-recursion-depth";
 pub const SCRIPT_SAY_LIST: &str = "script.say-list";
 pub const SCRIPT_REPLACE_CHARS: &str = "script.replace-chars";
+pub const SCRIPT_RSA_KEY_BYTES: &str = "script.rsa-key-bytes";
+pub const SCRIPT_RSA_KEY_BITS: &str = "script.rsa-key-bits";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
 pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
@@ -545,6 +547,9 @@ pub const SCRIPT_REGEX_KILL_BYTES: &str = "script.regex-kill-bytes";
 pub const SCRIPT_LISTEDIT_HEAP_BYTES: &str = "script.listedit-heap-bytes";
 pub const SCRIPT_REGION_PUMP_PASSES: &str = "script.region-pump-passes";
 pub const SCRIPT_REGION_PUMP_DRIVES: &str = "script.region-pump-drives";
+
+/// Entries in the source list one `llListSort` or `llSortListStrided` call sorts.
+pub const SCRIPT_SORT_ITEMS: &str = "script.sort-items";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";

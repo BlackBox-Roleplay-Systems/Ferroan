@@ -90,8 +90,10 @@
 //! [`the_parse_string2list_cases_match_the_phlox_recording`] compares every
 //! case against it.
 
+mod dotnet_sort;
 mod dotnet_tables;
 mod formatstrings;
+mod list_sort;
 mod lists;
 mod local_time;
 mod net;
@@ -106,6 +108,8 @@ mod prim_url;
 // The four regex calls of P4.F1.13 (Q347), against the `ferroan-regex`
 // engine; the module doc carries the pin's bodies, the shouts and the stops.
 mod regex;
+// The two RSA bodies of P4.F1.10 (Q344), `llSignRSA` and `llVerifyRSA`.
+mod rsa;
 // The merge of origin/main into this branch met the two `functions` modules:
 // Q341's `src/functions.rs` (the fifteen string bodies of P4.F1.7) and this
 // branch's `src/functions/` directory, and rustc refuses both files for one
@@ -141,6 +145,7 @@ pub(crate) use ossl_aes::{
 pub(crate) use prim_url::{
     make_explosion, make_fire, make_fountain, make_smoke, refresh_prim_url, set_prim_url,
 };
+pub(crate) use rsa::{sign_rsa, verify_rsa};
 pub(crate) use strings::{
     base64_to_integer, base64_to_string, char_from_code_point, char_to_int, delete_sub_string,
     escape_url, get_sub_string, insert_string, int_to_char, integer_to_base64, ordinal_at,
@@ -176,6 +181,10 @@ pub(crate) use local_time::{format_time, get_local_time, get_local_time_offset};
 // frame's scene handler relays it and this crate's own tests fix its instants.
 pub use wallclock::{pst_wallclock_at, pst_wallclock_now};
 
+// The list sort of P4.F2.4 (Q357), reached from the shim's two sort entries.
+pub use list_sort::{
+    ListSortError, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, sort_items_ok,
+};
 use std::collections::HashSet;
 
 use ferroan_diag::{
