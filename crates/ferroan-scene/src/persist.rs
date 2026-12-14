@@ -126,8 +126,11 @@ pub struct QueuedBackup {
 /// parcel with its edited fields, and the `Bitmap` column bytes its land row
 /// arrived with. A generated default parcel has no row and no bytes; the writer
 /// then stores the same 256 m whole-region bitmap
-/// [`store_default_parcel_if_absent`] writes, which is what the pin's
-/// `CreateDefaultParcel` bitmap encodes to for that region.
+/// [`store_default_parcel_if_absent`] writes. The pin's `CreateDefaultParcel`
+/// (LandManagementModule.cs 312-318) encodes the region's own cell grid, which
+/// at 256 m — the only region size the config admits, the region refusing any
+/// other `SizeX`/`SizeY` — is exactly this bitmap: every cell claimed, 512
+/// bytes of `0xFF`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredLand {
     pub parcel: Parcel,

@@ -1369,13 +1369,16 @@ mod tests {
         assert_eq!(record["stored"]["name"].as_str(), Some(EDIT_NAME));
         assert_eq!(record["stored"]["description"].as_str(), Some(EDIT_DESC));
         assert_eq!(record["stored"]["otherCleanTime"].as_i64(), Some(0));
+        // The pin's literal, not Ferroan's constant: OpenMetaverse 1.2.9's
+        // `ParcelFlags.SoundLocal` — the package the pin references, read by
+        // probe — is 32768, and the edit JSON toggles Ferroan's port of that
+        // bit. If the port ever diverges from the pin, the JSON toggles the
+        // wrong bit and the pin stores that wrong toggle, while this
+        // assertion — the seeded flags XOR the pin's literal — goes red.
         assert_eq!(
             record["stored"]["flags"].as_u64(),
-            Some(
-                value["land"][0]["flags"].as_u64().expect("seeded flags")
-                    ^ u64::from(ferroan_scene::parcels::edit::flags::SOUND_LOCAL)
-            ),
-            "the stored flags are the seeded flags with SoundLocal toggled"
+            Some(value["land"][0]["flags"].as_u64().expect("seeded flags") ^ 32768),
+            "the stored flags are the seeded flags with the pin's SoundLocal bit toggled"
         );
         assert_eq!(
             record["cleanStored"]["otherCleanTime"].as_i64(),
