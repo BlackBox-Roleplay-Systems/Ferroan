@@ -46,7 +46,7 @@ it to 1e12 before `RegionLoaded` and the recording keeps only the
 `framets_end_equals_start` boolean, which the replay turns into the port's
 preset-or-zero rule (205 and 241 reset to 0, a failed store keeps the preset).
 
-The 31 cases, in file order:
+The 34 cases, in file order:
 
 - **Cap gate (1–5).** `cap-absent` (no `[ClientStack.LindenCaps]` section:
   `Initialise` returns with no log line), `cap-key-absent` (section, no key:
@@ -59,15 +59,23 @@ The 31 cases, in file order:
   `gate-no-asset-service` records the module staying enabled and
   `RegionLoaded` throwing `Exception: No IAssetService available.` — the
   property throws before the null check at 138–142 can see null.
-- **Default day asset (10–13).** `load-no-row-no-asset` (no stored row, no
+- **Default day asset (10–16).** `load-no-row-no-asset` (no stored row, no
   asset: the fresh default 14400/57600), `load-default-asset-day-cycle` (the
   asset body is a `daycycle` map: `CycleFromOSD` replaces the cycle and the
   recording carries the new tracks), `load-default-asset-junk` (the decode
   throws: the default is nulled, the warning logs with its trailing space, and
-  170's `??=` leaves the fresh default) and `load-default-asset-not-day-cycle`
+  170's `??=` leaves the fresh default), `load-default-asset-not-day-cycle`
   (the body parses but is not a day cycle: `CycleFromOSD` answers `false`, the
-  cycle is untouched, no warning).
-- **Stored row (14–17).** `load-stored-map-cell` (a map cell: `FromOSD`, the
+  cycle is untouched, no warning), and the three non-JSON dispatch forms:
+  `load-default-asset-empty` (the empty body — LitJSON's `None`, an undefined
+  OSD and not a throw: the fresh default, no warning),
+  `load-default-asset-xml` and `load-default-asset-notation` (the same minimal
+  day-cycle map in the XML and notation forms, each written by the pin's own
+  serializer and each naming its cycle apart, so the recordings tell the arms
+  from one another). The binary arm has no case — its body is not text and the
+  spec carries strings — and [docs/found/Q569c.md](../../docs/found/Q569c.md)
+  records that reading.
+- **Stored row (17–20).** `load-stored-map-cell` (a map cell: `FromOSD`, the
   version seeded from `env_version` or incremented, no write-back),
   `load-stored-windlight-array` (an array: `FromWLOSD`, then `StoreOnRegion`
   rewrites the cell — the recording carries the write-back text byte for byte
@@ -75,20 +83,20 @@ The 31 cases, in file order:
   throws, the catch logs with LitJSON's message, the row answers null at -1)
   and `load-static-reuse` (a second `RegionLoaded` that asks the asset service
   nothing).
-- **Ops (18–22).** `store-twice` (the counter walks 0 then 1, each write's text
+- **Ops (21–25).** `store-twice` (the counter walks 0 then 1, each write's text
   recorded), `store-null` (the removal: the row gone, the version -1, the clock
   reset), `store-throws` (the fake service throws: the counter keeps its
   increment, the old environment stays, the clock reset is skipped and the
   catch logs) and `reset-enabled` / `reset-disabled` (`ResetEnvironmentSettings`
   removes the module's own row when enabled and does nothing when the cap gate
   left it disabled — the parameter naming another region changes nothing, 228).
-- **Lookups (23–24).** `lookup-parcel-wins` probes West (5, 0 — the parcel's
+- **Lookups (26–27).** `lookup-parcel-wins` probes West (5, 0 — the parcel's
   own cell, `day_length` 111 against the region row's 333: the parcel answers)
   and East (9, 0 — a land object with no cell: falls through to the region
   row), and `lookup-default` (no parcel cell and no region row: the default
   answers). Each probe records both the parcel form (`GetEnvironment`) and the
   region form (`GetRegionEnvironment`).
-- **Getters (25–31).** `getter-clamp-zero-length` (day fraction 1 — OpenMetaverse's
+- **Getters (28–34).** `getter-clamp-zero-length` (day fraction 1 — OpenMetaverse's
   `Clamp` answers `max` for `NaN`), `getter-clamp-negative-offset` (0),
   `getter-single-frame` (the single-frame `FindSkies` arm), `getter-static-cycle`,
   `getter-blend` (the blend arm, checked by membership),

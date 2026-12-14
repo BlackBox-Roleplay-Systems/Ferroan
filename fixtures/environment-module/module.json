@@ -985,6 +985,276 @@
     },
     {
       "spec": {
+        "name": "load-default-asset-empty",
+        "cap_section": true,
+        "cap_value": "localhost",
+        "estate": true,
+        "queue": true,
+        "asset_service": true,
+        "land_channel": true,
+        "asset_present": true,
+        "asset_body": "",
+        "stored": null,
+        "preset_framets": true,
+        "store_throws": false,
+        "expect_throw": false,
+        "second_load": false,
+        "ops": [],
+        "lookups": [],
+        "getters": []
+      },
+      "observed": {
+        "initialise": {
+          "thrown": null,
+          "enabled": true,
+          "version": -1,
+          "region_env": null,
+          "default_env": null,
+          "framets_end_equals_start": true,
+          "gates": {
+            "estate": false,
+            "queue": false,
+            "asset": false,
+            "land": false
+          },
+          "asset_calls": [],
+          "service_calls": [],
+          "logs": [
+            {
+              "level": "Information",
+              "message": "[EnvironmentModule]: Module is enabled."
+            }
+          ]
+        },
+        "region_loaded": {
+          "thrown": null,
+          "enabled": true,
+          "version": -1,
+          "region_env": null,
+          "default_env": {
+            "day_length": 14400,
+            "day_offset": 57600,
+            "flags": 0,
+            "version": 0,
+            "altitudes": [
+              1000,
+              2000,
+              3000
+            ],
+            "cycle_name": null,
+            "sky_track0": [],
+            "water_track": [],
+            "sky_tracks": [
+              null,
+              null,
+              null
+            ],
+            "sky_frames": [],
+            "water_frames": []
+          },
+          "framets_end_equals_start": false,
+          "gates": {
+            "estate": true,
+            "queue": true,
+            "asset": true,
+            "land": true
+          },
+          "asset_calls": [
+            "5646d39e-d3d7-6aff-ed71-30fc87d64a92"
+          ],
+          "service_calls": [
+            "Load 11111111-1111-1111-1111-111111111111"
+          ],
+          "logs": []
+        },
+        "second_load": null,
+        "ops": [],
+        "lookups": [],
+        "getters": []
+      }
+    },
+    {
+      "spec": {
+        "name": "load-default-asset-xml",
+        "cap_section": true,
+        "cap_value": "localhost",
+        "estate": true,
+        "queue": true,
+        "asset_service": true,
+        "land_channel": true,
+        "asset_present": true,
+        "asset_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cstring\u003Edaycycle\u003C/string\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EXmlCycle\u003C/string\u003E\u003Ckey\u003Eframes\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003Ckey\u003Etracks\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "stored": null,
+        "preset_framets": true,
+        "store_throws": false,
+        "expect_throw": false,
+        "second_load": false,
+        "ops": [],
+        "lookups": [],
+        "getters": []
+      },
+      "observed": {
+        "initialise": {
+          "thrown": null,
+          "enabled": true,
+          "version": -1,
+          "region_env": null,
+          "default_env": null,
+          "framets_end_equals_start": true,
+          "gates": {
+            "estate": false,
+            "queue": false,
+            "asset": false,
+            "land": false
+          },
+          "asset_calls": [],
+          "service_calls": [],
+          "logs": [
+            {
+              "level": "Information",
+              "message": "[EnvironmentModule]: Module is enabled."
+            }
+          ]
+        },
+        "region_loaded": {
+          "thrown": null,
+          "enabled": true,
+          "version": -1,
+          "region_env": null,
+          "default_env": {
+            "day_length": 14400,
+            "day_offset": 57600,
+            "flags": 0,
+            "version": 0,
+            "altitudes": [
+              1000,
+              2000,
+              3000
+            ],
+            "cycle_name": "XmlCycle",
+            "sky_track0": [],
+            "water_track": [],
+            "sky_tracks": [
+              null,
+              null,
+              null
+            ],
+            "sky_frames": [],
+            "water_frames": []
+          },
+          "framets_end_equals_start": false,
+          "gates": {
+            "estate": true,
+            "queue": true,
+            "asset": true,
+            "land": true
+          },
+          "asset_calls": [
+            "5646d39e-d3d7-6aff-ed71-30fc87d64a92"
+          ],
+          "service_calls": [
+            "Load 11111111-1111-1111-1111-111111111111"
+          ],
+          "logs": []
+        },
+        "second_load": null,
+        "ops": [],
+        "lookups": [],
+        "getters": []
+      }
+    },
+    {
+      "spec": {
+        "name": "load-default-asset-notation",
+        "cap_section": true,
+        "cap_value": "localhost",
+        "estate": true,
+        "queue": true,
+        "asset_service": true,
+        "land_channel": true,
+        "asset_present": true,
+        "asset_body": "\u003C? llsd/notation ?\u003E{\u0027type\u0027:\u0027daycycle\u0027,\u0027name\u0027:\u0027NotationCycle\u0027,\u0027frames\u0027:{},\u0027tracks\u0027:[]}",
+        "stored": null,
+        "preset_framets": true,
+        "store_throws": false,
+        "expect_throw": false,
+        "second_load": false,
+        "ops": [],
+        "lookups": [],
+        "getters": []
+      },
+      "observed": {
+        "initialise": {
+          "thrown": null,
+          "enabled": true,
+          "version": -1,
+          "region_env": null,
+          "default_env": null,
+          "framets_end_equals_start": true,
+          "gates": {
+            "estate": false,
+            "queue": false,
+            "asset": false,
+            "land": false
+          },
+          "asset_calls": [],
+          "service_calls": [],
+          "logs": [
+            {
+              "level": "Information",
+              "message": "[EnvironmentModule]: Module is enabled."
+            }
+          ]
+        },
+        "region_loaded": {
+          "thrown": null,
+          "enabled": true,
+          "version": -1,
+          "region_env": null,
+          "default_env": {
+            "day_length": 14400,
+            "day_offset": 57600,
+            "flags": 0,
+            "version": 0,
+            "altitudes": [
+              1000,
+              2000,
+              3000
+            ],
+            "cycle_name": "NotationCycle",
+            "sky_track0": [],
+            "water_track": [],
+            "sky_tracks": [
+              null,
+              null,
+              null
+            ],
+            "sky_frames": [],
+            "water_frames": []
+          },
+          "framets_end_equals_start": false,
+          "gates": {
+            "estate": true,
+            "queue": true,
+            "asset": true,
+            "land": true
+          },
+          "asset_calls": [
+            "5646d39e-d3d7-6aff-ed71-30fc87d64a92"
+          ],
+          "service_calls": [
+            "Load 11111111-1111-1111-1111-111111111111"
+          ],
+          "logs": []
+        },
+        "second_load": null,
+        "ops": [],
+        "lookups": [],
+        "getters": []
+      }
+    },
+    {
+      "spec": {
         "name": "load-stored-map-cell",
         "cap_section": true,
         "cap_value": "localhost",
@@ -2841,8 +3111,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797250657.109928,
-            "t_after": 1797250657.1103716,
+            "t_before": 1797253064.7727883,
+            "t_after": 1797253064.7732143,
             "output": 1,
             "composition_ok": null
           }
@@ -2957,8 +3227,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797250657.1112323,
-            "t_after": 1797250657.111233,
+            "t_before": 1797253064.7739887,
+            "t_after": 1797253064.7739892,
             "output": 0,
             "composition_ok": null
           }
@@ -3113,9 +3383,9 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797250657.1121545,
-            "t_after": 1797250657.112156,
-            "output": 0.07341056317090988,
+            "t_before": 1797253064.7748368,
+            "t_after": 1797253064.7748375,
+            "output": 0.24060936272144318,
             "composition_ok": null
           },
           {
@@ -3127,8 +3397,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797250657.1122122,
-            "t_after": 1797250657.1133287,
+            "t_before": 1797253064.7748916,
+            "t_after": 1797253064.775913,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -3145,8 +3415,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797250657.1134727,
-            "t_after": 1797250657.1136456,
+            "t_before": 1797253064.7760873,
+            "t_after": 1797253064.7762513,
             "output": [
               0,
               0,
@@ -3164,8 +3434,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797250657.113737,
-            "t_after": 1797250657.1138916,
+            "t_before": 1797253064.776337,
+            "t_after": 1797253064.7764516,
             "output": [
               1,
               0,
@@ -3182,8 +3452,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797250657.113943,
-            "t_after": 1797250657.1140616,
+            "t_before": 1797253064.7764952,
+            "t_after": 1797253064.7765903,
             "output": [
               0,
               0,
@@ -3313,8 +3583,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797250657.115118,
-            "t_after": 1797250657.1151247,
+            "t_before": 1797253064.7775056,
+            "t_after": 1797253064.777511,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -3331,8 +3601,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797250657.115218,
-            "t_after": 1797250657.1152213,
+            "t_before": 1797253064.7775793,
+            "t_after": 1797253064.7775803,
             "output": [
               0,
               0,
@@ -3462,12 +3732,12 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797250657.115411,
-            "t_after": 1797250657.1157007,
+            "t_before": 1797253064.7777157,
+            "t_after": 1797253064.7779148,
             "output": [
-              0.15911602973937988,
-              0.9687283039093018,
-              -0.19038772583007812
+              0.33281779289245605,
+              0.6891129612922668,
+              -0.643704891204834
             ],
             "composition_ok": true
           },
@@ -3480,13 +3750,13 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797250657.1158106,
-            "t_after": 1797250657.1158123,
+            "t_before": 1797253064.7779627,
+            "t_after": 1797253064.7779636,
             "output": [
               0,
-              0.1250433474779129,
-              0.6362437605857849,
-              0.7612870931625366
+              0.3942634165287018,
+              0.4220752716064453,
+              0.8163386583328247
             ],
             "composition_ok": true
           }
@@ -3631,8 +3901,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797250657.1159315,
-            "t_after": 1797250657.115933,
+            "t_before": 1797253064.7780445,
+            "t_after": 1797253064.778045,
             "output": [
               0,
               0,
@@ -3649,8 +3919,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797250657.1159344,
-            "t_after": 1797250657.115935,
+            "t_before": 1797253064.778046,
+            "t_after": 1797253064.7780464,
             "output": [
               0,
               0,
@@ -3668,8 +3938,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797250657.1159365,
-            "t_after": 1797250657.1159372,
+            "t_before": 1797253064.7780468,
+            "t_after": 1797253064.7780473,
             "output": [
               0,
               0,
@@ -3686,8 +3956,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797250657.115938,
-            "t_after": 1797250657.1159403,
+            "t_before": 1797253064.7780492,
+            "t_after": 1797253064.7780497,
             "output": [
               0,
               0,
@@ -3914,9 +4184,9 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797250657.116057,
-            "t_after": 1797250657.116104,
-            "output": 0.07341083884239197,
+            "t_before": 1797253064.7781253,
+            "t_after": 1797253064.7781577,
+            "output": 0.24060960114002228,
             "composition_ok": null
           },
           {
@@ -3928,8 +4198,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797250657.116108,
-            "t_after": 1797250657.1161375,
+            "t_before": 1797253064.7781603,
+            "t_after": 1797253064.77818,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -3946,8 +4216,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797250657.1161387,
-            "t_after": 1797250657.1161568,
+            "t_before": 1797253064.7781806,
+            "t_after": 1797253064.778192,
             "output": [
               0,
               0,
@@ -3965,8 +4235,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797250657.116158,
-            "t_after": 1797250657.1161728,
+            "t_before": 1797253064.7781923,
+            "t_after": 1797253064.778202,
             "output": [
               1,
               0,
@@ -3983,8 +4253,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797250657.116174,
-            "t_after": 1797250657.1161911,
+            "t_before": 1797253064.7782023,
+            "t_after": 1797253064.7782128,
             "output": [
               0,
               0,
@@ -4002,8 +4272,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797250657.1161923,
-            "t_after": 1797250657.1162682,
+            "t_before": 1797253064.7782135,
+            "t_after": 1797253064.7782588,
             "output": 14400,
             "composition_ok": null
           },
@@ -4016,8 +4286,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797250657.1162703,
-            "t_after": 1797250657.1162848,
+            "t_before": 1797253064.7782595,
+            "t_after": 1797253064.7782688,
             "output": 0,
             "composition_ok": null
           },
@@ -4030,8 +4300,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797250657.116286,
-            "t_after": 1797250657.1163073,
+            "t_before": 1797253064.7782693,
+            "t_after": 1797253064.7782824,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -4048,8 +4318,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797250657.1163085,
-            "t_after": 1797250657.1163318,
+            "t_before": 1797253064.778283,
+            "t_after": 1797253064.778296,
             "output": [
               0,
               0,

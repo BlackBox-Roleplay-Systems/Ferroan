@@ -53,6 +53,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
 using Nini.Config;
 using OpenMetaverse;
+using OpenMetaverse.StructuredData;
 using OpenSim.Framework;
 using OpenSim.Region.CoreModules.World.LightShare;
 using OpenSim.Region.Framework.Interfaces;
@@ -79,6 +80,27 @@ static class Program
     const string BadCell = "{\"unclosed\"";
     const string DayAssetBody = """{"type":"daycycle","name":"AssetCycle","frames":{},"tracks":[]}""";
     const string NotDayCycleBody = """{"type":"water","name":"W"}""";
+
+    // The two text LLSD asset bodies: the same minimal day-cycle map the
+    // JSON body carries, written by the pin's own serializers so their
+    // validity is the pin's and not this tool's, each cycle named apart so
+    // the recordings tell the three forms from one another. The empty body
+    // needs no helper — it is the empty string, and the recording says what
+    // the pin's byte-array entry answers for it.
+    static OSDMap DayAssetCycleMap(string name) =>
+        new()
+        {
+            ["type"] = "daycycle",
+            ["name"] = name,
+            ["frames"] = new OSDMap(),
+            ["tracks"] = new OSDArray(),
+        };
+
+    static readonly string XmlDayAssetBody =
+        OSDParser.SerializeLLSDXmlString(DayAssetCycleMap("XmlCycle"));
+
+    static readonly string NotationDayAssetBody =
+        OSDParser.SerializeLLSDNotationFull(DayAssetCycleMap("NotationCycle"));
     const string ZeroLengthCell = """{"day_length":0,"day_offset":57600}""";
     const string NegativeOffsetCell = """{"day_length":14400,"day_offset":-1800000000}""";
 
@@ -174,6 +196,14 @@ static class Program
         new() { Name = "load-default-asset-day-cycle", AssetPresent = true, AssetBody = DayAssetBody, PresetFramets = true },
         new() { Name = "load-default-asset-junk", AssetPresent = true, AssetBody = "{", PresetFramets = true },
         new() { Name = "load-default-asset-not-day-cycle", AssetPresent = true, AssetBody = NotDayCycleBody, PresetFramets = true },
+        // The dispatch arms the JSON body never reaches (StructuredData.cs
+        // 2395-2415): the empty body, and the XML and notation forms the
+        // pin's own writers produced. The binary arm has no case — its body
+        // is not text and the spec carries strings — and docs/found/Q569c.md
+        // records that reading.
+        new() { Name = "load-default-asset-empty", AssetPresent = true, AssetBody = "", PresetFramets = true },
+        new() { Name = "load-default-asset-xml", AssetPresent = true, AssetBody = XmlDayAssetBody, PresetFramets = true },
+        new() { Name = "load-default-asset-notation", AssetPresent = true, AssetBody = NotationDayAssetBody, PresetFramets = true },
         new() { Name = "load-stored-map-cell", Stored = CellB, PresetFramets = true },
         new() { Name = "load-stored-windlight-array", Stored = WindlightArray, PresetFramets = true },
         new() { Name = "load-stored-bad-cell", Stored = BadCell, PresetFramets = true },

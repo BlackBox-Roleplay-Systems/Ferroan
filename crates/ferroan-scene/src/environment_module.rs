@@ -1027,10 +1027,14 @@ mod tests {
         // JSON dispatch would refuse.
         assert!(deserialize_asset(b"<? llsd/notation ?>{\"type\":\"daycycle\"}").is_ok());
         assert!(deserialize_asset(b"<? llsd/notation ?>garbage").is_err());
-        // The XML and binary headers dispatch to their readers; a body too
-        // short to hold one is that reader's refusal.
-        assert!(deserialize_asset(b"<?xml").is_err());
-        assert!(deserialize_asset(b"<? llsd/binary").is_err());
+        // The XML and binary arms carry no assertion here: a header alone is
+        // refused by the JSON reader too, so the refusal proves nothing about
+        // the dispatch. The recorded cases — `load-default-asset-xml`,
+        // `load-default-asset-notation` and `load-default-asset-empty` in
+        // `fixtures/environment-module/module.json` — pin the XML and
+        // notation arms against bytes the pin's own writers produced, and
+        // docs/found/Q569c.md records that the binary arm rests on the
+        // source reading alone.
     }
 
     /// `StoreOnRegion` (222-248): the counter increments before the write,
@@ -1619,10 +1623,20 @@ mod pin_replay {
             want["cycle_name"].as_str(),
             "{what}"
         );
+        // The count first: a loop over the port's own collection would not
+        // see a trailing altitude the port dropped.
+        let altitudes = want["altitudes"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{what}: the recorded altitudes are not an array"));
+        assert_eq!(
+            got.altitudes.len(),
+            altitudes.len(),
+            "{what}: altitude count"
+        );
         for (index, altitude) in got.altitudes.iter().enumerate() {
             assert_eq!(
                 *altitude,
-                want["altitudes"][index].as_f64().unwrap() as f32,
+                altitudes[index].as_f64().unwrap() as f32,
                 "{what}: altitude {index}"
             );
         }
@@ -1636,8 +1650,19 @@ mod pin_replay {
             &want["water_track"],
             "{what}: water_track",
         );
+        // The same count rule for the slots: the port's array is fixed at
+        // three, so the count catches a recording carrying more, and the
+        // loop below compares every slot it holds.
+        let sky_tracks = want["sky_tracks"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{what}: the recorded sky tracks are not an array"));
+        assert_eq!(
+            got.cycle.sky_tracks.len(),
+            sky_tracks.len(),
+            "{what}: sky track slot count"
+        );
         for (index, slot) in got.cycle.sky_tracks.iter().enumerate() {
-            let want_slot = &want["sky_tracks"][index];
+            let want_slot = &sky_tracks[index];
             match slot {
                 Some(entries) => {
                     assert_tracks(entries, want_slot, &format!("{what}: sky_tracks[{index}]"))
