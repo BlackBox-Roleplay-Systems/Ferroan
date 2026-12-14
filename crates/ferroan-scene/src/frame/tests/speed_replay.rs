@@ -329,7 +329,9 @@ fn speed_recording() -> Vec<SpeedSection> {
                     Some("none") => None,
                     other => panic!("unknown avatar state {other:?} in speed.txt"),
                 };
-                current_section(&mut sections).avatars.push((uuid.to_owned(), at));
+                current_section(&mut sections)
+                    .avatars
+                    .push((uuid.to_owned(), at));
             }
             Some("said") => {
                 let channel: i32 = words
@@ -360,7 +362,9 @@ fn speed_recording() -> Vec<SpeedSection> {
                     )
                 };
                 assert!(words.next().is_none(), "a speed line has extra words");
-                current_section(&mut sections).speeds.push((uuid.to_owned(), value));
+                current_section(&mut sections)
+                    .speeds
+                    .push((uuid.to_owned(), value));
             }
             Some("flags") => {
                 let what = words
@@ -390,8 +394,12 @@ fn speed_recording() -> Vec<SpeedSection> {
                 assert!(words.next().is_none(), "an actor line has extra words");
                 let section = current_section(&mut sections);
                 match when {
-                    "before" => section.actors_before.push((what.to_owned(), text.to_owned())),
-                    "after" => section.actors_after.push((what.to_owned(), text.to_owned())),
+                    "before" => section
+                        .actors_before
+                        .push((what.to_owned(), text.to_owned())),
+                    "after" => section
+                        .actors_after
+                        .push((what.to_owned(), text.to_owned())),
                     other => panic!("unknown actor moment {other} in speed.txt"),
                 }
             }
@@ -666,9 +674,15 @@ fn speed_recording() -> Vec<SpeedSection> {
 /// The script the section is the recording of, by name.
 fn speed_script(name: &str) -> &'static str {
     match name {
-        "speed-default" => include_str!("../../../../../fixtures/script-oracle/speed-kill-agent.lsl"),
-        "owner-default" => include_str!("../../../../../fixtures/script-oracle/speed-kill-owner.lsl"),
-        "allow-speed-line" => include_str!("../../../../../fixtures/script-oracle/speed-allow-line.lsl"),
+        "speed-default" => {
+            include_str!("../../../../../fixtures/script-oracle/speed-kill-agent.lsl")
+        }
+        "owner-default" => {
+            include_str!("../../../../../fixtures/script-oracle/speed-kill-owner.lsl")
+        }
+        "allow-speed-line" => {
+            include_str!("../../../../../fixtures/script-oracle/speed-allow-line.lsl")
+        }
         "speed-targets" => include_str!("../../../../../fixtures/script-oracle/speed-targets.lsl"),
         "owner-cap" | "owner-absent" => {
             include_str!("../../../../../fixtures/script-oracle/speed-owner.lsl")
@@ -772,7 +786,12 @@ fn speed_water_frame(name: &str) -> TerrainFrame {
     };
     let groups = if name == "water-child" {
         vec![speed_group(vec![
-            speed_part(Uuid::from_u128(SPEED_ROOT), owner, crate::prim_flags::PHYSICS, None),
+            speed_part(
+                Uuid::from_u128(SPEED_ROOT),
+                owner,
+                crate::prim_flags::PHYSICS,
+                None,
+            ),
             speed_part(Uuid::from_u128(SPEED_CHILD), owner, 0, Some(SPEED_ITEM)),
         ])]
     } else {
@@ -897,11 +916,7 @@ fn assert_says(what: &str, got: &[HostSay], recorded: &[HostSay]) {
 fn speed_assert_speeds(what: &str, frame: &TerrainFrame, section: &SpeedSection) {
     for (id, want) in &section.speeds {
         let agent = Uuid::parse_str(id).expect("a speed line's id is a uuid");
-        let got = frame
-            .speed_bits(agent)
-            .unwrap()
-            .blocking_wait()
-            .unwrap();
+        let got = frame.speed_bits(agent).unwrap().blocking_wait().unwrap();
         match want {
             Some(want) => {
                 let bits = got.unwrap_or_else(|| {
@@ -1038,11 +1053,7 @@ fn the_speed_sections_match_the_phlox_recording() {
             other => panic!("{name}: the section did not start: {other:?}"),
         };
         assert_says(name, &says, &section.says);
-        assert_says(
-            &format!("{name} sink"),
-            &speed_says(&notes),
-            &section.says,
-        );
+        assert_says(&format!("{name} sink"), &speed_says(&notes), &section.says);
         assert!(
             !notes
                 .iter()
@@ -1062,7 +1073,13 @@ fn the_speed_sections_match_the_phlox_recording() {
 #[test]
 fn the_water_sections_match_the_phlox_recording() {
     let recording = speed_recording();
-    for name in ["water-1", "water-zero", "water-two", "water-neg", "water-child"] {
+    for name in [
+        "water-1",
+        "water-zero",
+        "water-two",
+        "water-neg",
+        "water-child",
+    ] {
         let section = recording
             .iter()
             .find(|section| section.name == name)
@@ -1085,11 +1102,7 @@ fn the_water_sections_match_the_phlox_recording() {
             }
             other => panic!("{name}: the section did not start: {other:?}"),
         }
-        assert_says(
-            &format!("{name} sink"),
-            &speed_says(&notes),
-            &section.says,
-        );
+        assert_says(&format!("{name} sink"), &speed_says(&notes), &section.says);
         assert!(
             !notes
                 .iter()
@@ -1420,12 +1433,16 @@ fn the_owner_uuid_grant_reads_the_calling_part() {
         )
     };
     let frame = |line: Uuid| {
-        let ini = format!(
-            "[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osSetSpeed = {line}\n"
+        let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osSetSpeed = {line}\n");
+        let frame = speed_frame(
+            &ini,
+            vec![speed_group(vec![speed_part(
+                root,
+                owner,
+                0,
+                Some(SPEED_ITEM),
+            )])],
         );
-        let frame = speed_frame(&ini, vec![speed_group(vec![speed_part(
-            root, owner, 0, Some(SPEED_ITEM),
-        )])]);
         speed_seat(&frame, avatar, pose_at([12.5, 46.0, 23.0]));
         frame
     };
@@ -1477,7 +1494,10 @@ fn the_float_conversion_stores_only_the_one() {
         )])],
     );
     let root = Uuid::from_u128(SPEED_PART);
-    let local = frame.objects.local_id_of_uuid(root).expect("the frame holds the part");
+    let local = frame
+        .objects
+        .local_id_of_uuid(root)
+        .expect("the frame holds the part");
 
     for flag in [1, 0, 2, -1] {
         let answer = speed_scene_call(
@@ -1520,7 +1540,10 @@ fn a_child_scripts_call_routes_to_the_root() {
     let frame = speed_water_frame("water-child");
     let root = Uuid::from_u128(SPEED_ROOT);
     let child = Uuid::from_u128(SPEED_CHILD);
-    let root_local = frame.objects.local_id_of_uuid(root).expect("the frame holds the root");
+    let root_local = frame
+        .objects
+        .local_id_of_uuid(root)
+        .expect("the frame holds the root");
 
     let answer = speed_scene_call(
         &frame,
@@ -1579,7 +1602,12 @@ fn the_owner_cap_is_strict_and_a_nan_passes() {
     let owner = Uuid::from_u128(SPEED_OWNER);
     let frame = speed_frame(
         ini,
-        vec![speed_group(vec![speed_part(root, owner, 0, Some(SPEED_ITEM))])],
+        vec![speed_group(vec![speed_part(
+            root,
+            owner,
+            0,
+            Some(SPEED_ITEM),
+        )])],
     );
     speed_seat(&frame, owner, pose_at([12.5, 62.0, 23.0]));
 

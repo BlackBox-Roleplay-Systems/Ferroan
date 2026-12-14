@@ -5415,10 +5415,7 @@ impl TerrainFrame {
     /// after the script ran. `None` is the presence the region does not hold,
     /// the recording's `none`.
     #[cfg(test)]
-    pub(crate) fn speed_bits(
-        &self,
-        agent: Uuid,
-    ) -> Result<Pending<Option<u32>>, TerrainError> {
+    pub(crate) fn speed_bits(&self, agent: Uuid) -> Result<Pending<Option<u32>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::AgentSpeed { agent, reply })?;
         Ok(answer)
@@ -15565,9 +15562,7 @@ impl Scene {
             // The generated arm checked the marker's counts before the
             // bridge ran; a call without its integer is the shape that
             // check cannot produce.
-            return SceneAnswer::Failed(
-                "osSetPrimFloatOnWater arrived without its integer".into(),
-            );
+            return SceneAnswer::Failed("osSetPrimFloatOnWater arrived without its integer".into());
         };
         // `ParentGroup.RootPart` (12692): the command routes to the group's
         // root whatever part the script runs on.
@@ -15578,9 +15573,7 @@ impl Scene {
         if let Some(physics) = physics
             && let Err(error) = physics.set_scene_prim_float_on_water(root, on)
         {
-            log::error!(
-                "ferroan-scene: the float-on-water flag did not reach the worker: {error}"
-            );
+            log::error!("ferroan-scene: the float-on-water flag did not reach the worker: {error}");
         }
         // Tests only: the record the replay reads back, the seam storing the
         // flag nowhere (the field's own comment).
