@@ -17434,15 +17434,25 @@ impl Scene {
     /// `CurrentCultureIgnoreCase`. Ferroan folds both sides to lowercase; the
     /// fixture names are ASCII, where the fold and the culture's agree, and a
     /// pair the fold treats as equal but the culture would not is recorded as
-    /// the divergence (docs/found/Q571b.md).
+    /// the divergence (docs/found/Q571b.md). The candidates walk in sorted
+    /// agent-id order, as the all-avatars walk does: the pin reads both
+    /// paths from one dictionary snapshot, so its named match is the first
+    /// presence its walk would list, and Ferroan's walk order is the
+    /// canonical one — a duplicate name resolves to one presence on every
+    /// run here.
     fn find_presence_by_name(&self, first: &str, last: &str) -> Option<Uuid> {
         let first = first.to_lowercase();
         let last = last.to_lowercase();
-        self.presences.iter().find_map(|(agent, avatar)| {
-            let (avatar_first, avatar_last) = self.presence_name_parts(*agent, avatar);
-            (avatar_first.to_lowercase() == first && avatar_last.to_lowercase() == last)
-                .then_some(*agent)
-        })
+        let mut agents: Vec<Uuid> = self.presences.keys().copied().collect();
+        agents.sort_unstable();
+        for agent in agents {
+            let (avatar_first, avatar_last) =
+                self.presence_name_parts(agent, &self.presences[&agent]);
+            if avatar_first.to_lowercase() == first && avatar_last.to_lowercase() == last {
+                return Some(agent);
+            }
+        }
+        None
     }
 
     /// The presence's two name parts — `ScenePresence.Firstname` and
@@ -50511,6 +50521,46 @@ mod tests {
             let output = done.blocking_wait().unwrap();
             assert_eq!(&output, recorded, "{id}: the recorded output");
         }
+    }
+
+    /// A duplicate name resolves to one presence on every run: the named
+    /// lookup and the all-avatars walk both sort by agent id, where the
+    /// pin's two paths read one dictionary snapshot and answer in its
+    /// order (docs/found/Q571b.md). The smaller id wears the fixture's
+    /// Box and the larger its Shirt, so the named report is the Box's and
+    /// only the Box's.
+    #[test]
+    fn a_duplicate_name_resolves_to_the_walks_first_presence() {
+        let mut scene = report_scene();
+        let first = Uuid::parse_str("4a4a4a4a-4a4a-4a4a-8a4a-4a4a4a4a4a4a").unwrap();
+        let second = Uuid::parse_str("5b5b5b5b-5b5b-4b5b-8b5b-5b5b5b5b5b5b").unwrap();
+        seat_named_viewer(&mut scene, first, "Twin", "Trouble");
+        seat_named_viewer(&mut scene, second, "Twin", "Trouble");
+        scene.add_attachment(first, 101, 4).unwrap();
+        scene.add_attachment(second, 102, 0).unwrap();
+
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::ShowAttachments {
+                names: vec!["Twin".to_owned(), "Trouble".to_owned()],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let output = done.blocking_wait().unwrap();
+        assert!(
+            output.contains("11111111-2222-4333-8444-555555555555"),
+            "the named lookup answers the presence the walk lists first: {output}"
+        );
+        assert!(
+            !output.contains("66666666-7777-4888-8999-aaaaaaaaaaaa"),
+            "the larger id's group is no part of the named match: {output}"
+        );
     }
 
     /// One recorded command case: the words as typed, the outputs the pin
