@@ -608,21 +608,17 @@ fn a_real_id_reaches_the_reply_as_the_pin_writes_it() {
             row["id_type"].as_str().expect("id_type"),
             "{context}the OSD type the pin boxed the id as"
         );
-        if boxed == "Real" {
-            if let Osd::Real(value) = request.get("id") {
-                let bits = format!("{:016x}", f64::to_bits(*value));
-                let value_row = reals
-                    .iter()
-                    .find(|row| row["bits"].as_str() == Some(bits.as_str()))
-                    .unwrap_or_else(|| {
-                        panic!("{context}{literal} is not among the recorded reals")
-                    });
-                assert_eq!(
-                    recorded(value_row, "as_string", &context),
-                    expected,
-                    "{context}the reply's id is the recorded AsString of the recorded value"
-                );
-            }
+        if let Osd::Real(value) = request.get("id") {
+            let bits = format!("{:016x}", f64::to_bits(*value));
+            let value_row = reals
+                .iter()
+                .find(|row| row["bits"].as_str() == Some(bits.as_str()))
+                .unwrap_or_else(|| panic!("{context}{literal} is not among the recorded reals"));
+            assert_eq!(
+                recorded(value_row, "as_string", &context),
+                expected,
+                "{context}the reply's id is the recorded AsString of the recorded value"
+            );
         }
         checked += 1;
     }
