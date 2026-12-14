@@ -36377,11 +36377,14 @@ mod tests {
     }
 
     /// `[Startup] UpdateTerrainEveryNFrames` (`Scene.cs` 1158 at Pin10): the
-    /// pin's default is 1000 (`Scene.cs` 388). Ferroan refuses a value its
-    /// frame test cannot divide by, and reports it under `region.terrain-frames`
-    /// for the range cases, as `UpdateStorageEveryNFrames` is refused there
-    /// (`region.backup-frames`). A value that is not a signed integer stops
-    /// the open without the limit, as the backup key's does.
+    /// pin's default is 1000 (`Scene.cs` 388) and its shipped ini carries 50
+    /// (`RegionServerDefaults.ini` 250 at the pin; Ferroan's
+    /// `fixtures/config/region-shipped/resolved.txt` resolves the same).
+    /// Ferroan refuses a value its frame test cannot divide by, and reports it
+    /// under `region.terrain-frames` for the range cases, as
+    /// `UpdateStorageEveryNFrames` is refused there (`region.backup-frames`).
+    /// A value that is not a signed integer stops the open without the limit,
+    /// as the backup key's does.
     #[test]
     fn the_terrain_interval_reads_the_key_and_refuses_what_it_cannot_divide_by() {
         let _limits = crate::parcels::limits_lock();
