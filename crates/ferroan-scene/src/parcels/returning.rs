@@ -983,6 +983,15 @@ mod tests {
         attachment: bool,
         #[serde(default)]
         off_parcel: bool,
+        /// The oracle links one extra part to this box, the way a viewer's
+        /// link would. The replay's candidates are roots only and the
+        /// child's uuid never resolves to a candidate — the pin's task
+        /// lookup answers null for it exactly as it does for an unknown id
+        /// (docs/found/Q657.md) — so the flag records the pin's side of the
+        /// case and nothing reads it here.
+        #[serde(default)]
+        #[allow(dead_code)]
+        child: bool,
     }
 
     #[derive(Deserialize)]
@@ -1059,7 +1068,7 @@ mod tests {
             "../../../../fixtures/return/observations.json"
         ))
         .unwrap();
-        assert_eq!(fixture.cases.len(), 47);
+        assert_eq!(fixture.cases.len(), 49);
         for case in &fixture.cases {
             let observed = observe(&case.input, &case.expected);
             let name = &case.input.name;
@@ -1190,8 +1199,9 @@ mod tests {
                 }
             }
         } else if input.return_type == RETURN_TYPE_SPECIFIC {
-            // The task ids resolve to the fixture's boxes; an unknown one the
-            // pin logs and skips (2031-2034).
+            // The task ids resolve to the fixture's boxes; an unknown one —
+            // and a link child's uuid (`agentChild`), which the pin's entity
+            // map holds no part for — the pin logs and skips (2019-2035).
             let mut resolved = Vec::new();
             for tag in &input.task_tags {
                 if let Some(index) = input.objects.iter().position(|spec| &spec.tag == tag) {

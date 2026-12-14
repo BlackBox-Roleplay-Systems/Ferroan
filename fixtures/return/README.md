@@ -5,7 +5,7 @@
 Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) decides with the real
 `DefaultPermissionsModule.CanReturnObjects`
 (`Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs` 1684-1787)
-for 47 inputs. `tools/return-oracle` produces the file and its `revision` field is the
+for 49 inputs. `tools/return-oracle` produces the file and its `revision` field is the
 pin; `cargo xtask return verify` rebuilds the oracle from a clean scratch checkout of
 that revision and requires the same observations. Nothing here reimplements the
 decision.
@@ -27,9 +27,9 @@ the case's `userLevel`, which the presence folds into `IsGod`.
 
 Each case carries its `input` — the dimensions (`name`, the actor's land, group and
 estate flags and `powers`, `userLevel`, `noPermissionsModule`, the parcel's shape,
-`objects` with their `tag`, `owner`, optional `group`, `attachment` and `offParcel`,
-and `returnType`, `localId`, `ownerTags`, `taskTags`, plus the nested `settings`
-block) — and its `expected`:
+`objects` with their `tag`, `owner`, optional `group`, `attachment`, `offParcel` and
+`child`, and `returnType`, `localId`, `ownerTags`, `taskTags`, plus the nested
+`settings` block) — and its `expected`:
 
 - `calls`: the per-owner sets that reach `returnObjects`, canonical — the box uuid
   text inside one call sorted, the calls sorted among themselves — because the pin's
@@ -41,6 +41,13 @@ block) — and its `expected`:
   `ArgumentOutOfRangeException` on every refusal it tries to write — its log line
   indexes the list the decision just emptied (`LandManagementModule.cs` 2051-2053,
   TB356) — after the calls the iteration reached, so the recording keeps both.
+
+The two `minus-one-link-child-*` cases record the pin's null for a link child's
+uuid: `child` links one extra part to the box through the pin's own `CopyPart`
+(user-exposed, so the child takes a fresh uuid), and the task lookup reads an
+entity map that holds groups and presences, no parts (`SceneGraph.cs` 501-508,
+1228-1233) — the child's uuid skips exactly as an unknown one does, alone, and
+behind which the owner's own box still rides (docs/found/Q657.md).
 
 The case-level `settings` block repeats `input.settings`: the oracle's projection
 serializes the case record and its `Settings` property side by side. The replay reads

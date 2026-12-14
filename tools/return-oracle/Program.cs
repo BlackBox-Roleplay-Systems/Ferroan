@@ -87,9 +87,16 @@ static class Program
     /// One fixture box. `Owner` and `Group` are identity tags: "agent",
     /// "landOwner", "stranger", "group", "other" or "zero". `OffParcel`
     /// places the box beyond the region bounds, where the position-based
-    /// parcel lookup answers null.
+    /// parcel lookup answers null. `Child` links one extra part to the box
+    /// through the pin's own `CopyPart`, the way a viewer's link would: the
+    /// child's uuid is not a group's, and the task lookup reads an entity
+    /// map that holds groups only.
     record ObjectSpec(string Tag, string Owner, string Group = null, bool Attachment = false,
-        bool OffParcel = false);
+        bool OffParcel = false)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Child { get; init; }
+    }
 
     record Case(
         string Name,
@@ -253,6 +260,15 @@ static class Program
             Objects: [new("stranger", "stranger")]),
         new("minus-one-unknown-task-skipped", ReturnType: 1, LocalId: -1,
             TaskTags: ["agent", "unknown"], Objects: [new("agent", "agent")]),
+        // A link child's uuid is not a group's: the graph's entity map holds
+        // groups and presences, no parts (SceneGraph.cs 501-508, 1228-1233),
+        // so the child's uuid answers null exactly as the unknown one does
+        // and the handler logs and skips it (2019-2035) — alone, and behind
+        // which the owner's own box still rides.
+        new("minus-one-link-child-task-skipped", ReturnType: 1, LocalId: -1,
+            TaskTags: ["agentChild"], Objects: [new("agent", "agent") { Child = true }]),
+        new("minus-one-link-child-and-own-object", ReturnType: 1, LocalId: -1,
+            TaskTags: ["agentChild", "agent"], Objects: [new("agent", "agent") { Child = true }]),
         new("minus-one-mixed-tasks", ReturnType: 1, LocalId: -1,
             TaskTags: ["agent", "stranger", "unknown"], Objects: OwnerBoxes),
         new("minus-one-wrong-type-refused", ReturnType: 2, LocalId: -1, TaskTags: ["agent"],
@@ -460,6 +476,7 @@ static class Program
         scene.LandChannel = landModule;
 
         var byTag = new Dictionary<string, SceneObjectGroup>();
+        var childTags = new Dictionary<string, UUID>();
         var offParcel = new Vector3(scene.RegionInfo.RegionSizeX + 44, scene.RegionInfo.RegionSizeY + 44, 22);
         foreach (var spec in c.Objects ?? [])
         {
@@ -475,6 +492,17 @@ static class Program
             if (!scene.AddNewSceneObject(obj, false, false))
                 throw new InvalidOperationException($"fixture object did not enter the graph: {spec.Tag}");
             byTag[spec.Tag] = obj;
+            if (spec.Child)
+            {
+                // The pin's own part-copy path, user-exposed so the child
+                // takes a fresh uuid: a part entered this way sits in the
+                // group's part table and nowhere the task lookup reads, so
+                // its uuid answers null there exactly as an unknown uuid
+                // does. The uuid stays out of the fixture — the child never
+                // reaches a recorded call.
+                var child = obj.CopyPart(obj.RootPart, Agent, obj.GroupID, true);
+                childTags[spec.Tag + "Child"] = child.UUID;
+            }
             // The primsOverMe feed: the public maintenance handler the
             // OnObjectAddedToScene event runs, position and all.
             landModule.EventManagerOnParcelPrimCountAdd(obj);
@@ -482,7 +510,9 @@ static class Program
 
         UUID[] owners = [.. (c.OwnerTags ?? []).Select(Resolve)];
         UUID[] tasks = [.. (c.TaskTags ?? []).Select(tag =>
-            byTag.TryGetValue(tag, out var obj) ? obj.UUID : UUID.Random())];
+            byTag.TryGetValue(tag, out var obj) ? obj.UUID
+            : childTags.TryGetValue(tag, out var childUuid) ? childUuid
+            : UUID.Random())];
         // The `LocalID == -1` refusal log indexes the list the decision just
         // emptied (LandManagementModule.cs 2051–2053, TB356), so a refused
         // specific return throws while formatting its own warning — the calls
