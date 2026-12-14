@@ -30,10 +30,15 @@
 //   of them, which the f32 cast absorbs at any window below one ulp of the
 //   day fraction (a 50-microsecond window at a 14400 s day is 3.5e-9 against
 //   an ulp of 3e-8). Probes whose answer cannot depend on the clock — the
-//   clamp's NaN and floor arms, single-frame and static tracks, refusals —
-//   are marked deterministic and compared byte for byte on re-run; the blend
-//   arm, whose answer is the slerp at whatever fraction the clock produced,
-//   is not, and verify checks its composition invariant instead.
+//   clamp's NaN arm (a zero day length), single-frame and static tracks,
+//   refusals — are marked deterministic and compared byte for byte on re-run;
+//   the blend arm, whose answer is the slerp at whatever fraction the clock
+//   produced, is not, and verify checks its composition invariant instead.
+//   The clamp's floor arm (a hugely negative offset) is not deterministic
+//   either: its 0 holds only while now + day_offset stays negative, and the
+//   wall clock reaches 1.8e9 on 2027-01-15, after which the pin answers a
+//   nonzero fraction — so it carries its window and is checked by membership,
+//   whose absolute timestamps hold the check at any run.
 // * m_framets is written by UpdateEnvTime (206, 242) from the stopwatch
 //   clock, so no fixture carries its raw value: each phase records whether
 //   the value it ended with equals the value it started with, which is the
@@ -298,19 +303,23 @@ static class Program
                 new() { X = 9, Y = 0 },
             ] },
         // The getters (1013-1133). Deterministic probes answer the same at
-        // any clock: the clamp's NaN arm (a zero day length) and floor arm
-        // (a hugely negative offset), the single-frame and static-track
-        // arms, the refusal defaults, and the scalar environment, region
-        // and position forms. The blend arm's answer is the slerp at
-        // whatever fraction the wall clock produced, so it is recorded with
-        // its window and checked by composition on re-run instead.
+        // any clock: the clamp's NaN arm (a zero day length), the
+        // single-frame and static-track arms, the refusal defaults, and the
+        // scalar environment, region and position forms. The blend arm's
+        // answer is the slerp at whatever fraction the wall clock produced,
+        // so it is recorded with its window and checked by composition on
+        // re-run instead. The floor arm's negative-offset probe is not
+        // deterministic either: its 0 holds only while now plus the offset
+        // stays negative, and the wall clock turns that sign at 1.8e9
+        // (2027-01-15), so it carries its window and is checked by
+        // membership, whose absolute timestamps hold at any run.
         new() { Name = "getter-clamp-zero-length", PresetFramets = true, Getters =
             [
                 new() { Probe = "dayfrac", Env = "cell", Cell = ZeroLengthCell, Deterministic = true },
             ] },
         new() { Name = "getter-clamp-negative-offset", PresetFramets = true, Getters =
             [
-                new() { Probe = "dayfrac", Env = "cell", Cell = NegativeOffsetCell, Deterministic = true },
+                new() { Probe = "dayfrac", Env = "cell", Cell = NegativeOffsetCell, Deterministic = false },
             ] },
         new() { Name = "getter-single-frame", PresetFramets = true, Getters =
             [

@@ -39,10 +39,12 @@ category-checked text and the pin's exact message.
 Two recording rules matter for reading the file. The getters read the wall
 clock inside (`GetDayFractionTime` has no seam), so every getter probe carries
 `t_before` and `t_after` around the call and the recorded answer is the pin's at
-some instant in that window: probes marked `deterministic: true` (the clamp
-arms, the single-frame and static cycles, the refusal defaults) answer the same
-value at every instant and compare byte for byte, and the others (`blend`, an
-ordinary day fraction) are checked by membership — the recorded value must equal
+some instant in that window: probes marked `deterministic: true` (the clamp's
+NaN arm, the single-frame and static cycles, the refusal defaults) answer the
+same value at every instant and compare byte for byte, and the others (`blend`,
+an ordinary day fraction, and the clamp's floor arm — its `0` holds only while
+`now + day_offset` stays negative, and the wall clock turns that sign at 1.8e9,
+on 2027-01-15) are checked by membership — the recorded value must equal
 the port's formula at some `f32` the port's own formula answers inside the
 window. `verify` excludes the two timestamps and the non-deterministic outputs
 from the comparison and keeps the window order. And `m_framets` is a stopwatch
@@ -116,7 +118,9 @@ The 38 cases, in file order:
   answers). Each probe records both the parcel form (`GetEnvironment`) and the
   region form (`GetRegionEnvironment`).
 - **Getters (32–38).** `getter-clamp-zero-length` (day fraction 1 — OpenMetaverse's
-  `Clamp` answers `max` for `NaN`), `getter-clamp-negative-offset` (0),
+  `Clamp` answers `max` for `NaN`), `getter-clamp-negative-offset` (0,
+  membership-checked — the floor arm's `0` holds only until 1.8e9, on
+  2027-01-15),
   `getter-single-frame` (the single-frame `FindSkies` arm), `getter-static-cycle`,
   `getter-blend` (the blend arm, checked by membership),
   `getter-default-rejection` (the four `out` defaults a refused `getPositions`
