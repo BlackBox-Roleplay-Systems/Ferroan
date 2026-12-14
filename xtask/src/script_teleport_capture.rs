@@ -47,10 +47,18 @@ const VIA_LOCATION: u32 = 1 << 4;
 /// The within leg's location id.
 const LOCATION_ID: u32 = 2;
 
-/// The seeded home and the scenario spawn, and the probe's leg target. The
-/// default neighbour terrain peaks at 25 m, below the 30 m request, so the
-/// pin's ground clamp never moves the target.
+/// The seeded home the cross arrivals keep: the neighbour's leg-1 arrival
+/// and the Q18a landing. The default neighbour terrain peaks at 25 m, below
+/// the 30 m request, so the pin's ground clamp never moves the leg target.
 const HOME_LANDING: [f32; 3] = [128.0, 128.0, 30.0];
+/// The login spawn's landing: the committed home store's ground snap at
+/// (128, 128), measured off the capture as the f32 `0x41CFAE15`
+/// (25.960000991821289), the same value `grid_capture`'s login-set-position
+/// check keeps as 25.960001. One ULP above the decimal 25.96 — whose literal
+/// rounds to the lower neighbour — so the comparison carries the measured
+/// bits and `{:.1}` prints the value as 26.0. The cross arrivals keep their
+/// requested positions, so only the spawn carries this value.
+const SPAWN: [f32; 3] = [128.0, 128.0, 25.960001];
 const LEG_TARGET: [f32; 3] = [40.0, 200.0, 30.0];
 const LOOK: [f32; 3] = [1.0, 0.0, 0.0];
 
@@ -251,9 +259,9 @@ fn assert_legs(
         .arrivals
         .first()
         .ok_or("home capture has no AgentMovementComplete")?;
-    if spawn.position != HOME_LANDING {
+    if spawn.position != SPAWN {
         return Err(format!(
-            "the home spawn arrival is at {}, expected {HOME_LANDING:?}",
+            "the home spawn arrival is at {}, expected {SPAWN:?}",
             fmt_position(spawn.position)
         ));
     }
@@ -389,7 +397,7 @@ fn assert_legs(
     }
 
     Ok(format!(
-        "spawn arrival (128.0,128.0,30.0); home leg TeleportStart {leg}; within pair flags {VIA_LOCATION} location {LOCATION_ID} at (40.0,200.0,30.0) look (1.0,0.0,0.0); cross leg {DISABLE_CANCEL} then {VIA_LOCATION} on the C# neighbour; cross-back arrival (40.0,200.0,30.0)"
+        "spawn arrival (128.0,128.0,25.960001); home leg TeleportStart {leg}; within pair flags {VIA_LOCATION} location {LOCATION_ID} at (40.0,200.0,30.0) look (1.0,0.0,0.0); cross leg {DISABLE_CANCEL} then {VIA_LOCATION} on the C# neighbour; cross-back arrival (40.0,200.0,30.0)"
     ))
 }
 
@@ -639,7 +647,7 @@ mod tests {
     fn csharp_run(owner: Uuid, session: Uuid) -> (Vec<Record>, Vec<Record>) {
         let home = vec![
             handshake(),
-            arrival(owner, session, HOME_LANDING, csharp_channel()),
+            arrival(owner, session, SPAWN, csharp_channel()),
             start(DISABLE_CANCEL),
             start(HOME_LEG_FLAGS),
             handshake(),
@@ -672,7 +680,7 @@ mod tests {
         // The C# run without its pre-start fails the C# assertion.
         let no_prestart = vec![
             handshake(),
-            arrival(owner, session, HOME_LANDING, csharp_channel()),
+            arrival(owner, session, SPAWN, csharp_channel()),
             start(HOME_LEG_FLAGS),
             handshake(),
             arrival(owner, session, LEG_TARGET, csharp_channel()),
@@ -683,7 +691,7 @@ mod tests {
         // The pre-start on the Ferroan home fails the Ferroan assertion.
         let prestart = vec![
             handshake(),
-            arrival(owner, session, HOME_LANDING, ferroan_channel()),
+            arrival(owner, session, SPAWN, ferroan_channel()),
             start(DISABLE_CANCEL),
             start(HOME_LEG_FLAGS),
             handshake(),
@@ -695,7 +703,7 @@ mod tests {
         // The Ferroan shape passes the Ferroan assertion.
         let ferroan_home = vec![
             handshake(),
-            arrival(owner, session, HOME_LANDING, ferroan_channel()),
+            arrival(owner, session, SPAWN, ferroan_channel()),
             start(HOME_LEG_FLAGS),
             handshake(),
             arrival(owner, Uuid::from_u128(9), LEG_TARGET, ferroan_channel()),
@@ -714,7 +722,7 @@ mod tests {
         assert!(error.contains("cross-back arrival"), "{error}");
         // A failure packet fails the scan with its reason.
         let failed = TeleportFailed::default();
-        let mut capture = vec![handshake(), arrival(owner, Uuid::from_u128(8), HOME_LANDING, csharp_channel())];
+        let mut capture = vec![handshake(), arrival(owner, Uuid::from_u128(8), SPAWN, csharp_channel())];
         capture.push(datagram(&failed));
         let error = scan(&capture, &Expect::live(owner, true), "home capture").unwrap_err();
         assert!(error.contains("teleport failure"), "{error}");
