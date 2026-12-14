@@ -323,6 +323,30 @@ pub(crate) fn admit_email_post(mail: &ServiceMail) -> bool {
     false
 }
 
+/// The tests that read or move the `script.email-post-bytes` counter serialize
+/// on this guard.
+///
+/// The counter is process-global and this crate's tests run in parallel in one
+/// binary, so a test measuring a delta across its run sees another test's
+/// increment land inside the window. Three touch it: the bound's own count
+/// test below, the drop test in `thread.rs` (`FixedMail::Oversize` drops one
+/// mail through the real post), and the no-source probe in `thread.rs`, which
+/// reads the counter to prove the missing-module path leaves no readout. One
+/// guard per test, held for the test's whole body, keeps the three windows from
+/// overlapping. A panicking test must not strand the other two, so a poisoned
+/// guard is taken over rather than propagated.
+#[cfg(test)]
+pub(crate) mod bound_series {
+    use std::sync::{Mutex, MutexGuard};
+
+    static SERIES: Mutex<()> = Mutex::new(());
+
+    /// The series guard, held until dropped.
+    pub(crate) fn take() -> MutexGuard<'static, ()> {
+        SERIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,6 +467,10 @@ mod tests {
 
     #[test]
     fn the_post_bound_counts_the_four_texts_together() {
+        // The bound's counter is read and moved by two other tests in this
+        // binary; the series guard keeps their windows apart from this one's
+        // drop below (`bound_series`).
+        let _series = bound_series::take();
         assert!(admit_email_post(&mail(64)), "an ordinary mail passes");
         // The three short texts are the pin suite's own stand-in's — 10 bytes of
         // time, 18 of sender and 4 of subject — so the message is what reaches

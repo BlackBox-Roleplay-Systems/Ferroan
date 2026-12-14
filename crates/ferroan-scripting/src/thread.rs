@@ -7233,6 +7233,10 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// `docs/found/Q273a.md` records it.
     #[test]
     fn a_mail_past_the_post_bound_is_dropped_and_reported() {
+        // The bound's counter is read by the no-source probe and moved by the
+        // bound's own count test in `service.rs`; the series guard keeps their
+        // windows apart from this one's drop (`service::bound_series`).
+        let _series = crate::service::bound_series::take();
         let (source, _asked) = FixedSource::new(FixedMail::Oversize);
         let mut thread = ScriptThread::start().unwrap();
         thread.set_service_source(source).unwrap();
@@ -7802,6 +7806,116 @@ print(ll.UnescapeURL(\"%FF%41\"))
             );
             thread.stop().unwrap();
         }
+    }
+
+    /// The production path today (Q273a, first-pass check 4): no frame calls
+    /// `set_service_source` yet (`docs/found/Q273a.md`, bullet 1), so every
+    /// production region start boxes [`no_services_door`], and the pin's answer
+    /// with no `IEmailModule` on the scene is `llGetNextEmail` returning without
+    /// posting (`LSLSystemAPI.cs` 15456-15457 at Pin10 `7dbaf74dd6`). The test
+    /// above proves the opposite for a function nothing registered — that start
+    /// faults with the lane's own "no service body is registered" message — so
+    /// this one proves the door the no-source start boxes is what keeps
+    /// `llGetNextEmail` off that path. It drives the real region-start path on a
+    /// thread with no source and asserts the pin's facts: the caller parks in
+    /// the lane, the body answers the missing-module return, the session
+    /// resumes and says its line; no script of the prim is posted an `email`
+    /// event; and nothing reports on `script.email-post-bytes`. Removing the
+    /// `map_or_else(|| no_services_door(host), ...)` arm at the start leaves the
+    /// function unregistered, the first drive's park faults the session, and
+    /// this test reddens on the start's own error.
+    #[test]
+    fn a_no_source_start_resumes_without_posting_or_reporting() {
+        // The bound's counter is read here and moved by two other tests in this
+        // binary; the series guard keeps their windows apart from this one's
+        // absence check (`service::bound_series`).
+        let _series = crate::service::bound_series::take();
+        let mut thread = ScriptThread::start().unwrap();
+        // No `set_service_source`: this is the thread a production region start
+        // boxes today.
+        let notes: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let before = limit_hits(ferroan_diag::SCRIPT_EMAIL_POST, "drop");
+        let driver = mail_source("nod");
+        let hearer = hearer_source("nod");
+
+        // The hearer is held and run before the caller, the ordering the
+        // prim-wide post needs and `the_mail_reaches_every_script_of_the_prims_and_no_other`
+        // establishes: a mail that existed would reach both, and the hearer's
+        // line is the evidence none did.
+        thread
+            .region_start(
+                item(71),
+                asset(71),
+                &hearer,
+                executor::CHANGED_REGION_START,
+                true,
+                recording_sink(Arc::clone(&notes)),
+                routing_at(prim(8)),
+                None,
+            )
+            .unwrap();
+        said(&notes, "nod ready");
+        thread
+            .region_start(
+                item(72),
+                asset(72),
+                &driver,
+                executor::CHANGED_REGION_START,
+                true,
+                recording_sink(Arc::clone(&notes)),
+                routing_at(prim(8)),
+                None,
+            )
+            .expect("the no-source start must not fault the session");
+
+        // The two lines and nothing else: the caller resumed past the call and
+        // said its line, and neither script was posted an `email` event — the
+        // hearer's handler would have said "nod mail" and the caller's "nod
+        // mail" — and the settle window proves no third line arrives. The
+        // exact two-line match is what excludes a fault too: `recording_sink`
+        // records one as "FAULT:...", which is neither of these lines, and a
+        // faulted session is not held for the reads below.
+        let lines = settled(&notes, 2);
+        let mut sorted = lines.clone();
+        sorted.sort();
+        assert_eq!(
+            sorted,
+            vec!["nod asked".to_owned(), "nod ready".to_owned()],
+            "the no-source prim said different lines than the pin's return without a post: {lines:?}"
+        );
+
+        // Both sessions are held, neither was handed a posted event, and
+        // neither queue holds one: the call answered the pin's missing-module
+        // return, which is `None` on `LaneOutcome::email` and no post, and not
+        // the lane's fault, which would have left nothing held.
+        for id in [71u128, 72] {
+            let held = thread
+                .region_state(item(id))
+                .expect("the held state reads")
+                .expect("the session is held");
+            assert_eq!(
+                held.head_outcome,
+                HeadOutcome::Stays,
+                "the session of item {id} was handed a posted event"
+            );
+            let read = thread
+                .session_state(item(id))
+                .expect("the session state reads")
+                .expect("the session is held");
+            assert!(
+                read.queue.is_empty(),
+                "the posted queue of item {id} holds an event"
+            );
+        }
+
+        // Nothing reported on the bound: no mail was admitted, so none was
+        // dropped past it.
+        assert_eq!(
+            limit_hits(ferroan_diag::SCRIPT_EMAIL_POST, "drop"),
+            before,
+            "the no-source path reported on script.email-post-bytes"
+        );
+        thread.stop().unwrap();
     }
 
     /// A deadline sweep must not crowd the command channel (P4.21). The lane's
