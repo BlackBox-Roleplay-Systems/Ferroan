@@ -11127,7 +11127,7 @@ impl Scene {
     /// to the root here as [`Self::sitters_of_group`] does.
     fn sitting_roots(&self) -> HashSet<u32> {
         let mut roots = HashSet::new();
-        for (_, avatar) in self.presences.iter() {
+        for avatar in self.presences.values() {
             if avatar.body.child_agent() {
                 continue;
             }

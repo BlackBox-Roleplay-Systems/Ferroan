@@ -278,6 +278,7 @@ pub(crate) struct PosedRoot {
 /// carries (Q571a). AddObject skips an attachment (169–170) and a
 /// `TemporaryOnRez` root (171–172); a group counts into `Selected` when any
 /// part is selected or a sitting avatar holds it (209–210).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prim_counts(
     map: &ParcelMap,
     groups: &[ObjectGroup],
