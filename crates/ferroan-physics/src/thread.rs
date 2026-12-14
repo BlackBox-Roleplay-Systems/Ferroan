@@ -3147,10 +3147,8 @@ mod tests {
     /// any of them by accident.
     #[test]
     fn the_loaded_jolt_section_reaches_the_scene_the_thread_makes() {
-        let shipped = Config::parse(concat!(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n",
-        ))
-        .expect("ini");
+        let shipped = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n")
+            .expect("ini");
         let physics = Physics::start(&shipped, 1.0 / 11.0).expect("thread");
         // The scene is made by the first call that needs it, and the settings
         // are read as it is made.
