@@ -4855,9 +4855,7 @@ impl StoredScene {
         let before = parts.clone();
         // The pin adds to `m_host`, the part the call addresses, so the item
         // lands on the addressed part and not the group's root.
-        let addressed = parts
-            .iter_mut()
-            .find(|part| part.local_id == local_id)?;
+        let addressed = parts.iter_mut().find(|part| part.local_id == local_id)?;
         let owner_id = addressed.owner_id;
         let group_id = addressed.group_id;
         let names = addressed.items.iter().map(|item| item.name.as_str());

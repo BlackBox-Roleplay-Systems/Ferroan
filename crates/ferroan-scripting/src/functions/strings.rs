@@ -1795,9 +1795,7 @@ pub fn string_to_bytes_no_term(src: &[u8], maxlen: usize) -> Vec<u8> {
             if nbytes.saturating_add(4) > maxlen {
                 break;
             }
-            let value = 0x10000
-                + (((unit as u32) - 0xd800) << 10)
-                + ((next as u32) - 0xdc00);
+            let value = 0x10000 + (((unit as u32) - 0xd800) << 10) + ((next as u32) - 0xdc00);
             // The pin's own four-byte form of the pair (UtilsConversions.cs
             // 2085-2090), which is UTF-8's; a pair of in-range halves is
             // always a valid scalar value, so no conversion can fail here.

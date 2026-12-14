@@ -67,7 +67,8 @@ pub const NOTECARD_TEXT_BYTES: usize = 65_536;
 /// (`OSSL_Api.cs` 2279, `LSLSystemAPI.cs` 12247): the literal the two
 /// `AppendASCII` calls write, up to and including the words the decimal
 /// length follows.
-const HEADER: &[u8] = b"Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 0\n}\nText length ";
+const HEADER: &[u8] =
+    b"Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 0\n}\nText length ";
 
 /// The suffix the next-free-name scan starts at (`SceneObjectPartInventory.cs`
 /// 1017: `int suffix=1`).
@@ -200,10 +201,7 @@ pub fn list_item_string(value: &ListValue) -> Vec<u8> {
 /// The name test is the inventory's own exact match (`InventoryContainsName`,
 /// 990-1003). The prim's names arrive as an iterator so the scan collects
 /// them once and the caller decides what counts as held.
-pub fn find_available_name<'a>(
-    names: impl Iterator<Item = &'a str>,
-    name: &str,
-) -> Option<String> {
+pub fn find_available_name<'a>(names: impl Iterator<Item = &'a str>, name: &str) -> Option<String> {
     let held: Vec<&str> = names.collect();
     if !held.contains(&name) {
         return Some(name.to_string());
@@ -281,7 +279,10 @@ fn render_fixed_six(value: f64) -> String {
 /// (`Encoding.cs` 151-160): `<` the components at six decimals joined with
 /// `", "` and `>`.
 fn tuple_string(components: &[f32]) -> Vec<u8> {
-    let parts: Vec<String> = components.iter().map(|component| fixed_six(*component)).collect();
+    let parts: Vec<String> = components
+        .iter()
+        .map(|component| fixed_six(*component))
+        .collect();
     format!("<{}>", parts.join(", ")).into_bytes()
 }
 

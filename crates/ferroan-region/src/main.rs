@@ -715,8 +715,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                     .ok();
                 match http.and_then(|http| AssetClient::new(&config.asset_server_uri, http)) {
                     Some(assets) => {
-                        notecard_store =
-                            Some(ferroan_region::notecard_store::spawn(inbox, assets));
+                        notecard_store = Some(ferroan_region::notecard_store::spawn(inbox, assets));
                     }
                     None => tracing::warn!(
                         "ferroan-region: notecard assets will not be stored; the asset service request client could not be built"
