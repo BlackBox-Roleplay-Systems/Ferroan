@@ -62,40 +62,36 @@ const SPEAKER: u128 = 0x366005;
 /// and appears in no line of the file.
 const NO_PART: u128 = 0x366006;
 
-/// The recording's own handle script with its five `llSleep(1.0)` calls
-/// removed. The sleeps are the tool's: they let it deliver between the
-/// registration, the control and the removal, and a Ferroan run delivers
-/// nothing, so they carry nothing here and a drain that had to outlast five
-/// one-second sleeps on a loaded host would be a flake rather than a check.
-/// The calls, their order and their arguments are [`HANDLES_LSL`]'s, and the
-/// five handles the script says are read back out of the file beside them.
-const HANDLES_RUN_LSL: &str = r#"default
-{
-    state_entry()
-    {
-        integer first = llListen(51, "", NULL_KEY, "");
-        integer same = llListen(51, "", NULL_KEY, "");
-        integer other = llListen(52, "", NULL_KEY, "");
-        llSay(0, "reg first " + (string)first);
-        llSay(0, "reg same " + (string)same);
-        llSay(0, "reg other " + (string)other);
-        llListenRemove(same);
-        integer freed = llListen(53, "", NULL_KEY, "");
-        integer next = llListen(54, "", NULL_KEY, "");
-        llSay(0, "reg freed " + (string)freed);
-        llSay(0, "reg next " + (string)next);
-        llListenControl(freed, 0);
-        llSay(0, "mark off");
-        llListenControl(freed, 1);
-        llSay(0, "mark on");
-        llListenRemove(next);
-        llSay(0, "mark removed");
+/// The recording's own handle script with its five `llSleep(1.0)` calls removed.
+/// The sleeps are the tool's: they let it deliver between the registration, the
+/// control and the removal, and a Ferroan run delivers nothing, so they carry
+/// nothing here and a drain that had to outlast five one-second sleeps on a
+/// loaded host would be a flake rather than a check.
+///
+/// What this returns is [`HANDLES_LSL`]'s own text with those five lines taken
+/// out of it, and not a second copy of the script written beside the fixture:
+/// the count removed is asserted, so a fixture that gained or lost a sleep
+/// reddens this module rather than quietly changing what the run executes, and
+/// every number and every line the run's case expects is then read out of the
+/// two fixture files and not typed into the test.
+fn handles_run_lsl() -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut removed = 0;
+    for line in HANDLES_LSL.lines() {
+        if line.trim_start().starts_with("llSleep(") {
+            removed += 1;
+        } else {
+            kept.push(line);
+        }
     }
-    listen(integer c, string n, key k, string m)
-    {
-    }
+    assert_eq!(
+        removed, 5,
+        "the fixture's `llSleep` count is not the five the script's own header names"
+    );
+    let mut text = kept.join("\n");
+    text.push('\n');
+    text
 }
-"#;
 
 /// The asset the recording's gate script was rez'd under. The pin's kill shout
 /// names it, so the file carries it and the run checks the shout whole against
@@ -1416,23 +1412,27 @@ fn a_missing_part_is_a_kept_minus_one_where_ll_listen_stops() {
 /// included, so a binding that marshalled a slot wrong, or an arm that passed
 /// the wrong item or owner, answers a different number and fails here.
 ///
-/// What the run shows, and the one thing it does not, both measured. The
-/// removal is in the numbers: making `Scene::scene_listen_remove` a no-op
-/// moves the file's freed handle from 1 to 3 and reddens this case and
-/// `the_listen_calls_answer_through_the_frame` together. The control is not:
-/// making `Scene::scene_listen_control` a no-op leaves all eleven green, because
-/// the frame's manager lives on the frame's thread and the test reaches it only
-/// through the request channel, which carries no read of it, and the script
-/// says its three marks whatever the control did. `ListenManager::set_active`'s
-/// effect on a delivery is read by the manager's own cases and not here, so
-/// what survives that mutation is the handler's one line between the call and
-/// the method, and closing it needs a test-only request that reads the
-/// manager, which is not this row's.
+/// What the run shows and what it cannot, both measured. The removal is in the
+/// numbers: making `Scene::scene_listen_remove` a no-op moves the file's freed
+/// handle from 1 to 3 and reddens this case and
+/// `the_listen_calls_answer_through_the_frame` together. The control is not, and
+/// was not at the eleven cases the module then held: making
+/// `Scene::scene_listen_control` a no-op left every one of them green, because
+/// the frame's manager lives on the frame's thread, a run reaches it only
+/// through the request channel, which carries no read of it, and the script says
+/// its three marks whatever the control did. That survivor is closed here and
+/// not carried: `Request::ListenDeliver` is a test-only request that runs one
+/// region chat through the frame's own manager and answers the item of every
+/// event it posted, `the_control_stops_a_delivery_through_the_frame` delivers
+/// between the controls, and the same no-op now runs the module at 12 passed and
+/// 1 failed in that case, which `docs/found/Q366.md` records. What this run
+/// still cannot show is the control's effect on a delivery, and that is the
+/// other case's.
 #[test]
 fn the_handle_script_runs_the_three_ll_bindings_through_a_real_run() {
     let lines = listen_handles_lines();
     let frame = listen_handles_frame(LISTEN_HANDLES_INI, HANDLES_PART);
-    let notes = listen_handles_start(&frame, HANDLES_PART, HANDLES_RUN_LSL);
+    let notes = listen_handles_start(&frame, HANDLES_PART, &handles_run_lsl());
     assert!(
         !notes
             .iter()
@@ -1444,10 +1444,17 @@ fn the_handle_script_runs_the_three_ll_bindings_through_a_real_run() {
         .filter(|say| say.channel == 0)
         .map(|say| String::from_utf8_lossy(&say.message).into_owned())
         .collect();
+    // The line count is the fixture script's own, counted out of it and not
+    // written here: eight `llSay` calls in the file, eight channel-0 lines in
+    // the run.
+    let says_in_file = HANDLES_LSL
+        .lines()
+        .filter(|line| line.trim_start().starts_with("llSay("))
+        .count();
     assert_eq!(
         spoken.len(),
-        8,
-        "the run said {} channel-0 lines, not the script's eight: {spoken:?}",
+        says_in_file,
+        "the run said {} channel-0 lines, not the script's {says_in_file}: {spoken:?}",
         spoken.len()
     );
     // The file's five `reg` lines for this script, the first five of the
@@ -1466,14 +1473,28 @@ fn the_handle_script_runs_the_three_ll_bindings_through_a_real_run() {
         "the run's registrations are not the handles the file holds"
     );
     // The control and the removal ran and stopped neither: the script said its
-    // three marks after them, in order.
+    // marks after them, in the file's order. The marks are the fixture's own
+    // `llSay` literals - the five `reg` lines are concatenations and are read
+    // out of the pin's recording above - so nothing in this assertion is typed
+    // here, and there are three of them, which is what the run's last three
+    // lines have to be.
+    let marks: Vec<String> = HANDLES_LSL
+        .lines()
+        .filter_map(|line| {
+            let text = line.trim();
+            let text = text.strip_prefix("llSay(0, \"")?;
+            let text = text.strip_suffix("\");")?;
+            (!text.contains('+')).then(|| text.to_owned())
+        })
+        .collect();
+    assert_eq!(
+        marks.len(),
+        3,
+        "the fixture's plain `llSay` texts are not three"
+    );
     assert_eq!(
         &spoken[held.len()..],
-        [
-            "mark off".to_owned(),
-            "mark on".to_owned(),
-            "mark removed".to_owned()
-        ],
+        marks.as_slice(),
         "the run did not reach the control's and the removal's marks"
     );
 }
