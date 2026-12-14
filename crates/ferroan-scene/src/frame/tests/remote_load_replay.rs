@@ -31,7 +31,9 @@
 //! self check before the scan, the scan before the Modify gate, the Modify
 //! gate before the pin gates), the compact and zero target spellings, the
 //! copy's distinctive-field mapping from both sides, the exclusive
-//! replacement of a same-name item, Ferroan's own queue-full and task-cap
+//! replacement of a same-name item with the serial it steps twice, the
+//! removals the pin's abort paths leave committed (the exhausted name, the
+//! cap, the taken item id), Ferroan's own queue-full and task-cap
 //! refusals (codes 10 and 11, `docs/found/Q452.md`), the setter's
 //! write-lands-on-the-calling-part, and the internal mismatch answers.
 //!
@@ -1825,6 +1827,30 @@ fn remote_load_read(frame: &TerrainFrame, uuid_text: &str) -> ObjectPart {
         .unwrap_or_else(|| panic!("the part {uuid_text} is not stored"))
 }
 
+/// The destination's stored inventory serial and its wire block's CRC — the
+/// two numbers the pin's removal and add step. The serial rides the
+/// `SelectedObject` packet (`LLClientView.cs` 6463, `zc.AddInt16((short)
+/// sop.InventorySerial)`); Ferroan's object block carries it the same way
+/// (`object_properties.rs`'s `inventory_serial`, the unset reading the store's
+/// own 0-with-no-items / 1-with-items). The block's CRC steps once per
+/// scheduled full update, and the removal schedules one (`SceneObjectPart-
+/// Inventory.cs` 1494) while the add schedules nothing.
+fn remote_load_serial_and_crc(frame: &TerrainFrame, uuid_text: &str) -> (Option<u32>, u32) {
+    let local = frame
+        .objects
+        .local_id_of_uuid(remote_load_uuid(uuid_text))
+        .unwrap_or_else(|| panic!("the frame holds no part for {uuid_text}"));
+    let view = frame
+        .objects
+        .view(local)
+        .unwrap_or_else(|| panic!("the part {uuid_text} is not stored"));
+    let crc = match view.update.as_ref() {
+        Ok(stored) => stored.crc(),
+        Err(_) => panic!("the part {uuid_text} has no revision"),
+    };
+    (view.part.inventory_serial, crc)
+}
+
 /// The pin's order, first swap: the zero pin answers before the target's
 /// parse (2981 before 2988). A port that parsed first would answer the
 /// parse's refusal for the unparseable target instead.
@@ -2216,6 +2242,394 @@ fn a_second_load_replaces_the_first_same_name_item() {
     );
     assert_eq!(loaders[0].asset_id, src_item.asset_id);
     assert_eq!(loaders[0].description, String::new());
+}
+
+/// The serial a same-name replacement steps: the pin's removal steps it once
+/// (`SceneObjectPartInventory.cs` 1490, `m_inventorySerial++` inside
+/// `RemoveInventoryItem`) and the add steps it again (1093), so the wire's
+/// `SelectedObject` carries two steps past the part's unset start for the
+/// replacement (`LLClientView.cs` 6463 reads `sop.InventorySerial`), while a
+/// fresh part's add carries one. The block's CRC takes the one step the
+/// removal's scheduled full update (1494) takes; the add schedules nothing.
+#[test]
+fn the_replacement_steps_the_inventory_serial_twice() {
+    let mut src = remote_load_part(
+        remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
+        remote_load_uuid(REMOTE_LOAD_OWNER_TEXT),
+        [1.0, 1.0, 1.0],
+        "Prim",
+        0,
+        true,
+    );
+    let src_item = remote_load_loader_item();
+    src.items.push(src_item.clone());
+    let mut dest = remote_load_part(
+        remote_load_uuid(REMOTE_LOAD_DEST_TEXT),
+        remote_load_uuid(REMOTE_LOAD_OWNER_TEXT),
+        REMOTE_LOAD_GUARD_SCALE,
+        "Target",
+        99,
+        true,
+    );
+    let mut stale = crate::xml::blank_item(1);
+    stale.item_id = Uuid::from_u128(0x4520_0031);
+    stale.name = "loader".to_owned();
+    dest.items.push(stale);
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![src],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![dest],
+            },
+        ]),
+        None,
+    )
+    .expect("the frame builds the scene");
+    let (serial_before, crc_before) = remote_load_serial_and_crc(&frame, REMOTE_LOAD_DEST_TEXT);
+    let answer = remote_load_call(
+        &frame,
+        SCENE_REMOTE_LOAD_SCRIPT_PIN,
+        remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
+        vec![
+            REMOTE_LOAD_DEST_TEXT.as_bytes().to_vec(),
+            b"loader".to_vec(),
+        ],
+        vec![99, 1, 424242],
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the load was refused"
+    );
+    let (serial, crc) = remote_load_serial_and_crc(&frame, REMOTE_LOAD_DEST_TEXT);
+    assert_eq!(
+        serial,
+        Some(serial_before.unwrap_or(0).wrapping_add(2)),
+        "the replacement did not step the inventory serial the pin's two steps step it (the removal's 1490 and the add's 1093)"
+    );
+    assert_eq!(
+        crc,
+        crc_before.wrapping_add(1),
+        "the replacement's wire block did not take the one CRC step the removal's scheduled full update (1494) takes"
+    );
+    let dest_part = remote_load_read(&frame, REMOTE_LOAD_DEST_TEXT);
+    let loaders: Vec<&InventoryItem> = dest_part
+        .items
+        .iter()
+        .filter(|item| item.name == "loader")
+        .collect();
+    assert_eq!(
+        loaders.len(),
+        1,
+        "the replacement did not leave the one item it leaves"
+    );
+    assert_eq!(
+        loaders[0].asset_id, src_item.asset_id,
+        "the landed item is not the copy"
+    );
+}
+
+/// The pin's abort paths leave the exclusive removal standing: the removal
+/// commits before `AddInventoryItem` runs (`AddInventoryItemExclusive`
+/// 1046-1058 — `RemoveInventoryItem` at 1053, the add at 1058), so the empty
+/// name (1074-1076) answers with the gap in the inventory — the item gone, the
+/// serial stepped once (1490), the block revised at the removal's one CRC step
+/// (1494) — and the frame still answers the pin's success code over no posted
+/// start. The exhaustion needs the name still taken after the removal: a
+/// second item of the name, which the pin's id-keyed dictionary allows, plus
+/// all 255 suffixes taken (1016-1024).
+#[test]
+fn the_exhausted_name_leaves_the_removal_committed() {
+    let mut src = remote_load_part(
+        remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
+        remote_load_uuid(REMOTE_LOAD_OWNER_TEXT),
+        [1.0, 1.0, 1.0],
+        "Prim",
+        0,
+        true,
+    );
+    src.items.push(remote_load_loader_item());
+    let mut dest = remote_load_part(
+        remote_load_uuid(REMOTE_LOAD_DEST_TEXT),
+        remote_load_uuid(REMOTE_LOAD_OWNER_TEXT),
+        REMOTE_LOAD_GUARD_SCALE,
+        "Target",
+        99,
+        true,
+    );
+    // The first item of the name: the removal takes it.
+    let mut stale = crate::xml::blank_item(1);
+    stale.item_id = Uuid::from_u128(0x4520_0031);
+    stale.name = "loader".to_owned();
+    stale.inv_type = INV_TYPE_LSL;
+    stale.asset_type = REMOTE_LOAD_ASSET_TYPE_LSL;
+    dest.items.push(stale);
+    // The second item of the name: the name stays taken after the removal.
+    let mut duplicate = crate::xml::blank_item(1);
+    duplicate.item_id = Uuid::from_u128(0x4520_0032);
+    duplicate.name = "loader".to_owned();
+    duplicate.asset_type = REMOTE_LOAD_ASSET_TYPE_OTHER;
+    dest.items.push(duplicate);
+    // All 255 suffixes taken: `FindAvailableInventoryName` finds nothing.
+    for suffix in 1..256 {
+        let mut filler = crate::xml::blank_item(1);
+        filler.name = format!("loader {suffix}");
+        dest.items.push(filler);
+    }
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![src],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![dest],
+            },
+        ]),
+        None,
+    )
+    .expect("the frame builds the scene");
+    let inbox = frame
+        .remote_load_inbox()
+        .expect("the frame holds the remote-load inbox");
+    let (serial_before, crc_before) = remote_load_serial_and_crc(&frame, REMOTE_LOAD_DEST_TEXT);
+    let answer = remote_load_call(
+        &frame,
+        SCENE_REMOTE_LOAD_SCRIPT_PIN,
+        remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
+        vec![
+            REMOTE_LOAD_DEST_TEXT.as_bytes().to_vec(),
+            b"loader".to_vec(),
+        ],
+        vec![99, 1, 424242],
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the silent no-add did not answer the pin's success code"
+    );
+    assert!(
+        jobs_n(inbox, 1, REMOTE_LOAD_JOB_WAIT).is_empty(),
+        "the silent no-add posted a start"
+    );
+    let dest_part = remote_load_read(&frame, REMOTE_LOAD_DEST_TEXT);
+    assert!(
+        dest_part
+            .items
+            .iter()
+            .all(|item| item.item_id != Uuid::from_u128(0x4520_0031)),
+        "the exhausted add dropped the removal instead of committing it"
+    );
+    assert_eq!(
+        dest_part.items.len(),
+        256,
+        "the destination does not hold the 256 items the committed removal leaves"
+    );
+    let (serial, crc) = remote_load_serial_and_crc(&frame, REMOTE_LOAD_DEST_TEXT);
+    assert_eq!(
+        serial,
+        Some(serial_before.unwrap_or(0).wrapping_add(1)),
+        "the committed removal did not step the inventory serial (1490)"
+    );
+    assert_eq!(
+        crc,
+        crc_before.wrapping_add(1),
+        "the committed removal did not take the one CRC step the scheduled full update (1494) takes"
+    );
+}
+
+/// The cap is Ferroan's own gate and it sits between the pin's name search and
+/// `TryAdd` — so the removal that ran before both still commits when the cap
+/// refuses: the count the add would make is past the cap (`object.task-items`,
+/// read the post-removal length as the store load's own count reads it,
+/// `objects.rs` 507-524), the answer is the code 11, and the destination keeps
+/// the gap the committed removal leaves. The scene needs the cap-plus-one
+/// shape: the removal brings the count to the cap and the add's own step past
+/// it.
+#[test]
+fn the_cap_leaves_the_removal_committed() {
+    let mut src = remote_load_part(
+        remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
+        remote_load_uuid(REMOTE_LOAD_OWNER_TEXT),
+        [1.0, 1.0, 1.0],
+        "Prim",
+        0,
+        true,
+    );
+    src.items.push(remote_load_loader_item());
+    let mut dest = remote_load_part(
+        remote_load_uuid(REMOTE_LOAD_DEST_TEXT),
+        remote_load_uuid(REMOTE_LOAD_OWNER_TEXT),
+        REMOTE_LOAD_GUARD_SCALE,
+        "Target",
+        99,
+        true,
+    );
+    let mut stale = crate::xml::blank_item(1);
+    stale.item_id = Uuid::from_u128(0x4520_0031);
+    stale.name = "loader".to_owned();
+    stale.inv_type = INV_TYPE_LSL;
+    stale.asset_type = REMOTE_LOAD_ASSET_TYPE_LSL;
+    dest.items.push(stale);
+    for index in 0..crate::objects::MAX_TASK_ITEMS {
+        let mut filler = crate::xml::blank_item(1);
+        filler.name = format!("filler {index}");
+        dest.items.push(filler);
+    }
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![src],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![dest],
+            },
+        ]),
+        None,
+    )
+    .expect("the frame builds the scene");
+    let inbox = frame
+        .remote_load_inbox()
+        .expect("the frame holds the remote-load inbox");
+    let (serial_before, crc_before) = remote_load_serial_and_crc(&frame, REMOTE_LOAD_DEST_TEXT);
+    let answer = remote_load_call(
+        &frame,
+        SCENE_REMOTE_LOAD_SCRIPT_PIN,
+        remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
+        vec![
+            REMOTE_LOAD_DEST_TEXT.as_bytes().to_vec(),
+            b"loader".to_vec(),
+        ],
+        vec![99, 1, 424242],
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(11)),
+        "the load over the task cap did not answer the cap's refusal"
+    );
+    assert!(
+        jobs_n(inbox, 1, REMOTE_LOAD_JOB_WAIT).is_empty(),
+        "the refused load posted a start"
+    );
+    let dest_part = remote_load_read(&frame, REMOTE_LOAD_DEST_TEXT);
+    assert!(
+        dest_part
+            .items
+            .iter()
+            .all(|item| item.item_id != Uuid::from_u128(0x4520_0031)),
+        "the cap's refusal dropped the removal instead of committing it"
+    );
+    assert_eq!(
+        dest_part.items.len(),
+        crate::objects::MAX_TASK_ITEMS as usize,
+        "the destination does not hold the cap-count items the committed removal leaves"
+    );
+    let (serial, crc) = remote_load_serial_and_crc(&frame, REMOTE_LOAD_DEST_TEXT);
+    assert_eq!(
+        serial,
+        Some(serial_before.unwrap_or(0).wrapping_add(1)),
+        "the committed removal did not step the inventory serial (1490)"
+    );
+    assert_eq!(
+        crc,
+        crc_before.wrapping_add(1),
+        "the committed removal did not take the one CRC step the scheduled full update (1494) takes"
+    );
+}
+
+/// The `TryAdd` refusal (1085, 1098-1099) is the third abort under which the
+/// removal commits: the random item id the copy carries (`UUID.Random()`,
+/// `Scene.Inventory.cs` 2805) makes it unreachable from the handler, so the
+/// shape runs through `add_task_item` directly — an item whose id an existing
+/// item already holds, the blank's nil id standing in for the random one — and
+/// the removal that ran before the add still stands committed, its serial and
+/// CRC stepping as the other two aborts step them.
+#[test]
+fn the_taken_item_id_leaves_the_removal_committed() {
+    let mut dest = remote_load_part(
+        remote_load_uuid(REMOTE_LOAD_DEST_TEXT),
+        remote_load_uuid(REMOTE_LOAD_OWNER_TEXT),
+        REMOTE_LOAD_GUARD_SCALE,
+        "Target",
+        99,
+        true,
+    );
+    // The first item of the name: the removal takes it.
+    let mut held = crate::xml::blank_item(1);
+    held.item_id = Uuid::from_u128(0x4520_0031);
+    held.name = "loader".to_owned();
+    held.inv_type = INV_TYPE_LSL;
+    held.asset_type = REMOTE_LOAD_ASSET_TYPE_LSL;
+    dest.items.push(held);
+    // The taken id's holder: `TryAdd`'s refusal.
+    let mut other = crate::xml::blank_item(1);
+    other.name = "notecard".to_owned();
+    other.asset_type = REMOTE_LOAD_ASSET_TYPE_OTHER;
+    dest.items.push(other);
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![dest],
+        }]),
+        None,
+    )
+    .expect("the frame builds the scene");
+    let (serial_before, crc_before) = remote_load_serial_and_crc(&frame, REMOTE_LOAD_DEST_TEXT);
+    let local = frame
+        .objects
+        .local_id_of_uuid(remote_load_uuid(REMOTE_LOAD_DEST_TEXT))
+        .expect("the frame holds the destination");
+    let mut incoming = crate::xml::blank_item(1);
+    incoming.name = "loader".to_owned();
+    incoming.inv_type = INV_TYPE_LSL;
+    incoming.asset_type = REMOTE_LOAD_ASSET_TYPE_LSL;
+    let result = frame.objects.add_task_item(local, incoming);
+    assert!(
+        matches!(result, crate::stored_scene::TaskItemAdd::Silent),
+        "the taken id did not answer the pin's silent no-add"
+    );
+    let dest_part = remote_load_read(&frame, REMOTE_LOAD_DEST_TEXT);
+    assert!(
+        dest_part
+            .items
+            .iter()
+            .all(|item| item.item_id != Uuid::from_u128(0x4520_0031)),
+        "the silent no-add dropped the removal instead of committing it"
+    );
+    assert_eq!(
+        dest_part.items.len(),
+        1,
+        "the destination does not hold the one item the committed removal leaves"
+    );
+    let (serial, crc) = remote_load_serial_and_crc(&frame, REMOTE_LOAD_DEST_TEXT);
+    assert_eq!(
+        serial,
+        Some(serial_before.unwrap_or(0).wrapping_add(1)),
+        "the committed removal did not step the inventory serial (1490)"
+    );
+    assert_eq!(
+        crc,
+        crc_before.wrapping_add(1),
+        "the committed removal did not take the one CRC step the scheduled full update (1494) takes"
+    );
 }
 
 /// Ferroan's bound the recording cannot carry: the start queue holds

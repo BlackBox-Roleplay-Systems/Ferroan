@@ -13324,11 +13324,14 @@ impl Scene {
             crate::stored_scene::TaskItemAdd::Cap => {
                 // 11: Ferroan's own — the part's task inventory is at its
                 // cap. The exclusive removal, if the part held a same-name
-                // item, already ran as the pin's does; nothing landed.
+                // item, already ran and stands committed as the pin's removal
+                // commits before the add's abort (1053 before 1058); the
+                // copy is what landed nothing.
                 return SceneAnswer::Value(SceneValue::Int(11));
             }
             // The pin's silent no-add (1075-1076, 1098-1099): the item never
-            // landed, the start the pin's `CreateScriptInstance` would post
+            // landed — an exclusive removal that ran stands committed with
+            // it — the start the pin's `CreateScriptInstance` would post
             // finds no item to rez (504), and the call still reports the
             // pin's success.
             crate::stored_scene::TaskItemAdd::Silent => {

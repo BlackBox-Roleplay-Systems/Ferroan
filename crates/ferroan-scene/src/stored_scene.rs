@@ -904,20 +904,22 @@ struct TakeCommit {
 pub(crate) enum TaskItemAdd {
     /// The pin's `TryAdd` accepted the item: it is in the part's inventory
     /// under the name `FindAvailableInventoryName` chose, the inventory
-    /// serial stepped, the `Scripted` bit set for a script item, the group
-    /// marked changed and the addressed part's block revised. The exclusive
-    /// removal the pin ran first — and with it the one CRC step the pin's
-    /// `RemoveInventoryItem` schedules (1494) — is part of the write; a
-    /// fresh part adds with none.
+    /// serial stepped once for the add and once more for the removal, the
+    /// `Scripted` bit set for a script item, the group marked changed and
+    /// the addressed part's block revised. The exclusive removal the pin ran
+    /// first — and with it the one CRC step the pin's `RemoveInventoryItem`
+    /// schedules (1494) — is part of the write; a fresh part adds with none.
     Added,
     /// Ferroan's own cap, the one the pin does not have: the part's task
     /// inventory is at [`MAX_TASK_ITEMS`] and the add would pass it. The
     /// count is reported on `object.task-items` with the remote-load route
     /// before the refusal answers, past the cap as the store load's own
-    /// count reads it (`objects.rs` 507-524).
+    /// count reads it (`objects.rs` 507-524). An exclusive removal that ran
+    /// stands committed, as the pin's removal commits before every abort of
+    /// the add (1053 before 1058); the copy is what the cap refuses.
     Cap,
-    /// The pin's silent no-add, after any exclusive removal already ran:
-    /// `FindAvailableInventoryName` exhausted its 256 suffixes
+    /// The pin's silent no-add, after any exclusive removal already ran and
+    /// committed: `FindAvailableInventoryName` exhausted its 256 suffixes
     /// (`SceneObjectPartInventory.cs` 1011-1024) and returned the empty
     /// string, or `TryAdd` found the random item id already taken. Neither
     /// is a refusal the script hears; the frame answers the pin's passing
@@ -4890,31 +4892,92 @@ impl StoredScene {
         true
     }
 
+    /// The commit the pin's exclusive removal leaves standing when the add
+    /// that follows it aborts: `RemoveInventoryItem` (1472-1500 at Pin10) has
+    /// already run when `AddInventoryItem` answers the empty name (1075-1076),
+    /// Ferroan's cap or a taken item id (1098-1099), so the removal's own
+    /// effects answer with it — the item gone, the inventory serial stepped
+    /// once (1490), the group's changed flag stamped (1493) and the removal's
+    /// `ScheduleFullUpdate` (1494) stepping the addressed part's wire CRC once
+    /// and revising the block. This is the same commit
+    /// [`Self::remove_task_items`] performs for the removal flows, for the one
+    /// removal; the pin's other removal effects — the replaced item's script
+    /// stop, the `Scripted` bit reclaim, the permission invalidation — are the
+    /// no-counterpart set docs/found/Q452.md records.
+    fn commit_exclusive_removal(
+        &self,
+        local_id: u32,
+        part: &mut ObjectPart,
+        update: &Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+        root: u32,
+    ) {
+        // The serial steps once per removal (1490), and the wire reading of
+        // an unset serial over items is the 1 the C# counter reaches after
+        // its first step from zero, as in [`Self::remove_task_items`].
+        part.inventory_serial = Some(part.inventory_serial.unwrap_or(0).wrapping_add(1));
+        let linkset = self.linkset_for_edit(local_id, part);
+        let revised = match update.as_ref() {
+            Ok(block) => block.revise_steps(part, &linkset, root, 1, self.is_attachment(root)),
+            Err(err) => Err(copy_update_error(err)),
+        };
+        let revised = Arc::new(revised);
+        let part = part.clone();
+        {
+            // The guard scopes to the write: `stamp_changed` takes the same
+            // lock below, and it is not reentrant.
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                prim.part = part;
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&local_id) {
+                runtime.posed.insert(
+                    local_id,
+                    PosedPart {
+                        part: Arc::new(part),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+    }
+
     /// The scene half of the pin's `RezScriptFromPrim` copy
     /// (`Scene.Inventory.cs` 2753-2856 at Pin10): one item lands in the
     /// addressed part's task inventory as `AddInventoryItemExclusive`
     /// (`SceneObjectPartInventory.cs` 1041-1059) lands it. The pin's
-    /// exclusive removal of the first same-name item (1046-1056) runs first,
-    /// then `AddInventoryItem` (1072-1108): the name
+    /// exclusive removal of the first same-name item (1046-1056) runs first —
+    /// its `RemoveInventoryItem` (1472-1500) commits before the add — then
+    /// `AddInventoryItem` (1072-1108): the name
     /// `FindAvailableInventoryName` (1011-1024) chooses, `ParentID`,
     /// `ParentPartID` and `GroupID` from the part (1078-1081), the random id
-    /// in under `TryAdd` (1085), the inventory serial stepped once (1093),
-    /// the `Scripted` bit set for a script item (492 — the pin sets it in
-    /// `CreateScriptInstance`, which the frame defers to its worker and the
-    /// worker cannot write part state, so the bit rides the item's landing),
-    /// the group marked changed (1107) and the addressed part's block revised
-    /// at the CRC steps the pin's removal scheduled (1494) — the add itself
-    /// schedules nothing.
+    /// in under `TryAdd` (1085), the inventory serial stepped once for the add
+    /// (1093) and once more for the removal (1490), so a same-name
+    /// replacement steps it twice, the `Scripted` bit set for a script item
+    /// (492 — the pin sets it in `CreateScriptInstance`, which the frame
+    /// defers to its worker and the worker cannot write part state, so the
+    /// bit rides the item's landing), the group marked changed (1107) and the
+    /// addressed part's block revised at the CRC steps the pin's removal
+    /// scheduled (1494) — the add itself schedules nothing.
+    ///
+    /// An add that aborts at its own gate — the empty name (1075-1076),
+    /// Ferroan's cap, the taken item id (1098-1099) — answers with the
+    /// removal standing: the pin's removal committed before the add ran (1053
+    /// before 1058), so [`Self::commit_exclusive_removal`] carries the gap to
+    /// the part, the serial and the wire block, and the group's changed flag,
+    /// and only the copy fails to land.
     ///
     /// Four things the pin runs here have no Ferroan counterpart, and each is
     /// recorded in docs/found/Q452.md: the exclusive removal stops the
     /// replaced item's running script (`RemoveScriptInstance`, 1050-1051),
     /// and Ferroan has no stop path for a replaced item's session; the
     /// removal takes the `Scripted` bit back when the last script leaves
-    /// (1487), which this add's own bit-setting masks in every case the
-    /// handler reaches; `HasInventoryChanged` (1094) is the pin's scene-side
-    /// dirty flag, as in [`Self::remove_task_items`]; and
-    /// `TriggerScriptChangedEvent(Changed.INVENTORY)` with
+    /// (1487), which this add's own bit-setting masks wherever the add lands
+    /// and which has no counterpart on the abort paths the removal now stands
+    /// on, as in [`Self::remove_task_items`]; `HasInventoryChanged` (1094) is
+    /// the pin's scene-side dirty flag, as in [`Self::remove_task_items`];
+    /// and `TriggerScriptChangedEvent(Changed.INVENTORY)` with
     /// `AggregateInnerPerms` (1104-1106) have no delivery or permission
     /// recompute path yet.
     ///
@@ -4954,11 +5017,17 @@ impl StoredScene {
             part.items.remove(position);
             replaced = true;
         }
+        // The add's gates, in the pin's order. The pin's removal has already
+        // committed when they run (1053 before the add at 1058), so an abort
+        // at any of them answers with the removal standing —
+        // [`Self::commit_exclusive_removal`] carries its item, serial, wire
+        // CRC step and changed stamps — and only the copy fails to land.
+        let mut abort: Option<TaskItemAdd> = None;
         // `FindAvailableInventoryName` (1011-1024, called at 1074): the name
         // as it stands when free, else the original with the next free
         // numeric suffix, "name 1" through "name 255"; the empty string
         // (1075-1076) aborts the add before `TryAdd`, after the removal
-        // above has already run, as the pin's does.
+        // above has already run and committed, as the pin's does.
         let mut name = wanted;
         if part.items.iter().any(|i| i.name == name) {
             let mut chosen = None;
@@ -4971,31 +5040,39 @@ impl StoredScene {
                 }
                 suffix += 1;
             }
-            let Some(chosen) = chosen else {
-                return TaskItemAdd::Silent;
-            };
-            name = chosen;
+            match chosen {
+                Some(chosen) => name = chosen,
+                None => abort = Some(TaskItemAdd::Silent),
+            }
         }
         // Ferroan's own cap, the one the pin does not have: the observed
         // count is the length the add would make, past the cap as the store
         // load's own count reads it (`objects.rs` 507-524), reported on
         // `object.task-items` with this row's route.
-        let observed = part.items.len() as u64 + 1;
-        if observed > MAX_TASK_ITEMS {
-            refuse(
-                OBJECT_TASK_ITEMS,
-                Kind::Hard,
-                MAX_TASK_ITEMS,
-                observed,
-                "remote-load",
-            );
-            return TaskItemAdd::Cap;
+        if abort.is_none() {
+            let observed = part.items.len() as u64 + 1;
+            if observed > MAX_TASK_ITEMS {
+                refuse(
+                    OBJECT_TASK_ITEMS,
+                    Kind::Hard,
+                    MAX_TASK_ITEMS,
+                    observed,
+                    "remote-load",
+                );
+                abort = Some(TaskItemAdd::Cap);
+            } else if part.items.iter().any(|i| i.item_id == item.item_id) {
+                // `TryAdd`'s refusal (1085, 1098-1099): the random item id
+                // already taken adds nothing and marks nothing. The pin's
+                // `UUID.Random()` makes this all but unreachable; the shape
+                // is the pin's.
+                abort = Some(TaskItemAdd::Silent);
+            }
         }
-        // `TryAdd`'s refusal (1085, 1098-1099): the random item id already
-        // taken adds nothing and marks nothing. The pin's `UUID.Random()`
-        // makes this all but unreachable; the shape is the pin's.
-        if part.items.iter().any(|i| i.item_id == item.item_id) {
-            return TaskItemAdd::Silent;
+        if let Some(abort) = abort {
+            if replaced {
+                self.commit_exclusive_removal(local_id, part, &views[index].update, ids[0]);
+            }
+            return abort;
         }
         let is_script = item.asset_type == ASSET_TYPE_LSL_TEXT;
         // `AddInventoryItem`'s overwrites (1078-1081): the part's own ids
@@ -5008,10 +5085,16 @@ impl StoredScene {
         if is_script {
             part.flags |= SCRIPTED;
         }
-        // The serial steps once per add (1093), and the wire reading of an
-        // unset serial over items is the 1 the C# counter reaches after its
-        // first step from zero, as in [`Self::remove_task_items`].
-        part.inventory_serial = Some(part.inventory_serial.unwrap_or(0).wrapping_add(1));
+        // The serial steps once per add (1093) and once more for the removal's
+        // own step (1490): a same-name replacement steps it twice. The wire
+        // reading of an unset serial over items is the 1 the C# counter
+        // reaches after its first step from zero, as in
+        // [`Self::remove_task_items`].
+        part.inventory_serial = Some(
+            part.inventory_serial
+                .unwrap_or(0)
+                .wrapping_add(1 + u32::from(replaced)),
+        );
         let root = ids[0];
         let linkset = self.linkset_for_edit(local_id, part);
         let revised = match views[index].update.as_ref() {
