@@ -211,7 +211,7 @@ fn im_region_id_of(
 /// parameters, so a call site that swaps them compiles, and every viewer would
 /// then be told `HardMaxAgents` is the object bound and `HardMaxObjects` the
 /// agent bound with nothing red. `RegionType` is the region section's own key,
-/// which the handshake already carries as its product name (`config.rs` 489),
+/// which the handshake already carries as its product name (`config.rs` 592, 631),
 /// and `RegionName` is the section name.
 fn region_info_model_for(
     config: &RegionConfig,
@@ -228,11 +228,12 @@ fn region_info_model_for(
     )
 }
 
-/// The region values the frame's parcel elements and `SimStats` report
-/// read: the parcel element's D108 flags and `RegionInfo.ObjectCapacity`, the
-/// `EstateManagementModule.GetRegionFlags` word the report writes at offset
-/// 18 (`SimStatsReporter.cs` 185, 260–266 and 405–409), and `RegionLocX` and
-/// `RegionLocY`.
+/// The region values the frame's parcel elements, `SimStats` report and
+/// region-identity script calls read: the parcel element's D108 flags and
+/// `RegionInfo.ObjectCapacity`, the `EstateManagementModule.GetRegionFlags`
+/// word the report writes at offset 18 (`SimStatsReporter.cs` 185, 260–266
+/// and 405–409), `RegionLocX` and `RegionLocY`, and `RegionInfo.ExternalHostName`
+/// for `llGetSimulatorHostname` (Q459).
 async fn install_region_values(
     frame: &TerrainFrame,
     config: &RegionConfig,
@@ -274,6 +275,21 @@ async fn install_region_values(
         }
         Err(error) => {
             tracing::warn!("ferroan-region: region location was not installed: {error}");
+        }
+    }
+    // `RegionInfo.ExternalHostName` (`RegionInfo.cs` 197–206, 374–379), the
+    // host name `llGetSimulatorHostname` answers (`LSLSystemAPI.cs` 1882;
+    // Q459). The config key is already bounded where it is read
+    // (`config.rs` 537–549: no `SYSTEMIP`, at most 253 bytes), so this
+    // installs the value as parsed and adds no second bound.
+    match frame.set_simulator_hostname(config.external_host.clone()) {
+        Ok(pending) => {
+            if let Err(error) = pending.wait().await {
+                tracing::warn!("ferroan-region: simulator hostname was not installed: {error}");
+            }
+        }
+        Err(error) => {
+            tracing::warn!("ferroan-region: simulator hostname was not installed: {error}");
         }
     }
     // `RegionInfo.RegionSettings.RegionUUID`, which the pin's
@@ -4271,6 +4287,172 @@ mod tests {
         assert_eq!(installed & (1 << 18), 1 << 18, "BlockDwell");
         assert_eq!(installed & (1 << 28), 0, "AllowVoice");
         assert_ne!(installed, 0x1400_0006, "not the fresh-default word");
+    }
+
+    /// One frame holding one part with the two running LSL items the identity
+    /// test starts: `45901` before the install and `45903` after it, so the
+    /// second start is a fresh item and not a re-start of the held one.
+    fn identity_frame() -> Arc<TerrainFrame> {
+        let item = |id: u128| ferroan_scene::InventoryItem {
+            item_id: Uuid::from_u128(id),
+            parent_part_id: Uuid::nil(),
+            asset_id: Uuid::from_u128(id),
+            parent_id: Uuid::nil(),
+            inv_type: ferroan_scene::INV_TYPE_LSL,
+            asset_type: 7,
+            name: "script".to_owned(),
+            description: String::new(),
+            creation_date: 0,
+            creator_id: Uuid::nil().to_string(),
+            xml_creator_data: None,
+            owner_id: Uuid::nil(),
+            last_owner_id: Uuid::nil(),
+            group_id: Uuid::nil(),
+            next_permissions: 0,
+            current_permissions: 0,
+            base_permissions: 0,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+            experience_id: Uuid::nil(),
+            running: true,
+            perms_granter: Uuid::nil(),
+            perms_mask: 0,
+        };
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(45900);
+        part.owner_id = Uuid::from_u128(45900);
+        part.items.push(item(45901));
+        part.items.push(item(45903));
+        Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        )
+    }
+
+    /// What one running item's region start says: `llGetSimulatorHostname` on
+    /// channel 0 and `llGetRegionName` on channel 1. This is the path a live
+    /// region runs — the frame's `StartRegionScript` handler, the script
+    /// thread's region-start command and the scene bridge — and not a call
+    /// into either handler.
+    async fn identity_answers(frame: &TerrainFrame, item: u128, source: &[u8]) -> [Vec<u8>; 2] {
+        let outcome = frame
+            .start_region_script(
+                ferroan_scene::RegionScriptItem {
+                    item_id: Uuid::from_u128(item),
+                    part_id: Uuid::from_u128(45900),
+                    asset_id: Uuid::from_u128(item),
+                },
+                source,
+                true,
+                Box::new(|_| {}),
+                ferroan_scene::EngineLayout::from_region("InWorldz.Phlox", true, true),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let says = match outcome {
+            ferroan_scene::RegionScriptOutcome::Started { says, .. } => says,
+            other => panic!("the region start did not run: {other:?}"),
+        };
+        assert_eq!(
+            says.len(),
+            2,
+            "the script said {} lines, not two",
+            says.len()
+        );
+        assert_eq!(says[0].channel, 0, "the host name is not on channel 0");
+        assert_eq!(says[1].channel, 1, "the region name is not on channel 1");
+        [says[0].message.clone(), says[1].message.clone()]
+    }
+
+    /// The two text answers this row installs are the config's own values, read
+    /// back through the real script path. `install_region_values` sends
+    /// `RegionConfig.external_host` to `set_simulator_hostname` (278) and
+    /// `region_info_model_for` fills `RegionInfoModel.sim_name` from
+    /// `RegionConfig.name`, and no other test in the row drives either one:
+    /// the replay in `ferroan-scene` installs both straight onto the frame, so
+    /// a wrong field, an empty string or a dropped install here would leave
+    /// every other test green while a live region answered the empty text for
+    /// `llGetSimulatorHostname` forever. The two config values differ, so a
+    /// swap between them reads wrong too.
+    #[tokio::test]
+    async fn the_installed_identity_is_what_the_scripts_answer() {
+        let server = ferroan_config::Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+             ConnectionString=\"Data Source=q459-identity.db;Version=3\"\n",
+        )
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Identity]\nRegionUUID=22222222-2222-2222-2222-222222222222\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=192.0.2.11\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            config.name, "Ferroan Identity",
+            "the region section names the region, as `config.rs` 416-422 reads it"
+        );
+        assert_eq!(config.external_host, "192.0.2.11");
+        assert_ne!(
+            config.name, config.external_host,
+            "the two answers must differ or a swap reads right"
+        );
+
+        let source = b"default { state_entry() { llSay(0, \"host \" + llGetSimulatorHostname()); llSay(1, \"name \" + llGetRegionName()); } }";
+        let frame = identity_frame();
+
+        // Nothing is installed yet, so both answers are the frame's own empty
+        // text — the pin's `?? string.Empty` form, and the only absent case
+        // that reaches the frame: the section name and `ExternalHostName` are
+        // both required (`config.rs` 421-422, 537), so a region ini missing
+        // one fails to parse rather than arriving here empty.
+        let before = identity_answers(&frame, 45901, source).await;
+        assert_eq!(
+            before[0], b"host ",
+            "a frame nothing was installed on already answers a host name"
+        );
+        assert_eq!(
+            before[1], b"name ",
+            "a frame nothing was installed on already answers a region name"
+        );
+
+        install_region_values(&frame, &config, None, None).await;
+        frame
+            .set_region_info_model(region_info_model_for(&config, None, None))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let after = identity_answers(&frame, 45903, source).await;
+        assert_eq!(
+            after[0],
+            format!("host {}", config.external_host).into_bytes(),
+            "llGetSimulatorHostname answers the config's own host name, not the internal address and not the empty text"
+        );
+        assert_eq!(
+            after[1],
+            format!("name {}", config.name).into_bytes(),
+            "llGetRegionName answers the config's own section name"
+        );
+        assert_ne!(after[0], before[0], "the install changed the host answer");
+        assert_ne!(after[1], before[1], "the install changed the name answer");
     }
 
     /// The region's estate install, from the stored rows to the doors the
