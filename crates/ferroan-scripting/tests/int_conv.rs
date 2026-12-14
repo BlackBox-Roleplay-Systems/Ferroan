@@ -525,7 +525,10 @@ fn the_modulus_zero_kill_matches_the_phlox_recording() {
             // say before the stall, the handler not run to completion, the
             // start not finished; a start that finished here would be a
             // kill the recording does not have.
-            assert!(!start.finished, "the start finished; the recorded kill did not stop it");
+            assert!(
+                !start.finished,
+                "the start finished; the recorded kill did not stop it"
+            );
             assert!(
                 !start.ran_state_entry,
                 "the preempted handler did not run to completion"
