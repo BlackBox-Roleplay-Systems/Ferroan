@@ -715,7 +715,10 @@ fn deliver_scene_chat(
 /// viewer who arrived while a script slept hears what the script says after
 /// it wakes (`ChatModule.cs` 451-456). No seat is nobody and no pose; a
 /// frame that refuses the lookup logs and answers no poses, the say still
-/// building its packet and reaching no viewer by distance.
+/// building its packet and reaching no viewer by distance. The map answers
+/// the seated agents only; the router's prim-keyed lookups — the listening
+/// and the speaking prims — miss on it until Q366 gives the resolver scene
+/// poses (D241).
 fn chat_places(
     frame: &TerrainFrame,
     audience: &ChatAudience,
