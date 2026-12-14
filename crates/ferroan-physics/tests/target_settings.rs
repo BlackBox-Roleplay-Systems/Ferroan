@@ -164,7 +164,12 @@ fn a_refused_rotation_request_reports_the_limit() {
     // One float carried, one that failed.
     assert!(
         !physics
-            .command_target(0, TargetCommand::RotStrength { strength: f32::INFINITY })
+            .command_target(
+                0,
+                TargetCommand::RotStrength {
+                    strength: f32::INFINITY
+                }
+            )
             .expect("strength")
     );
     assert_eq!(limit_hits(), before + 2, "an infinite strength reports");
@@ -172,11 +177,7 @@ fn a_refused_rotation_request_reports_the_limit() {
     // The seven setting floats, one of them non-finite.
     let mut settings = flat_settings();
     settings.angular_damping = f32::NAN;
-    assert!(
-        !physics
-            .arm_target(0, settings)
-            .expect("invalid settings")
-    );
+    assert!(!physics.arm_target(0, settings).expect("invalid settings"));
     assert_eq!(limit_hits(), before + 3, "a non-finite setting reports");
 
     // Nothing the refusals stored: a good request still lands and acts, so the

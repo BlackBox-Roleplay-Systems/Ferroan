@@ -265,11 +265,7 @@ pub struct TargetDrive {
 /// either way and the controller keeps what it held, as the pin's does, so the
 /// report changes no outcome.
 pub(crate) fn report_refused(measured: usize, failed: usize) {
-    crate::native::report_prim_finite(
-        measured as u64,
-        failed as u64,
-        crate::native::ROUTE_SCRIPT,
-    );
+    crate::native::report_prim_finite(measured as u64, failed as u64, crate::native::ROUTE_SCRIPT);
 }
 
 impl TargetDrive {
@@ -704,8 +700,8 @@ impl TargetDrive {
         // is given. The pin reads it as `!(strength >= MinLookAtStrength)`, which a
         // strength that is not finite also answers, so the comparison is kept in
         // that direction.
-        let strong_enough = self.inworldz
-            || self.apid_strength >= crate::angular_spring::MIN_LOOK_AT_STRENGTH;
+        let strong_enough =
+            self.inworldz || self.apid_strength >= crate::angular_spring::MIN_LOOK_AT_STRENGTH;
         if !strong_enough {
             self.angular_let_go(false, write);
             return true;
@@ -1761,9 +1757,7 @@ mod tests {
         let mut drive = super::TargetDrive::new(settings(HoverMeasure::Ground, 250.0));
         assert!(drive.apply(super::TargetCommand::SecondLife));
         assert!(drive.apply(super::TargetCommand::RotActive { active: true }));
-        assert!(drive.apply(super::TargetCommand::RotStrength {
-            strength: 0.2
-        }));
+        assert!(drive.apply(super::TargetCommand::RotStrength { strength: 0.2 }));
         // A 90 degree turn about +Z at half scale: admitted, its length squared is
         // 0.5, and it normalises onto the rotation the request stores.
         let scaled = [0.0f32, 0.0, 0.5, 0.5];
