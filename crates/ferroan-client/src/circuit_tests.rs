@@ -4479,10 +4479,20 @@ fn the_access_list_reply_bytes_match_the_pinned_packets() {
 
 /// Q651's reply is the one avatar packet whose size depends on stored state:
 /// a bucket past `udp.datagram` refuses with the readout and the circuit
-/// stays up — the pin's own send layer drops what its buffer will not hold
-/// (TB123, D93) — while a bucket that still fits leaves as the framed 216.
-/// The boundary is the raw payload plus the header: 169 blocks give 4095
-/// bytes and 170 give 4119.
+/// stays up while a bucket that still fits leaves as the framed 216. The
+/// boundary is the raw payload plus the header: 169 blocks give 4095 bytes
+/// and 170 give 4119.
+///
+/// The pin does not drop an oversized reply, and the drop this test pins is
+/// not its behavior. `ParcelAccessListReplyPacket` sets `HasVariableBlocks`
+/// (libopenmetaverse `_Packets_.cs` 38612), so `LLUDPServer.SendPacket`
+/// splits one whose length plus 20 passes the 1400 MTU
+/// (`LLUDPServer.cs` 691-692, 694) into segments bounded by `Packet.MTU`
+/// 1200 (`_Packets_.cs` 693, 38687): probed off the pinned assembly, the
+/// 169-block reply below is cut into four segments of raw length 1191, 1191,
+/// 1191 and 639, and the first split falls at 56 blocks. This crate does not
+/// split messages (`docs/PROTOCOL.md`), the divergence the cached texture
+/// reply carries too, and `docs/found/Q651.md` records it.
 #[tokio::test]
 async fn an_oversized_access_list_reply_does_not_close_the_circuit() {
     let expect = identity(Uuid::from_u128(1));

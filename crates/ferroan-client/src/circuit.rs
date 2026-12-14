@@ -1471,16 +1471,27 @@ impl State {
                     message.parcel_data.data = data.to_vec();
                     encode_payload(&message)?
                 }
-                // `SendLandAccessListData` (Q651): `LLClientView.cs` 6918-6919
+                // `SendLandAccessListData` (Q651): `LLClientView.cs` 6916-6917
                 // zero-codes the packet and writes it on the task category;
                 // the packet class defaults the reliable flag (probed from
                 // UtopiaSkye.OpenMetaverse 1.2.9), which is the default
                 // `encode_payload` gives, and the template marks 216 zerocoded.
                 // This is the one avatar packet whose size depends on stored
-                // state: a bucket past the bound refuses here with the
-                // `udp.datagram` readout and the circuit stays up, as the
-                // pin's own send layer drops what its buffer will not hold
-                // (TB123, D93) and every other oversized reply does.
+                // state. The pin does not drop an oversized reply: the packet
+                // class sets `HasVariableBlocks` (libopenmetaverse
+                // `_Packets_.cs` 38612), so `OutPacket`'s `SendPacket` splits
+                // one whose length plus 20 passes the 1400 MTU
+                // (`LLUDPServer.cs` 691-692, 694, 701) into datagrams of at
+                // most `Packet.MTU` 1200 (`_Packets_.cs` 693, 38687) — a
+                // 56-block bucket or larger leaves the pin as several. This
+                // crate does not split messages (`docs/PROTOCOL.md`), so a
+                // bucket past `udp.datagram` refuses here with the readout and
+                // the circuit stays up, the shape `answer_cached_texture` runs
+                // and the divergence `docs/found/Q651.md` records. TB123 and
+                // D93 are the full and compressed update parts, not this
+                // packet, and `SendPacketData`'s zero-encode catch clears the
+                // flag and sends the raw body rather than dropping
+                // (`LLUDPServer.cs` 786-790).
                 AvatarPacket::AccessListReply(packet) => match encode_payload(packet) {
                     Err(CircuitError::TooLarge) => continue,
                     Ok(payload) => payload,
