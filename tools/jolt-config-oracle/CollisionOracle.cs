@@ -61,15 +61,15 @@ static class CollisionOracle
         // reads, the frame map it resolves through, the plane the scene builds
         // from what it delivered, the protected-avatar branch that runs before
         // the damage walk, and the top-collider query.
-        text.Append("source_avatar JoltScene.cs 3344-3362\n");
+        text.Append("source_avatar JoltScene.cs 3351-3362\n");
         text.Append("feet JoltScene.cs 3424 3353 3361\n");
         text.Append("frame_avatars JoltScene.cs 3285-3293\n");
-        text.Append("avatar_gate JoltScene.cs 3385-3414\n");
-        text.Append("avatar_report JoltPhysicsBackend.cs 3194-3215 3718-3739\n");
-        text.Append("contact_point PhysicsActor.cs 73-99 137-155\n");
-        text.Append("plane ScenePresence.cs 5707-5733\n");
+        text.Append("avatar_gate JoltScene.cs 3385-3407\n");
+        text.Append("avatar_report JoltPhysicsBackend.cs 3195-3216 3718-3739\n");
+        text.Append("contact_point PhysicsActor.cs 73-98 137-155\n");
+        text.Append("plane ScenePresence.cs 5708-5733\n");
         text.Append("protected ScenePresence.cs 5738-5739\n");
-        text.Append("damage_walk ScenePresence.cs 5743-5786\n");
+        text.Append("damage_walk ScenePresence.cs 5744-5786\n");
         text.Append("topcolliders JoltScene.cs 3705-3718 CollisionFrameTracker.cs 123-130\n");
         text.Append("native not_called\n");
         text.Append("scripts not_called\n");
@@ -263,7 +263,7 @@ static class CollisionOracle
     // ---- Q152 (P3.18c): avatar feet and avatar pairs ----
     //
     // The report shapes are the backend's, not invented. PushCharacterBodyContact
-    // (JoltPhysicsBackend.cs 3194-3215) reports an avatar-vs-body contact with
+    // (JoltPhysicsBackend.cs 3195-3216) reports an avatar-vs-body contact with
     // the avatar as side A and BodyId.Invalid - "the avatar is not a rigid
     // body" - UserDataA and ChildUserDataA both carrying the avatar id because
     // an avatar has no sub-shapes, side B as the touched body, and UserDataB 0
@@ -395,7 +395,7 @@ static class CollisionOracle
         });
 
         // Land and root naming. An avatar names an object by its root, not by
-        // the part it touched (JoltScene.cs 3346-3349: UserDataB is the body's
+        // the part it touched (JoltScene.cs 3347-3350: UserDataB is the body's
         // own id, as ubODE names every collider by its root), so an avatar
         // touching two parts of one linkset has ONE collision with it and
         // carries the harder strike - CollisionEventUpdate.AddCollider
@@ -428,8 +428,8 @@ static class CollisionOracle
 
         // The protected-avatar branch runs before damage. ScenePresence.cs
         // 5738-5739 returns for a god or an invulnerable presence before the
-        // walk at 5743-5786, and that walk is what deletes a damage-bearing
-        // group (5775-5780). The plane is written at 5726-5733, before the
+        // walk at 5744-5786, and that walk is what deletes a damage-bearing
+        // group (5765-5771). The plane is written at 5726-5733, before the
         // branch, so a protected avatar still carries one. The oracle refuses to
         // write the case when the struck part was deleted, which is what running
         // the walk first would do.
@@ -483,9 +483,9 @@ static class CollisionOracle
                 Contact.Make(ContactPhase.Persist, 1, 1, 4, 4, 3f, 0f, 0f, 0f, 0f, 1f, 0.1f)),
         });
 
-        // An overflow, and the partial set it leaves. JoltScene.cs 3408-3414
+        // An overflow, and the partial set it leaves. JoltScene.cs 3401-3407
         // ends nobody on a frame whose contact buffer overflowed, and
-        // 3410-3416 still publishes the scores it did see, so the top list names
+        // 3409-3415 still publishes the scores it did see, so the top list names
         // a prim whose set the truncation left partial and that is still
         // reported. Frame 1 is a normal frame and scores 1 and 2; frame 2
         // overflows and carries only the report that names 1 and 3.
@@ -668,8 +668,8 @@ static class CollisionOracle
         }
 
         // Q152: the protected-avatar branch (ScenePresence.cs 5738-5739) runs
-        // before the damage walk (5743-5786), and the walk is what deletes a
-        // damage-bearing group (5775-5780). A case whose every presence is
+        // before the damage walk (5744-5786), and the walk is what deletes a
+        // damage-bearing group (5765-5771). A case whose every presence is
         // protected therefore leaves every struck part alone, and a case with an
         // unprotected presence deletes it. IsDeleted is the only observable that
         // separates the two orders here, because the plane is written at
@@ -757,7 +757,7 @@ static class CollisionOracle
             object made = actors[actor.Id];
             if (actor.Avatar)
             {
-                // JoltScene.cs 3410-3416 publishes CollisionScore on _framePrims
+                // JoltScene.cs 3409-3415 publishes CollisionScore on _framePrims
                 // only. A character does carry the property - JoltCharacter.cs
                 // 446 overrides PhysicsActor's abstract one (PhysicsActor.cs 512)
                 // - but DispatchContacts never writes it, so the count the
@@ -771,7 +771,7 @@ static class CollisionOracle
                 float published = (float)characterScore.GetValue(made);
                 if (published != 0f)
                     throw new InvalidOperationException(
-                        $"a character's CollisionScore was published as {published.ToString(CultureInfo.InvariantCulture)}, which JoltScene.cs 3410-3416 does not do");
+                        $"a character's CollisionScore was published as {published.ToString(CultureInfo.InvariantCulture)}, which JoltScene.cs 3409-3415 does not do");
                 continue;
             }
             float score = (float)made.GetType().GetProperty("CollisionScore").GetValue(made);
@@ -824,7 +824,7 @@ static class CollisionOracle
 
         // Q152: the plane each avatar this frame told now carries, read off the
         // real ScenePresence its own collision event raised
-        // (ScenePresence.cs 5707-5733). An avatar the frame did not tell is not
+        // (ScenePresence.cs 5708-5733). An avatar the frame did not tell is not
         // listed and keeps the plane it already had, which is why the list is
         // the fired ids and not every presence the case built.
         foreach (uint id in fired.Distinct().OrderBy(fired => fired))
@@ -1010,10 +1010,10 @@ static class CollisionOracle
         // setter would heal the presence, which the damage walk then reads.
         Set(presence, "m_invulnerable", actor.Invulnerable);
         typeof(ScenePresence).GetProperty("IsViewerUIGod")?.SetValue(presence, actor.ViewerGod);
-        // ApplyDamage reads Health (5826) and writes it (5829). Its initializer
+        // ApplyDamage reads Health (5823) and writes it (5829). Its initializer
         // did not run, so a bare presence would start at 0 and the first entry
         // would kill it and reach ControllingClient, which this case does not
-        // build. 100 is the field's own default (health.rs records 391-393).
+        // build. 100 is the field's own default (health.rs records 148).
         Set(presence, "m_health", 100.0f);
         return presence;
     }
@@ -1202,7 +1202,7 @@ static class CollisionOracle
     }
 
     /// Q152: a prim the case registers in the scene so the damage walk's part
-    /// lookup (ScenePresence.cs 5770-5780) resolves it. `Damage` above zero is
+    /// lookup (ScenePresence.cs 5761-5763) resolves it. `Damage` above zero is
     /// the branch that deletes the whole group on contact, whatever the relative
     /// speed is, which is what makes the protected-avatar branch observable: it
     /// returns at 5738-5739 before that walk, so a protected avatar leaves the

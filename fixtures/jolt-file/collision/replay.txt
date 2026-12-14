@@ -10,15 +10,15 @@ sound_play CollisionSounds.cs 170-179
 sound_play CollisionSounds.cs 219-228
 header CollisionFrameTracker.cs 1-6
 header_sound SceneObjectPart.cs 1-26
-source_avatar JoltScene.cs 3344-3362
+source_avatar JoltScene.cs 3351-3362
 feet JoltScene.cs 3424 3353 3361
 frame_avatars JoltScene.cs 3285-3293
-avatar_gate JoltScene.cs 3385-3414
-avatar_report JoltPhysicsBackend.cs 3194-3215 3718-3739
-contact_point PhysicsActor.cs 73-99 137-155
-plane ScenePresence.cs 5707-5733
+avatar_gate JoltScene.cs 3385-3407
+avatar_report JoltPhysicsBackend.cs 3195-3216 3718-3739
+contact_point PhysicsActor.cs 73-98 137-155
+plane ScenePresence.cs 5708-5733
 protected ScenePresence.cs 5738-5739
-damage_walk ScenePresence.cs 5743-5786
+damage_walk ScenePresence.cs 5744-5786
 topcolliders JoltScene.cs 3705-3718 CollisionFrameTracker.cs 123-130
 native not_called
 scripts not_called
