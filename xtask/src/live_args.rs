@@ -114,6 +114,18 @@ impl RunSpec {
     pub(crate) fn rust_avatar(&self) -> bool {
         self.rust_services.iter().any(|service| service == "avatar")
     }
+
+    /// True when this grid run points the regions' `[Groups]
+    /// GroupsServerURI` at `ferroan-robust`.
+    ///
+    /// The run must already serve groups remotely — a scenario with a parcel
+    /// seed or `groups_always` — or the request fails instead of starting a
+    /// service nothing points at. The caller lives in the Linux harness;
+    /// tests compile it too.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn rust_groups(&self) -> bool {
+        self.rust_services.iter().any(|service| service == "groups")
+    }
 }
 
 pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> {
@@ -125,9 +137,10 @@ pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> 
             && service != "presence"
             && service != "agentprefs"
             && service != "avatar"
+            && service != "groups"
         {
             return Err(format!(
-                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs and avatar"
+                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs, avatar and groups"
             ));
         }
     }
@@ -862,8 +875,15 @@ mod tests {
         assert!(avatar.rust_avatar());
         assert!(!avatar.rust_accounts());
         assert!(!avatar.rust_auth());
+        let groups = run(&["run", "login", "grid", "--rust", "groups"]);
+        assert!(groups.rust_groups());
+        assert!(!groups.rust_assets());
+        let avatar_groups = run(&["run", "login", "grid", "--rust", "avatar,groups"]);
+        assert!(avatar_groups.rust_avatar() && avatar_groups.rust_groups());
         assert!(require_known_services(&griduser.rust_services).is_ok());
         assert!(require_known_services(&avatar.rust_services).is_ok());
+        assert!(require_known_services(&groups.rust_services).is_ok());
+        assert!(require_known_services(&avatar_groups.rust_services).is_ok());
     }
 
     #[test]
