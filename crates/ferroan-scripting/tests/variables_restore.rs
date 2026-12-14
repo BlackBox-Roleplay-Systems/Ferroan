@@ -13,8 +13,10 @@
 //! are checked against the same lines: a restore by name alone answers 99 for
 //! the second `gi`, a restore that keeps `state_entry` says "entry two", a
 //! reader that drops the routed list's null item restores a document the pin
-//! fails, and a reader that drops an unparsable UUID's entry answers an empty
-//! key where the pin answers the canonical zero.
+//! fails, a reader that drops an unparsable UUID's entry answers an empty
+//! key where the pin answers the canonical zero, and a restore that placed
+//! the key as a plain string cannot say the recording's lines through the
+//! key gate (`the_restored_key_is_a_key_not_a_plain_string`).
 //!
 //! The engine stage — [`ferroan_scripting::ScriptThread::region_start_document`]'s
 //! start through the pinned engine's state import — is checked against the
@@ -429,6 +431,127 @@ fn the_form_gates_refuse_what_setxmlstate_refused() {
         DocumentError::Form(_)
     ));
 }
+/// The recording's script with one gate added, the round-6 review's ask:
+/// state two's `changed` says the recording's seven lines only when the
+/// restored `gk` compares equal to a `key` literal carrying the recording's
+/// own gk text. Both operands are statically keys, so the compiler keeps the
+/// comparison as the engine's key equality — the string desugaring at
+/// LSLCompiler.cpp 256-284 fires on a key-against-string mix only — and key
+/// equality compares interned UTAG_UUID userdata (`push_uuid_common`
+/// llsl.cpp 1142-1188 at SLua a02d459a: the same text interns to the same
+/// userdata). A restore that placed the key as a plain Lua string cannot say
+/// the recording's lines: the comparison on a value that is not one answers
+/// false and the else line is said — the mutation check (write_globals' key
+/// branch disabled) observes exactly that, the seven lines never arriving.
+/// `snapshot_globals.rs`' hand script carries the same reading on the
+/// snapshot side, including the `if (gk)` type error at llsl.cpp 909-926.
+/// The else line exists so a false comparison fails the says comparison
+/// loudly instead of silently saying six lines. The literal is checked
+/// against the recording at run time, so a regenerated recording with a
+/// different gk fails this file loudly too.
+const GATE_SCRIPT: &str = r#"integer gi;
+float gf;
+string gs;
+key gk;
+vector gv;
+rotation gr;
+list gl;
+
+report(string where)
+{
+    llSay(0, where + " gi " + (string)gi);
+    llSay(0, where + " gf " + (string)gf);
+    llSay(0, where + " gs " + (string)gs);
+    llSay(0, where + " gk " + (string)gk);
+    llSay(0, where + " gv " + (string)gv);
+    llSay(0, where + " gr " + (string)gr);
+    llSay(0, where + " gl " + llDumpList2String(gl, "|"));
+}
+
+default
+{
+    state_entry() { llSay(0, "entry"); }
+    changed(integer n) { report("default"); }
+}
+
+state two
+{
+    state_entry() { llSay(0, "entry two"); }
+    changed(integer n)
+    {
+        if (gk == (key)"00000000-0000-0000-0000-000000003333")
+        {
+            report("two");
+        }
+        else
+        {
+            llSay(0, "two gk not-a-key");
+        }
+    }
+}
+"#;
+
+/// The recording's `global gk` line's value text, parsed at run time.
+fn recorded_gk_text() -> String {
+    section_fact("restore", "global gk key iarStrings")
+}
+
+/// The restore's key is a key: the row's own fail condition — "a key the
+/// script can tell from a string fails the row" — checked through the real
+/// start with the gate script above. The expected says are the recording's
+/// seven lines and nothing else: they come out only when `gk == (key)<the
+/// recording's gk text>` holds, which needs the placed value to be the
+/// engine's key userdata and not the plain string a string-kind push leaves.
+/// The value and its text are the recording's (`global gk key iarStrings`
+/// and the seven `said` lines); the comparison's answer for that text is the
+/// pinned engine's key semantics, the reading `snapshot_globals.rs` already
+/// carries for the same engine.
+#[test]
+fn the_restored_key_is_a_key_not_a_plain_string() {
+    let gk = recorded_gk_text();
+    assert_eq!(
+        gk, RECORDED_GK_UUID,
+        "the recording's gk entry carries the UUID the gate script compares against"
+    );
+    assert!(
+        GATE_SCRIPT.contains(RECORDED_GK_UUID),
+        "the gate script compares against the recording's gk text"
+    );
+    let item = Uuid::parse_str(&section_fact("restore", "item")).expect("the recording's item");
+    let asset = Uuid::parse_str(&section_fact("restore", "asset")).expect("the recording's asset");
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let (sink, notes) = channel_sink();
+    let start = thread
+        .region_start_document(
+            item,
+            asset,
+            GATE_SCRIPT.as_bytes(),
+            DOCUMENT.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+            None,
+        )
+        .expect("the restore starts");
+    assert_eq!(start.current_state, 1, "the recording's `state two`");
+    assert!(start.failure.is_none());
+    // The gate passed and the seven lines are the recording's: a plain
+    // string in the slot answers the comparison false and the else line is
+    // said (the mutation check's observed shape), and the comparison below
+    // is red.
+    let says: Vec<String> = start_says(&notes).iter().map(say_text).collect();
+    let want: Vec<String> = recorded_says("restore")
+        .iter()
+        .map(|line| expected_say(line))
+        .collect();
+    assert_eq!(
+        says, want,
+        "the recording's lines ride through the key gate, so the restored gk is a key"
+    );
+}
+
 /// The restore section end to end through the real script thread: the
 /// recording's seven `said` lines are the imported state's changed
 /// handler reading the placed globals back, in order, and nothing else.
