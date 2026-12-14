@@ -33968,10 +33968,13 @@ mod tests {
         let owner = west_owner();
         let current = parcels.by_local_id(1).cloned().unwrap();
         assert_eq!(current.name, "West", "the fixture's default parcel");
-        let mut args = echo_args(
-            &current,
-            current.flags ^ crate::parcels::edit::flags::SOUND_LOCAL,
-        );
+        // The pin's literals, not the port's constants: OpenMetaverse 1.2.9 —
+        // the package the pin references — reads ParcelFlags.SoundLocal as
+        // 32768, and the parcel-props recording (fixtures/parcel-props/
+        // observations.json, case `sound-local-change-needs-overlay`) stores
+        // the pin's own base ^ 32768. An expectation derived from the port's
+        // constants would let a divergent bit pass input and assertion alike.
+        let mut args = echo_args(&current, current.flags ^ 32768);
         args.name = "Edited West".into();
 
         apply(
@@ -33992,10 +33995,12 @@ mod tests {
         assert_eq!(land.parcel.name, "Edited West");
         assert_eq!(
             land.parcel.flags,
-            (current.flags ^ crate::parcels::edit::flags::SOUND_LOCAL)
-                | crate::parcels::edit::flags::USE_BAN_LIST,
-            "the stored flags are the pin's delta arithmetic, including the \
-             ban-list bit its 705-711 rule forces on West's ban entry"
+            (current.flags ^ 32768) | 1024,
+            "the stored flags are the pin's delta arithmetic: the SoundLocal \
+             toggle at the recorded 32768, plus the ban-list bit the pin's \
+             705-711 rule forces on West's ban entry — UseBanList as 1024 in \
+             the same recording (case `ban-entry-forces-use-ban-list`) and in \
+             OpenMetaverse 1.2.9"
         );
         assert_eq!(
             land.bitmap.as_deref(),
