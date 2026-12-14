@@ -117,8 +117,9 @@ fn from_sections<'a>(config: &'a Config, key: &str, sections: &[&str; 3]) -> Opt
 /// the `URI` property formats (`GridInfo.cs` 179-279 at Pin10). The parse is
 /// the pin's own: the whole string lower-cased, one trailing slash cut, an
 /// optional `http`/`https` scheme, then `host:port` or `host` alone with the
-/// scheme's default port. A host `Uri.CheckHostName` refuses, a port that is
-/// not a number in [0, 65535], a path and anything else the constructor
+/// scheme's default port. A host `Uri.CheckHostName` refuses, a port that
+/// does not answer the pin's `int.TryParse` grammar ([`try_parse_port`]) or
+/// lies outside [0, 65535], a path and anything else the constructor
 /// catches make it invalid, and an empty string leaves it empty — the three
 /// states `Parsed` names.
 ///
@@ -177,8 +178,9 @@ impl HostUri {
             Some(colon) => {
                 let host = &text[..colon];
                 let port_text = &text[colon + 1..];
-                // `int.TryParse` then `tmp < 0 || tmp > 65535`.
-                let Ok(port) = port_text.parse::<i64>() else {
+                // `int.TryParse` then `tmp < 0 || tmp > 65535`; the
+                // TryParse's own grammar is [`try_parse_port`].
+                let Some(port) = try_parse_port(port_text) else {
                     return Parsed::Invalid;
                 };
                 if !(0..=65535).contains(&port) {
@@ -210,6 +212,31 @@ impl HostUri {
             self.port
         )
     }
+}
+
+/// The ASCII white space the pin's port parse trims, measured on the
+/// recording runtime (.NET 10.0.15, en-US — the probe `docs/found/Q544.md`
+/// names): `NumberStyles.Integer`'s white space is this ASCII set, and not
+/// the wider one `Char.IsWhiteSpace` answers — NBSP, U+0085 and the
+/// Unicode spaces are white space to it and the parse still refuses them.
+fn port_space(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r' | ' ')
+}
+
+/// The pin's `int.TryParse(sport, out tmp)` at `GridInfo.cs` 232, measured
+/// on the recording runtime: leading ASCII white space, the optional sign
+/// and the digits, then trailing ASCII white space and NULs — in that
+/// order and nothing else. The NULs ride only behind the white space: the
+/// probe's `"8080 \0"` answers and its `"8080\0 "` does not, so the two
+/// trims cannot be one. A leading NUL is not white space and refuses, and
+/// an i64 overflow refuses as the pin's i32 one does; the caller's
+/// `0..=65535` check is the pin's `tmp < 0 || tmp > 65535`.
+fn try_parse_port(text: &str) -> Option<i64> {
+    let trimmed = text
+        .trim_start_matches(port_space)
+        .trim_end_matches('\0')
+        .trim_end_matches(port_space);
+    trimmed.parse::<i64>().ok()
 }
 
 /// `Uri.CheckHostName` is `Dns`, `IPv4` or `IPv6` for the hosts a grid URI
@@ -422,6 +449,39 @@ mod tests {
         assert_eq!(HostUri::parse("http://127.0.0.1:99999"), Parsed::Invalid);
         assert_eq!(HostUri::parse("http://127.0.0.1:-1"), Parsed::Invalid);
         assert_eq!(HostUri::parse("http://127.0.0.1:abc"), Parsed::Invalid);
+    }
+
+    /// The port's own grammar, measured at the pin: `int.TryParse` under
+    /// en-US on .NET 10.0.15 answers leading and trailing ASCII white
+    /// space around the digits, refuses the Unicode spaces
+    /// `Char.IsWhiteSpace` also names, and takes NULs only behind the
+    /// white space, never before it (the probe `docs/found/Q544.md` names,
+    /// every case below one of its measured inputs).
+    #[test]
+    fn the_port_parse_follows_the_pins_try_parse_grammar() {
+        let uri = |url: &str| match HostUri::parse(url) {
+            Parsed::Valid(host) => host.uri(),
+            Parsed::Empty | Parsed::Invalid => String::new(),
+        };
+        // The white space a config value can carry around the port: the pin
+        // trims it, so the same host and port answer.
+        assert_eq!(uri("http://127.0.0.1: 9000/"), "http://127.0.0.1:9000");
+        assert_eq!(uri("http://127.0.0.1:9000 /"), "http://127.0.0.1:9000");
+        assert_eq!(uri("http://127.0.0.1:\t9000/"), "http://127.0.0.1:9000");
+        assert_eq!(uri("http://127.0.0.1: +9000/"), "http://127.0.0.1:9000");
+        // The spaces `Char.IsWhiteSpace` names and the parse still refuses.
+        assert_eq!(uri("http://127.0.0.1:\u{a0}9000/"), "");
+        assert_eq!(uri("http://127.0.0.1:9000\u{2000}/"), "");
+        // The NULs: behind the white space they answer, before it they do not.
+        assert_eq!(uri("http://127.0.0.1:9000\u{0}/"), "http://127.0.0.1:9000");
+        assert_eq!(uri("http://127.0.0.1:9000 \u{0}/"), "http://127.0.0.1:9000");
+        assert_eq!(uri("http://127.0.0.1:9000\u{0} /"), "");
+        // All-white-space port text is not a number, as the pin's fails.
+        assert_eq!(uri("http://127.0.0.1:   /"), "");
+        // The sign: `AllowLeadingSign` takes it before the digits, and the
+        // pin's own range check refuses the negative.
+        assert_eq!(uri("http://127.0.0.1:-9000/"), "");
+        assert_eq!(uri("http://127.0.0.1:- 9000/"), "");
     }
 
     /// `GridInfo.cs` 434-441: with no `HomeURI` the home is the gatekeeper's
