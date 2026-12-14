@@ -98,8 +98,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use ferroan_scripting::{
-    decode_snapshot, load_snapshot, parse_state_doc, DecodeFailure, DetectParam, GlobalArray,
-    HandlerState, LoadFailure, ParamValue, SNAPSHOT_FRAMES_ROUTE, StateDocument, Value,
+    DecodeFailure, DetectParam, GlobalArray, HandlerState, LoadFailure, ParamValue,
+    SNAPSHOT_FRAMES_ROUTE, StateDocument, Value, decode_snapshot, load_snapshot, parse_state_doc,
 };
 
 /// The Pin10 revision in `docs/REFERENCES.md`, which every recording names.
@@ -156,26 +156,35 @@ fn state_attr(document: &str, name: &str) -> String {
 fn numbers(text: &str) -> Vec<f64> {
     text.strip_prefix('<')
         .and_then(|rest| rest.strip_suffix('>'))
-        .unwrap_or_else(|| panic!("a vector or rotation field that is not wrapped in angle brackets: {text}"))
+        .unwrap_or_else(|| {
+            panic!("a vector or rotation field that is not wrapped in angle brackets: {text}")
+        })
         .split(',')
         .map(|field| {
-            field
-                .trim()
-                .parse()
-                .unwrap_or_else(|error| panic!("a vector field that is not a number: {field}: {error}"))
+            field.trim().parse().unwrap_or_else(|error| {
+                panic!("a vector field that is not a number: {field}: {error}")
+            })
         })
         .collect()
 }
 
 fn vec3(text: &str) -> [f64; 3] {
     let fields = numbers(text);
-    assert_eq!(fields.len(), 3, "a vector field that is not three numbers: {text}");
+    assert_eq!(
+        fields.len(),
+        3,
+        "a vector field that is not three numbers: {text}"
+    );
     [fields[0], fields[1], fields[2]]
 }
 
 fn quat(text: &str) -> [f64; 4] {
     let fields = numbers(text);
-    assert_eq!(fields.len(), 4, "a rotation field that is not four numbers: {text}");
+    assert_eq!(
+        fields.len(),
+        4,
+        "a rotation field that is not four numbers: {text}"
+    );
     [fields[0], fields[1], fields[2], fields[3]]
 }
 
@@ -186,7 +195,11 @@ fn quat(text: &str) -> [f64; 4] {
 const DETECT_NEAR: f64 = 1e-6;
 
 fn near_fields(got: &[f64], want: &[f64], what: &str) {
-    assert_eq!(got.len(), want.len(), "{what}: the two renderings disagree on the count");
+    assert_eq!(
+        got.len(),
+        want.len(),
+        "{what}: the two renderings disagree on the count"
+    );
     for (index, (g, w)) in got.iter().zip(want.iter()).enumerate() {
         assert!(
             (g - w).abs() <= DETECT_NEAR,
@@ -246,7 +259,9 @@ fn param_value_for(clr_type: &str, text: &str) -> ParamValue {
         "System.Single" => ParamValue::Single(text.parse().expect("a Single text that is not one")),
         "System.Boolean" => ParamValue::Bool(text == "True"),
         "System.String" => ParamValue::Text(text.to_owned()),
-        "OpenMetaverse.UUID" => ParamValue::Uuid(text.parse().expect("a UUID text that is not one")),
+        "OpenMetaverse.UUID" => {
+            ParamValue::Uuid(text.parse().expect("a UUID text that is not one"))
+        }
         other => panic!("the recording writes a {other} the comparison does not map"),
     }
 }
@@ -275,7 +290,13 @@ impl Section {
     /// The one line keyed `key`, and its single value.
     fn value(&self, key: &str) -> &str {
         let found = self.fields(key);
-        assert_eq!(found.len(), 1, "{} holds {} {key} lines", self.name, found.len());
+        assert_eq!(
+            found.len(),
+            1,
+            "{} holds {} {key} lines",
+            self.name,
+            found.len()
+        );
         assert_eq!(found[0].len(), 1, "{key} carries {} fields", found[0].len());
         found[0][0]
     }
@@ -362,8 +383,16 @@ fn compare_capture(section: &Section) -> String {
 /// The section head against the parsed wrapper: everything the wrapper itself carries,
 /// plus the engine lines the run's own walk wrote.
 fn compare_head(section: &Section, document: &StateDocument) {
-    assert!(is_uuid(section.value("item")), "{} carries no item", section.name);
-    assert!(is_uuid(section.value("asset")), "{} carries no asset", section.name);
+    assert!(
+        is_uuid(section.value("item")),
+        "{} carries no item",
+        section.name
+    );
+    assert!(
+        is_uuid(section.value("asset")),
+        "{} carries no asset",
+        section.name
+    );
     assert_eq!(section.value("requested"), ENGINE);
     assert_eq!(
         section.value("held"),
@@ -372,7 +401,12 @@ fn compare_head(section: &Section, document: &StateDocument) {
         section.name
     );
     assert_eq!(section.value("state"), "default");
-    assert_eq!(document.asset, section.value("asset"), "{}'s wrapper asset", section.name);
+    assert_eq!(
+        document.asset,
+        section.value("asset"),
+        "{}'s wrapper asset",
+        section.name
+    );
     assert_eq!(
         document.source_hash,
         section.value("source-hash"),
@@ -405,26 +439,58 @@ fn compare_head(section: &Section, document: &StateDocument) {
     );
     assert_eq!(
         document.permissions.mask,
-        section.value("perms-mask").parse().expect("a perms-mask that is not a number"),
+        section
+            .value("perms-mask")
+            .parse()
+            .expect("a perms-mask that is not a number"),
         "{}'s wrapper Permissions mask",
         section.name
     );
-    assert_eq!(document.scrp_time, Some(0.0), "{}'s wrapper scrpTime", section.name);
+    assert_eq!(
+        document.scrp_time,
+        Some(0.0),
+        "{}'s wrapper scrpTime",
+        section.name
+    );
 }
 
 /// One detect record's line against the parsed record, field for field in the writer's own
 /// order (`XMRInstCapture.cs` 253-301). The numbers are parsed and compared as numbers:
 /// the line carries the tool's rendering and the capture carries `LSL_Types`' six-decimal
 /// one, and the two agree within the rendering's precision (`near_fields`).
-fn compare_detect_line(line: &[&str], event_index: usize, record_index: usize, detect: &DetectParam) {
-    assert_eq!(line.len(), 12, "a detect line carries {} fields", line.len());
-    assert_eq!(line[0], event_index.to_string(), "a detect line's event index");
-    assert_eq!(line[1], record_index.to_string(), "a detect line's record index");
+fn compare_detect_line(
+    line: &[&str],
+    event_index: usize,
+    record_index: usize,
+    detect: &DetectParam,
+) {
+    assert_eq!(
+        line.len(),
+        12,
+        "a detect line carries {} fields",
+        line.len()
+    );
+    assert_eq!(
+        line[0],
+        event_index.to_string(),
+        "a detect line's event index"
+    );
+    assert_eq!(
+        line[1],
+        record_index.to_string(),
+        "a detect line's record index"
+    );
     assert!(is_uuid(line[2]), "a detect line's key is not a UUID");
     assert_eq!(line[2], detect.key.to_string(), "a detect record's key");
-    near_fields(&vec3(line[3]), &detect.offset_pos, "a detect record's offset");
+    near_fields(
+        &vec3(line[3]),
+        &detect.offset_pos,
+        "a detect record's offset",
+    );
     assert_eq!(
-        line[4].parse::<i32>().expect("a detect link number that is not one"),
+        line[4]
+            .parse::<i32>()
+            .expect("a detect link number that is not one"),
         detect.link_num,
         "a detect record's link number"
     );
@@ -433,14 +499,28 @@ fn compare_detect_line(line: &[&str], event_index: usize, record_index: usize, d
     assert_eq!(line[6], detect.name, "a detect record's name");
     assert!(is_uuid(line[7]), "a detect line's owner is not a UUID");
     assert_eq!(line[7], detect.owner.to_string(), "a detect record's owner");
-    near_fields(&vec3(line[8]), &detect.position, "a detect record's position");
-    near_fields(&quat(line[9]), &detect.rotation, "a detect record's rotation");
+    near_fields(
+        &vec3(line[8]),
+        &detect.position,
+        "a detect record's position",
+    );
+    near_fields(
+        &quat(line[9]),
+        &detect.rotation,
+        "a detect record's rotation",
+    );
     assert_eq!(
-        line[10].parse::<i32>().expect("a detect type that is not a number"),
+        line[10]
+            .parse::<i32>()
+            .expect("a detect type that is not a number"),
         detect.kind,
         "a detect record's type"
     );
-    near_fields(&vec3(line[11]), &detect.velocity, "a detect record's velocity");
+    near_fields(
+        &vec3(line[11]),
+        &detect.velocity,
+        "a detect record's velocity",
+    );
 }
 
 /// The top-level `<DetectArray>` against the `detect` and `detectrec` lines.
@@ -451,7 +531,11 @@ fn compare_top_detect(section: &Section, document: &StateDocument) {
         "{}'s detect count is not what the wrapper carries",
         section.name
     );
-    assert_eq!(document.detect_skipped, 0, "{}'s wrapper skips a detect record", section.name);
+    assert_eq!(
+        document.detect_skipped, 0,
+        "{}'s wrapper skips a detect record",
+        section.name
+    );
     let records = section.fields("detectrec");
     assert_eq!(
         records.len(),
@@ -482,7 +566,12 @@ fn compare_queue(section: &Section, document: &StateDocument) {
         document.queue.len()
     );
     let qevents = section.fields("qevent");
-    assert_eq!(qevents.len(), count, "{} carries the wrong number of qevent lines", section.name);
+    assert_eq!(
+        qevents.len(),
+        count,
+        "{} carries the wrong number of qevent lines",
+        section.name
+    );
     let qparams = section.fields("qparam");
     let qdetects = section.fields("qdetect");
     let mut param_at = 0usize;
@@ -490,7 +579,11 @@ fn compare_queue(section: &Section, document: &StateDocument) {
     for (index, event) in document.queue.iter().enumerate() {
         let line = &qevents[index];
         assert_eq!(line.len(), 4, "a qevent line carries {} fields", line.len());
-        assert_eq!(line[0], (index + 1).to_string(), "the qevent lines are not numbered in order");
+        assert_eq!(
+            line[0],
+            (index + 1).to_string(),
+            "the qevent lines are not numbered in order"
+        );
         assert_eq!(line[1], event.name, "queue event {}'s name", index + 1);
         assert_eq!(
             line[2],
@@ -508,7 +601,11 @@ fn compare_queue(section: &Section, document: &StateDocument) {
             let line = &qparams[param_at];
             param_at += 1;
             assert_eq!(line.len(), 4, "a qparam line carries {} fields", line.len());
-            assert_eq!(line[0], (index + 1).to_string(), "a qparam line's event index");
+            assert_eq!(
+                line[0],
+                (index + 1).to_string(),
+                "a qparam line's event index"
+            );
             assert_eq!(line[1], rank.to_string(), "a qparam line's parameter index");
             assert_eq!(
                 &param_value_for(line[2], line[3]),
@@ -524,8 +621,16 @@ fn compare_queue(section: &Section, document: &StateDocument) {
             compare_detect_line(line, index + 1, rank + 1, detect);
         }
     }
-    assert_eq!(param_at, qparams.len(), "the qparam lines are not the capture's parameters");
-    assert_eq!(detect_at, qdetects.len(), "the qdetect lines are not the capture's records");
+    assert_eq!(
+        param_at,
+        qparams.len(),
+        "the qparam lines are not the capture's parameters"
+    );
+    assert_eq!(
+        detect_at,
+        qdetects.len(),
+        "the qdetect lines are not the capture's records"
+    );
 }
 
 /// The `<Plugins>` against the `plugins` and `pluginentry` lines: the writer's flat list —
@@ -544,10 +649,24 @@ fn compare_plugins(section: &Section, document: &StateDocument) {
         document.plugins.len()
     );
     let entries = section.fields("pluginentry");
-    assert_eq!(entries.len(), count, "{} carries the wrong number of pluginentry lines", section.name);
+    assert_eq!(
+        entries.len(),
+        count,
+        "{} carries the wrong number of pluginentry lines",
+        section.name
+    );
     for (index, line) in entries.iter().enumerate() {
-        assert_eq!(line.len(), 3, "a pluginentry line carries {} fields", line.len());
-        assert_eq!(line[0], index.to_string(), "the pluginentry lines are not numbered in order");
+        assert_eq!(
+            line.len(),
+            3,
+            "a pluginentry line carries {} fields",
+            line.len()
+        );
+        assert_eq!(
+            line[0],
+            index.to_string(),
+            "the pluginentry lines are not numbered in order"
+        );
         assert_eq!(
             &param_value_for(line[1], line[2]),
             &document.plugins[index],
@@ -559,8 +678,15 @@ fn compare_plugins(section: &Section, document: &StateDocument) {
     // frames section's script arms none and the wrapper is empty, which the count line above
     // already says.
     if count > 0 {
-        assert!(count >= 3, "a plugin block of {count} entries is not tag, count and entries");
-        assert_eq!(document.plugins[0], ParamValue::Text("listener".to_owned()), "the plugin block does not open with the listener tag");
+        assert!(
+            count >= 3,
+            "a plugin block of {count} entries is not tag, count and entries"
+        );
+        assert_eq!(
+            document.plugins[0],
+            ParamValue::Text("listener".to_owned()),
+            "the plugin block does not open with the listener tag"
+        );
         assert_eq!(
             document.plugins[1],
             ParamValue::Integer((count - 2) as i32),
@@ -592,18 +718,25 @@ fn assert_shape_lines(section: &Section) {
     let mut names: Vec<&str> = Vec::new();
     for line in &section.lines {
         for (key, width) in [("arraynull", 1usize), ("arraylen", 2)] {
-            let Some(rest) = line.strip_prefix(key).and_then(|rest| rest.strip_prefix('\t')) else {
+            let Some(rest) = line
+                .strip_prefix(key)
+                .and_then(|rest| rest.strip_prefix('\t'))
+            else {
                 continue;
             };
             let fields: Vec<&str> = rest.split('\t').collect();
-            assert_eq!(fields.len(), width, "a {key} line carries {} fields", fields.len());
+            assert_eq!(
+                fields.len(),
+                width,
+                "a {key} line carries {} fields",
+                fields.len()
+            );
             names.push(fields[0]);
             break;
         }
     }
     assert_eq!(
-        names,
-        SLOT_NAMES,
+        names, SLOT_NAMES,
         "{}'s shape lines are not the eleven slots in SendArrays' order",
         section.name
     );
@@ -620,13 +753,27 @@ fn assert_shape_lines(section: &Section) {
 /// `arraynull` line, the length for an `arraylen` one — and its kept entries.
 fn slot_shape(section: &Section, name: &str) -> Option<usize> {
     for line in section.fields("arraylen") {
-        assert_eq!(line.len(), 2, "an arraylen line carries {} fields", line.len());
+        assert_eq!(
+            line.len(),
+            2,
+            "an arraylen line carries {} fields",
+            line.len()
+        );
         if line[0] == name {
-            return Some(line[1].parse().expect("an arraylen length that is not a number"));
+            return Some(
+                line[1]
+                    .parse()
+                    .expect("an arraylen length that is not a number"),
+            );
         }
     }
     for line in section.fields("arraynull") {
-        assert_eq!(line.len(), 1, "an arraynull line carries {} fields", line.len());
+        assert_eq!(
+            line.len(),
+            1,
+            "an arraynull line carries {} fields",
+            line.len()
+        );
         if line[0] == name {
             return None;
         }
@@ -716,7 +863,11 @@ fn compare_eh_args(section: &Section, handler: &HandlerState) {
     let head = section.value("eh-args");
     let args = section.fields("eh-arg");
     if head == "null" {
-        assert!(args.is_empty(), "the run recorded {} eh-arg lines for null ehArgs", args.len());
+        assert!(
+            args.is_empty(),
+            "the run recorded {} eh-arg lines for null ehArgs",
+            args.len()
+        );
         assert!(
             matches!(handler.eh_args(), Value::Null),
             "the blob's ehArgs is not null: {:?}",
@@ -725,7 +876,12 @@ fn compare_eh_args(section: &Section, handler: &HandlerState) {
         return;
     }
     let count: usize = head.parse().expect("an eh-args count that is not a number");
-    assert_eq!(args.len(), count, "the run recorded {} eh-arg lines for {count}", args.len());
+    assert_eq!(
+        args.len(),
+        count,
+        "the run recorded {} eh-arg lines for {count}",
+        args.len()
+    );
     let items = match handler.eh_args() {
         Value::Array { items, .. } => items,
         Value::List(items) => items,
@@ -738,10 +894,23 @@ fn compare_eh_args(section: &Section, handler: &HandlerState) {
         items.len()
     );
     for (index, line) in args.iter().enumerate() {
-        assert_eq!(line.len(), 3, "an eh-arg line carries {} fields", line.len());
-        assert_eq!(line[0], index.to_string(), "the eh-arg lines are not numbered in order");
         assert_eq!(
-            value_text(&items.get(index).expect("an eh-arg line past the blob's ehArgs")),
+            line.len(),
+            3,
+            "an eh-arg line carries {} fields",
+            line.len()
+        );
+        assert_eq!(
+            line[0],
+            index.to_string(),
+            "the eh-arg lines are not numbered in order"
+        );
+        assert_eq!(
+            value_text(
+                &items
+                    .get(index)
+                    .expect("an eh-arg line past the blob's ehArgs")
+            ),
             line[2],
             "eh-arg {index} is not what the blob carries"
         );
@@ -769,11 +938,19 @@ fn the_snapshot_recording_is_what_the_row_names() {
     let script = include_str!("../../../fixtures/script-oracle/snapshot.lsl");
     let frames_script = include_str!("../../../fixtures/script-oracle/snapshot-frames.lsl");
 
-    assert_eq!(sha256(text), digest.trim(), "the digest does not cover the recording");
+    assert_eq!(
+        sha256(text),
+        digest.trim(),
+        "the digest does not cover the recording"
+    );
 
     let (pin, script_hash, frames_script_hash, sections) = recording();
     assert_eq!(pin, PIN);
-    assert_eq!(script_hash, sha256(script), "the recording does not hash the script it ran");
+    assert_eq!(
+        script_hash,
+        sha256(script),
+        "the recording does not hash the script it ran"
+    );
     assert_eq!(
         frames_script_hash,
         sha256(frames_script),
@@ -810,22 +987,42 @@ fn the_snapshot_recording_is_what_the_row_names() {
         .value("item")
         .parse()
         .expect("an item that is not a UUID");
-    let loaded = load_snapshot(item, capture.as_bytes())
-        .expect("the frameless capture does not load");
+    let loaded =
+        load_snapshot(item, capture.as_bytes()).expect("the frameless capture does not load");
     let document = &loaded.document;
     let handler = &loaded.handler;
 
     compare_head(queued, document);
-    assert_eq!(queued.value("eventcode"), "-1", "the queued capture was taken mid-event");
-    assert_eq!(handler.event_code, -1, "the blob's eventCode is not the idle one");
+    assert_eq!(
+        queued.value("eventcode"),
+        "-1",
+        "the queued capture was taken mid-event"
+    );
+    assert_eq!(
+        handler.event_code, -1,
+        "the blob's eventCode is not the idle one"
+    );
     assert_eq!(queued.value("statecode"), "0");
-    assert_eq!(handler.state_code, 0, "the blob's stateCode is not the default state's");
+    assert_eq!(
+        handler.state_code, 0,
+        "the blob's stateCode is not the default state's"
+    );
     assert_eq!(queued.value("new-state-code"), "-1");
-    assert_eq!(handler.new_state_code, None, "the blob carries a new-state-code marker");
-    assert_eq!(handler.migration_version, 12, "the blob's migration version is not the writer's");
+    assert_eq!(
+        handler.new_state_code, None,
+        "the blob carries a new-state-code marker"
+    );
+    assert_eq!(
+        handler.migration_version, 12,
+        "the blob's migration version is not the writer's"
+    );
     assert_eq!(handler.do_gbl_init, document.do_gbl_init);
     assert_eq!(queued.value("dequeued"), "2");
-    assert_eq!(queued.value("stackframes"), "0", "the queued capture carries frames");
+    assert_eq!(
+        queued.value("stackframes"),
+        "0",
+        "the queued capture carries frames"
+    );
     compare_eh_args(queued, handler);
     compare_top_detect(queued, document);
     compare_queue(queued, document);
@@ -841,8 +1038,8 @@ fn the_snapshot_recording_is_what_the_row_names() {
     // ── The frames section: the refusal ───────────────────────────────────────
     let frames = &sections[1];
     let capture = compare_capture(frames);
-    let parsed = parse_state_doc(capture.as_bytes())
-        .expect("the frames capture's wrapper does not parse");
+    let parsed =
+        parse_state_doc(capture.as_bytes()).expect("the frames capture's wrapper does not parse");
     compare_head(frames, &parsed);
 
     // The wrapper still parses and still carries its queue, detect and plugins around the
@@ -850,9 +1047,15 @@ fn the_snapshot_recording_is_what_the_row_names() {
     // plugins are empty, as the section's requires hold them.
     compare_top_detect(frames, &parsed);
     assert_eq!(frames.value("queue"), "0");
-    assert!(parsed.queue.is_empty(), "the frames capture's wrapper queues events");
+    assert!(
+        parsed.queue.is_empty(),
+        "the frames capture's wrapper queues events"
+    );
     assert_eq!(frames.value("plugins"), "0");
-    assert!(parsed.plugins.is_empty(), "the frames capture's wrapper carries plugin entries");
+    assert!(
+        parsed.plugins.is_empty(),
+        "the frames capture's wrapper carries plugin entries"
+    );
     assert!(frames.fields("pluginentry").is_empty());
 
     // The refusal: the load answers the frame failure, naming the item under the route.
@@ -895,30 +1098,59 @@ fn the_snapshot_recording_is_what_the_row_names() {
 
     // The C#-side truths the refusal rests on: the handler was in flight, the chain carries
     // its frames, and the run's own requires hold the counts the recording carries.
-    assert_eq!(frames.value("eventcode"), "21", "the frames capture is not inside touch_start");
+    assert_eq!(
+        frames.value("eventcode"),
+        "21",
+        "the frames capture is not inside touch_start"
+    );
     let frame_count: usize = frames
         .value("stackframes")
         .parse()
         .expect("a stackframes count that is not a number");
     assert!(frame_count >= 1, "the frames section recorded no frames");
     let frame_lines = frames.fields("frame");
-    assert_eq!(frame_lines.len(), frame_count, "the frame lines are not the chain's");
+    assert_eq!(
+        frame_lines.len(),
+        frame_count,
+        "the frame lines are not the chain's"
+    );
     for (index, line) in frame_lines.iter().enumerate() {
         assert_eq!(line.len(), 3, "a frame line carries {} fields", line.len());
-        assert_eq!(line[0], index.to_string(), "the frame lines are not numbered in order");
-        assert!(!line[1].is_empty(), "a frame line carries an empty function name");
-        line[2].parse::<i32>().expect("a frame call number that is not one");
+        assert_eq!(
+            line[0],
+            index.to_string(),
+            "the frame lines are not numbered in order"
+        );
+        assert!(
+            !line[1].is_empty(),
+            "a frame line carries an empty function name"
+        );
+        line[2]
+            .parse::<i32>()
+            .expect("a frame call number that is not one");
     }
     assert_eq!(frames.value("statecode"), "0");
     assert_eq!(frames.value("new-state-code"), "-1");
     assert_eq!(frames.value("dequeued"), "3");
     assert_eq!(frames.value("eh-args"), "1");
     let eh_args = frames.fields("eh-arg");
-    assert_eq!(eh_args.len(), 1, "the frames section recorded {} eh-arg lines", eh_args.len());
-    assert_eq!(eh_args[0], vec!["0", "System.Int32", "1"], "the frames section's ehArgs is not the touch's one int");
+    assert_eq!(
+        eh_args.len(),
+        1,
+        "the frames section recorded {} eh-arg lines",
+        eh_args.len()
+    );
+    assert_eq!(
+        eh_args[0],
+        vec!["0", "System.Int32", "1"],
+        "the frames section's ehArgs is not the touch's one int"
+    );
     // The frames script declares no globals, so no slot holds an entry; the shape lines are
     // the run's reading and the classification below counts them.
-    assert!(frames.fields("kept").is_empty(), "the frames section holds a global entry");
+    assert!(
+        frames.fields("kept").is_empty(),
+        "the frames section holds a global entry"
+    );
     for name in SLOT_NAMES {
         match slot_shape(frames, name) {
             None => {}
@@ -966,7 +1198,13 @@ fn the_snapshot_recording_is_what_the_row_names() {
         ("document", 2),
         ("frame", frame_count),
         ("detectrec", parsed.detect.len()),
-        ("pluginentry", sections[0].value("plugins").parse::<usize>().expect("a plugin count that is not a number")),
+        (
+            "pluginentry",
+            sections[0]
+                .value("plugins")
+                .parse::<usize>()
+                .expect("a plugin count that is not a number"),
+        ),
         ("qevent", 2),
         ("qparam", 2),
         ("qdetect", 2),
@@ -992,5 +1230,8 @@ fn the_snapshot_recording_is_what_the_row_names() {
             .unwrap_or_else(|| panic!("an empty recording line"));
         *seen.entry(key).or_default() += 1;
     }
-    assert_eq!(seen, want, "the recording carries a line nothing classifies");
+    assert_eq!(
+        seen, want,
+        "the recording carries a line nothing classifies"
+    );
 }

@@ -523,7 +523,7 @@ pub fn load_snapshot(item: Uuid, document: &[u8]) -> Result<LoadedState, LoadFai
     let parsed = match parse(document) {
         Ok(parsed) => parsed,
         Err(Failure::Object(reason)) if is_not_snapshot(&reason) => {
-            return Err(LoadFailure::NotSnapshot { reason })
+            return Err(LoadFailure::NotSnapshot { reason });
         }
         Err(other) => return Err(LoadFailure::Malformed(other)),
     };
@@ -604,9 +604,7 @@ pub fn parse(document: &[u8]) -> Result<StateDocument, Failure> {
     let root =
         xml::parse_document(document).map_err(|error| Failure::Object(format!("xml: {error}")))?;
     let Some(wrapper) = find_script_state(&root) else {
-        return Err(Failure::Object(
-            "no <ScriptState> tag".to_string(),
-        ));
+        return Err(Failure::Object("no <ScriptState> tag".to_string()));
     };
     let engine = wrapper.attr("Engine").unwrap_or("");
     if engine != ENGINE_NAME {
@@ -926,10 +924,7 @@ fn detect_records(array: &Element) -> Result<(Vec<DetectParam>, u64), Failure> {
     let mut records = Vec::new();
     let mut skipped = 0u64;
     let mut seen = 0u64;
-    for element in array
-        .elements()
-        .filter(|el| el.name == "DetectParams")
-    {
+    for element in array.elements().filter(|el| el.name == "DetectParams") {
         seen = seen.saturating_add(1);
         if seen > STATE_DETECT_RECORDS {
             refuse(
@@ -1071,15 +1066,13 @@ fn typed_value_body(element: &Element, values: &mut ValueBudget) -> Result<Param
             .map_err(|()| {
                 Failure::Object("a Vector3 parameter whose text ends in its separator".to_string())
             }),
-        "OpenSim.Region.ScriptEngine.Shared.LSL_Types+Quaternion" => {
-            quaternion_from_text(&text)
-                .map(ParamValue::Rotation)
-                .map_err(|()| {
-                    Failure::Object(
-                        "a Quaternion parameter whose text ends in its separator".to_string(),
-                    )
-                })
-        }
+        "OpenSim.Region.ScriptEngine.Shared.LSL_Types+Quaternion" => quaternion_from_text(&text)
+            .map(ParamValue::Rotation)
+            .map_err(|()| {
+                Failure::Object(
+                    "a Quaternion parameter whose text ends in its separator".to_string(),
+                )
+            }),
         // `LSL_Types+list` resolves and is on the allow-list, but `list` has
         // no string constructor (`LSL_Types.cs` 799 is the only one), so
         // `Activator.CreateInstance` throws `MissingMethodException` and the
@@ -1098,7 +1091,9 @@ fn parse_bool(text: &str) -> Result<bool, Failure> {
     match trim_number_white(text).to_ascii_lowercase().as_str() {
         "true" => Ok(true),
         "false" => Ok(false),
-        _ => Err(Failure::Object("a parameter that is not a boolean".to_string())),
+        _ => Err(Failure::Object(
+            "a parameter that is not a boolean".to_string(),
+        )),
     }
 }
 
@@ -1491,10 +1486,10 @@ pub fn decode(snapshot: &[u8]) -> Result<HandlerState, DecodeFailure> {
 #[allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
 mod tests {
     use super::{
-        DecodeFailure, LoadFailure, MIGRATION_VERSION, NEW_STATE_CODE_MARKER, ParamValue,
+        DecodeFailure, Failure, LoadFailure, MIGRATION_VERSION, NEW_STATE_CODE_MARKER, ParamValue,
         SNAPSHOT_FRAMES_ROUTE, STATE_DETECT_RECORDS, STATE_DOC_BYTES, STATE_EVENT_PARAMS,
-        STATE_PLUGIN_ENTRIES, STATE_QUEUE_EVENTS, STATE_VALUES, Value, ValueBudget, Failure,
-        decode, leading_number, load_snapshot, lsl_float, lsl_integer, parse, parse_float_kind,
+        STATE_PLUGIN_ENTRIES, STATE_QUEUE_EVENTS, STATE_VALUES, Value, ValueBudget, decode,
+        leading_number, load_snapshot, lsl_float, lsl_integer, parse, parse_float_kind,
         parse_int32, quaternion_from_text, scan_for, vector3_from_text,
     };
     use crate::codec::TAG_NULL;
@@ -1525,8 +1520,14 @@ mod tests {
             16,
             TAG_NULL,
             1,
-            3, 0, 0, 0,
-            255, 255, 255, 255,
+            3,
+            0,
+            0,
+            0,
+            255,
+            255,
+            255,
+            255,
         ];
         blob.extend(std::iter::repeat_n(TAG_NULL, 11));
         blob
@@ -1582,10 +1583,7 @@ mod tests {
         assert!(!parsed.do_gbl_init);
         assert_eq!(parsed.scrp_time, None);
         assert_eq!(parsed.min_event_delay, None);
-        assert_eq!(
-            parsed.permissions.granter,
-            GRANTER.parse::<Uuid>().unwrap()
-        );
+        assert_eq!(parsed.permissions.granter, GRANTER.parse::<Uuid>().unwrap());
         assert_eq!(parsed.permissions.mask, 7);
         assert!(parsed.queue.is_empty());
         assert!(parsed.detect.is_empty());
@@ -1665,23 +1663,33 @@ mod tests {
         let b64 = STANDARD.encode(minimal_blob());
         let cases = [
             (
-                format!(r#"<ScriptState Engine="YEngine"><Running>True</Running><DoGblInit>False</DoGblInit><Permissions granter="{GRANTER}" mask="7"/><Plugins/></ScriptState>"#),
+                format!(
+                    r#"<ScriptState Engine="YEngine"><Running>True</Running><DoGblInit>False</DoGblInit><Permissions granter="{GRANTER}" mask="7"/><Plugins/></ScriptState>"#
+                ),
                 "Snapshot",
             ),
             (
-                format!(r#"<ScriptState Engine="YEngine"><Snapshot>{b64}</Snapshot><DoGblInit>False</DoGblInit><Permissions granter="{GRANTER}" mask="7"/><Plugins/></ScriptState>"#),
+                format!(
+                    r#"<ScriptState Engine="YEngine"><Snapshot>{b64}</Snapshot><DoGblInit>False</DoGblInit><Permissions granter="{GRANTER}" mask="7"/><Plugins/></ScriptState>"#
+                ),
                 "Running",
             ),
             (
-                format!(r#"<ScriptState Engine="YEngine"><Snapshot>{b64}</Snapshot><Running>True</Running><Permissions granter="{GRANTER}" mask="7"/><Plugins/></ScriptState>"#),
+                format!(
+                    r#"<ScriptState Engine="YEngine"><Snapshot>{b64}</Snapshot><Running>True</Running><Permissions granter="{GRANTER}" mask="7"/><Plugins/></ScriptState>"#
+                ),
                 "DoGblInit",
             ),
             (
-                format!(r#"<ScriptState Engine="YEngine"><Snapshot>{b64}</Snapshot><Running>True</Running><DoGblInit>False</DoGblInit><Plugins/></ScriptState>"#),
+                format!(
+                    r#"<ScriptState Engine="YEngine"><Snapshot>{b64}</Snapshot><Running>True</Running><DoGblInit>False</DoGblInit><Plugins/></ScriptState>"#
+                ),
                 "Permissions",
             ),
             (
-                format!(r#"<ScriptState Engine="YEngine"><Snapshot>{b64}</Snapshot><Running>True</Running><DoGblInit>False</DoGblInit><Permissions granter="{GRANTER}" mask="7"/></ScriptState>"#),
+                format!(
+                    r#"<ScriptState Engine="YEngine"><Snapshot>{b64}</Snapshot><Running>True</Running><DoGblInit>False</DoGblInit><Permissions granter="{GRANTER}" mask="7"/></ScriptState>"#
+                ),
                 "Plugins",
             ),
         ];
@@ -1746,14 +1754,18 @@ mod tests {
     fn permissions_reject_bad_texts() {
         let b64 = STANDARD.encode(minimal_blob());
         for granter in ["zz", "", "00000000-0000-0000-0000-00000000000"] {
-            let text = format!(r#"<ScriptState Engine="YEngine"><Snapshot>{b64}</Snapshot><Running>True</Running><DoGblInit>False</DoGblInit><Permissions granter="{granter}" mask="7"/><Plugins/></ScriptState>"#);
+            let text = format!(
+                r#"<ScriptState Engine="YEngine"><Snapshot>{b64}</Snapshot><Running>True</Running><DoGblInit>False</DoGblInit><Permissions granter="{granter}" mask="7"/><Plugins/></ScriptState>"#
+            );
             assert!(
                 matches!(parse(text.as_bytes()), Err(Failure::Object(_))),
                 "granter {granter:?} must fail"
             );
         }
         for mask in ["abc", "", "2147483648"] {
-            let text = format!(r#"<ScriptState Engine="YEngine"><Snapshot>{b64}</Snapshot><Running>True</Running><DoGblInit>False</DoGblInit><Permissions granter="{GRANTER}" mask="{mask}"/><Plugins/></ScriptState>"#);
+            let text = format!(
+                r#"<ScriptState Engine="YEngine"><Snapshot>{b64}</Snapshot><Running>True</Running><DoGblInit>False</DoGblInit><Permissions granter="{GRANTER}" mask="{mask}"/><Plugins/></ScriptState>"#
+            );
             assert!(
                 matches!(parse(text.as_bytes()), Err(Failure::Object(_))),
                 "mask {mask:?} must fail"
@@ -1766,7 +1778,9 @@ mod tests {
         let blob = minimal_blob();
         let text = document(
             &blob,
-            &format!("{REQUIRED_HEAD}<ExperienceKey>{GRANTER}</ExperienceKey><LHeapUse>4096</LHeapUse>"),
+            &format!(
+                "{REQUIRED_HEAD}<ExperienceKey>{GRANTER}</ExperienceKey><LHeapUse>4096</LHeapUse>"
+            ),
         );
         let parsed = parse(text.as_bytes()).unwrap();
         assert_eq!(
@@ -1775,7 +1789,10 @@ mod tests {
         );
         assert_eq!(parsed.local_heap_use, Some(4096));
 
-        let text = document(&blob, &format!("{REQUIRED_HEAD}<ExperienceKey>zz</ExperienceKey>"));
+        let text = document(
+            &blob,
+            &format!("{REQUIRED_HEAD}<ExperienceKey>zz</ExperienceKey>"),
+        );
         assert!(matches!(parse(text.as_bytes()), Err(Failure::Object(_))));
         let text = document(&blob, &format!("{REQUIRED_HEAD}<LHeapUse>abc</LHeapUse>"));
         assert!(matches!(parse(text.as_bytes()), Err(Failure::Object(_))));
@@ -1783,7 +1800,9 @@ mod tests {
 
     #[test]
     fn parses_queue_events_with_every_typed_value() {
-        let body = format!(r#"{REQUIRED_HEAD}<EventQueue><Event Name="touch_start"><param type="System.Int32">42</param><param type="System.Int64">9000000000</param><param type="System.Double">1.5</param><param type="System.Single">2.5</param><param type="System.String">hi</param><param type="System.Boolean">True</param><param type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger">0x1F</param><param type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLFloat">1.25</param><param type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLString">txt</param><param type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+Vector3">&lt;1, 2, 3&gt;</param><param type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+Quaternion">&lt;1, 0, 0, 0&gt;</param><param type="OpenMetaverse.UUID">{GRANTER}</param><param type="System.Decimal">7</param></Event></EventQueue>"#);
+        let body = format!(
+            r#"{REQUIRED_HEAD}<EventQueue><Event Name="touch_start"><param type="System.Int32">42</param><param type="System.Int64">9000000000</param><param type="System.Double">1.5</param><param type="System.Single">2.5</param><param type="System.String">hi</param><param type="System.Boolean">True</param><param type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger">0x1F</param><param type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLFloat">1.25</param><param type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLString">txt</param><param type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+Vector3">&lt;1, 2, 3&gt;</param><param type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+Quaternion">&lt;1, 0, 0, 0&gt;</param><param type="OpenMetaverse.UUID">{GRANTER}</param><param type="System.Decimal">7</param></Event></EventQueue>"#
+        );
         let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
         assert_eq!(parsed.queue.len(), 1);
         let event = &parsed.queue[0];
@@ -1799,10 +1818,7 @@ mod tests {
         assert_eq!(event.params[7], ParamValue::Float(1.25));
         assert_eq!(event.params[8], ParamValue::Text("txt".to_string()));
         assert_eq!(event.params[9], ParamValue::Vector([1.0, 2.0, 3.0]));
-        assert_eq!(
-            event.params[10],
-            ParamValue::Rotation([1.0, 0.0, 0.0, 0.0])
-        );
+        assert_eq!(event.params[10], ParamValue::Rotation([1.0, 0.0, 0.0, 0.0]));
         assert_eq!(event.params[11], ParamValue::Uuid(GRANTER.parse().unwrap()));
         // Outside the allow-list: the pin answers null and the variable
         // takes its default.
@@ -1813,7 +1829,9 @@ mod tests {
 
     #[test]
     fn an_event_without_a_name_carries_the_empty_name() {
-        let body = format!(r#"{REQUIRED_HEAD}<EventQueue><Event><param type="System.String">x</param></Event></EventQueue>"#);
+        let body = format!(
+            r#"{REQUIRED_HEAD}<EventQueue><Event><param type="System.String">x</param></Event></EventQueue>"#
+        );
         let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
         assert_eq!(parsed.queue[0].name, "");
     }
@@ -1822,7 +1840,9 @@ mod tests {
     fn typed_value_type_rules() {
         // A missing type attribute: the pin dereferences a null XmlNode and
         // the whole document fails.
-        let body = format!(r#"{REQUIRED_HEAD}<EventQueue><Event Name="e"><param>42</param></Event></EventQueue>"#);
+        let body = format!(
+            r#"{REQUIRED_HEAD}<EventQueue><Event Name="e"><param>42</param></Event></EventQueue>"#
+        );
         assert!(matches!(
             parse(document(&minimal_blob(), &body).as_bytes()),
             Err(Failure::Object(_))
@@ -1830,7 +1850,9 @@ mod tests {
         // The qualified list type resolves and is on the allow-list, but
         // `list` has no string constructor: the pin's Activator throws
         // MissingMethodException and the whole document fails.
-        let body = format!(r#"{REQUIRED_HEAD}<EventQueue><Event Name="e"><param type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+list">1;2</param></Event></EventQueue>"#);
+        let body = format!(
+            r#"{REQUIRED_HEAD}<EventQueue><Event Name="e"><param type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+list">1;2</param></Event></EventQueue>"#
+        );
         assert!(matches!(
             parse(document(&minimal_blob(), &body).as_bytes()),
             Err(Failure::Object(_))
@@ -1839,14 +1861,18 @@ mod tests {
 
     #[test]
     fn a_uuid_param_that_does_not_parse_is_the_zero_key() {
-        let body = format!(r#"{REQUIRED_HEAD}<EventQueue><Event Name="e"><param type="OpenMetaverse.UUID">not-a-uuid</param></Event></EventQueue>"#);
+        let body = format!(
+            r#"{REQUIRED_HEAD}<EventQueue><Event Name="e"><param type="OpenMetaverse.UUID">not-a-uuid</param></Event></EventQueue>"#
+        );
         let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
         assert_eq!(parsed.queue[0].params[0], ParamValue::Uuid(Uuid::nil()));
     }
 
     #[test]
     fn list_items_nest() {
-        let body = format!(r#"{REQUIRED_HEAD}<EventQueue><Event Name="e"><param type="list"><item type="System.Int32">1</item><item type="list"><item type="System.String">in</item></item></param></Event></EventQueue>"#);
+        let body = format!(
+            r#"{REQUIRED_HEAD}<EventQueue><Event Name="e"><param type="list"><item type="System.Int32">1</item><item type="list"><item type="System.String">in</item></item></param></Event></EventQueue>"#
+        );
         let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
         match &parsed.queue[0].params[0] {
             ParamValue::List(outer) => {
@@ -1865,7 +1891,9 @@ mod tests {
 
     #[test]
     fn detect_records_are_kept_or_skipped() {
-        let good = format!(r#"<DetectParams key="{GRANTER}" pos="&lt;0, 0, 0&gt;" linkNum="1" group="{GROUP}" name="obj" owner="{OWNER}" position="&lt;256, 128, 30&gt;" rotation="&lt;0, 0, 0, 1&gt;" type="35" velocity="&lt;1.5, 0, 0&gt;"/>"#);
+        let good = format!(
+            r#"<DetectParams key="{GRANTER}" pos="&lt;0, 0, 0&gt;" linkNum="1" group="{GROUP}" name="obj" owner="{OWNER}" position="&lt;256, 128, 30&gt;" rotation="&lt;0, 0, 0, 1&gt;" type="35" velocity="&lt;1.5, 0, 0&gt;"/>"#
+        );
         // Missing one attribute: the pin throws on the null XmlNode.
         let missing = r#"<DetectParams pos="&lt;0, 0, 0&gt;" linkNum="1" group="00000000-0000-0000-0000-000000000003" name="obj" owner="00000000-0000-0000-0000-000000000002" position="&lt;0, 0, 0&gt;" rotation="&lt;0, 0, 0, 1&gt;" type="1" velocity="&lt;0, 0, 0&gt;"/>"#;
         // A UUID that does not parse.
@@ -1873,11 +1901,11 @@ mod tests {
         // An integer that does not parse.
         let bad_int = good.replace("linkNum=\"1\"", "linkNum=\"abc\"");
         // A vector whose text ends at its separator: the constructor throws.
-        let throw_text =
-            good.replace("position=\"&lt;256, 128, 30&gt;\"", "position=\"12,3,\"");
+        let throw_text = good.replace("position=\"&lt;256, 128, 30&gt;\"", "position=\"12,3,\"");
         assert!(bad_uuid != good && bad_int != good && throw_text != good);
 
-        let array = format!("<DetectArray>{good}{missing}{bad_uuid}{bad_int}{throw_text}</DetectArray>");
+        let array =
+            format!("<DetectArray>{good}{missing}{bad_uuid}{bad_int}{throw_text}</DetectArray>");
         let text = document(&minimal_blob(), &format!("{REQUIRED_HEAD}{array}"));
         let parsed = parse(text.as_bytes()).unwrap();
         assert_eq!(parsed.detect.len(), 1);
@@ -1897,8 +1925,12 @@ mod tests {
 
     #[test]
     fn an_event_carries_its_own_detect_records() {
-        let record = format!(r#"<DetectParams key="{GRANTER}" pos="&lt;0, 0, 0&gt;" linkNum="0" group="{GROUP}" name="n" owner="{OWNER}" position="&lt;0, 0, 0&gt;" rotation="&lt;0, 0, 0, 1&gt;" type="1" velocity="&lt;0, 0, 0&gt;"/>"#);
-        let body = format!(r#"{REQUIRED_HEAD}<EventQueue><Event Name="touch"><DetectParams/>{record}</Event></EventQueue>"#);
+        let record = format!(
+            r#"<DetectParams key="{GRANTER}" pos="&lt;0, 0, 0&gt;" linkNum="0" group="{GROUP}" name="n" owner="{OWNER}" position="&lt;0, 0, 0&gt;" rotation="&lt;0, 0, 0, 1&gt;" type="1" velocity="&lt;0, 0, 0&gt;"/>"#
+        );
+        let body = format!(
+            r#"{REQUIRED_HEAD}<EventQueue><Event Name="touch"><DetectParams/>{record}</Event></EventQueue>"#
+        );
         let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
         assert_eq!(parsed.queue[0].detect.len(), 1);
         // The empty record is skipped, not failed: the pin's per-record
@@ -1924,7 +1956,9 @@ mod tests {
         );
         assert!(matches!(
             parse(text.as_bytes()),
-            Err(Failure::Limit { id: YENGINE_STATE_QUEUE })
+            Err(Failure::Limit {
+                id: YENGINE_STATE_QUEUE
+            })
         ));
     }
 
@@ -1959,7 +1993,9 @@ mod tests {
         );
         assert!(matches!(
             parse(text.as_bytes()),
-            Err(Failure::Limit { id: YENGINE_STATE_DETECTS })
+            Err(Failure::Limit {
+                id: YENGINE_STATE_DETECTS
+            })
         ));
     }
 
@@ -1976,10 +2012,7 @@ mod tests {
     fn the_param_bound_refuses_one_past() {
         let text = document(
             &minimal_blob(),
-            &format!(
-                "{REQUIRED_HEAD}{}",
-                params_xml(STATE_EVENT_PARAMS as usize)
-            ),
+            &format!("{REQUIRED_HEAD}{}", params_xml(STATE_EVENT_PARAMS as usize)),
         );
         let parsed = parse(text.as_bytes()).unwrap();
         assert_eq!(parsed.queue[0].params.len(), STATE_EVENT_PARAMS as usize);
@@ -1993,7 +2026,9 @@ mod tests {
         );
         assert!(matches!(
             parse(text.as_bytes()),
-            Err(Failure::Limit { id: YENGINE_STATE_PARAMS })
+            Err(Failure::Limit {
+                id: YENGINE_STATE_PARAMS
+            })
         ));
     }
 
@@ -2030,7 +2065,9 @@ mod tests {
         );
         assert!(matches!(
             parse(text.as_bytes()),
-            Err(Failure::Limit { id: YENGINE_STATE_PLUGINS })
+            Err(Failure::Limit {
+                id: YENGINE_STATE_PLUGINS
+            })
         ));
     }
 
@@ -2208,10 +2245,7 @@ mod tests {
     #[test]
     fn vector3_text_translation() {
         // The plain form and the angle-bracket form both read.
-        assert_eq!(
-            vector3_from_text("<1, 2, 3>").unwrap(),
-            [1.0, 2.0, 3.0]
-        );
+        assert_eq!(vector3_from_text("<1, 2, 3>").unwrap(), [1.0, 2.0, 3.0]);
         assert_eq!(vector3_from_text("1, 2, 3").unwrap(), [1.0, 2.0, 3.0]);
         // Fewer than five characters: the zero vector.
         assert_eq!(vector3_from_text("1,2").unwrap(), [0.0; 3]);
@@ -2222,10 +2256,7 @@ mod tests {
         // catches it.
         assert_eq!(vector3_from_text("12345").unwrap(), [0.0; 3]);
         // Negative and fractional fields.
-        assert_eq!(
-            vector3_from_text("-1.5, 2, -3").unwrap(),
-            [-1.5, 2.0, -3.0]
-        );
+        assert_eq!(vector3_from_text("-1.5, 2, -3").unwrap(), [-1.5, 2.0, -3.0]);
         // The second separator at the last character: the final unguarded
         // slice throws, and the record is skipped (Err).
         assert_eq!(vector3_from_text("12,3,"), Err(()));
@@ -2243,10 +2274,7 @@ mod tests {
             [0.0, 0.0, 0.0, 1.0]
         );
         // Fewer than seven characters: the identity.
-        assert_eq!(
-            quaternion_from_text("1,2,3").unwrap(),
-            [0.0, 0.0, 0.0, 1.0]
-        );
+        assert_eq!(quaternion_from_text("1,2,3").unwrap(), [0.0, 0.0, 0.0, 1.0]);
         // A field that does not parse answers the identity.
         assert_eq!(
             quaternion_from_text("a, 0, 0, 1").unwrap(),

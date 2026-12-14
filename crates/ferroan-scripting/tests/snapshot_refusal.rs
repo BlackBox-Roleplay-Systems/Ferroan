@@ -27,7 +27,7 @@
 use base64::Engine as _;
 use uuid::Uuid;
 
-use ferroan_scripting::{load_snapshot, LoadFailure, SNAPSHOT_FRAMES_ROUTE};
+use ferroan_scripting::{LoadFailure, SNAPSHOT_FRAMES_ROUTE, load_snapshot};
 
 /// The item id no other test in this binary can emit: free of every id the recording set
 /// pins (`RestoredQueue.cs` and `Snapshot.cs` between them hold the …5555 through …d4d4
