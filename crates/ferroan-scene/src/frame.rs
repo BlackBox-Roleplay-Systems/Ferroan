@@ -34267,7 +34267,19 @@ mod tests {
         }
         frame.parcel_clean_time(owner, 1, 55).unwrap();
 
-        // The fillers leave; the heartbeat delivers the write behind them.
+        // The arrival overlay answers after the inbound drain that carries
+        // the edit, so by then the edit has applied while the fillers still
+        // hold the channel: its own flush found the channel full and the
+        // write stayed pending.
+        let members = std::collections::BTreeSet::new();
+        frame
+            .arrival_overlay(owner, [128.0, 128.0, 25.0], false, &members)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // The fillers leave; only the heartbeat's flush can deliver the
+        // write now — the edit's flush already ran and failed.
         let mut seen = None;
         for _ in 0..200 {
             while let Ok(job) = backup.try_recv() {
