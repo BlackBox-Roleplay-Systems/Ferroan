@@ -51,6 +51,15 @@ use crate::jolt_config::{self, BasicForces, JoltLoad};
 use crate::native::{NativeError, PhysicsSystem, RegionScene, SceneBodyState, SceneSettings};
 use crate::substep::SubstepAccumulator;
 
+/// The step-up gate read-out as a plain tuple — verdict, character position,
+/// ground state, ground body id, supported flag. Q148's test-only plumbing:
+/// `Physics::scene_character_step_up_gate` destructures the `GateReadout` in
+/// the native module into this, so the test type never leaves that module.
+/// The alias is the name clippy's `type_complexity` asks for on the method's
+/// signature; it is private and `#[cfg(test)]`, and no struct crosses.
+#[cfg(test)]
+type StepUpGateReadout = (bool, [f32; 3], u8, u32, bool);
+
 /// Drop start `(128, 128, 30.5)`. `fixtures/jolt-record/drop`.
 const STOCK_START: [f32; 3] = [128.0, 128.0, 30.5];
 /// Half extent of the 1 m drop box (`Harness.cs` `AddBox` size `(1, 1, 1)`).
@@ -1095,7 +1104,7 @@ impl Physics {
         handle: u32,
         velocity: [f32; 3],
         dt: f32,
-    ) -> Result<Option<(bool, [f32; 3], u8, u32, bool)>, NativeError> {
+    ) -> Result<Option<StepUpGateReadout>, NativeError> {
         self.with_scene(move |scene| {
             Ok(scene
                 .read_character_step_up_gate(handle, velocity, dt)
