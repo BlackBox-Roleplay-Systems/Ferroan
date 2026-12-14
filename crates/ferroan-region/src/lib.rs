@@ -40,6 +40,7 @@ pub mod parcel_id;
 pub mod region_info_write;
 pub mod region_scripts;
 pub mod remote_asset;
+pub mod remote_load_drive;
 pub mod rez_drive;
 pub mod script_http;
 pub mod settings;
