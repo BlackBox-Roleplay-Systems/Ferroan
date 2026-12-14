@@ -702,12 +702,14 @@ dependencies = [
  "flate2",
  "hyper",
  "reqwest",
+ "serde",
  "serde_json",
  "sha2",
  "sqlx",
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
