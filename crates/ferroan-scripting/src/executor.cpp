@@ -1865,6 +1865,19 @@ void render_uuid_text(const char *uuid, char *out) {
 // answers that. A text past the cap is refused on its limit id before it
 // raises; the compact form is always the 36 characters, inside the cap's
 // own size.
+//
+// A text argument is written by the trampoline itself (`args.text[slot]`),
+// as `llSetLinkRenderMaterial` does, and two rows carry a key argument.
+// Q443's remote-data trampolines take the reader above: each passes its own
+// buffer, writes the block's text slot from the text and the length it
+// answers, and keeps that buffer alive through the call. Q496's
+// object-details row takes the second reader below, after
+// `render_uuid_text`: the same text and the same cap, but it fills the
+// block's text slot itself from the call's arena, because those bindings
+// carry a key and a list together and count their slots per kind. Its
+// compact arm renders through `render_uuid_text`, the list walk's own
+// renderer, so a key means the same text inside a list and beside it; the
+// two spellings of the format are the engine's own, byte for byte.
 const uint8_t *scene_key(lua_State *L, int idx, size_t *len, char *buf, size_t cap) {
     bool compressed = false;
     const char *text = luaSL_checkuuid(L, idx, &compressed);
@@ -1982,15 +1995,25 @@ void scene_rotation(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
 // drives scripts (D6), and one call is in flight per script thread (D181),
 // so the registry holds one call's arenas at a time.
 //
-// The arena carries the walk's elements and the bytes the walk renders for
-// them: a compressed key's canonical UUID text, whose pointer an element
-// carries and the Rust side reads during `scene_invoke`, so it must outlive
-// the walk. The deque keeps every rendered byte's address stable across
-// later renders — a vector's reallocation would move the buffer out from
-// under an element already written.
+// The arena carries the walk's elements and the rendered texts the walk and
+// the key reader store for them: a compressed key's canonical UUID text,
+// whose pointer an element or the block's text slot carries and the Rust side
+// reads during `scene_invoke`, so it must outlive the walk. Each rendered
+// text is its own `std::string` — the shape the pure path's `rendered` list
+// already uses — and the deque keeps every stored text's element address
+// stable across later stores; a vector of strings would move them on
+// reallocation. The Rust side reads each text as one run of `text_len` bytes
+// from its pointer, and a run stays within one allocated object only when the
+// text owns its buffer: `std::deque` does not promise its bytes are
+// contiguous across its chunks — MSVC's chunk for `uint8_t` is 16 bytes, so
+// a flat byte deque there splits every 36-character render across three
+// allocations, and libstdc++'s 512-byte nodes split whichever render crosses
+// a boundary (measured: one of seventeen renders on a Linux host) — while a
+// string's own buffer holds its `size()` characters on every standard
+// library.
 struct SceneArena {
     std::vector<FerroanSceneElement> elements;
-    std::deque<uint8_t> texts;
+    std::deque<std::string> texts;
 };
 
 thread_local std::vector<SceneArena *> scene_arenas;
@@ -2044,6 +2067,62 @@ extern "C" size_t ferroan_scene_arenas_in_flight() {
 void scene_list_refuse(lua_State *L, const char *msg) {
     scene_arena_drain();
     luaL_error(L, "%s", msg);
+}
+
+// The key reader (Q496, the arena shape; Q443's remote-data trampolines take
+// the reader above with a buffer of their own). It fills the block's text slot
+// the way `scene_vector` fills a vector slot,
+// and the slot count is the trampoline's: the markers cap the kinds at the
+// block's arrays, and the guard below is the shape's defense.
+//
+// `luaSL_checkuuid` answers the engine's key object as text and says whether
+// those bytes are its compressed 16-byte form. An uncompressed key crosses as
+// its own string, the VM's for the call — `(key)""` is that empty string, the
+// clear — and a compressed key holds 16 binary bytes that `strlen` stops at
+// the first zero, so a nil or leading-zero UUID would cross as the empty text
+// and the frame's empty-key test would take it for the clear the pin answers
+// an empty list to (`LSLSystemAPI.cs` 11422 and 11547). It crosses as its
+// canonical UUID text instead, stored as its own string in the arena — the
+// shape whose buffer the Rust side reads as one run — exactly as the list
+// walk's LST_KEY arm below stores one; the two share `render_uuid_text`, so
+// a key means the same text inside a list and beside it.
+//
+// The cap is `script.scene-key-bytes` (docs/LIMITS.md) and is reported on its
+// limit id before the raise, as the reader it replaces did; the registry is
+// drained first, so a refusal frees the arenas this call's earlier arguments
+// built.
+void scene_key(lua_State *L, int idx, FerroanSceneArgs &args, int slot,
+               SceneArena &arena) {
+    if (slot < 0 || slot >= 4) {
+        luaL_error(L, "scene function: text slot %d is past the block", slot);
+    }
+    bool compressed = false;
+    const char *text = luaSL_checkuuid(L, idx, &compressed);
+    // 36 characters plus the NUL; `render_uuid_text`'s format always writes
+    // the 36, so the NUL always fits and the array is never read past it.
+    char rendered[37];
+    const uint8_t *crossed;
+    size_t crossed_len;
+    if (compressed) {
+        render_uuid_text(text, rendered);
+        crossed_len = 36;
+        crossed = nullptr; // set once the cap has passed
+    } else {
+        crossed = reinterpret_cast<const uint8_t *>(text);
+        crossed_len = std::strlen(text);
+    }
+    if (crossed_len > FERROAN_SCENE_KEY_BYTES) {
+        ferroan_scene_key_refuse(crossed_len);
+        scene_arena_drain();
+        luaL_error(L, "scene function: argument %d is not a usable key", idx);
+    }
+    if (compressed) {
+        arena.texts.emplace_back(rendered, crossed_len);
+        crossed = reinterpret_cast<const uint8_t *>(arena.texts.back().data());
+    }
+    args.text[slot] = crossed;
+    args.text_len[slot] = crossed_len;
+    args.text_count = slot + 1;
 }
 
 size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
@@ -2105,10 +2184,11 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
             // test, LSLSystemAPI.cs 16126-16129 and GltfVector). The bytes
             // are not NUL-terminated text either, so no `strlen` runs over
             // them at all — the branch measures the uncompressed path only.
-            // A compressed key crosses as its canonical UUID text, rendered
-            // into the arena whose deque keeps the address stable; an
-            // uncompressed key crosses as its own string, the VM's for the
-            // call — `(key)""` is that empty string, the clear.
+            // A compressed key crosses as its canonical UUID text, stored as
+            // its own string in the arena — the shape whose buffer the Rust
+            // side reads as one run; an uncompressed key crosses as its own
+            // string, the VM's for the call — `(key)""` is that empty string,
+            // the clear.
             char rendered[37];
             const uint8_t *crossed;
             size_t crossed_len;
@@ -2126,9 +2206,8 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
                 scene_list_refuse(L, "scene function: the list argument is past its budget");
             }
             if (compressed) {
-                size_t first = arena.texts.size();
-                arena.texts.insert(arena.texts.end(), rendered, rendered + crossed_len);
-                crossed = &arena.texts[first];
+                arena.texts.emplace_back(rendered, crossed_len);
+                crossed = reinterpret_cast<const uint8_t *>(arena.texts.back().data());
             }
             out[at].kind = FERROAN_SCENE_KIND_KEY;
             out[at].text = crossed;
