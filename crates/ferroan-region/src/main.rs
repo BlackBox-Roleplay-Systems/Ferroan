@@ -360,6 +360,26 @@ async fn install_region_values(
     }
 }
 
+/// The `SimulatorGeo` the region installs for `llGetEnv` and
+/// `llRequestSimulatorData` (Q460), composed from the region config: the world
+/// location is the config's location scaled by `Constants.RegionSize` (256),
+/// the size and external host and scope id the config's own fields, and the
+/// version texts the geometry's defaults (Q435's answer 5). Factored out of
+/// `serve` so the composition is tested against a configured location rather
+/// than only through the replay's hand-written geometry.
+fn simulator_geo(config: &RegionConfig) -> ferroan_scene::simulator_data::SimulatorGeo {
+    ferroan_scene::simulator_data::SimulatorGeo {
+        world_loc: (
+            config.location[0].wrapping_mul(256),
+            config.location[1].wrapping_mul(256),
+        ),
+        size: (config.size[0], config.size[1]),
+        external_host: config.external_host.clone(),
+        scope_id: config.scope_id,
+        ..Default::default()
+    }
+}
+
 async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let log_guard = ferroan_log::install(&config.logs)?;
     if ferroan_region::config::prioritization_scheme_differs(
@@ -401,16 +421,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // failure warns, as the region info model's does: the functions then
     // answer the fresh-region state and the default neighbour reply.
     if let Some(frame) = &terrain {
-        let geo = ferroan_scene::simulator_data::SimulatorGeo {
-            world_loc: (
-                config.location[0].wrapping_mul(256),
-                config.location[1].wrapping_mul(256),
-            ),
-            size: (config.size[0], config.size[1]),
-            external_host: config.external_host.clone(),
-            scope_id: config.scope_id,
-            ..Default::default()
-        };
+        let geo = simulator_geo(&config);
         match frame.set_simulator_geo(geo) {
             Ok(pending) => {
                 if let Err(error) = pending.wait().await {
@@ -3369,6 +3380,39 @@ mod tests {
         )
         .unwrap();
         StaffGate::from_config(&RegionConfig::from_configs(&server, &regions).unwrap())
+    }
+
+    /// The production `SimulatorGeo` composition (Q460): the world location is
+    /// the configured location scaled by 256, and the size, external host and
+    /// scope id are the config's own fields. The replay installs a hand-written
+    /// geometry, so this is the check that `serve` reads the right fields and
+    /// scales them the way the pin's harness does — its region at (1000, 1000)
+    /// answers `DATA_SIM_POS` `<256000, 256000, 0>`.
+    #[test]
+    fn the_simulator_geo_composition_scales_the_configured_location() {
+        let server = Config::parse(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Estates]\nDefaultEstateOwnerUUID=00000000-0000-0000-0000-000000000001\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=grid.example.test\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        let geo = simulator_geo(&config);
+        // The location scaled by Constants.RegionSize (256): 1000 -> 256000,
+        // 1001 -> 256256, the two components distinct so a swap fails.
+        assert_eq!(geo.world_loc, (256000, 256256));
+        assert_eq!(geo.external_host, "grid.example.test");
+        assert_eq!(geo.size, (config.size[0], config.size[1]));
+        assert_eq!(geo.scope_id, config.scope_id);
     }
 
     /// The (260) write helper: the gate's silent return, the conversion, and
