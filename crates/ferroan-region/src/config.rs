@@ -4414,4 +4414,73 @@ mod tests {
             assert_eq!(built, recorded, "{written:?}");
         }
     }
+
+    /// The reader-to-listener seam end to end: the config entry ` 127.0.0.1 `
+    /// with its spaces is trimmed by the reader, and a listener built from
+    /// what the reader loaded admits the loopback caller the entry names.
+    ///
+    /// `ini.json`'s spaced-entry auth case records the check against a raw
+    /// field — the membership comparison reads the entry as written, so a
+    /// field nobody trimmed refuses its own caller. The production path never
+    /// presents that state: the pin's construction trims every split part
+    /// (102–115) and this reader trims too, so the case and this test pin the
+    /// two halves together — the raw field refuses, and the reader never
+    /// produces one. The serve setup mirrors the integration harness and the
+    /// production wiring (`main.rs` 1007–1010); what it does not cover is
+    /// that wiring itself, which no test mounts.
+    #[tokio::test]
+    async fn a_spaced_entry_reaches_the_listener_trimmed() {
+        let mut server = server();
+        server.set("RemoteAdmin", "enabled", "true");
+        server.set("RemoteAdmin", "access_password", "s3cret-pass");
+        server.set("RemoteAdmin", "access_ip_addresses", " 127.0.0.1 ");
+        let loaded = RegionConfig::from_configs(&server, &regions())
+            .expect("the section loads")
+            .remote_admin;
+        assert_eq!(
+            loaded.access_ip_addresses,
+            vec!["127.0.0.1".to_owned()],
+            "the reader trims the split part"
+        );
+        let admin = crate::remote_admin::RemoteAdmin::new(&loaded).expect("the listener builds");
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind an ephemeral port");
+        let address = socket.local_addr().expect("the bound address");
+        tokio::spawn(async move {
+            axum::serve(
+                socket,
+                crate::remote_admin::RemoteAdmin::router(std::sync::Arc::new(admin))
+                    .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .expect("the listener serves");
+        });
+        let response = reqwest::Client::new()
+            .post(format!("http://{address}/"))
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(
+                "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct>\
+                <member><name>password</name><value><string>s3cret-pass</string></value></member>\
+                <member><name>message</name><value><string>hello</string></value></member>\
+                </struct></value></param></params></methodCall>",
+            )
+            .send()
+            .await
+            .expect("the request sends");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let text = response.text().await.expect("the reply text");
+        assert!(
+            !text.contains("not authorized"),
+            "the trimmed entry admits the caller: {text}"
+        );
+        assert!(
+            !text.contains("accepted"),
+            "the passing checks leave no accepted member: {text}"
+        );
+        assert!(
+            text.contains("method admin_broadcast is not implemented in this build"),
+            "the dispatch reached the body stub: {text}"
+        );
+    }
 }

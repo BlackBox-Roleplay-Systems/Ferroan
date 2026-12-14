@@ -283,9 +283,16 @@ static class Program
             AccessIps = ["127.0.0.1"],
             Body = Call(FixtureMethod, ("password", good), ("message", "hello")),
         };
+        // The membership check reads the field as written: with the entry
+        // spaced and untrimmed — a state only a reflection-set field can
+        // hold, because the construction at 102-115 trims every split part
+        // and so does Ferroan's reader — the caller is refused. The case
+        // records the check's boundary on a raw field, not a listener a
+        // region can present; the reader side of the seam is covered by
+        // `a_spaced_entry_reaches_the_listener_trimmed` in `config.rs`.
         yield return new AuthCase
         {
-            Label = "the address list holds a spaced entry that only trims to the caller",
+            Label = "the address list holds a raw spaced entry the membership check compares as written",
             ConfiguredPassword = good,
             AccessIps = [" 127.0.0.1 "],
             Body = Call(FixtureMethod, ("password", good), ("message", "hello")),
