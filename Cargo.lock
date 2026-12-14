@@ -779,6 +779,7 @@ dependencies = [
  "ferroan-config",
  "ferroan-diag",
  "ferroan-format",
+ "ferroan-llsd",
  "ferroan-physics",
  "ferroan-protocol",
  "ferroan-regex",
