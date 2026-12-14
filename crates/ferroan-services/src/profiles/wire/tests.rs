@@ -9,13 +9,14 @@
 //! 7dbaf74dd6d4c520d31875b7e37a31fade29323a, not a reading of the source.
 
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
 
 use ferroan_diag::{PROFILES_RPC_BYTES, PROFILES_RPC_DEPTH};
 
 use super::rpc::{MAX_RPC_BODY_BYTES, MAX_RPC_DEPTH};
 use super::{
-    JsonRpcRegistry, OsdMembers, deserialize_json, deserialize_members, handle_post_root,
-    serialize_json_string,
+    JsonRpcRegistry, JsonRpcResponse, Osd, OsdMembers, deserialize_json, deserialize_members,
+    handle_post_root, serialize_json_string,
 };
 use crate::profiles::{
     UserAppData, UserClassifiedAdd, UserPreferences, UserProfileNotes, UserProfilePick,
@@ -283,4 +284,81 @@ fn nesting_under_the_cap_is_parsed() {
             .body
             .starts_with(b"{\"id\":\"1\",\"jsonrpc\":\"2.0\",\"error\"")
     );
+}
+
+/// A registered method is dispatched with the caller's address and the shard
+/// flag on the request map, as `BaseHttpServer.cs` 1459-1460 place them, and the
+/// handler's result is the reply's. The eighteen real handlers are P1.11e; this
+/// pins the dispatch the wire layer makes around one of them.
+#[test]
+fn a_registered_method_is_dispatched_with_the_caller_keys() {
+    let mut registry = JsonRpcRegistry::new();
+    registry.insert(
+        "echo",
+        Arc::new(|req: &Osd, resp: &mut JsonRpcResponse| {
+            let address = req.get("__opensim_remote_address").as_string();
+            let shard = *req.get("__opensim_llhttprequest") == Osd::Boolean(true);
+            resp.result = Some(Osd::Array(vec![Osd::String(address), Osd::Boolean(shard)]));
+            true
+        }),
+    );
+    let body = r#"{"jsonrpc":"2.0","id":"1","method":"echo"}"#;
+    let reply = handle_post_root(
+        "application/json-rpc",
+        body.as_bytes(),
+        local(),
+        true,
+        &registry,
+    );
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        String::from_utf8_lossy(&reply.body),
+        r#"{"id":"1","jsonrpc":"2.0","result":["127.0.0.1",true]}"#,
+        "the handler saw the caller's address and the shard flag"
+    );
+}
+
+/// A handler that answers false without setting a code is the `-32604` the
+/// pin's unspecified-error path answers (`BaseHttpServer.cs` 1462-1468).
+#[test]
+fn a_handler_that_answers_false_without_a_code_is_internal_error() {
+    let mut registry = JsonRpcRegistry::new();
+    registry.insert(
+        "fail",
+        Arc::new(|_req: &Osd, _resp: &mut JsonRpcResponse| false),
+    );
+    let body = r#"{"jsonrpc":"2.0","id":"1","method":"fail"}"#;
+    let reply = handle_post_root(
+        "application/json-rpc",
+        body.as_bytes(),
+        local(),
+        false,
+        &registry,
+    );
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        String::from_utf8_lossy(&reply.body),
+        r#"{"id":"1","jsonrpc":"2.0","error":{"code":-32604}}"#,
+        "a false answer with no code of its own is the internal error"
+    );
+}
+
+/// An empty, whitespace or comment-only body reads as no value, and the
+/// `(OSDMap)` cast on it throws where the wire layer does not catch: 500 with no
+/// body, the status the sibling port in `ferroan-client` pins. The capture has
+/// no such step, so this is the row's own bound on the malformed request.
+#[test]
+fn an_empty_body_is_a_500_not_an_envelope() {
+    let registry = JsonRpcRegistry::new();
+    for body in ["", "   ", "// only a comment", "/* mid */"] {
+        let reply = handle_post_root(
+            "application/json-rpc",
+            body.as_bytes(),
+            local(),
+            false,
+            &registry,
+        );
+        assert_eq!(reply.status, 500, "{body:?} reads as no value");
+        assert!(reply.body.is_empty(), "{body:?} has no body");
+    }
 }

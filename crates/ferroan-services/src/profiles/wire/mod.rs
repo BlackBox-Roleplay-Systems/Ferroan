@@ -46,7 +46,7 @@
 //! [`fixtures/profiles/members.json`](../../../../../fixtures/profiles/members.json)
 //! for the member forms, both recorded by
 //! [`tools/profiles-oracle`](../../../../../tools/profiles-oracle/README.md) at
-// Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
+//! Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
 
 mod members;
 mod parse;
