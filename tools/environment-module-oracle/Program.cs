@@ -3,7 +3,8 @@
 
 // The EnvironmentModule observations behind Q569c (P5.80c): the cap gate
 // (Initialise 76-92), the four disable gates (RegionLoaded 123-149), the
-// default day asset (151-170), the stored row and its WindLight migration
+// default day asset (151-170) and the pin's three default-asset UUIDs
+// (64-69) the head carries, the stored row and its WindLight migration
 // (172-203), StoreOnRegion (222-248), ResetEnvironmentSettings (250-257),
 // the lookups (987-1010) and the day-cycle getters (1013-1133), all recorded
 // from the pin's own EnvironmentModule.cs at the revision the fixture header
@@ -70,7 +71,16 @@ static class Program
 {
     static readonly UUID RegionId = new("11111111-1111-1111-1111-111111111111");
     static readonly UUID OtherRegionId = new("22222222-2222-4222-8222-222222222222");
-    static readonly UUID DayAssetId = new("5646d39e-d3d7-6aff-ed71-30fc87d64a92");
+    // The pin's three default-asset UUIDs (64-69), read through reflection
+    // rather than restated here: the fixture head carries the pin's own
+    // values, and the Rust replay compares the port's three transcriptions
+    // (crates/ferroan-scene/src/environment_module.rs) against them.
+    // GetDefaultAsset (846-855) answers them by type — 0 sky, 1 water, 2 day
+    // — and its caller is InventoryAccessModule.cs 232; the day UUID is also
+    // what the load cases' asset fetch requests through RegionLoaded 151-170.
+    static readonly FieldInfo DayAssetField = StaticUuidField("m_defaultDayAssetUUID");
+    static readonly FieldInfo SkyAssetField = StaticUuidField("m_defaultSkyAssetUUID");
+    static readonly FieldInfo WaterAssetField = StaticUuidField("m_defaultWaterAssetUUID");
     const string ModuleCategory = "OpenSim.Region.CoreModules.World.LightShare.EnvironmentModule";
     const double PresetFramets = 1e12;
 
@@ -167,7 +177,9 @@ static class Program
             ["revision"] = args[3],
             ["region_id"] = RegionId.ToString(),
             ["other_region_id"] = OtherRegionId.ToString(),
-            ["day_asset_id"] = DayAssetId.ToString(),
+            ["day_asset_id"] = DefaultAssetId(DayAssetField),
+            ["sky_asset_id"] = DefaultAssetId(SkyAssetField),
+            ["water_asset_id"] = DefaultAssetId(WaterAssetField),
             ["module"] = ModuleCategory,
             ["cases"] = observed,
         };
@@ -847,6 +859,13 @@ static class Program
     static FieldInfo InstanceField(EnvironmentModule module, string field) =>
         module.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)
         ?? throw new InvalidOperationException($"missing {field}");
+
+    static FieldInfo StaticUuidField(string field) =>
+        typeof(EnvironmentModule).GetField(field, BindingFlags.Static | BindingFlags.NonPublic)
+        ?? throw new InvalidOperationException($"missing {field}");
+
+    static string DefaultAssetId(FieldInfo field) =>
+        ((UUID)field.GetValue(null)).ToString();
 
     /// <summary>
     /// A case that registers every gate dependency must not be disabled by

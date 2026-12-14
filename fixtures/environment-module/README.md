@@ -11,11 +11,16 @@ which reads this file directly, so `cargo xtask check` compares the port against
 the pin without the .NET SDK. The findings the recording settled are
 [docs/found/Q569c.md](../../docs/found/Q569c.md).
 
-The head carries the revision, the three ids the rig uses — the region
+The head carries the revision, the two ids the rig uses — the region
 `11111111-1111-1111-1111-111111111111` (the region `fixtures/regionstore/parcels.sql`
 seeds West and East in, so the parcel lookups run against the same cells the
-parcels tests use), the other region `22222222-2222-4222-8222-222222222222`, and
-the day asset `5646d39e-d3d7-6aff-ed71-30fc87d64a92` — and the module's category
+parcels tests use) and the other region `22222222-2222-4222-8222-222222222222` —
+the pin's three default-asset UUIDs (`EnvironmentModule.cs` 64-69: the day
+asset `5646d39e-d3d7-6aff-ed71-30fc87d64a92`, the sky asset
+`3ae23978-ac82-bcf3-a9cb-ba6e52dcb9ad` and the water asset
+`59d1a851-47e7-0e5f-1ed7-6b715154f41a`), which the oracle reads out of the
+module's own statics through reflection and the replay compares against the
+port's three constants, and the module's category
 `OpenSim.Region.CoreModules.World.LightShare.EnvironmentModule`, which the log
 recorder trips on if a line arrives under any other.
 

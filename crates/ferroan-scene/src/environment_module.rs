@@ -115,14 +115,18 @@ pub const DEFAULT_DAY_ASSET: Uuid = Uuid::from_bytes([
     0x56, 0x46, 0xd3, 0x9e, 0xd3, 0xd7, 0x6a, 0xff, 0xed, 0x71, 0x30, 0xfc, 0x87, 0xd6, 0x4a, 0x92,
 ]);
 
-/// `m_defaultSkyAssetUUID` (67). Read at 850 by `MakeLightShareData`, which
-/// is Q5.80d/e's; ported here because the field inventory (64-69) is this
-/// part's and the constant belongs beside the day asset it stands with.
+/// `m_defaultSkyAssetUUID` (67). Read at 850 by `GetDefaultAsset` (846-855),
+/// whose caller is `InventoryAccessModule.cs` 232; the light-share block
+/// 809-915 that owns both is Q5.80d's. Ported here because the field
+/// inventory (64-69) is this part's and the constant belongs beside the day
+/// asset it stands with; the oracle's head carries the pin's value read
+/// through reflection, and the replay compares this transcription against it.
 pub const DEFAULT_SKY_ASSET: Uuid = Uuid::from_bytes([
     0x3a, 0xe2, 0x39, 0x78, 0xac, 0x82, 0xbc, 0xf3, 0xa9, 0xcb, 0xba, 0x6e, 0x52, 0xdc, 0xb9, 0xad,
 ]);
 
-/// `m_defaultWaterAssetUUID` (69). Read at 851, the same later owner.
+/// `m_defaultWaterAssetUUID` (69). Read at 851 by the same `GetDefaultAsset`,
+/// and pinned the same way.
 pub const DEFAULT_WATER_ASSET: Uuid = Uuid::from_bytes([
     0x59, 0xd1, 0xa8, 0x51, 0x47, 0xe7, 0x0e, 0x5f, 0x1e, 0xd7, 0x6b, 0x71, 0x51, 0x54, 0xf4, 0x1a,
 ]);
@@ -1505,7 +1509,7 @@ mod tests {
 /// so their cases assert the recording the port's gate comments cite.
 #[cfg(test)]
 mod pin_replay {
-    use crate::EnvironmentModule;
+    use crate::{DEFAULT_DAY_ASSET, DEFAULT_SKY_ASSET, DEFAULT_WATER_ASSET, EnvironmentModule};
     use crate::environment::{load_region_environment, store_region_environment};
     use crate::objects::ObjectStoreKind;
     use crate::parcels::open_stored_parcels_at;
@@ -1950,6 +1954,24 @@ mod pin_replay {
         let fixture: Value = serde_json::from_str(FIXTURE).expect("the fixture parses");
         let region = Uuid::parse_str(fixture["region_id"].as_str().unwrap()).unwrap();
         let other_region = Uuid::parse_str(fixture["other_region_id"].as_str().unwrap()).unwrap();
+        // The head's three default-asset ids are the pin's own statics
+        // (64-69), read through the oracle's reflection: the port's
+        // transcriptions must be the pin's bytes, not a hand copy of them.
+        assert_eq!(
+            DEFAULT_DAY_ASSET,
+            Uuid::parse_str(fixture["day_asset_id"].as_str().unwrap()).unwrap(),
+            "the head's day asset id is the pin's"
+        );
+        assert_eq!(
+            DEFAULT_SKY_ASSET,
+            Uuid::parse_str(fixture["sky_asset_id"].as_str().unwrap()).unwrap(),
+            "the head's sky asset id is the pin's"
+        );
+        assert_eq!(
+            DEFAULT_WATER_ASSET,
+            Uuid::parse_str(fixture["water_asset_id"].as_str().unwrap()).unwrap(),
+            "the head's water asset id is the pin's"
+        );
         let region_text = region.as_hyphenated().to_string();
         for case in fixture["cases"].as_array().unwrap() {
             let spec = &case["spec"];
