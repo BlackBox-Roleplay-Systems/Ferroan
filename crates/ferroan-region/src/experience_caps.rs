@@ -104,9 +104,14 @@
 //! pin's module caches at connect.
 //!
 //! Every reply is the pinned handler's bytes, built by the same `string.Format`
-//! pieces and compared against `fixtures/experience/caps.json`, recorded by
-//! `cargo xtask experience caps-generate` from the pinned handlers over the
-//! pinned service.
+//! pieces the pin's handler uses. The byte-exact comparison is outstanding:
+//! neither `fixtures/experience/caps.json` nor the `cargo xtask experience
+//! caps-*` commands that would record and check it exist yet, and the recipe
+//! for building them is in `docs/found/Q643.md`. Until then the handlers rest
+//! on a line-by-line transcription of the pin and on the tests at the foot of
+//! this file, which cover the deterministic core — the gate, the grant, the
+//! query parsing, the union, the escaping, the map's format and the bounds —
+//! and not a whole reply against a recording.
 
 use std::sync::Arc;
 
@@ -186,8 +191,7 @@ const MAX_QUERY_FIELDS: usize = 4096;
 /// read handlers return their bytes from `ProcessRequest` and touch neither
 /// `StatusCode` nor `ContentType`, so the reply carries the layer's default —
 /// `OSHttpServer/HttpResponse.cs` `DefaultContentType`, the value
-/// `crates/ferroan-region/src/object_media.rs` reads from the same assembly and
-/// `fixtures/experience/caps.json` records per row.
+/// `crates/ferroan-region/src/object_media.rs` reads from the same assembly.
 const CONTENT_TYPE: &str = "text/html;charset=UTF-8";
 
 /// `ExperienceModule.Initialise` 47–61: on when the `[Experience]` section
@@ -343,6 +347,12 @@ impl ExperienceCaps {
         bit: u64,
     ) -> Result<Vec<Uuid>, ExperienceClientError> {
         let owned = self.experience.get_agent_experiences(agent).await?;
+        // As in `is_experience_of`: the pin reads `presence.ControllingClient`'s
+        // connect-time power cache (535 for the admin join, 563 for the
+        // creator), which cannot fail, and a groups-service failure here
+        // degrades to the empty group list the pin answers for an agent it
+        // holds no powers for. Deviation 8 in `docs/found/Q643.md` records the
+        // difference.
         let powers = self.groups.memberships(agent).await.unwrap_or_default();
         let groups: Vec<Uuid> = powers
             .iter()
@@ -401,15 +411,19 @@ impl ExperienceCaps {
     /// `ExperienceAdmin` on the experience's group; false for an unresolved
     /// experience, the zero agent, or neither.
     async fn is_experience_admin(&self, exchange: &CapExchange) -> CapAnswer {
-        let status = self.is_experience_of(exchange, EXPERIENCE_ADMIN).await;
-        status_answer(IS_EXPERIENCE_ADMIN, status)
+        match self.is_experience_of(exchange, EXPERIENCE_ADMIN).await {
+            Ok(status) => status_answer(IS_EXPERIENCE_ADMIN, status),
+            Err(error) => error,
+        }
     }
 
     /// `IsExperienceContributorGetHandler` 1154–1170 over
     /// `IsExperienceContributor` 606–630: the same on `ExperienceCreator`.
     async fn is_experience_contributor(&self, exchange: &CapExchange) -> CapAnswer {
-        let status = self.is_experience_of(exchange, EXPERIENCE_CREATOR).await;
-        status_answer(IS_EXPERIENCE_CONTRIBUTOR, status)
+        match self.is_experience_of(exchange, EXPERIENCE_CREATOR).await {
+            Ok(status) => status_answer(IS_EXPERIENCE_CONTRIBUTOR, status),
+            Err(error) => error,
+        }
     }
 
     /// `IsExperienceAdmin` 580–604 and `IsExperienceContributor` 606–630, which
@@ -419,41 +433,52 @@ impl ExperienceCaps {
     /// `GetExperienceInfo(id, fetch: true)` (582, 608), an unresolved experience
     /// or the zero agent answering false, the owner answering true, and a
     /// non-zero group answering true only when the agent holds `bit` on it.
-    async fn is_experience_of(&self, exchange: &CapExchange, bit: u64) -> bool {
+    ///
+    /// Neither the handler (1190–1204, 1154–1170) nor the module method
+    /// catches, so a service throw reaches the pin's HTTP layer and answers its
+    /// 500. A read failure here answers the same through [`service_error`], and
+    /// a disabled connector the 404 a request to an unregistered cap path
+    /// takes — the pin registers nothing at all without one
+    /// ([`enabled`](crate::experience_caps::enabled) and deviation 1 in
+    /// `docs/found/Q643.md`). Answering `false` instead would have turned a
+    /// service failure into a 200 that says the agent is not an admin.
+    async fn is_experience_of(&self, exchange: &CapExchange, bit: u64) -> Result<bool, CapAnswer> {
         let agent = exchange.agent_id;
-        let query = match parse_query(&exchange.query) {
-            Ok(query) => query,
-            Err(_) => return false,
-        };
+        let query = parse_query(&exchange.query)?;
         let Some(raw) = query.get("experience_id") else {
-            return false;
+            return Ok(false);
         };
         let Some(experience_id) = omv_try_parse_id(&raw) else {
-            return false;
+            return Ok(false);
         };
         let infos = match self.experience.get_experience_infos(&[experience_id]).await {
             Ok(infos) => infos,
-            // A read failure here is the pin's service throw reaching the
-            // handler; `IsExperience*` does not catch, so the request fails.
-            Err(_) => return false,
+            Err(error) => return Err(service_error(&error)),
         };
         // `GetExperienceInfo(id, true)` answers the one info or null (452–458).
         let Some(info) = (infos.len() == 1).then(|| infos[0].clone()) else {
-            return false;
+            return Ok(false);
         };
         if agent == Uuid::nil() {
-            return false;
+            return Ok(false);
         }
         if info.owner_id == agent {
-            return true;
+            return Ok(true);
         }
         if info.group_id == Uuid::nil() {
-            return false;
+            return Ok(false);
         }
+        // The pin reads `presence.ControllingClient.GetGroupPowers(group_id)`
+        // (595, and 621 for the contributor), a connect-time client cache that
+        // cannot fail, and answers false for an agent its cache holds no
+        // powers for. Ferroan holds no such cache and reads the groups service,
+        // so a failure here degrades to the false the pin answers for an agent
+        // with no groups; the deviation is deviation 8 in
+        // `docs/found/Q643.md`.
         let powers = self.groups.memberships(agent).await.unwrap_or_default();
-        powers
+        Ok(powers
             .get(&info.group_id)
-            .is_some_and(|value| value & bit != 0)
+            .is_some_and(|value| value & bit != 0))
     }
 
     /// `RegionExperiencesGetHandler` 1228–1283: the estate's allowed, blocked

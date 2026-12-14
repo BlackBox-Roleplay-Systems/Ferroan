@@ -165,6 +165,63 @@ mod tests {
         assert!(!grants.contains("GetTexture"));
     }
 
+    /// `ExperienceModule.RegisterCaps` fires on the region's own
+    /// `OnRegisterCaps` event, so the ten read names are granted without the
+    /// `[ClientStack.LindenCaps]` section and are absent whenever
+    /// `Initialise`'s string compare reads off. This is the wiring test for the
+    /// grant call in [`cap_grants`]: dropping that call, or moving it below the
+    /// section check, fails here rather than passing every other test.
+    #[test]
+    fn the_experience_read_caps_need_their_own_section_alone() {
+        const READ: [&str; 10] = [
+            "GetExperiences",
+            "GetAdminExperiences",
+            "GetCreatorExperiences",
+            "GetExperienceInfo",
+            "IsExperienceAdmin",
+            "IsExperienceContributor",
+            "RegionExperiences",
+            "GroupExperiences",
+            "FindExperienceByName",
+            "ExperienceQuery",
+        ];
+        // The write half is P5.51c (Q669) and the preferences GET with the
+        // permission cache is P5.52 (Q644); this row grants neither.
+        const LATER: [&str; 4] = [
+            "AgentExperiences",
+            "UpdateExperience",
+            "GetMetadata",
+            "ExperiencePreferences",
+        ];
+        for text in [
+            "[Startup]\n[Experience]\nEnabled = true\n",
+            "[Startup]\n[ClientStack.LindenCaps]\n[Experience]\nEnabled = true\n",
+        ] {
+            let granted = grants(text);
+            for name in READ {
+                assert!(granted.contains(name), "{name} missing from {text:?}");
+            }
+            for name in LATER {
+                assert!(!granted.contains(name), "{name} is not this row's");
+            }
+        }
+        // Every shape the pin's `GetString` compare reads off, including the
+        // value a quoted config entry carries with its inner spaces.
+        for text in [
+            "[Startup]\n",
+            "[Experience]\n",
+            "[Experience]\nEnabled = false\n",
+            "[Experience]\nEnabled = True\n",
+            "[Experience]\nEnabled = 1\n",
+            "[Experience]\nEnabled = \" true \"\n",
+        ] {
+            let granted = grants(text);
+            for name in READ.iter().chain(LATER.iter()) {
+                assert!(!granted.contains(name), "{name} granted by {text:?}");
+            }
+        }
+    }
+
     #[test]
     fn shipped_defaults_are_local_handlers() {
         let text = "\
