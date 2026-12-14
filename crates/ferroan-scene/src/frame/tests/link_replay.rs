@@ -758,10 +758,10 @@ fn the_linkset_section_matches_the_p4_19e_recording() {
         let state = thread
             .session_state(held)
             .unwrap()
-            .unwrap_or_else(|| panic!("the {tag} session is not held before the post"));
+            .unwrap_or_else(|| panic!("the {tag} session is not held before the drain"));
         assert!(
             state.queue.is_empty(),
-            "the {tag} script holds {:?} before the post",
+            "the {tag} script holds {:?} before the drain",
             state.queue
         );
     }
