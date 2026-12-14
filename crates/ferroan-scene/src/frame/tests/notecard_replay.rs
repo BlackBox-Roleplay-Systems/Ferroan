@@ -16,9 +16,9 @@
 //! (the call answers the query as its canonical text and the event carries
 //! it compact — the script's own `query_id == gQuery` compare is the proof),
 //! the fan-out to every script of the asker's prim, the miss and fetch-
-//! failure shouts, the fetch queue's closed-queue shape, and the pauses the
-//! pin's sleep helpers leave (the SL hundred, the halcyon twenty-five and
-//! the cached one). The fetch itself — the HTTP the region's notecard worker
+//! failure shouts, the fetch queue's closed-queue and full-queue shapes, and
+//! the pauses the pin's sleep helpers leave (the SL hundred, the halcyon
+//! twenty-five and the cached one). The fetch itself — the HTTP the region's notecard worker
 //! runs — is `crates/ferroan-region/src/notecard_drive.rs`'s, tested there
 //! against a stub asset service; this side hands the worker's answer in.
 //!
@@ -1284,6 +1284,176 @@ fn a_closed_queue_answers_the_fetch_failure_shape() {
     assert!(
         !run.says.iter().any(|(_, s)| s.starts_with("line:")),
         "the refused read answered an event: {:?}",
+        run.says
+    );
+    run.assert_quiet();
+}
+
+/// The queue-filler script items' base: sixteen more script rows beside the
+/// part's own `main`, the seventeen reads of the full-queue test below.
+const NC_ITEM_QUEUE_BASE: u128 = 0x375_0060;
+
+/// The queue bound's refusal path — the third review round's finding: the
+/// slot take returning `None` reports `region.notecard-fetch-jobs` and
+/// answers the read the fetch-failure shape, and no test exercised it.
+/// Seventeen cache-missed reads on one prim with the inbox held: the first
+/// sixteen take the frame's sixteen slots and queue their jobs, and the
+/// seventeenth's take finds every slot held, reports the bound once — the
+/// observed count the queue would hold had the refused read been admitted,
+/// `docs/LIMITS.md`'s row — and answers it the fetch-failure shape the
+/// closed queue's is: the query key the call drew, the fetch's pause and
+/// the miss shout, the script live and the event never coming. The sixteen
+/// admitted reads' own observables do not move: their keys, their pauses
+/// and no shouts.
+#[test]
+fn a_full_queue_refuses_the_seventeenth_read_and_reports_the_bound() {
+    // The bound's readout, counted the way the over-cap test counts the
+    // post cap's. The slot take is the one raiser reachable here: the
+    // queue-full arm behind it is the reservation's fallback (the frame is
+    // the channel's one sender and the counter never trails the queue), the
+    // closed arm reports nothing, and no other test of this binary fills
+    // the queue — so the delta is this test's alone.
+    let readouts = |metrics: &str| -> u64 {
+        metrics
+            .lines()
+            .find(|l| {
+                l.starts_with(
+                    "ferroan_limit_hits_total{limit=\"region.notecard-fetch-jobs\",action=\"refuse\"}",
+                )
+            })
+            .and_then(|l| l.rsplit(' ').next())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    };
+    let before = readouts(&ferroan_diag::metrics());
+    let mut part = notecard_part();
+    for i in 1..=16u32 {
+        part.items.push(script_row(
+            NC_ITEM_QUEUE_BASE + u128::from(i),
+            &format!("q{i:02}"),
+        ));
+    }
+    let frame = notecard_frame(notecard_config(""), vec![part]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
+    // The inbox is taken and held for the whole test: no notecard worker
+    // drains it, so the sixteen jobs stay queued and their slots stay
+    // taken — the seventeenth read's take finds the queue full.
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    // The seventeen reads, in order, each one cache-missed line read
+    // through the real region-start path. Every one answers the fetch's
+    // pause: the admitted reads' delayed value and the refused read's
+    // fetch-failure shape carry the same hundred.
+    for n in 0..17u32 {
+        let item = if n == 0 {
+            NC_ITEM_MAIN
+        } else {
+            NC_ITEM_QUEUE_BASE + u128::from(n)
+        };
+        let outcome = run.start(
+            &frame,
+            script_item(item, Uuid::from_u128(NC_ROOT_UUID)),
+            SCRIPT_LINE,
+            tx.clone(),
+        );
+        let RegionScriptOutcome::Started { sleep, .. } = &outcome else {
+            panic!("read {} did not start: {outcome:?}", n + 1);
+        };
+        assert!(
+            (*sleep - 0.1).abs() < 1e-6,
+            "read {} did not leave the fetch's pause: {sleep}",
+            n + 1
+        );
+    }
+    run.drain();
+    // One shout, the refused read's: the fetch-failure text, and no
+    // admitted read shouted — theirs answers its key quietly.
+    assert_eq!(
+        run.says_on(DEBUG_CHANNEL),
+        vec![shout_of("card").as_str()],
+        "the refused read's shout is not the fetch-failure text, or an admitted read shouted too"
+    );
+    // The readout: the refusal rides the frame's request loop like the
+    // over-cap one, so wait for it, let it settle and count it — exactly
+    // one, the seventeenth read's.
+    let deadline = Instant::now() + NC_WAIT;
+    loop {
+        if readouts(&ferroan_diag::metrics()).saturating_sub(before) >= 1 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the full queue never reported the bound"
+        );
+        std::thread::sleep(NC_TICK);
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        readouts(&ferroan_diag::metrics()).saturating_sub(before),
+        1,
+        "the full queue did not report exactly once"
+    );
+    // The queue holds the sixteen admitted reads' jobs and nothing more:
+    // the seventeenth queued nothing, its slot never coming.
+    let card_asset = Uuid::from_u128(NC_ASSET_CARD);
+    let mut queued = 0u32;
+    while let Ok(job) = inbox.try_recv() {
+        assert_eq!(
+            job.read,
+            NotecardRead::Line(0),
+            "queued job {queued} is not the line read"
+        );
+        assert_eq!(
+            job.asset, card_asset,
+            "queued job {queued} is not the card's fetch"
+        );
+        assert_eq!(
+            job.name, "card",
+            "queued job {queued} is not the card's name"
+        );
+        queued += 1;
+    }
+    assert_eq!(
+        queued, 16,
+        "the full queue holds neither every admitted read's job nor only those"
+    );
+    // All seventeen handlers wake together and say their keys — the
+    // refused read's among them, the call answered its query — and no
+    // event comes: the inbox is held and the refused read queued nothing.
+    run.step_to(T0 + 100);
+    let wake_deadline = Instant::now() + NC_WAIT;
+    loop {
+        run.drain();
+        let asked = run
+            .says_on(0)
+            .iter()
+            .filter(|s| s.starts_with("asked "))
+            .count();
+        if asked >= 17 {
+            break;
+        }
+        assert!(
+            Instant::now() < wake_deadline,
+            "the wakes never brought every handler's key say: {asked} of 17"
+        );
+        run.pump();
+        std::thread::sleep(NC_TICK);
+    }
+    run.drain();
+    let asked = run
+        .says_on(0)
+        .iter()
+        .filter(|s| s.starts_with("asked "))
+        .count();
+    assert_eq!(
+        asked, 17,
+        "the seventeen reads did not each answer their query key"
+    );
+    assert!(
+        !run.says
+            .iter()
+            .any(|(_, s)| s == "asked-false" || s.starts_with("line:") || s == "wrong-key"),
+        "a read answered NULL_KEY or an event reached a script: {:?}",
         run.says
     );
     run.assert_quiet();
