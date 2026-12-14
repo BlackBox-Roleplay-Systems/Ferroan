@@ -440,6 +440,15 @@ const OBJECT_SAY_BYTES: usize = 1024;
 const OBJECT_SAY_FIELD: usize = 1024;
 /// `osUTF8Getbytes` destination for the sender name, terminator included.
 const OBJECT_SAY_NAME: usize = 255;
+// The listen text bounds tie to this cut and cannot drift from it: a filter
+// longer than the cut can never match the cut text a listener hears, and no
+// delivered line longer than the cut arrives on the wired path, which is the
+// grounding both `script.listen-filter-bytes` and `script.listen-text-bytes`
+// state in docs/LIMITS.md (Phlox `CapChatBytes`, `LSLSystemAPI.cs`
+// 1532–1581). If either constant in ferroan-scripting drifts from this one
+// the build fails here.
+const _: () = assert!(OBJECT_SAY_BYTES == ferroan_scripting::LISTEN_FILTER_BYTES);
+const _: () = assert!(OBJECT_SAY_BYTES == ferroan_scripting::LISTEN_TEXT_BYTES);
 /// `ChatSourceType.Object`.
 const SOURCE_OBJECT: u8 = 2;
 /// `ChatTypeEnum.Say`.
