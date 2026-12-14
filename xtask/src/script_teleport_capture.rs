@@ -51,6 +51,13 @@ const LOCATION_ID: u32 = 2;
 /// and the Q18a landing. The default neighbour terrain peaks at 25 m, below
 /// the 30 m request, so the pin's ground clamp never moves the leg target.
 const HOME_LANDING: [f32; 3] = [128.0, 128.0, 30.0];
+/// The neighbour's default island ground under the seeded home: 25 m, the
+/// terrain the fixture README calls the default island's peak, and the floor
+/// the measured loaded-host rest (27.1) sits 2.1 m above with the child's
+/// capsule.
+const NEIGHBOUR_GROUND: f32 = 25.0;
+/// The slack under that ground the leg-1 arrival allows for sample jitter.
+const GROUND_SLACK: f32 = 0.1;
 /// The login spawn's landing: the committed home store's ground snap at
 /// (128, 128), measured off the capture as the f32 `0x41CFAE15`
 /// (25.960000991821289), the same value `grid_capture`'s login-set-position
@@ -349,24 +356,28 @@ fn assert_legs(
         .first()
         .ok_or("neighbour capture has no AgentMovementComplete")?;
     // The C# region samples `AbsolutePosition` after `MakeRootAgent` added
-    // the physics actor, so the arriving avatar falls under ubODE's gravity
+    // the physics actor, so the arriving child falls under ubODE's gravity
     // for the wall time of the two synchronous Robust calls in between —
-    // `CSHARP_LANDING_FALL` in the sibling capture module, the tolerance
-    // Q18a's neighbour compare uses. X and Y are exact; Z may fall that far
-    // and never rises. The row seeds the neighbour's landing floor
-    // (`neighbour_terrain`, as the neighbour scenario does), which keeps the
-    // capsule resting within centimetres of the landing whatever the host's
-    // speed.
+    // the window `CSHARP_LANDING_FALL` documents for Q18a. Measured: 30 on
+    // the fast sample (the fixture and the first Ferroan run), 27.1 on the
+    // loaded host (about 0.77 s of fall to the capsule's rest on the 25 m
+    // island ground). Z never rises: 2.9 m of air under the capsule rules
+    // out ground contact. The row deliberately does not seed the
+    // neighbour's landing floor the way Q18a's does: that floor (28.9) is
+    // tuned for the 1.9 m viewer avatar's capsule half height (1.05), while
+    // the child's capsule rests at ground + 2.1 — measured 27.1 on the
+    // unseeded island and 31.0 when the seeded floor pushed it up — so the
+    // seed would move the arrival above the landing.
     if away.position[0] != HOME_LANDING[0]
         || away.position[1] != HOME_LANDING[1]
         || away.position[2] > HOME_LANDING[2]
-        || away.position[2] <= HOME_LANDING[2] - super::CSHARP_LANDING_FALL
+        || away.position[2] < NEIGHBOUR_GROUND - GROUND_SLACK
     {
         return Err(format!(
-            "the home leg landed in the neighbour at {}, expected {} with at most {} m of fall",
+            "the home leg landed in the neighbour at {}, expected {} in X and Y, never above the landing and never below the {} m island ground",
             fmt_position(away.position),
             fmt_position(HOME_LANDING),
-            super::CSHARP_LANDING_FALL
+            NEIGHBOUR_GROUND
         ));
     }
     check_channel(&away.channel, true, "the neighbour arrival")?;
@@ -760,8 +771,70 @@ mod tests {
         assert!(error.contains("spawn arrival"), "{error}");
     }
 
+    /// A synthetic RESENT redelivery: the same message with the RESENT
+    /// packet flag set, as the circuit writes it for a datagram the viewer
+    /// has not acked yet.
+    fn datagram_resent<M: Msg>(msg: &M) -> Record {
+        let mut body = Writer::new();
+        M::ID.encode(&mut body.buf);
+        msg.encode_body(&mut body);
+        let mut bytes = Vec::new();
+        build_raw(&body.buf, false, 0, true, true, &[], &mut bytes);
+        Record {
+            kind: Kind::UdpOut,
+            time_ms: 0,
+            bytes,
+        }
+    }
+
     #[test]
-    fn the_neighbour_arrival_takes_the_documented_fall() {
+    fn redelivered_starts_do_not_change_the_leg_shape() {
+        let owner = Uuid::from_u128(7);
+        let session = Uuid::from_u128(8);
+        let (home, _) = csharp_run(owner, session);
+        let mut neighbour = vec![
+            handshake(),
+            arrival(owner, session, HOME_LANDING, csharp_channel()),
+            start(VIA_LOCATION),
+            local(owner),
+            start(DISABLE_CANCEL),
+            start(VIA_LOCATION),
+        ];
+        // The circuit redelivered the unacked cross pair while the bot was
+        // in transit; the leg's shape counts each packet once.
+        let mut prestart = TeleportStart::default();
+        prestart.info.teleport_flags = DISABLE_CANCEL;
+        neighbour.push(datagram_resent(&prestart));
+        let mut request = TeleportStart::default();
+        request.info.teleport_flags = VIA_LOCATION;
+        neighbour.push(datagram_resent(&request));
+        let summary = assert_legs(&home, &neighbour, &Expect::live(owner, true)).unwrap();
+        assert!(summary.contains("within pair"), "{summary}");
+    }
+
+    #[test]
+    fn a_body_the_pins_encoder_would_not_write_fails_the_verify() {
+        let mut msg = TeleportStart::default();
+        msg.info.teleport_flags = VIA_LOCATION;
+        let mut body = Writer::new();
+        TeleportStart::ID.encode(&mut body.buf);
+        msg.encode_body(&mut body);
+        // A trailing byte the pin's encoder never writes: the decode reads
+        // the flags and the re-encode comes up one byte short.
+        body.buf.push(0);
+        let mut bytes = Vec::new();
+        build_raw(&body.buf, false, 0, true, false, &[], &mut bytes);
+        let record = Record {
+            kind: Kind::UdpOut,
+            time_ms: 0,
+            bytes,
+        };
+        let error = verify("home capture", &[record]).unwrap_err();
+        assert!(error.contains("does not re-encode"), "{error}");
+    }
+
+    #[test]
+    fn the_neighbour_arrival_stays_between_the_ground_and_the_landing() {
         let owner = Uuid::from_u128(7);
         let session = Uuid::from_u128(8);
         let (home, _) = csharp_run(owner, session);
@@ -775,22 +848,28 @@ mod tests {
                 start(VIA_LOCATION),
             ]
         };
-        // Half a metre of fall stays inside CSHARP_LANDING_FALL...
-        assert_legs(
-            &home,
-            &neighbour_at([128.0, 128.0, 29.5]),
-            &Expect::live(owner, true),
-        )
-        .unwrap();
-        // ...a metre and a half fails, and so does a moved X.
-        let error =
-            assert_legs(&home, &neighbour_at([128.0, 128.0, 28.5]), &Expect::live(owner, true))
-                .unwrap_err();
-        assert!(error.contains("m of fall"), "{error}");
-        let error =
-            assert_legs(&home, &neighbour_at([129.0, 128.0, 30.0]), &Expect::live(owner, true))
-                .unwrap_err();
-        assert!(error.contains("m of fall"), "{error}");
+        // The landing itself, half a metre of fall, and the loaded host's
+        // measured 27.1 rest all pass...
+        for z in [30.0, 29.5, 27.1] {
+            assert_legs(
+                &home,
+                &neighbour_at([128.0, 128.0, z]),
+                &Expect::live(owner, true),
+            )
+            .unwrap();
+        }
+        // ...a rise above the landing, a rest below the island ground and a
+        // moved X all fail.
+        for position in [
+            [128.0, 128.0, 30.5],
+            [128.0, 128.0, 24.8],
+            [129.0, 128.0, 30.0],
+        ] {
+            let error =
+                assert_legs(&home, &neighbour_at(position), &Expect::live(owner, true))
+                    .unwrap_err();
+            assert!(error.contains("island ground"), "{error}");
+        }
     }
 
     #[test]
