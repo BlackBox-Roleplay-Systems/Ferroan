@@ -1920,11 +1920,15 @@ mod tests {
     /// `experience_kv` has no foreign key to `experiences`
     /// (`Experience.migrations` 33–38), so no info row is written and none is
     /// left behind, and the keys the run creates are deleted at the end. The
-    /// size assertion is the byte one and not the character one: `été` is three
-    /// characters and five UTF-8 bytes, so a store that counted characters
-    /// would answer 8 where the pin's `SUM(LENGTH(key) + LENGTH(value))`
-    /// answers 10. Skips, saying so, when `FERROAN_EXPERIENCE_ADO_MYSQL` is
-    /// unset.
+    /// size assertion is the byte one and not the character one: the value the
+    /// store holds at that point is `très`, four characters and five UTF-8
+    /// bytes, so a store that counted characters would answer 9 where the pin's
+    /// `SUM(LENGTH(key) + LENGTH(value))` answers 10. Both checked updates are
+    /// load-bearing and in that order — the stale original answers `mismatch`
+    /// whichever way the arm treats `original`, so it is the second one, which
+    /// passes the stored value back and answers `success`, that pins the
+    /// argument reaching the service at all. Skips, saying so, when
+    /// `FERROAN_EXPERIENCE_ADO_MYSQL` is unset.
     #[tokio::test]
     async fn the_local_connector_key_value_round_trips_over_mysql() {
         let Ok(ado) = std::env::var("FERROAN_EXPERIENCE_ADO_MYSQL") else {
