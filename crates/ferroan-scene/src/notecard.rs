@@ -381,7 +381,7 @@ mod tests {
         assert_eq!(cut.len() % 3, 0);
         // The last character is whole: the run ends on the character's
         // third byte, not a lead byte or a continuation.
-        assert!(cut.ends_with(&"日".as_bytes().to_vec()));
+        assert!(cut.ends_with("日".as_bytes()));
         let data = notecard_asset_data(body.as_bytes());
         assert!(String::from_utf8_lossy(&data).contains("Text length 65535\n"));
     }
@@ -525,7 +525,7 @@ mod tests {
     fn a_nested_list_prints_the_pin_s_bracket_form() {
         // LSLList.ToString: brackets, members comma-joined, the members'
         // own ToString (LSLList.cs 212-225).
-        let items = vec![ListValue::List(vec![
+        let items = [ListValue::List(vec![
             ListValue::Text(b"a".to_vec()),
             ListValue::Int(2),
             ListValue::Float(2.5),
@@ -537,7 +537,7 @@ mod tests {
     fn a_nested_non_finite_float_prints_the_net_spelling() {
         // .NET's float ToString writes Infinity/NaN where Rust's Display
         // writes inf; the nested member follows .NET.
-        let items = vec![ListValue::List(vec![
+        let items = [ListValue::List(vec![
             ListValue::Float(f32::INFINITY),
             ListValue::Float(f32::NEG_INFINITY),
             ListValue::Float(f32::NAN),
