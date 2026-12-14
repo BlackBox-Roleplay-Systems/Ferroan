@@ -2827,7 +2827,10 @@ void register_intconv(lua_State *L, const char *table) {
 // body and not register_ossl's placeholder. `SubStringIndex` is the same
 // arity-dispatch entry the `ll` table carries. Q345's other two `iw*` names,
 // `iwClampInt` and `iwClampFloat`, are arithmetic bodies with no marker, so
-// `register_numeric` carries their two keys.
+// `register_numeric` carries their two keys. Q375's four notecard readers
+// carry their full names in the generated `register_scene(L, "iw")` — which
+// runs after this function, the table it fills being the one made here — and
+// bind their cut names in the block below.
 void register_iw(lua_State *L) {
     lua_getglobal(L, "iw");
     if (!lua_istable(L, -1)) {
@@ -2852,6 +2855,16 @@ void register_iw(lua_State *L) {
     pure_set(L, "iwFormatTime", ll_format_time);
     pure_set(L, "VerifyType", iw_verify_type);
     pure_set(L, "iwVerifyType", iw_verify_type);
+    // Q375's notecard readers' cut names, the scene counterparts of the pure
+    // entries above: the frame's scene handlers answer them (D39), and the
+    // generated `register_scene(L, "iw")` — which the populate sites call
+    // after this function — carries their full names. The trampolines are in
+    // the generated include above, so both keys bind here the way the table's
+    // other entries do.
+    scene_set(L, "GetNotecardSegment", iw_get_notecard_segment);
+    scene_set(L, "GetLinkNumberOfNotecardLines", iw_get_link_number_of_notecard_lines);
+    scene_set(L, "GetLinkNotecardLine", iw_get_link_notecard_line);
+    scene_set(L, "GetLinkNotecardSegment", iw_get_link_notecard_segment);
     lua_setglobal(L, "iw");
 }
 
@@ -6863,6 +6876,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ll");
     register_scene(L, "ll");
     register_iw(L);
+    register_scene(L, "iw");
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_numeric(environment, L);
@@ -8319,6 +8333,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ll");
     register_scene(L, "ll");
     register_iw(L);
+    register_scene(L, "iw");
     register_start_timer(L, "ll");
     register_start_timer(L, "llcompat");
     populate_intconv(environment, L);
@@ -11702,6 +11717,7 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ll");
     register_scene(L, "ll");
     register_iw(L);
+    register_scene(L, "iw");
     populate_json(L);
     register_formatstrings(L);
     register_ossl(L);
