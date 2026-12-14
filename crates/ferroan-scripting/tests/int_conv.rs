@@ -468,6 +468,20 @@ fn a_region_start_sees_the_phlox_int_values() {
 /// (RunState Killed, GeneralEnable off, off the run queue — the recording
 /// asserts all three at the pin) and Ferroan's counterpart is the item no
 /// longer held.
+///
+/// Which drive meets the kill is the host's, not the recording's. The
+/// drive's slices run under the engine's timed window (`kRegionStartQuanta`
+/// in executor.cpp), and a loaded host can stall the script thread inside
+/// one: the engine charges the window's wall time to the script and, at a
+/// safepoint past the window, breaks the handler — an overrun past three
+/// times the quanta adds a punishment sleep on top (`Script.cpp`
+/// `tryYield`, `calculate_slowness_punishment`). A start the stall parks answers `Ok`
+/// with the handler's says and the punishment sleep instead of the kill;
+/// the scheduler then serves the sleep and drives the session again, and
+/// the resume drive meets the kill with the notes below. The sibling test
+/// drives that shape deliberately with a sleep in the script; this one
+/// takes it wherever the host puts it. Both answers carry the recording's
+/// facts, and the notes arrive in the pin's order either way.
 #[test]
 fn the_modulus_zero_kill_matches_the_phlox_recording() {
     let recording = kill_recording();
@@ -503,7 +517,28 @@ fn the_modulus_zero_kill_matches_the_phlox_recording() {
             message, recording.terminated,
             "the start's answer is not the pin's termination reason"
         ),
-        Ok(start) => panic!("the killed start returned: {start:?}"),
+        Ok(start) => {
+            // The drive was stalled inside its window and parked the start
+            // on the engine's punishment sleep: the handler ran as far as
+            // the stall, the kill waits for the resume drive, and the notes
+            // below arrive from it. The record is the parked shape — the
+            // say before the stall, the handler not run to completion, the
+            // start not finished; a start that finished here would be a
+            // kill the recording does not have.
+            assert!(!start.finished, "the start finished; the recorded kill did not stop it");
+            assert!(
+                !start.ran_state_entry,
+                "the preempted handler did not run to completion"
+            );
+            assert_eq!(
+                start.says,
+                vec![HostSay {
+                    channel: recording.says[0].0,
+                    message: recording.says[0].1.clone(),
+                }],
+                "the parked drive's say"
+            );
+        }
         Err(other) => panic!("the killed start refused: {other}"),
     }
     match rx.recv_timeout(WAIT) {
