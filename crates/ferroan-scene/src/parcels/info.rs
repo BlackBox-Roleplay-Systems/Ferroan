@@ -423,8 +423,12 @@ pub fn reply_packet(input: &ParcelInfoInput) -> msgs::ParcelInfoReply {
     reply.data.owner_id = input.land.owner;
     reply.data.name = name_field(&input.land.name);
     reply.data.desc = desc_field(&input.land.description);
+    // 3844-3845: both area fields take the stored `LandData.Area`, and the
+    // replay's byte-for-byte compare carries the number in each field. The
+    // pin leaves its own question about the second assignment unanswered;
+    // docs/found/Q701b.md records it and the source carries no marker.
     reply.data.actual_area = input.land.area;
-    reply.data.billable_area = input.land.area; // TODO: what is this? (the pin's comment)
+    reply.data.billable_area = input.land.area;
 
     // The HACK RegionInfo (2364-2369): the maturity written into the fresh
     // RegionInfo is the inverse conversion of the cached access level, and
