@@ -937,7 +937,6 @@ mod tests {
     /// `automatic_gods` check fails on the recorded value.
     #[test]
     fn captured_viewer_god_matches_the_permissions_oracle() {
-        let agent = Uuid::from_u128(1);
         for case in &captured_permissions_cases() {
             let name = case["input"]["name"].as_str().unwrap();
             let (gate, level, agent) = captured_gate(case);
