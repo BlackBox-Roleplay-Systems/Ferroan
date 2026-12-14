@@ -10613,6 +10613,16 @@ impl Scene {
             inventory_transfer::GiveOutcome::FolderGiven(given) => {
                 self.deliver_folder_given(job, given);
             }
+            inventory_transfer::GiveOutcome::FolderHalted { alerts } => {
+                // 1512, 1578: the pin raised each refusal alert inside the
+                // folder walk, so the alerts it had sent were already sent
+                // when the throw came; the halted job still delivers them.
+                // The throw's skipping of 208-257 leaves the recipient with
+                // no packet and no message.
+                for text in alerts {
+                    self.send(&offer.sender, AvatarPacket::AgentAlert(text));
+                }
+            }
         }
     }
 
@@ -40184,6 +40194,100 @@ mod tests {
             message.message_block.binary_bucket,
             [vec![8u8], given_folder.as_bytes().to_vec()].concat(),
             "250-252: the folder's type byte back and the new folder's id"
+        );
+    }
+
+    /// Q626: a folder job the pin's throw stopped still delivers the per-item
+    /// refusal alerts it raised inside `GiveInventoryFolder` (1512, 1578) —
+    /// the pin had already sent them when the throw came — and nothing else:
+    /// the recipient's feed stays empty, because the throw skips the packets
+    /// (213) and the message (257). The expected texts are written here, not
+    /// read from the drive's constants, so a change there fails this.
+    #[test]
+    fn a_halted_folder_offer_delivers_its_alerts_and_nothing_else() {
+        use crate::inventory_transfer::{GiveOutcome, OfferPacket};
+
+        let sender = Uuid::from_u128(0x626_0001);
+        let recipient = Uuid::from_u128(0x626_0002);
+        let given_folder = Uuid::from_u128(0x626_0080);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(sender)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_sender_id, sender_feed, _) = attach(&frame, sender);
+        let (_recipient_id, recipient_feed, _) = attach(&frame, recipient);
+        login(&frame, sender, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, recipient, pose_at([130.0, 128.0, 25.0]));
+        // A login queues its own packets; both feeds start empty.
+        sender_feed.take_avatar_packets(64);
+        recipient_feed.take_avatar_packets(64);
+
+        // 178-188: the folder bucket, as the folder test above offers it.
+        let mut bucket = vec![0u8; 17];
+        bucket[0] = 8; // AssetType.Folder
+        bucket[1..].copy_from_slice(given_folder.as_bytes());
+        frame
+            .offer_item(
+                sender,
+                OfferPacket {
+                    recipient,
+                    from_name: "Giver Resident".into(),
+                    message: "here you go".into(),
+                    position: [120.0, 130.0, 25.0],
+                    from_group: false,
+                    bucket,
+                },
+            )
+            .unwrap();
+        let mut inbox = frame.give_inbox().unwrap();
+        let job = inbox
+            .try_recv()
+            .expect("the folder offer is queued as a folder job");
+
+        // The worker's answer for a give the pin's throw stopped: the alerts
+        // it had raised, and no folder, packet or message.
+        frame
+            .give_done(
+                job,
+                GiveOutcome::FolderHalted {
+                    alerts: vec![
+                        "Item doesn't have the Transfer permission.".into(),
+                        "Item not found: deadbeef-dead-beef-dead-beefdeadbeef.".into(),
+                    ],
+                },
+            )
+            .unwrap();
+
+        // Both alerts reach the sender, in the order the give raised them.
+        let mut seen: Vec<String> = Vec::new();
+        wait_for_give("the carried alerts", || {
+            for packet in sender_feed.take_avatar_packets(64) {
+                if let AvatarPacket::AgentAlert(text) = packet {
+                    seen.push(text);
+                }
+            }
+            (seen.len() >= 2).then(|| seen.clone())
+        });
+        assert_eq!(
+            seen,
+            [
+                "Item doesn't have the Transfer permission.",
+                "Item not found: deadbeef-dead-beef-dead-beefdeadbeef."
+            ],
+            "the halted job delivers every alert it raised, in order"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            recipient_feed.take_avatar_packets(64).is_empty(),
+            "the halted job sends the recipient no packet and no message"
         );
     }
 

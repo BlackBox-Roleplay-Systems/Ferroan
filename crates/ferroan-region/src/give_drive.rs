@@ -66,8 +66,10 @@
 //! answers an empty collection (201-239), so an outage reads as a folder with
 //! nothing in it; a refused `GetFolderContent` (`CheckReturn` false) answers
 //! null (215-216) and the pin's `foreach` over it throws (1508, 1565), which
-//! stops the give where it stands — the copies stored before it stay and
-//! nobody is told, which is what [`FolderResult::Halted`] reproduces;
+//! stops the give where it stands — the copies stored before it stay, the
+//! per-item refusal alerts the pin had already sent (1512, 1578) still reach
+//! the sender, and no packet or message is posted, which is what
+//! [`FolderResult::Halted`] reproduces;
 //! `AddFolder` does not catch (344-358), so its transport failure throws the
 //! same way and stops the job.
 //!
@@ -129,9 +131,11 @@ async fn run(
 
 /// One admitted offer: the service sequence, then the answer posted back. A
 /// folder job that stopped midway — the pin's null-collection throw, an
-/// `AddFolder` transport failure, or one of the job's ceilings — posts
-/// nothing: the copies stored before the stop stay with the recipient and
-/// nobody is told, the state the pin's own throw leaves.
+/// `AddFolder` transport failure, or one of the job's ceilings — posts the
+/// alerts it had already raised: the copies stored before the stop stay with
+/// the recipient, the per-item refusal alerts the pin had sent when its throw
+/// came (1512, 1578) still reach the sender, and no packet or message is
+/// posted — the state the pin's own throw leaves.
 async fn give_job(
     job: GiveJob,
     frame: &TerrainFrame,
@@ -172,7 +176,7 @@ async fn give_job(
             {
                 FolderResult::Refused(text) => GiveOutcome::Refused(text),
                 FolderResult::Given(given) => GiveOutcome::FolderGiven(given),
-                FolderResult::Halted => return,
+                FolderResult::Halted { alerts } => GiveOutcome::FolderHalted { alerts },
             }
         }
     };
@@ -304,9 +308,11 @@ async fn give_service(
 /// `AddFolder` transport failure throws the same way (the connector does not
 /// catch there, 344-358); and one of the job's ceilings stops it
 /// ([`MAX_GIVE_FOLDERS`], [`MAX_GIVE_ITEMS`], the walk's two). The copies
-/// stored before the stop stay with the recipient and nothing is posted — the
-/// state the pin's throw leaves, with the ceiling reported once through
-/// ferroan-diag.
+/// stored before the stop stay with the recipient and no packet or message is
+/// posted, but the halted job carries the per-item refusal alerts it raised on
+/// the way out (1512, 1578): the pin's `SendAgentAlertMessage` had already
+/// sent them when its throw came, so Ferroan's queued delivery sends them at
+/// the job's end. The ceiling is reported once through ferroan-diag.
 #[derive(Debug)]
 enum FolderResult {
     /// The scene's refusal, alerted to the sender: a missing folder, the
@@ -315,8 +321,10 @@ enum FolderResult {
     Refused(String),
     /// The folder copy, the walk's packets and the per-item alerts.
     Given(FolderGiven),
-    /// The give stopped; nothing is posted.
-    Halted,
+    /// The give stopped where the pin's throw would; the alerts it had
+    /// already raised (1512, 1578) travel out with it, and no packet or
+    /// message is posted.
+    Halted { alerts: Vec<String> },
 }
 
 /// The most folders one folder-give job holds (Q626): the copies
@@ -468,7 +476,7 @@ async fn give_folder_service(
                 (folders_created + 1) as u64,
                 "give",
             );
-            return FolderResult::Halted;
+            return FolderResult::Halted { alerts };
         }
         folders_created += 1;
         let new_folder = FolderCopy {
@@ -496,7 +504,7 @@ async fn give_folder_service(
                 "ferroan-region: the folder copy {} was not stored: {error}; the give stops as the pin's uncaught throw stops it",
                 new_folder.id
             );
-            return FolderResult::Halted;
+            return FolderResult::Halted { alerts };
         }
         // 1562 (top) / 1505 (children): `GetFolderContent`. A refusal answers
         // null (215-216) and the pin's `foreach` over it throws (1565, 1508)
@@ -509,7 +517,7 @@ async fn give_folder_service(
                 tracing::warn!(
                     "ferroan-region: the inventory service refused the content of folder {folder_id}; the give stops as the pin's null throw stops it"
                 );
-                return FolderResult::Halted;
+                return FolderResult::Halted { alerts };
             }
             Err(error) => {
                 tracing::warn!(
@@ -538,7 +546,7 @@ async fn give_folder_service(
                     (items_given + 1) as u64,
                     "give",
                 );
-                return FolderResult::Halted;
+                return FolderResult::Halted { alerts };
             }
             items_given += 1;
             if let GiveOutcome::Refused(text) = give_service(
@@ -572,7 +580,7 @@ async fn give_folder_service(
                     (stack.len() + 1) as u64,
                     "give",
                 );
-                return FolderResult::Halted;
+                return FolderResult::Halted { alerts };
             }
             stack.push((child.id, Level::Child(new_folder.id)));
         }
@@ -581,7 +589,7 @@ async fn give_folder_service(
     // 1589: the folder copy the module receives. The top entry always sets it
     // before any stop point, so a non-halted run always has one.
     let Some(folder) = top else {
-        return FolderResult::Halted;
+        return FolderResult::Halted { alerts };
     };
     // 211-214: the bulk walk, for a recipient the pin could see when the offer
     // arrived (167). Ferroan's gate is that same predicate — `GetScenePresence`,
@@ -591,7 +599,8 @@ async fn give_folder_service(
     // recipient: the give itself is done (the folder is stored), the walk's
     // packets are dropped, and the off-region send is P5.35. The walk carries
     // its own ceilings, and one that cannot complete stops the job the way the
-    // pin's throw would — the folder is stored, and nothing is posted.
+    // pin's throw would — the folder is stored, the alerts the give raised are
+    // carried out, and no packet or message is posted.
     let present = match frame.give_present(recipient) {
         Ok(query) => query.wait().await.unwrap_or(false),
         Err(error) => {
@@ -614,7 +623,7 @@ async fn give_folder_service(
         .await
         {
             Ok(packets) => packets,
-            Err(()) => return FolderResult::Halted,
+            Err(()) => return FolderResult::Halted { alerts },
         }
     };
     FolderResult::Given(FolderGiven {
@@ -1948,7 +1957,10 @@ mod tests {
             ],
             "the halt is the content read; the copy before it stands"
         );
-        assert!(matches!(outcome, FolderResult::Halted), "{outcome:?}");
+        assert!(
+            matches!(outcome, FolderResult::Halted { .. }),
+            "{outcome:?}"
+        );
     }
 
     /// A transport failure on the content read answers the connector's empty
@@ -2027,7 +2039,10 @@ mod tests {
                 "METHOD=ADDFOLDER"
             ]
         );
-        assert!(matches!(outcome, FolderResult::Halted), "{outcome:?}");
+        assert!(
+            matches!(outcome, FolderResult::Halted { .. }),
+            "{outcome:?}"
+        );
     }
 
     /// The per-item refusal (1578) is an alert and no store — the folder is
@@ -2419,7 +2434,10 @@ mod tests {
             MAX_GIVE_ITEMS,
         )
         .await;
-        assert!(matches!(outcome, FolderResult::Halted), "{outcome:?}");
+        assert!(
+            matches!(outcome, FolderResult::Halted { .. }),
+            "{outcome:?}"
+        );
         assert_eq!(
             count(),
             before + 1,
@@ -2487,7 +2505,10 @@ mod tests {
             10,
         )
         .await;
-        assert!(matches!(outcome, FolderResult::Halted), "{outcome:?}");
+        assert!(
+            matches!(outcome, FolderResult::Halted { .. }),
+            "{outcome:?}"
+        );
         assert_eq!(
             refuse_count(&ferroan_diag::metrics(), REGION_GIVE_FOLDERS),
             folders_before + 1,
@@ -2554,7 +2575,10 @@ mod tests {
             10,
         )
         .await;
-        assert!(matches!(outcome, FolderResult::Halted), "{outcome:?}");
+        assert!(
+            matches!(outcome, FolderResult::Halted { .. }),
+            "{outcome:?}"
+        );
         assert_eq!(
             refuse_count(&ferroan_diag::metrics(), REGION_GIVE_FOLDERS),
             queued_before + 1,
@@ -2606,7 +2630,10 @@ mod tests {
             1,
         )
         .await;
-        assert!(matches!(outcome, FolderResult::Halted), "{outcome:?}");
+        assert!(
+            matches!(outcome, FolderResult::Halted { .. }),
+            "{outcome:?}"
+        );
         assert_eq!(
             refuse_count(&ferroan_diag::metrics(), REGION_GIVE_ITEMS),
             items_before + 1,
@@ -2703,6 +2730,67 @@ mod tests {
             form_uuid(folder_adds[1], "ParentID"),
             form_uuid(folder_adds[0], "ID"),
             "the child copy hangs off the top copy"
+        );
+    }
+
+    /// The pin raises each item refusal alert inside the walk (1512, 1578), so
+    /// an alert already sent stays sent when a later folder's read throws: a
+    /// refused item followed by a refused content read halts the give carrying
+    /// the refusal alert, which the frame then delivers to the sender.
+    #[tokio::test]
+    async fn a_halted_give_carries_the_item_alerts_it_already_raised() {
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            GIVEN_FOLDER,
+            getfolder_reply(GIVEN_FOLDER, OBJECT_FOLDER, 6, 1, "GivenFolder", SENDER),
+        );
+        lock(&give.folders).insert(
+            CHILD_FOLDER,
+            getfolder_reply(CHILD_FOLDER, GIVEN_FOLDER, 6, 3, "ChildFolder", SENDER),
+        );
+        lock(&give.contents).insert(
+            GIVEN_FOLDER,
+            content_reply(
+                &[folder_row(
+                    CHILD_FOLDER,
+                    GIVEN_FOLDER,
+                    6,
+                    3,
+                    "ChildFolder",
+                    SENDER,
+                )],
+                &[item_row(ITEM_A, "ItemA", FULL & !PERM_TRANSFER)],
+            ),
+        );
+        lock(&give.items).insert(
+            ITEM_A,
+            item_reply_for(ITEM_A, "ItemA", FULL & !PERM_TRANSFER),
+        );
+        // 215-216: the service refuses the child's collection; the 200 with a
+        // false RESULT is the null the pin's `foreach` throws over.
+        lock(&give.contents).insert(CHILD_FOLDER, result_reply(false));
+        *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(GIVEN_FOLDER, &[GIVEN_FOLDER, ITEM_A]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+            MAX_GIVE_FOLDERS,
+            MAX_GIVE_ITEMS,
+        )
+        .await;
+        let FolderResult::Halted { alerts } = outcome else {
+            panic!("the child's refused content read halts the give: {outcome:?}");
+        };
+        assert_eq!(
+            alerts,
+            ["Item doesn't have the Transfer permission."],
+            "the alert the pin raised at 1578 before the throw travels out with the halt"
         );
     }
 }

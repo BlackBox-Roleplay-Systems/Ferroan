@@ -768,6 +768,12 @@ pub enum GiveOutcome {
     /// A folder the give created (1589), with the bulk walk's packets (213)
     /// and the per-item refusals the give alerted to the sender (1512, 1578).
     FolderGiven(FolderGiven),
+    /// A folder give the pin's throw stopped: the per-item refusal alerts the
+    /// give raised on the way (1512, 1578) — the pin had already sent them
+    /// when the throw came — and nothing else. No packet and no message
+    /// follow, because the throw skips 208-257; the copies stored before the
+    /// stop stay in the service.
+    FolderHalted { alerts: Vec<String> },
 }
 
 /// The folder branch's answer (200-214).
@@ -782,8 +788,9 @@ pub struct FolderGiven {
     /// walk time — the pin's single presence read (211) becomes a query the
     /// frame answers when the walk runs, not when the offer is admitted — and
     /// the copy is stored and the message still names it in that case. A walk
-    /// refusal or a walk ceiling does not empty the packets: it halts the job
-    /// and the drive posts nothing.
+    /// refusal or a walk ceiling does not empty the packets: it halts the
+    /// job, and the drive posts only the refusal alerts the give carried
+    /// out with it.
     pub packets: Vec<ferroan_protocol::msgs::BulkUpdateInventory>,
     /// The per-item refusals the give alerted to the sender (1512, 1578), in
     /// the order the give made them. They precede the walk and the message,
