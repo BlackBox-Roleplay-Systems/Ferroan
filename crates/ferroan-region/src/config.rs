@@ -1680,8 +1680,18 @@ fn interest_f32(
 /// (`SoundModule.cs` 64–80) reads it: an absent section is 100.0f and so is an
 /// absent key inside it, and `RegionServerDefaults.ini` 2957–2962 ships that
 /// same 100.0. `ferroan_scene`'s own fallback for a scene with no region
-/// installed is the same number. Nini's `GetFloat` on a key that is not a
-/// number throws, and this reader stops startup as the other float keys do.
+/// installed is the same number.
+///
+/// The pin reads the key through Nini's `GetFloat`, which is not Rust's float
+/// parser, so this reader matches the answer measured on the pin shape for
+/// shape (`docs/found/Q610.md` F8). A key that is not a number stops startup
+/// as the other float keys do, and so does the bare `inf` family — `inf`,
+/// `+inf`, `-inf` in any case — which the pin throws on but Rust's parser
+/// answers as an infinity. The non-finite tokens the pin answers, `Infinity`,
+/// `-Infinity`, `NaN` and an overflowing literal such as `1E+40`, are answered
+/// here as the non-finite floats they spell, because the pin runs with them
+/// and the frame's arithmetic is NaN- and infinity-safe the way
+/// `SoundModule`'s is.
 ///
 /// The section's `Module` key is not read here. Whether a module whose name
 /// does not match registers at all is P5.73a; the fixture
@@ -1689,12 +1699,22 @@ fn interest_f32(
 fn sounds_max_distance(server: &Config) -> Result<f32, RegionConfigError> {
     match server.get("Sounds", "MaxDistance") {
         None => Ok(100.0),
-        Some(text) => text
-            .trim()
-            .parse::<f32>()
-            .ok()
-            .filter(|value| value.is_finite())
-            .ok_or_else(|| value("Sounds", "MaxDistance", "expected a finite number")),
+        Some(text) => {
+            let text = text.trim();
+            // Rust parses the bare "inf" spellings the pin's Nini GetFloat
+            // throws on (docs/found/Q610.md F8), so they are refused here as
+            // the pin refuses them; everything else the parse answers, the pin
+            // answers, non-finite included.
+            let bare_inf = ["inf", "+inf", "-inf"]
+                .iter()
+                .any(|token| text.eq_ignore_ascii_case(token));
+            if bare_inf {
+                return Err(value("Sounds", "MaxDistance", "expected a number"));
+            }
+            text.parse::<f32>()
+                .ok()
+                .ok_or_else(|| value("Sounds", "MaxDistance", "expected a number"))
+        }
     }
 }
 
@@ -3014,7 +3034,7 @@ mod tests {
         );
         assert_eq!(read(&named).unwrap().sound_max_distance, 25.0);
 
-        for junk in ["", "  ", "nope", "inf", "-inf", "nan", "1e40", "1.0.0"] {
+        for junk in ["", "  ", "nope", "1.0.0"] {
             let mut bad = server();
             bad.set("Sounds", "MaxDistance", junk);
             assert!(
@@ -3023,6 +3043,52 @@ mod tests {
                     Err(RegionConfigError::Value { key, .. }) if key == "MaxDistance"
                 ),
                 "{junk:?} must be refused as a MaxDistance value"
+            );
+        }
+    }
+
+    /// The measured table behind `sounds_max_distance` (`docs/found/Q610.md`
+    /// F8): the pin's Nini `GetFloat` answers `Infinity`, `-Infinity`, `NaN`
+    /// and the overflowing `1E+40` as the non-finite floats they spell, and
+    /// throws FormatException on the bare `inf` family and on a
+    /// double-formatted literal. Rust's parser additionally answers `inf`,
+    /// `+inf` and `-inf` in any case, so the reader refuses exactly those.
+    #[test]
+    fn sounds_max_distance_matches_the_measured_nini_answers() {
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        let distance_of = |text: &str| {
+            let mut server = server();
+            server.set("Sounds", "MaxDistance", text);
+            read(&server).map(|region| region.sound_max_distance)
+        };
+
+        for text in ["Infinity", "infinity", "1E+40", "1e40"] {
+            assert_eq!(
+                distance_of(text).unwrap().to_bits(),
+                f32::INFINITY.to_bits(),
+                "{text:?}"
+            );
+        }
+        assert_eq!(
+            distance_of("-Infinity").unwrap().to_bits(),
+            f32::NEG_INFINITY.to_bits()
+        );
+        for text in ["NaN", "nan"] {
+            // The pin answers NaN as the negative quiet NaN 0xffc00000 and
+            // Rust's parser as 0x7fc00000; the sign of a NaN is not
+            // observable in the distance arithmetic, where every comparison
+            // is false against either one, so this asserts the value's kind
+            // and not its bits.
+            assert!(distance_of(text).unwrap().is_nan(), "{text:?}");
+        }
+
+        for text in ["inf", "+inf", "-inf", "INF", "100.0d"] {
+            assert!(
+                matches!(
+                    distance_of(text),
+                    Err(RegionConfigError::Value { key, .. }) if key == "MaxDistance"
+                ),
+                "{text:?} must be refused as a MaxDistance value"
             );
         }
     }
