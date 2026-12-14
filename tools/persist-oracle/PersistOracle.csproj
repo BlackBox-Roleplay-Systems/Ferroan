@@ -6,7 +6,7 @@
     <Nullable>disable</Nullable>
     <RootNamespace>Ferroan.PersistOracle</RootNamespace>
     <AssemblyName>PersistOracle</AssemblyName>
-    <Description>SQLite object and default-parcel observations from the pinned store.</Description>
+    <Description>SQLite object, default-parcel and parcel-edit observations from the pinned store.</Description>
     <AnalysisLevel>none</AnalysisLevel>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
@@ -24,6 +24,8 @@
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing OpenSim.Data.SQLite." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.Framework/OpenSim.Region.Framework.csproj')"
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing OpenSim.Region.Framework." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing LandObject.cs." />
   </Target>
 
   <ItemGroup>
@@ -31,10 +33,25 @@
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/OpenSim.Framework.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.Interfaces/OpenSim.Services.Interfaces.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.Framework/OpenSim.Region.Framework.csproj">
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/OpenSim.Region.CoreModules.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <Content Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/data/avataranimations.xml" Link="data/avataranimations.xml" CopyToOutputDirectory="PreserveNewest" />
+    <PackageReference Include="nini-core" Version="0.9.2.16" />
+    <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.15" />
   </ItemGroup>
 </Project>
