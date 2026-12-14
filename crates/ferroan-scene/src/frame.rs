@@ -35620,6 +35620,99 @@ mod tests {
         assert_eq!(stored.group, held);
     }
 
+    /// The buy's `CanResell` fold is the frame's own: `CanResell`'s two
+    /// estate questions ask about the parcel's owner
+    /// (LandManagementModule.cs 1847, 1870-1874), the buyer's own rank never
+    /// enters, and the region's permission mode decides how far the
+    /// administrator term reaches — enforcement keeps the folded rules,
+    /// bypass answers the mode's `IsAdministrator` for a non-nil owner
+    /// (PermissionsModule.cs 641-643), and with no module the handler-less
+    /// `Scene.Permissions` answers true (911-923). The fixture records the
+    /// pin's answers (`buy-resale-blocked`, `buy-resale-estate-owner`,
+    /// `buy-resale-manager`, `buy-resale-admin-owner`, `buy-resale-bypass`,
+    /// `buy-resale-no-permissions-module`), but the replay builds its own
+    /// `BuyContext` (`buy.rs`'s `context_from`), so this drives the frame's
+    /// owner lookup, the estate row and the installed administrator rule
+    /// into the production buy under resale off — and adds the subject case
+    /// the fixture has no counterpart for: an administrator buyer does not
+    /// lift a stranger owner's resale block under enforcement, because the
+    /// fold asks about the owner and never the buyer.
+    #[tokio::test]
+    async fn the_resale_fold_asks_about_the_owner_under_every_mode() {
+        let base = for_sale_parcels(500).await;
+        let local_id = base.at_metres(128.0, 128.0).unwrap().local_id;
+        let stranger = Uuid::from_u128(31);
+        let stranger_owner = Uuid::from_u128(71);
+        let estate_owner = Uuid::from_u128(77);
+        let manager = Uuid::from_u128(78);
+        let admin_owner = Uuid::from_u128(79);
+
+        // One owner per enforcement term, and an installed rule that answers
+        // only the administrator owner: the region's own god rule is Q647's
+        // subject, and the buy fold reads its answers. The estate row and
+        // the rule are shared by every replacement below (parcels.rs 487-504).
+        base.set_estate(Some(estate_owner), vec![manager], false);
+        base.set_administrator(Arc::new(move |agent: Uuid| agent == admin_owner));
+
+        // (mode, owner, buyer, admitted). A fresh scene per case: an admitted
+        // buy changes hands and drops the sale bits, so no case may inherit
+        // either from the one before it.
+        for (mode, owner, buyer, admitted) in [
+            (PermissionMode::Enforce, stranger_owner, stranger, false),
+            (PermissionMode::Enforce, stranger_owner, admin_owner, false),
+            (PermissionMode::Enforce, estate_owner, stranger, true),
+            (PermissionMode::Enforce, manager, stranger, true),
+            (PermissionMode::Enforce, admin_owner, stranger, true),
+            (PermissionMode::Bypass, stranger_owner, stranger, true),
+            (PermissionMode::NoModule, stranger_owner, stranger, true),
+        ] {
+            let mut parcel = base.by_local_id(local_id).cloned().unwrap();
+            parcel.owner = owner;
+            let mut scene = scene_with(&Arc::new(base.replaced(local_id, parcel).unwrap()));
+            scene.allow_land_resell = false;
+            scene.permission_mode = mode;
+            scene.land_buy_listeners.push(charging_listener());
+
+            apply(
+                Inbound::ParcelBuy {
+                    args: buy_args(buyer, local_id, 500),
+                },
+                &mut scene,
+            );
+
+            let stored = scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap();
+            if admitted {
+                assert_eq!(
+                    stored.owner, buyer,
+                    "{mode:?} admits the owner {owner}'s parcel"
+                );
+                assert_eq!(stored.sale_price, 0, "{mode:?} clears the sale price");
+                assert_eq!(
+                    stored.flags & crate::parcels::edit::flags::FOR_SALE,
+                    0,
+                    "{mode:?} drops the sale bits"
+                );
+            } else {
+                assert_eq!(
+                    stored.owner, owner,
+                    "{mode:?} refuses: CanResell asks about the owner, not the buyer"
+                );
+                assert_eq!(stored.sale_price, 500, "{mode:?} keeps the price");
+                assert_eq!(
+                    stored.flags & crate::parcels::edit::flags::FOR_SALE,
+                    crate::parcels::edit::flags::FOR_SALE,
+                    "{mode:?} keeps the sale up"
+                );
+            }
+        }
+    }
+
     /// The `estate_staff` term of `can_resell` (LandObject.cs 738-743) on the
     /// production path, with the region's resell flag off: the estate owner
     /// stores the sale fields, so does a listed manager, and a non-staff
