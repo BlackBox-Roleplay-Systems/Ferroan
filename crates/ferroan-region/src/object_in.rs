@@ -213,7 +213,13 @@ pub(crate) async fn handle(
         }
         "" | "create" => {}
         _ => {
-            tracing::info!("ferroan-region: unknown object action {action}");
+            // `action` comes from the request body, which `to_bytes` caps
+            // at `CROSS_IN_BYTES`; a single log record must not scale with
+            // that, so only a bounded prefix is logged. A value this long
+            // is not a known action regardless, so the 400 stands.
+            const ACTION_LOG_CHARS: usize = 64;
+            let logged: String = action.chars().take(ACTION_LOG_CHARS).collect();
+            tracing::info!("ferroan-region: unknown object action {logged}");
             return object_reply(StatusCode::BAD_REQUEST, "");
         }
     }
