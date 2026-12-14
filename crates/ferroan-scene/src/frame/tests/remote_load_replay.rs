@@ -929,6 +929,9 @@ fn remote_load_start(
 /// posted job the section's replay consumes as the worker does. A start is
 /// posted inside the handler before the call's own answer, so the window
 /// covers scheduling only; an empty answer is the section's negative proof.
+/// The waiter gives up at the window's end and its thread ends with it: a
+/// waiter left blocked on the inbox would outlive the call that stopped
+/// waiting on it, holding the receiver for the life of the process.
 fn jobs_n(
     mut inbox: tokio::sync::mpsc::Receiver<RemoteLoadRez>,
     count: usize,
@@ -937,10 +940,17 @@ fn jobs_n(
     let (tx, out) = mpsc::channel();
     std::thread::spawn(move || {
         let mut jobs = Vec::new();
+        let deadline = std::time::Instant::now() + window;
         while jobs.len() < count {
-            match inbox.blocking_recv() {
-                Some(job) => jobs.push(job),
-                None => break,
+            match inbox.try_recv() {
+                Ok(job) => jobs.push(job),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => break,
             }
         }
         let _ = tx.send(jobs);
