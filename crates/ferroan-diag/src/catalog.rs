@@ -280,6 +280,19 @@ pub const REGION_DAMAGE_BATCH: &str = "region.damage-batch";
 /// Appearance save jobs the frame has made due and the region's save worker
 /// has not taken yet (`region.appearance-saves`).
 pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
+/// Terrain save jobs the frame's tick has handed off and the region's store
+/// worker has not taken yet (`region.terrain-saves`, Q382). One job is one
+/// tainted heightmap on its way to the region's `terrain` row. The pin's tick
+/// stores synchronously on the frame thread and cannot queue; Ferroan's store
+/// runs on its own task (D6), so the hand-off is bounded and a job past the
+/// bound is refused and reported while the map keeps its save flag.
+pub const REGION_TERRAIN_SAVES: &str = "region.terrain-saves";
+/// The configured `[Startup] UpdateTerrainEveryNFrames` the frame's terrain
+/// tick divides by (`region.terrain-frames`, Q382). Zero would divide by zero
+/// and a value past the bound would space the tick past reason; Ferroan
+/// refuses both at open and reports this limit, as the backup interval does
+/// (`region.backup-frames`).
+pub const REGION_TERRAIN_FRAMES: &str = "region.terrain-frames";
 pub const REGION_AGENT_ANIMATIONS: &str = "region.agent-animations";
 /// Animation overrides one presence keeps (`region.animation-overrides`, Q476).
 /// The pin's `MovementAnimationOverrides` dictionary is uncapped; a script may
