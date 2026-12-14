@@ -225,6 +225,25 @@ pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 pub const REGION_GIVE_JOBS: &str = "region.give-jobs";
+/// Folders one folder-give job creates (`region.give-folders`, Q626): the
+/// copies `Scene.GiveInventoryFolder` stores, one per folder of the sender's
+/// subtree. Past the ceiling the job stops and posts nothing; the copies
+/// stored before it stay with the recipient, as the pin's own unbounded
+/// recursion cannot reach.
+pub const REGION_GIVE_FOLDERS: &str = "region.give-folders";
+/// Items one folder-give job gives (`region.give-items`, Q626): every item of
+/// the sender's subtree the bucket's id set names, each through the item give.
+/// The same stop as the folder ceiling's.
+pub const REGION_GIVE_ITEMS: &str = "region.give-items";
+/// Folder collections one folder-give job's bulk walk reads
+/// (`region.give-walk-folders`, Q626): the `GetFolderContent` reads
+/// `SendBulkUpdateInventoryFolderRecursive` makes over the copies it walks.
+/// Past the ceiling the walk refuses and the job posts nothing.
+pub const REGION_GIVE_WALK_FOLDERS: &str = "region.give-walk-folders";
+/// Item rows one folder-give job's bulk walk collects
+/// (`region.give-walk-items`, Q626): the rows the walk's packets accumulate
+/// before the frame delivers them. The same stop as the walk-folder ceiling's.
+pub const REGION_GIVE_WALK_ITEMS: &str = "region.give-walk-items";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
@@ -267,6 +286,19 @@ pub const REGION_DAMAGE_BATCH: &str = "region.damage-batch";
 /// Appearance save jobs the frame has made due and the region's save worker
 /// has not taken yet (`region.appearance-saves`).
 pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
+/// Terrain save jobs the frame's tick has handed off and the region's store
+/// worker has not taken yet (`region.terrain-saves`, Q382). One job is one
+/// tainted heightmap on its way to the region's `terrain` row. The pin's tick
+/// stores synchronously on the frame thread and cannot queue; Ferroan's store
+/// runs on its own task (D6), so the hand-off is bounded and a job past the
+/// bound is refused and reported while the map keeps its save flag.
+pub const REGION_TERRAIN_SAVES: &str = "region.terrain-saves";
+/// The configured `[Startup] UpdateTerrainEveryNFrames` the frame's terrain
+/// tick divides by (`region.terrain-frames`, Q382). Zero would divide by zero
+/// and a value past the bound would space the tick past reason; Ferroan
+/// refuses both at open and reports this limit, as the backup interval does
+/// (`region.backup-frames`).
+pub const REGION_TERRAIN_FRAMES: &str = "region.terrain-frames";
 pub const REGION_AGENT_ANIMATIONS: &str = "region.agent-animations";
 /// Animation overrides one presence keeps (`region.animation-overrides`, Q476).
 /// The pin's `MovementAnimationOverrides` dictionary is uncapped; a script may
@@ -680,3 +712,9 @@ pub const PROFILES_ROWS: &str = "profiles.rows";
 
 /// Text bytes one profiles list read keeps.
 pub const PROFILES_ROW_BYTES: &str = "profiles.row-bytes";
+
+/// Bytes one JSON-RPC profiles request body may carry.
+pub const PROFILES_RPC_BYTES: &str = "profiles.rpc-bytes";
+
+/// Nesting depth one JSON-RPC profiles request body may reach.
+pub const PROFILES_RPC_DEPTH: &str = "profiles.rpc-depth";
