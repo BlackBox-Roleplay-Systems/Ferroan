@@ -191,11 +191,11 @@ const MAX_QUERY_FIELDS: usize = 4096;
 const CONTENT_TYPE: &str = "text/html;charset=UTF-8";
 
 /// `ExperienceModule.Initialise` 47–61: on when the `[Experience]` section
-/// exists and its `Enabled` key is the string `true`. Nini trims a value's
-/// whitespace edges at load, so `" true "` reads on; the compare is
-/// case-sensitive, so `True`, `TRUE` and `1` read off, as
-/// `config.GetString("Enabled", "false") == "true"` answers them off at the pin.
-/// A section without the key, and no section at all, read off.
+/// exists and its `Enabled` key is the string `true`. Nini strips a value's
+/// surrounding quotes, so `"true"` reads on, but the compare is exact: a value
+/// carrying whitespace inside its quotes, and `True`, `TRUE` and `1`, all read
+/// off, as `config.GetString("Enabled", "false") == "true"` answers them off at
+/// the pin. A section without the key, and no section at all, read off.
 pub fn enabled(config: &Config) -> bool {
     config.get(SECTION, ENABLED_KEY) == Some("true")
 }
@@ -884,4 +884,265 @@ fn parse_query(query: &str) -> Result<Query, CapAnswer> {
         }
     }
     Ok(Query(pairs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> ExperienceInfo {
+        ExperienceInfo {
+            public_id: Uuid::from_u128(0x1000),
+            owner_id: Uuid::from_u128(0x2000),
+            group_id: Uuid::from_u128(0x3000),
+            name: "Test".into(),
+            description: "desc".into(),
+            logo: Uuid::from_u128(0x4000),
+            marketplace: String::new(),
+            slurl: "slurl".into(),
+            properties: 7,
+            maturity: 2,
+        }
+    }
+
+    /// `Initialise` 47–61: the `[Experience]` section's `Enabled` read with
+    /// `GetString` and compared to the string `true`. Nini strips a value's
+    /// surrounding quotes but keeps the whitespace inside them, so a padded
+    /// `" true "` reads off; the compare is case-sensitive, so `True`, `TRUE`,
+    /// `1` and an absent key all read off.
+    #[test]
+    fn the_gate_is_the_string_compare_initialise_reads() {
+        for (text, want) in [
+            ("[Experience]\nEnabled = true\n", true),
+            ("[Experience]\nEnabled = \"true\"\n", true),
+            ("[Experience]\nEnabled = \" true \"\n", false),
+            ("[Experience]\nEnabled = True\n", false),
+            ("[Experience]\nEnabled = TRUE\n", false),
+            ("[Experience]\nEnabled = 1\n", false),
+            ("[Experience]\nEnabled = false\n", false),
+            ("[Experience]\n", false),
+            ("[Startup]\n", false),
+        ] {
+            assert_eq!(enabled(&Config::parse(text).unwrap()), want, "{text:?}");
+        }
+    }
+
+    /// `RegisterCaps` 131–165: the ten read names, and only those, when the
+    /// module is on. The four write names are Q669's and Q644's.
+    #[test]
+    fn the_grant_registers_the_ten_read_names_and_no_write_names() {
+        let mut off = CapGrantSet::default();
+        grant(&mut off, &Config::parse("[Startup]\n").unwrap());
+        assert!(
+            off.iter().next().is_none(),
+            "off granted {:?}",
+            off.iter().map(|(name, _)| name).collect::<Vec<_>>()
+        );
+
+        let mut on = CapGrantSet::default();
+        grant(&mut on, &Config::parse("[Experience]\nEnabled = true\n").unwrap());
+        for name in READ_CAPS {
+            assert!(on.contains(name), "on did not grant {name}");
+        }
+        assert_eq!(on.iter().count(), READ_CAPS.len());
+        for name in [
+            "AgentExperiences",
+            "UpdateExperience",
+            "GetMetadata",
+            "ExperiencePreferences",
+        ] {
+            assert!(!on.contains(name), "granted the write cap {name}");
+        }
+    }
+
+    /// The map `GetExperienceInfoGetHandler` 1329–1341 and
+    /// `FindExperienceByNameGetHandler` 823–835 format identically: the fixed
+    /// quota 128 and expiration 600, the keys in the pin's order, and
+    /// `extended_metadata` the `HtmlEncode` of the logo-and-marketplace
+    /// document (1327), an empty marketplace writing `<string />`.
+    #[test]
+    fn the_experience_map_is_the_pinned_format() {
+        let info = sample();
+        let extended_meta = format!(
+            "<llsd><map><key>logo</key><uuid>{logo}</uuid><key>marketplace</key><string /></map></llsd>",
+            logo = info.logo,
+        );
+        let expected = format!(
+            "<map><key>public_id</key><uuid>{public_id}</uuid>\
+             <key>description</key><string>{description}</string>\
+             <key>name</key><string>{name}</string>\
+             <key>quota</key><integer>128</integer>\
+             <key>slurl</key><string>{slurl}</string>\
+             <key>maturity</key><integer>{maturity}</integer>\
+             <key>expiration</key><integer>600</integer>\
+             <key>extended_metadata</key><string>{extended}</string>\
+             <key>group_id</key><uuid>{group_id}</uuid>\
+             <key>properties</key><integer>{properties}</integer>\
+             <key>agent_id</key><uuid>{owner_id}</uuid></map>",
+            public_id = info.public_id,
+            description = info.description,
+            name = info.name,
+            slurl = info.slurl,
+            maturity = info.maturity,
+            extended = html_encode(&extended_meta),
+            group_id = info.group_id,
+            properties = info.properties,
+            owner_id = info.owner_id,
+        );
+        assert_eq!(experience_map(&info), expected);
+    }
+
+    /// The pin formats `description`, `name` and `slurl` with `string.Format`
+    /// and escapes none of them (835, 1341), so a `<` lands raw and breaks the
+    /// document exactly as it does at the pin. A non-empty marketplace is
+    /// wrapped in `<string>…</string>` before the whole document is encoded.
+    #[test]
+    fn description_name_and_slurl_go_in_raw_and_a_marketplace_is_wrapped() {
+        let mut info = sample();
+        info.description = "a<b & c".into();
+        info.marketplace = "m<s>".into();
+        let map = experience_map(&info);
+        assert!(
+            map.contains("<key>description</key><string>a<b & c</string>"),
+            "{map}"
+        );
+        // The marketplace sits inside extended_meta, which is HtmlEncode'd, so
+        // its `<` and `>` become `&lt;` and `&gt;` within the encoded string.
+        assert!(map.contains("&lt;string&gt;m&lt;s&gt;&lt;/string&gt;"), "{map}");
+    }
+
+    /// `HttpUtility.ParseQueryString` semantics the handlers rely on: a
+    /// repeated key comma-joins under `Get`/`this[name]` (which is what
+    /// `BuildQueryHashtable` stores) and stays an array under `GetValues`; a
+    /// term with no `=` is a null key `BuildQueryHashtable` routes to
+    /// `QueryFlags`, so no named read sees it.
+    #[test]
+    fn the_query_parser_joins_repeated_keys_and_reads_values() {
+        let query = parse_query("public_id=aaa&public_id=bbb&single=x&empty=&flag")
+            .ok()
+            .expect("the query parses");
+        assert_eq!(query.get("public_id").as_deref(), Some("aaa,bbb"));
+        assert_eq!(query.get_values("public_id"), vec!["aaa", "bbb"]);
+        assert_eq!(query.get("single").as_deref(), Some("x"));
+        assert_eq!(query.get("empty").as_deref(), Some(""));
+        assert_eq!(query.get("missing"), None);
+        assert_eq!(query.get_values("missing"), Vec::<&str>::new());
+        // `flag` carries no `=`, so its key is the empty one, not `flag`.
+        assert_eq!(query.get("flag"), None);
+    }
+
+    #[test]
+    fn the_query_parser_url_decodes_both_halves() {
+        let query = parse_query("q=a%20b+c&n=%3Cx").ok().expect("the query parses");
+        assert_eq!(query.get("q").as_deref(), Some("a b c"));
+        assert_eq!(query.get("n").as_deref(), Some("<x"));
+    }
+
+    /// `List.Union`: distinct, the first sequence's order, then each element of
+    /// the second not already present in the second's order. A duplicate inside
+    /// the owned list keeps its first place and drops later copies.
+    #[test]
+    fn union_is_distinct_first_order_then_the_rest() {
+        let id = Uuid::from_u128;
+        assert_eq!(
+            union(&[id(1), id(1), id(2)], &[id(2), id(3), id(1)]),
+            vec![id(1), id(2), id(3)]
+        );
+        assert_eq!(union(&[], &[id(1)]), vec![id(1)]);
+        assert_eq!(union(&[id(1)], &[]), vec![id(1)]);
+    }
+
+    /// `Uri.EscapeDataString`: the unreserved set passes through and every other
+    /// UTF-8 byte becomes `%XX` in uppercase hex.
+    #[test]
+    fn escape_data_string_passes_the_unreserved_set_and_encodes_the_rest() {
+        assert_eq!(escape_data_string("aZ09-_.~"), "aZ09-_.~");
+        assert_eq!(escape_data_string(" "), "%20");
+        assert_eq!(escape_data_string("a b&c=d"), "a%20b%26c%3Dd");
+        assert_eq!(escape_data_string("<"), "%3C");
+        assert_eq!(escape_data_string("é"), "%C3%A9");
+    }
+
+    /// `int.TryParse` on a query value (802–803): leading and trailing
+    /// whitespace and an optional sign, decimal digits only, and `None` where
+    /// the pin's `out` parameter stays 0 or the value overflows `int`.
+    #[test]
+    fn dotnet_i32_matches_int_tryparse() {
+        assert_eq!(dotnet_i32("3"), Some(3));
+        assert_eq!(dotnet_i32(" 3 "), Some(3));
+        assert_eq!(dotnet_i32("+3"), Some(3));
+        assert_eq!(dotnet_i32("-3"), Some(-3));
+        assert_eq!(dotnet_i32("0"), Some(0));
+        assert_eq!(dotnet_i32("2147483647"), Some(i32::MAX));
+        assert_eq!(dotnet_i32("-2147483648"), Some(i32::MIN));
+        assert_eq!(dotnet_i32("3.0"), None);
+        assert_eq!(dotnet_i32("2abc"), None);
+        assert_eq!(dotnet_i32(""), None);
+        assert_eq!(dotnet_i32("abc"), None);
+        assert_eq!(dotnet_i32("2147483648"), None);
+        assert_eq!(dotnet_i32("-2147483649"), None);
+    }
+
+    #[test]
+    fn an_empty_list_is_undef_and_a_full_list_is_an_array() {
+        assert_eq!(uuid_array_or_undef(&[]), "<undef />");
+        let one = Uuid::from_u128(1);
+        assert_eq!(
+            uuid_array_or_undef(&[one]),
+            format!("<array><uuid>{one}</uuid></array>")
+        );
+    }
+
+    /// The two `IsExperience*` handlers' whole answer (1167, 1203).
+    #[test]
+    fn status_answer_is_the_pinned_boolean_document() {
+        assert_eq!(
+            status_answer(IS_EXPERIENCE_ADMIN, true).body,
+            b"<?xml version=\"1.0\" ?><llsd><map><key>status</key><boolean>true</boolean></map></llsd>"
+                .to_vec()
+        );
+        assert_eq!(
+            status_answer(IS_EXPERIENCE_CONTRIBUTOR, false).body,
+            b"<?xml version=\"1.0\" ?><llsd><map><key>status</key><boolean>false</boolean></map></llsd>"
+                .to_vec()
+        );
+    }
+
+    /// `PageUrl` 856–860 builds the raw re-query URL and `HtmlEncode` wraps it
+    /// (846, 849), so the `&` separators come out `&amp;` while the already
+    /// percent-encoded query is left alone.
+    #[test]
+    fn the_page_url_carries_the_escaped_query_html_encoded() {
+        let url = page_url_key("/caps/x", "a b", "next_page_url", 2, 30);
+        assert!(url.starts_with("<key>next_page_url</key><string>"), "{url}");
+        assert!(url.contains("page=2&amp;page_size=30&amp;query=a%20b"), "{url}");
+        assert!(url.ends_with("</string>"), "{url}");
+    }
+
+    /// The query bounds. The pin's `ParseQueryString` caps nothing, so a longer
+    /// query or a longer term list is refused here under the http ids.
+    #[test]
+    fn a_query_past_the_byte_or_field_bound_is_refused() {
+        let at_bytes = "q=".len() + (MAX_QUERY_BYTES - 2);
+        assert_eq!(at_bytes, MAX_QUERY_BYTES);
+        assert!(parse_query(&"q".repeat(MAX_QUERY_BYTES + 1)).is_err());
+        assert!(parse_query(&format!("q={}", "x".repeat(MAX_QUERY_BYTES - 2))).is_ok());
+        let many = vec!["a=1"; MAX_QUERY_FIELDS + 1].join("&");
+        assert!(parse_query(&many).is_err());
+        let few = vec!["a=1"; MAX_QUERY_FIELDS].join("&");
+        assert!(parse_query(&few).is_ok());
+    }
+
+    /// The reply bound. A body past the cap is refused with the pin's bad
+    /// request and an empty body; one at the cap is answered as built.
+    #[test]
+    fn a_reply_past_the_cap_is_refused_with_a_bad_request() {
+        let over = llsd_reply(GET_EXPERIENCES, "x".repeat(MAX_LLSD + 1));
+        assert!(over.handled);
+        assert_eq!(over.status, StatusCode::BAD_REQUEST);
+        assert!(over.body.is_empty());
+        let at = llsd_reply(GET_EXPERIENCES, "x".repeat(MAX_LLSD));
+        assert_eq!(at.status, StatusCode::OK);
+        assert_eq!(at.body.len(), MAX_LLSD);
+    }
 }
