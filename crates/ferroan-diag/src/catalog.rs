@@ -231,6 +231,14 @@ pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
 /// Most bytes a `prims.linksetdata` cell can carry and still load into a
 /// store (Q667).
 pub const REGION_LINKSET_COLUMN_BYTES: &str = "region.linkset-column-bytes";
+/// The parsed notecards one region's notecard cache holds (Q375). The pin's
+/// `PhloxNotecardCache` has no bound; a card over the bound is answered from
+/// its fetch and not cached.
+pub const REGION_NOTECARD_CACHE_ENTRIES: &str = "region.notecard-cache-entries";
+/// The bytes one region's notecard cache holds: the stored cards' text plus
+/// 32 bytes per line (Q375). The pin's cache has no bound; a card over the
+/// bound is answered from its fetch and not cached.
+pub const REGION_NOTECARD_CACHE_BYTES: &str = "region.notecard-cache-bytes";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
