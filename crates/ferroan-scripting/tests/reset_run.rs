@@ -1214,3 +1214,58 @@ fn a_throttled_reset_reads_its_sleep_as_run_time() {
         "the fresh state_entry of a throttled reset does not read the sleep as run time"
     );
 }
+
+/// FIX 2 — `PhloxListenManager.cs` 272-276 and 371-373: `Add` numbers a
+/// listen from 1 and skips the handles the script still holds, and both
+/// `OnScriptReset` and `OnStateChange` run `ReleaseScriptResources`, whose
+/// `Remove(itemID)` drops the item's whole dictionary. So the handle after a
+/// reset or a state change is 1 again, not the next number the session's
+/// counter had reached (`LSLSystemAPI.cs` 691-704, 807-811).
+#[test]
+fn a_reset_and_a_state_change_renumber_the_listens_from_one() {
+    let mut run = Run::start(HANDLE_SCRIPT, 0x0245_0007);
+    run.pump();
+    assert_eq!(
+        run.said,
+        vec!["entry h=1".to_string()],
+        "the fresh script's first listen is not handle 1"
+    );
+    assert_eq!(run.state().listens, 1, "the start armed no listen");
+
+    // The clock moves, so nothing here can ride on a still one.
+    run.step_to(2_000);
+
+    // The reset releases the listen and the fresh state arms its own: the
+    // manager holds nothing for the item, so its next `Add` numbers from 1.
+    run.drive("d:reset");
+    run.pump();
+    assert_eq!(
+        run.said[1], "entry h=1",
+        "the listen after the reset is not the lowest free handle"
+    );
+    assert_eq!(
+        run.state().listens,
+        1,
+        "the reset did not release the listen and let the fresh state re-arm it"
+    );
+
+    // The state change does the same through `OnStateChange`, into the new
+    // state's own `state_entry`.
+    run.drive("d:change");
+    run.pump();
+    assert_eq!(
+        run.said[2], "other h=1",
+        "the listen after the state change is not the lowest free handle"
+    );
+    assert_eq!(
+        run.state().listens,
+        1,
+        "the state change did not release the listen and let the new state re-arm it"
+    );
+    assert_eq!(
+        run.said.len(),
+        3,
+        "the run said more than the three listens: {:?}",
+        run.said
+    );
+}

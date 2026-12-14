@@ -9130,10 +9130,19 @@ struct StartRecord : HostRecord {
     bool timer_requested = false;
     double timer_seconds = 0.0;
     // The handles llListen has handed out in this session. The pin's listen
-    // manager hands the lowest free handle (PhloxListenManager Add); without
-    // removal this counter is that handle. The filters, caps and rate are
-    // the listen row's (P4.7's manager, P4.F3.3's builtins); this binding
-    // records the registration only, so the recording's script runs.
+    // manager hands the lowest handle the script does not hold, counting from
+    // 1 (PhloxListenManager.cs 272-276), and a reset or a state change
+    // releases every listen the script holds — OnScriptReset and OnStateChange
+    // both run ReleaseScriptResources, whose Remove(itemID) drops the item's
+    // whole dictionary (LSLSystemAPI.cs 691-704, 807-811,
+    // PhloxListenManager.cs 371-373) — so the next handle is again 1 and this
+    // counter goes back to 0 with active_listens at both of those points
+    // (Q245's review fix). With no per-handle registry in this seam the
+    // counter is that lowest free handle while nothing is removed on its own;
+    // llListenRemove and the duplicate-filter reuse are the later listen
+    // row's. The filters, caps and rate are the listen row's (P4.7's manager,
+    // P4.F3.3's builtins); this binding records the registration only, so the
+    // recording's script runs.
     int32_t listen_handles = 0;
     // The events this drive ran to completion, as ran-event codes, in order:
     // the recording's event trace. At most one per slice, so at most
@@ -10607,9 +10616,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             session.record.state_changed = 0;
             session.record.state_exit_dropped = 0;
             // OnScriptReset releases the script's listens
-            // (LSLSystemAPI.cs 691-697): the count starts again with the
-            // fresh state's own registrations.
+            // (LSLSystemAPI.cs 691-697, 807-811): the count starts again
+            // with the fresh state's own registrations, and so does the
+            // handle numbering — the manager dropped the item's whole
+            // dictionary, so its next Add numbers from 1 again
+            // (PhloxListenManager.cs 272-276, 371-373).
             session.record.active_listens = 0;
+            session.record.listen_handles = 0;
             session.record.reset = true;
             out.sleep = 0.0f;
             out.finished = false;
@@ -10643,8 +10656,12 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // The change releases the script's listens: Op_StateChg runs the
             // API's OnStateChange at the `state` statement, and the statement
             // ends the handler — nothing it registers survives, and the new
-            // state's own state_entry registers anew (Q245).
+            // state's own state_entry registers anew (Q245). The handle
+            // numbering goes back to 1 with them, as the manager's
+            // Remove(itemID) and its next Add do (LSLSystemAPI.cs 704,
+            // PhloxListenManager.cs 272-276, 371-373).
             session.record.active_listens = 0;
+            session.record.listen_handles = 0;
             // The pin posts STATE_EXIT unconditionally and its delivery drops
             // it when the departing state has no handler (FindEventHandler's
             // null, the Completed firing). The engine pends StateExit only
