@@ -14754,7 +14754,12 @@ impl Scene {
             0 | LINK_ROOT => all.into_iter().filter(|p| p.local_id == root_id).collect(),
             n if n > 1 && usize::try_from(n).is_ok_and(|n| n <= all.len()) => {
                 // `GetLinkNumPart`: the part at the link position when its
-                // number matches, else the one whose number is n.
+                // number matches, else the one whose number is n. The pin's
+                // position check reads the raw parts array
+                // (`SceneObjectGroup.cs` 4201-4207) where this checks the
+                // sorted one; where the link numbers are unique the
+                // by-number scan under either position answers the one part
+                // the number names, and the two converge.
                 let at = (n - 1) as usize;
                 let found = if all[at].link_num == n {
                     Some(all[at].clone())
