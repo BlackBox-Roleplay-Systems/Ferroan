@@ -721,21 +721,46 @@ fn normalised_cap(cap: i32) -> usize {
     usize::try_from(cap.min(NOTECARD_LINE_BYTES_MAX)).unwrap_or(usize::MAX)
 }
 
-/// Nini `GetInt`: `Convert.ToInt32` of the text — surrounding white space
-/// and a leading sign allowed, anything else a throw (the same reading
-/// ferroan-region's config carries for the `[Economy]` prices).
+/// Nini `GetInt`, the cap property's read (`LSLSystemAPI.cs` 478-479): the edges
+/// the probe of the pinned 0.9.2.16 records — leading U+0009 through U+000D
+/// and U+0020, then trailing NULs, then trailing white of that set again,
+/// and no loop — then an optional sign and ASCII digits within i32's range.
+/// The probe answers `"8"`, `" 8 "`, `"+8"`, `"8\0"`, `"8\0\0"`, `"8 \0"` and
+/// a leading vertical tab, and throws `FormatException` or
+/// `OverflowException` on U+00A0-, U+0085- or U+3000-leading text, a leading
+/// or interior NUL, and `"8\0 \0"`. A throw stops the region's start, which
+/// is the `None` here; the same edges ferroan-services' `convert_i32`
+/// documents from its own probe of `Convert.ToInt32`.
 fn csharp_int(text: &str) -> Option<i32> {
-    text.trim().parse().ok()
+    let head = text.trim_start_matches(is_dotnet_integer_ws);
+    let without_nuls = head.trim_end_matches('\0');
+    without_nuls
+        .trim_end_matches(is_dotnet_integer_ws)
+        .parse()
+        .ok()
 }
 
-/// .NET `bool.TryParse` on a stored value: trim, then `true` or `false`,
-/// case-insensitive (the same reading `EngineThrottles` takes through
-/// `dotnet_bool`).
+/// The six white the pin's integer parsers strip — the set `docs/found/Q570.md`
+/// measured on the .NET the pin ships and ferroan-services' `dotnet.rs`
+/// carries beside its `Convert.ToInt32` probe.
+fn is_dotnet_integer_ws(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ')
+}
+
+/// Nini `GetBoolean`, the throttle reads' getter (`PhloxEngine.cs` 308-309):
+/// every NUL removed from the stored text, then the case-insensitive words
+/// `true` and `false` and nothing else — the getter trims no white at all.
+/// The probe of the pinned 0.9.2.16 answers `"\0true"`, `"true\0"`,
+/// `"\0\0true"`, `"t\0rue"` and `"\0TRUE\0"` true, and throws on U+00A0-,
+/// U+0085-, U+3000- or U+000B-leading text and on a NUL beside a space
+/// (`"\0 true"`, `"true \0"`), which the removal leaves around the word. A
+/// throw stops the region's start, which is the `None` here; a missing key
+/// gives the caller's default.
 fn dotnet_bool(text: &str) -> Option<bool> {
-    let trimmed = text.trim();
-    if trimmed.eq_ignore_ascii_case("true") {
+    let cleaned = text.replace('\0', "");
+    if cleaned.eq_ignore_ascii_case("true") {
         Some(true)
-    } else if trimmed.eq_ignore_ascii_case("false") {
+    } else if cleaned.eq_ignore_ascii_case("false") {
         Some(false)
     } else {
         None
@@ -1477,6 +1502,112 @@ mod tests {
             NotecardConfig::from_config(&config),
             Err(NotecardConfigError::Boolean { key, .. }) if key == "NotecardCache"
         ));
+    }
+
+    #[test]
+    fn the_cap_refuses_the_white_the_pins_nini_refuses() {
+        // The probe of the pinned Nini 0.9.2.16 (docs/found/Q375.md): the
+        // reader leaves a leading non-ASCII white in the stored text and
+        // GetInt's strip set is U+0009 through U+000D and U+0020, so the pin
+        // throws on a value an operator pasted with a non-breaking space, a
+        // NEL or an ideographic space, and the region does not start. A
+        // leading vertical tab is inside the six and reads.
+        for text in ["\u{a0}8", "\u{85}8", "\u{3000}8"] {
+            let config = Config::parse(&format!(
+                "[InWorldz.Phlox]\nNotecardLineReadCharsMax = {text}\n"
+            ))
+            .expect("parses");
+            assert!(
+                matches!(
+                    NotecardConfig::from_config(&config),
+                    Err(NotecardConfigError::Integer { .. })
+                ),
+                "the pin's GetInt throws on {text:?} and the open must stop"
+            );
+        }
+        let config =
+            Config::parse("[InWorldz.Phlox]\nNotecardLineReadCharsMax = \u{b}8\n").expect("parses");
+        assert_eq!(
+            NotecardConfig::from_config(&config)
+                .expect("reads")
+                .line_cap,
+            8
+        );
+    }
+
+    #[test]
+    fn the_cap_takes_the_pins_nul_edges() {
+        // The same probe: GetInt's strip order takes trailing NULs after the
+        // leading white, and white between them, and throws on a leading or
+        // interior NUL. "8 \0" reaches the getter with its trailing space,
+        // because the reader's trailing trim stops at the NUL.
+        let cap_of = |text: &str| {
+            let config = Config::parse(&format!(
+                "[InWorldz.Phlox]\nNotecardLineReadCharsMax = {text}\n"
+            ))
+            .expect("parses");
+            NotecardConfig::from_config(&config)
+        };
+        for text in ["8\u{0}", "8\u{0}\u{0}", "8 \u{0}"] {
+            assert_eq!(
+                cap_of(text).expect("reads").line_cap,
+                8,
+                "the pin's GetInt reads {text:?} as 8"
+            );
+        }
+        for text in ["\u{0}8", "\u{0} 8", "8\u{0}8", "8\u{0} \u{0}"] {
+            assert!(
+                matches!(cap_of(text), Err(NotecardConfigError::Integer { .. })),
+                "the pin's GetInt throws on {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_bools_take_the_pins_nul_removal() {
+        // The probe of the pinned Nini 0.9.2.16: GetBoolean removes every
+        // NUL from the stored text and then compares the case-insensitive
+        // words — "t\0rue" answers true at the pin, and so do the single and
+        // doubled edges. A throw stops the open; these must not.
+        for value in [
+            "\u{0}true",
+            "true\u{0}",
+            "\u{0}\u{0}true",
+            "t\u{0}rue",
+            "\u{0}TRUE\u{0}",
+        ] {
+            let config = Config::parse(&format!("[InWorldz.Phlox]\nNotecardThrottle = {value}\n"))
+                .expect("parses");
+            let cfg = NotecardConfig::from_config(&config).expect("reads");
+            assert!(cfg.throttle, "the pin's GetBoolean reads {value:?} as true");
+        }
+    }
+
+    #[test]
+    fn the_bools_refuse_the_white_the_pins_nini_refuses() {
+        // The getter trims no white at all: the reader's trailing trim has
+        // already removed the spaces, and the probe throws on every white the
+        // reader leaves — a leading non-breaking space, NEL, ideographic
+        // space or vertical tab — and on a NUL beside a space, which the
+        // removal leaves around the word.
+        for value in [
+            "\u{a0}true",
+            "\u{85}true",
+            "\u{3000}true",
+            "\u{b}true",
+            "\u{0} true",
+            "true \u{0}",
+        ] {
+            let config = Config::parse(&format!("[InWorldz.Phlox]\nNotecardThrottle = {value}\n"))
+                .expect("parses");
+            assert!(
+                matches!(
+                    NotecardConfig::from_config(&config),
+                    Err(NotecardConfigError::Boolean { key, .. }) if key == "NotecardThrottle"
+                ),
+                "the pin's GetBoolean throws on {value:?} and the open must stop"
+            );
+        }
     }
 
     #[test]
