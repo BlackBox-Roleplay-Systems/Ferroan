@@ -456,6 +456,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
        cargo xtask return generate|verify
+       cargo xtask parcel-select generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask sit-oracle verify
@@ -594,6 +595,12 @@ fn main() -> ExitCode {
         }
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
         ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
+        ["parcel-select", "generate"] => {
+            access_oracle::run("parcel-select", "ParcelSelectOracle", true)
+        }
+        ["parcel-select", "verify"] => {
+            access_oracle::run("parcel-select", "ParcelSelectOracle", false)
+        }
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
         ["oar-settings", "generate"] => {

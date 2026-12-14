@@ -1,0 +1,9 @@
+# Parcel selection
+
+`observations.json` is the output of [the parcel-select oracle](../../tools/parcel-select-oracle/README.md) at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. `digest.txt` is the SHA-256 of that file. `revision.txt` is the pin the observations ran at.
+
+The thirteen cases cover the selection path: the owner's own prims (OWNER), the group's prims when the parcel group is non-zero and the empty answer when it is zero (GROUP), every prim the requester does not own (OTHER), the prims whose owner is in the returned list (LIST), a prim at local id 0 skipped beside the owner's, a stranger refused the LandOptions gate, an estate manager refused despite the call site's `allowManager` true (TB233), an administrator admitted, a group member with and without the `LandOptions` power, an unknown local id throwing `KeyNotFoundException` at the dispatch before any selection (TB234), and an admitted caller with no match called with an empty list whose send loop writes nothing.
+
+Each case records `input` (the requester, their grid level, group membership and powers, the estate, the parcel's owner, group and group-owned flag, the prims over it with their local ids, owners and groups, the request type and the returned owner list) and `observed`: `thrown` (the exception type, for a local id the land list does not hold), `called` (whether `SendForceClientSelectObjects` ran, which separates a refused caller, never reaching it, from an admitted caller with no match, reaching it with an empty list) and `ids` (the forced local ids, sorted, since the pin's `primsOverMe` is an insertion-ordered list a rebuild reshuffles).
+
+`cargo test -p ferroan-scene --lib a_parcel_selection_forces_the_admitted_prims` replays the selection at the frame over real prims. Regenerate with `cargo xtask parcel-select generate` and check with `cargo xtask parcel-select verify`. The build uses `.scratch/oracle-sources` and `.scratch/parcel-select-oracle/artifacts`.

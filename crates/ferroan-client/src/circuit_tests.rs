@@ -772,6 +772,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelPropertiesUpdate { .. }
             | SceneCall::ParcelSetOtherCleanTime { .. }
             | SceneCall::ParcelReturnObjects { .. }
+            | SceneCall::ParcelSelectObjects { .. }
             | SceneCall::ObjectDeselect(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)

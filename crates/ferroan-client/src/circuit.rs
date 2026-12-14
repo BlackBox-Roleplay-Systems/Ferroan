@@ -97,16 +97,17 @@ use ferroan_protocol::msgs::{
     AgentAnimation, AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest, AgentPause,
     AgentRequestSit, AgentResume, AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate,
     AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject,
-    DisableSimulator, EconomyDataRequest, EstateOwnerMessage, ImprovedInstantMessage, KickUser,
-    LayerData, LogoutReply, LogoutRequest, MapBlockRequest, MoneyBalanceRequest,
-    MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription,
-    ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReturnObjects,
-    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, SoundTrigger,
-    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode,
-    logout_reply, packet_ack, start_ping_check,
+    DisableSimulator, EconomyDataRequest, EstateOwnerMessage, ForceObjectSelect,
+    ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
+    MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction,
+    ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDuplicate, ObjectExtraParams,
+    ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectPermissions,
+    ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck, ParcelOverlay, ParcelPropertiesRequest,
+    ParcelPropertiesUpdate, ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime,
+    RegionHandshakeReply, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
+    RezObject, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply, packet_ack,
+    start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -463,6 +464,15 @@ pub enum SceneCall {
         return_type: u32,
         owner_ids: Vec<Uuid>,
         task_ids: Vec<Uuid>,
+    },
+    /// `ParcelSelectObjects` (Q705). The parcel's local id, the return type and
+    /// the owner list, as `HandleParcelSelectObjects` (`LLClientView.cs`
+    /// 10935-10949) reads them. One post, no answer. The general id check
+    /// already covered the agent and the session.
+    ParcelSelectObjects {
+        local_id: i32,
+        request_type: u32,
+        return_ids: Vec<Uuid>,
     },
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
@@ -1483,6 +1493,30 @@ impl State {
                 // while leaving `Zerocoded` clear, so `encode_payload`'s
                 // defaults are the pin's.
                 AvatarPacket::TriggeredSound(sound) => encode_payload(sound)?,
+
+                // `SendForceClientSelectObjects` (Q705): one chunk of the forced
+                // local ids, `LLClientView.cs` 6920-6962. The pin sets
+                // `Header.Zerocoded` on every chunk (6958) and `SendPacketData`
+                // keeps the zero coding only when it is not longer
+                // (`LLUDPServer.cs` 774-783), so the circuit zero-codes as the
+                // terse update does (1520-1521) and `build_raw` clears the flag
+                // when coding does not help.
+                AvatarPacket::ForceObjectSelect {
+                    reset_list,
+                    local_ids,
+                } => {
+                    let mut message = ForceObjectSelect::default();
+                    message.header.reset_list = *reset_list;
+                    message.data = local_ids
+                        .iter()
+                        .map(|local_id| force_object_select::Data {
+                            local_id: *local_id,
+                        })
+                        .collect();
+                    let mut payload = encode_payload(&message)?;
+                    payload.coding = Coding::Zero;
+                    payload
+                }
             };
             self.pending_task.push_back(payload);
         }
@@ -2447,6 +2481,29 @@ impl State {
                             .iter()
                             .map(|block| block.task_id)
                             .collect(),
+                    },
+                );
+            }
+        } else if packet.id == ParcelSelectObjects::ID {
+            // HandleParcelSelectObjects (LLClientView.cs 10935-10949) reads the
+            // parcel's local id, the return type and the owner list, and passes
+            // the circuit's own client as the requester; NeedValidateIDs already
+            // dropped an agent or session mismatch. The return type is the
+            // packet's u32, which the pin widens with Convert.ToInt32 (10948); a
+            // value past i32::MAX throws there and selects nothing, and every
+            // type the frame compares is small, so the u32 is carried as read.
+            if let Ok(request) = packet.decode::<ParcelSelectObjects>() {
+                let return_ids = request
+                    .return_i_ds
+                    .iter()
+                    .map(|block| block.return_id)
+                    .collect();
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelSelectObjects {
+                        local_id: request.parcel_data.local_id,
+                        request_type: request.parcel_data.return_type,
+                        return_ids,
                     },
                 );
             }
@@ -5844,6 +5901,7 @@ mod tests {
                 | SceneCall::ParcelPropertiesUpdate { .. }
                 | SceneCall::ParcelSetOtherCleanTime { .. }
                 | SceneCall::ParcelReturnObjects { .. }
+                | SceneCall::ParcelSelectObjects { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)

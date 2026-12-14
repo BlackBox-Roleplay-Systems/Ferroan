@@ -236,6 +236,19 @@ pub enum AvatarPacket {
         sequence_id: i32,
         data: Box<[u8; 1024]>,
     },
+    /// `SendForceClientSelectObjects` (Q705): one chunk of the local ids a
+    /// parcel selection forces onto this viewer
+    /// (`LLClientView.cs` 6920-6962). `reset_list` is the packet's
+    /// `Header.ResetList`, set on the first chunk of a selection and clear on
+    /// the rest. The frame chunks at `MAX_OBJECTS_PER_PACKET` (251) and sends
+    /// nothing for an empty selection, as the pin's loop does. C# writes it on
+    /// the task category with `Header.Zerocoded` set (6958); the circuit zero
+    /// codes it the way the terse update does and `build_raw` clears the flag
+    /// when coding does not help, as `SendPacketData` does.
+    ForceObjectSelect {
+        reset_list: bool,
+        local_ids: Vec<u32>,
+    },
     /// `LLClientView.SendTriggeredSound` (3327–3339): one viewer's
     /// `SoundTrigger`. `SoundModule.TriggerSound` and
     /// `TriggerSoundLimited` send one per root presence they serve.
