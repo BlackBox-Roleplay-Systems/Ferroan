@@ -5768,21 +5768,33 @@ impl StoredScene {
     }
 
     /// One root by its uuid, for the `LocalID == -1` branch's task ids
-    /// (Q657): `Scene.GetSceneObjectGroup` (`Scene.cs` 5823) over the graph,
-    /// with the same facts [`Self::return_candidates`] reads. A hidden part
-    /// and an unknown uuid answer `None`, the pin's null the handler logs as
-    /// an unknown object (2031-2034). A link member resolves through to its
-    /// root, as `describe` does; the viewer sends group uuids here.
+    /// (Q657): `Scene.GetSceneObjectGroup` (`Scene.cs` 5823) reads the
+    /// graph's entity map, which holds groups and presences and no parts —
+    /// `SceneGraph.GetSceneObjectGroup` (`SceneGraph.cs` 1228-1233) answers
+    /// the uuid's entity only when that entity *is* the `SceneObjectGroup`,
+    /// and a group enters the map under its root's uuid (501-508) — so a
+    /// link child's uuid answers `None` exactly as an unknown uuid does,
+    /// and the handler logs an unknown object and skips the id
+    /// (`LandManagementModule.cs` 2019-2035, the log at 2033). A hidden
+    /// part answers `None` the same way. The facts are the root's, as
+    /// [`Self::return_candidates`] reads them.
     pub(crate) fn return_candidate_of_uuid(
         &self,
         full_id: Uuid,
     ) -> Option<crate::parcels::returning::ReturnCandidate> {
-        let root = self.root_of_uuid(full_id)?;
-        let facts = self.describe(root)?;
-        let root = facts.root_local_id;
-        let view = self.view(root)?;
+        // The addressed part's own id, as `local_of_uuid` resolves it across
+        // both layers: the pin's lookup is a test on the entity the uuid
+        // names, and a child part is not the group its root would answer —
+        // the task ids are packet input, so the assumption that only group
+        // uuids ever arrive is not one the pin makes either.
+        let local_id = self.local_of_uuid(full_id)?;
+        let facts = self.describe(local_id)?;
+        if !facts.is_root {
+            return None;
+        }
+        let view = self.view(local_id)?;
         Some(crate::parcels::returning::ReturnCandidate {
-            root,
+            root: local_id,
             owner: view.part.owner_id,
             group: view.part.group_id,
             position: view.part.group_position,

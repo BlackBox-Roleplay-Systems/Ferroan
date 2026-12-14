@@ -39577,6 +39577,119 @@ mod tests {
         assert!(frame2.objects.describe(roots2[0]).is_some());
     }
 
+    /// One stored box with one linked child at the login spot, the parcel
+    /// under `parcel_owner` and the owner viewer attached and logged in: the
+    /// shape the link-child test needs, where [`return_scene`]'s five boxes
+    /// are single-part. Returns the frame, the owner's feed, the take inbox
+    /// and the root's local id.
+    fn linked_return_scene(
+        parcel_owner: Uuid,
+    ) -> (
+        TerrainFrame,
+        Arc<crate::terse::ViewerFeed>,
+        crate::take::TakeInbox,
+        u32,
+    ) {
+        use crate::ObjectGroup;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let map = crate::parcels::test_parcel_cover(
+            parcel_owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![
+                return_part(0x41, owner, Uuid::nil(), owner),
+                return_part(0x51, owner, Uuid::nil(), owner),
+            ],
+        }];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(map),
+            Arc::new(groups),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let feed = attach(&frame, owner).1;
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let inbox = frame.take_inbox().unwrap();
+        drain_feed(&feed);
+        let root = take_local(&frame, 0x41);
+        (frame, feed, inbox, root)
+    }
+
+    /// The pin's task lookup answers the group itself and nothing else: the
+    /// graph's entity map holds groups and presences, no parts
+    /// (`SceneGraph.cs` 501-508, 1228-1233), so a link child's uuid
+    /// resolves to null exactly as an unknown uuid does, and the handler
+    /// logs an unknown object and skips the id (`LandManagementModule.cs`
+    /// 2019-2035, the log at 2033). The stored uuid map does hold children,
+    /// so `return_candidate_of_uuid` refuses a child instead of riding
+    /// through to its root — the task ids are packet input, and the pin
+    /// makes no viewer assumption. This test drives the real path, the
+    /// packet's task list through `parcel_return_objects` over a linked
+    /// box; the second list proves the skip lets the rest ride, the
+    /// refusal's own lesson (TB356).
+    #[test]
+    fn the_minus_one_return_path_skips_a_link_child_s_uuid() {
+        use crate::parcels::returning::RETURN_TYPE_SPECIFIC;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let deeder = Uuid::from_u128(R_DEEDER);
+        let (frame, feed, mut inbox, root) = linked_return_scene(deeder);
+        let child = take_local(&frame, 0x51);
+        assert_ne!(root, child, "the box is a linkset, not two solos");
+
+        // The child's uuid alone: the pin's null skips it, and nothing
+        // leaves.
+        frame
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x51)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(
+            return_jobs(&mut inbox).is_empty(),
+            "a link child's uuid skips, as the pin's null does"
+        );
+        assert_eq!(take_kills(&feed, root), (0, 0), "the box stays");
+        assert!(frame.objects.describe(root).is_some());
+        assert!(frame.objects.describe(child).is_some());
+
+        // The mixed list: the child still skips and the root's uuid rides
+        // behind it.
+        frame
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x51), Uuid::from_u128(0x41)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.len(),
+            1,
+            "the root's uuid rides behind the skipped child"
+        );
+        assert_eq!(job_roots(&jobs[0]), vec![root]);
+        assert!(frame.objects.describe(root).is_none());
+        assert_eq!(take_kills(&feed, root), (1, 1));
+    }
+
     /// A refused owner list comes first in the task order and the actor's own
     /// list rides behind it: the pin's refusal log indexes the list the
     /// decision just emptied and throws while formatting it
