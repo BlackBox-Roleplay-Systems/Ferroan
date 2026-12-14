@@ -10,7 +10,7 @@
 //! and OpenId are not this service.
 
 mod authorize;
-mod hash;
+pub(crate) mod hash;
 mod http;
 mod model;
 mod open;
