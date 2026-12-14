@@ -37,6 +37,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
     CHANGED_REGION_START, EngineLayout, RegionNote, RegionSink, ScriptThread, StartRouting,
@@ -141,40 +142,57 @@ fn the_listen_seam_refuses_past_the_cap_and_the_count_stops_there() {
             None,
         )
         .unwrap();
-    // The pump: drain the scheduler and read the state back, as the reset
-    // run's pump does. The drain must converge — a capped drain would leave
-    // the comparison resting on a half-run session.
-    let report = thread.set_region_clock(Some(T0)).unwrap();
-    assert!(
-        !report.capped,
-        "the drain hit a cap after {} passes and {} drives",
-        report.passes, report.drives
-    );
+    // The drain waits for the completion note itself. One pass over a quiet
+    // channel is not a synchronization point here: the script's 70-call
+    // handler can be preempted mid-drive under load, and the completing
+    // drive hands its say and its ran note over microseconds apart, so a
+    // single pass can catch the one and miss the other. Each round pumps —
+    // a command round trip on the script thread, which runs the queued
+    // resumes and must converge, a capped drain leaving the comparison
+    // resting on a half-run session — and drains again until the trace
+    // holds the completion or the bound expires.
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut said: Vec<String> = Vec::new();
     let mut events: Vec<String> = Vec::new();
-    while let Ok(note) = rx.try_recv() {
-        match note {
-            RegionNote::Says(says) => {
-                for say in says {
-                    assert_eq!(
-                        say.channel,
-                        0,
-                        "the script said off channel 0: {}",
-                        String::from_utf8_lossy(&say.message)
-                    );
-                    said.push(String::from_utf8(say.message).expect("the says are text"));
+    loop {
+        while let Ok(note) = rx.try_recv() {
+            match note {
+                RegionNote::Says(says) => {
+                    for say in says {
+                        assert_eq!(
+                            say.channel,
+                            0,
+                            "the script said off channel 0: {}",
+                            String::from_utf8_lossy(&say.message)
+                        );
+                        said.push(String::from_utf8(say.message).expect("the says are text"));
+                    }
                 }
-            }
-            RegionNote::Ran(ran) => {
-                for (event, ran_ok) in ran {
-                    events.push(format!(
-                        "{event} {}",
-                        if ran_ok { "ran" } else { "dropped" }
-                    ));
+                RegionNote::Ran(ran) => {
+                    for (event, ran_ok) in ran {
+                        events.push(format!(
+                            "{event} {}",
+                            if ran_ok { "ran" } else { "dropped" }
+                        ));
+                    }
                 }
+                other => panic!("the session handed {other:?}"),
             }
-            other => panic!("the session handed {other:?}"),
         }
+        if events.iter().any(|event| event == "STATE_ENTRY ran") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the handler never completed within the bound: said {said:?}, events {events:?}"
+        );
+        let report = thread.set_region_clock(Some(T0)).unwrap();
+        assert!(
+            !report.capped,
+            "the drain hit a cap after {} passes and {} drives",
+            report.passes, report.drives
+        );
+        std::thread::sleep(Duration::from_millis(5));
     }
     let state = thread
         .session_state(item)
