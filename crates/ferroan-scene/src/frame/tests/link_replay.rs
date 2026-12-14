@@ -1164,3 +1164,113 @@ fn a_part_the_scene_does_not_hold_offers_nothing() {
         );
     }
 }
+
+/// The key's 16 bytes cross the boundary in string order, and the recording's
+/// own key cannot show it: every byte of `42424242-4242-4242-4242-424242424242`
+/// is `0x42`, so no permutation of them renders differently and a byte-order
+/// mistake would pass every compare above. This probe posts a key whose bytes
+/// are the strictly increasing `00` through `0f` and reads it back through the
+/// handler's own `(string)id`. The engine stores the bytes as given and formats
+/// them in that order (`push_uuid_common` pushes the 16 bytes as a string and
+/// interns them on it, `uuid_bytes_to_str` formats `uuid[0]` first,
+/// `llsl.cpp` 51-74 of the pinned engine at `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1`),
+/// and `luaSL_pushuuidbytes` takes them in string order — the order
+/// `ll_generate_key`'s version and variant nibbles already rely on, byte 6
+/// carrying the version and byte 8 the variant. A reversed order would render
+/// `0f0e0d0c-0b0a-0908-0706-050403020100` and a mixed-endian one
+/// `04050607-0809-0607-0809-0a0b0c0d0e0f`; only string order renders what is
+/// asserted here, which is what pins the byte contract `LinkMessagePost.key`
+/// documents and that Q371's string-to-key conversion inherits.
+const KEY_PROBE: &[u8] = b"default
+{
+    state_entry()
+    {
+        llSay(0, \"key probe entry\");
+    }
+    link_message(integer sender_num, integer num, string str, key id)
+    {
+        llSay(0, \"key probe got \" + (string)id);
+    }
+}
+";
+
+/// The probe's key: sixteen strictly increasing bytes, whose reversal and whose
+/// mixed-endian form both render differently.
+const KEY_PROBE_UUID: &str = "00010203-0405-0607-0809-0a0b0c0d0e0f";
+
+const LINK_ITEM_KEY_PROBE: u128 = 0x2430_0031;
+const LINK_PART_KEY_PROBE: u128 = 0x2430_0004;
+
+/// The key the probe posts reads back as the string it went in as.
+#[test]
+fn the_key_crosses_the_boundary_in_string_order() {
+    let recording = link_recording();
+    let args = recording.args("target");
+    let part = Uuid::from_u128(LINK_PART_KEY_PROBE);
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![link_part(part, 1, &[LINK_ITEM_KEY_PROBE])],
+        }]),
+        None,
+    )
+    .unwrap();
+
+    let (tx, rx) = mpsc::channel();
+    match start_link_script_shared(&frame, part, LINK_ITEM_KEY_PROBE, KEY_PROBE, tx.clone()) {
+        RegionScriptOutcome::Started {
+            ran_state_entry,
+            finished,
+            ..
+        } => {
+            assert!(ran_state_entry, "the probe script ran no state_entry");
+            assert!(finished, "the probe script's region start did not finish");
+        }
+        other => panic!("the probe script did not start: {other:?}"),
+    }
+    drop(tx);
+
+    let offered = frame
+        .post_link_message(
+            part,
+            LinkMessagePost {
+                sender_link: args.sender_link,
+                num: args.num,
+                text: args.text.clone(),
+                key: uuid_key(KEY_PROBE_UUID),
+            },
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert_eq!(
+        offered, 1,
+        "the probe prim did not offer the message to its one script"
+    );
+
+    let thread = link_thread(&frame);
+    let report = thread.set_region_clock(Some(1_000)).unwrap();
+    assert!(!report.capped, "the drain hit a cap");
+
+    let run = ScriptRun::from_notes(&drain_notes(&rx));
+    assert!(
+        run.faults.is_empty(),
+        "the probe script faulted: {:?}",
+        run.faults
+    );
+    assert!(
+        run.ran_link_message(),
+        "the probe script did not run its handler: {:?}",
+        run.ran
+    );
+    assert_eq!(
+        run.says,
+        vec![
+            "key probe entry".as_bytes().to_vec(),
+            format!("key probe got {KEY_PROBE_UUID}").into_bytes(),
+        ],
+        "the handler did not read the key back in the order its bytes went in"
+    );
+}
