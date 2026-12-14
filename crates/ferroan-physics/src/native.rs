@@ -3598,6 +3598,14 @@ impl RegionScene {
             self.note_removed_body(held.id);
             self.release_handle(held.id);
             self.retire_wants(held.id);
+            // The absorbed part holds nothing, as at the pin where a welded
+            // child's `_pendingForce` is never read because `AddForce` and
+            // `AddAngularForce` delegate to the root before any hold
+            // (`JoltPrim.cs` 2475–2478, Pin10). Its body went into this
+            // compound; the only way it carries an entry is a mark it took
+            // before `link` made it a child, and that entry names a body that
+            // no longer exists.
+            self.held_forces.remove(&local);
             let (offset, relative) = link_offset_of(&root_part, part.position, part.prim_rotation);
             self.linked_to.insert(local, root);
             children.push(WeldedChild {
@@ -5864,6 +5872,17 @@ impl RegionScene {
         let Some(held) = self.prims.remove(&local) else {
             return self.unlink_child(local, dirty);
         };
+        // The part's hold goes with the part, as the pin's `_rebuildMarks`,
+        // `_rebuildPending`, `_pendingForce` and `_pendingTorque` go with the
+        // `JoltPrim` object that carries them (`JoltPrim.cs` 2281–2284, Pin10).
+        // The entry names the body this call destroys, so keeping it would
+        // leave a force waiting on a rebuild of a body the scene no longer has
+        // and would let the table outlive the prims that bound it. A
+        // `sync_prims` re-place takes this route first, so a force held across
+        // a re-place is lost here as a force held across the pin's
+        // `RecreateBody` is lost there: the hold covers `RebuildCompoundNow`
+        // and nothing else (2320–2336).
+        self.held_forces.remove(&local);
         if let Some(law) = self.sink.law() {
             law.clear_parts(held.id);
         }
@@ -17308,6 +17327,140 @@ mod tests {
                     live.velocity
                 );
             }
+            Ok(())
+        })
+    }
+
+    /// The bound on the hold table: an entry names a body, so it leaves with
+    /// the part whose entry left `prims`, as the pin's `_rebuildMarks`,
+    /// `_rebuildPending`, `_pendingForce` and `_pendingTorque` leave with the
+    /// `JoltPrim` object that carries them (`JoltPrim.cs` 2281–2284, Pin10).
+    ///
+    /// Two identical roots in free air, each marked and each holding the same
+    /// two linear actions. Root A is then removed inside the window and placed
+    /// again in the same seat, which is what a `sync_prims` re-place does: the
+    /// old body is destroyed and a new one takes its place. The drain rebuilds
+    /// both and spends both holds. A's entry is gone with the part, so the
+    /// rebuild that follows has nothing to give the new body and A falls under
+    /// gravity alone; B's entry is spent and B moves. A table that kept the
+    /// entry would hand the destroyed body's force to the body placed in its
+    /// seat, which is the divergence this refuses, and it would also outlive
+    /// every prim it was bounded by.
+    #[test]
+    fn a_removed_root_takes_its_held_force_with_it() {
+        run_scene(|scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    force_test_box(5471, 5471, [160.0, 128.0, 40.0], true),
+                    force_test_box(5472, 5472, [200.0, 128.0, 40.0], true),
+                ],
+            );
+            assert_eq!(placed, 2);
+            // Both roots marked, the way `MarkLinksetDirty` marks one
+            // (`JoltScene.cs` 2881, Pin10), and both take the same two forces
+            // while the mark holds them.
+            scene.mark_dirty(5471, Vec::new());
+            scene.mark_dirty(5472, Vec::new());
+            assert_eq!(scene.add_force(5471, [20.0, 0.0, 0.0], false), Ok(()));
+            assert_eq!(scene.add_force(5471, [5.0, 0.0, 0.0], false), Ok(()));
+            assert_eq!(scene.add_force(5472, [20.0, 0.0, 0.0], false), Ok(()));
+            assert_eq!(scene.add_force(5472, [5.0, 0.0, 0.0], false), Ok(()));
+            // A leaves the scene inside the window; B stays.
+            assert!(scene.remove_prim(5471, &mut Vec::new()));
+            assert!(
+                !scene.held_forces.contains_key(&5471),
+                "a root removed inside the hold window left its held force in the table"
+            );
+            assert!(
+                scene.held_forces.contains_key(&5472),
+                "a root that stayed in the scene lost its held force"
+            );
+            // A placed again in the same seat, as a `sync_prims` re-place does.
+            let re_placed = scene.sync_prims(
+                &[],
+                &[force_test_box(5471, 5471, [160.0, 128.0, 40.0], true)],
+            );
+            assert_eq!(re_placed, 1);
+            // The drain rebuilds both roots: A's has nothing held for it, B's
+            // spends the pair its mark waited for.
+            scene.drain_dirty_links();
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            let replaced = scene.prim_body_state(5471).expect("A's new body");
+            let held = scene.prim_body_state(5472).expect("B's body");
+            assert!(
+                held.velocity[0] > 0.5,
+                "the force held by the root that stayed did not move it: {:?}",
+                held.velocity
+            );
+            assert!(
+                replaced.velocity[0].abs() < 1e-4,
+                "the force held by the removed root reached the body placed in \
+                 its seat: {:?}",
+                replaced.velocity
+            );
+            Ok(())
+        })
+    }
+
+    /// The other way a part's entry leaves `prims`: a part that was a root of
+    /// its own, marked and holding, and is then linked into another root's
+    /// weld. Its body goes into that compound and the entry goes with it, as
+    /// at the pin where a welded child's `_pendingForce` is never read because
+    /// `AddForce` and `AddAngularForce` delegate to the root before any hold
+    /// (`JoltPrim.cs` 2475–2478, Pin10).
+    ///
+    /// The entry would not be harmless. `delink` gives the part its own body
+    /// back, and the next rebuild of it would find the pair the part held
+    /// before it was ever linked and hand that to a body it was never given
+    /// to. So the part is delinked here and rebuilt: it falls under gravity
+    /// alone, and a table that kept the entry moves it east.
+    #[test]
+    fn a_part_absorbed_into_a_weld_holds_nothing() {
+        run_scene(|scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    force_test_box(5491, 5491, [220.0, 128.0, 40.0], true),
+                    force_test_box(5492, 5492, [221.5, 128.0, 40.0], true),
+                ],
+            );
+            assert_eq!(placed, 2);
+            // The part is marked and holding as a root of its own, then linked.
+            // `link` refuses a part that already has a linkset of its own, and
+            // a mark alone is not one, so this is taken.
+            scene.mark_dirty(5491, Vec::new());
+            assert_eq!(scene.add_force(5491, [20.0, 0.0, 0.0], false), Ok(()));
+            assert!(scene.link_prim(5491, 5492));
+            assert!(
+                scene.held_forces.contains_key(&5491),
+                "the part held nothing before the weld took it"
+            );
+            // The weld the drain would run, called directly so that the part's
+            // own mark does not spend the pair first: 5492 absorbs 5491, and
+            // 5491's body goes into the compound with its entry.
+            scene.rebuild_root(5492, &[5491]);
+            assert!(
+                !scene.held_forces.contains_key(&5491),
+                "a part absorbed into a weld left its held force in the table"
+            );
+            assert!(
+                scene.prim_body_state(5491).is_none(),
+                "an absorbed part kept a body of its own"
+            );
+            // The part takes its own body back and is rebuilt as a root, with
+            // nothing held for it.
+            assert!(scene.delink_prim(5491));
+            scene.mark_dirty(5491, Vec::new());
+            scene.rebuild_root(5491, &[]);
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            let part = scene.prim_body_state(5491).expect("the delinked part");
+            assert!(
+                part.velocity[0].abs() < 1e-4,
+                "the force the part held before it was linked reached the body \
+                 it took back: {:?}",
+                part.velocity
+            );
             Ok(())
         })
     }
