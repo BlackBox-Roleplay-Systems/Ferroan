@@ -62,6 +62,41 @@ const SPEAKER: u128 = 0x366005;
 /// and appears in no line of the file.
 const NO_PART: u128 = 0x366006;
 
+/// The recording's own handle script with its five `llSleep(1.0)` calls
+/// removed. The sleeps are the tool's: they let it deliver between the
+/// registration, the control and the removal, and a Ferroan run delivers
+/// nothing, so they carry nothing here and a drain that had to outlast five
+/// one-second sleeps on a loaded host would be a flake rather than a check.
+/// The calls, their order and their arguments are [`HANDLES_LSL`]'s, and the
+/// five handles the script says are read back out of the file beside them.
+const HANDLES_RUN_LSL: &str = r#"default
+{
+    state_entry()
+    {
+        integer first = llListen(51, "", NULL_KEY, "");
+        integer same = llListen(51, "", NULL_KEY, "");
+        integer other = llListen(52, "", NULL_KEY, "");
+        llSay(0, "reg first " + (string)first);
+        llSay(0, "reg same " + (string)same);
+        llSay(0, "reg other " + (string)other);
+        llListenRemove(same);
+        integer freed = llListen(53, "", NULL_KEY, "");
+        integer next = llListen(54, "", NULL_KEY, "");
+        llSay(0, "reg freed " + (string)freed);
+        llSay(0, "reg next " + (string)next);
+        llListenControl(freed, 0);
+        llSay(0, "mark off");
+        llListenControl(freed, 1);
+        llSay(0, "mark on");
+        llListenRemove(next);
+        llSay(0, "mark removed");
+    }
+    listen(integer c, string n, key k, string m)
+    {
+    }
+}
+"#;
+
 /// The asset the recording's gate script was rez'd under. The pin's kill shout
 /// names it, so the file carries it and the run checks the shout whole against
 /// it; the frame's own gate run rez's under [`ASSET`] instead, which is the one
@@ -1098,6 +1133,74 @@ fn a_missing_part_is_a_kept_minus_one_where_llListen_stops() {
         ),
         other => panic!("osListenRegex answered {other:?} a missing item, not a stop"),
     }
+}
+
+/// `llListen`, `llListenControl` and `llListenRemove` on the tested path: a
+/// real run of a script that calls all three, through the frame's region start.
+///
+/// The frame's two scene-call cases build a `SceneCall` by hand and send it on
+/// the request channel, which reaches the handler and not the binding — the C++
+/// trampoline, the generated arm's slot marshalling and the `item` and `owner`
+/// plumbing all sit above it, and only a run of a script that calls the
+/// function goes through them. `osListenRegex` already has its run; this is the
+/// other three. The five handles the script says are the file's own, the reuse
+/// and the freed handle after the removal and the next handle after it
+/// included, so a binding that marshalled a slot wrong, or an arm that passed
+/// the wrong item or owner, answers a different number and fails here.
+///
+/// What the run cannot show is what a control or a removal did to a delivery:
+/// the frame's manager lives on the frame's thread and the test reaches it only
+/// through the request channel, which carries no read of it. The manager's own
+/// cases read `set_active` and `remove` against the file's held lines, and the
+/// three marks below are what shows both calls ran and stopped neither.
+#[test]
+fn the_handle_script_runs_the_three_ll_bindings_through_a_real_run() {
+    let lines = listen_handles_lines();
+    let frame = listen_handles_frame(LISTEN_HANDLES_INI, HANDLES_PART);
+    let notes = listen_handles_start(&frame, HANDLES_PART, HANDLES_RUN_LSL);
+    assert!(
+        !notes
+            .iter()
+            .any(|note| matches!(note, RegionNote::Killed { .. })),
+        "the handle script was stopped: {notes:?}"
+    );
+    let spoken: Vec<String> = listen_handles_says(&notes)
+        .iter()
+        .filter(|say| say.channel == 0)
+        .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+        .collect();
+    assert_eq!(
+        spoken.len(),
+        8,
+        "the run said {} channel-0 lines, not the script's eight: {spoken:?}",
+        spoken.len()
+    );
+    // The file's five `reg` lines for this script, the first five of the
+    // family's fifteen: the handles script runs first, then the cap script's
+    // two and the regex script's eight.
+    let regs = listen_handles_after(&lines, "reg ");
+    assert_eq!(
+        regs.len(),
+        15,
+        "the file's reg family is not the three scripts' fifteen lines"
+    );
+    let held: Vec<String> = regs[..5].iter().map(|line| format!("reg {line}")).collect();
+    assert_eq!(
+        &spoken[..held.len()],
+        held.as_slice(),
+        "the run's registrations are not the handles the file holds"
+    );
+    // The control and the removal ran and stopped neither: the script said its
+    // three marks after them, in order.
+    assert_eq!(
+        &spoken[held.len()..],
+        [
+            "mark off".to_owned(),
+            "mark on".to_owned(),
+            "mark removed".to_owned()
+        ],
+        "the run did not reach the control's and the removal's marks"
+    );
 }
 
 // ── The manager's own state ─────────────────────────────────────────────────
