@@ -57,5 +57,5 @@ pin's recording for the four cases the answer changes (`group-land-group-owned-b
 
 `cargo test -p ferroan-scene parcels::returning` replays every case through
 `returns_for` and `can_return_objects`; the oracle's own rig is described in
-[tools/return-oracle/README.md](../tools/return-oracle/README.md). The live workflow
+[tools/return-oracle/README.md](../../tools/return-oracle/README.md). The live workflow
 runs `cargo xtask return verify` in its "Verify the oracles" step.
