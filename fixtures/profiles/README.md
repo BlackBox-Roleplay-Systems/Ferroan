@@ -53,6 +53,30 @@ each case, padded with whitespace and with NUL; the int bounds and a value past
 each; a UUID with and without its hyphens, short, long and non-hex; and the
 number forms `Convert.To*` accepts and refuses.
 
-`service.json` is read by no Rust code yet — the service it belongs to is
-P1.11e. `conv.json` is read by `convert.rs`'s tests through `include_str!`, so
-a missing file fails the build rather than skipping the check.
+`members.json` is `ProfilesOracle.dll members` at the same revision: the
+`OSD.SerializeMembers` and `OSD.DeserializeMembers` forms of the six
+`UserProfiles` model classes, each at its set values and at its C# defaults. It
+is checked in so `crates/ferroan-services/src/profiles/wire/members.rs` is
+tested against the pinned runtime rather than against a reading of it. Each
+record is
+
+| field | meaning |
+| --- | --- |
+| `label` | the class, and whether the case is at its set values or its defaults |
+| `serialized` | what `OSDParser.SerializeJsonString` writes for the class, the members a `false`, the integer `0`, an empty string, the zero UUID or undef drops left out |
+| `types` | the OSD type `OSD.SerializeMembers` reflection gives each public field, in declaration order, the fields `serialized` drops included |
+| `round_trip` | what `SerializeMembers` writes after `DeserializeMembers` reads `serialized` back into a fresh instance |
+| `same` | whether `round_trip` equals `serialized`, true for every case |
+
+The defaults cases are what settles the dropping rule: a default
+`UserClassifiedAdd` lists all fifteen field types but its `serialized` is
+`{"GlobalPos":"<0,0,0>"}` alone, and a `UserAppData` keeps its `UserId` because
+that field is a `string` holding the zero UUID's text while a `UUID` field at the
+zero UUID is dropped.
+
+`service.json`'s nine envelope steps are read by
+`crates/ferroan-services/src/profiles/wire/tests.rs` through `include_str!`; the
+steps that reach a handler and the eighteen handlers themselves are P1.11e.
+`conv.json` is read by `convert.rs`'s tests and `members.json` by the wire
+layer's member tests, each through `include_str!`, so a missing file fails the
+build rather than skipping the check.

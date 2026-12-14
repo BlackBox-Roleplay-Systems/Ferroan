@@ -1,0 +1,295 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Framework.Servers.HttpServer/JsonRpcResponse.cs (30-133)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// and from the OpenMetaverse.StructuredData OSD value and its JSON writer, read
+// through tools/profiles-oracle at that revision (OSDParser.SerializeJsonString
+// and OSD.SerializeMembers; OpenMetaverse is a NuGet assembly with no source in
+// the pin). Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The OSD value the JSON-RPC wire layer carries, and the JSON writer
+//! `OSDParser.SerializeJsonString` is.
+//!
+//! `OSD` is OpenMetaverse's structured-data value. This port keeps the variants
+//! the profiles wire layer exchanges — map, array, string, integer, real,
+//! boolean, UUID and undef — and nothing else: the six model classes
+//! (`UserProfiles.cs` 33-124) declare `UUID`, `int`, `bool` and `string` fields
+//! and no property is a date, URI or binary, and the reply envelope carries
+//! strings, integers, arrays and maps. An integer is an `i64` here because
+//! OpenMetaverse boxes one as a `long`; `ferroan_llsd::Llsd` narrows it to an
+//! `i32`, which a request number past `int` would not survive, so the wire layer
+//! keeps its own value rather than borrow that narrowing.
+//!
+//! The writer drops a map member whose value is `false`, the integer `0`, the
+//! empty string, the zero UUID or undef, at every depth. `tools/profiles-oracle`
+//! `members` is the record: a default `UserClassifiedAdd` serializes to
+//! `{"GlobalPos":"<0,0,0>"}` alone even though `SerializeMembers` puts all
+//! fifteen of its fields in the map (the fixture's `types` lists every key), and
+//! a `UserAppData` keeps its `UserId` because that field is a `string` holding
+//! the zero UUID's text, not a UUID. The reply envelope shows the same rule on
+//! the `id`: a null `id` becomes the empty string and the writer leaves it out.
+
+use indexmap::IndexMap;
+use uuid::Uuid;
+
+/// One OSD value, one variant per `OSDType` the profiles wire layer exchanges.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Osd {
+    /// `OSDType.Nil`: a JSON `null`, or a member that was never set.
+    #[default]
+    Undef,
+    Boolean(bool),
+    /// OpenMetaverse boxes an integer as a `long`.
+    Integer(i64),
+    Real(f64),
+    String(String),
+    Uuid(Uuid),
+    Array(Vec<Osd>),
+    /// An ordered map: `SerializeMembers` and the reply envelope both keep the
+    /// insertion order, and `SerializeJsonString` writes it back in that order.
+    Map(IndexMap<String, Osd>),
+}
+
+impl Osd {
+    pub fn map() -> Self {
+        Osd::Map(IndexMap::new())
+    }
+
+    /// `OSDMap`'s indexer on a missing key: C# yields `null` rather than
+    /// throwing, which `HandleJsonRpcRequests` reads as a missing `method`.
+    pub fn get<'a>(&'a self, key: &str) -> &'a Osd {
+        match self {
+            Osd::Map(map) => map.get(key).unwrap_or(&Osd::Undef),
+            _ => &Osd::Undef,
+        }
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        match self {
+            Osd::Map(map) => map.contains_key(key),
+            _ => false,
+        }
+    }
+
+    pub fn insert(&mut self, key: impl Into<String>, value: Osd) {
+        if let Osd::Map(map) = self {
+            map.insert(key.into(), value);
+        }
+    }
+
+    /// `OSD.AsString`. Only the scalar forms the wire layer reads are exact:
+    /// the `id` and the `jsonrpc` version. A compound value has no string form
+    /// the envelope reads, so it answers the empty string, which the writer
+    /// drops.
+    pub fn as_string(&self) -> String {
+        match self {
+            Osd::String(text) => text.clone(),
+            Osd::Integer(value) => value.to_string(),
+            Osd::Real(value) => format_real(*value),
+            Osd::Boolean(value) => value.to_string(),
+            Osd::Uuid(value) => value.to_string(),
+            _ => String::new(),
+        }
+    }
+
+    /// Whether the writer drops this value: `false`, the integer `0`, the empty
+    /// string, the zero UUID or undef. A `Real` is never dropped — no evidence
+    /// at the pin reaches one, so the rule is not invented for it.
+    fn is_dropped(&self) -> bool {
+        match self {
+            Osd::Undef => true,
+            Osd::Boolean(false) => true,
+            Osd::Integer(0) => true,
+            Osd::String(text) => text.is_empty(),
+            Osd::Uuid(value) => value.is_nil(),
+            _ => false,
+        }
+    }
+}
+
+/// `OSDParser.SerializeJsonString`: the OSD value as JSON, with `Formatting.None`
+/// (no whitespace between tokens) and the map members the writer drops left out.
+pub fn serialize_json_string(value: &Osd) -> String {
+    let mut out = String::new();
+    write_value(value, &mut out);
+    out
+}
+
+fn write_value(value: &Osd, out: &mut String) {
+    match value {
+        Osd::Map(map) => {
+            out.push('{');
+            let mut first = true;
+            for (key, item) in map {
+                if item.is_dropped() {
+                    continue;
+                }
+                if !first {
+                    out.push(',');
+                }
+                first = false;
+                write_string(key, out);
+                out.push(':');
+                write_value(item, out);
+            }
+            out.push('}');
+        }
+        Osd::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_value(item, out);
+            }
+            out.push(']');
+        }
+        Osd::String(text) => write_string(text, out),
+        Osd::Uuid(value) => write_string(&value.to_string(), out),
+        Osd::Integer(value) => {
+            use std::fmt::Write;
+            let _ = write!(out, "{value}");
+        }
+        Osd::Real(value) => {
+            use std::fmt::Write;
+            let _ = write!(out, "{}", format_real(*value));
+        }
+        Osd::Boolean(value) => out.push_str(if *value { "true" } else { "false" }),
+        // The envelope never serialises a bare undef: `Serialize` adds `result`
+        // only when it is set and `error` only when the code is not 0, and a
+        // member this low is one the map writer already dropped. An array can
+        // hold one, and JSON has no undef, so it is written as `null`.
+        Osd::Undef => out.push_str("null"),
+    }
+}
+
+/// A JSON string literal: the characters `SerializeJsonString` escapes and no
+/// others. The pin leaves `/` and non-ASCII bytes as they are (the recorded
+/// messages carry an unescaped `http://`), so only `"`, `\` and the C0 controls
+/// are escaped.
+fn write_string(text: &str, out: &mut String) {
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{09}' => out.push_str("\\t"),
+            '\u{0a}' => out.push_str("\\n"),
+            '\u{0c}' => out.push_str("\\f"),
+            '\u{0d}' => out.push_str("\\r"),
+            ch if (ch as u32) < 0x20 => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04x}", ch as u32);
+            }
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+}
+
+/// A `Real` as C# `double.ToString(invariant)` writes it for the JSON number:
+/// whole values lose the fraction, so the version `2.0` reads back as `2` and
+/// never compares equal to the string `"2.0"`.
+fn format_real(value: f64) -> String {
+    if value.is_finite() && value == value.trunc() && value.abs() < 1e15 {
+        format!("{}", value as i64)
+    } else {
+        format!("{value}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `members` records a default `UserClassifiedAdd` as `GlobalPos` alone, and
+    /// the writer is what drops the other fourteen members.
+    #[test]
+    fn the_writer_drops_the_default_members() {
+        let mut map = IndexMap::new();
+        map.insert("ClassifiedId".to_string(), Osd::Uuid(Uuid::nil()));
+        map.insert("CreationDate".to_string(), Osd::Integer(0));
+        map.insert("Name".to_string(), Osd::String(String::new()));
+        map.insert("Flags".to_string(), Osd::Boolean(false));
+        map.insert("Notes".to_string(), Osd::Undef);
+        map.insert("GlobalPos".to_string(), Osd::String("<0,0,0>".to_string()));
+        let json = serialize_json_string(&Osd::Map(map));
+        assert_eq!(json, r#"{"GlobalPos":"<0,0,0>"}"#);
+    }
+
+    /// A `string` field holding the zero UUID's text is kept: the drop is by
+    /// OSD type, and `UserAppData.UserId` is a string, not a UUID.
+    #[test]
+    fn a_zero_uuid_text_string_is_not_dropped() {
+        let mut map = IndexMap::new();
+        map.insert(
+            "UserId".to_string(),
+            Osd::String("00000000-0000-0000-0000-000000000000".to_string()),
+        );
+        map.insert("TagId".to_string(), Osd::String(String::new()));
+        let json = serialize_json_string(&Osd::Map(map));
+        assert_eq!(json, r#"{"UserId":"00000000-0000-0000-0000-000000000000"}"#);
+    }
+
+    /// The envelope's `id` is copied before `jsonrpc`, so a reply opens with it;
+    /// a null `id` becomes the empty string and the writer leaves it out.
+    #[test]
+    fn the_envelope_order_and_the_null_id() {
+        let mut reply = IndexMap::new();
+        reply.insert("id".to_string(), Osd::String(String::new()));
+        reply.insert("jsonrpc".to_string(), Osd::String("2.0".to_string()));
+        let mut error = IndexMap::new();
+        error.insert("code".to_string(), Osd::Integer(-32600));
+        error.insert("message".to_string(), Osd::String("No handler".to_string()));
+        reply.insert("error".to_string(), Osd::Map(error));
+        let json = serialize_json_string(&Osd::Map(reply));
+        assert_eq!(
+            json,
+            r#"{"jsonrpc":"2.0","error":{"code":-32600,"message":"No handler"}}"#
+        );
+    }
+
+    /// The version `2.0` is a real and reads back as `2`, so it never equals the
+    /// string `"2.0"` and the request takes the not-2.0 error path.
+    #[test]
+    fn a_real_version_does_not_compare_equal_to_the_string() {
+        assert_ne!(Osd::Real(2.0).as_string(), "2.0");
+        assert_eq!(Osd::Real(2.0).as_string(), "2");
+        assert_eq!(Osd::Integer(7).as_string(), "7");
+        assert_eq!(Osd::Undef.as_string(), "");
+    }
+
+    #[test]
+    fn strings_escape_only_what_json_requires() {
+        let mut map = IndexMap::new();
+        map.insert("m".to_string(), Osd::String("a\"b\\c/d\u{0}é".to_string()));
+        let json = serialize_json_string(&Osd::Map(map));
+        assert_eq!(json, r#"{"m":"a\"b\\c/d\u0000é"}"#);
+    }
+}
