@@ -506,7 +506,7 @@ static class CollisionOracle
         });
 
         // The cap is NOT recorded, and the omission is the finding.
-        // GetTopColliders passes the literal 25 (JoltScene.cs 3715) and
+        // GetTopColliders passes the literal 25 (JoltScene.cs 3716) and
         // TopColliders drops everything past it (CollisionFrameTracker.cs
         // 127-128), so a chain of twenty-seven prims cuts to twenty-five. But
         // TopColliders sorts with List.Sort, which above sixteen entries is an
@@ -1061,7 +1061,7 @@ static class CollisionOracle
         return (IDictionary)field.GetValue(scene);
     }
 
-    /// JoltScene.cs 3715 passes the literal 25 to `TopColliders`. There is no
+    /// JoltScene.cs 3716 passes the literal 25 to `TopColliders`. There is no
     /// named constant to read, so the guard carries the literal and names the
     /// line; `GetTopColliders` refuses to write a list that passed it.
     const int TopColliderCap = 25;
