@@ -987,9 +987,9 @@ fn ground_at(settings: &TargetSettings, x: f32, y: f32) -> f32 {
 /// guards the four request floats and not these seven: `JoltPrim.Targets.cs`
 /// checks PIDTarget 93, PIDTau 103, PIDHoverHeight 124 and PIDHoverTau 149,
 /// while the settings are read off the module and the backend when the plan is
-/// armed (192–196 for the damping, the gravity factor and the two speed caps,
-/// 368–369 for the ground and the water level) rather than stored behind a
-/// guard, so a non-finite one is not a refusal there. Zero admits them, and
+/// armed (192–196 for the two dampings, the gravity factor and the two speed
+/// caps, 368–369 for the ground and the water level) rather than stored behind
+/// a guard, so a non-finite one is not a refusal there. Zero admits them, and
 /// `TargetDrive::new` then holds the request.
 #[must_use]
 pub(crate) fn refused_settings(settings: &TargetSettings) -> usize {
