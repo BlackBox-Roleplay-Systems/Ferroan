@@ -50,6 +50,12 @@ const SEEDED_CAMERA_AT: [f32; 3] = [-0.125, -0.25, 0.5];
 const REQUEST_OFFSET: [f32; 3] = [1.5, -2.25, 3.125];
 /// The seeded prim's stored group position, `sit.sql`.
 const SEEDED_GROUP_POSITION: [f32; 3] = [142.0, 128.0, 40.0];
+/// The group-relative seat pose `HandleAgentSit`'s legacy branch (3835-3866)
+/// writes for the seeded target: the target (0.75, -1.5, 2.25) minus its up
+/// axis (1, 0, 0) times the empirical 0.05, plus `SIT_TARGET_ADJUSTMENT`
+/// (0, 0, 0.4). The capture's seated block carries it, which is what ties the
+/// seat to the pinned C# and not only to the arithmetic.
+const SEEDED_SEAT_POSE: [f32; 3] = [0.70, -1.5, 2.65];
 /// `world::PCODE_AVATAR` in ferroan-bot; the agent's part code.
 const PCODE_AVATAR: u8 = 47;
 
@@ -388,6 +394,19 @@ fn replay(dir: &Path) -> Result<(), String> {
                                     "the seated block's parent is not the seeded prim".into()
                                 );
                             }
+                            // The seated block rests at the legacy seat pose
+                            // for the seeded target, not only on the prim: the
+                            // pose ties the capture to the seed arithmetic.
+                            let seat = avatar_seat_position(&block.object_data)?;
+                            if !seat
+                                .iter()
+                                .zip(SEEDED_SEAT_POSE)
+                                .all(|(value, expected)| (value - expected).abs() < 1.0e-4)
+                            {
+                                return Err(format!(
+                                    "the seated block rests at {seat:?}, not the legacy pose {SEEDED_SEAT_POSE:?}"
+                                ));
+                            }
                             saw_seated = true;
                         }
                     } else {
@@ -459,6 +478,19 @@ fn full_prim_position(data: &[u8]) -> Result<[f32; 3], String> {
         return Err("expected full prim motion data".into());
     }
     ferroan_protocol::Reader::new(data)
+        .vec3()
+        .map(|position| position.to_array())
+        .map_err(|e| e.to_string())
+}
+
+/// The seated avatar block's group-relative seat offset: the 76-byte avatar
+/// `ObjectData`'s `OffsetPosition`, the three f32s at byte 16, after the foot
+/// plane (`CreateAvatarUpdateBlock`, `LLClientView.cs` 7507).
+fn avatar_seat_position(data: &[u8]) -> Result<[f32; 3], String> {
+    if data.len() != 76 {
+        return Err("expected the 76-byte avatar object data".into());
+    }
+    ferroan_protocol::Reader::new(&data[16..28])
         .vec3()
         .map(|position| position.to_array())
         .map_err(|e| e.to_string())

@@ -25028,7 +25028,7 @@ mod tests {
     /// group-relative seat (0.70, -1.5, 2.65).
     #[test]
     fn an_explicit_seat_matches_the_captured_sit_exchange() {
-        use ferroan_protocol::msgs::{AgentRequestSit, AvatarSitResponse};
+        use ferroan_protocol::msgs::{AgentRequestSit, AvatarSitResponse, ObjectUpdate};
         use ferroan_protocol::{Msg, parse_packet};
 
         let capture = ferroan_capture::read_capture(include_bytes!(
@@ -25061,6 +25061,31 @@ mod tests {
         // `part.ParentGroup.UUID` (3557): the request's target and the
         // response's seated object are the same uuid in the capture.
         assert_eq!(request.target_object.target_id, captured.sit_object.id);
+
+        // The capture's own seated block carries the group-relative seat
+        // offset Ferroan's seat must match: the avatar `ObjectUpdate` block
+        // parented to a prim (47 is the avatar part code; the arrival and the
+        // stand-up blocks are parented to nothing), whose 76-byte avatar
+        // `ObjectData` keeps `OffsetPosition` at byte 16
+        // (`CreateAvatarUpdateBlock`, `LLClientView.cs` 7507).
+        let captured_seat = capture
+            .iter()
+            .filter(|r| r.kind == ferroan_capture::Kind::UdpOut)
+            .filter_map(|r| parse_packet(&r.bytes).ok())
+            .filter(|p| p.id == ObjectUpdate::ID)
+            .filter_map(|p| p.decode::<ObjectUpdate>().ok())
+            .find_map(|u| {
+                u.object_data
+                    .into_iter()
+                    .find(|b| b.p_code == 47 && b.parent_id != 0)
+            })
+            .map(|b| {
+                ferroan_protocol::Reader::new(&b.object_data[16..28])
+                    .vec3()
+                    .expect("the seated block's position")
+                    .to_array()
+            })
+            .expect("the capture keeps the seated block");
 
         let root_uuid = request.target_object.target_id;
         let mut part = crate::xml::blank_part();
@@ -25158,6 +25183,14 @@ mod tests {
             panic!("expected the seated block, got {:?}", packets[1]);
         };
         assert_eq!(full.parent, root_local);
+        // The capture's seated block is the primary tie; the figure derived by
+        // hand from the legacy branch (3835-3866) is the secondary check.
+        for (value, captured) in full.position.iter().zip(&captured_seat) {
+            assert!(
+                (value - captured).abs() < 1.0e-4,
+                "block position {value}, the capture's {captured}"
+            );
+        }
         for (value, expected) in full.position.iter().zip([0.70, -1.5, 2.65]) {
             assert!(
                 (value - expected).abs() < 1.0e-4,
@@ -25170,6 +25203,12 @@ mod tests {
         };
         assert_eq!(seat.part, root_uuid);
         assert_eq!(seat.root_local, root_local);
+        for (value, captured) in seat.offset.iter().zip(&captured_seat) {
+            assert!(
+                (value - captured).abs() < 1.0e-4,
+                "seat offset {value}, the capture's {captured}"
+            );
+        }
         for (value, expected) in seat.offset.iter().zip([0.70, -1.5, 2.65]) {
             assert!(
                 (value - expected).abs() < 1.0e-4,
