@@ -1336,6 +1336,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         agentprefs_uri: agentprefs_uri.clone(),
         presence_uri: None,
         avatar_uri: avatar_uri.clone(),
+        inventory_uri: inventory_uri.clone(),
         metrics_port: region_metrics,
         parcel_seed: ParcelSeed::scenario(scenario),
         store: region_store(row.home_store),
@@ -1398,6 +1399,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             agentprefs_uri: agentprefs_uri.clone(),
             presence_uri: None,
             avatar_uri: avatar_uri.clone(),
+            inventory_uri: inventory_uri.clone(),
             metrics_port: None,
             store: region_store(row.neighbour_store),
             patch_materials: false,
@@ -3118,6 +3120,46 @@ enum RegionStore {
     Existing,
 }
 
+/// The `key = uri` rewrites a region's copy of `GridCommon.ini` takes.
+///
+/// A `--rust <service>` grid serves that service from `ferroan-robust`, and
+/// the published example points each key at Robust's private port, which stops
+/// answering the route once the harness drops Robust's connector for it.
+/// `InventoryServerURI` is read by both region kinds: the C# one through
+/// `RemoteXInventoryServiceConnector`, which builds an
+/// `XInventoryServicesConnector` over the region's own config
+/// (`RemoteXInventoryServiceConnector.cs` 103-106), and the Ferroan one at
+/// `crates/ferroan-region/src/config.rs` 581.
+#[cfg(target_os = "linux")]
+fn region_service_rewrites(spec: &RegionStart) -> Vec<(&'static str, &str)> {
+    let mut rewrites = Vec::new();
+    if let Some(uri) = &spec.asset_uri {
+        rewrites.push(("AssetServerURI", uri.as_str()));
+    }
+    if let Some(uri) = &spec.account_uri {
+        rewrites.push(("UserAccountServerURI", uri.as_str()));
+    }
+    if let Some(uri) = &spec.auth_uri {
+        rewrites.push(("AuthenticationServerURI", uri.as_str()));
+    }
+    if let Some(uri) = &spec.griduser_uri {
+        rewrites.push(("GridUserServerURI", uri.as_str()));
+    }
+    if let Some(uri) = &spec.agentprefs_uri {
+        rewrites.push(("AgentPreferencesServerURI", uri.as_str()));
+    }
+    if let Some(uri) = &spec.presence_uri {
+        rewrites.push(("PresenceServerURI", uri.as_str()));
+    }
+    if let Some(uri) = &spec.avatar_uri {
+        rewrites.push(("AvatarServerURI", uri.as_str()));
+    }
+    if let Some(uri) = &spec.inventory_uri {
+        rewrites.push(("InventoryServerURI", uri.as_str()));
+    }
+    rewrites
+}
+
 #[cfg(target_os = "linux")]
 struct RegionStart {
     ferroan: bool,
@@ -3140,6 +3182,9 @@ struct RegionStart {
     agentprefs_uri: Option<String>,
     presence_uri: Option<String>,
     avatar_uri: Option<String>,
+    /// `[InventoryService] InventoryServerURI` for the region. Absent keeps the
+    /// published example's value, Robust's private port.
+    inventory_uri: Option<String>,
     metrics_port: Option<u16>,
     basic_physics: bool,
     store: RegionStore,
@@ -3303,28 +3348,7 @@ fn start_region_with(
             material_override::install_store(&cwd.join("OpenSim.db"))?;
         }
     }
-    let mut rewrites = Vec::new();
-    if let Some(uri) = &spec.asset_uri {
-        rewrites.push(("AssetServerURI", uri.as_str()));
-    }
-    if let Some(uri) = &spec.account_uri {
-        rewrites.push(("UserAccountServerURI", uri.as_str()));
-    }
-    if let Some(uri) = &spec.auth_uri {
-        rewrites.push(("AuthenticationServerURI", uri.as_str()));
-    }
-    if let Some(uri) = &spec.griduser_uri {
-        rewrites.push(("GridUserServerURI", uri.as_str()));
-    }
-    if let Some(uri) = &spec.agentprefs_uri {
-        rewrites.push(("AgentPreferencesServerURI", uri.as_str()));
-    }
-    if let Some(uri) = &spec.presence_uri {
-        rewrites.push(("PresenceServerURI", uri.as_str()));
-    }
-    if let Some(uri) = &spec.avatar_uri {
-        rewrites.push(("AvatarServerURI", uri.as_str()));
-    }
+    let rewrites = region_service_rewrites(spec);
     if !rewrites.is_empty() {
         install_grid_common(cwd, &rewrites)?;
     }
@@ -4843,6 +4867,96 @@ mod tests {
                 },
             )
             .is_err()
+        );
+    }
+
+    /// A `RegionStart` with no service URI, for the rewrite list's own test.
+    fn sample_start() -> RegionStart {
+        RegionStart {
+            ferroan: false,
+            login_only: false,
+            name: HOME_NAME,
+            uuid: live::REGION_UUID,
+            x: HOME_X,
+            y: HOME_Y,
+            http_bind: HOME_BIND,
+            advertised: ADVERTISED,
+            udp_bind: ADVERTISED,
+            http_port: 9000,
+            public_proxy: 8002,
+            private_proxy: 8003,
+            capture: None,
+            asset_uri: None,
+            account_uri: None,
+            auth_uri: None,
+            griduser_uri: None,
+            agentprefs_uri: None,
+            presence_uri: None,
+            avatar_uri: None,
+            inventory_uri: None,
+            metrics_port: None,
+            basic_physics: false,
+            store: RegionStore::Standard,
+            parcel_seed: None,
+            groups_uri: None,
+            patch_materials: false,
+            viewer_cache: false,
+            objects_culling: false,
+            probe_parts: false,
+        }
+    }
+
+    /// Q28g: dropping Robust's `XInventoryInConnector` leaves the region's
+    /// `InventoryServerURI` pointing at a port that no longer answers, so a
+    /// Rust inventory URI has to reach the region's own `GridCommon.ini` the
+    /// way the other seven service URIs already do.
+    #[test]
+    fn a_rust_inventory_uri_reaches_the_region_rewrite_list() {
+        let mut spec = sample_start();
+        assert!(region_service_rewrites(&spec).is_empty());
+
+        spec.inventory_uri = Some("http://127.0.0.1:9".to_string());
+        assert_eq!(
+            region_service_rewrites(&spec),
+            vec![("InventoryServerURI", "http://127.0.0.1:9")]
+        );
+
+        // The published example carries the key once, so the rewrite lands;
+        // a second occurrence is refused rather than silently half-applied.
+        let common = "[InventoryService]\n    InventoryServerURI = \"${Const|PrivURL}:${Const|PrivatePort}\"\n";
+        let pointed =
+            rewrite_named_server_uri(common, "InventoryServerURI", "http://127.0.0.1:9").unwrap();
+        assert!(
+            pointed.contains("InventoryServerURI = \"http://127.0.0.1:9\""),
+            "{pointed}"
+        );
+        assert!(!pointed.contains("${Const|PrivURL}"), "{pointed}");
+        assert!(
+            rewrite_named_server_uri(
+                "[InventoryService]\n",
+                "InventoryServerURI",
+                "http://127.0.0.1:9"
+            )
+            .is_err()
+        );
+        let twice = "InventoryServerURI = \"a\"\nInventoryServerURI = \"b\"\n";
+        assert!(
+            rewrite_named_server_uri(twice, "InventoryServerURI", "http://127.0.0.1:9").is_err()
+        );
+
+        // Every wired service keeps its own key in the list's own order, and
+        // an unwired one adds nothing.
+        spec.asset_uri = Some("http://127.0.0.1:10".to_string());
+        spec.avatar_uri = Some("http://127.0.0.1:11".to_string());
+        spec.griduser_uri = Some("http://127.0.0.1:12".to_string());
+        assert_eq!(
+            region_service_rewrites(&spec),
+            vec![
+                ("AssetServerURI", "http://127.0.0.1:10"),
+                ("GridUserServerURI", "http://127.0.0.1:12"),
+                ("AvatarServerURI", "http://127.0.0.1:11"),
+                ("InventoryServerURI", "http://127.0.0.1:9"),
+            ]
         );
     }
 

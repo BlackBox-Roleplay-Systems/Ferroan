@@ -419,22 +419,20 @@ pub(crate) struct GridServiceDatabases<'a> {
     pub(crate) inventory: Option<&'a Path>,
 }
 
-/// One `ferroan-robust` for the grid `--rust` services named here.
+/// The `[Network]` block and one section per database [`GridServiceDatabases`]
+/// names, each after the sections above it with a single blank line between.
 ///
-/// An asset database is the seeded library store. An account database is a
-/// copy of the UserAccount fixture, not Robust's file. An auth database is a
-/// copy of the AuthStore fixture. An avatar database is a copy of the Avatar
-/// fixture, not Robust's file. Asset-only keeps the ini the harness used
-/// before accounts were wired.
+/// Asset-only keeps the ini the harness used before the other services were
+/// wired. The inventory section carries `AllowDelete`, the value the C#
+/// Robust ini in `xtask/src/grid.rs` writes for the same service; a missing
+/// key reads as true at the pin (`XInventoryService.cs` 45, read at 77) and
+/// `ferroan-services` refuses a value that is not a boolean.
 #[cfg(target_os = "linux")]
-pub(crate) fn start_grid_services(
-    databases: GridServiceDatabases<'_>,
+fn grid_services_ini(
+    databases: &GridServiceDatabases<'_>,
     port: u16,
     metrics_port: Option<u16>,
-    log: &Path,
-    ini_path: &Path,
-    docker: bool,
-) -> Result<Owned, String> {
+) -> String {
     let GridServiceDatabases {
         asset: asset_database,
         account: account_database,
@@ -444,30 +442,6 @@ pub(crate) fn start_grid_services(
         avatar: avatar_database,
         inventory: inventory_database,
     } = databases;
-    if asset_database.is_none()
-        && account_database.is_none()
-        && auth_database.is_none()
-        && griduser_database.is_none()
-        && agentprefs_database.is_none()
-        && avatar_database.is_none()
-        && inventory_database.is_none()
-    {
-        return Err(
-            "ferroan-robust needs an asset, account, auth, griduser, agentprefs, avatar or inventory database"
-                .to_string(),
-        );
-    }
-    let binary = if docker {
-        PathBuf::new()
-    } else {
-        live::build_binary("ferroan-robust")?
-    };
-    let empty = ini_path
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join("rust-empty");
-    fs::create_dir_all(&empty)
-        .map_err(|error| format!("could not create {}: {error}", empty.display()))?;
     let mut ini = format!("[Network]\n    port = {port}\n    bind_ip_address = \"127.0.0.1\"\n\n");
     if let Some(database) = asset_database {
         let db = database.display();
@@ -573,6 +547,51 @@ pub(crate) fn start_grid_services(
             "\n[Monitoring]\n    Metrics = true\n    Listen = \"127.0.0.1:{metrics}\"\n"
         ));
     }
+    ini
+}
+
+/// One `ferroan-robust` for the grid `--rust` services named here.
+///
+/// An asset database is the seeded library store. An account database is a
+/// copy of the UserAccount fixture, not Robust's file. An auth database is a
+/// copy of the AuthStore fixture. An avatar database is a copy of the Avatar
+/// fixture, not Robust's file. An inventory database is a copy of the
+/// `XInventoryStore` fixture, which the pin ships as an empty schema.
+/// Asset-only keeps the ini the harness used before accounts were wired.
+#[cfg(target_os = "linux")]
+pub(crate) fn start_grid_services(
+    databases: GridServiceDatabases<'_>,
+    port: u16,
+    metrics_port: Option<u16>,
+    log: &Path,
+    ini_path: &Path,
+    docker: bool,
+) -> Result<Owned, String> {
+    if databases.asset.is_none()
+        && databases.account.is_none()
+        && databases.auth.is_none()
+        && databases.griduser.is_none()
+        && databases.agentprefs.is_none()
+        && databases.avatar.is_none()
+        && databases.inventory.is_none()
+    {
+        return Err(
+            "ferroan-robust needs an asset, account, auth, griduser, agentprefs, avatar or inventory database"
+                .to_string(),
+        );
+    }
+    let binary = if docker {
+        PathBuf::new()
+    } else {
+        live::build_binary("ferroan-robust")?
+    };
+    let empty = ini_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("rust-empty");
+    fs::create_dir_all(&empty)
+        .map_err(|error| format!("could not create {}: {error}", empty.display()))?;
+    let ini = grid_services_ini(&databases, port, metrics_port);
     live::write_secret(ini_path, &ini)?;
     let ini_arg = ini_path.to_str().ok_or("service ini path is not utf-8")?;
     let empty_arg = empty.to_str().ok_or("service config path is not utf-8")?;
@@ -969,6 +988,90 @@ pub(crate) fn first_difference(left: &str, right: &str) -> String {
 mod tests {
     use super::*;
     use ferroan_capture::{Kind, Record, write_capture};
+
+    /// Q28g: `--rust inventory` hands `ferroan-robust` its own copy of the
+    /// inventory store, and the section written for it names the in-process
+    /// service the C# Robust ini drops.
+    #[test]
+    fn the_rust_inventory_database_writes_its_own_service_section() {
+        let inventory = Path::new("/tmp/XInventoryStore.db");
+        let alone = grid_services_ini(
+            &GridServiceDatabases {
+                asset: None,
+                account: None,
+                auth: None,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+                inventory: Some(inventory),
+            },
+            4321,
+            None,
+        );
+        // Alone, the section follows [Network] with the one blank line and no
+        // separator of its own.
+        assert_eq!(
+            alone,
+            "[Network]\n    port = 4321\n    bind_ip_address = \"127.0.0.1\"\n\n\
+             [InventoryService]\n    \
+             LocalServiceModule = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
+             StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
+             ConnectionString = \"Data Source=/tmp/XInventoryStore.db;Version=3;\"\n    \
+             AllowDelete = true\n"
+        );
+
+        // With a service above it the separator still appears exactly once,
+        // between the two sections and after the one [Network] already took.
+        let both = grid_services_ini(
+            &GridServiceDatabases {
+                asset: None,
+                account: None,
+                auth: None,
+                griduser: None,
+                agentprefs: None,
+                avatar: Some(Path::new("/tmp/Avatar.db")),
+                inventory: Some(inventory),
+            },
+            4321,
+            Some(9411),
+        );
+        assert!(both.contains("\n\n[AvatarService]\n"), "{both}");
+        assert!(
+            both.contains(
+                "ConnectionString = \"Data Source=/tmp/Avatar.db;Version=3;\"\n\n\
+                 [InventoryService]\n"
+            ),
+            "{both}"
+        );
+        assert_eq!(both.matches("[InventoryService]").count(), 1, "{both}");
+        assert!(
+            both.ends_with(
+                "AllowDelete = true\n\n[Monitoring]\n    Metrics = true\n    Listen = \"127.0.0.1:9411\"\n"
+            ),
+            "{both}"
+        );
+
+        // Asset-only keeps the ini the harness used before the other services
+        // were wired: no inventory section, and no trailing separator.
+        let asset_only = grid_services_ini(
+            &GridServiceDatabases {
+                asset: Some(Path::new("/tmp/Assets.db")),
+                account: None,
+                auth: None,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+                inventory: None,
+            },
+            4321,
+            None,
+        );
+        assert!(!asset_only.contains("[InventoryService]"), "{asset_only}");
+        assert!(
+            asset_only.ends_with("Data Source=/tmp/Assets.db;Version=3;\"\n"),
+            "{asset_only}"
+        );
+    }
 
     #[test]
     fn generated_ids_and_headers_fold_to_the_same_exchange() {

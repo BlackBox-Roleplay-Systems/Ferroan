@@ -389,6 +389,7 @@ fn start(
             agentprefs_uri: None,
             presence_uri: None,
             avatar_uri: None,
+            inventory_uri: None,
             metrics_port: None,
             parcel_seed: None,
             store,
