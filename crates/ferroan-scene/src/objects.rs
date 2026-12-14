@@ -257,6 +257,13 @@ pub struct ObjectPart {
     pub allow_unsit: bool,
     /// Stored sit flag. False when the column is absent or null.
     pub scripted_sit_only: bool,
+    /// `SitFlagsStored` (SceneObjectPart.cs 1453): the NO_COLLIDE and
+    /// NO_DAMAGE bits `llSetLinkSitFlags` (Q506) stores and `llGetLinkSitFlags`
+    /// reads back with the derived bits. Runtime-only, as the pin's is:
+    /// `[XmlIgnore]`, no store column, and zero on a restored part — the
+    /// sit-target bit derives from `sit_target_active`, and ALLOW_UNSIT and
+    /// SCRIPTED_ONLY live in the two flags above.
+    pub sit_flags_stored: i32,
     /// `SceneObjectPart.FromUserInventoryItemID`: the user inventory item a
     /// rez linked back to (`DoPreRezWhenFromItem`, Q73). Neither the store
     /// nor the object XML keeps it; `ObjectProperties` sends it as `ItemID`.
@@ -294,6 +301,21 @@ pub struct InventoryItem {
     /// that write it are a later row. A fresh region start does not start an
     /// item whose flag is off.
     pub running: bool,
+    /// `TaskInventoryItem.PermsGranter` and `PermsMask` (Q476): the grant the
+    /// script's permission-gated calls read — the pin's `GetInventorySelf`
+    /// hands the item to `StartAnimation`/`StopAnimation` and the override
+    /// trio (`LSLSystemAPI.cs` 4752-4782 and 4783-4871 at Pin10), which take
+    /// the granter's presence and the mask's bits from here. Runtime-only
+    /// like `running`: the stores never keep them (the object XML carries the
+    /// two columns and `xml_read` skips them), the pin's `PermsChange` writes
+    /// them when an answered `llRequestPermissions` grants, and Ferroan's
+    /// permissions wiring — P4.12's region half — is the row that writes
+    /// them. Until then every loaded item carries the zero granter and the
+    /// empty mask, and the gated calls answer the pin's fresh-item silence;
+    /// the scene-call replay injects a grant the way the pin's own
+    /// `ApiCallRig.Grant` writes it (`ApiCallRig.cs` 59-64).
+    pub perms_granter: Uuid,
+    pub perms_mask: i32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -323,7 +345,12 @@ pub struct ObjectShape {
     pub last_attach_point: u8,
     pub texture: Vec<u8>,
     pub extra_params: Vec<u8>,
-    pub media_entries: Option<Vec<crate::payloads::MediaFace>>,
+    /// The face list, with the `Option` each entry carries: the object reader
+    /// never produces a null (`parse_media`), but a media update or a
+    /// `SetMediaEntry` stores one, and the reply and the column writer render
+    /// it as `<undef />` (`MoapModule.cs` 311 and `PrimitiveBaseShape.cs`
+    /// 1605 at Pin10).
+    pub media_entries: Option<Vec<Option<crate::payloads::MediaFace>>>,
     pub materials: Option<crate::payloads::RenderMaterials>,
 }
 
@@ -1028,6 +1055,8 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
         inventory_serial: None,
         allow_unsit: true,
         scripted_sit_only: false,
+        // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
+        sit_flags_stored: 0,
         from_user_inventory_item_id: Uuid::nil(),
     })
 }
@@ -1371,6 +1400,8 @@ fn build_item(row: &SqliteRow) -> Option<InventoryItem> {
         flags: required_u32(row, "flags").ok()?,
         experience_id: experience_id(row)?,
         running: true,
+        perms_granter: Uuid::nil(),
+        perms_mask: 0,
     })
 }
 
@@ -1924,6 +1955,8 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         inventory_serial: None,
         allow_unsit: mysql_bool_default(row, "AllowUnsit", true),
         scripted_sit_only: mysql_bool_default(row, "ScriptedSitOnly", false),
+        // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
+        sit_flags_stored: 0,
         from_user_inventory_item_id: Uuid::nil(),
     };
     Ok(MysqlBuilt {
@@ -2004,6 +2037,8 @@ fn mysql_item(row: &MySqlRow, prim: Uuid) -> Option<InventoryItem> {
         flags,
         experience_id: mysql_uuid(row, "experienceID").unwrap_or(Uuid::nil()),
         running: true,
+        perms_granter: Uuid::nil(),
+        perms_mask: 0,
     })
 }
 
@@ -2660,6 +2695,8 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
         inventory_serial: None,
         allow_unsit: true,
         scripted_sit_only: false,
+        // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
+        sit_flags_stored: 0,
         from_user_inventory_item_id: Uuid::nil(),
     };
     Ok(PgBuilt {
@@ -2733,6 +2770,8 @@ fn pg_item(row: &PgRow, prim: Uuid) -> Option<InventoryItem> {
         flags,
         experience_id: pg_uuid(row, "experienceID").unwrap_or(Uuid::nil()),
         running: true,
+        perms_granter: Uuid::nil(),
+        perms_mask: 0,
     })
 }
 
@@ -3387,7 +3426,7 @@ mod tests {
         );
     }
 
-    fn expect_media(got: &Option<Vec<crate::payloads::MediaFace>>, value: &Value) {
+    fn expect_media(got: &Option<Vec<Option<crate::payloads::MediaFace>>>, value: &Value) {
         let Some(faces) = got else {
             assert!(value.is_null(), "media_entries");
             return;
@@ -3395,6 +3434,11 @@ mod tests {
         let items = value.as_array().unwrap_or_else(|| panic!("media_entries"));
         assert_eq!(items.len(), faces.len(), "media_entries");
         for (index, (face, item)) in faces.iter().zip(items).enumerate() {
+            // The stored column the reader built: every entry is a face. A
+            // null here would be a reader change, not a fixture.
+            let Some(face) = face else {
+                panic!("media[{index}] is null");
+            };
             let mut obj = item.as_object().unwrap().clone();
             let path = format!("media[{index}]");
             expect_bool(

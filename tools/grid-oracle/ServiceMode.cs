@@ -8,11 +8,14 @@
 // refuses, and the read-back each provider's cells then answer — so a port
 // that answers one provider's shape fails here.
 //
-// The five methods this build serves are the only ones recorded; the name
-// lookups and the region lists are a later part of P1.6 and belong to their
-// own recording. The clock never reaches a reply: `last_seen` is a stored cell
-// the wire does not show, so no step needs the friends suite's stamp
-// normalisation.
+// The eight methods this build serves are the only ones recorded; the region
+// lists, the flags and the extra features are a later part of P1.6 and belong
+// to their own recording. The `uri` steps are not handler observations: each
+// one records the pinned `RegionURI` parse of a `NAME` form field by field,
+// because over the wire a name the parser refuses and one it accepts with no
+// matching row answer the same `result = "null"` document. The clock never
+// reaches a reply: `last_seen` is a stored cell the wire does not show, so no
+// step needs the friends suite's stamp normalisation.
 
 #nullable enable
 
@@ -25,6 +28,7 @@ using MySqlConnector;
 using Nini.Config;
 using OpenMetaverse;
 using OpenSim.Data;
+using OpenSim.Framework;
 using OpenSim.Framework.Servers.HttpServer;
 using OpenSim.Framework.ServiceAuth;
 using OpenSim.Server.Handlers.Grid;
@@ -41,6 +45,13 @@ delegate void SeedStep(string label, RegionData row);
 /// One statement the MySQL fixture seeds behind the store, so a replay clears
 /// and shapes the same table.
 delegate void SqlStep(string label, string statement);
+
+/// One `RegionURI` the recording parses, so a replay compares the port's parse
+/// of the same text field by field. This is the parser's own answer rather than
+/// a handler's: a `NAME` the parser refuses and one it accepts with no matching
+/// row both answer the `result = "null"` document over the wire, and the row
+/// asks for cases over each form the parser accepts and refuses.
+delegate void UriStep(string label, string name);
 
 static class ServiceMode
 {
@@ -194,6 +205,38 @@ static class ServiceMode
             steps.Add(new JsonObject { ["label"] = label, ["kind"] = "sql", ["sql"] = statement });
         }
 
+        void Form(string label, string name)
+        {
+            var step = new JsonObject { ["label"] = label, ["kind"] = "uri", ["name"] = name };
+            try
+            {
+                var uri = new RegionURI(name);
+                step["valid"] = uri.IsValid;
+                step["flags"] = (int)uri.Flags;
+                step["schema"] = uri.Schema;
+                step["host"] = uri.Host;
+                step["port"] = uri.Port;
+                step["regionName"] = uri.RegionName;
+                // The username and not the password. `HasUserPass` is a bit of
+                // `flags`, so the parse is recorded without a credential in the
+                // fixture: AGENTS.md section 4 keeps passwords and grid
+                // credentials out of Git, and a synthetic one in a committed
+                // fixture is the shape that rule is about.
+                step["username"] = uri.Username;
+                step["x"] = uri.X;
+                step["y"] = uri.Y;
+                step["z"] = uri.Z;
+                step["hostUrl"] = uri.HostUrl;
+                step["regionHostPortSpaceName"] = uri.RegionHostPortSpaceName;
+                step["isLocalGrid"] = uri.IsLocalGrid;
+            }
+            catch (Exception error)
+            {
+                step["threw"] = error.GetType().Name;
+            }
+            steps.Add(step);
+        }
+
         if (mysql)
         {
             // The service constructor above ran the pin's `GridStore`
@@ -221,7 +264,7 @@ static class ServiceMode
         server.Start(false, false);
         try
         {
-            Steps(Post, Seed, service);
+            Steps(Post, Seed, Form, service);
         }
         finally
         {
@@ -266,7 +309,7 @@ static class ServiceMode
         return 0;
     }
 
-    static void Steps(PostStep post, SeedStep seed, ProbeService service)
+    static void Steps(PostStep post, SeedStep seed, UriStep form, ProbeService service)
     {
         var ferroan = Id(1);
         var east = Id(2);
@@ -431,6 +474,207 @@ static class ServiceMode
         post("read the row without a flags cell", "METHOD=get_region_by_uuid&REGIONID=" + Id(15));
         post("read the row with bad flags", "METHOD=get_region_by_uuid&REGIONID=" + Id(16));
         post("read the row without a server port", "METHOD=get_region_by_uuid&REGIONID=" + Id(23));
+
+        // The `RegionURI` forms (P1.6d). Each one is the parser's own answer,
+        // recorded field by field, because over the wire a `NAME` the parser
+        // refuses and one it accepts with no matching row both answer the
+        // `result = "null"` document. The table covers the schema words
+        // `RegionURI.cs` 143–160 accepts and its `default: return`, the
+        // alternate separators at 34–40, the port cap at 193–194, the
+        // coordinates at 271 and 278, the escapes at 225, 245 and 284 and the
+        // forbidden characters at 296, and the four early returns at 110, 118,
+        // 124 and 128.
+        //
+        // Two of them end in the schema separator (`http://` and `probe://`),
+        // which is where `osUTF8Slice.IndexOf(byte[])` misses its own match:
+        // the loop runs `i < m_len - otherlen` and not `<=`, so a separator at
+        // the very end of the text is never compared (TB343). Those two cannot
+        // tell the miss from a correct scan, because the guard at 131 answers
+        // the same cleared flags either way; `://` and `probe|!!` below do.
+        //
+        // No form carries a password. `HasUserPass` is a bit of `flags`, so the
+        // parse is recorded from the user-only and empty-password forms; a
+        // credential's text stays out of a committed fixture (AGENTS.md §4).
+        form("an empty name", "");
+        form("a whitespace name", "   ");
+        form("a name starting with a dot", ".Ferroan");
+        form("a bare schema separator", "http://");
+        form("a name ending in a separator", "probe://");
+        form("an https name ending in a separator", "https://");
+        // The two forms that tell `IndexOf(byte[])`'s short-by-one scan
+        // (`OSUTF8Slice.cs` 1143, `i < m_len - otherlen`) from a correct one. A
+        // name ending in `://` cannot: the guard at 131 answers the same
+        // cleared flags either way, because the separator is then three bytes
+        // from the end and `input.Length < indx + 4` holds. These two do not.
+        // `://` alone finds no separator, reads `:` as a region name — a
+        // forbidden character in the *first* position is allowed (296) — and is
+        // then cleared by the zero-length coordinate run at 322; a scan that
+        // finds it answers `indx == 0` at 123 and leaves the name empty.
+        // `probe|!!` finds no alternate separator, keeps `|!!` as a region name
+        // and answers valid; a scan that finds it is cleared at 131.
+        form("a name that is only a schema separator", "://");
+        form("a name ending in the alternate schema separator", "probe|!!");
+        form("an unknown schema", "ftp://probe.example.com/Ferroan");
+        form("a schema word alone", "http");
+        form("a forbidden character in the name", "probe.example.com/Fer,roan");
+        form("a port past the cap", "probe.example.com:70000/Ferroan");
+        // The port accumulator (180-195) is an unchecked C# `int` and the pin
+        // sets no `CheckForOverflowUnderflow`, so a digit run long enough wraps.
+        // The wrapped value is what the `tmpport > 64 * 1024` test at 193 then
+        // answers against, so the wrap is observable in the recorded `port`:
+        // 4294967297 is 2^32 + 1, which accumulates to 1 and passes the cap
+        // rather than being refused by it. `a port past the cap` above cannot
+        // see this — five digits never leave the range — and neither can any
+        // other recorded form.
+        form("a port whose digit run wraps", "probe.example.com:4294967297/Ferroan");
+        form("a bare region name", "Ferroan");
+        form("a bare region name in lower case", "ferroan");
+        form("a bare region name with a space", "Ferroan East");
+        form("a bare region name with an underscore", "Ferroan_East");
+        form("a bare region name with a percent escape", "Ferroan%20East");
+        form("a bare region name with a plus", "Ferroan+East");
+        form("a bare region name with coordinates", "Ferroan/128/128/2");
+        form("a bare region name with parenthesised coordinates", "Ferroan(128)(128)(2)");
+        // The coordinate accumulators wrap the same way — 310-327 for the `/`
+        // grammar and 398-412 for the `(,)` one — and Z's `sig * tmp` (379 and
+        // 468) overflows on its own: -2147483648 accumulates to `int.MinValue`,
+        // and multiplying that by the sign the scan already read answers
+        // `int.MinValue` again rather than the positive value a checked build
+        // would raise on. These three record what the pin answers for each, so a
+        // checked accumulator fails the replay instead of wrapping silently: the
+        // X form kills the shared digit walk, and the two Z forms kill the sign
+        // multiply in each of the two grammars. The parenthesised form is one
+        // `(x,y,z)` group and not three — the window ends at the first `)` (388)
+        // — which is why `a bare region name with parenthesised coordinates`
+        // above records `x` 128 with `y` and `z` left at their 127 and 2.
+        form("an x coordinate whose digit run wraps", "Ferroan/4294967297/128/2");
+        form("a z coordinate whose sign multiply overflows", "Ferroan/128/128/-2147483648");
+        form(
+            "a parenthesised z coordinate whose sign multiply overflows",
+            "Ferroan(128,128,-2147483648)"
+        );
+        // The two forms that run the Z scan's sign read (360 and 449) off the
+        // end of the window. `osUTF8Slice`'s indexer clamps rather than throwing
+        // (`OSUTF8Slice.cs` 127–149), so the read answers the byte before the
+        // window — a digit of `Y` here, never `-` — and the zero-length run then
+        // takes the `indx2 == 0` refusal at 374 and 463, which clears the flags
+        // word the region name was recorded under.
+        form("a trailing slash after the coordinates", "Ferroan/128/128/");
+        form("a trailing comma after the coordinates", "Ferroan(128,128,)");
+        form("a host with no region name", "probe.example.com");
+        form("a host and a name", "probe.example.com/Ferroan");
+        form("an http host and a name", "http://probe.example.com/Ferroan");
+        form("an https host and a name", "https://probe.example.com/Ferroan");
+        form("an uppercase schema", "HTTP://probe.example.com/Ferroan");
+        // The pin lower-cases twice, and each read needs a form that changes
+        // something or the recording cannot see it dropped. `an uppercase
+        // schema` above covers the schema read at 136: without it the slice
+        // still reads `HTTP`, the switch at 144 falls to `default`, and the
+        // parse answers invalid. The host read at 252 had no form, because every
+        // other recorded host is already lower case. The runtime does not refuse
+        // an upper-case host either — these two record `valid` true and flags 34
+        // — so the recorded `host` text is the one observable difference, and
+        // that is all these two carry: each answers the same document as
+        // `a host and a name` and `an http host and a name` above.
+        form("a host in upper case", "PROBE.EXAMPLE.COM/Ferroan");
+        form("an upper-case schema and an upper-case host", "HTTP://PROBE.EXAMPLE.COM/Ferroan");
+        form("an hg schema", "hg://probe.example.com/Ferroan");
+        form("a hop schema", "hop://probe.example.com/Ferroan");
+        form("a surl schema", "surl://probe.example.com/Ferroan");
+        form("an x-grid-info schema", "x-grid-info://probe.example.com/Ferroan");
+        form("a host with a port", "http://probe.example.com:8080/Ferroan");
+        form("a host with port 80", "http://probe.example.com:80/Ferroan");
+        form("an IPv4 host", "http://127.0.0.1/Ferroan");
+        form("an IPv6 host", "http://[::1]/Ferroan");
+        // The host the wire steps below use: `ResolveDNS` refuses it
+        // without a DNS query (Util.cs 1783–1788), so the reply is the
+        // same on every machine.
+        form("a host that never resolves", "http://0.0.0.0/Ferroan");
+        form("a host only", "http://probe.example.com");
+        form("a host and coordinates", "http://probe.example.com/Ferroan/128/128/2");
+        form("a host and parenthesised coordinates", "http://probe.example.com/Ferroan(128)(128)(2)");
+        form("a host with a user name", "http://probe@probe.example.com/Ferroan");
+        form("a host with an empty password", "http://probe:@probe.example.com/Ferroan");
+        form("the alternate schema separator", "probe.example.com|!!Ferroan");
+        form("the alternate name separator with a plus", "probe.example.com:+Ferroan");
+        form("the alternate port separator", "probe.example.com:|Ferroan");
+        form("an escaped region name", "http://probe.example.com/Ferr%6fan");
+        form("a region name with a plus escape", "http://probe.example.com/Ferroan+East");
+        // The escapes that do not decode. `Uri.UnescapeDataString` runs in
+        // `UnescapeAll` mode — "just unescape everything, leave bad escaped
+        // sequences as is" (`UriEnumTypes.cs` 92 at dotnet/runtime `v10.0.15`)
+        // — so a run whose bytes are not valid UTF-8 stays the text that wrote
+        // it (`PercentEncodingHelper.cs` 12 decodes the run through
+        // `Rune.DecodeFromUtf8` and appends the original escapes for the bytes
+        // it cannot), and a `%` whose hex digits are not stays too
+        // (`UriHelper.cs` 380, via `UriExt.cs` 574). An escape that decodes to
+        // a reserved character is decoded like any other and then meets the
+        // `Replace('+', ' ')` at 245–251 and 284–290, so `%2B` answers a space
+        // and `%25` answers the character itself. These eight forms record that
+        // answer from the pin's own runtime instead of from a hand-written
+        // table, on all three unescape sites — the region name (284), the host
+        // (245) and the user name (225) — so a port that replaced the invalid
+        // bytes with U+FFFD, that dropped them, or that kept a legacy mode's
+        // reserved set escaped fails the replay.
+        form("a region name with an undecodable escape run", "Ferr%FFoan");
+        form("a region name with a valid run and an invalid escape", "%C3%A9%zz");
+        form("a region name with a code point split at the end", "Ferroan%E0%A4%A");
+        form("a region name mixing a valid and an undecodable escape", "caf%C3%A9%FF");
+        form("a region name with a reserved-character escape", "Ferroan%25East");
+        form("a region name with an escaped plus", "Ferroan%2BEast");
+        form("a host with an undecodable escape run", "http://probe%FF.example.com/Ferroan");
+        form("a user name with an undecodable escape run", "http://us%FFer@probe.example.com/Ferroan");
+
+        // The three handlers (GridServerPostHandler.cs 323–412) over the same
+        // rows the registrations above left. `get_region_by_name` and
+        // `get_localregion_by_name` read `NAME` with a type test, so the
+        // repeated-key step answers `result = "null"` rather than reaching the
+        // service with the list's type name; `get_regions_by_name` reads it
+        // with `ToString()`, so the same body reaches the service as that text.
+        // A host-bearing `NAME` answers as C# answers a non-local host with
+        // hypergrid map search off: null from the two single lookups and an
+        // empty list from the third (GridService.cs 566, 603 and 688).
+        //
+        // The host is `0.0.0.0` and not a name or an address that resolves.
+        // The pin calls `uri.ResolveDNS()` first (543, 601 and 642), which is
+        // `Util.GetHostFromDNS` (`Util.cs` 1774–1800): a name it cannot resolve
+        // answers null and the lookup above is the answer, but an address it can
+        // resolve reaches `m_HypergridLinker.IsLocalGrid`, and what that answers
+        // here is a property of this oracle's incomplete hypergrid setup rather
+        // than of the pin — `127.0.0.1` recorded the bare Failure document on
+        // this host. `0.0.0.0` is the one address `GetHostFromDNS` refuses
+        // without a DNS query at all (1783–1788), so the step records the same
+        // answer on every machine. A resolvable host stays in the `uri` steps,
+        // which construct the URI and perform no lookup.
+        post("region by a bare name", "METHOD=get_region_by_name&NAME=Ferroan");
+        post("region by a bare name in another case", "METHOD=get_region_by_name&NAME=ferroan");
+        post("region by a name with a host", "METHOD=get_region_by_name&NAME=http://0.0.0.0/Ferroan");
+        post("region by a local form", "METHOD=get_localregion_by_name&NAME=Ferroan");
+        post("local region by a name with a host", "METHOD=get_localregion_by_name&NAME=http://0.0.0.0/Ferroan");
+        post("region by a refused name", "METHOD=get_region_by_name&NAME=.Ferroan");
+        post("region by a name that matches nothing", "METHOD=get_region_by_name&NAME=Nobody Here");
+        post("region by no name", "METHOD=get_region_by_name");
+        post("region by a name that is not a string", "METHOD=get_region_by_name&NAME[]=Ferroan&NAME[]=Probe");
+        post("region by an empty name", "METHOD=get_region_by_name&NAME=");
+        post("regions by a bare name", "METHOD=get_regions_by_name&NAME=Ferroan&MAX=5");
+        post("regions by a bare name with no max", "METHOD=get_regions_by_name&NAME=Ferroan");
+        post("regions by a name with a host", "METHOD=get_regions_by_name&NAME=http://0.0.0.0/Ferroan&MAX=5");
+        post("regions by a name with a space", "METHOD=get_regions_by_name&NAME=Ferroan%20East&MAX=5");
+        post("regions by a pattern name", "METHOD=get_regions_by_name&NAME=o&MAX=3");
+        post("regions by a name with a max of zero", "METHOD=get_regions_by_name&NAME=Ferroan&MAX=0");
+        post("regions by a name with a negative max", "METHOD=get_regions_by_name&NAME=Ferroan&MAX=-1");
+        // No step carries a `MAX` past `grid.search-max` or a `NAME` past
+        // `grid.name-bytes`. The pin answers both — `MAX=1025` recorded a row
+        // here — and Ferroan refuses them on purpose (D201, docs/LIMITS.md), so
+        // a step would compare a recording against an answer this build does not
+        // give. `the_name_and_max_bounds_refuse_and_report` in
+        // `crates/ferroan-services/tests/grid_service.rs` covers the two
+        // refusals and their readouts instead, the way the body bound's test
+        // does.
+        post("regions by an unparsable max", "METHOD=get_regions_by_name&NAME=Ferroan&MAX=x");
+        post("regions by no name", "METHOD=get_regions_by_name");
+        post("regions by a refused name", "METHOD=get_regions_by_name&NAME=.Ferroan&MAX=5");
+        post("regions by a name that is not a string", "METHOD=get_regions_by_name&NAME[]=Ferroan&NAME[]=Probe&MAX=5");
 
         // The shard header the pin's `ServiceAuth.Create` refuses.
         post("shard refused", Register(east, "Ferroan East", 8448, 8192), shard: true);

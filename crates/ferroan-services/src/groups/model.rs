@@ -36,6 +36,9 @@
 //   OsGroupsRole.cs, OsGroupsRolemembership.cs, OsGroupsPrincipal.cs,
 //   OsGroupsInvite.cs and OsGroupsNotice.cs, for the DTO shapes and the
 //   column sets of the eight os_groups_Store tables
+//   Source/OpenSim.Framework/Util.cs (ParseUniversalUserIdentifier 4333-4340),
+//   for the Hypergrid identifier's head `is_banned`, `find_invitation` and
+//   `same_invitee` read
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The MPL-2.0 parts remain available under MPL-2.0 as part of Ferroan's
 // MIT-licensed work.
@@ -53,6 +56,7 @@
 //! declared fields, in table order, because that is the order
 //! `SQLiteGenericTableHandler.CheckColumnNames` fills `Data` in.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use uuid::Uuid;
@@ -377,7 +381,14 @@ pub fn parse_uuid_strict(text: &str) -> Result<Uuid, ()> {
 /// 800, 803, 1172, 1175, 1179 and 1209 build `SelectedRoleID`, `FounderID`,
 /// `InsigniaID`, `OwnerRoleID` and `AttachmentItemID` with it. A text it
 /// refuses throws, and the connector's `Dispatch` catches that and answers the
-/// failure document.
+/// failure document. `GroupsExtendedData.cs` 148, 156, 164 and 176 build
+/// PUTGROUP's record ids with `UUID.Parse`, and the pin's own assembly answers
+/// `Parse` with this same acceptance: probed on the pin's
+/// `UtopiaSkye.OpenMetaverse.Types` 1.2.9 (`lib/net10.0`) under runtime
+/// 10.0.15 over thirty-eight spellings, `Parse`, `TryParse` and the
+/// constructor side by side, `Parse` answered as the constructor does on
+/// every one and `TryParse` as the strict one does (`docs/found/Q33e.md`
+/// carries the run).
 ///
 /// The constructor skips any number of leading U+0020 spaces, then reads the
 /// first 36 characters as a dashed id or the first 32 as compact hex and
@@ -404,6 +415,14 @@ pub fn parse_uuid_strict(text: &str) -> Result<Uuid, ()> {
 ///   8, 13, 18 and 23.
 /// - Accepted by both: the dashed and the compact spelling, either case, and
 ///   ASCII space padding on either side.
+///
+/// The unit error is the pin's own shape and not an oversight: the C# side is a
+/// `throw` carrying nothing, and every caller turns it into its own refusal —
+/// the groups HTTP read maps it to that read's error, and the grid range read
+/// in `crates/ferroan-region` drops it and refuses the row. Q645 re-exported
+/// this from the groups module for that caller, so the signature is the one it
+/// had inside the crate.
+#[allow(clippy::result_unit_err)]
 pub fn omv_uuid_ctor(text: &str) -> Result<Uuid, ()> {
     // Only U+0020 is skipped: a leading tab, newline or any other space throws
     // in the probe, so this is not `trim_start` and not `char::is_whitespace`.
@@ -457,6 +476,27 @@ fn dashed_prefix(bytes: &[u8]) -> bool {
 /// (`docs/found/Q33d.md` records the runs).
 pub fn parse_u64(text: &str) -> Result<u64, ()> {
     crate::dotnet::parse_u64(text).ok_or(())
+}
+
+/// `Util.ParseUniversalUserIdentifier(string, out UUID)` (`Util.cs`
+/// 4333-4340), the two-argument form the write paths call: a text of fewer
+/// than 36 characters fails, a text of exactly 36 is [`parse_uuid_strict`]'s
+/// whole, and a longer one is that same parse of its first 36 characters —
+/// the Hypergrid `uuid;home-url;name` form's head. The length is the C#
+/// `string.Length`, the UTF-16 code unit count, and the head is decoded back
+/// with replacement: a cut through a surrogate pair answers text no hex parse
+/// accepts, as the pin's lone-surrogate head answers nil.
+pub fn parse_universal_uuid(text: &str) -> Result<Uuid, ()> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() < 36 {
+        return Err(());
+    }
+    let head = if units.len() == 36 {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(String::from_utf16_lossy(&units[..36]))
+    };
+    parse_uuid_strict(&head)
 }
 
 /// `SQLiteGroupsData.EscapeLike` (215): `\` doubles, and `%` and `_` take a

@@ -26,6 +26,10 @@
 // It also writes resize.txt: an uncut resize, a sphere reshape, and the size hold.
 // It also writes pose.txt: one position set and one rotation set that make a
 // static support kinematic, and the step that then moves that body.
+// It also writes grab.txt (GrabOracle.cs): two airborne drags through core's
+// own grab handler — a side drag and a lift, each released as the cursor stops
+// and watched coasting — with the command core gave before each step and the
+// state after it.
 // It also writes keyframed.txt: repeated position sets moved over the covered
 // time of a substepping heartbeat, a heartbeat that takes no step, a jump, a
 // follow-band hold and a turn past the jump angle (KeyframedOracle.cs).
@@ -66,6 +70,11 @@
 // It also writes materials.txt: the four live setters on one rate-0 scene,
 // the preset tables and the guards' refusals, and the sleep-and-wake cases
 // (MaterialsOracle.cs).
+// It also writes complexity.txt: [Jolt] MaxPhysicalComplexity on both
+// layers — the counts, the linkset totals, every trigger's heard detail and
+// the silent controls on a scene driven straight from the module, and on
+// real Scenes the owner's alert, the non-physical result, the told mark and
+// the cost sums (ComplexityOracle.cs).
 // It also writes float-on-water.txt: the real compiled
 // SceneObjectPart.SetFloatOnWater against the harness's own actor, a control
 // run and a called run that must be bit-identical, submerged and not
@@ -88,6 +97,15 @@
 // setter in a real linkset - a NONE root re-cooked on its own body, a NONE
 // child whose actor leaves and comes back re-welded to the group's mass,
 // and the same root deliveries on a welded root (ShapeTypeOracle.cs).
+// It also writes push-box.txt: the harness push-box scenario on the backend
+// itself - an impulse push, the same push as a force, a rotation-locked box
+// and a watched step-listener attach, wake and detach (ForcesOracle.cs).
+// It also writes push-scale.txt (Q126): the prim-level force paths at Pin9 -
+// four settled wood boxes take one push each at t = 5 s on the rate-0 and
+// the rate-45 harness scenes (the scaled linear push, the ordinary linear
+// force, the angular push and the ordinary angular impulse), and a free-fall
+// box takes an ordinary angular request past LimitTorque's cut (
+// PushScaleOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -227,6 +245,7 @@ static partial class RecordOracle
         manifest.Append("toggle").Append('\n');
         manifest.Append("resize").Append('\n');
         manifest.Append("pose").Append('\n');
+        manifest.Append("grab").Append('\n');
         manifest.Append("keyframed").Append('\n');
         manifest.Append("camera-cast").Append('\n');
         manifest.Append("camera-shapes").Append('\n');
@@ -249,6 +268,7 @@ static partial class RecordOracle
         manifest.Append("landing-ray").Append('\n');
         manifest.Append("rez-ray").Append('\n');
         manifest.Append("hull-fallback").Append('\n');
+        manifest.Append("complexity").Append('\n');
         manifest.Append("float-on-water").Append('\n');
         manifest.Append("ray-budgets").Append('\n');
         manifest.Append("avatar-stand").Append('\n');
@@ -267,10 +287,16 @@ static partial class RecordOracle
         manifest.Append("avatar-jump").Append('\n');
         manifest.Append("avatar-jump-air").Append('\n');
         manifest.Append("terrain-lift").Append('\n');
+        manifest.Append("avatar-fly-up").Append('\n');
+        manifest.Append("avatar-fly-down").Append('\n');
+        manifest.Append("avatar-fly-to-walk").Append('\n');
+        manifest.Append("avatar-mass").Append('\n');
         manifest.Append("sit-ray").Append('\n');
         manifest.Append("inertia").Append('\n');
         manifest.Append("fast-body").Append('\n');
         manifest.Append("shape-type").Append('\n');
+        manifest.Append("push-box").Append('\n');
+        manifest.Append("push-scale").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -318,6 +344,9 @@ static partial class RecordOracle
         string pose = PoseText();
         RejectMachinePaths(pose, reference);
         File.WriteAllText(Path.Combine(directory, "pose.txt"), pose);
+        string grab = GrabText();
+        RejectMachinePaths(grab, reference);
+        File.WriteAllText(Path.Combine(directory, "grab.txt"), grab);
         string keyframed = KeyframedText();
         RejectMachinePaths(keyframed, reference);
         File.WriteAllText(Path.Combine(directory, "keyframed.txt"), keyframed);
@@ -384,6 +413,9 @@ static partial class RecordOracle
         string hullFallback = HullFallbackText();
         RejectMachinePaths(hullFallback, reference);
         File.WriteAllText(Path.Combine(directory, "hull-fallback.txt"), hullFallback);
+        string complexity = ComplexityText();
+        RejectMachinePaths(complexity, reference);
+        File.WriteAllText(Path.Combine(directory, "complexity.txt"), complexity);
         string floatOnWater = FloatOnWaterText();
         RejectMachinePaths(floatOnWater, reference);
         File.WriteAllText(Path.Combine(directory, "float-on-water.txt"), floatOnWater);
@@ -437,6 +469,18 @@ static partial class RecordOracle
         string terrainLift = TerrainLiftText();
         RejectMachinePaths(terrainLift, reference);
         File.WriteAllText(Path.Combine(directory, "terrain-lift.txt"), terrainLift);
+        string avatarFlyUp = AvatarFlyUpText();
+        RejectMachinePaths(avatarFlyUp, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-fly-up.txt"), avatarFlyUp);
+        string avatarFlyDown = AvatarFlyDownText();
+        RejectMachinePaths(avatarFlyDown, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-fly-down.txt"), avatarFlyDown);
+        string avatarFlyToWalk = AvatarFlyToWalkText();
+        RejectMachinePaths(avatarFlyToWalk, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-fly-to-walk.txt"), avatarFlyToWalk);
+        string avatarMass = AvatarMassText();
+        RejectMachinePaths(avatarMass, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-mass.txt"), avatarMass);
         string sitRay = SitRayText();
         RejectMachinePaths(sitRay, reference);
         File.WriteAllText(Path.Combine(directory, "sit-ray.txt"), sitRay);
@@ -449,6 +493,12 @@ static partial class RecordOracle
         string shapeType = ShapeTypeText();
         RejectMachinePaths(shapeType, reference);
         File.WriteAllText(Path.Combine(directory, "shape-type.txt"), shapeType);
+        string pushBox = PushBoxText();
+        RejectMachinePaths(pushBox, reference);
+        File.WriteAllText(Path.Combine(directory, "push-box.txt"), pushBox);
+        string pushScale = PushScaleText();
+        RejectMachinePaths(pushScale, reference);
+        File.WriteAllText(Path.Combine(directory, "push-scale.txt"), pushScale);
     }
 
 

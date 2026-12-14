@@ -105,6 +105,23 @@ pub enum SceneOwner {
     Local(u64),
 }
 
+/// One script session's identity, the key its run-time mark is kept
+/// under (Q510). The pin keeps every script's run time in its own
+/// `RuntimeState` (`m_thisScript?.ScriptState`, `LSLSystemAPI.cs` 1932),
+/// so two scripts in one part have two run times and the mark cannot key
+/// on the part alone. The owner names the part a call belongs to; this
+/// names the script that made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SessionId {
+    /// A region-start session, by its item id — the key the script
+    /// thread's held-session map holds and the frame's region start
+    /// carries.
+    Item(Uuid),
+    /// A rezzed default script, by the local id its rez named — the id
+    /// `Command::RezScript` carries and `derez` retires.
+    Rez(u64),
+}
+
 /// One element of a script's LSL list, as the flat array carries it: the
 /// engine's own type numbers (`LSLIType`, llsl.h) say the kind, and a nested
 /// list's children are the slots that follow its element, `child_span` of
@@ -238,15 +255,34 @@ pub struct SceneArgs {
     pub lists: Vec<Vec<ListValue>>,
 }
 
-/// One scene call: the id, the part that owns the calling script and its
-/// arguments. The bridge carries it to the frame, which resolves the owner
-/// against the scene state it owns.
+/// One scene call: the id, the part that owns the calling script, the
+/// script itself, the item that made it and its arguments. The bridge
+/// carries it to the frame, which resolves the owner and the item against
+/// the scene state it owns, and the session against the run-time marks
+/// it shares with the script thread (Q510).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneCall {
     /// The scene function id, a `crate::scene_ids::SCENE_*` constant.
     pub func: i32,
     /// The part the calling script belongs to.
     pub owner: SceneOwner,
+    /// The calling script's session, the key its run-time mark is kept
+    /// under (Q510).
+    pub session: SessionId,
+    /// The item the calling script is stored in — the pin's `m_itemID`, the
+    /// key the script's own permissions hang off (`TaskInventoryItem`,
+    /// `LSLSystemAPI.cs` 527-554 at Pin10) and the remote-data bodies key
+    /// their channels and events by (Q443:
+    /// `OpenXMLRPCChannel(m_localID, m_itemID, ...)` and
+    /// `PostScriptEvent(m_itemID, ...)`, `LSLSystemAPI.cs` 15494 and 15498).
+    /// `None` when the thread does not know it: a rezzed script's drive runs
+    /// without one, because `Command::Rez` knows the script by its local id
+    /// (`u64`), not by an item UUID. The region-start and held-session
+    /// drives carry their own item. A handler reads `None` as the pin's null
+    /// item — the animation handlers' silent branch — and the remote-data
+    /// handlers refuse it as the internal mismatch it is: every script the
+    /// pin runs has an item id (Q443).
+    pub item: Option<Uuid>,
     /// The decoded arguments.
     pub args: SceneArgs,
 }
@@ -445,34 +481,47 @@ fn encode_items(
 
 // ── The thread's host context ─────────────────────────────────────────────
 
-/// The bridge and the owner a drive runs under.
+/// The bridge, the owner, the session and the script item a drive runs under.
 #[derive(Clone)]
 struct SceneContext {
     bridge: Arc<dyn SceneBridge>,
     owner: SceneOwner,
+    session: SessionId,
+    item: Option<Uuid>,
 }
 
 thread_local! {
     static CONTEXT: RefCell<Option<SceneContext>> = const { RefCell::new(None) };
 }
 
-/// Installs the host context for one drive: the bridge the thread was given
-/// and the part the driven session belongs to. `None` when either is
-/// absent — a thread with no bridge installed, or a session with no owner
-/// (a restored script until P4.27c wires its routing) — and no context is
-/// installed: a scene call there is refused by the entry with its own text,
-/// as a call from a script the region did not start on a part is.
+/// Installs the host context for one drive: the bridge the thread was given,
+/// the part the driven session belongs to, the session's own identity (Q510)
+/// and the item its script is stored in (Q443: the remote-data bodies key
+/// their channels and events by it, the pin's `m_item.ItemID`). `None` when
+/// either of the first two is absent — a
+/// thread with no bridge installed, or a session with no owner (a restored
+/// script until P4.27c wires its routing) — and no context is installed: a
+/// scene call there is refused by the entry with its own text, as a call from
+/// a script the region did not start on a part is. The item rides the context
+/// as the thread knows it: a region-start drive carries its item, a rezzed
+/// drive carries none (its command has no item id), and a handler reads
+/// `None` as the pin's null item — the internal shape [`SceneCall::item`]
+/// documents, not a drive installed differently.
 ///
 /// The guard restores whatever context the thread ran under before, so the
 /// drives nest and a drive that ends leaves the thread as it found it.
 pub(crate) fn drive_context(
     bridge: Option<&Arc<dyn SceneBridge>>,
     owner: Option<SceneOwner>,
+    session: SessionId,
+    item: Option<Uuid>,
 ) -> Option<SceneDriveGuard> {
     let (bridge, owner) = (bridge?, owner?);
     let context = SceneContext {
         bridge: Arc::clone(bridge),
         owner,
+        session,
+        item,
     };
     let previous = CONTEXT.with(|cell| cell.replace(Some(context)));
     Some(SceneDriveGuard { previous })
@@ -495,11 +544,16 @@ impl Drop for SceneDriveGuard {
 /// the thread runs no drive: the entries call this to reach the bridge
 /// without holding the thread-local's borrow across the call itself.
 pub(crate) fn with_scene_context<T>(
-    f: impl FnOnce(SceneOwner, Arc<dyn SceneBridge>) -> T,
+    f: impl FnOnce(SceneOwner, SessionId, Option<Uuid>, Arc<dyn SceneBridge>) -> T,
 ) -> Option<T> {
     let context = CONTEXT.with(|cell| cell.borrow().clone());
     let context = context?;
-    Some(f(context.owner, context.bridge))
+    Some(f(
+        context.owner,
+        context.session,
+        context.item,
+        context.bridge,
+    ))
 }
 
 #[cfg(test)]

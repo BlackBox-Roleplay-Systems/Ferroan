@@ -30,13 +30,16 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The Groups V2 stores and the service reads over them.
+//! The Groups V2 stores and the service over them.
 //!
-//! The stores are the ports of `SQLiteGroupsData` (`store.rs`, Q33a,
-//! P1.10a) and of `PGSQLGroupsData` (`postgres.rs`, Q33c, P1.10c), the
-//! `IGroupsData` plugins a standalone runs with the local connector on
-//! each engine. Each has the pinned oracle and a two-way cross-read.
-//! The MySQL store is P1.10b.
+//! The stores are the ports of `SQLiteGroupsData` (`store.rs`, Q33a, P1.10a),
+//! of `MySQLGroupsData` (`mysql.rs`, Q33b, P1.10b) and of `PGSQLGroupsData`
+//! (`postgres.rs`, Q33c, P1.10c), the `IGroupsData` plugins a standalone runs
+//! with the local connector on each engine. Each store is its own type over
+//! the same `model` rows, because the plugins read the same eight tables with
+//! different statements and different readers; each has the pinned oracle and
+//! a two-way cross-read, and `docs/found/Q33b.md` records where the MySQL and
+//! SQLite stores differ.
 //!
 //! The service reads, `GroupRules` and `POST /groups` are P1.10d (Q33d):
 //! `service.rs` follows `GroupsService`'s read half, `rules.rs` follows
@@ -45,12 +48,19 @@
 //! nine read methods.
 //!
 //! The writes (`PUTGROUP`, `ADDAGENTTOGROUP`, `PUTROLE`, `BAN`, …) are
-//! P1.10e (Q33e) and are not here; until they land the dispatcher answers
-//! an unknown method for them, as it does for any method it does not
-//! know.
+//! P1.10e (Q33e): the eleven write methods join `service.rs`, the eleven
+//! handlers their dispatcher joins, and the powers the write paths'
+//! permission tests name join `rules.rs`. The `BAN` split carries one bound
+//! the pin has none of — `groups.ban-entries` counts the entries and refuses
+//! past 4,096, because the body bound caps bytes and not the store statements
+//! each entry runs. The dispatcher's remaining unknown methods still answer
+//! as it answers any method it does not know.
 
 mod http;
 mod model;
+mod mysql;
+#[cfg(test)]
+mod mysql_tests;
 mod open;
 mod postgres;
 mod rules;
@@ -60,17 +70,23 @@ mod store;
 mod tests;
 mod wire;
 
-pub use http::{GroupsHttp, QUERY_BYTES, REQUEST_BYTES};
+pub use http::{BAN_ENTRIES, GroupsHttp, QUERY_BYTES, REQUEST_BYTES};
 pub use model::{
     BATCH_SIZE, BanData, DEFAULT_REALM, GroupData, InvitationData, MembershipData, NoticeData,
     OLD_ROWS_SECONDS, PrincipalData, RoleData, RoleMembershipData, TABLES, Table, escape_like,
-    omv_uuid, omv_uuid_parsed, search_pattern,
+    omv_uuid, omv_uuid_ctor, omv_uuid_parsed, search_pattern,
 };
+pub use mysql::{LIKE_ESCAPE, MysqlGroupsStore, prefix_pattern};
 pub use open::{CONNECTOR, GroupsOpenError, SECTION};
 pub use postgres::PgGroupsStore;
-pub use rules::{ALL_POWERS, GROUP_BAN_ACCESS, MEMBER_VISIBLE, Rules, owner_role_of, powers_of};
+pub use rules::{
+    ALL_POWERS, ASSIGN_MEMBER, ASSIGN_MEMBER_LIMITED, CHANGE_ACTIONS, CHANGE_IDENTITY,
+    CHANGE_OPTIONS, CREATE_ROLE, DELETE_ROLE, EJECT, GROUP_BAN_ACCESS, INVITE, MEMBER_VISIBLE,
+    REMOVE_MEMBER, ROLE_PROPERTIES, Rules, SEND_NOTICES, owner_role_of, powers_of,
+};
 pub use service::{
-    BanRecord, FindHit, GroupRecord, GroupsError, GroupsService, MemberRecord, MembershipRecord,
-    NoticeInfo, NoticeRecord, REPLY_ROWS, RoleMemberRecord, RoleRecord,
+    BanRecord, DEFAULT_EVERYONE_POWERS, FindHit, GroupRecord, GroupsError, GroupsService,
+    InviteInfo, MAX_BANS, MemberRecord, MembershipRecord, NoticeInfo, NoticeRecord,
+    OFFICERS_POWERS, OWNER_POWERS, REPLY_ROWS, RoleMemberRecord, RoleRecord,
 };
 pub use store::{GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, StoreError};

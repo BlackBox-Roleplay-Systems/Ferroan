@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 //! The login wire layer: `LLLoginServiceInConnector`'s registrations,
-//! `LLLoginHandlers`' three handlers, and `LLFailedLoginResponse`'s eight
-//! failed replies (P1.13a, Q36a).
+//! `LLLoginHandlers`' three handlers, `LLFailedLoginResponse`'s eight failed
+//! replies (P1.13a, Q36a), the sections a successful reply carries (P1.13e,
+//! Q36e), and the reply's two key sets, its buddy list and both serializers
+//! (P1.13f, Q36f).
 //!
 //! The pin's sources, at
 //! OpenSim-NGC/OpenSim-Tranquillity @
@@ -16,6 +18,20 @@
 //!   the handlers, the two failed replies and the credential rule.
 //! - `Source/OpenSim.Services.LLLoginService/LLLoginResponse.cs` (45–115):
 //!   the eight static failed replies and both serializers.
+//! - `Source/OpenSim.Services.LLLoginService/LLLoginResponse.cs` (206–214,
+//!   238–489, 796–857) with `CapsUtil.cs` (41–45), `Constants.cs` (35, 84–85)
+//!   and `Util.cs` (450–453): the reply's sections — the defaults, inventory,
+//!   library, home, region, seed and DST — which [`response`] assembles
+//!   (P1.13e, Q36e).
+//! - `Source/OpenSim.Services.LLLoginService/LLLoginResponse.cs` (492–610,
+//!   612–732, 734–754, 756–774, 777–794, 1162–1209) with `Util.cs`
+//!   (1181–1193, 4333–4340): the reply's two key sets, `ArrayListToOSDArray`,
+//!   `WrapOSDMap`, the classified and ui-config hashes and the buddy list,
+//!   which [`keys`] and [`buddy`] hold (P1.13f, Q36f).
+//! - `Source/OpenSim.Services.LLLoginService/LLLoginService.cs` (656–689): the
+//!   friends fetch, the welcome message's `<USERNAME>` replacement, the
+//!   gestures read and the response construction, which [`response::build`]
+//!   and [`response::welcome_message`] follow (P1.13f, Q36f).
 //!
 //! Every reply class the row names is recorded from the pinned classes by
 //! `cargo xtask login generate` into `fixtures/login` and compared here
@@ -23,6 +39,19 @@
 //! evidence. The native login service — `LLLoginService`'s admission and
 //! reply ports — is the next part of the row (P1.13b, Q36b); [`service`]
 //! holds the seam it will plug into.
+//!
+//! [`response`] holds the sections themselves: what `LLLoginResponse`'s main
+//! constructor leaves in the reply object, in the order it fills them, and
+//! [`response::build`] the reply `LLLoginService` constructs from them. The
+//! sections are compared with `fixtures/login/reply-sections-*.xml` and
+//! `fixtures/login/request-sections.json`, and the two key sets with
+//! `fixtures/login/reply-keys-*.xml`, `fixtures/login/reply-keys-*.llsd` and
+//! `fixtures/login/request-keys.json` — all three recorded from the pin's real
+//! class by `cargo xtask login generate`, never from a Ferroan round trip.
+//! [`keys::to_hashtable`] and [`keys::to_osd_map`] answer them,
+//! [`buddy`] holds `ConvertFriendListItem` and the `BuddyList` the first of
+//! them writes, and the member order stays folded on both sides because the
+//! live `Hashtable` order is not fixed.
 //!
 //! [`open`] gates the section the way the pin's connector constructor does
 //! and [`http`] dispatches the two serving modes of
@@ -32,14 +61,20 @@
 //! not load, and this build refuses the startup instead, so
 //! `docs/found/Q36a.md` records the difference.
 
+pub mod buddy;
 pub mod failed;
 pub mod handlers;
 pub mod http;
+pub mod keys;
 pub mod open;
+pub mod response;
 pub mod service;
 
+pub use buddy::{BuddyInfo, BuddyList, convert_friend_list_item};
 pub use failed::FailedLoginResponse;
 pub use handlers::{Appended, LLLoginHandlers};
 pub use http::LoginHttp;
+pub use keys::{HashValue, ReplyHash, array_list_to_osd_array, to_hashtable, to_osd_map};
 pub use open::{CONNECTOR, DosOptions, LoginError, LoginSetup, PIN_MODULE, SECTION};
+pub use response::{Reply, ReplyInputs, ReplySections, build, friends_list, welcome_message};
 pub use service::{LoginReply, LoginRequest, LoginService};

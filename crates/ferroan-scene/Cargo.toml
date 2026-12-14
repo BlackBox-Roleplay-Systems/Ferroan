@@ -16,6 +16,7 @@ ferroan-format = { path = "../ferroan-format" }
 ferroan-llsd = { path = "../ferroan-llsd" }
 ferroan-physics = { path = "../ferroan-physics" }
 ferroan-protocol = { path = "../ferroan-protocol" }
+ferroan-regex = { path = "../ferroan-regex" }
 ferroan-scripting = { path = "../ferroan-scripting" }
 ferroan-types = { path = "../ferroan-types" }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
@@ -37,6 +38,7 @@ uuid = { version = "1.27.0", features = ["serde"] }
 ferroan-capture = { path = "../ferroan-capture" }
 ferroan-testkit = { path = "../ferroan-testkit" }
 tokio = { version = "1", features = ["macros", "rt"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }
 
 [lints]
 workspace = true

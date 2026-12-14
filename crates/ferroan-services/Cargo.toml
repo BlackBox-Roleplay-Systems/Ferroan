@@ -1,6 +1,6 @@
 [package]
 name = "ferroan-services"
-description = "Grid services. This crate holds the asset service, the user-account service (including user aliases), authentication, the grid-user service, and the avatar service."
+description = "Grid services. This crate holds the asset service, the user-account service (including user aliases), authentication, the grid-user service, the avatar service, and the offline IM service."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,7 @@ publish.workspace = true
 axum = "0.8"
 base64 = "0.23.1"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+chrono-tz = "0.10"
 crc32fast = "1"
 ferroan-config = { path = "../ferroan-config" }
 ferroan-diag = { path = "../ferroan-diag" }
@@ -19,6 +20,7 @@ ferroan-http = { path = "../ferroan-http" }
 ferroan-llsd = { path = "../ferroan-llsd" }
 ferroan-types = { path = "../ferroan-types" }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+iana-time-zone = "0.1"
 indexmap = "2.11.4"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 md-5 = "0.10.6"

@@ -32,13 +32,15 @@
 //   call has no Rust body here.
 // - `args` — the LSL argument order, in the order the LSL signature takes
 //   them. A pure marker takes one `s` per string argument and one `i` per
-//   integer argument (at most three `s` and two `i`: `FerroanPureArgs` holds
+//   integer argument (at most four `s` and two `i`: `FerroanPureArgs` holds
 //   that many), and the counts are the `checked(strs, ints)` the generated
-//   arm runs. A scene marker takes `s` text, `i` integer, `k` key, `f`
-//   float, `v` vector, `r` rotation and `l` list arguments (at most four
-//   `s` and `k` between them, four `i`, two `f`, two `v`, two `r` and two
-//   `l`: `FerroanSceneArgs` holds that many), and the counts are the tuple
-//   the generated arm checks.
+//   arm runs. The fourth string slot is Q344's — `llVerifyRSA` takes four
+//   strings and no binding before it did — so the bound and the two struct
+//   mirrors moved together. A scene marker takes `s` text, `i` integer, `k`
+//   key, `f` float, `v` vector, `r` rotation and `l` list arguments (at most
+//   four `s` and `k` between them, four `i`, three `f`, two `v`, two `r` and
+//   two `l`: `FerroanSceneArgs` holds that many), and the counts are the
+//   tuple the generated arm checks.
 // - `result` — what the binding answers. A pure body answers `int` or `str`,
 //   which the generated arm wraps in `Outcome::Int`/`Outcome::Str`, or
 //   `outcome`, for a body that answers an `Outcome` itself, a binding whose
@@ -48,6 +50,20 @@
 // - `scene` — the scene marker's kind: `read` for a call that reads scene
 //   state, `write` for one whose state change the frame thread applies in
 //   frame order (D39). Its presence is what makes a marker a scene marker.
+// - `gate` — the one optional key a scene marker may also carry, with
+//   its two values: `none` for a pin body that reaches neither the gate
+//   nor a helper that does (`osGetPSTWallclock`, `LSLSystemAPI.cs
+//   14144-14148 at Pin10), so the generated arm runs no master-switch
+//   test in front of the count check; and `handler` for a pin body that
+//   runs the gate test itself and answers a denial instead of throwing
+//   (Q531's `osGetPhysicsEngineType`, the pin's "High, but
+//   NON-throwing" one), so the frame handler carries the test and the
+//   generated arm omits the master-switch denial the other `ossl` scene
+//   arms run in front. Both are refused on a pure marker (its body runs
+//   the pin's own test) and off the `ossl` table (those arms carry no
+//   generated test). A scene marker without the key on an `ossl` table
+//   takes the master-switch test the generator puts in front of it, as
+//   Q530's six and the three stamps' do.
 // - `lsl` — the name the entry is registered under on the Lua table, the
 //   stripped builtin name the LSL compiler imports.
 // - `cfn` — the trampoline's C function name. One file defines one.
@@ -68,8 +84,10 @@ use std::path::Path;
 // The prefix of a marker line, after leading whitespace.
 const MARKER_PREFIX: &str = "// ferroan-binding ";
 
-// The most string slots `FerroanPureArgs` holds.
-const MAX_STR_ARGS: usize = 3;
+// The most string slots `FerroanPureArgs` holds. Q344 raised it from three to
+// four for `llVerifyRSA`, the only entry in the engine that takes four, and
+// `FerroanPureArgs` in executor.cpp and executor.rs moved with it.
+const MAX_STR_ARGS: usize = 4;
 
 // The most integer slots `FerroanPureArgs` holds.
 const MAX_INT_ARGS: usize = 2;
@@ -81,8 +99,10 @@ const MAX_SCENE_TEXT_ARGS: usize = 4;
 // The most integer slots `FerroanSceneArgs` holds.
 const MAX_SCENE_INT_ARGS: usize = 4;
 
-// The most float slots `FerroanSceneArgs` holds.
-const MAX_SCENE_FLOAT_ARGS: usize = 2;
+// The most float slots `FerroanSceneArgs` holds. Q530's
+// `osSetInertiaAsCylinder` takes three (mass, radius, length), so the block
+// holds three; the cap stayed at two until that row named the first consumer.
+const MAX_SCENE_FLOAT_ARGS: usize = 3;
 
 // The most vector slots `FerroanSceneArgs` holds.
 const MAX_SCENE_VECTOR_ARGS: usize = 2;
@@ -180,6 +200,30 @@ pub enum MarkerKind {
     },
 }
 
+// Whether the generated scene arm runs the pin's bare master-switch test in
+// front of the count check. The pin's `os*` bodies mostly open with
+// `OsslCheck()` — the master switch alone (Q530's six) or `OsslCheck(level,
+// …)` (the three stamps' `TlLow`) — and a scene call has no Rust body to run
+// it in, so the generator puts the test here. The exception is a body that
+// reaches neither the gate nor a helper that does (`osGetPSTWallclock`,
+// `LSLSystemAPI.cs` 14144-14148 at Pin10): its marker carries `gate=none`
+// and the arm stays plain, because a test the pin's body never runs would
+// kill the script under `AllowOSFunctions = false` where the pin answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate {
+    // The pin's body opens with the gate: the arm runs the master-switch
+    // test first (Q530's shape).
+    Checked,
+    // The marker carries `gate=none`: the pin's body is ungated and the arm
+    // runs no test (Q546's `osGetPSTWallclock`).
+    None,
+    // The marker carries `gate=handler`: the pin's body runs the gate test
+    // itself and answers a denial instead of throwing (Q531's
+    // `osGetPhysicsEngineType`), so its frame handler carries the test and
+    // the arm runs no generated one.
+    Handler,
+}
+
 // One marker line: one function id of one binding file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Marker {
@@ -191,6 +235,12 @@ pub struct Marker {
     pub lsl: String,
     pub cfn: String,
     pub tables: Vec<String>,
+    // The master-switch test the generated arm runs: `Gate::None` on an
+    // `ossl`-table scene marker whose pin body is ungated (`gate=none`),
+    // `Gate::Handler` on one whose pin body runs the gate itself and
+    // answers a denial instead of throwing (`gate=handler`),
+    // `Gate::Checked` otherwise.
+    pub gate: Gate,
 }
 
 // One binding file: its markers, in the order they appear in it.
@@ -201,10 +251,13 @@ pub struct BindingFile {
     pub markers: Vec<Marker>,
 }
 
-// The marker keys. `scene` is the one optional key: a marker carrying it is
-// a scene marker, and every other key is required. `rust` is required of a
-// pure marker and refused on a scene one.
-const KEYS: [&str; 9] = [
+// The marker keys. `scene` and `gate` are the optional keys: a marker
+// carrying `scene` is a scene marker, and every other key except `gate` is
+// required. `rust` is required of a pure marker and refused on a scene one;
+// `gate` — whose two values are `none` and `handler` — is refused on a pure
+// marker and off the `ossl` table, the only kind whose generated arm would
+// otherwise carry a test to suppress.
+const KEYS: [&str; 10] = [
     "id",
     "name",
     "rust",
@@ -214,6 +267,7 @@ const KEYS: [&str; 9] = [
     "cfn",
     "tables",
     "scene",
+    "gate",
 ];
 
 // Parses one marker line and validates its fields. `text` is the whole line
@@ -242,6 +296,7 @@ pub fn parse_marker_line(text: &str, line: usize) -> Result<Marker, String> {
             .copied()
             .ok_or_else(|| format!("line {line}: marker lacks `{key}`"))
     };
+    let is_scene = fields.contains_key("scene");
     let kind = match fields.get("scene").copied() {
         Some(scene) => {
             if fields.contains_key("rust") {
@@ -255,11 +310,53 @@ pub fn parse_marker_line(text: &str, line: usize) -> Result<Marker, String> {
                 result: parse_scene_result(need("result")?, line)?,
             }
         }
-        None => MarkerKind::Pure {
-            rust: parse_word(need("rust")?, line, "rust", Word::Lower)?,
-            args: parse_args(need("args")?, line)?,
-            result: parse_result(need("result")?, line)?,
-        },
+        None => {
+            if fields.contains_key("gate") {
+                return Err(format!(
+                    "line {line}: a pure marker carries `gate`; a pure body runs the gate in its own Rust code"
+                ));
+            }
+            MarkerKind::Pure {
+                rust: parse_word(need("rust")?, line, "rust", Word::Lower)?,
+                args: parse_args(need("args")?, line)?,
+                result: parse_result(need("result")?, line)?,
+            }
+        }
+    };
+    let tables = parse_tables(need("tables")?, line)?;
+    // `gate` suppresses the master-switch test the generator would put in
+    // front of an `ossl`-table scene arm, for a pin body whose own shape the
+    // generated test would break: `none` for a body that reaches neither the
+    // gate nor a helper that does, and `handler` for one that runs the gate
+    // test itself and answers a denial instead of throwing. The key exists
+    // for those suppressions, so it is refused everywhere else: a pure
+    // marker's body runs the pin's test itself, and a scene marker off the
+    // `ossl` table gets no generated test to suppress — on either, the key
+    // would claim a shape nothing reads.
+    let gate = match fields.get("gate").copied() {
+        Some(gate) if gate == "none" || gate == "handler" => {
+            if !is_scene {
+                return Err(format!(
+                    "line {line}: `gate` is a scene marker's key; a pure marker's body runs the pin's gate test itself"
+                ));
+            }
+            if !tables.iter().any(|table| table == "ossl") {
+                return Err(format!(
+                    "line {line}: `gate` is refused off the `ossl` table; the generator gives those arms no master-switch test to suppress"
+                ));
+            }
+            if gate == "none" {
+                Gate::None
+            } else {
+                Gate::Handler
+            }
+        }
+        Some(other) => {
+            return Err(format!(
+                "line {line}: marker gate value `{other}` is not `none` or `handler`, the gate's two values"
+            ));
+        }
+        None => Gate::Checked,
     };
     Ok(Marker {
         line,
@@ -268,7 +365,8 @@ pub fn parse_marker_line(text: &str, line: usize) -> Result<Marker, String> {
         kind,
         lsl: parse_word(need("lsl")?, line, "lsl", Word::Any)?,
         cfn: parse_word(need("cfn")?, line, "cfn", Word::Any)?,
-        tables: parse_tables(need("tables")?, line)?,
+        tables,
+        gate,
     })
 }
 
@@ -857,10 +955,11 @@ pub fn generate_scene_dispatch(files: &[BindingFile]) -> String {
         "// Generated by build.rs from the files in src/bindings/. Do not edit.\n\
          //\n\
          // The ferroan_scene_call dispatch, one arm per scene binding id in id\n\
-         // order. `args` is the argument block, `owner` and `bridge` the\n\
-         // thread's scene context, and the counts tuple the marker's `args`\n\
-         // reads (text, integer, float, vector, rotation, list); the arm\n\
-         // refuses a block whose counts differ and an answer the marker's\n\
+         // order. `args` is the argument block, `owner`, `session`, `item`\n\
+         // and `bridge` the thread's scene context, and the counts tuple the\n\
+         // marker's `args` reads (text, integer, float, vector, rotation,\n\
+         // list); the arm refuses a block whose counts differ and an answer\n\
+         // the marker's\n\
          // `result` does not name.\n",
     );
     out.push_str("\nmatch func {\n");
@@ -869,12 +968,40 @@ pub fn generate_scene_dispatch(files: &[BindingFile]) -> String {
             continue;
         };
         let counts = scene_counts(args);
-        out.push_str(&format!(
-            "    crate::scene_ids::SCENE_{name} => scene_arm(args, owner, &bridge, func, {counts:?}, crate::scene::SceneExpect::{expect}, err, err_cap),\n",
-            name = marker.name,
-            counts = counts,
-            expect = scene_expect(result),
-        ));
+        // The pin's `os*` bodies open with their gate test (`OsslCheck()`),
+        // and a scene call has no Rust body to run it in: an `ossl`-table
+        // scene marker gets the master-switch test here, in front of the
+        // count check, so a denied call dies with the pin's thrown text
+        // before the block is decoded or the frame is asked (Q530). Two
+        // markers are the exception and keep the plain arm: one whose
+        // `gate=handler` names a pin body that runs the gate itself and
+        // answers a denial instead of throwing — Q531's
+        // `osGetPhysicsEngineType`, the pin's "High, but NON-throwing"
+        // one, whose frame handler carries both non-throwing shapes, so
+        // its denial must reach the handler, not die here — and one whose
+        // `gate=none` names a pin body that reaches neither the gate nor a
+        // helper that does (`osGetPSTWallclock`, Q546), because a test the
+        // pin's body never runs would kill the script under
+        // `AllowOSFunctions = false` where the pin answers the reading.
+        let arm = if marker.tables.iter().any(|table| table == "ossl")
+            && marker.gate == Gate::Checked
+        {
+            format!(
+                "    crate::scene_ids::SCENE_{name} => {{\n        if let Err(text) = ossl_scene_gate_check() {{\n            write_err(err, err_cap, &text);\n            return Err(SCENE_KILL);\n        }}\n        scene_arm(args, owner, session, item, &bridge, func, {counts:?}, crate::scene::SceneExpect::{expect}, err, err_cap)\n    }},",
+                name = marker.name,
+                counts = counts,
+                expect = scene_expect(result),
+            )
+        } else {
+            format!(
+                "    crate::scene_ids::SCENE_{name} => scene_arm(args, owner, session, item, &bridge, func, {counts:?}, crate::scene::SceneExpect::{expect}, err, err_cap),",
+                name = marker.name,
+                counts = counts,
+                expect = scene_expect(result),
+            )
+        };
+        out.push_str(&arm);
+        out.push('\n');
     }
     out.push_str("    _ => {\n");
     out.push_str("        write_err(err, err_cap, \"scene call without a function id\");\n");

@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 // The Q676 observation: what Pin10 `save oar` writes, and what it calls the
-// members it writes.
+// members it writes. Q677 adds one group to it.
 //
-// Four groups of cases. The `saves` group calls
+// Five groups of cases. The `saves` group calls
 // ArchiverModule.HandleSaveOarConsoleCommand on an in-process scene and reads
 // the archive back with the pinned TarArchiveReader, so the member paths and
 // their order are the writer's own and not a re-derivation of them. The
@@ -16,13 +16,18 @@
 // The `controls` group calls ArchiveWriteRequest.CreateControlFile over scenes
 // the program places on the grid, with the `datetime` element replaced by a
 // fixed stamp. The `names` group calls the pinned ArchiveConstants naming
-// functions over fixed ids, names and positions.
+// functions over fixed ids, names and positions. The `serialise` group (Q677)
+// calls the pinned SerialiserModule.SerializeGroupToXml2 over the placed prim
+// under the option dictionaries `--publish` and `-home` fill, which is the call
+// ArchiveWriteRequest.Save makes at 624.
 //
-// A member's body is not recorded. Its bytes belong to the row that writes it
-// (P5.64 landdata, P5.65 assets and objects, P5.66 settings and terrain), and a
-// size here would go red on a change those rows own. What is recorded is the
-// layout: which members exist, in what order, with which type flag, and the
-// control file's own text.
+// A member's body is not recorded, with the one exception of the `serialise`
+// group's documents, which are the object writer's own output and not an archive
+// member: the archive bodies belong to the rows that write them (P5.66 writes
+// `settings/` and `landdata/`, P5.64 `objects/` and `terrains/`, P5.65
+// `assets/`), and a size in the `saves` group would go red on a change those
+// rows own. What the `saves` group records is the layout: which members exist,
+// in what order, with which type flag, and the control file's own text.
 //
 // The compressed bytes are not recorded either. Ferroan writes the same tar
 // stream through flate2, whose deflate output is not .NET GZipStream's, so a
@@ -69,7 +74,11 @@ static class Program
     static readonly UUID ParcelA = new("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
     static readonly UUID ParcelB = new("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
 
-    /// <summary>The five files the recorded values came from.</summary>
+    /// <summary>
+    /// The files the recorded values came from: the five the layout and the
+    /// console observations call, and the three Q677 adds for the object
+    /// writer's two options.
+    /// </summary>
     static readonly string[] Sources =
     {
         "Source/OpenSim.Region.CoreModules/World/Archiver/ArchiverModule.cs",
@@ -77,6 +86,9 @@ static class Program
         "Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveScenesGroup.cs",
         "Source/OpenSim.Framework.Serialization/ArchiveConstants.cs",
         "Source/OpenSim.Framework.Serialization/TarArchiveReader.cs",
+        "Source/OpenSim.Region.Framework/Scenes/Serialization/SceneObjectSerializer.cs",
+        "Source/OpenSim.Framework.Serialization/External/ExternalRepresentationUtils.cs",
+        "Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs",
     };
 
     static int Main(string[] args)
@@ -217,6 +229,14 @@ static class Program
                 new[] { "save", "oar", "--all+", "region.oar" }),
             Grammar("all-minus", scratch, archiver,
                 new[] { "save", "oar", "--all-", "region.oar" }),
+            // Q677's review FIX: `publish` is registered the same way `all` is, so
+            // the `-` suffix leaves the same shape — the key present with `false`
+            // rather than the key absent — and the serializer's eleven reads of
+            // that key are all `ContainsKey`, which is true here. The case records
+            // the dictionary the pin's own parse leaves, which is what tells that
+            // reading apart from a test of the value.
+            Grammar("publish-minus", scratch, archiver,
+                new[] { "save", "oar", "--publish-", "region.oar" }),
             Grammar("noassets-plus", scratch, archiver,
                 new[] { "save", "oar", "--noassets+" }),
             Grammar("home-plus", scratch, archiver,
@@ -263,6 +283,24 @@ static class Program
         Progress("prim " + ((bool)prim["added"] ? "added" : "failed"));
         saves.Add(RunSave("with-prim", scratch, archiver, new[] { "save", "oar", "--noassets" }));
 
+        // Q677: the group the pinned serializer writes under the two options
+        // `--publish` and `-home` set is the one `ArchiveOneRegion` reaches,
+        // taken from the scene's own entities, and the module is the one the
+        // scene holds, which is the one `SOPToXml2` resolves through
+        // `sop.ParentGroup.Scene`. The group is picked here, while BoxPart1 is
+        // the only one in the scene, because `GetEntities()` answers a
+        // dictionary whose order is not specified. The call itself runs after
+        // the P5.64 groups below, and the reason is recorded beside it.
+        SceneObjectGroup serialised = null;
+        foreach (var entity in scene.GetEntities())
+        {
+            if (entity is SceneObjectGroup candidate)
+            {
+                serialised = candidate;
+                break;
+            }
+        }
+
         var controls = new List<Dictionary<string, object>>
         {
             Control("single", false, true, new[] { Placed(WestId, "Home", 4, 5, 256) }),
@@ -297,6 +335,24 @@ static class Program
         Progress("tall");
         var tall = TallCase(scratch, archiver, scene);
 
+        // Q677: the serialise group runs last, after every group that records the
+        // placed part, and with `BodyCase` the only two of the nine that write
+        // it. `Serialise` gives the part the group id, local id and creation date
+        // this row's comparison needs; the P5.64 groups above record what the pin
+        // wrote from the part as `PlacePrim` left it, so `bodies` pins the object
+        // member's text with the zero group id the helper gives and `perms`
+        // snapshots every entity's group id. A serialise that ran first put
+        // `PartGroup` into both recordings, which is what the merged order did
+        // until `verify` answered "fixture differs from the pinned observation".
+        // The group it serialises was picked above, while BoxPart1 was the only
+        // one in the scene.
+        var serialise = Serialise(serialised, scene.UserManagementModule);
+        Progress(
+            "serialise "
+                + ((List<Dictionary<string, object>>)serialise["cases"]).Count
+                + " cases, seed "
+                + (serialise["setup_error"] == null ? "loaded" : "failed"));
+
         var fixture = new Dictionary<string, object>
         {
             ["pin"] = args[3],
@@ -312,6 +368,7 @@ static class Program
                 ["size_y"] = (int)scene.RegionInfo.RegionSizeY,
             },
             ["prim"] = prim,
+            ["serialise"] = serialise,
             ["terrain_module"] = terrain,
             ["serialiser_module"] = serialiser,
             ["parcels"] = new[] { ParcelA.ToString(), ParcelB.ToString() },
@@ -753,7 +810,260 @@ static class Program
         return record;
     }
 
-    // --------------------------------------------------------------- controls
+    // ------------------------------------------------------- publish and home
+
+    /// <summary>
+    /// The <c>-home</c> value the recorded cases pass. The pin only concatenates
+    /// it into the creator data, so it is a fixed URL and not a reachable one.
+    /// </summary>
+    const string HomeUrl = "https://grid.example/agent/";
+
+    /// <summary>
+    /// What the module is seeded with before the cases run: <c>home;First Last</c>
+    /// with an empty home URL. <c>AddCreatorUser</c> splits the name on spaces and
+    /// takes the empty URL for a local host, which marks the entry tried, so
+    /// <c>GetUser</c> answers it from the cache and <c>GetUserName</c> returns
+    /// <c>Resident One</c> without reaching an account service.
+    /// </summary>
+    const string SeedCreatorData = ";Resident One";
+
+    /// <summary>
+    /// The name the seed loads. It is what the recorded <c>home</c> documents
+    /// carry, so a port that concatenated something else goes red.
+    /// </summary>
+    const string SeededName = "Resident One";
+
+    /// <summary>
+    /// A group id the placed part does not carry. It is set before the cases run
+    /// so the recorded <c>plain</c> document holds a non-zero one for
+    /// <c>--publish</c> to zero: the part as the pin's helper builds it has the
+    /// zero group, and a recording whose <c>plain</c> case already holds the zero
+    /// id cannot show that wipe at all.
+    /// </summary>
+    static readonly UUID PartGroup = new("99999999-9999-4999-8999-999999999999");
+
+    /// <summary>
+    /// A local id the placed part does not carry, and the only value in this
+    /// recording that is not fixed by the harness. <c>Scene</c> seeds its local
+    /// id allocator from <c>Random.Shared</c> (<c>Scene.cs</c> 870), so the id
+    /// the pin's helper gives the part differs in every process and
+    /// <c>SOPToXml2</c> 1667 writes it into the document: a recording that kept
+    /// it could not be answered twice by the same program, which is what
+    /// <c>cargo xtask oar-save verify</c> requires. It is set before the cases
+    /// run and recorded beside them, the way the fixture's stamp replaces
+    /// <c>DateTime.UtcNow</c> in the control files.
+    /// </summary>
+    const uint PartLocalId = 7331;
+
+    /// <summary>
+    /// The placed part's creation time, which the pin's helper sets from
+    /// <c>DateTime.Now</c> (<c>SceneObjectPart.cs</c> 485 through <c>Rezzed</c>)
+    /// and <c>SOPToXml2</c> 1712 writes as a Unix integer. It is the fixture's
+    /// <see cref="Stamp"/> read as that integer, so the recording's one fixed
+    /// instant is the same in the control files and in the object documents, and
+    /// the two cannot drift apart.
+    /// </summary>
+    static readonly int PartCreationDate = int.Parse(Stamp);
+
+    /// <summary>
+    /// An id the module has never seen, asked about after the cases so the
+    /// recording carries <c>GetUserName</c>'s miss answer beside the hit it
+    /// carries for the seeded creator. Neither this nor <see cref="PartGroup"/>
+    /// is one of the fixture's object ids: the two are used for member names in
+    /// the <c>names</c> group, and an id that meant two things in one recording
+    /// is an id a reader cannot follow.
+    /// </summary>
+    static readonly UUID UnseenCreator = new("88888888-8888-4888-8888-888888888888");
+
+    /// <summary>
+    /// The object XML the pinned serializer writes for one group under the two
+    /// option dictionaries <c>save oar --publish</c> and <c>-home</c> fill, plus
+    /// the third state <c>save oar --publish-</c> leaves: <c>wipe-owners</c>
+    /// present with <c>false</c>. A fourth case holds <c>home</c> present with the
+    /// empty string, which is what <c>save oar --home=</c> parses to and the form
+    /// D200 states this writer reproduces. <c>ArchiveWriteRequest.Save</c> calls
+    /// <c>serializer.SerializeGroupToXml2(sceneObject, m_options)</c> at 624, and
+    /// <c>SOPToXml2</c> reads <c>wipe-owners</c> at 1718–1727 and <c>home</c> at
+    /// 1652–1658. Every one of the serializer's eight reads of the key is
+    /// <c>options.ContainsKey("wipe-owners")</c> and none reads the value beside
+    /// it — as are <c>LandDataSerializer.cs</c>'s three at 200, 203 and 225 — so
+    /// the <c>wipe-owners-false</c> case records the document <c>publish</c>
+    /// records, and the comparison in
+    /// <c>crates/ferroan-scene/src/xml.rs</c> requires the two to be equal.
+    ///
+    /// Each case records the dictionary, the part's own creator data and its four
+    /// owner ids, the name <c>IUserManagement.GetUserName</c> answered for its
+    /// creator, the local id and the whole document. The group is the one
+    /// <c>ArchiveOneRegion</c> reaches, taken from the scene's entities, and the
+    /// module is the one the scene holds, which is the one <c>SOPToXml2</c>
+    /// resolves through <c>sop.ParentGroup.Scene</c>.
+    ///
+    /// The block also records which group that was — its root UUID and its part
+    /// count, as <c>root_id</c> and <c>part_count</c> — because the caller takes
+    /// the first <c>SceneObjectGroup</c> out of <c>GetEntities()</c> and nothing
+    /// else in the block names it. <c>PlacePrim</c> records the id of the group
+    /// it placed, so the two together say whether the six documents are about
+    /// the prim the fixture says it placed; without them a scene that yielded
+    /// another group first would still match every case.
+    ///
+    /// The prim has no task inventory, so <c>WriteTaskInventory</c>'s own reads of
+    /// the same two dictionaries (1907–1914, 1920, 1928, 1934 and 1944) are not
+    /// recorded here. The order of the groups is not the obstacle, which an earlier
+    /// wording of this comment said it was: this one runs last, so an item built
+    /// here cannot move what <c>bodies</c>, <c>filters</c>, <c>perms</c> or
+    /// <c>tall</c> recorded. The obstacle is the comparison this group feeds.
+    /// <c>the_object_writer_matches_the_pin_under_publish_and_home</c> reads the
+    /// <c>plain</c> document back with <c>from_xml2</c> and requires that read to
+    /// write back byte for byte before it compares any case, and
+    /// <c>crates/ferroan-scene/src/xml_read.rs</c> 516 drops <c>OldItemID</c>,
+    /// <c>PermsGranter</c>, <c>PermsMask</c> and <c>OwnerChanged</c> while
+    /// <c>crates/ferroan-scene/src/xml.rs</c> 598, 606, 607 and 609 write those
+    /// four back as the zero id, the zero id, <c>"0"</c> and <c>false</c>. A
+    /// recorded item would round trip only if the pin's item held exactly those
+    /// four values, and the recording would then prove the writer's constants and
+    /// not the port — whether <c>PermissionsMask.ToString()</c> renders a default
+    /// mask as <c>0</c> is not measured here. `docs/DECISIONS.md`'s D207 records
+    /// the divergence, and closing the recording needs a reader row that carries
+    /// the four, not a case added to this group.
+    /// </summary>
+    static Dictionary<string, object> Serialise(SceneObjectGroup prim, IUserManagement users)
+    {
+        var block = new Dictionary<string, object>
+        {
+            ["home"] = HomeUrl,
+            ["seed"] = SeedCreatorData,
+            ["seeded_name"] = SeededName,
+            ["group_id"] = PartGroup.ToString(),
+            ["local_id"] = PartLocalId,
+            ["creation_date"] = PartCreationDate,
+            ["unseen_id"] = UnseenCreator.ToString(),
+            ["setup_error"] = null,
+            ["unseen_name"] = null,
+            ["unseen_error"] = null,
+        };
+        var cases = new List<Dictionary<string, object>>();
+        block["cases"] = cases;
+        if (prim == null)
+        {
+            cases.Add(new Dictionary<string, object> { ["name"] = "no-scene-object-group" });
+            return block;
+        }
+        // Which group this block is about, recorded before any case runs so the
+        // comparison can be tied to the prim `PlacePrim` placed. `SceneObjectGroup`
+        // exposes its root part's id as `UUID` and its parts as `Parts`.
+        block["root_id"] = prim.UUID.ToString();
+        block["part_count"] = prim.Parts.Length;
+        // Both pieces of harness data go in before any case runs, and before any
+        // GetUserName call: AddCreatorUser returns early for an id the cache
+        // already holds, and the first miss answers UnknownUMM2 and puts an
+        // unknown entry there, so a seed loaded after one cannot take.
+        try
+        {
+            SceneObjectPart part = prim.Parts.Length > 0 ? prim.Parts[0] : null;
+            if (part != null)
+            {
+                part.GroupID = PartGroup;
+                part.LocalId = PartLocalId;
+                part.CreationDate = PartCreationDate;
+                users.AddCreatorUser(part.CreatorID, SeedCreatorData);
+            }
+        }
+        catch (Exception error)
+        {
+            block["setup_error"] = error.GetType().FullName + ": " + error.Message;
+        }
+
+        var plain = new Dictionary<string, object>();
+        var publish = new Dictionary<string, object> { ["wipe-owners"] = true };
+        // Q677's review FIX. `save oar --publish-` leaves this dictionary — the key
+        // present with `false`, which the grammar case `publish-minus` records from
+        // the pin's own parse — and the serializer writes the zero ids anyway,
+        // because every one of its eleven reads of the key is
+        // `options.ContainsKey("wipe-owners")` and none reads the value beside it.
+        // The document this case records has to come out the same as `publish`'s,
+        // and the Rust comparison requires the two to be equal.
+        var wipeFalse = new Dictionary<string, object> { ["wipe-owners"] = false };
+        var home = new Dictionary<string, object> { ["home"] = HomeUrl };
+        // D200's claim, recorded beside it. The grammar case `home-empty` holds what
+        // the pin's own parse answers for `save oar --home=` — this key present with
+        // the empty string — and `ExternalRepresentationUtils.CalcCreatorData`
+        // 386–389 is `homeURL + ";" + name`, which concatenates an empty string as
+        // empty and so answers `;<name>`. D200 states that every string form is
+        // faithful here and that the null form alone diverges; this is the pin's
+        // document for the empty one, and the Rust comparison requires the writer to
+        // answer the same bytes.
+        var homeEmpty = new Dictionary<string, object> { ["home"] = "" };
+        var both = new Dictionary<string, object> { ["wipe-owners"] = true, ["home"] = HomeUrl };
+        cases.Add(SerialiseCase(prim, users, "plain", plain));
+        cases.Add(SerialiseCase(prim, users, "publish", publish));
+        cases.Add(SerialiseCase(prim, users, "wipe-owners-false", wipeFalse));
+        cases.Add(SerialiseCase(prim, users, "home", home));
+        cases.Add(SerialiseCase(prim, users, "home-empty", homeEmpty));
+        cases.Add(SerialiseCase(prim, users, "publish-and-home", both));
+
+        try
+        {
+            block["unseen_name"] = users.GetUserName(UnseenCreator);
+        }
+        catch (Exception error)
+        {
+            block["unseen_error"] = error.GetType().FullName + ": " + error.Message;
+        }
+        return block;
+    }
+
+    /// <summary>
+    /// One group under one option dictionary. Every step records its own failure
+    /// rather than throwing: the case list stays the same and the recording says
+    /// what the pin did, which is how a harness that cannot answer the creator
+    /// name is told apart from one that can.
+    /// </summary>
+    static Dictionary<string, object> SerialiseCase(
+        SceneObjectGroup prim,
+        IUserManagement users,
+        string name,
+        Dictionary<string, object> options)
+    {
+        SceneObjectPart part = prim.Parts.Length > 0 ? prim.Parts[0] : null;
+        var record = new Dictionary<string, object>
+        {
+            ["name"] = name,
+            ["options"] = options,
+            ["creator_id"] = part == null ? null : part.CreatorID.ToString(),
+            ["creator_data"] = part == null ? null : part.CreatorData,
+            ["group_id"] = part == null ? null : part.GroupID.ToString(),
+            ["owner_id"] = part == null ? null : part.OwnerID.ToString(),
+            ["last_owner_id"] = part == null ? null : part.LastOwnerID.ToString(),
+            ["rezzer_id"] = part == null ? null : part.RezzerID.ToString(),
+            // `SOPToXml2` 1672 writes the part's own handle, which for a part in
+            // a scene is the scene's. Ferroan's writer takes it as a parameter, so
+            // the recorded value is what a comparison has to pass.
+            ["region_handle"] = part == null ? 0L : (long)part.RegionHandle,
+            ["inventory_items"] = part == null ? 0 : part.TaskInventory.Count,
+            ["user_name"] = null,
+            ["name_error"] = null,
+            ["thrown"] = null,
+            ["xml"] = null,
+        };
+        try
+        {
+            record["user_name"] =
+                users == null || part == null ? null : users.GetUserName(part.CreatorID);
+        }
+        catch (Exception error)
+        {
+            record["name_error"] = error.GetType().FullName + ": " + error.Message;
+        }
+        try
+        {
+            record["xml"] = new SerialiserModule().SerializeGroupToXml2(prim, options);
+        }
+        catch (Exception error)
+        {
+            record["thrown"] = error.GetType().FullName + ": " + error.Message;
+        }
+        return record;
+    }    // --------------------------------------------------------------- controls
 
     /// <summary>
     /// One <c>CreateControlFile</c> call over the scenes named, with the

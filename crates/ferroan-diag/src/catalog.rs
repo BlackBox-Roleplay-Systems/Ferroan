@@ -28,8 +28,12 @@ pub const INVENTORY_ROW_BYTES: &str = "inventory.row-bytes";
 pub const INVENTORY_FIELDS: &str = "inventory.fields";
 pub const INVENTORY_MULTI_IDS: &str = "inventory.multi-ids";
 pub const INVENTORY_REPLY_ROWS: &str = "inventory.reply-rows";
+pub const INVENTORY_CONTENT_ROWS: &str = "inventory.content-rows";
 pub const INVENTORY_PARENT_WALK: &str = "inventory.parent-walk";
 pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
+/// A given copy's name or description in the bulk-update element's text
+/// (`inventory.give-element-text`).
+pub const INVENTORY_GIVE_ELEMENT_TEXT: &str = "inventory.give-element-text";
 pub const REGION_DISPATCH: &str = "region.dispatch";
 pub const REGION_DISPATCH_CHILDREN: &str = "region.dispatch-children";
 pub const REGION_OVERLAPPING_LOGINS: &str = "region.overlapping-logins";
@@ -42,6 +46,11 @@ pub const UDP_PENDING_TELEPORTS: &str = "udp.pending-teleports";
 pub const UDP_DEREZ_TRANSACTIONS: &str = "udp.derez-transactions";
 pub const UDP_IMAGE_SEQUENCES: &str = "udp.image-sequences";
 pub const UDP_WEARABLES_PENDING: &str = "udp.wearables-pending";
+/// Queued world-map block requests for one agent (`WorldMapModule.cs` 975).
+pub const UDP_MAP_BLOCK_QUEUE: &str = "udp.map-block-queue";
+/// A world-map block request dropped for an agent inside its 30 second spam
+/// block (`WorldMapModule.cs` 901 and 979).
+pub const UDP_MAP_BLOCK_SPAM: &str = "udp.map-block-spam";
 pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
@@ -90,6 +99,14 @@ pub const IAR_CONTROL_BYTES: &str = "iar.control-bytes";
 pub const IAR_ITEM_BYTES: &str = "iar.item-bytes";
 /// The deferred-link buffer one IAR load retains.
 pub const IAR_LINK_BYTES: &str = "iar.link-bytes";
+/// The bytes one `http` or `https` fetch of an IAR load path retains.
+pub const IAR_FETCH_BYTES: &str = "iar.fetch-bytes";
+/// The bytes one local file an IAR load path names retains.
+pub const IAR_LOCAL_FILE_BYTES: &str = "iar.local-file-bytes";
+/// The folders one client-update walk collects from the inventory service.
+pub const IAR_WALK_FOLDERS: &str = "iar.walk-folders";
+/// The items one client-update walk collects from the inventory service.
+pub const IAR_WALK_ITEMS: &str = "iar.walk-items";
 /// The members one IAR save writes.
 pub const IAR_SAVE_MEMBERS: &str = "iar.save-members";
 /// One IAR save member path.
@@ -138,14 +155,20 @@ pub const CONSOLE_SESSIONS: &str = "console.sessions";
 pub const TERRAIN_EDGE: &str = "terrain.edge";
 pub const TERRAIN_BLOB: &str = "terrain.blob";
 pub const PHYSICS_CONTACTS: &str = "physics.contacts";
+pub const PHYSICS_COMPLEXITY_REFUSALS: &str = "physics.complexity-refusals";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
 pub const PHYSICS_PRIM_POINTS: &str = "physics.prim-points";
 pub const PHYSICS_METRICS_REGIONS: &str = "physics.metrics-regions";
 pub const PHYSICS_PROBE_TOKEN_BYTES: &str = "physics.probe-token-bytes";
 pub const PHYSICS_PRIM_CELLS: &str = "physics.prim-cells";
 pub const PHYSICS_OBSERVATION_WALL: &str = "physics.observation-wall";
+pub const REGION_ENVIRONMENT_ALTITUDES: &str = "region.environment-altitudes";
 pub const REGION_ENVIRONMENT_BYTES: &str = "region.environment-bytes";
+/// The keyframes in one of the five track lists, counted as they are pushed.
+pub const REGION_ENVIRONMENT_TRACK_ENTRIES: &str = "region.environment-track-entries";
 pub const REGION_ENVIRONMENT_FRAMES: &str = "region.environment-frames";
+/// The entries in one of the two frame dictionaries, counted as they are stored.
+pub const REGION_ENVIRONMENT_FRAME_ENTRIES: &str = "region.environment-frame-entries";
 pub const ROOT_AGENTS: &str = "region.root-agents";
 pub const ROOT_BYPASS: &str = "region.root-bypass";
 /// Root presences one scene may hold before an NPC create is refused:
@@ -167,14 +190,31 @@ pub const NPC_APPEARANCE_BYTES: &str = "region.npc-appearance-bytes";
 /// NameValue is a two-byte length field (`LLClientView.cs` 7560–7561), so
 /// text with no bound would eventually wrap the block it lands in.
 pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
+/// Bytes one outfit name may carry at the bot create door (Q631). The pin reads
+/// no cap: `BotManager.cs` 491-504 folds and hashes the name into the outfit
+/// key (326) and the writes P5.47c ports keep it as a map key. 255 is the class
+/// the pin writes the strings beside it in (`Util.StringToBytes256` truncates
+/// there, `Util.cs` 2880-2883). Charged before the name is folded, hashed or
+/// kept, under the route `bot.create`.
+pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
 pub const REGION_AGENT_CAPS: &str = "region.agent-caps";
 pub const OBJECT_MEDIA_LLSD: &str = "region.object-media-llsd";
+pub const OBJECT_MEDIA_UPDATE_BYTES: &str = "region.object-media-update-bytes";
+pub const OBJECT_MEDIA_WHITELIST_BYTES: &str = "region.object-media-whitelist-bytes";
+pub const OBJECT_MEDIA_URL_BYTES: &str = "region.object-media-url-bytes";
+pub const OBJECT_MEDIA_UPDATE_FACES: &str = "region.object-media-update-faces";
+pub const OBJECT_MEDIA_WHITELIST_ENTRIES: &str = "region.object-media-whitelist-entries";
 pub const REGION_CHILD_DESTINATIONS: &str = "region.child-destinations";
 pub const REGION_CHILD_NOTICES: &str = "region.child-notices";
 pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
+/// Transport attempts one serve-end Presence logout may make
+/// (`region.presence-logout`, Q269). Only a transport failure retries; a
+/// refused reply is the service's verdict and is returned without one. The
+/// report counts the attempts the exhausted logout spent.
+pub const REGION_PRESENCE_LOGOUT: &str = "region.presence-logout";
 pub const PROBE_SERVICE_ATTEMPT: &str = "probe.service-attempt";
 pub const REGION_PARCELS: &str = "region.parcels";
 pub const REGION_SPAWN_POINTS: &str = "region.spawn-points";
@@ -185,13 +225,39 @@ pub const GROUPS_QUERY_BYTES: &str = "groups.query-bytes";
 pub const GROUPS_REPLY_ROWS: &str = "groups.reply-rows";
 pub const GROUPS_STORE_ROWS: &str = "groups.store-rows";
 pub const GROUPS_STORE_ROW_BYTES: &str = "groups.store-row-bytes";
+pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
+pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
+/// Buy jobs the frame's queue holds (`region.buy-jobs`, Q711). One job is one
+/// admitted `ObjectBuy` block whose sale type sends the item to the inventory
+/// or asset services (a Copy or a Contents buy); an Original buy never queues.
+pub const REGION_BUY_JOBS: &str = "region.buy-jobs";
 pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
+pub const REGION_GIVE_JOBS: &str = "region.give-jobs";
+/// Folders one folder-give job creates (`region.give-folders`, Q626): the
+/// copies `Scene.GiveInventoryFolder` stores, one per folder of the sender's
+/// subtree. Past the ceiling the job stops and posts nothing; the copies
+/// stored before it stay with the recipient, as the pin's own unbounded
+/// recursion cannot reach.
+pub const REGION_GIVE_FOLDERS: &str = "region.give-folders";
+/// Items one folder-give job gives (`region.give-items`, Q626): every item of
+/// the sender's subtree the bucket's id set names, each through the item give.
+/// The same stop as the folder ceiling's.
+pub const REGION_GIVE_ITEMS: &str = "region.give-items";
+/// Folder collections one folder-give job's bulk walk reads
+/// (`region.give-walk-folders`, Q626): the `GetFolderContent` reads
+/// `SendBulkUpdateInventoryFolderRecursive` makes over the copies it walks.
+/// Past the ceiling the walk refuses and the job posts nothing.
+pub const REGION_GIVE_WALK_FOLDERS: &str = "region.give-walk-folders";
+/// Item rows one folder-give job's bulk walk collects
+/// (`region.give-walk-items`, Q626): the rows the walk's packets accumulate
+/// before the frame delivers them. The same stop as the walk-folder ceiling's.
+pub const REGION_GIVE_WALK_ITEMS: &str = "region.give-walk-items";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
@@ -206,6 +272,13 @@ pub const OBJECT_XML_BYTES: &str = "object.xml-bytes";
 pub const OBJECT_TASK_ITEMS: &str = "object.task-items";
 pub const OBJECT_MATERIAL_NOTATION_BYTES: &str = "object.material-notation-bytes";
 pub const OBJECT_CREATE_UPDATE_TEXT: &str = "object.create-update-text";
+/// The bulk-update packet's text fields, cut the way
+/// `object.create-update-text` cuts them (Q683).
+pub const OBJECT_BULK_UPDATE_TEXT: &str = "object.bulk-update-text";
+/// One `InventoryDescendents` item block's text fields (`object.descendents-text`,
+/// Q711): `Util.StringToBytes256` cuts the Name and Description the same way
+/// the create-update reply's are cut, and the cut reports here.
+pub const OBJECT_DESCENDENTS_TEXT: &str = "object.descendents-text";
 pub const REGION_SCENE_INBOUND: &str = "region.scene-inbound";
 pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
@@ -213,6 +286,12 @@ pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
 /// Text fields of the `RegionInfo` packet, cut to the one-byte length the
 /// template gives them.
 pub const REGION_INFO_TEXT: &str = "region.info-text";
+/// Region-info writes queued for the write worker and not taken yet
+/// (`region.info-writes`, Q616). Both write paths — the `DispatchRegionInfo`
+/// cap and the (260) `setregioninfo` method — queue here; the pin's cap path
+/// writes synchronously on the HTTP thread and its (260) path runs on the
+/// client's 5000-job packet queue, so the bound is Ferroan's own.
+pub const REGION_INFO_WRITES: &str = "region.info-writes";
 /// Entries one damage batch may hold (`region.damage-batch`, Q572). The pin's
 /// `ApplyDamage` takes a `List<DamageEntry>` with no cap; the only batches it
 /// builds are the physics frame's, one entry per contact, which
@@ -221,11 +300,30 @@ pub const REGION_DAMAGE_BATCH: &str = "region.damage-batch";
 /// Appearance save jobs the frame has made due and the region's save worker
 /// has not taken yet (`region.appearance-saves`).
 pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
+/// Terrain save jobs the frame's tick has handed off and the region's store
+/// worker has not taken yet (`region.terrain-saves`, Q382). One job is one
+/// tainted heightmap on its way to the region's `terrain` row. The pin's tick
+/// stores synchronously on the frame thread and cannot queue; Ferroan's store
+/// runs on its own task (D6), so the hand-off is bounded and a job past the
+/// bound is refused and reported while the map keeps its save flag.
+pub const REGION_TERRAIN_SAVES: &str = "region.terrain-saves";
+/// The configured `[Startup] UpdateTerrainEveryNFrames` the frame's terrain
+/// tick divides by (`region.terrain-frames`, Q382). Zero would divide by zero
+/// and a value past the bound would space the tick past reason; Ferroan
+/// refuses both at open and reports this limit, as the backup interval does
+/// (`region.backup-frames`).
+pub const REGION_TERRAIN_FRAMES: &str = "region.terrain-frames";
 pub const REGION_AGENT_ANIMATIONS: &str = "region.agent-animations";
+/// Animation overrides one presence keeps (`region.animation-overrides`, Q476).
+/// The pin's `MovementAnimationOverrides` dictionary is uncapped; a script may
+/// set an override per call, so Ferroan refuses a set past the count.
+pub const REGION_ANIMATION_OVERRIDES: &str = "region.animation-overrides";
 pub const REGION_NAME_LOOKUPS: &str = "region.name-lookups";
 pub const REGION_NAME_CIRCUIT_LOOKUPS: &str = "region.name-circuit-lookups";
 pub const REGION_NAME_CACHE: &str = "region.name-cache";
 pub const REGION_NAME_REPLIES: &str = "region.name-replies";
+/// Finished world-map reply batches one circuit may hold.
+pub const REGION_MAP_BLOCK_REPLIES: &str = "region.map-block-replies";
 pub const PRESENCE_AGENT_IDS: &str = "presence.agent-ids";
 pub const PRESENCE_CACHE: &str = "presence.cache-entries";
 pub const PRESENCE_NULL_SESSIONS: &str = "presence.null-sessions";
@@ -233,6 +331,16 @@ pub const PRESENCE_FIELDS: &str = "presence.fields";
 pub const PRESENCE_ROW_BYTES: &str = "presence.row-bytes";
 pub const PRESENCE_RESULTS: &str = "presence.results";
 pub const GRIDUSER_CACHE_ENTRIES: &str = "griduser.cache-entries";
+
+/// Bytes in the `NAME` field of a grid name lookup, measured before the
+/// `RegionURI` parse and before the `LIKE` pattern is built from it. C# reads
+/// any length the request body carries.
+pub const GRID_NAME_BYTES: &str = "grid.name-bytes";
+
+/// The `MAX` field of `get_regions_by_name`. C# reads any `Int32`; Ferroan
+/// refuses past the rows one regions lookup can return, because a larger value
+/// cannot answer more rows than `regions.results` allows.
+pub const GRID_SEARCH_MAX: &str = "grid.search-max";
 
 /// Rows one `Friends` read may return. C#'s plugins return every row the query
 /// finds; Ferroan refuses past this, because the reply copies every row.
@@ -282,6 +390,9 @@ pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";
 pub const PARCEL_REPLY: &str = "parcel.reply";
 pub const PARCEL_TEXT: &str = "parcel.text";
+/// Bytes one `Variable` string of an inbound `ParcelPropertiesUpdate` may
+/// carry before the update is refused (Q647).
+pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";
@@ -297,6 +408,12 @@ pub const YENGINE_MIGRATE_BYTES: &str = "yengine.migrate-bytes";
 pub const YENGINE_MIGRATE_ITEMS: &str = "yengine.migrate-items";
 pub const YENGINE_MIGRATE_DEPTH: &str = "yengine.migrate-depth";
 pub const YENGINE_MIGRATE_STRING: &str = "yengine.migrate-string";
+pub const YENGINE_STATE_DOC_BYTES: &str = "yengine.state-doc-bytes";
+pub const YENGINE_STATE_QUEUE: &str = "yengine.state-queue";
+pub const YENGINE_STATE_DETECTS: &str = "yengine.state-detects";
+pub const YENGINE_STATE_PARAMS: &str = "yengine.state-params";
+pub const YENGINE_STATE_PLUGINS: &str = "yengine.state-plugins";
+pub const YENGINE_STATE_VALUES: &str = "yengine.state-values";
 pub const YENGINE_VALUES_FILE_BYTES: &str = "yengine.values-file-bytes";
 pub const REGEX_PATTERN_CHARS: &str = "regex.pattern-chars";
 pub const REGEX_CLASS_DEPTH: &str = "regex.class-depth";
@@ -310,6 +427,19 @@ pub const REGEX_REPLACEMENT_CHARS: &str = "regex.replacement-chars";
 pub const REGEX_CAPTURE_CHARS: &str = "regex.capture-chars";
 pub const REGEX_CAPTURE_RECORDS: &str = "regex.capture-records";
 pub const REGEX_OUTPUT_CHARS: &str = "regex.output-chars";
+/// One linkset pattern match's deadline (section 5 item 15, Q601). The pin's
+/// `LinksetData.cs` 208, 257 and 280 build a `Regex` with no match timeout;
+/// this is the bound Ferroan adds, under its own id rather than
+/// [`REGEX_MATCH_TIMEOUT`], which D131's 250 ms gives to the `os` calls.
+pub const LINKSET_PATTERN_MATCH_TIMEOUT: &str = "linkset.pattern-match-timeout";
+/// The subject a linkset pattern match measures a key against (Q601). .NET caps
+/// no subject and [`REGEX_SUBJECT_CHARS`] is the script engine's default, but a
+/// key a stored column or a script can put in a linkset store is longer than
+/// that, so the linkset bound carries a cap above the largest of the two and
+/// this id reports a refusal neither path reaches. `add_or_update_key`
+/// bounds no key length, so a key written past that cap is stored and then
+/// refused here.
+pub const LINKSET_SUBJECT_UNITS: &str = "linkset.subject-units";
 pub const ESTATE_LIST_ROWS: &str = "estate.list-rows";
 pub const ESTATE_TEXT_BYTES: &str = "estate.text-bytes";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
@@ -318,6 +448,12 @@ pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
 pub const IM_BUCKET_TEXT: &str = "im.bucket-text";
 pub const IM_FIELD_BYTES: &str = "im.field-bytes";
 pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
+/// `fromAgentName` in an `ImprovedInstantMessage` the region writes to a
+/// viewer (`im.viewer-name-bytes`).
+pub const IM_VIEWER_NAME_BYTES: &str = "im.viewer-name-bytes";
+/// `message` in an `ImprovedInstantMessage` the region writes to a viewer
+/// (`im.viewer-message-bytes`).
+pub const IM_VIEWER_MESSAGE_BYTES: &str = "im.viewer-message-bytes";
 
 /// Floats one body-create descriptor carries that must be usable.
 pub const PHYSICS_BODY_FINITE: &str = "physics.body-finite";
@@ -363,12 +499,17 @@ pub const XMLRPC_CHANNELS: &str = "xmlrpc.channels";
 pub const XMLRPC_PENDING: &str = "xmlrpc.pending";
 pub const XMLRPC_OUTBOUND: &str = "xmlrpc.outbound";
 pub const SCRIPT_CHUNK_BYTES: &str = "script.chunk-bytes";
+pub const SCRIPT_STAT_DIGITS: &str = "script.stat-digits";
 pub const SCRIPT_THREAD_MAILBOX: &str = "script.thread-mailbox";
 pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
 pub const SCRIPT_SLEEP_HEAP: &str = "script.sleep-heap";
 pub const SCRIPT_RUN_QUEUE: &str = "script.run-queue";
 pub const SCRIPT_REZZED: &str = "script.rezzed";
 pub const SCRIPT_REGION_HELD: &str = "script.region-held";
+pub const SCRIPT_LANE_EVENTS: &str = "script.lane-events";
+pub const SCRIPT_LANE_ANSWER_BYTES: &str = "script.lane-answer-bytes";
+pub const SCRIPT_LANE_EVENT_BYTES: &str = "script.lane-event-bytes";
+pub const SCRIPT_LANE_JOIN: &str = "script.lane-join";
 pub const SCRIPT_REZ_REQUESTS: &str = "script.rez-requests";
 pub const SCRIPT_QUANTA_RESUMES: &str = "script.quanta-resumes";
 pub const SCRIPT_REFUSAL_REASON_BYTES: &str = "script.refusal-reason-bytes";
@@ -379,11 +520,23 @@ pub const SCRIPT_CONFORMANCE_MEMORY_BYTES: &str = "script.conformance-memory-byt
 pub const SCRIPT_CONFORMANCE_RECURSION_DEPTH: &str = "script.conformance-recursion-depth";
 pub const SCRIPT_SAY_LIST: &str = "script.say-list";
 pub const SCRIPT_REPLACE_CHARS: &str = "script.replace-chars";
+pub const SCRIPT_RSA_KEY_BYTES: &str = "script.rsa-key-bytes";
+pub const SCRIPT_RSA_KEY_BITS: &str = "script.rsa-key-bits";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
 pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
 pub const SCRIPT_EVENT_RETAIN: &str = "script.event-retain";
 pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
+pub const SCRIPT_LISTEN_PER_SCRIPT: &str = "script.listen-per-script";
+pub const SCRIPT_LISTEN_PER_REGION: &str = "script.listen-per-region";
+pub const SCRIPT_LISTEN_RATE: &str = "script.listen-rate";
+pub const SCRIPT_LISTEN_FILTER_BYTES: &str = "script.listen-filter-bytes";
+pub const SCRIPT_LISTEN_TEXT_BYTES: &str = "script.listen-text-bytes";
+/// The bytes a posted `remote_data` event's texts may carry (Q443): the
+/// channel and the message id under the scene-call key cap's number, the
+/// data under the module's own member-value cap. Ferroan's own bound — the
+/// pin's pump passes all three uncapped — refused before the copy.
+pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
@@ -411,10 +564,19 @@ pub const SCRIPT_PERMS_SAYS: &str = "script.perms-says";
 pub const SCRIPT_PERMS_EVENTS: &str = "script.perms-events";
 pub const SCRIPT_PERMS_KEY: &str = "script.perms-key";
 pub const SCRIPT_PERMS_SLICES: &str = "script.perms-slices";
+pub const SCRIPT_MIN_DELAY_EVENTS: &str = "script.min-delay-events";
 pub const SCRIPT_MEMORY_GROW: &str = "script.memory-grow";
 pub const SCRIPT_CLOCK_FINITE: &str = "script.clock-finite";
+/// `http_request` posts the URL calls queue for a region-start session
+/// (P4.F3.9): the pin's per-script event depth the posts wait behind.
+pub const SCRIPT_URL_EVENTS: &str = "script.url-events";
+/// The engine's answer buffers for one URL call (P4.F3.9): the key, the
+/// status word and the event body the module's post carries.
+pub const SCRIPT_URL_ANSWER: &str = "script.url-answer";
 /// Binary operations the `script-fuzz` eval case will run in one chunk.
 pub const SCRIPT_EVAL_OPS: &str = "script.eval-ops";
+/// Octaves `osPerlinNoise2D` runs for one call (Q345).
+pub const SCRIPT_PERLIN_OCTAVES: &str = "script.perlin-octaves";
 
 /// UTF-16 code units in an `iwParseString2List` source.
 pub const SCRIPT_PARSE_SOURCE_UNITS: &str = "script.parse-source-units";
@@ -426,10 +588,20 @@ pub const SCRIPT_PARSE_DELIMITER_UNITS: &str = "script.parse-delimiter-units";
 pub const SCRIPT_PARSE_RESULT_ITEMS: &str = "script.parse-result-items";
 /// Code points the `iwParseString2List` delimiter searches decode or compare in one call.
 pub const SCRIPT_PARSE_SEARCH_STEPS: &str = "script.parse-search-steps";
+/// Code points one `iwMatchString` culture-aware comparison decodes or compares.
+pub const SCRIPT_MATCH_SEARCH_STEPS: &str = "script.match-search-steps";
+/// Bytes one of the four regex calls' incoming subject, pattern or replacement may hold.
+pub const SCRIPT_REGEX_BYTES: &str = "script.regex-bytes";
+/// Bytes a regex call's kill text may hold before the shim's fixed error buffer
+/// cuts it; the cut reports with the observed length.
+pub const SCRIPT_REGEX_KILL_BYTES: &str = "script.regex-kill-bytes";
 /// Estimated heap bytes a list match and edit result may hold.
 pub const SCRIPT_LISTEDIT_HEAP_BYTES: &str = "script.listedit-heap-bytes";
 pub const SCRIPT_REGION_PUMP_PASSES: &str = "script.region-pump-passes";
 pub const SCRIPT_REGION_PUMP_DRIVES: &str = "script.region-pump-drives";
+
+/// Entries in the source list one `llListSort` or `llSortListStrided` call sorts.
+pub const SCRIPT_SORT_ITEMS: &str = "script.sort-items";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
@@ -441,6 +613,12 @@ pub const PHYSICS_MESH_ASSET_WAITING: &str = "physics.mesh-asset-waiting";
 
 /// Distinct failed assets the mesh-asset cache remembers (`JoltScene._meshAssetFailedAt`).
 pub const PHYSICS_MESH_ASSET_FAILED: &str = "physics.mesh-asset-failed";
+
+/// Step force providers one scene may attach: the box slots, the body cap
+/// less the terrain's. C#'s provider list does not cap
+/// (`JoltPhysicsBackend.StepProviders.cs` 57); Ferroan bounds it before it
+/// grows, at the cap a region's body count already stops at.
+pub const PHYSICS_STEP_PROVIDERS: &str = "physics.step-providers";
 
 /// Bytes in one include-glob pattern.
 pub const CONFIG_GLOB_PATTERN: &str = "config.glob-pattern";
@@ -483,6 +661,13 @@ pub const OSSL_FUNCTIONS: &str = "ossl.functions";
 
 /// Comma entries one OSSL `Allow_` or `Creators_` line may hold.
 pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
+
+/// Bytes in one stored offline IM `Message` column that `METHOD=GET` reads back.
+pub const OFFLINEIM_MESSAGE_BYTES: &str = "offlineim.message-bytes";
+/// Rows one offline IM principal holds when `METHOD=GET` reads the set.
+pub const OFFLINEIM_ROWS: &str = "offlineim.rows";
+/// Stored bytes one `METHOD=GET` returns for one offline IM principal.
+pub const OFFLINEIM_GET_BYTES: &str = "offlineim.get-bytes";
 
 /// Rows in one Robust Experience store read.
 pub const EXPERIENCE_LIST_ROWS: &str = "experience.list-rows";
@@ -542,3 +727,9 @@ pub const PROFILES_ROWS: &str = "profiles.rows";
 
 /// Text bytes one profiles list read keeps.
 pub const PROFILES_ROW_BYTES: &str = "profiles.row-bytes";
+
+/// Bytes one JSON-RPC profiles request body may carry.
+pub const PROFILES_RPC_BYTES: &str = "profiles.rpc-bytes";
+
+/// Nesting depth one JSON-RPC profiles request body may reach.
+pub const PROFILES_RPC_DEPTH: &str = "profiles.rpc-depth";

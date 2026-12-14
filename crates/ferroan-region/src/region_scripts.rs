@@ -155,6 +155,7 @@ use ferroan_scene::{
     EngineLayout, HostSay, INV_TYPE_LSL, RegionNote, RegionScriptItem, RegionScriptOutcome,
     RegionSink, TerrainFrame,
 };
+use ferroan_scripting::{ListenLimits, ListenRouter};
 use uuid::Uuid;
 
 use crate::remote_asset::AssetClient;
@@ -521,8 +522,13 @@ pub async fn start_loaded_scripts(
 /// the seats `source` reports at this moment and their poses from the
 /// frame, so the say-range check uses where each viewer is when the say is
 /// delivered (`ChatModule.cs` 451-456). No source, or no seat, is nobody.
-/// This runs on the delivery thread, a plain thread, so it may block on the
-/// frame; the script thread never waits on it. Returns the number of
+/// The object-say path also carries a channel-0 say to the region's listens
+/// through the router `deliver_script_say` takes. The router built here
+/// holds no registrations — `llListen` is a later row, so a fresh region
+/// start cannot have any — and delivers to nobody; the region-owned manager
+/// on the script thread that delivered listens post to is P4.F3.1 (Q364)'s
+/// wiring. This runs on the delivery thread, a plain thread, so it may block
+/// on the frame; the script thread never waits on it. Returns the number of
 /// channel-0 says that built a packet.
 fn deliver_start_says(
     frame: &TerrainFrame,
@@ -548,6 +554,10 @@ fn deliver_start_says(
             }
         }
     };
+    // A fresh region start holds no listens (the `llListen` builtin is a
+    // later row), so this router delivers to nobody and the viewers'
+    // delivery is unaffected.
+    let mut router = ListenRouter::new(ListenLimits::default());
     let mut built = 0;
     for say in says {
         // The outbox carries strict UTF-8: the shim's start say record runs
@@ -557,7 +567,15 @@ fn deliver_start_says(
         // into three. The lossy read only bounds a say the engine never
         // produced.
         let message = String::from_utf8_lossy(&say.message);
-        match deliver_script_say(frame, &audience, &places, part_id, say.channel, &message) {
+        match deliver_script_say(
+            frame,
+            &audience,
+            &places,
+            &mut router,
+            part_id,
+            say.channel,
+            &message,
+        ) {
             Ok(Some(_)) => built += 1,
             Ok(None) => {}
             Err(error) => {
@@ -750,6 +768,8 @@ mod tests {
             flags: 0,
             experience_id: Uuid::nil(),
             running,
+            perms_granter: Uuid::nil(),
+            perms_mask: 0,
         }
     }
 

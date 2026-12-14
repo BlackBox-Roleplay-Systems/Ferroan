@@ -330,6 +330,7 @@ impl Run {
                 true,
                 sink,
                 routing(),
+                None,
             )
             .unwrap();
         let mut run = Run {

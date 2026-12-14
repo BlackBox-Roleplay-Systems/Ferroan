@@ -295,6 +295,13 @@ pub struct SimulationState {
     /// does not stop these. Serve end and process shutdown abort them, then
     /// take whatever close the guard staged.
     admissions: Arc<Mutex<HashMap<Uuid, Vec<tokio::task::JoinHandle<()>>>>>,
+    /// The region's simulator features: the `OpenSimExtras` map a region module
+    /// publishes through (`SimulatorFeaturesModule.cs` 254–300). Shared by
+    /// every clone. `SampleMoneyModule.RegionLoaded` writes `currency-base-uri`
+    /// here at startup (Q709). The `SimulatorFeatures` capability that hands the
+    /// map to a viewer is P6.47 and does not exist yet, so nothing reads the map
+    /// outside the tests that drive the write.
+    features: Arc<Mutex<ferroan_scene::features::SimulatorFeatures>>,
 }
 
 struct ActiveSession {
@@ -650,6 +657,7 @@ impl SimulationState {
             roots: Arc::new(Mutex::new(HashMap::new())),
             prepared: Arc::new(Mutex::new(HashMap::new())),
             admissions: Arc::new(Mutex::new(HashMap::new())),
+            features: Default::default(),
             scene: None,
             region_environment: Arc::new(ferroan_scene::AppliedRegionEnvironment::absent()),
             circuit: Arc::new(OnceLock::new()),
@@ -676,6 +684,14 @@ impl SimulationState {
     /// The child book admission and the frame driver share.
     pub(crate) fn child_book(&self) -> Arc<crate::children::ChildBook> {
         Arc::clone(&self.children)
+    }
+
+    /// The region's simulator features, shared by every clone. Startup's
+    /// `RegionLoaded` write and the `SimulatorFeatures` capability P6.47 adds
+    /// both go through this.
+    #[must_use]
+    pub fn features(&self) -> Arc<Mutex<ferroan_scene::features::SimulatorFeatures>> {
+        Arc::clone(&self.features)
     }
 
     /// The root identity stored at acceptance, if this generation is still it.

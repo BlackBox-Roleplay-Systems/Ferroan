@@ -45,6 +45,8 @@
 //! and "∞" (signed) and rejects "Infinity" — the invariant column of the
 //! probe tables is what recorded that rejection.
 
+use std::cmp::Ordering;
+
 use super::dotnet_tables::{
     CASE_LO, CASE_UP, IGNORABLE, REJECT_AFTER, case_map, decompose, in_ranges,
 };
@@ -54,7 +56,7 @@ use super::dotnet_tables::{
 /// tables carry none, and the acceptance below treats it as a starter — as
 /// it treats the unpaired unit a mid-pair `Substring` cut can leave (the
 /// lone-surrogate shape docs/found/Q362.md records).
-fn decode_at(units: &[u16], at: usize) -> (u32, usize) {
+pub(crate) fn decode_at(units: &[u16], at: usize) -> (u32, usize) {
     let u = units[at];
     if (0xD800..=0xDBFF).contains(&u)
         && at + 1 < units.len()
@@ -321,6 +323,132 @@ pub fn fixed_six(f: f32) -> String {
     }
 }
 
+/// `Single.CompareTo`, the order `llSortListStrided`'s float arm uses
+/// (`LSLSystemAPI.cs` 16353).
+///
+/// .NET 10 orders a float with NaN below every value and equal to itself, and
+/// the two zeros equal (Q357's probe: `NaN.CompareTo(NaN)` 0, `NaN.CompareTo(1)`
+/// -1, `1.CompareTo(NaN)` 1, `(-0f).CompareTo(0f)` 0). Rust's `partial_cmp`
+/// answers `None` for a NaN and `Equal` for the two zeros, so the NaN cases are
+/// settled here and the rest is `partial_cmp`.
+pub fn compare_to_f32(left: f32, right: f32) -> Ordering {
+    if left.is_nan() {
+        return if right.is_nan() {
+            Ordering::Equal
+        } else {
+            Ordering::Less
+        };
+    }
+    if right.is_nan() {
+        return Ordering::Greater;
+    }
+    match left.partial_cmp(&right) {
+        Some(order) => order,
+        // Unreachable with neither side NaN, and answering Equal keeps the
+        // comparator reflexive rather than panicking inside a sort.
+        None => Ordering::Equal,
+    }
+}
+
+/// `Double.CompareTo`, the order `llListSort`'s numeric branch answers
+/// (`LSLSystemAPI.cs` 16180, `da.CompareTo(db)`) and `llSortListStrided`'s
+/// double arm would (16354). The same rule as [`compare_to_f32`] at the wider
+/// width; the probe answered the same table for both.
+pub fn compare_to_f64(left: f64, right: f64) -> Ordering {
+    if left.is_nan() {
+        return if right.is_nan() {
+            Ordering::Equal
+        } else {
+            Ordering::Less
+        };
+    }
+    if right.is_nan() {
+        return Ordering::Greater;
+    }
+    match left.partial_cmp(&right) {
+        Some(order) => order,
+        None => Ordering::Equal,
+    }
+}
+
+/// The largest decimal exponent `Single.ToString()` writes in fixed notation.
+/// Above it the text goes scientific, and `Double.ToString()` uses 17 in the
+/// same place — the type's own count of significant digits. Q357's probe swept
+/// both widths over every exponent and found the switch on the exponent alone.
+const FLOAT_MAX_FIXED_EXPONENT: i32 = 9;
+
+/// `Single.ToString()` with no format under the en-US culture: the shortest
+/// text that reads back as the same float, in fixed or scientific notation by
+/// the decimal exponent, and the culture's own names for the three specials.
+///
+/// This is the key text `llListSort` compares (`LSLSystemAPI.cs` 16175-16176,
+/// `a[0]?.ToString()`), and the text `llSortListStrided`'s ordinal fall-through
+/// renders for a float element and for the OpenMetaverse components inside a
+/// vector or rotation (16355, `Vector3.cs` and `Quaternion.cs`'s overrides).
+/// Q357's probe ran it on .NET 10.0.15 under `CultureInfo("en-US", false)`,
+/// the culture the pin's region sets (`Culture.cs` 84) and the one the
+/// recording's harness sets. The rules it answers:
+///
+/// * NaN is "NaN", +infinity "∞" (U+221E) and -infinity "-∞": the en-US
+///   `PositiveInfinitySymbol` and `NegativeInfinitySymbol`, not the invariant
+///   words `fixed_six` writes. `double.TryParse` takes all three back, so a
+///   float element still decides its order in the numeric branch.
+/// * A negative zero keeps its sign: "-0". `Encoding.Fixed`'s -0 rule drops the
+///   sign, and the two are different rules for different calls.
+/// * Otherwise the shortest round-tripping digits — the digits Rust's `Display`
+///   and `{:e}` write — placed by the decimal exponent `e` of the leading
+///   digit: fixed when `-4 <= e < 9`, scientific when `e < -4` or `e >= 9`. The
+///   probe swept -7 to 10 with a one-digit and a nine-digit mantissa at every
+///   exponent, so the switch is on the exponent and not on the digit count:
+///   1e8 is "100000000" and 1e9 is "1E+09"; 9.999999e-4 is "0.0009999999" and
+///   9.999999e-5 is "9.999999E-05".
+/// * The scientific form writes "E", a sign, and the exponent with at least two
+///   digits and no padding past that: "1E+09", "1E-05", "1E+100", "1E-300". The
+///   mantissa keeps its decimal point only when it holds more than one digit.
+pub fn float_text(value: f32) -> String {
+    if value.is_nan() {
+        return "NaN".to_string();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 {
+            "\u{221E}".to_string()
+        } else {
+            "-\u{221E}".to_string()
+        };
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() { "-0" } else { "0" }.to_string();
+    }
+    // Rust's `{:e}` writes the shortest round-tripping digits with one of them
+    // before the point, so its exponent is the decimal exponent of the leading
+    // digit and its mantissa is the digits .NET writes.
+    let scientific = format!("{:e}", value.abs());
+    let Some((mantissa, exponent_text)) = scientific.split_once('e') else {
+        // `{:e}` always writes an exponent for a non-zero finite float, so the
+        // fallback is unreachable; it answers the fixed form rather than panic.
+        return value.to_string();
+    };
+    let Ok(exponent) = exponent_text.parse::<i32>() else {
+        return value.to_string();
+    };
+    if (-4..FLOAT_MAX_FIXED_EXPONENT).contains(&exponent) {
+        // Rust's Display is the plain decimal of the same shortest digits,
+        // which is the fixed form .NET writes across this whole range.
+        return value.to_string();
+    }
+    let sign = if value.is_sign_negative() { "-" } else { "" };
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let mantissa_text = match digits.split_at(1) {
+        (first, "") => first.to_string(),
+        (first, rest) => format!("{first}.{rest}"),
+    };
+    format!(
+        "{sign}{mantissa_text}E{}{:02}",
+        if exponent < 0 { '-' } else { '+' },
+        exponent.abs()
+    )
+}
+
 /// `int.TryParse(text, out i)` as `AutoCastString` 16603 calls it:
 /// NumberStyles.Integer under the current culture. Unicode whitespace trims
 /// at both ends, one leading sign, then ASCII digits only — the probe rejects
@@ -392,6 +520,41 @@ pub fn try_parse_float(text: &str) -> Option<f32> {
     parse_float(text, true, true)
 }
 
+/// `double.TryParse(text, out d)` under the same en-US culture and the same
+/// styles, which is what `llListSort`'s comparator calls on the text of each
+/// chunk's first element (`LSLSystemAPI.cs` 16179). Q357's probe ran the
+/// two-argument overload and the explicit `NumberStyles.Float |
+/// NumberStyles.AllowThousands` overload over the same inputs and they agreed
+/// on every row, including the ones that differ from Rust's `parse`: "1,000"
+/// 1000, "1,,2" 12, "1," 1, ",1" false, "1.234,56e7" false, "1e" false,
+/// "0x10" false, "NaN"/"nan"/"NAN" NaN, "Infinity"/"-Infinity"/"inf" false,
+/// "∞"/"+∞"/"-∞" the two infinities, "1e400" Infinity, "1e-400" 0, "-0" -0,
+/// NBSP and the full-width and Arabic-Indic digits false.
+///
+/// The width is the reason this is not [`try_parse_float`]: the comparator
+/// answers `da.CompareTo(db)` on two doubles, so a key whose digits need more
+/// than f32's 24-bit significand must not be narrowed first. "16777217" and
+/// "16777216" compare unequal here and equal as floats.
+///
+/// One divergence is recorded and not fixed, the way Q362 recorded NBSP:
+/// .NET 10 answers 5 for `"5\0"`, for `"5\0\0"` and for `"5 \0"`, where this
+/// grammar answers `None` because a NUL is not a digit and not whitespace.
+/// So a key text carrying a trailing NUL takes the ordinal branch here and the
+/// numeric branch there. The probe that found it also found `" 5\0 "` false and
+/// `"\05"` false, so the rule is not a plain trailing trim; the recorded cases
+/// carry no NUL, and no LSL path the row delivers puts one in a list element.
+pub fn try_parse_double(text: &str) -> Option<f64> {
+    match parse_number(text, true, true)? {
+        NumberText::Nan => Some(f64::NAN),
+        NumberText::Infinity { negative } => Some(if negative {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        }),
+        NumberText::Digits { text } => text.parse::<f64>().ok(),
+    }
+}
+
 /// The component parse the OpenMetaverse `TryParse` walkers make
 /// (`Vector3.cs` 956 and friends, `Quaternion.cs` 1225 and friends):
 /// NumberStyles.Float under `Utils.EnUsCulture`, so no grouping. The probe
@@ -403,7 +566,19 @@ pub fn try_parse_float_component(text: &str) -> Option<f32> {
     parse_float(text, false, false)
 }
 
-fn parse_float(text: &str, allow_thousands: bool, words: bool) -> Option<f32> {
+/// What the en-US grammar accepted, in the width the caller asks for.
+enum NumberText {
+    /// The word "nan", case-insensitively.
+    Nan,
+    /// The en-US infinity symbol, "∞" (U+221E), with the sign already consumed.
+    Infinity { negative: bool },
+    /// The digits with the grouping commas removed and the sign applied, ready
+    /// for the runtime's own correctly rounded parse. Overflow answers the
+    /// infinity and underflow zero there, as the probe found for both widths.
+    Digits { text: String },
+}
+
+fn parse_number(text: &str, allow_thousands: bool, words: bool) -> Option<NumberText> {
     let t = text.trim();
     let bytes = t.as_bytes();
     let mut i = 0;
@@ -417,7 +592,7 @@ fn parse_float(text: &str, allow_thousands: bool, words: bool) -> Option<f32> {
     if words {
         let lower = rest.to_ascii_lowercase();
         if lower == "nan" {
-            return Some(f32::NAN);
+            return Some(NumberText::Nan);
         }
         // The en-US PositiveInfinitySymbol is "∞" (U+221E), and the sign
         // above is already consumed: "∞", "+∞" and "-∞" answer the two
@@ -425,11 +600,7 @@ fn parse_float(text: &str, allow_thousands: bool, words: bool) -> Option<f32> {
         // .NET rejects it (the en-US probe; the invariant shape kept the
         // word until the recording's culture moved).
         if rest == "\u{221E}" {
-            return Some(if neg {
-                f32::NEG_INFINITY
-            } else {
-                f32::INFINITY
-            });
+            return Some(NumberText::Infinity { negative: neg });
         }
     }
     if rb.is_empty() {
@@ -490,7 +661,19 @@ fn parse_float(text: &str, allow_thousands: bool, words: bool) -> Option<f32> {
     if norm.ends_with('.') {
         norm.push('0');
     }
-    norm.parse::<f32>().ok()
+    Some(NumberText::Digits { text: norm })
+}
+
+fn parse_float(text: &str, allow_thousands: bool, words: bool) -> Option<f32> {
+    match parse_number(text, allow_thousands, words)? {
+        NumberText::Nan => Some(f32::NAN),
+        NumberText::Infinity { negative } => Some(if negative {
+            f32::NEG_INFINITY
+        } else {
+            f32::INFINITY
+        }),
+        NumberText::Digits { text } => text.parse::<f32>().ok(),
+    }
 }
 
 /// What `int.Parse` answered: the value, the overflow the C# catches into -1,
@@ -1179,6 +1362,62 @@ mod tests {
                     "{text:?} against {target:?}"
                 );
             }
+        }
+    }
+
+    /// The two mantissa branches of the scientific form, against the probed grid.
+    ///
+    /// [`float_text`] builds the mantissa by taking Rust's `{:e}` digits, dropping
+    /// the point and splitting at the first character, so it has a one-digit branch
+    /// and a many-digit one, and the recording reaches only the first. Its twenty
+    /// float elements are fifteen inside `-4..9` and take the fixed form, and the
+    /// five outside it are all `0.00001`, whose probed text is the one-digit
+    /// "1E-05"; the only other value this row's own tests push into the scientific
+    /// form is the `1e20` of `the_openmetaverse_elements_render_their_override`. A
+    /// port that wrote the first digit and dropped the rest therefore passed every
+    /// test in the tree, which is what mutating that branch showed: the whole
+    /// workspace was green under it, the one failure being the Jolt config oracle,
+    /// which reads a different pin, fails the same way with the branch in place and
+    /// cannot reach this file.
+    ///
+    /// The expected texts are not this port's. They are the en-US column of the
+    /// float formatting grid `the_single_tostring_grid_answers_the_same` holds in
+    /// `functions/mod.rs`: 729 values probed from .NET 10.0.15 under
+    /// `CultureInfo("en-US", false)`, the culture the pin's region sets. Each case
+    /// below cites the grid's own input spelling and the f32 bits it was probed
+    /// under, so the text can be found in the tree rather than taken on trust. The
+    /// grid carries no negative many-digit row — its five negative en-US texts are
+    /// "-0", "-2.25", "-12345678", "-∞" and "-1E+10", the last being the grid's
+    /// only negative scientific row — so the sign is held by that row and the
+    /// many-digit form by the two positive ones, and the second assertion in the
+    /// loop is what joins the two: `single_text` is the same .NET call under the
+    /// same culture, and the grid pins it across all 729 rows.
+    #[test]
+    fn float_text_answers_the_probed_scientific_forms() {
+        // The grid's input spelling, its f32 bits and its en-US text, in that
+        // order on each line.
+        const CASES: [(f32, &str); 9] = [
+            (9.999999e-5, "9.999999E-05"), // 9.999999E-5, 38D1B716: many digits below -4
+            (-1e10, "-1E+10"), // -1e10, D01502F9: the grid's only negative scientific row
+            (9.999999e-4, "0.0009999999"), // 9.999999E-4, 3A83126E: the same digits, fixed side
+            (1e8, "100000000"), // 1E8, 4CBEBC20: the boundary's fixed side
+            (1e9, "1E+09"),    // 1E9, 4E6E6B28: the boundary's scientific side
+            (f32::MAX, "3.4028235E+38"), // 3.4028235E38, 7F7FFFFF: the widest, many digits
+            (1e-5, "1E-05"),   // 1E-5, 3727C5AC: the shape the recording reaches
+            (1e20, "1E+20"),   // 1E20, 60AD78EC: the shape this row's own test reaches
+            (-0.0, "-0"),      // -0, 80000000: the sign of a zero
+        ];
+        for (value, text) in CASES {
+            assert_eq!(
+                float_text(value),
+                text,
+                "the grid's en-US text for {value:?} is {text}"
+            );
+            assert_eq!(
+                float_text(value),
+                super::super::single_text(value, true),
+                "the two ports of one .NET call part company at {value:?}"
+            );
         }
     }
 }

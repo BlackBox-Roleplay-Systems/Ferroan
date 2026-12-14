@@ -16,6 +16,7 @@ mod chat;
 mod circuit;
 mod datagram_log;
 mod entity_feed;
+mod estate_owner_message;
 mod material;
 mod task_batch;
 pub use material::{Face, packet as material_packet};
@@ -29,6 +30,7 @@ mod source_hop;
 mod teleport;
 mod throttle;
 mod viewer_bakes;
+mod world_map;
 
 pub use agent_animations::{AgentAnimations, Anim};
 pub use appearance::{
@@ -50,9 +52,11 @@ pub use circuit::{
     SceneMove, SceneRefused, SceneReply, SceneResult, ShapeUpdate, TeleportRequest, UdpCounters,
 };
 pub use entity_feed::{
-    AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, agent_alert_message,
-    alert_message, avatar_animation, coarse_update, kill_packets,
+    AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, agent_alert,
+    agent_alert_message, alert_message, avatar_animation, blue_box_message, coarse_update,
+    kill_packets,
 };
+pub use estate_owner_message::SetRegionInfoMessage;
 pub use event_queue::EventQueueError;
 pub use handshake::{HandshakeConfig, StoredHandshake};
 pub use names::{
@@ -70,3 +74,7 @@ pub use throttle::{
     ThrottleShare, child_throttle_factor,
 };
 pub use viewer_bakes::{BakeSnapshot, CacheItem, TEXTURE_COUNT, WornLayer};
+pub use world_map::{
+    CircuitWorldMap, MapBlockRequestData, MapBlockRequested, MapBlockRow, MapBlockSource,
+    REGION_SIZE, WorldMap,
+};

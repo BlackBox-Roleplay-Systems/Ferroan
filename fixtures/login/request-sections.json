@@ -1,0 +1,447 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "note": "The reply\u0027s sections (P1.13e, Q36e), built from the pin\u0027s real LLLoginResponse through its twenty-nine-argument constructor (LLLoginResponse.cs 238-316) over the fixed inputs each case records. Each case\u0027s reply is reply-sections-\u003Ccase\u003E.xml, serialized as BaseHttpServer serializes it. Two members read the wall clock: seconds_since_epoch (525), which every file fixes as reply-success.xml already fixes it, and daylight_savings, which the DST switch (279-315) answers from DateTime.Now. Every case fixes the second one except dst-none and dst-list: the first\u0027s DSTZone is \u0022none\u0022 and its arm (281-283) consults neither a zone nor the clock, and the second\u0027s is \u0022Nowhere/Nothing;Asia/Tokyo\u0022, whose first entry resolves nowhere and whose second has not observed daylight time since 1951, so those two files carry the pin\u0027s own answer and the split at 289, the skip at 299 and the first-resolved selection at 301 are captured through the real class rather than transcribed beside it. The rule the other values take is recorded under \u0022dst\u0022 at the fixed instants instead, and what \u0022dst\u0022 transcribes rather than captures is named in its own note. The friend list is empty, so buddy-list is the empty array ConvertFriendListItem (777-794) answers for none; the key sets and both serializers are P1.13f (Q36f). The viewer-address selector is not passed, following D65: the reply carries the address the region registered.",
+  "fixed_members": {
+    "seconds_since_epoch": 1796000000,
+    "daylight_savings": "fixed",
+    "daylight_savings_captured": [
+      "dst-none",
+      "dst-list"
+    ]
+  },
+  "cases": [
+    {
+      "case": "bare",
+      "reply": "reply-sections-bare.xml",
+      "dst_zone": "America/Los_Angeles;Pacific Standard Time",
+      "daylight_savings_fixed": true,
+      "library": false,
+      "library_root_folder_null": false,
+      "gestures": false,
+      "home": false,
+      "null_skeleton": false,
+      "duplicate_root": false,
+      "no_endpoint": false,
+      "look_at": {
+        "x": "0.75",
+        "y": "-0.25",
+        "z": "12.5"
+      },
+      "home_position": {
+        "x": "100",
+        "y": "200",
+        "z": "300"
+      },
+      "home_look_at": {
+        "x": "0.5",
+        "y": "-0.125",
+        "z": "0"
+      }
+    },
+    {
+      "case": "library",
+      "reply": "reply-sections-library.xml",
+      "dst_zone": "America/Los_Angeles;Pacific Standard Time",
+      "daylight_savings_fixed": true,
+      "library": true,
+      "library_root_folder_null": false,
+      "gestures": false,
+      "home": false,
+      "null_skeleton": false,
+      "duplicate_root": false,
+      "no_endpoint": false,
+      "look_at": {
+        "x": "0.75",
+        "y": "-0.25",
+        "z": "12.5"
+      },
+      "home_position": {
+        "x": "100",
+        "y": "200",
+        "z": "300"
+      },
+      "home_look_at": {
+        "x": "0.5",
+        "y": "-0.125",
+        "z": "0"
+      }
+    },
+    {
+      "case": "library-null-root",
+      "reply": "reply-sections-library-null-root.xml",
+      "dst_zone": "America/Los_Angeles;Pacific Standard Time",
+      "daylight_savings_fixed": true,
+      "library": true,
+      "library_root_folder_null": true,
+      "gestures": false,
+      "home": false,
+      "null_skeleton": false,
+      "duplicate_root": false,
+      "no_endpoint": false,
+      "look_at": {
+        "x": "0.75",
+        "y": "-0.25",
+        "z": "12.5"
+      },
+      "home_position": {
+        "x": "100",
+        "y": "200",
+        "z": "300"
+      },
+      "home_look_at": {
+        "x": "0.5",
+        "y": "-0.125",
+        "z": "0"
+      }
+    },
+    {
+      "case": "gestures",
+      "reply": "reply-sections-gestures.xml",
+      "dst_zone": "America/Los_Angeles;Pacific Standard Time",
+      "daylight_savings_fixed": true,
+      "library": false,
+      "library_root_folder_null": false,
+      "gestures": true,
+      "home": false,
+      "null_skeleton": false,
+      "duplicate_root": false,
+      "no_endpoint": false,
+      "look_at": {
+        "x": "0.75",
+        "y": "-0.25",
+        "z": "12.5"
+      },
+      "home_position": {
+        "x": "100",
+        "y": "200",
+        "z": "300"
+      },
+      "home_look_at": {
+        "x": "0.5",
+        "y": "-0.125",
+        "z": "0"
+      }
+    },
+    {
+      "case": "home",
+      "reply": "reply-sections-home.xml",
+      "dst_zone": "America/Los_Angeles;Pacific Standard Time",
+      "daylight_savings_fixed": true,
+      "library": false,
+      "library_root_folder_null": false,
+      "gestures": false,
+      "home": true,
+      "null_skeleton": false,
+      "duplicate_root": false,
+      "no_endpoint": false,
+      "look_at": {
+        "x": "0.75",
+        "y": "-0.25",
+        "z": "12.5"
+      },
+      "home_position": {
+        "x": "100",
+        "y": "200",
+        "z": "300"
+      },
+      "home_look_at": {
+        "x": "0.5",
+        "y": "-0.125",
+        "z": "0"
+      }
+    },
+    {
+      "case": "skeleton-null",
+      "reply": "reply-sections-skeleton-null.xml",
+      "dst_zone": "America/Los_Angeles;Pacific Standard Time",
+      "daylight_savings_fixed": true,
+      "library": false,
+      "library_root_folder_null": false,
+      "gestures": false,
+      "home": false,
+      "null_skeleton": true,
+      "duplicate_root": false,
+      "no_endpoint": false,
+      "look_at": {
+        "x": "0.75",
+        "y": "-0.25",
+        "z": "12.5"
+      },
+      "home_position": {
+        "x": "100",
+        "y": "200",
+        "z": "300"
+      },
+      "home_look_at": {
+        "x": "0.5",
+        "y": "-0.125",
+        "z": "0"
+      }
+    },
+    {
+      "case": "no-endpoint",
+      "reply": "reply-sections-no-endpoint.xml",
+      "dst_zone": "America/Los_Angeles;Pacific Standard Time",
+      "daylight_savings_fixed": true,
+      "library": false,
+      "library_root_folder_null": false,
+      "gestures": false,
+      "home": false,
+      "null_skeleton": false,
+      "duplicate_root": false,
+      "no_endpoint": true,
+      "look_at": {
+        "x": "0.75",
+        "y": "-0.25",
+        "z": "12.5"
+      },
+      "home_position": {
+        "x": "100",
+        "y": "200",
+        "z": "300"
+      },
+      "home_look_at": {
+        "x": "0.5",
+        "y": "-0.125",
+        "z": "0"
+      }
+    },
+    {
+      "case": "two-roots",
+      "reply": "reply-sections-two-roots.xml",
+      "dst_zone": "America/Los_Angeles;Pacific Standard Time",
+      "daylight_savings_fixed": true,
+      "library": false,
+      "library_root_folder_null": false,
+      "gestures": false,
+      "home": false,
+      "null_skeleton": false,
+      "duplicate_root": true,
+      "no_endpoint": false,
+      "look_at": {
+        "x": "0.75",
+        "y": "-0.25",
+        "z": "12.5"
+      },
+      "home_position": {
+        "x": "100",
+        "y": "200",
+        "z": "300"
+      },
+      "home_look_at": {
+        "x": "0.5",
+        "y": "-0.125",
+        "z": "0"
+      }
+    },
+    {
+      "case": "float-texts",
+      "reply": "reply-sections-float-texts.xml",
+      "dst_zone": "America/Los_Angeles;Pacific Standard Time",
+      "daylight_savings_fixed": true,
+      "library": false,
+      "library_root_folder_null": false,
+      "gestures": false,
+      "home": false,
+      "null_skeleton": false,
+      "duplicate_root": false,
+      "no_endpoint": false,
+      "look_at": {
+        "x": "1E\u002B10",
+        "y": "-1E-05",
+        "z": "0.3"
+      },
+      "home_position": {
+        "x": "-0",
+        "y": "1234567.9",
+        "z": "1E-08"
+      },
+      "home_look_at": {
+        "x": "16777216",
+        "y": "3.4028235E\u002B38",
+        "z": "1E\u002B09"
+      }
+    },
+    {
+      "case": "dst-none",
+      "reply": "reply-sections-dst-none.xml",
+      "dst_zone": "none",
+      "daylight_savings_fixed": false,
+      "library": false,
+      "library_root_folder_null": false,
+      "gestures": false,
+      "home": false,
+      "null_skeleton": false,
+      "duplicate_root": false,
+      "no_endpoint": false,
+      "look_at": {
+        "x": "0.75",
+        "y": "-0.25",
+        "z": "12.5"
+      },
+      "home_position": {
+        "x": "100",
+        "y": "200",
+        "z": "300"
+      },
+      "home_look_at": {
+        "x": "0.5",
+        "y": "-0.125",
+        "z": "0"
+      }
+    },
+    {
+      "case": "dst-list",
+      "reply": "reply-sections-dst-list.xml",
+      "dst_zone": "Nowhere/Nothing;Asia/Tokyo",
+      "daylight_savings_fixed": false,
+      "library": false,
+      "library_root_folder_null": false,
+      "gestures": false,
+      "home": false,
+      "null_skeleton": false,
+      "duplicate_root": false,
+      "no_endpoint": false,
+      "look_at": {
+        "x": "0.75",
+        "y": "-0.25",
+        "z": "12.5"
+      },
+      "home_position": {
+        "x": "100",
+        "y": "200",
+        "z": "300"
+      },
+      "home_look_at": {
+        "x": "0.5",
+        "y": "-0.125",
+        "z": "0"
+      }
+    }
+  ],
+  "dst": {
+    "note": "The DST switch (LLLoginResponse.cs 279-315) over the configured values below. \u0022none\u0022 answers N without consulting any zone; \u0022local\u0022 reads TimeZoneInfo.Local; every other value is split on \u0027;\u0027 and the first entry TimeZoneInfo resolves wins, with a warning and the system zone when none does. \u0022winner\u0022 is the resolved zone\u0027s Id, \u0022null\u0022 when none resolved. dst_at answers IsDaylightSavingTime for the winning zone at each fixed instant; the local arm and the fallback are the host\u0027s own zone and carry no recording. WHAT THIS BLOCK IS: a transcription of the switch\u0027s control flow, with two captures. Decide re-implements the arm order (279-287), the split on \u0027;\u0027 (289), the break at the first entry that resolves (295 and 301) and the none-resolved warning and fallback (304-309); it calls the pinned TimeZoneInfo for FindSystemTimeZoneById (295) and IsDaylightSavingTime (285, 308, 312), so those two are the pin\u0027s own and not a re-implementation. Two arms are captured through the real class instead, both unfixed: reply-sections-dst-none.xml carries the N the constructor wrote for \u0022none\u0022, and reply-sections-dst-list.xml carries the N it wrote for \u0022Nowhere/Nothing;Asia/Tokyo\u0022, which runs the split, the continue past the entry that throws and the break on the one that resolves before the read at 312. A misreading of the arm order, of the split or of the break therefore lands the same on both sides for the six values whose arms read the clock, and the two captured files are what tell the none arm and the list arm\u0027s selection apart; docs/found/Q36e.md records the same split.",
+    "instants": [
+      "2026-01-15T12:00:00Z",
+      "2026-03-08T09:59:59Z",
+      "2026-03-08T10:00:00Z",
+      "2026-07-15T12:00:00Z",
+      "2026-11-01T08:59:59Z",
+      "2026-11-01T09:00:00Z"
+    ],
+    "zones": [
+      {
+        "dst_zone": "none",
+        "arm": "none",
+        "winner": "null",
+        "fell_back": false
+      },
+      {
+        "dst_zone": "local",
+        "arm": "local",
+        "winner": "null",
+        "fell_back": false
+      },
+      {
+        "dst_zone": "America/Los_Angeles;Pacific Standard Time",
+        "arm": "list",
+        "entries": [
+          {
+            "name": "America/Los_Angeles",
+            "resolved": true
+          },
+          {
+            "name": "Pacific Standard Time",
+            "resolved": true
+          }
+        ],
+        "winner": "America/Los_Angeles",
+        "fell_back": false,
+        "dst_at": {
+          "2026-01-15T12:00:00Z": "N",
+          "2026-03-08T09:59:59Z": "N",
+          "2026-03-08T10:00:00Z": "Y",
+          "2026-07-15T12:00:00Z": "Y",
+          "2026-11-01T08:59:59Z": "Y",
+          "2026-11-01T09:00:00Z": "N"
+        }
+      },
+      {
+        "dst_zone": "America/New_York;America/Los_Angeles",
+        "arm": "list",
+        "entries": [
+          {
+            "name": "America/New_York",
+            "resolved": true
+          },
+          {
+            "name": "America/Los_Angeles",
+            "resolved": true
+          }
+        ],
+        "winner": "America/New_York",
+        "fell_back": false,
+        "dst_at": {
+          "2026-01-15T12:00:00Z": "N",
+          "2026-03-08T09:59:59Z": "Y",
+          "2026-03-08T10:00:00Z": "Y",
+          "2026-07-15T12:00:00Z": "Y",
+          "2026-11-01T08:59:59Z": "N",
+          "2026-11-01T09:00:00Z": "N"
+        }
+      },
+      {
+        "dst_zone": "Nowhere/Nothing;Also/Not",
+        "arm": "list",
+        "entries": [
+          {
+            "name": "Nowhere/Nothing",
+            "resolved": false
+          },
+          {
+            "name": "Also/Not",
+            "resolved": false
+          }
+        ],
+        "winner": "null",
+        "fell_back": true
+      },
+      {
+        "dst_zone": "Nowhere/Nothing;America/Los_Angeles",
+        "arm": "list",
+        "entries": [
+          {
+            "name": "Nowhere/Nothing",
+            "resolved": false
+          },
+          {
+            "name": "America/Los_Angeles",
+            "resolved": true
+          }
+        ],
+        "winner": "America/Los_Angeles",
+        "fell_back": false,
+        "dst_at": {
+          "2026-01-15T12:00:00Z": "N",
+          "2026-03-08T09:59:59Z": "N",
+          "2026-03-08T10:00:00Z": "Y",
+          "2026-07-15T12:00:00Z": "Y",
+          "2026-11-01T08:59:59Z": "Y",
+          "2026-11-01T09:00:00Z": "N"
+        }
+      },
+      {
+        "dst_zone": "",
+        "arm": "list",
+        "entries": [
+          {
+            "name": "",
+            "resolved": false
+          }
+        ],
+        "winner": "null",
+        "fell_back": true
+      }
+    ]
+  }
+}
