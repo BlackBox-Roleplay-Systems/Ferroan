@@ -1030,7 +1030,9 @@ pub fn generate_scene_dispatch(files: &[BindingFile]) -> String {
          // marker's `args` reads (text, integer, float, vector, rotation,\n\
          // list); the arm refuses a block whose counts differ and an answer\n\
          // the marker's\n\
-         // `result` does not name.\n",
+         // `result` does not name. A `Shout` answer rides its value through\n\
+         // the same arm: the kind admission checks the value either way, and\n\
+         // the entry speaks the text beside the value (Q432d).\n",
     );
     out.push_str("\nmatch func {\n");
     for (marker, _) in markers_by_id(files) {

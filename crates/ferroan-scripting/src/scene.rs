@@ -287,12 +287,27 @@ pub struct SceneCall {
     pub args: SceneArgs,
 }
 
-/// What the bridge answered: a value, or a refusal whose text stops the
-/// script the way the pin's kill stops it.
+/// What the bridge answered: a value, a value that speaks first, or a
+/// refusal whose text stops the script the way the pin's kill stops it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SceneAnswer {
     /// The frame's answer.
     Value(SceneValue),
+    /// The frame's answer that speaks (Q432d): the pin's `ShoutError` text
+    /// — the whole `Script error: ` wording `ShoutError` speaks
+    /// (`LSLSystemAPI.cs` 658-663 at Pin10) — rides DEBUG_CHANNEL and the
+    /// call still answers the value, the script going on. Q557's and Q558's
+    /// `iwGetLinkInventory*` are the shape: the shout names the item the
+    /// selection has no, and the answer the zero key or the empty text. The
+    /// handler writes the text the way a pure shout body does, prefix
+    /// included; the value's kind is still the marker's `result`, and the
+    /// arm admits the answer only in that kind, the shout riding beside it.
+    Shout {
+        /// The `Script error: ` text, NUL-free UTF-8 as `ShoutError` speaks.
+        text: Cow<'static, str>,
+        /// The value the call answers after the shout.
+        value: SceneValue,
+    },
     /// The frame refused the call.
     Failed(Cow<'static, str>),
 }

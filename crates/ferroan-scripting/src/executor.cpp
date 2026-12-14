@@ -1820,9 +1820,15 @@ extern "C" {
 /// One scene-call function call. The Rust side reads the argument block for
 /// the duration of the call and writes the answer to the result slot; every
 /// heap block it writes is the shim's to free with `ferroan_scene_free_result`
-/// after the push copied its bytes.
+/// after the push copied its bytes. `shout`/`shout_cap` carry the `Script
+/// error: ` text of an answer that speaks (Q432d's `SceneAnswer::Shout`):
+/// the pin's `ShoutError` spoke it before the value reached the script, and
+/// the shim below speaks it on DEBUG_CHANNEL before it pushes the value. A
+/// call without a shout answer leaves the slot untouched, and the slot is
+/// the shim's fixed buffer, cut at a character boundary the way `err` is.
 int32_t ferroan_scene_call(int32_t func, const FerroanSceneArgs *args,
-                           FerroanSceneResult *result, char *err, size_t err_cap);
+                           FerroanSceneResult *result, char *err, size_t err_cap,
+                           char *shout, size_t shout_cap);
 /// The list arenas this thread's registry holds: the calls' in-flight arenas
 /// plus any the engine's own raises left for a later entry's clear. A test
 /// reads it back to its baseline to prove a refused or raised call freed what
@@ -2383,14 +2389,21 @@ void scene_set(lua_State *L, const char *name, int (*fn)(lua_State *)) {
 // ── The scene answer push (Q432c) ─────────────────────────────────────────
 
 // The block a guarded scene push hands the VM: one text block for a text or
-// key answer, the boxed list for a list answer. It lives on `scene_invoke`'s
+// key answer, the boxed list for a list answer, and the `Script error: `
+// text of an answer that speaks (Q432d), which the push says on DEBUG_CHANNEL
+// before it pushes the value — the pin's `ShoutError` spoke before the value
+// reached the script, and a say the VM refuses at the script's ceiling is
+// then a refusal inside the protected call below, where the block is freed
+// on the refusal path as the push's own is. It lives on `scene_invoke`'s
 // frame for the duration of the protected call below, as `PurePushBlock`'s
-// does.
+// does; `shout` is the slot `scene_invoke` owns, and is null or empty for an
+// answer that does not speak.
 struct ScenePushBlock {
     int32_t kind;
     uint8_t *text;
     size_t text_len;
     FerroanSceneList *list;
+    const char *shout;
 };
 
 // Pushes one element's value. The block is the Rust encoder's, charged and
@@ -2482,6 +2495,13 @@ void push_scene_list(lua_State *L, const FerroanSceneList *list) {
 // too; `scene_invoke` frees it once the call returns.
 int scene_push_entry(lua_State *L) {
     auto *block = static_cast<ScenePushBlock *>(lua_touserdata(L, 1));
+    // The pin's `ShoutError` spoke before the answer reached the script
+    // (LSLSystemAPI.cs 658-663): the say rides inside the guarded push, so
+    // a refusal at the script's ceiling is the VM's own error and the block
+    // is freed on the refusal path below, as the push's own is.
+    if (block->shout != nullptr && block->shout[0] != '\0') {
+        say_on_debug_channel(L, block->shout);
+    }
     switch (block->kind) {
     case FERROAN_SCENE_TEXT:
         lua_pushlstring(L, reinterpret_cast<const char *>(block->text), block->text_len);
@@ -2519,6 +2539,11 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     FerroanSceneResult result{};
     char err[512];
     err[0] = '\0';
+    // The shout slot of an answer that speaks (Q432d): the same fixed
+    // buffer and the same character-boundary cut the error text takes, of
+    // the `Script error: ` wording the frame handler wrote.
+    char shout[512];
+    shout[0] = '\0';
     // The closure goes on before the Rust call, as `pure_invoke`'s does. A
     // refused closure push is a longjmp that crosses a list argument's
     // arena, and the arena cannot be drained here: the Rust call below reads
@@ -2528,7 +2553,21 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     // push fires: the block is not allocated until the answer arrives.
     int top = lua_gettop(L);
     lua_pushcfunction(L, scene_push_entry, "scene_push_entry");
-    int32_t status = ferroan_scene_call(func, &args, &result, err, sizeof(err));
+    int32_t status =
+        ferroan_scene_call(func, &args, &result, err, sizeof(err), shout, sizeof(shout));
+    // The pin's `ShoutError` spoke before the answer reached the script
+    // (LSLSystemAPI.cs 658-663). A block-carrying answer rides its say into
+    // the guarded push below, where the protected call owns the refusal; a
+    // plain answer's say runs here, unguarded, as `pure_invoke`'s shout arm
+    // runs it: nothing Rust-owned is alive for a refusal to cross but a
+    // list argument's arena — the registry's "raises the shim cannot
+    // intercept" class, which the next entry's drain frees — and the plain
+    // pushes below allocate nothing the VM can refuse.
+    const bool block_answer =
+        status == FERROAN_SCENE_TEXT || status == FERROAN_SCENE_KEY || status == FERROAN_SCENE_LIST;
+    if (shout[0] != '\0' && !block_answer) {
+        say_on_debug_channel(L, shout);
+    }
     switch (status) {
     case FERROAN_SCENE_VOID:
         // A void answer pushes nothing; the stack goes back where it was
@@ -2554,7 +2593,7 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     case FERROAN_SCENE_TEXT:
     case FERROAN_SCENE_KEY:
     case FERROAN_SCENE_LIST: {
-        ScenePushBlock block{status, result.text, result.text_len, result.list};
+        ScenePushBlock block{status, result.text, result.text_len, result.list, shout};
         lua_pushlightuserdata(L, &block);
         int pushed = lua_pcall(L, 1, 1, 0);
         // The push copied its bytes, or refused them: the block is free

@@ -5117,17 +5117,21 @@ pub(crate) fn scene_arenas_in_flight() -> usize {
 }
 
 /// One scene-call function call. `func` is a `crate::scene_ids::SCENE_*`
-/// id; the argument block, the result slot and the error text follow the
-/// contract in `executor.cpp`.
+/// id; the argument block, the result slot, the error text and the shout
+/// text follow the contract in `executor.cpp`. The shout slot carries the
+/// `Script error: ` text of a [`SceneAnswer::Shout`] answer — the pin's
+/// `ShoutError` spoke it before the value reached the script, and the shim
+/// speaks it on DEBUG_CHANNEL before it pushes the value (Q432d). A call
+/// without a shout answer leaves the slot untouched.
 ///
 /// # Safety
 ///
 /// `func` is a known id, `args` points at a filled `FerroanSceneArgs` whose
 /// pointers and lengths the shim's readers bounds-checked and whose pointees
-/// live for the call, and `result`, `err` and `err_cap` are valid for
-/// writing per the contract. The shim calls this on the script thread; the
-/// bridge may block for the frame's answer, and no state this module holds
-/// is shared across calls.
+/// live for the call, and `result`, `err`, `err_cap`, `shout` and `shout_cap`
+/// are valid for writing per the contract. The shim calls this on the script
+/// thread; the bridge may block for the frame's answer, and no state this
+/// module holds is shared across calls.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ferroan_scene_call(
     func: c_int,
@@ -5135,6 +5139,8 @@ pub unsafe extern "C" fn ferroan_scene_call(
     result: *mut FerroanSceneResult,
     err: *mut c_char,
     err_cap: usize,
+    shout: *mut c_char,
+    shout_cap: usize,
 ) -> c_int {
     if args.is_null() {
         write_err(err, err_cap, "scene call without arguments");
@@ -5156,7 +5162,7 @@ pub unsafe extern "C" fn ferroan_scene_call(
         // the block's counts against the marker's `args`, decodes it, hands
         // the call to the bridge and admits the answer only in the kind the
         // marker's `result` names. A binding row edits nothing here.
-        let answer: Result<SceneValue, c_int> =
+        let answer: Result<(SceneValue, Option<Cow<'static, str>>), c_int> =
             include!(concat!(env!("OUT_DIR"), "/ferroan_scene_dispatch.rs"));
         answer
     });
@@ -5169,7 +5175,20 @@ pub unsafe extern "C" fn ferroan_scene_call(
         return SCENE_INTERNAL;
     };
     match answer {
-        Ok(value) => encode_scene_result(value, result, err, err_cap),
+        Ok((value, shout_text)) => {
+            if let Some(text) = shout_text {
+                // The shout rides beside the value, never instead of it: a
+                // call answered with a shout and no shout slot is the
+                // contract the shim broke, and the internal status is the
+                // shape every broken contract here answers.
+                if shout.is_null() {
+                    write_err(err, err_cap, "scene call without a shout slot");
+                    return SCENE_INTERNAL;
+                }
+                write_err(shout, shout_cap, &text);
+            }
+            encode_scene_result(value, result, err, err_cap)
+        }
         Err(status) => status,
     }
 }
@@ -5177,7 +5196,10 @@ pub unsafe extern "C" fn ferroan_scene_call(
 /// One generated arm's work: the count check against the marker's `args`,
 /// the decode, the bridge call and the kind admission. `counts` is the
 /// marker's (text, integer, float, vector, rotation, list) argument counts,
-/// and `expect` the kind its `result` names.
+/// and `expect` the kind its `result` names. The answer rides as the value
+/// and, for a [`SceneAnswer::Shout`], the `Script error: ` text the shim
+/// speaks beside it (Q432d): the kind admission checks the value either
+/// way, so a shout cannot carry an answer the binding does not name.
 #[allow(clippy::too_many_arguments)]
 fn scene_arm(
     args: &FerroanSceneArgs,
@@ -5190,7 +5212,7 @@ fn scene_arm(
     expect: SceneExpect,
     err: *mut c_char,
     err_cap: usize,
-) -> Result<SceneValue, c_int> {
+) -> Result<(SceneValue, Option<Cow<'static, str>>), c_int> {
     if args.text_count != counts.0
         || args.int_count != counts.1
         || args.float_count != counts.2
@@ -5222,8 +5244,9 @@ fn scene_arm(
         item,
         args: decoded,
     }) {
-        SceneAnswer::Value(value) if value.expect() == expect => Ok(value),
-        SceneAnswer::Value(_) => {
+        SceneAnswer::Value(value) if value.expect() == expect => Ok((value, None)),
+        SceneAnswer::Shout { text, value } if value.expect() == expect => Ok((value, Some(text))),
+        SceneAnswer::Value(_) | SceneAnswer::Shout { .. } => {
             write_err(
                 err,
                 err_cap,
@@ -10284,10 +10307,11 @@ seen = 1
             list: ptr::null_mut(),
         };
         let mut err = [0 as c_char; 512];
+        let mut shout = [0 as c_char; 512];
         // SAFETY: this test thread installs no scene context, which is the
-        // state the refusal answers, and `args` and `result` are this
-        // test's own blocks, alive for the whole call; the entry reads
-        // nothing else the test does not own.
+        // state the refusal answers, and `args`, `result`, `err` and
+        // `shout` are this test's own blocks, alive for the whole call; the
+        // entry reads nothing else the test does not own.
         let status = unsafe {
             ferroan_scene_call(
                 crate::scene_ids::SCENE_GET_SCALE,
@@ -10295,6 +10319,8 @@ seen = 1
                 &mut result,
                 err.as_mut_ptr(),
                 err.len(),
+                shout.as_mut_ptr(),
+                shout.len(),
             )
         };
         assert_eq!(
@@ -10518,6 +10544,242 @@ seen = 1
             ],
             "the bridge did not answer the two particle writes in order"
         );
+    }
+
+    /// The Q432d scene-shout bridge: `llGetRenderMaterial`'s call — an id
+    /// whose marker answers `text` — is answered the way Q557's inventory
+    /// calls are answered, a `Script error: ` shout riding an empty text
+    /// value, and every other call an empty text value. The shout text is
+    /// this test's own; the pin-matched shout is the replay's.
+    struct RenderShoutBridge;
+
+    impl SceneBridge for RenderShoutBridge {
+        fn call(&self, call: SceneCall) -> SceneAnswer {
+            if call.func == crate::scene_ids::SCENE_GET_RENDER_MATERIAL {
+                SceneAnswer::Shout {
+                    text: "Script error: material \"no-such\" not found".into(),
+                    value: SceneValue::Text(Vec::new()),
+                }
+            } else {
+                SceneAnswer::Value(SceneValue::Text(Vec::new()))
+            }
+        }
+    }
+
+    /// The whole answer path a script sees for an answer that speaks
+    /// (Q432d): the shim says the `Script error: ` text on DEBUG_CHANNEL —
+    /// the pin's `ShoutError` spoke before the value reached the script —
+    /// and pushes the value, and the script goes on with it. A bridge whose
+    /// shout never spoke, whose value never arrived, or whose call stopped
+    /// the script fails this by name.
+    #[test]
+    fn a_scene_shout_speaks_before_its_value_and_the_script_goes_on() {
+        let bridge: Arc<dyn SceneBridge> = Arc::new(RenderShoutBridge);
+        let source = b"default {\n\
+                         state_entry() {\n\
+                             llSay(0, \"before\");\n\
+                             string m = llGetRenderMaterial(0);\n\
+                             llSay(0, \"after[\" + m + \"]\");\n\
+                         }\n\
+                     }";
+        let _context = crate::scene::drive_context(
+            Some(&bridge),
+            Some(SceneOwner::Part(Uuid::nil())),
+            SessionId::Item(Uuid::nil()),
+            Some(Uuid::from_u128(0x432d_0001)),
+        )
+        .expect("the bridge and the owner are both present");
+        let run = run_script_says(source, true, crate::RegionClock::default()).unwrap();
+        assert!(
+            run.fault.is_none(),
+            "the answered call stopped the run: {:?}",
+            run.fault
+        );
+        assert_eq!(
+            run.says,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"before".to_vec(),
+                },
+                HostSay {
+                    channel: i32::MAX,
+                    message: b"Script error: material \"no-such\" not found".to_vec(),
+                },
+                HostSay {
+                    channel: 0,
+                    message: b"after[]".to_vec(),
+                },
+            ],
+            "the scene shout is not the pin's shape: {:?}",
+            run.says
+        );
+    }
+
+    /// The entry's own contract for an answer that speaks (Q432d): the value
+    /// encodes under its own status and the shout text rides the shout slot
+    /// the shim owns. The block the call wrote is freed here exactly once,
+    /// as every direct entry test frees its own.
+    #[test]
+    fn a_shout_answer_rides_its_value_through_the_entry() {
+        let baseline = scene_blocks_in_flight();
+        let bridge: Arc<dyn SceneBridge> = Arc::new(RenderShoutBridge);
+        let _context = crate::scene::drive_context(
+            Some(&bridge),
+            Some(SceneOwner::Part(Uuid::nil())),
+            SessionId::Item(Uuid::nil()),
+            None,
+        )
+        .expect("the bridge and the owner are both present");
+        let mut args = args_block();
+        args.ints[0] = 0;
+        args.int_count = 1;
+        let mut result = FerroanSceneResult {
+            integer: 0,
+            number: 0.0,
+            vector: [0.0; 3],
+            quaternion: [0.0; 4],
+            text_ptr: ptr::null_mut(),
+            text_len: 0,
+            text_cap: 0,
+            list: ptr::null_mut(),
+        };
+        let mut err = [0 as c_char; 512];
+        let mut shout = [0 as c_char; 512];
+        // SAFETY: `args` names the one int slot this test holds for the
+        // call, and `result`, `err` and `shout` are this test's own buffers,
+        // alive for the whole call; the entry reads nothing else the test
+        // does not own.
+        let status = unsafe {
+            ferroan_scene_call(
+                crate::scene_ids::SCENE_GET_RENDER_MATERIAL,
+                &args,
+                &mut result,
+                err.as_mut_ptr(),
+                err.len(),
+                shout.as_mut_ptr(),
+                shout.len(),
+            )
+        };
+        assert_eq!(
+            status, SCENE_TEXT,
+            "the shout's value is not the text status"
+        );
+        assert_eq!(
+            result.text_len, 0,
+            "the shout's value is not the empty text"
+        );
+        // SAFETY: `write_err` NUL-terminated the shout within the buffer's
+        // capacity, and nothing else reaches the buffer; this test thread
+        // owns it.
+        let text = unsafe {
+            std::ffi::CStr::from_ptr(shout.as_ptr())
+                .to_str()
+                .expect("the shout slot is valid UTF-8")
+        };
+        assert_eq!(text, "Script error: material \"no-such\" not found");
+        // SAFETY: the block, if the call wrote one, came from this call and
+        // no other call frees it; a zero-length text writes none, and the
+        // free is the shape's defense either way.
+        unsafe { ferroan_scene_free_result(&mut result) };
+        assert_eq!(
+            scene_blocks_in_flight(),
+            baseline,
+            "the answered shout call held a block"
+        );
+    }
+
+    /// The two contract refusals an answer that speaks can trip (Q432d): a
+    /// shout carrying a value the marker's `result` does not name, and a
+    /// shout answered with no shout slot to carry it. Both answer the
+    /// internal status with the text the contract names, and neither writes
+    /// the shout slot behind the caller's back.
+    #[test]
+    fn a_shout_the_binding_does_not_name_or_no_slot_is_refused() {
+        struct IntShoutBridge;
+
+        impl SceneBridge for IntShoutBridge {
+            fn call(&self, _call: SceneCall) -> SceneAnswer {
+                SceneAnswer::Shout {
+                    text: "Script error: never".into(),
+                    value: SceneValue::Int(3),
+                }
+            }
+        }
+
+        // Each case: the bridge, whether the call passes the null pointer
+        // for the shout slot, and the refusal's text.
+        let cases: [(Arc<dyn SceneBridge>, bool, &str); 2] = [
+            (
+                Arc::new(IntShoutBridge),
+                false,
+                "scene call answered a value the binding does not name",
+            ),
+            (
+                Arc::new(RenderShoutBridge),
+                true,
+                "scene call without a shout slot",
+            ),
+        ];
+        for (bridge, pass_null, want) in cases {
+            let _context = crate::scene::drive_context(
+                Some(&bridge),
+                Some(SceneOwner::Part(Uuid::nil())),
+                SessionId::Item(Uuid::nil()),
+                None,
+            )
+            .expect("the bridge and the owner are both present");
+            let mut args = args_block();
+            args.ints[0] = 0;
+            args.int_count = 1;
+            let mut result = FerroanSceneResult {
+                integer: 0,
+                number: 0.0,
+                vector: [0.0; 3],
+                quaternion: [0.0; 4],
+                text_ptr: ptr::null_mut(),
+                text_len: 0,
+                text_cap: 0,
+                list: ptr::null_mut(),
+            };
+            let mut err = [0 as c_char; 512];
+            let mut held = [0 as c_char; 512];
+            // SAFETY: `args` names the one int slot this test holds for the
+            // call, and `result`, `err` and the shout slot — this test's own
+            // buffer, or the null the second case answers — are alive for
+            // the whole call; the entry reads nothing else the test does not
+            // own.
+            let status = unsafe {
+                ferroan_scene_call(
+                    crate::scene_ids::SCENE_GET_RENDER_MATERIAL,
+                    &args,
+                    &mut result,
+                    err.as_mut_ptr(),
+                    err.len(),
+                    if pass_null {
+                        std::ptr::null_mut()
+                    } else {
+                        held.as_mut_ptr()
+                    },
+                    held.len(),
+                )
+            };
+            assert_eq!(
+                status, SCENE_INTERNAL,
+                "the refusal is not the internal status"
+            );
+            // SAFETY: `write_err` NUL-terminated the refusal's text within
+            // the buffer's capacity, and nothing else reaches the buffer;
+            // this test thread owns it.
+            let text = unsafe {
+                std::ffi::CStr::from_ptr(err.as_ptr())
+                    .to_str()
+                    .expect("the error slot is valid UTF-8")
+            };
+            assert_eq!(text, want, "the refusal is not the contract's text");
+            assert!(held[0] == 0, "the refused call wrote the shout slot");
+            unsafe { ferroan_scene_free_result(&mut result) };
+        }
     }
 
     /// The hash family's refused push holds no string (P4.F1.9's review
