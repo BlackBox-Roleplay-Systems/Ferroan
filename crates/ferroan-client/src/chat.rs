@@ -52,7 +52,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ferroan_protocol::msgs::{AgentAlertMessage, ChatFromSimulator};
-use ferroan_protocol::{field_str, str_field};
+use ferroan_protocol::str_field;
 use glam::Vec3;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -284,11 +284,14 @@ impl ChatAudience {
         }
     }
 
-    /// Deliver one object say. The packet is already the prim's channel-0
-    /// record. A viewer farther than the say range is left out, as
-    /// `TrySendChatMessage` leaves out a squared distance above the say cap.
-    /// The seat queue is the same `client.chat-queue` an avatar say uses.
-    pub(crate) fn publish_object(
+    /// Deliver one typed object chat packet (Q364). The range is the spoken
+    /// type's (`TrySendChatMessage`: whisper 10, say 20, shout 100;
+    /// `DebugChannel` and every other type carry no cap), and object chat on
+    /// `DEBUG_CHANNEL` is the speaking part's owner's alone
+    /// (`ChatModule.cs` 289-301). A viewer at exactly the range is still
+    /// sent to, as the pin's strict `<` leaves it in. The seat queue is the
+    /// same `client.chat-queue` an avatar say uses.
+    pub(crate) fn publish_object_chat(
         &self,
         packet: &ChatFromSimulator,
         places: &HashMap<Uuid, [f32; 3]>,
@@ -298,12 +301,14 @@ impl ChatAudience {
             packet.chat_data.position.y,
             packet.chat_data.position.z,
         ];
+        let owner_only = packet.chat_data.chat_type == DEBUG_CHAT_TYPE;
+        let limit = range_limit(packet.chat_data.chat_type);
         for (id, seat) in self.0.iter() {
+            if owner_only && *id != packet.chat_data.owner_id {
+                continue;
+            }
             if let Some(&to) = places.get(id)
-                && !matches!(
-                    SAY_SQ.partial_cmp(&distance_squared(from, to)),
-                    Some(std::cmp::Ordering::Less)
-                )
+                && !limit.is_some_and(|max_sq| distance_squared(from, to) > max_sq)
             {
                 seat.send(ViewerBound::Chat(packet.clone()));
             }
@@ -354,17 +359,17 @@ impl ChatListener {
     }
 }
 
-/// Take one object say from the scene and queue it for viewers in say range.
+/// Take one object say from the scene and deliver it to the viewers and the
+/// region's listens (Q364 extended this from the channel-0 say).
 ///
-/// Channel 0 returns the prim packet, queues that same packet, and delivers
-/// the say to the region's listens through `router`: an in-range listener
-/// hears the same name and API-cut text the packet carries, and the match
-/// waits on the listening script's queue (`ListenRouter` in
-/// `ferroan-scripting`; the listener does not hear its own prim, and a
-/// speaker exactly at the say range is not heard, as the P4.19c recording
-/// carries). Any other channel, and a missing prim, return `Ok(None)`,
-/// queue nothing and reach no listener: the other channels' listener
-/// wiring is the chat builtins' row (P4.F3.1, Q364).
+/// The frame computes the chat line — the part's pose, name and owner, and
+/// the `CapChatBytes` cut of the message — for any channel. The viewer packet
+/// is queued for channel 0 and `DEBUG_CHANNEL` alone, and the say reaches the
+/// region's listens through `router` on every channel: the listener does not
+/// hear its own prim, a speaker exactly at the spoken type's range is not
+/// heard, and a viewer at that distance still is (the P4.19c recording
+/// carries both). A missing part returns `Ok(None)` and delivers nothing, as
+/// the pin's `HostSimChat` returns on a null host.
 pub fn deliver_script_say(
     frame: &ferroan_scene::TerrainFrame,
     audience: &ChatAudience,
@@ -374,26 +379,45 @@ pub fn deliver_script_say(
     channel: i32,
     message: &str,
 ) -> Result<Option<ChatFromSimulator>, ferroan_scene::TerrainError> {
-    let packet = frame.object_say(source, channel, message)?;
-    if let Some(packet) = &packet {
-        audience.publish_object(packet, places);
-        // The listener hears what the viewer's packet carries: the name and
-        // message fields are the scene's text after the API cut, and the
-        // position is the prim's pose the frame answered. The resolver
-        // answers the listening prims and the speaker from the poses the
-        // caller holds.
-        let name = field_str(&packet.chat_data.from_name);
-        let text = field_str(&packet.chat_data.message);
-        let position = [
-            packet.chat_data.position.x,
-            packet.chat_data.position.y,
-            packet.chat_data.position.z,
-        ];
-        router.deliver_object_say(source, channel, &name, &text, position, &|key| {
-            places.get(&key).copied()
-        });
-    }
-    Ok(packet)
+    let Some(chat) = frame.object_chat(source, ferroan_scripting::CHAT_SAY, channel, message)?
+    else {
+        return Ok(None);
+    };
+    Ok(deliver_object_chat(audience, places, router, &chat))
+}
+
+/// Deliver one computed script chat line (Q364): the viewer packet on channel
+/// 0 and `DEBUG_CHANNEL`, and the say to the region's listens on every
+/// channel. Returns the viewer packet when the channel is viewer-bound, and
+/// `None` otherwise — the say still reaches the listens.
+///
+/// The packet's chat type and owner id carry the `DEBUG_CHANNEL` rewrite to
+/// `ChatTypeEnum.DebugChannel` and the owner-only rule; the listen delivery
+/// carries the spoken kind, so the manager applies the whisper, say or shout
+/// range. The listener hears the same cut name and message the packet carries.
+pub fn deliver_object_chat(
+    audience: &ChatAudience,
+    places: &HashMap<Uuid, [f32; 3]>,
+    router: &mut ferroan_scripting::ListenRouter,
+    chat: &ferroan_scene::chat::ScriptChat,
+) -> Option<ChatFromSimulator> {
+    let packet = if chat.channel == 0 || chat.channel == ferroan_scene::chat::DEBUG_CHANNEL {
+        let packet = ferroan_scene::object_chat_packet(chat);
+        audience.publish_object_chat(&packet, places);
+        Some(packet)
+    } else {
+        None
+    };
+    router.deliver_object_chat(
+        chat.kind,
+        chat.speaker,
+        chat.channel,
+        &chat.name,
+        &chat.message,
+        chat.position,
+        &|key| places.get(&key).copied(),
+    );
+    packet
 }
 
 fn is_typing(chat_type: u8) -> bool {

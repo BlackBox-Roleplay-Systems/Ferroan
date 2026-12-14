@@ -134,6 +134,18 @@
 //! fresh start itself no viewer circuit exists yet, so the start's own says
 //! reach nobody.
 //!
+//! The whisper and shout builtins (Q364) reach the same queue and the same
+//! delivery thread by the frame's scene-chat sink
+//! ([`StartChat::install_chat_sink`]): the frame computes each chat line
+//! inside the scene call — the part's pose, name and owner, the
+//! `CapChatBytes` cut — and the sink only queues the computed
+//! [`ScriptChat`] and returns, so the frame thread never waits on the
+//! delivery either. The delivery carries the viewer packet on channel 0 and
+//! `DEBUG_CHANNEL` and the line to the region's listen router on every
+//! channel, as the say notes' delivery does; the router holds no
+//! registrations until `llListen` (Q366) lands, so the listen side is
+//! structural today.
+//!
 //! Until Phase 5 supplies parcel script rules, the parcel answer is that
 //! the parcel allows the script. The frame's own `parcel_allows` argument
 //! is where a test supplies another answer.
@@ -149,11 +161,14 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 
-use ferroan_client::{AudienceSource, ChatAudience, deliver_script_say};
+use ferroan_client::{
+    AudienceSource, ChatAudience, deliver_object_chat, deliver_script_say,
+};
 use ferroan_diag::{Kind, SCRIPT_START_CHAT_QUEUE, drop_bound};
 use ferroan_scene::{
     EngineLayout, HostSay, INV_TYPE_LSL, RegionNote, RegionScriptItem, RegionScriptOutcome,
-    RegionSink, TerrainFrame,
+    RegionSink, TerrainFrame, TerrainError,
+    chat::{ScriptChat, ScriptChatSink},
 };
 use ferroan_scripting::{ListenLimits, ListenRouter};
 use uuid::Uuid;
@@ -188,11 +203,15 @@ struct ChatNote {
     note: RegionNote,
 }
 
-/// What the delivery thread takes off the queue: a note, or the wake
-/// [`StartChat::close`] sends so a thread waiting on an empty queue sees
-/// the stop.
+/// What the delivery thread takes off the queue: a start note, one computed
+/// scene chat line (Q364), or the wake [`StartChat::close`] sends so a thread
+/// waiting on an empty queue sees the stop.
 enum ChatMsg {
     Note(ChatNote),
+    /// A chat the frame computed for an `llWhisper` or `llShout` scene call
+    /// (Q364): the type, the channel, the cut message and the speaking
+    /// part's identity and pose, already resolved on the frame thread.
+    Chat(ScriptChat),
     Stop,
 }
 
@@ -208,6 +227,15 @@ struct Route {
 /// its circuit listener; the walk runs before the listener is bound.
 type SharedAudience = Arc<Mutex<Option<AudienceSource>>>;
 
+/// Where the frame's scene-chat sink (Q364) reads the route's sending end.
+/// The sink is installed before the walk and this slot is empty until
+/// [`StartChat::open`] spawns the delivery thread for the first started item,
+/// so no script can whisper into an empty slot: the walk opens the route
+/// before it hands the first item to the frame, and the frame's whisper and
+/// shout handlers only run inside a started item's drive. A chat that found
+/// the slot empty anyway is dropped, the shape the empty audience's.
+type SharedChatTx = Arc<Mutex<Option<SyncSender<ChatMsg>>>>;
+
 /// The started items' chat route: the bounded queue their sinks feed, the
 /// audience it delivers to, and the count of channel-0 packets the delivery
 /// thread built from it.
@@ -220,6 +248,9 @@ type SharedAudience = Arc<Mutex<Option<AudienceSource>>>;
 pub struct StartChat {
     frame: Weak<TerrainFrame>,
     audience: SharedAudience,
+    /// The frame's scene-chat sink's view of the route's sending end
+    /// (Q364). Filled when [`StartChat::open`] spawns the delivery thread.
+    chat_tx: SharedChatTx,
     built: Arc<AtomicUsize>,
     route: Option<Route>,
     /// The route was opened once. It is never opened again: after a
@@ -234,10 +265,33 @@ impl StartChat {
         StartChat {
             frame: Arc::downgrade(frame),
             audience: Arc::new(Mutex::new(None)),
+            chat_tx: Arc::new(Mutex::new(None)),
             built: Arc::new(AtomicUsize::new(0)),
             route: None,
             tried: false,
         }
+    }
+
+    /// Install the frame's scene-chat sink (Q364): the `llWhisper` and
+    /// `llShout` scene calls hand the chat line the frame computed to the
+    /// sink, and the sink only queues it on the route's bounded queue and
+    /// returns — it runs on the frame thread inside the scene call, which
+    /// the frame must never be made to wait on. The delivery thread delivers
+    /// the line to the viewers and the listen router like any start note.
+    ///
+    /// Install this before the walk starts the items: the first started
+    /// item's first drive can already whisper. The sink reads the sending
+    /// end from the shared slot, which [`StartChat::open`] fills when the
+    /// walk opens the route, so installing here spawns nothing by itself and
+    /// a region whose walk starts no item keeps its no-thread behavior. A
+    /// frame that refuses the install leaves the whisper and shout handlers
+    /// on the pin's null-delivery case — the cut line is computed and
+    /// dropped — and the says are unaffected.
+    pub async fn install_chat_sink(&self, frame: &TerrainFrame) -> Result<(), TerrainError> {
+        let sink = FrameChatSink {
+            tx: Arc::clone(&self.chat_tx),
+        };
+        frame.set_chat_sink(Some(Arc::new(sink)))?.wait().await
     }
 
     /// Spawn the delivery thread on first use. A thread that cannot start
@@ -256,7 +310,16 @@ impl StartChat {
                 .name("ferroan-start-chat".to_owned())
                 .spawn(move || deliver_notes(&rx, &weak, &audience, &counter, &seen));
             match spawned {
-                Ok(worker) => self.route = Some(Route { tx, stop, worker }),
+                Ok(worker) => {
+                    // The scene-chat sink reads the sending end from here
+                    // (Q364). The sink was installed before the walk; this
+                    // is the moment its queue exists.
+                    *self
+                        .chat_tx
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner()) = Some(tx.clone());
+                    self.route = Some(Route { tx, stop, worker })
+                }
                 Err(error) => tracing::error!(
                     "ferroan-region: region start: chat delivery thread did not start: {error}"
                 ),
@@ -344,9 +407,49 @@ impl Drop for StartChat {
     }
 }
 
-/// The delivery thread: every queued note in order, each say once, until
-/// the route closes. A fault a later drive met is logged; the session
-/// closed with it.
+/// The frame's scene-chat sink (Q364): the `llWhisper` and `llShout` scene
+/// calls hand the chat line the frame computed here, on the frame thread.
+/// It only queues the line on the route's bounded queue and returns, the
+/// shape the started items' note sink follows: the frame must never wait on
+/// the delivery thread, and the queue is the one bound
+/// ([`START_CHAT_QUEUE`], `script.start-chat-queue`) the two share. A line
+/// that does not fit is dropped with the queue's readout, and a line that
+/// finds no route — the delivery thread never spawned — is dropped as the
+/// empty audience's.
+struct FrameChatSink {
+    tx: SharedChatTx,
+}
+
+impl ScriptChatSink for FrameChatSink {
+    fn deliver(&self, chat: ScriptChat) {
+        let guard = self.tx.lock().unwrap_or_else(|poison| poison.into_inner());
+        let Some(tx) = guard.as_ref() else {
+            return;
+        };
+        match tx.try_send(ChatMsg::Chat(chat)) {
+            Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+            Err(TrySendError::Full(_)) => drop_bound(
+                SCRIPT_START_CHAT_QUEUE,
+                Kind::Hard,
+                u64::try_from(START_CHAT_QUEUE).unwrap_or(u64::MAX),
+                u64::try_from(START_CHAT_QUEUE)
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(1),
+                "script start chat",
+            ),
+        }
+    }
+}
+
+/// The delivery thread: every queued note and computed scene chat in order,
+/// each say and whisper and shout once, until the route closes. A fault a
+/// later drive met is logged; the session closed with it.
+///
+/// The thread owns the region's [`ListenRouter`] for its life (Q364): the
+/// say notes and the scene-chat lines both deliver through it, so the
+/// registrations `llListen` (Q366) adds reach every channel's chat alike.
+/// The router holds no registrations until that row lands, so today it
+/// delivers to nobody and the viewers' delivery is unaffected.
 fn deliver_notes(
     rx: &Receiver<ChatMsg>,
     frame: &Weak<TerrainFrame>,
@@ -354,20 +457,54 @@ fn deliver_notes(
     built: &AtomicUsize,
     stop: &AtomicBool,
 ) {
+    let mut router = ListenRouter::new(ListenLimits::default());
     while let Ok(msg) = rx.recv() {
         if stop.load(Ordering::Acquire) {
             return;
         }
-        let ChatMsg::Note(ChatNote {
-            part_id,
-            item_id,
-            note,
-        }) = msg
-        else {
-            return;
-        };
-        match note {
-            RegionNote::Says(says) => {
+        match msg {
+            ChatMsg::Stop => return,
+            ChatMsg::Note(ChatNote {
+                part_id,
+                item_id,
+                note,
+            }) => match note {
+                RegionNote::Says(says) => {
+                    let Some(frame) = frame.upgrade() else {
+                        continue;
+                    };
+                    let source = audience
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .clone();
+                    let count =
+                        deliver_start_says(&frame, source.as_ref(), part_id, &mut router, &says);
+                    built.fetch_add(count, Ordering::AcqRel);
+                }
+                RegionNote::Fault(reason) => {
+                    tracing::warn!(
+                        "ferroan-region: region start: item {item_id} faulted and stopped: {reason}"
+                    );
+                }
+                RegionNote::Killed { message } => {
+                    // The pin's TerminateWithError logs the termination and
+                    // takes the item's Running flag off (the scene wiring that
+                    // follows is a later row); the shout itself arrived as the
+                    // Says note above (Q336).
+                    tracing::warn!(
+                        "ferroan-region: region start: item {item_id} was killed and stopped: {message}"
+                    );
+                }
+                RegionNote::Ran(_) => {
+                    // The event trace (P4.6): the sink filters these before
+                    // they queue; a verification harness collects them. The
+                    // arm keeps the match total if one ever arrives.
+                }
+            },
+            // The frame computed this line for an `llWhisper` or `llShout`
+            // scene call (Q364): the viewers' packet and the listen delivery
+            // run exactly as a start say's do, on the same router.
+            ChatMsg::Chat(chat) => {
                 let Some(frame) = frame.upgrade() else {
                     continue;
                 };
@@ -375,27 +512,8 @@ fn deliver_notes(
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .clone();
-                let count = deliver_start_says(&frame, source.as_ref(), part_id, &says);
+                let count = deliver_scene_chat(&frame, source.as_ref(), &mut router, &chat);
                 built.fetch_add(count, Ordering::AcqRel);
-            }
-            RegionNote::Fault(reason) => {
-                tracing::warn!(
-                    "ferroan-region: region start: item {item_id} faulted and stopped: {reason}"
-                );
-            }
-            RegionNote::Killed { message } => {
-                // The pin's TerminateWithError logs the termination and
-                // takes the item's Running flag off (the scene wiring that
-                // follows is a later row); the shout itself arrived as the
-                // Says note above (Q336).
-                tracing::warn!(
-                    "ferroan-region: region start: item {item_id} was killed and stopped: {message}"
-                );
-            }
-            RegionNote::Ran(_) => {
-                // The event trace (P4.6): the sink filters these before
-                // they queue; a verification harness collects them. The
-                // arm keeps the match total if one ever arrives.
             }
         }
     }
@@ -517,47 +635,25 @@ pub async fn start_loaded_scripts(
 }
 
 /// Route one drive's says through the object-say path, carrying the source
-/// prim. Channel 0 only: `object_say` answers another channel `Ok(None)`
-/// and queues nothing, as the pin's chat does. The audience is read now:
-/// the seats `source` reports at this moment and their poses from the
-/// frame, so the say-range check uses where each viewer is when the say is
-/// delivered (`ChatModule.cs` 451-456). No source, or no seat, is nobody.
-/// The object-say path also carries a channel-0 say to the region's listens
-/// through the router `deliver_script_say` takes. The router built here
-/// holds no registrations — `llListen` is a later row, so a fresh region
-/// start cannot have any — and delivers to nobody; the region-owned manager
-/// on the script thread that delivered listens post to is P4.F3.1 (Q364)'s
-/// wiring. This runs on the delivery thread, a plain thread, so it may block
-/// on the frame; the script thread never waits on it. Returns the number of
-/// channel-0 says that built a packet.
+/// prim. The audience is read now: the seats `source` reports at this moment
+/// and their poses from the frame, so the say-range check uses where each
+/// viewer is when the say is delivered (`ChatModule.cs` 451-456). No source,
+/// or no seat, is nobody. The object-say path carries every channel to the
+/// region's listens through `router` and the viewer packet on channel 0 and
+/// `DEBUG_CHANNEL` alone (Q364). The router the delivery thread owns holds
+/// no registrations — `llListen` is Q366, a later row — and delivers to
+/// nobody; the viewers' delivery is unaffected. This runs on the delivery
+/// thread, a plain thread, so it may block on the frame; the script thread
+/// never waits on it. Returns the number of says that built a viewer packet.
 fn deliver_start_says(
     frame: &TerrainFrame,
     source: Option<&AudienceSource>,
     part_id: Uuid,
+    router: &mut ListenRouter,
     says: &[HostSay],
 ) -> usize {
     let audience = source.map_or_else(ChatAudience::empty, |source| source());
-    let seated = audience.seated_ids();
-    let places = if seated.is_empty() {
-        HashMap::new()
-    } else {
-        match frame
-            .chat_positions(&seated)
-            .and_then(ferroan_scene::Pending::blocking_wait)
-        {
-            Ok(places) => places,
-            Err(error) => {
-                tracing::warn!(
-                    "ferroan-region: region start: chat positions for part {part_id} failed: {error}"
-                );
-                HashMap::new()
-            }
-        }
-    };
-    // A fresh region start holds no listens (the `llListen` builtin is a
-    // later row), so this router delivers to nobody and the viewers'
-    // delivery is unaffected.
-    let mut router = ListenRouter::new(ListenLimits::default());
+    let places = chat_places(frame, &audience, &format!("part {part_id}"));
     let mut built = 0;
     for say in says {
         // The outbox carries strict UTF-8: the shim's start say record runs
@@ -571,7 +667,7 @@ fn deliver_start_says(
             frame,
             &audience,
             &places,
-            &mut router,
+            &mut *router,
             part_id,
             say.channel,
             &message,
@@ -586,6 +682,54 @@ fn deliver_start_says(
         }
     }
     built
+}
+
+/// Deliver one chat line the frame computed for an `llWhisper` or `llShout`
+/// scene call (Q364): the viewer packet on channel 0 and `DEBUG_CHANNEL` and
+/// the line to the region's listens on every channel, through the same
+/// [`deliver_object_chat`] a start say's delivery converges on. The audience
+/// and the seats' poses are read now, as the says' are. Returns the number
+/// of viewer packets built (zero or one). This runs on the delivery thread,
+/// a plain thread, so it may block on the frame; the script thread never
+/// waits on it.
+fn deliver_scene_chat(
+    frame: &TerrainFrame,
+    source: Option<&AudienceSource>,
+    router: &mut ListenRouter,
+    chat: &ScriptChat,
+) -> usize {
+    let audience = source.map_or_else(ChatAudience::empty, |source| source());
+    let places = chat_places(frame, &audience, "scene chat");
+    usize::from(deliver_object_chat(&audience, &places, router, chat).is_some())
+}
+
+/// The scene poses of the audience's seated agents, for a chat delivery's
+/// range checks: where each viewer is when the chat is delivered, so a
+/// viewer who arrived while a script slept hears what the script says after
+/// it wakes (`ChatModule.cs` 451-456). No seat is nobody and no pose; a
+/// frame that refuses the lookup logs and answers no poses, the say still
+/// building its packet and reaching no viewer by distance.
+fn chat_places(
+    frame: &TerrainFrame,
+    audience: &ChatAudience,
+    label: &str,
+) -> HashMap<Uuid, [f32; 3]> {
+    let seated = audience.seated_ids();
+    if seated.is_empty() {
+        return HashMap::new();
+    }
+    match frame
+        .chat_positions(&seated)
+        .and_then(ferroan_scene::Pending::blocking_wait)
+    {
+        Ok(places) => places,
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: region start: chat positions for {label} failed: {error}"
+            );
+            HashMap::new()
+        }
+    }
 }
 
 /// The region-start log: one line per outcome, then the total. A missing

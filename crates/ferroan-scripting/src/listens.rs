@@ -677,8 +677,9 @@ impl ListenRouter {
 
     /// Deliver one line of object chat — the channel-0 say path's text —
     /// through the manager with this router as the sink. The kind is
-    /// [`CHAT_SAY`]: object chat is a say, and the whisper, shout and
-    /// region builtins are later rows (Q364, Q365).
+    /// [`CHAT_SAY`]: object chat is a say. The whisper and shout builtins
+    /// (Q364) use [`deliver_object_chat`](Self::deliver_object_chat) with
+    /// their own kind; region say and owner say are a later row (Q365).
     pub fn deliver_object_say(
         &mut self,
         source: Uuid,
@@ -688,8 +689,32 @@ impl ListenRouter {
         position: [f32; 3],
         positions: &dyn Fn(Uuid) -> Option<[f32; 3]>,
     ) {
+        self.deliver_object_chat(
+            CHAT_SAY, source, channel, name, message, position, positions,
+        );
+    }
+
+    /// Deliver one line of typed object chat through the manager with this
+    /// router as the sink (Q364): `kind` is a `ChatTypeEnum` value —
+    /// [`CHAT_WHISPER`], [`CHAT_SAY`] or [`CHAT_SHOUT`] — and fixes the range
+    /// [`ListenManager::deliver_chat`] applies (10, 20 and 100 metres; a
+    /// speaker exactly at the range is not heard). The wired source cuts the
+    /// message to `script.chat-bytes` before it arrives, as the pin's
+    /// `CapChatBytes` does, so the delivered text is the cut text a listener
+    /// and a viewer's packet carry alike.
+    #[allow(clippy::too_many_arguments)]
+    pub fn deliver_object_chat(
+        &mut self,
+        kind: u8,
+        source: Uuid,
+        channel: i32,
+        name: &str,
+        message: &str,
+        position: [f32; 3],
+        positions: &dyn Fn(Uuid) -> Option<[f32; 3]>,
+    ) {
         let chat = Chat {
-            kind: CHAT_SAY,
+            kind,
             channel,
             speaker_name: name,
             speaker_key: source,

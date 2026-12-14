@@ -87,6 +87,7 @@ pub mod avatars;
 mod bits;
 pub mod bot;
 pub mod buy;
+pub mod chat;
 pub mod client_flags;
 pub mod coarse;
 mod compress;
@@ -209,7 +210,7 @@ pub use ferroan_scripting::{
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
-    TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, ViewerLink, landed_z,
+    TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, ViewerLink, landed_z, object_chat_packet,
 };
 pub use height::{Heightmap, REVISION_V2_GZIP, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};

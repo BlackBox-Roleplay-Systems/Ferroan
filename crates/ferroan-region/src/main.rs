@@ -416,6 +416,17 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             .as_deref()
             .is_some_and(|settings| settings.disable_scripts);
         let mut chat = ferroan_region::region_scripts::StartChat::new(frame);
+        // The frame's `llWhisper` and `llShout` scene calls hand the chat
+        // line they computed to this sink (Q364); it queues onto the route
+        // the walk's delivery thread drains. Installed before the walk so
+        // the first started item's first drive already has it; the delivery
+        // thread itself still spawns lazily on the first item, so a region
+        // that starts none spawns none.
+        if let Err(error) = chat.install_chat_sink(frame).await {
+            tracing::warn!(
+                "ferroan-region: region start: scene chat sink not installed; whisper and shout are computed and dropped: {error}"
+            );
+        }
         let records = ferroan_region::region_scripts::start_loaded_scripts(
             frame,
             assets.as_ref(),
