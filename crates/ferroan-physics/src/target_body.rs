@@ -1824,7 +1824,7 @@ mod tests {
 
     /// An asleep body the rotation request has not reached is woken, and the
     /// spring starts again from it (`JoltPrim.AngularTarget.cs` 206–213). The
-    /// recorded box is awake in all 119 samples, so the branch is pinned here,
+    /// recorded box is awake in all 157 samples, so the branch is pinned here,
     /// and the body acts once awake first so that `fresh` can only come from the
     /// wake.
     #[test]
@@ -1865,6 +1865,65 @@ mod tests {
         );
         assert!(drive.plan_angular, "and the plan acts");
         assert!(drive.ang_acting, "with the controller owning the spin");
+    }
+
+    /// A body asleep on its target is woken by either a changed request or a
+    /// spin a script wrote: the asleep-at-its-target branch needs the request
+    /// unchanged and no written spin (`JoltPrim.AngularTarget.cs` 204–207), so
+    /// either one acts on the body even though it already sits inside the hold
+    /// angle. The recorded box is awake in all 157 samples, so the branch is
+    /// pinned here.
+    #[test]
+    fn a_changed_request_or_a_written_spin_wakes_an_asleep_body() {
+        let mut drive = super::TargetDrive::new(settings(HoverMeasure::Ground, 250.0));
+        assert!(drive.apply(super::TargetCommand::SecondLife));
+        assert!(drive.apply(super::TargetCommand::RotActive { active: true }));
+        assert!(drive.apply(super::TargetCommand::RotStrength { strength: 0.2 }));
+        assert!(drive.apply(super::TargetCommand::RotTarget {
+            rotation: [0.0, 0.0, 0.0, 1.0]
+        }));
+        let on_goal = super::TargetPose {
+            position: [0.0; 3],
+            velocity: [0.0; 3],
+            angular: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            awake: false,
+        };
+        // Unchanged and unspun, it stays asleep on its target.
+        let mut write = super::TargetWrite::default();
+        assert!(drive.prepare_angular(on_goal, false, false, &mut write));
+        assert!(
+            !write.wake,
+            "an unchanged request leaves a body asleep on its target"
+        );
+        assert!(!drive.plan_angular, "and the plan stays off");
+        // A new strength changes the request: the body wakes to act on it, even
+        // though it already sits on the new goal.
+        assert!(drive.apply(super::TargetCommand::RotStrength { strength: 0.3 }));
+        let mut write = super::TargetWrite::default();
+        assert!(drive.prepare_angular(on_goal, true, false, &mut write));
+        assert!(write.wake, "a changed request wakes the asleep body");
+        assert!(
+            drive.ang.reset_angular,
+            "and the spring starts again from the body"
+        );
+        assert!(drive.plan_angular, "and the plan acts");
+        assert_eq!(
+            drive.plan_strength.to_bits(),
+            0.3f32.to_bits(),
+            "at the new request's strength"
+        );
+        // A spin a script wrote: consumed the same way, with the request
+        // unchanged. A collision slice would have consumed the reset the spring
+        // was given, so it is cleared before this call.
+        drive.ang.reset_angular = false;
+        let mut write = super::TargetWrite::default();
+        assert!(drive.prepare_angular(on_goal, false, true, &mut write));
+        assert!(write.wake, "a written spin wakes the asleep body");
+        assert!(
+            drive.ang.reset_angular,
+            "and the spring starts again from the body"
+        );
     }
 
     /// The rotation look-at on one air box, replayed from `angular-target.txt`
