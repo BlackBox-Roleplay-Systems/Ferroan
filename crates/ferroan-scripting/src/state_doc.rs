@@ -1501,18 +1501,18 @@ pub fn decode(snapshot: &[u8]) -> Result<HandlerState, DecodeFailure> {
 #[allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
 mod tests {
     use super::{
-        DecodeFailure, Failure, LoadFailure, MIGRATION_VERSION, ParamValue, SNAPSHOT_FRAMES_ROUTE,
-        STATE_DETECT_RECORDS, STATE_DOC_BYTES, STATE_EVENT_PARAMS, STATE_PLUGIN_ENTRIES,
-        STATE_QUEUE_EVENTS, STATE_VALUES, Value, ValueBudget, decode, leading_number,
-        load_snapshot, lsl_float, lsl_integer, parse, parse_float_kind, parse_int32,
-        quaternion_from_text, scan_for, vector3_from_text,
+        DecodeFailure, Failure, LoadFailure, MIGRATE_BYTES, MIGRATION_VERSION, ParamValue,
+        SNAPSHOT_FRAMES_ROUTE, STATE_DETECT_RECORDS, STATE_DOC_BYTES, STATE_EVENT_PARAMS,
+        STATE_PLUGIN_ENTRIES, STATE_QUEUE_EVENTS, STATE_VALUES, Value, ValueBudget, decode,
+        leading_number, load_snapshot, lsl_float, lsl_integer, parse, parse_float_kind,
+        parse_int32, quaternion_from_text, scan_for, vector3_from_text,
     };
     use crate::codec::TAG_NULL;
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use ferroan_diag::{
-        YENGINE_STATE_DETECTS, YENGINE_STATE_DOC_BYTES, YENGINE_STATE_PARAMS,
-        YENGINE_STATE_PLUGINS, YENGINE_STATE_QUEUE, YENGINE_STATE_VALUES,
+        YENGINE_MIGRATE_BYTES, YENGINE_STATE_DETECTS, YENGINE_STATE_DOC_BYTES,
+        YENGINE_STATE_PARAMS, YENGINE_STATE_PLUGINS, YENGINE_STATE_QUEUE, YENGINE_STATE_VALUES,
     };
     use uuid::Uuid;
 
@@ -2277,6 +2277,39 @@ mod tests {
                 id: YENGINE_STATE_DOC_BYTES
             })
         ));
+    }
+
+    #[test]
+    fn the_snapshot_bound_refuses_one_past_the_cap() {
+        // The wrapper charges the decoded length before it allocates: a
+        // `<Snapshot>` whose base64 decodes to more than the migration
+        // codec's cap is refused under that cap's id, and the charge routes
+        // through ferroan-diag like the other bounds. The base64 text sits
+        // inside the document bound (11,184,812 characters of the 16 MB cap).
+        let at_cap = STANDARD.encode(vec![0u8; MIGRATE_BYTES as usize]);
+        // Exactly the cap: the bound allows it, and the blob itself fails
+        // later — zeros are no stream — but under no limit id.
+        assert!(!matches!(
+            parse(snapshot_document(&at_cap).as_bytes()),
+            Err(Failure::Limit {
+                id: YENGINE_MIGRATE_BYTES
+            })
+        ));
+        // One byte past: the charge refuses before any allocation.
+        let over = STANDARD.encode(vec![0u8; MIGRATE_BYTES as usize + 1]);
+        assert!(matches!(
+            parse(snapshot_document(&over).as_bytes()),
+            Err(Failure::Limit {
+                id: YENGINE_MIGRATE_BYTES
+            })
+        ));
+    }
+
+    /// A document whose `<Snapshot>` is the given base64 text.
+    fn snapshot_document(snapshot_b64: &str) -> String {
+        format!(
+            r#"<ScriptState Engine="YEngine"><Snapshot>{snapshot_b64}</Snapshot><Running>True</Running><DoGblInit>False</DoGblInit><Permissions granter="{GRANTER}" mask="7"/><Plugins/></ScriptState>"#
+        )
     }
 
     #[test]
