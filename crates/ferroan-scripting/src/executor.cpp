@@ -6845,13 +6845,502 @@ void register_list_stats(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
+// ── P4.F2.5 (Q359): list text ──────────────────────────────────────────────
+// The bodies follow Phlox's LSLSystemAPI.cs at the OpenSim-Tranquillity pin
+// in REFERENCES.md (7dbaf74dd6d4c520d31875b7e37a31fade29323a): llList2CSV at
+// 16136-16143, llCSV2List at 16151-16157, llDumpList2String at 16439-16447,
+// llParseString2List at 16449-16451, llParseStringKeepNulls at 16613-16615
+// and the shared ParseString2List at 19490-19515. The element string form is
+// LSLList.cs's GetLSLStringItem (437-463) over Encoding.cs's Fixed (128-138).
+// The C# sources are not copied.
+//
+// A list is read the way the engine's own list functions read one (lll.cpp):
+// lua_objlen is the public form of the luaH_getn that GetListLength uses, and
+// lua_rawgeti moves array elements without touching the rest of the table.
+// One element's string form is the engine's own element cast,
+// lsl_cast_list_elem_poszero (llsl.h), the same call the engine's
+// DumpList2String makes per element through lsl_list_to_string (llsl.cpp
+// 535-553, lll.cpp 391-402): in_list=true and without the negative-zero
+// sign, which is the pin's Fixed rule — a value that rounds to all zeros has
+// no sign (Encoding.cs 124-131), and the engine's own DumpList2String drops
+// the sign the same way. lsl_list_to_string itself takes the engine's
+// internal LuaTable handle, so it stays out of the shim and the joins below
+// run here over per-element casts; the engine's internal headers (ltable.h,
+// lapi.h, lgc.h) stay out, the rule Q358 recorded. Nothing here starts a
+// thread, keeps a handle, or reads anything outside the script's own data.
+//
+// The five functions hold no native object carrying a destructor across a
+// call that can raise: the element texts, the separator and spacer strings
+// and the parse tokens are Lua-owned (stack strings, a GC buffer, table
+// entries), so the script memory limit's longjmp refusal unwinds with the
+// engine's GC owning everything and nothing is stranded — the Q358 rule the
+// crate's README records for the statistics and randomize paths, and
+// `tests/listtext_memcap.rs` replays the cap-refusal shape for this row. A
+// null or error-typed element still stops the script in the first pass,
+// before any result exists, the way the pin's `NullReferenceException`
+// stops it (`GetLSLStringItem` calls `ToString` on the member and a null
+// member throws), and the join and the parse are charged against the
+// script's own memory limit instead of accumulating in native memory the
+// limit never saw.
+
+bool is_list_space(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+}
+
+// True when every element of the list has a string form: not null and not an
+// error-typed value. Phlox's GetLSLStringItem throws on a null member; an
+// error-typed value cannot come from an LSL script, and an SLua one that
+// smuggles in a lightuserdata stops here the way a bad value stops it.
+bool list_elements_stringable(lua_State *L, int list_index, int len) {
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, list_index, i + 1);
+        uint8_t type = luaSL_lsl_type(L, -1);
+        lua_pop(L, 1);
+        if (type == static_cast<uint8_t>(LSLIType::LST_NULL) ||
+            type == static_cast<uint8_t>(LSLIType::LST_ERROR)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Push element i's string form: the result stays on the stack for the
+// caller to measure or copy and pop. The caller has checked every element
+// and reserved the stack; the cast is the engine's own, so the text a
+// script sees is the text the engine's (string) cast of a list element
+// writes, minus the negative-zero sign the pin does not keep either. The
+// cast allocates on the Lua heap — the closure and its debug name and the
+// result string — and the memory limit refuses it by longjmp, so nothing
+// native is alive here (the Q358 rule). `lua_tolstring` sets the length to
+// zero when it answers null (lapi.cpp 548-566), which the callers read as
+// the empty text.
+void push_list_element_string(lua_State *L, int list_index, int i) {
+    lua_pushcfunction(L, lsl_cast_list_elem_poszero, "lsl_cast_list_elem_poszero");
+    lua_rawgeti(L, list_index, i + 1);
+    luaSL_pushinteger(L, static_cast<int>(LSLIType::LST_STRING));
+    lua_call(L, 2, 1);
+}
+
+// Phlox 16136-16143: every element as GetLSLStringItem writes it — the
+// engine's element cast, the six-digit float and vector form the pin's
+// Fixed and Vector3ToStringWith6FractionalDigits write — joined with SL's
+// ", ". A null or empty list is "". The join runs in two passes over the
+// casts: the first measures the total in Lua strings the limit already
+// counts, the second fills a Lua-owned buffer of that total, and the one
+// allocation that returns the text — the push of the buffer's bytes — is
+// charged against the script's own memory limit, where the pre-fix shape
+// accumulated the text in a native std::string the limit never saw and
+// stranded it on a refused push (the Q358 rule). The list cannot change
+// under the two passes: nothing runs script code, the raw gets bypass
+// metamethods, the casts are pure functions of their element, and the
+// script thread is the only thread on the state.
+int ll_list2csv(lua_State *L) {
+    if (lua_isnil(L, 1)) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    if (len == 0) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    if (!list_elements_stringable(L, 1, len)) {
+        luaL_error(L, "llList2CSV: a list element has no string form");
+    }
+    luaL_checkstack(L, 8, "llList2CSV");
+    // Pass one: measure. Every cast's text is read and popped, so the only
+    // values ever live are Lua ones.
+    size_t total = 0;
+    for (int i = 0; i < len; i++) {
+        push_list_element_string(L, 1, i);
+        size_t text_len = 0;
+        const char *text = lua_tolstring(L, -1, &text_len);
+        total += text != nullptr ? text_len : 0;
+        lua_pop(L, 1);
+        if (i != 0) {
+            total += 2; // the ", " between elements
+        }
+    }
+    if (total == 0) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    // Pass two: fill the Lua-owned buffer. The buffer is the call's own
+    // memory, rooted on the stack: a raise inside a cast or inside the
+    // final push unwinds cleanly and the buffer goes with it (the shape
+    // the statistics key path and the randomize rebuild use).
+    char *buf = static_cast<char *>(lua_newbuffer(L, total));
+    size_t at = 0;
+    for (int i = 0; i < len; i++) {
+        if (i != 0) {
+            std::memcpy(buf + at, ", ", 2);
+            at += 2;
+        }
+        push_list_element_string(L, 1, i);
+        size_t text_len = 0;
+        const char *text = lua_tolstring(L, -1, &text_len);
+        if (text != nullptr && text_len != 0) {
+            std::memcpy(buf + at, text, text_len);
+        }
+        at += text != nullptr ? text_len : 0;
+        lua_pop(L, 1);
+    }
+    lua_pushlstring(L, buf, total);
+    lua_remove(L, -2); // the buffer, below the result
+    return 1;
+}
+
+// Phlox 16439-16447: the same strings joined with the separator; a null
+// separator is "" (separator ?? string.Empty). A null or empty list is "".
+// The two-pass join is the llList2CSV one's: measure in Lua strings, fill a
+// Lua-owned buffer, one charged push for the result — no native text is
+// ever alive across a call the memory limit can refuse by longjmp (the
+// Q358 rule). The separator is the script's own string, rooted for the
+// whole call, and the strings do not move (lobject.h 358-365). The
+// engine's own DumpList2String (lll.cpp 391-402) refuses the nil separator
+// this replacement answers with "", so the registration is what makes the
+// pin's rule hold, and the nil-separator test in `tests/listtext_oracle.rs`
+// is the one call shape that proves the registration wins.
+int ll_dump_list2string(lua_State *L) {
+    if (lua_isnil(L, 1)) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    if (len == 0) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    const char *sep = nullptr;
+    size_t sep_len = 0;
+    if (!lua_isnil(L, 2)) {
+        if (lua_type(L, 2) != LUA_TSTRING) {
+            luaL_error(L, "llDumpList2String: expected a string separator");
+        }
+        sep = lua_tolstring(L, 2, &sep_len);
+    }
+    if (!list_elements_stringable(L, 1, len)) {
+        luaL_error(L, "llDumpList2String: a list element has no string form");
+    }
+    luaL_checkstack(L, 8, "llDumpList2String");
+    // Pass one: measure. A null separator contributes nothing.
+    size_t total = 0;
+    for (int i = 0; i < len; i++) {
+        push_list_element_string(L, 1, i);
+        size_t text_len = 0;
+        const char *text = lua_tolstring(L, -1, &text_len);
+        total += text != nullptr ? text_len : 0;
+        lua_pop(L, 1);
+        if (i != 0) {
+            total += sep_len;
+        }
+    }
+    if (total == 0) {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    // Pass two: fill the Lua-owned buffer.
+    char *buf = static_cast<char *>(lua_newbuffer(L, total));
+    size_t at = 0;
+    for (int i = 0; i < len; i++) {
+        if (i != 0) {
+            if (sep_len != 0 && sep != nullptr) {
+                std::memcpy(buf + at, sep, sep_len);
+            }
+            at += sep_len;
+        }
+        push_list_element_string(L, 1, i);
+        size_t text_len = 0;
+        const char *text = lua_tolstring(L, -1, &text_len);
+        if (text != nullptr && text_len != 0) {
+            std::memcpy(buf + at, text, text_len);
+        }
+        at += text != nullptr ? text_len : 0;
+        lua_pop(L, 1);
+    }
+    lua_pushlstring(L, buf, total);
+    lua_remove(L, -2); // the buffer, below the result
+    return 1;
+}
+
+// Phlox 16151-16157: an empty or null source is an empty list; otherwise the
+// source splits on "," and every piece is trimmed. The pieces are strings.
+// The trim is the pin's string.Trim(), which trims Unicode whitespace; the
+// shim trims the ASCII whitespace set, the same closeness question 5 of the
+// plan leaves open (docs/found/Q359.md).
+int ll_csv2list(lua_State *L) {
+    if (lua_isnil(L, 1)) {
+        lua_newtable(L);
+        return 1;
+    }
+    if (lua_type(L, 1) != LUA_TSTRING) {
+        luaL_error(L, "llCSV2List: expected a string");
+    }
+    size_t len = 0;
+    const char *src = lua_tolstring(L, 1, &len);
+    if (len == 0) {
+        lua_newtable(L);
+        return 1;
+    }
+    // One part per piece between commas: one more than the commas.
+    int parts = 1;
+    for (size_t i = 0; i < len; i++) {
+        if (src[i] == ',') {
+            parts += 1;
+        }
+    }
+    lua_createtable(L, parts, 0);
+    int index = 1;
+    size_t begin = 0;
+    for (size_t i = 0; i <= len; i++) {
+        if (i != len && src[i] != ',') {
+            continue;
+        }
+        size_t begin_trim = begin;
+        size_t end_trim = i;
+        while (begin_trim < end_trim && is_list_space(src[begin_trim])) {
+            begin_trim += 1;
+        }
+        while (end_trim > begin_trim && is_list_space(src[end_trim - 1])) {
+            end_trim -= 1;
+        }
+        lua_pushlstring(L, src + begin_trim, end_trim - begin_trim);
+        lua_rawseti(L, -2, index);
+        index += 1;
+        begin = i + 1;
+    }
+    return 1;
+}
+
+// The separator and spacer lists of ParseString2List (19496-19499): nil is
+// no list at all, and every element goes through o?.ToString(), so a null
+// element is skipped and an element whose string form is empty is skipped
+// (string.IsNullOrEmpty). The caller has checked both lists are tables.
+// The string forms stay on the stack as Lua strings and the count comes
+// back: no native object with a destructor is created here, because the
+// cast allocates on the Lua heap and the memory limit refuses it by
+// longjmp (the Q358 rule) — a refusal unwinds with the engine's GC owning
+// everything. The engine's element cast writes a string element as itself
+// and an integer as the decimal text .NET's ToString writes. A float or a
+// vector element would take the six-digit cast form where .NET's ToString
+// writes its own shortest form; no recorded case is one of those
+// (docs/found/Q359.md). Returns the number of strings kept.
+int collect_list_strings(lua_State *L, int index, const char *name) {
+    int len = lua_objlen(L, index);
+    luaL_checkstack(L, len + 8, name);
+    int count = 0;
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, index, i + 1);
+        uint8_t type = luaSL_lsl_type(L, -1);
+        if (type == static_cast<uint8_t>(LSLIType::LST_NULL) ||
+            type == static_cast<uint8_t>(LSLIType::LST_ERROR)) {
+            lua_pop(L, 1);
+            continue;
+        }
+        lua_pushcfunction(L, lsl_cast_list_elem_poszero, "lsl_cast_list_elem_poszero");
+        // The element is under the function now; move it above so the call
+        // frame reads (function, element, type).
+        lua_insert(L, -2);
+        luaSL_pushinteger(L, static_cast<int>(LSLIType::LST_STRING));
+        lua_call(L, 2, 1);
+        size_t text_len = 0;
+        const char *text = lua_tolstring(L, -1, &text_len);
+        if (text != nullptr && text_len != 0) {
+            count += 1; // kept on the stack for the walk
+        } else {
+            lua_pop(L, 1); // a null form or an empty one: the pin skips it
+        }
+    }
+    return count;
+}
+
+// The walk answers the pin's per-needle IndexOf with one monotone cursor
+// per needle instead of a rescan. UTF-8 bytes stand in for .NET's UTF-16
+// code units: an ASCII needle finds the same occurrences, and a multi-byte
+// needle finds the same occurrences too, because no UTF-8 continuation byte
+// equals an ASCII byte, and every position comparison stays in one unit, so
+// the walk answers as the pin does for any needle. A cursor only moves
+// forward: an occurrence before the walk position is consumed once and never
+// rescanned, so each source position is examined at most twice per needle
+// across the whole walk, where a rescan at every token boundary examined
+// every remaining position once per token — quadratic in the source for an
+// often-matching needle (the shape the review named: 60000 commas against a
+// "," needle beside a never-matching one). Each needle stays a pointer and a
+// length read from the stack and the cursors live in one Lua-owned buffer,
+// so the walk holds no native object with a destructor across a call that
+// can raise.
+//
+// Phlox 19490-19515, the shared body of llParseString2List (16449-16451,
+// keepNulls false) and llParseStringKeepNulls (16613-16615, true). A null
+// source is an empty list. The earliest separator or spacer match from pos
+// wins; at one index a separator beats a spacer (the strict <), and within
+// one list the first entry wins. The token before the match is added when
+// keepNulls is true or the token is not empty; a spacer found at the match
+// is then added as an element of its own; the position moves past the
+// match. A separator is consumed; when nothing is found the last token is
+// added and the walk ends. The result table is created before the walk and
+// every token is a Lua string the moment it is known, so the whole parse is
+// charged against the script's memory limit and no native object with a
+// destructor is alive across a call that can raise (the Q358 rule): the
+// separators and spacers are Lua strings on the stack, the cursors are the
+// buffer's, and a refusal unwinds with the engine's GC owning everything.
+// The table's index comes from `lua_gettop`, not a literal 4: an SLua call
+// may pass more than three arguments, every one of them below the pushed
+// values, and the walk must neither read them as needles nor write the
+// tokens into them. The pin's method takes three parameters and the LSL
+// compiler admits no more, so this is the shim's own tolerance, not a
+// recorded case.
+void parse_string2list(lua_State *L, const char *name, bool keep_nulls) {
+    if (lua_isnil(L, 1)) {
+        lua_newtable(L);
+        return;
+    }
+    if (lua_type(L, 1) != LUA_TSTRING) {
+        luaL_error(L, "%s: expected a string", name);
+    }
+    if (!lua_isnil(L, 2)) {
+        luaL_checktype(L, 2, LUA_TTABLE);
+    }
+    if (!lua_isnil(L, 3)) {
+        luaL_checktype(L, 3, LUA_TTABLE);
+    }
+    size_t src_len = 0;
+    const char *src = lua_tolstring(L, 1, &src_len);
+    lua_createtable(L, 0, 0);
+    int table = lua_gettop(L);
+    int nseps = lua_isnil(L, 2) ? 0 : collect_list_strings(L, 2, name);
+    int nspacs = lua_isnil(L, 3) ? 0 : collect_list_strings(L, 3, name);
+    // Stack layout: the caller's arguments — however many it passed — the
+    // result table, the separators above it, then the spacers, then the
+    // cursors. Both lists together fit the memory limit far below the
+    // engine's 8000-slot ceiling for a C function's stack (luaconf.h 83),
+    // so the walk needs no chunking; the strings do not move (lobject.h
+    // 358-365), so the walk's pointers into them stay valid across the
+    // token pushes.
+    int sep_base = table + 1;
+    int spc_base = sep_base + nseps;
+    int nneedles = nseps + nspacs;
+    // One int32 cursor per needle, in the call's own Lua-owned buffer (the
+    // shape the randomize shuffle's chunk list uses). The source is a Lua
+    // string under the script's memory limit, so every position fits an
+    // int32; the buffer is rooted on the stack for the walk and the engine's
+    // GC reclaims it when the frame pops.
+    int32_t *cursor = nullptr;
+    if (nneedles > 0) {
+        cursor = static_cast<int32_t *>(
+            lua_newbuffer(L, static_cast<size_t>(nneedles) * sizeof(int32_t)));
+        for (int j = 0; j < nneedles; j++) {
+            cursor[j] = 0;
+        }
+    }
+    luaL_checkstack(L, 8, name);
+    size_t pos = 0;
+    int index = 0;
+    for (;;) {
+        size_t earliest = src_len;
+        int found = -1;
+        bool is_spacer = false;
+        for (int j = 0; j < nneedles; j++) {
+            int idx = j < nseps ? sep_base + j : spc_base + (j - nseps);
+            bool spacer = j >= nseps;
+            size_t needle_len = 0;
+            const char *needle = lua_tolstring(L, idx, &needle_len);
+            if (needle == nullptr || needle_len == 0) {
+                continue; // the collection keeps no empty form; nothing matches
+            }
+            // The first occurrence at or after pos, from this needle's
+            // cursor. Occurrences before pos are consumed and skipped; the
+            // cursor never moves back, so each position is examined at most
+            // twice across the whole walk.
+            size_t c = cursor[j];
+            size_t hit = src_len;
+            while (c + needle_len <= src_len) {
+                if (src[c] == needle[0] &&
+                    std::memcmp(src + c, needle, needle_len) == 0) {
+                    if (c >= pos) {
+                        hit = c;
+                        break;
+                    }
+                }
+                c += 1;
+            }
+            // The loop exits at c <= src_len — the condition failed (c +
+            // needle_len > src_len with needle_len >= 1) or it broke at a
+            // hit — and src_len fits an int32 under the memory limit, so the
+            // narrowing cast is in range.
+            cursor[j] = static_cast<int32_t>(c);
+            if (hit < earliest) {
+                earliest = hit;
+                found = idx;
+                is_spacer = spacer;
+            }
+        }
+        size_t token_len = earliest - pos;
+        if (keep_nulls || token_len != 0) {
+            lua_pushlstring(L, src + pos, token_len);
+            index += 1;
+            lua_rawseti(L, table, index);
+        }
+        if (found < 0) {
+            break;
+        }
+        if (is_spacer) {
+            lua_pushvalue(L, found);
+            index += 1;
+            lua_rawseti(L, table, index);
+        }
+        size_t found_len = 0;
+        lua_tolstring(L, found, &found_len);
+        pos = earliest + found_len;
+    }
+    if (nneedles > 0) {
+        lua_pop(L, 1); // the cursor buffer, below the result
+    }
+    lua_pushvalue(L, table); // the table, on top for the caller
+}
+
+// Phlox 16449-16451: the shared body with keepNulls false — the empty
+// tokens are dropped.
+int ll_parse_string2list(lua_State *L) {
+    parse_string2list(L, "llParseString2List", false);
+    return 1;
+}
+
+// Phlox 16613-16615: the shared body with keepNulls true — the empty
+// tokens stay.
+int ll_parse_string_keep_nulls(lua_State *L) {
+    parse_string2list(L, "llParseStringKeepNulls", true);
+    return 1;
+}
+
+void register_list_text(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_list2csv, "List2CSV");
+        lua_rawsetfield(L, -2, "List2CSV");
+        lua_pushcfunction(L, ll_csv2list, "CSV2List");
+        lua_rawsetfield(L, -2, "CSV2List");
+        lua_pushcfunction(L, ll_dump_list2string, "DumpList2String");
+        lua_rawsetfield(L, -2, "DumpList2String");
+        lua_pushcfunction(L, ll_parse_string2list, "ParseString2List");
+        lua_rawsetfield(L, -2, "ParseString2List");
+        lua_pushcfunction(L, ll_parse_string_keep_nulls, "ParseStringKeepNulls");
+        lua_rawsetfield(L, -2, "ParseStringKeepNulls");
+    }
+    lua_pop(L, 1);
+}
+
 // A script run here sees the memory functions, the pure string functions of
 // P4.F1.7, the F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and structural list and search families, the five
-// JSON functions of P4.F2.6 and P4.F2.7 (Q360, Q361) and the list statistics and
-// randomize of P4.F2.4b (Q358) too, so LSL `llGetMemoryLimit` and SLua
+// JSON functions of P4.F2.6 and P4.F2.7 (Q360, Q361), the list statistics and
+// randomize of P4.F2.4b (Q358) and the list text of P4.F2.5 (Q359) too, so LSL `llGetMemoryLimit` and SLua
 // `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
 // `GetRegionTimeDilation`, and every JSON function and the hashes work beside
-// them all. The pure string functions join on `ll` for the LSL scripts and on
+// them all. `DumpList2String` replaces the engine's
+// own, which the pin's body and the row's recording govern. The pure string
+// functions join on `ll` for the LSL scripts and on
 // `iw` for the SLua ones. The scene-call bindings join on `ll` in all three
 // environments (Q432c): a script the region did not start on a part is
 // refused by the Rust entry with its own text, so the registration is the
@@ -6875,6 +7364,8 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     populate_random(environment, L);
     register_list_stats(L, "ll");
     register_list_stats(L, "llcompat");
+    register_list_text(L, "ll");
+    register_list_text(L, "llcompat");
     register_ossl(L);
     register_regex(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
@@ -8333,6 +8824,8 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_random(environment, L);
     register_list_stats(L, "ll");
     register_list_stats(L, "llcompat");
+    register_list_text(L, "ll");
+    register_list_text(L, "llcompat");
     register_ossl(L);
     register_regex(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
@@ -11697,6 +12190,8 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     populate_random(environment, L);
     register_list_stats(L, "ll");
     register_list_stats(L, "llcompat");
+    register_list_text(L, "ll");
+    register_list_text(L, "llcompat");
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
     register_pure(L, "ll");
