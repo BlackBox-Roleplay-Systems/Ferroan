@@ -96,9 +96,7 @@ var document = new JsonObject
     ["pin"] = "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
     ["mode"] = "webutil-encoding",
     ["runtime"] = description,
-    [
-        "method"
-    ] = "System.Net.WebUtility.UrlEncode per character over U+0020..U+007E and the recorded literals, and UrlDecode over the recorded cases, on the installed runtime; the pin calls both at GroupsChangeNotice.cs 112, 114 and 124.",
+    ["method"] = "System.Net.WebUtility.UrlEncode per character over U+0020..U+007E and the recorded literals, and UrlDecode over the recorded cases, on the installed runtime; the pin calls both at GroupsChangeNotice.cs 112, 114 and 124.",
     ["encode"] = Cases(encode),
     ["decode"] = Cases(decode),
 };
