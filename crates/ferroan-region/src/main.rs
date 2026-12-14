@@ -389,6 +389,55 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // answer. The load also overlays the handshake, which the walk does
     // not read.
     let region_settings = load_stored_settings(&mut config).await?;
+    // Q460: the simulator geometry and the neighbour grid the two
+    // environment functions read, installed before the script walk starts
+    // an item — the pin's region holds its `RegionInfo` and its
+    // `GridService` before `CreateScriptInstances` runs, and a script's
+    // first `llRequestSimulatorData` reads both. The world location is the
+    // config's location scaled by `Constants.RegionSize` — the composition
+    // `handle()` applies (config.rs 757) and the registration's `locX` and
+    // `locY` fields carry — and the version texts are the geometry's own
+    // defaults ("Ferroan <workspace version>", Q435's answer 5). An install
+    // failure warns, as the region info model's does: the functions then
+    // answer the fresh-region state and the default neighbour reply.
+    if let Some(frame) = &terrain {
+        let geo = ferroan_scene::simulator_data::SimulatorGeo {
+            world_loc: (
+                config.location[0].wrapping_mul(256),
+                config.location[1].wrapping_mul(256),
+            ),
+            size: (config.size[0], config.size[1]),
+            external_host: config.external_host.clone(),
+            scope_id: config.scope_id,
+            ..Default::default()
+        };
+        match frame.set_simulator_geo(geo) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the simulator geometry was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the simulator geometry was not installed: {error}");
+            }
+        }
+        let grid = Arc::new(ferroan_region::grid::LaneSimulatorGrid::new(
+            ferroan_region::grid::GridClient::new(&config),
+            tokio::runtime::Handle::current(),
+        ));
+        match frame.set_simulator_grid(grid) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!("ferroan-region: the simulator grid was not installed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the simulator grid was not installed: {error}");
+            }
+        }
+    }
     // `Scene.cs` 1105–1118 would install `MaptileStaticUUID` on
     // `RegionSettings.TerrainImageID` here when `GenerateMaptiles` is false.
     // `RegionConfig::from_configs` reads the two ini keys and refuses a region
