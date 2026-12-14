@@ -152,6 +152,7 @@ mod tokenize;
 mod touchcollision;
 mod wallclock;
 mod write;
+mod xstate;
 
 // The `script.replace-chars` refusal counter is process-global, and two
 // tests drive a refusal past that cap: the entry test in `functions` and
@@ -248,7 +249,7 @@ pub use scene::{
 pub mod scene_ids {
     include!(concat!(env!("OUT_DIR"), "/ferroan_scene_ids.rs"));
 }
-pub use slots::{GlobalArray, assign_global_slots};
+pub use slots::{GlobalArray, assign_global_slots, state_names};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 pub use stats::{
     FrameTicks, PHYSICS_STEP_MS, REGION_OBJECT_CAPACITY, RegionClock, RegionInputs, RegionReport,
@@ -275,3 +276,7 @@ pub use wallclock::{
     unix_seconds, wallclock_seconds,
 };
 pub use write::{ArrayData, Encode, ListData, MigrateWriter, write_migrate_arrays};
+pub use xstate::{
+    DOCUMENT_BYTES, DOCUMENT_DEPTH, DocumentError, EntryRefusal, Outcome, OutcomeKind, Plan,
+    plan_document,
+};

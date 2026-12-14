@@ -96,7 +96,7 @@ mod lists;
 mod local_time;
 mod net;
 mod numeric;
-mod omv;
+pub(crate) mod omv;
 // The four `osAES` bodies of P4.F1.15 (Q353), beside the string bodies they
 // read the engine's bytes through.
 mod ossl_aes;

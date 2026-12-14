@@ -786,6 +786,7 @@ dependencies = [
  "sha2",
  "tracing",
  "uuid",
+ "xml",
 ]
 
 [[package]]
