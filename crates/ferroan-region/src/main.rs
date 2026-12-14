@@ -228,6 +228,27 @@ fn region_info_model_for(
     )
 }
 
+/// The two agent rules the parcel map holds, installed from one gate (Q706's
+/// review): `Permissions.IsGod` at 1731 for the force owner, and `sp.IsGod` at
+/// 2398 for the god mark, which are different predicates in the pin and
+/// disagree for a grid god who has not turned god mode on
+/// ([`StaffGate::is_god_mode`]). [`god_mark_post`]'s pre-check reads the
+/// second, so what this installs and what the pre-check refuses are the same
+/// answer off the same cached level.
+///
+/// Extracted from `serve` for the reason [`region_info_model_for`] is: a map
+/// that never gets these rules refuses everyone, because `ParcelMap`'s
+/// installed defaults answer false. Every other god-mark test in this crate
+/// puts rules of its own on a map it builds, so deleting the call in `serve`
+/// would leave the suite green while a shipped region alerted a god the gate
+/// admits.
+fn install_agent_rules(map: &ferroan_scene::parcels::ParcelMap, staff: &StaffGate) {
+    let administrator = staff.clone();
+    let god = staff.clone();
+    map.set_administrator(Arc::new(move |agent| administrator.is_administrator(agent)));
+    map.set_god_mode(Arc::new(move |agent| god.is_god_mode(agent, None)));
+}
+
 /// The region values the frame's parcel elements, `SimStats` report and
 /// region-identity script calls read: the parcel element's D108 flags and
 /// `RegionInfo.ObjectCapacity`, the `EstateManagementModule.GetRegionFlags`
@@ -1008,16 +1029,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             if let Some(access) = stored_estate.as_ref() {
                 map.set_estate(access.owner, access.managers.clone(), access.tax_free);
             }
-            let staff = simulation.staff_gate();
             // Two rules, one gate: 1731's `Permissions.IsGod` for the force
             // owner and 2398's `sp.IsGod` for the mark, which are different
             // predicates in the pin and disagree for a grid god who has not
             // turned god mode on (`StaffGate::is_god_mode`). The mark's
             // pre-check below reads the second one, so what this installs and
             // what it refuses are the same answer.
-            let god_staff = staff.clone();
-            map.set_administrator(Arc::new(move |agent| staff.is_administrator(agent)));
-            map.set_god_mode(Arc::new(move |agent| god_staff.is_god_mode(agent, None)));
+            install_agent_rules(&map, &simulation.staff_gate());
         }
         install_region_values(
             frame,
@@ -11336,6 +11354,100 @@ mod tests {
             services.marks.load(Ordering::Acquire),
             0,
             "the mark the gate refuses spends neither a slot nor an outbound call"
+        );
+    }
+
+    /// The production install, covered in its two halves (Q706's review, check
+    /// 4). `serve` puts both agent rules on the frame's map through
+    /// [`install_agent_rules`], and no test in this crate drives that call:
+    /// every other god-mark test builds its own map and installs rules of its
+    /// own, while `ParcelMap`'s defaults answer false — so deleting the call in
+    /// `serve` would leave the suite green while a shipped region refused every
+    /// mark. The source assertion below is what reddens on that deletion, in the
+    /// shape `serve_installs_the_region_reprioritization` already uses; the rest
+    /// is what reddens on either rule answering the wrong predicate.
+    ///
+    /// Three agents under two gates. On the shipped `[Permissions]` section a
+    /// grid god at level 200 is an administrator under 1731 and not a god under
+    /// 2398, and the estate owner is neither: that disagreement is the whole of
+    /// the FIX. With `implicit_gods` and `region_owner_is_god` on, the estate
+    /// owner is both — what a region that configured god mode looks like — and
+    /// so is the grid god, whose level 200 clears the constructor's fill. The
+    /// map's own defaults are read first so the test cannot pass on rules
+    /// another test left installed.
+    #[test]
+    fn install_agent_rules_puts_both_predicates_on_the_map() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("async fn notify_startup(")
+            .expect("notify_startup")
+            .0;
+        let call = body
+            .find("install_agent_rules(")
+            .map(|start| &body[start..])
+            .expect("serve installs the agent rules on the frame's map");
+        assert!(
+            call.starts_with("install_agent_rules(&map, &simulation.staff_gate())"),
+            "the install must pass the frame's map and the region's own gate; what it \
+             passes is `{}`",
+            call.lines().next().unwrap_or("")
+        );
+
+        let owner = Uuid::from_u128(0xc0);
+        let grid_god = Uuid::from_u128(0xc1);
+        let stranger = Uuid::from_u128(0xc2);
+        let frame = TerrainFrame::start_region(
+            None,
+            Some(ferroan_scene::parcels::test_parcel_cover(owner, 0)),
+        )
+        .unwrap();
+        let parcels = frame.parcels().expect("the frame started with a map");
+        assert!(
+            !parcels.is_administrator(grid_god) && !parcels.is_god_mode(grid_god),
+            "the map's own defaults refuse everyone, which is what makes the install \
+             load-bearing"
+        );
+
+        // The shipped section: 1731 admits the grid god, 2398 does not.
+        let shipped = shipped_permissions_gate();
+        shipped.note_level(grid_god, ferroan_region::staff::GOD_USER_LEVEL);
+        install_agent_rules(parcels, &shipped);
+        assert!(
+            parcels.is_administrator(grid_god) && !parcels.is_god_mode(grid_god),
+            "the disagreement the FIX turns on: 1731 admits this agent and the mark's \
+             rule refuses it"
+        );
+        assert!(
+            !parcels.is_administrator(owner) && !parcels.is_god_mode(owner),
+            "the estate owner is neither on the shipped section"
+        );
+        assert!(
+            !parcels.is_administrator(stranger) && !parcels.is_god_mode(stranger),
+            "a stranger is neither under either rule"
+        );
+
+        // God mode configured: the estate owner is both, and so is the grid god.
+        let mode = staff_gate_with_permissions(
+            owner,
+            "allow_grid_gods=true\nregion_owner_is_god=true\nimplicit_gods=true\n",
+        );
+        mode.note_level(grid_god, ferroan_region::staff::GOD_USER_LEVEL);
+        install_agent_rules(parcels, &mode);
+        assert!(
+            parcels.is_administrator(owner) && parcels.is_god_mode(owner),
+            "the estate owner is an administrator and a god once the mode keys are on"
+        );
+        assert!(
+            parcels.is_administrator(grid_god) && parcels.is_god_mode(grid_god),
+            "the grid god is both too: `implicit_gods` fills `m_godlevel` from the \
+             level at construction (`GodController.cs` 116-120)"
+        );
+        assert!(
+            !parcels.is_administrator(stranger) && !parcels.is_god_mode(stranger),
+            "the stranger is still neither"
         );
     }
 
