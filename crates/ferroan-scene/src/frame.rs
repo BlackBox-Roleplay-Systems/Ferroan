@@ -10663,9 +10663,15 @@ impl Scene {
                 let seconds = if target[0] > 0.0 { target[0] } else { 0.0 };
                 let milliseconds = (seconds * 1000.0_f32) as i64;
                 if let Some(record) = self.bots.record_mut(bot) {
-                    // `HoldBot` (662–667): the hold ends at the deadline.
+                    // `HoldBot` (662–667): the hold ends at the deadline, and
+                    // the pin's sum is unchecked (664): a Wait point whose X
+                    // pushes the cast past the range — C#'s `(long)` saturates
+                    // (727) as Rust's `as` does — wraps the deadline negative
+                    // and reads as due at the next poll. `wrapping_add` is
+                    // that sum in a build that would otherwise panic on the
+                    // overflow; saturating would diverge by never expiring.
                     record.nav_waiting = true;
-                    record.nav_wait_until = scene_now_ms() + milliseconds;
+                    record.nav_wait_until = scene_now_ms().wrapping_add(milliseconds);
                     record.nav_index += 1;
                 }
             }
@@ -31066,8 +31072,8 @@ mod tests {
                 "{scenario}: {prefix} the stage leaves no move"
             );
         } else {
-            let stored = stored
-                .unwrap_or_else(|| panic!("{scenario}: {prefix}the stage's stored move"));
+            let stored =
+                stored.unwrap_or_else(|| panic!("{scenario}: {prefix}the stage's stored move"));
             for (axis, key) in [(0usize, "move_pos_x"), (1, "move_pos_y"), (2, "move_pos_z")] {
                 let raw = text(&format!("{prefix}{key}"))
                     .parse::<f32>()
@@ -32665,6 +32671,69 @@ mod tests {
             nav_move_target(&scene, follower),
             None,
             "the landing stops the follower's move"
+        );
+    }
+
+    /// Q634: the wait hold's deadline is the pin's unchecked sum, extreme
+    /// included. A Wait point whose X seconds push the millisecond count past
+    /// the range saturates the cast — C#'s `(long)` at 727 saturates as Rust's
+    /// `as` does — and the pin's `TickCount64 + ms` (664) wraps the deadline
+    /// negative, so the hold reads as due at the next poll. A checked build
+    /// that summed plainly would panic on the same input and take the frame
+    /// thread down; the fixture's holds are 30 s, 0 s and −5 s, and this is
+    /// the extreme the pin's own arithmetic answers.
+    #[test]
+    fn a_huge_wait_hold_wraps_and_the_frame_keeps_ticking() {
+        let mut scene = bare_scene();
+        let owner = Uuid::from_u128(63464);
+        seat_owner(&mut scene, owner, 1);
+        let bot =
+            create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the create");
+        // The scene clock starts on its first read (`motion.rs`'s lazy
+        // `EPOCH`), and a filtered run can reach the door inside that first
+        // millisecond — where 0 plus i64::MAX does not wrap. The pin's
+        // `TickCount64` is milliseconds since boot and never reads zero in a
+        // region that is up, so warm the clock to a nonzero reading first:
+        // from 1 ms on, the pin-faithful sum is negative for any X that
+        // saturates the cast.
+        let warm = Instant::now();
+        while scene_now_ms() == 0 && warm.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            scene_now_ms() > 0,
+            "the scene clock left its zero reading within the bound"
+        );
+        assert!(
+            set_nav_points(
+                &mut scene,
+                bot,
+                nav_input(
+                    &[[1e18, 0.0, 0.0], [140.0, 128.0, 25.0]],
+                    vec![crate::bot::TravelMode::Wait, crate::bot::TravelMode::Walk],
+                    opts(&[])
+                ),
+                owner
+            ),
+            "the door answers on the extreme hold"
+        );
+        let record = nav_record(&scene, bot).expect("the record");
+        assert!(record.nav_waiting, "the hold is stored");
+        assert!(
+            record.nav_wait_until < 0,
+            "the deadline wrapped the way the pin's unchecked add wraps"
+        );
+        // The frame keeps ticking on the wrapped deadline, and the poll ends
+        // the hold at once — the node after the wait starts.
+        let frames = tick(&mut scene, None, 0);
+        scene.nav_poll_next = Instant::now();
+        tick(&mut scene, None, frames);
+        let record = nav_record(&scene, bot).expect("the record");
+        assert!(!record.nav_waiting, "the wrapped hold ended at the poll");
+        assert_eq!(
+            nav_move_target(&scene, bot),
+            Some([140.0, 128.0, 25.0]),
+            "the node after the wait started"
         );
     }
 
