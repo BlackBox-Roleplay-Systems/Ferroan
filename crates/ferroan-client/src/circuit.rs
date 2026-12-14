@@ -514,6 +514,16 @@ pub enum SceneCall {
     /// post, no answer. The region gates it, writes the settings, stores the
     /// row and fans the packet out; a refused post waits on nothing.
     SetRegionInfo(crate::estate_owner_message::SetRegionInfoMessage),
+    /// `EstateOwnerMessage` with the method `texturedetail` (Q621), one post
+    /// per packet carrying every parameter block the pin's `foreach`
+    /// (LLClientView.cs 11059–11070) converted, in order. The region gates the
+    /// post, reads the requesting viewer's terrain-PBR flag and writes each
+    /// block; an empty post is never made, because the pin's walk fires no
+    /// event for no blocks.
+    SetTerrainTextures(Vec<crate::estate_owner_message::TerrainTextureMessage>),
+    /// `EstateOwnerMessage` with the method `textureheights` (Q621), the same
+    /// shape for 11077–11089.
+    SetTerrainHeights(Vec<crate::estate_owner_message::TerrainHeightsMessage>),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -1420,6 +1430,16 @@ impl State {
                     stamped.agent_data.session_id = self.viewer_session;
                     encode_payload(&stamped)?
                 }
+                // `SendRegionHandshake` (Q621) writes the same packet the
+                // login send does, from `RegionHandshakeHeader`
+                // (`LLClientView.cs` 921–927: reliable and zero-coded, id 148)
+                // and `m_udpServer.SendUDPPacket` at 1049, so
+                // `encode_payload`'s two rules give the wire's bytes. The
+                // packet carries no `AgentData`, so there is no session to
+                // stamp. The pin's throttle category is `Unknown`, which this
+                // circuit does not model; the task outbox carries it as it
+                // carries `CreateUpdate` and `BulkUpdate` (Q213, Q683).
+                AvatarPacket::RegionHandshake(packet) => encode_payload(packet.as_ref())?,
                 // `SendHealth` writes the `HealthMessage` through `OutPacket`,
                 // which is reliable, and the template declares it zerocoded.
                 AvatarPacket::Health(health) => {
@@ -2902,13 +2922,28 @@ impl State {
             // method the pin does not act on, fewer than nine parameter
             // blocks, or a conversion that throws posts nothing: the pin's
             // job queue logs the exception and continues (JobEngine.cs
-            // 246–250) and the connection lives. The other method names
-            // (`getinfo`, the estate terrain and access cases) are later
-            // rows.
-            if let Ok(message) = packet.decode::<EstateOwnerMessage>()
-                && let Some(write) = crate::estate_owner_message::set_region_info(&message)
-            {
-                self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
+            // 246–250) and the connection lives. `texturecommit` (11092–11094)
+            // is Q623 and `setregionterrain` (11095+) is Q622; `getinfo` and
+            // the access cases are later rows.
+            if let Ok(message) = packet.decode::<EstateOwnerMessage>() {
+                if let Some(write) = crate::estate_owner_message::set_region_info(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
+                }
+                // Q621: the two terrain methods walk every parameter block and
+                // fire one event per block (11056–11073 and 11074–11091), so
+                // one packet posts one call carrying the converted prefix. A
+                // packet with no block that converts posts nothing, as the
+                // pin's walk fires no event.
+                if let Some(textures) = crate::estate_owner_message::terrain_textures(&message)
+                    && !textures.is_empty()
+                {
+                    self.post_scene(expect.agent_id, SceneCall::SetTerrainTextures(textures));
+                }
+                if let Some(heights) = crate::estate_owner_message::terrain_heights(&message)
+                    && !heights.is_empty()
+                {
+                    self.post_scene(expect.agent_id, SceneCall::SetTerrainHeights(heights));
+                }
             }
         } else if packet.id == UseCircuitCode::ID {
             if let Ok(code) = packet.decode::<UseCircuitCode>()
@@ -5783,7 +5818,9 @@ mod tests {
                 | SceneCall::SitRequest { .. }
                 | SceneCall::AgentSit
                 | SceneCall::ObjectDuplicate { .. }
-                | SceneCall::SetRegionInfo(_) => Ok(SceneReply::Applied),
+                | SceneCall::SetRegionInfo(_)
+                | SceneCall::SetTerrainTextures(_)
+                | SceneCall::SetTerrainHeights(_) => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
