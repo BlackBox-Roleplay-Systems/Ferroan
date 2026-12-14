@@ -1009,7 +1009,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 map.set_estate(access.owner, access.managers.clone(), access.tax_free);
             }
             let staff = simulation.staff_gate();
+            // Two rules, one gate: 1731's `Permissions.IsGod` for the force
+            // owner and 2398's `sp.IsGod` for the mark, which are different
+            // predicates in the pin and disagree for a grid god who has not
+            // turned god mode on (`StaffGate::is_god_mode`). The mark's
+            // pre-check below reads the second one, so what this installs and
+            // what it refuses are the same answer.
+            let god_staff = staff.clone();
             map.set_administrator(Arc::new(move |agent| staff.is_administrator(agent)));
+            map.set_god_mode(Arc::new(move |agent| god_staff.is_god_mode(agent, None)));
         }
         install_region_values(
             frame,
@@ -2010,9 +2018,9 @@ fn queued(posted: Result<(), ferroan_scene::TerrainError>) -> SceneAnswer {
 /// `client.group-updates`.
 const MAX_GOD_MARKS: usize = 8;
 
-/// The region-side half of a god mark's config gate: the administrator rule,
-/// the configuration, the two service endpoints and the cap on what is in
-/// flight. One struct because the login-scene closure captures all of it and
+/// The region-side half of a god mark's config gate: the `IsGod` rule 2398
+/// reads, the configuration, the two service endpoints and the cap on what is
+/// in flight. One struct because the login-scene closure captures all of it and
 /// [`god_mark_post`] takes it as one argument; every field is read together and
 /// none apart, so the split eight parameters would want is not one.
 #[derive(Clone)]
@@ -2045,9 +2053,11 @@ impl Drop for MarkSlot {
 ///
 /// The pin's order is the god test (2398), then the parcel (2405-2415), then
 /// the two service calls (2417, 2422), so a mark the region's rule refuses
-/// spends neither a slot nor an outbound call. The frame reads the same rule
-/// and refuses the same mark at its own gate before the config gate, so posting
-/// straight through leaves what the viewer hears alone.
+/// spends neither a slot nor an outbound call. The rule 2398 reads is
+/// `sp.IsGod`, the `GodController` flag, and not 1731's `Permissions.IsGod`:
+/// [`StaffGate::is_god_mode`] is the predicate, and it is the one the frame's
+/// installed rule carries, so a mark refused here is refused there and the
+/// viewer hears the alert at 2400 and nothing else.
 ///
 /// 2417 and 2422 both short-circuit on `IsNotZero()`, so a region whose two
 /// configured ids are zero — every stock region, whose shipped `[LandManagement]`
@@ -2060,7 +2070,7 @@ fn god_mark_post(
     agent: Uuid,
     local_id: i32,
 ) -> SceneAnswer {
-    if !services.staff.is_administrator(agent) {
+    if !services.staff.is_god_mode(agent, None) {
         return queued(frame.parcel_god_mark(agent, local_id, services.land.clone(), false, false));
     }
     if services.land.god_parcel_owner.is_nil() && services.land.god_parcel_group.is_nil() {
@@ -3658,6 +3668,15 @@ mod tests {
     /// what `StaffGate::is_administrator` — the rule the frame's own map
     /// installs from the same gate — reads.
     fn staff_gate(owner: Uuid, region_owner_is_god: bool) -> StaffGate {
+        staff_gate_with_permissions(
+            owner,
+            &format!("region_owner_is_god={region_owner_is_god}\n"),
+        )
+    }
+
+    /// [`staff_gate`] with a `[Permissions]` body of its own, for the tests
+    /// that need a key the one above does not carry.
+    fn staff_gate_with_permissions(owner: Uuid, permissions: &str) -> StaffGate {
         let server = Config::parse(&format!(
             "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
              [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
@@ -3665,7 +3684,7 @@ mod tests {
              [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
              [Map]\nGenerateMaptiles=false\n\
              [Estates]\nDefaultEstateOwnerUUID={owner}\n\
-             [Permissions]\nregion_owner_is_god={region_owner_is_god}\n"
+             [Permissions]\n{permissions}"
         ))
         .unwrap();
         let regions = Config::parse(
@@ -3684,10 +3703,32 @@ mod tests {
         staff_gate(owner, false)
     }
 
-    /// A gate whose estate owner is a viewer god, for the god mark's own tests:
-    /// that one agent an administrator and nobody else one.
+    /// A gate whose estate owner is both an administrator and a god, for the
+    /// god mark's own tests: that one agent admitted by each of the two rules
+    /// and nobody else by either. `region_owner_is_god`
+    /// (`PermissionsModule.cs` 622) makes the owner an administrator for 1731,
+    /// and `implicit_gods` (`GodController.cs` 116-120) fills the
+    /// constructor's `m_godlevel` from the rights level, so 2398's `sp.IsGod`
+    /// is true for that owner at the implicit level 220 and false for a
+    /// stranger, who has neither the identity nor an account level.
     fn god_gate(agent: Uuid) -> StaffGate {
-        staff_gate(agent, true)
+        staff_gate_with_permissions(
+            agent,
+            "region_owner_is_god=true\nimplicit_gods=true\n",
+        )
+    }
+
+    /// The shipped `[Permissions]` section: `allow_grid_gods` true and both
+    /// god-mode keys false (`fixtures/config/region-shipped/resolved.txt`
+    /// 517-519), with `force_grid_gods_only`, `region_owner_is_god` and
+    /// `region_manager_is_god` absent, which is their false default. On it a
+    /// grid administrator at level 200 is an administrator for 1731 and not a
+    /// god for 2398, which is the disagreement the mark's gate turns on.
+    fn shipped_permissions_gate() -> StaffGate {
+        staff_gate_with_permissions(
+            Uuid::from_u128(0xc0),
+            "allow_grid_gods=true\nautomatic_gods=false\nimplicit_gods=false\n",
+        )
     }
 
     /// The (260) write helper: the gate's silent return, the conversion, and
@@ -10890,10 +10931,13 @@ mod tests {
             )
             .unwrap(),
         );
-        frame
-            .parcels()
-            .unwrap()
-            .set_administrator(Arc::new(move |who| who == agent));
+        // Both rules the two handlers read, installed here because the harness
+        // runs `dispatch_circuits` and not `serve`, which is where the region
+        // installs them from one gate: 1731's for the force owner and 2398's
+        // for the mark, and this test's mark is the mark.
+        let parcels = frame.parcels().unwrap();
+        parcels.set_administrator(Arc::new(move |who| who == agent));
+        parcels.set_god_mode(Arc::new(move |who| who == agent));
         let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
 
         let mut harness =
@@ -11031,10 +11075,9 @@ mod tests {
                 )
                 .unwrap(),
             );
-            frame
-                .parcels()
-                .unwrap()
-                .set_administrator(Arc::new(move |agent| agent == god));
+            let parcels = frame.parcels().unwrap();
+            parcels.set_administrator(Arc::new(move |agent| agent == god));
+            parcels.set_god_mode(Arc::new(move |agent| agent == god));
             let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
             scene_call(
                 &frame,
@@ -11238,6 +11281,67 @@ mod tests {
         );
     }
 
+    /// A grid administrator who has not turned god mode on is refused before
+    /// the lookup (Q706's review FIX). 2398 reads `sp.IsGod`, the
+    /// `GodController` flag, and on the shipped `[Permissions]` section neither
+    /// mode key is on, so the constructor leaves `m_godlevel` at zero
+    /// (`GodController.cs` 116-128); the only thing that moves it is the
+    /// viewer's own toggle — `RequestGodlikePowers` reaches
+    /// `UpdateGodLevels` (161-198) through `RequestGodMode` (213-222) — and
+    /// that packet is not ported. 1731's `Permissions.IsGod` is a different
+    /// rule and still admits this agent, which is the whole of the difference:
+    /// `a_refused_mark_starts_no_resolution` covers a stranger, and this covers
+    /// the agent the administrator rule would let through.
+    ///
+    /// The observable is the slot. The alert and the untouched parcel are the
+    /// frame's, and `the_mark_refuses_a_grid_administrator_who_has_not_toggled`
+    /// in `ferroan-scene` reads them off a viewer's feed; a refused mark posts
+    /// straight through with both existence answers false, so the parcel cannot
+    /// move here whatever the gate answers, and asserting that would prove
+    /// nothing.
+    #[tokio::test]
+    async fn a_grid_administrator_who_has_not_toggled_spends_no_slot() {
+        let groups = GroupsClient::from_config(
+            &ferroan_config::Config::parse("[Modules]\nSetup_GroupsModule=disabled\n").unwrap(),
+        )
+        .unwrap();
+        let staff = shipped_permissions_gate();
+        let agent = Uuid::from_u128(0xc1);
+        staff.note_level(agent, ferroan_region::staff::GOD_USER_LEVEL);
+        assert!(
+            staff.is_administrator(agent),
+            "1731's rule admits a grid god at the level"
+        );
+        assert!(
+            !staff.is_god_mode(agent, None),
+            "2398's does not, and it reads the same cached level"
+        );
+        let services = GodMarkServices {
+            staff,
+            // Both ids configured, so an admitted mark would resolve.
+            land: ferroan_scene::parcels::god::LandManagementConfig {
+                god_parcel_owner: Uuid::from_u128(0xc0),
+                god_parcel_group: Uuid::from_u128(0xd0),
+                ..Default::default()
+            },
+            account_uri: "http://127.0.0.1:9".to_owned(),
+            scope: Uuid::nil(),
+            groups,
+            marks: Arc::new(AtomicUsize::new(0)),
+        };
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let answer = god_mark_post(frame, &services, agent, 1);
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        assert_eq!(
+            services.marks.load(Ordering::Acquire),
+            0,
+            "the mark the gate refuses spends neither a slot nor an outbound call"
+        );
+    }
+
     /// The region's bound readouts are Prometheus counters, read the way
     /// `tests/currency_endpoints.rs` reads its own. The action is a parameter and
     /// not a default, because this bound calls [`ferroan_diag::drop_bound`] and so
@@ -11299,13 +11403,13 @@ mod tests {
             )),
         )
         .unwrap();
-        // The rule 1731 and 2398 both read, installed on the map the frame's
-        // own gate reads rather than folded from a config: this test is about
-        // the post reaching the store, not about the mode.
-        frame
-            .parcels()
-            .unwrap()
-            .set_administrator(Arc::new(move |agent| agent == god));
+        // The two rules the two handlers read — 1731's `Permissions.IsGod` for
+        // the force owner and 2398's `sp.IsGod` for the mark — installed on the
+        // map the frame's own gates read rather than folded from a config: this
+        // test is about the post reaching the store, not about the mode.
+        let parcels = frame.parcels().unwrap();
+        parcels.set_administrator(Arc::new(move |agent| agent == god));
+        parcels.set_god_mode(Arc::new(move |agent| agent == god));
         let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
         let none = std::collections::BTreeSet::new();
         let mut members = std::collections::BTreeSet::new();
