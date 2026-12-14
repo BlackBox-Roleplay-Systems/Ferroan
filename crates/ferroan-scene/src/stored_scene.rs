@@ -1379,16 +1379,31 @@ pub(crate) fn group_bounding_box(root: &ObjectPart, parts: &[ObjectPart]) -> ([f
 }
 
 /// .NET's `Math.Min` for floats, as the pin's two factor folds read it
-/// (Q498): `if (a == b) return a; return (a < b) ? a : b;` — the shape the
-/// pin compiles against, and which `a <= b` carries in one condition here
-/// because both of the pin's first-argument answers are `a` and a float's
-/// `<=` is false against a NaN and true between the two zeros. It is not IEEE `minNum` and not commutative: a NaN
-/// in the second argument answers the NaN, a NaN in the first answers the
-/// other operand, and `+0.0` against `-0.0` answers the first. The folds
-/// below keep the pin's own argument order so a NaN scale folds exactly as
-/// the pin folds it.
+/// (Q498). Probed on .NET 10.0.14 — the runtime the script oracle builds
+/// against — on 14 December 2026, and in agreement with Q345's probe of
+/// the two zeros (`docs/found/Q345.md`) and with `vehicle_math`'s
+/// `dotnet_min_f`: a NaN operand passes through with its payload and its
+/// sign, the first NaN argument answering when both are NaN; a min of two
+/// zeros answers `-0` when either argument carries the negative sign and
+/// `+0` only when both are `+0`; otherwise the smaller. It is not IEEE
+/// `minNum`, which answers the non-NaN operand, and not Rust's `min`,
+/// which drops the NaN and answers `+0` for the zero tie. The folds below
+/// keep the pin's own argument order regardless.
 fn net_min(a: f32, b: f32) -> f32 {
-    if a <= b { a } else { b }
+    if a.is_nan() {
+        return a;
+    }
+    if b.is_nan() {
+        return b;
+    }
+    if a == 0.0 && b == 0.0 {
+        return if a.is_sign_negative() || b.is_sign_negative() {
+            -0.0
+        } else {
+            0.0
+        };
+    }
+    if a < b { a } else { b }
 }
 
 /// `(float)Math.Round(value, 5)` (`LSLSystemAPI.cs` 2090 and 2108 at Pin10,
@@ -1416,9 +1431,10 @@ fn round5(value: f32) -> f32 {
 /// — and the fold rounded to five places. The untouched maximum is the
 /// sentinel: a group whose every axis is zero divides to infinity, which
 /// `Math.Min` never takes below `float.MaxValue`, and the pin answers 1. A
-/// NaN axis divides to NaN, which the pin's first-argument NaN answers the
-/// other operand, so it drops out of its own part's fold exactly as the pin
-/// drops it.
+/// NaN axis divides to NaN, which [`net_min`] passes through, so the
+/// part's fold — and with it the answer — is NaN, exactly as the probe of
+/// the pin's own fold expression answers; the sentinel survives only while
+/// the fold stays at `float.MaxValue`, and NaN never does.
 pub(crate) fn max_scale_factor(parts: &[ObjectPart]) -> f32 {
     let mut max_factor = f32::MAX;
     for part in parts {
@@ -1441,9 +1457,10 @@ pub(crate) fn max_scale_factor(parts: &[ObjectPart]) -> f32 {
 /// axis drops under 0.01 — `axis / 0.01` folded over every part with
 /// [`net_min`], and the fold's reciprocal rounded to five places. The
 /// untouched maximum, and any fold at or below zero — a zero or negative axis
-/// lands there — answer 1, as the pin's guard does; a NaN fold passes the
-/// guard (both of its tests are false) and answers the rounded reciprocal's
-/// NaN, as the pin does.
+/// lands there — answer 1, as the pin's guard does; a NaN axis folds to NaN
+/// through [`net_min`], passes the guard (both of its tests are false) and
+/// answers the rounded reciprocal's NaN, exactly as the probe of the pin's
+/// own fold expression answers.
 pub(crate) fn min_scale_factor(parts: &[ObjectPart]) -> f32 {
     let mut min_factor = f32::MAX;
     for part in parts {
@@ -9966,15 +9983,29 @@ mod scale_factor_tests {
 
     #[test]
     fn net_min_is_the_pins_math_min_not_ieee_min_num() {
-        // The pin's shape: `if (a == b) return a; return (a < b) ? a : b;`.
+        // The probe of 14 December 2026 on .NET 10.0.14 — the runtime the
+        // script oracle builds against — with Q345's zero-sign rule
+        // (docs/found/Q345.md) agreeing: a NaN operand passes through with
+        // its payload and sign, the first NaN argument answering when both
+        // are NaN. IEEE `minNum` answers the non-NaN operand instead.
+        assert!(same(net_min(f32::NAN, 5.0), f32::NAN));
+        assert!(same(net_min(5.0, f32::NAN), f32::NAN));
+        let payload = f32::from_bits(0x7FC00001);
+        assert_eq!(net_min(payload, 5.0).to_bits(), 0x7FC00001);
+        assert_eq!(net_min(5.0, payload).to_bits(), 0x7FC00001);
+        assert_eq!(net_min(payload, f32::NAN).to_bits(), 0x7FC00001);
+        assert_eq!(net_min(f32::NAN, payload).to_bits(), f32::NAN.to_bits());
+        // The two zeros: `-0` when either argument carries the negative
+        // sign, `+0` only when both are `+0`.
+        assert_eq!(net_min(0.0, -0.0).to_bits(), (-0.0f32).to_bits());
+        assert_eq!(net_min(-0.0, 0.0).to_bits(), (-0.0f32).to_bits());
+        assert_eq!(net_min(-0.0, -0.0).to_bits(), (-0.0f32).to_bits());
+        assert_eq!(net_min(0.0, 0.0).to_bits(), 0.0f32.to_bits());
+        // And the ordering the folds rely on.
         assert_eq!(net_min(1.0, 2.0), 1.0);
         assert_eq!(net_min(2.0, 1.0), 1.0);
-        // A NaN in the first argument answers the other operand; in the
-        // second, the NaN. IEEE `minNum` would answer the other in both.
-        assert_eq!(net_min(f32::NAN, 5.0), 5.0);
-        assert!(same(net_min(5.0, f32::NAN), f32::NAN));
-        // +0.0 against -0.0 compares equal, so the first argument answers.
-        assert_eq!(net_min(0.0, -0.0).to_bits(), 0.0f32.to_bits());
+        assert_eq!(net_min(-1.0, -2.0), -2.0);
+        assert!(same(net_min(f32::MAX, f32::INFINITY), f32::MAX));
     }
 
     #[test]
@@ -10009,7 +10040,7 @@ mod scale_factor_tests {
     }
 
     #[test]
-    fn the_max_fold_answers_its_sentinel_and_drops_a_nan_axis() {
+    fn the_max_fold_answers_its_sentinel_and_a_nan_axis_folds_to_nan() {
         // Every axis zero divides to infinity, which the fold never takes
         // below float.MaxValue, and the untouched maximum answers 1 (2090).
         let zero = part([0.0; 3], [0.0; 3]);
@@ -10018,11 +10049,15 @@ mod scale_factor_tests {
         // bound the fold: 64/1 = 64.
         let one_zero = part([0.0, 1.0, 1.0], [0.0; 3]);
         assert!(same(max_scale_factor(&[one_zero]), 64.0));
-        // A NaN axis divides to NaN, and the pin's Math.Min with NaN in the
-        // first argument answers the other operand: the axis drops out of
-        // its own part's fold, exactly as the pin drops it (2085-2088).
+        // A NaN axis divides to NaN, and .NET 10's Math.Min passes the NaN
+        // through, so the fold — and the answer — is NaN in either axis
+        // position, exactly as the probe of the pin's own fold expression
+        // answers (2085-2090); the sentinel test is false against NaN, so
+        // the sentinel does not survive it.
         let nan = part([f32::NAN, 1.0, 1.0], [0.0; 3]);
-        assert!(same(max_scale_factor(&[nan]), 64.0));
+        assert!(same(max_scale_factor(&[nan]), f32::NAN));
+        let nan_second = part([1.0, f32::NAN, 1.0], [0.0; 3]);
+        assert!(same(max_scale_factor(&[nan_second]), f32::NAN));
         // A negative axis folds negatively, and the guard only answers 1 for
         // the untouched maximum: the pin answers the rounded negative.
         let neg = part([-1.0, 1.0, 1.0], [0.0; 3]);
@@ -10061,11 +10096,12 @@ mod scale_factor_tests {
         assert!(same(min_scale_factor(&[one_zero]), 1.0));
         let neg = part([-1.0, 1.0, 1.0], [0.0; 3]);
         assert!(same(min_scale_factor(&[neg]), 1.0));
-        // A NaN axis drops out of its part's fold as in the max fold, and
-        // the guard's two tests are both false against 100: the fold answers
-        // its reciprocal, 0.01.
+        // A NaN axis folds to NaN through net_min, the guard's two tests
+        // are both false against it, and the fold answers the rounded
+        // reciprocal's NaN, exactly as the probe of the pin's own fold
+        // expression answers.
         let nan = part([f32::NAN, 1.0, 1.0], [0.0; 3]);
-        assert!(same(min_scale_factor(&[nan]), 0.01));
+        assert!(same(min_scale_factor(&[nan]), f32::NAN));
     }
 
     #[test]
