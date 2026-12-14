@@ -726,6 +726,19 @@ static class Program
             Post("a boolean password member past the Int16 range", "/", "text/xml",
                 RawCall(FixtureMethod,
                     "<member><name>password</name><value><boolean>32768</boolean></value></member>"));
+            // The comma rule's three faces, measured against the dll and
+            // recorded: a comma inside the integer part is stripped and the
+            // member converts, while a leading comma and a comma after the
+            // decimal point are both refused.
+            Post("a double password member with a thousands separator", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><double>1,000</double></value></member>"));
+            Post("a double password member whose comma leads", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><double>,100</double></value></member>"));
+            Post("a double password member with a comma after the decimal point", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><double>1.000,5</double></value></member>"));
             Post("no content type at all", "/", null, Encoding.UTF8.GetBytes(Call("s3cret-pass")));
             Post("application/xml", "/", "application/xml", Encoding.UTF8.GetBytes(Call("s3cret-pass")));
             Post("text/html", "/", "text/html", Encoding.UTF8.GetBytes(Call("s3cret-pass")));

@@ -931,12 +931,12 @@ impl Value {
                 Err(_) => return Err(format!("'{}' is not a boolean", kind.text())),
             },
             // Overflow saturates to infinity on both sides, which `http.json`
-            // records (`1e999` answers the cast fault, not a 404), and the
-            // pinned reader takes the signed words `NaN` and `Infinity` in
-            // any case while throwing on the abbreviation `inf` a Rust float
-            // reader would take. A thousands-separated text is the one input
-            // the pinned reader takes that this refuses
-            // (docs/found/Q688.md).
+            // records (`1e999` answers the cast fault, not a 404), the pinned
+            // reader takes the signed words `NaN` and `Infinity` in any case
+            // while throwing on the abbreviation `inf` a Rust float reader
+            // would take, and the commas of a grouped integer part are
+            // stripped by [`double_number`], whose three faces `http.json`
+            // records.
             "double" => {
                 let text = kind.text();
                 let value = match text.trim().to_ascii_lowercase().as_str() {
@@ -944,9 +944,7 @@ impl Value {
                     "infinity" | "+infinity" => f64::INFINITY,
                     "-infinity" => f64::NEG_INFINITY,
                     "inf" | "+inf" | "-inf" => return Err(format!("'{}' is not a number", text)),
-                    _ => text
-                        .trim()
-                        .parse::<f64>()
+                    _ => double_number(text.trim())
                         .map_err(|_| format!("'{}' is not a number", text))?,
                 };
                 Self::Double(value)
@@ -1003,6 +1001,34 @@ impl Value {
             other => return Err(format!("the value element is {other}")),
         })
     }
+}
+
+/// One `<double>` member's text, measured against the pinned deserializer in
+/// `Library/xmlrpc.dll`: a comma may sit only inside the integer part, where
+/// every one is stripped — `1,000`, `1,,000`, `12,34,567`, `1,000,` and
+/// `1,000e2` all convert — while a leading comma, a comma after the sign, a
+/// comma beside a space and any comma after the decimal point refuse, and
+/// `http.json` records three of those faces. The integer members take no
+/// comma at all and their parses refuse one.
+fn double_number(trimmed: &str) -> Result<f64, ()> {
+    let (integer, rest) = match trimmed.split_once('.') {
+        Some((head, tail)) => (head, tail),
+        None => (trimmed, ""),
+    };
+    if integer.starts_with(',') {
+        return Err(());
+    }
+    let unsigned = integer.strip_prefix(['+', '-']).unwrap_or(integer);
+    if unsigned.starts_with(',') {
+        return Err(());
+    }
+    if rest.contains(',') {
+        return Err(());
+    }
+    format!("{integer}{rest}")
+        .replace(',', "")
+        .parse::<f64>()
+        .map_err(|_| ())
 }
 
 /// A `methodResponse` carrying one struct.

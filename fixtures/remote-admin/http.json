@@ -780,6 +780,82 @@
       }
     },
     {
+      "label": "a double password member with a thousands separator",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c646f75626c653e312c3030303c2f646f75626c653e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 344,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "error",
+                "value": {
+                  "type": "string",
+                  "text": "Unable to cast object of type \u0027System.Double\u0027 to type \u0027System.String\u0027."
+                }
+              },
+              {
+                "name": "success",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a double password member whose comma leads",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c646f75626c653e2c3130303c2f646f75626c653e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a double password member with a comma after the decimal point",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c646f75626c653e312e3030302c353c2f646f75626c653e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
       "label": "no content type at all",
       "method": "POST",
       "path": "/",
