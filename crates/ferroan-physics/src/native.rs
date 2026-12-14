@@ -17419,6 +17419,116 @@ mod tests {
         });
     }
 
+    /// The fallback the recording never reaches. A backend that refuses the
+    /// provider attach — here the `physics.step-providers` cap full — takes the
+    /// pin's 1740-1745 path: the body-frame vector turned by the part's live
+    /// orientation and applied once per update as an engine force, cut by
+    /// `limit_force`/`limit_torque` (`JoltPrim.cs` 1740-1745). The recording's
+    /// harness backend takes step providers, so none of its six cases fills the
+    /// list and no recorded beat exercises this branch; the pin records no
+    /// capture of it either. This drives the list to the cap on a throwaway
+    /// body, sets a large local force on a part placed apart from it, and checks
+    /// the capped once-per-update impulse reaches that part and ramps it rather
+    /// than slamming it. The engine clamps linear speed to MAX_LINEAR_SPEED, so
+    /// the cut's mark is the displacement over one heartbeat, not the final
+    /// velocity: deleting the whole fallback leaves the part where gravity alone
+    /// puts it (vx ≈ 0, x unmoved), and dropping the cut slams it to the cap on
+    /// the first collision substep so it covers the full cap-distance. Both are
+    /// red here.
+    #[test]
+    fn the_script_force_fallback_applies_when_the_provider_list_is_full() {
+        let _hold = hold_jolt();
+        // Three bodies leave two provider slots.
+        let settings = SceneSettings::new(GRAVITY_Z, 3).expect("the small settings");
+        let cap = settings.box_slots();
+        assert_eq!(cap, 2, "three bodies leave two box slots");
+        run_scene_with(settings, move |scene| {
+            // A throwaway body whose providers fill the list to the cap.
+            let fill_index = scene.add_scenario_box(
+                [0.5; 3],
+                [120.0, 128.0, 29.5],
+                [0.0, 0.0, 0.0, 1.0],
+                true,
+                1.0,
+                [0.0; 3],
+                [0.0; 3],
+                false,
+            )?;
+            let fill_body = scene.more_body_id(fill_index).ok_or(NativeError::Body)?;
+            let calls = Arc::new(AtomicU64::new(0));
+            for _ in 0..cap {
+                scene.attach_step_force_provider(
+                    fill_body,
+                    Box::new(BoostProvider {
+                        calls: calls.clone(),
+                        delta: 0.05,
+                    }),
+                )?;
+            }
+            assert_eq!(
+                provider_count(scene),
+                cap as usize,
+                "the provider list is full before the walk runs"
+            );
+            // The script-forced part, placed apart from the fill body.
+            let prim = ScenePrim {
+                local: 5150,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.25; 3],
+                }),
+                position: [128.0, 128.0, 45.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 5150,
+                friction: 0.6,
+                restitution: 0.0,
+            };
+            assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&prim)), 1);
+            // A large local force: the walk's attach is refused (the list is
+            // full), so the once-per-update fallback runs instead. `advance`
+            // drives one heartbeat — the walk arms and applies, then the
+            // backend step integrates the force, as `JoltScene.Simulate` does.
+            assert!(scene.set_script_force(5150, [1.0e6, 0.0, 0.0], true));
+            scene.advance(1, (1.0 / HEARTBEAT_HZ) as f32, 6)?;
+            let prims = scene.read_prims()?;
+            let (_, state, _) = prims
+                .iter()
+                .find(|(local, _, _)| *local == 5150)
+                .expect("the script-forced part reads");
+            let vx = state.velocity[0];
+            let px = state.position[0];
+            let dt = (1.0 / HEARTBEAT_HZ) as f32;
+            // The engine clamps a body's linear speed to MAX_LINEAR_SPEED, so
+            // the cut does not show in the final velocity — capped and uncapped
+            // both read 500 — it shows in how the part got there. The fallback
+            // sizes the force for a one-step ramp to the cap, so over one
+            // heartbeat the part accelerates from rest and covers well under the
+            // distance a body already at the cap would. A dropped cut slams the
+            // part to the cap on the first collision substep and it covers the
+            // full cap-distance (MAX_LINEAR_SPEED * dt); the ramp clears that by
+            // a wide margin. Gravity is along z and leaves x at zero when the
+            // fallback is gone, so the displacement also proves the dispatch.
+            assert!(
+                vx > MAX_LINEAR_SPEED * 0.5,
+                "the fallback dispatched no substantial force: vx={vx}"
+            );
+            assert!(
+                px - 128.0 < MAX_LINEAR_SPEED * dt * 0.75,
+                "the fallback slammed the part to the cap instead of ramping it: px={px}"
+            );
+            Ok(())
+        });
+    }
+
     /// The refusal guards the recording never exercises: the push-box cases
     /// only ever send a finite force or impulse to a held dynamic body, so
     /// nothing else pinned the contract the wiring row will rely on. A
