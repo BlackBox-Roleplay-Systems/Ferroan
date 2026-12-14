@@ -36,15 +36,17 @@ Like the npc oracle, this project has **no pin `ProjectReference`**: the pin's
 depth-1 checkout would fail. `AttachmentsOracle.csproj` compiles one pin file
 as a single one — `Source/OpenSim.Framework.Console/ConsoleDisplayList.cs`,
 the table layout the report rows are printed by — and embeds the pin's shipped
-`RegionServerDefaults.ini` and `config-include/Standalone.ini` as resources, so
-the shipped `[Attachments]` block and the shipped `[Modules]
-InventoryAccessModule` key run from the pin's own bytes and not from a
+`RegionServerDefaults.ini`, `config-include/Standalone.ini` and
+`Avatar/Attachments/AttachmentsModule.cs` as resources, so the shipped
+`[Attachments]` block, the shipped `[Modules] InventoryAccessModule` key and
+the gate's warning line run from the pin's own bytes and not from a
 transcription. The `RequireFerroanRef` target fails the build when the root
 lacks `AttachmentsModule.cs`, and `xtask` still checks that the root's
 `OpenSim-Tranquillity` HEAD equals the `REFERENCES.md` pin and is clean before
 it runs, and the program takes the 40-hex revision as an argument and rejects
-anything else. The console list and the two inis stay under their original
-licence in the reference tree; only their bytes enter this assembly.
+anything else. The console list, the two inis and the module source stay under
+their original licence in the reference tree; only their bytes enter this
+assembly.
 
 ## What runs the pin and what is transcribed
 
@@ -53,12 +55,15 @@ section the way `AttachmentsModule.Initialise` (64–76) reads it:
 `Configs["Attachments"]`, then `GetBoolean("Enabled", true)` and
 `GetBoolean("WearReplacesAll", true)` when the section exists, and the else
 branch's `Enabled = true` (74) when it does not. Nothing here is transcribed —
-the reads, the exceptions and their messages are the pinned ones. The round
-additionally records the gate's two inputs from the pin's shipped files
-(`Standalone.ini` 22's quoted `BasicInventoryAccessModule` and the master's
-absent key, `BasicInventoryAccessModule.Initialise` 76–91 comparing the value
-to the module's name) and the gate's warning text, which `RegionLoaded` (119)
-logs when the scene holds no inventory-access module — typo included.
+the reads, the exceptions and their messages are the pinned ones, and the
+gate's warning line is the `LogWarning` literal the embedded
+`AttachmentsModule.cs` holds at 119, read out of the pin's source and not
+typed into the program. The round additionally records the gate's two inputs
+from the pin's shipped files (`Standalone.ini` 22's quoted
+`BasicInventoryAccessModule` and the master's absent key,
+`BasicInventoryAccessModule.Initialise` 76–91 comparing the value to the
+module's name) and the gate's warning text, which `RegionLoaded` (119) logs
+when the scene holds no inventory-access module — typo included.
 
 The **report round** runs the pinned `AttachmentPoint` enum — the enum lives in
 the OpenMetaverse package, not the pin tree, and the fixture's overflow rows

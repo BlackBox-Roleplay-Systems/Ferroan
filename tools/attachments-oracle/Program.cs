@@ -260,9 +260,15 @@ static class AttachmentsOracle
         AppendInventoryAccess(text, "shipped-standalone", ReadModulesKey(standalone));
         AppendInventoryAccess(text, "shipped-master", ReadModulesKey(shipped));
 
-        // The gate's own text, verbatim from `RegionLoaded` (119) — the typo
-        // "unvailable" is the pin's and is reproduced, not corrected.
-        text.Append("gate-warning [ATTACHMENTS MODULE]: InventoryService unvailable!. Module disabled\n");
+        // The gate's own text, read out of the pin's source and not typed
+        // here: the `LogWarning` literal in `RegionLoaded`'s gate (119). The
+        // typo "unvailable" is the pin's; a move that edits, moves or
+        // multiplies the literal fails this run instead of recording a stale
+        // string.
+        string gateSource = ShippedResource("AttachmentsModule.cs");
+        if (gateSource == null)
+            throw new InvalidOperationException("the pin's AttachmentsModule.cs is not embedded");
+        text.Append("gate-warning ").Append(GateWarningLiteral(gateSource)).Append('\n');
         return text.ToString();
     }
 
@@ -271,6 +277,36 @@ static class AttachmentsOracle
         IConfigSource source = new IniConfigSource(new StringReader(ini));
         IConfig modules = source.Configs["Modules"];
         return modules == null ? "" : modules.GetString("InventoryAccessModule", string.Empty);
+    }
+
+    /// The `LogWarning` literal inside `RegionLoaded`'s body — the gate's
+    /// text at 119. The window runs from the signature to the next member
+    /// of the class; zero or several `LogWarning` calls inside it throw
+    /// instead of guessing, and the literal must close at a `)` so an
+    /// escaped quote cannot slip through unexamined.
+    static string GateWarningLiteral(string source)
+    {
+        const string signature = "public void RegionLoaded(Scene scene)";
+        int start = source.IndexOf(signature, StringComparison.Ordinal);
+        if (start < 0)
+            throw new InvalidOperationException("the pin's RegionLoaded is not at its cited signature");
+        int window = source.Length;
+        foreach (string member in new[] { "\n    public ", "\n    private ", "\n    internal ", "\n    protected " })
+        {
+            int at = source.IndexOf(member, start + signature.Length, StringComparison.Ordinal);
+            if (at >= 0 && at < window)
+                window = at;
+        }
+        string body = source.Substring(start, window - start);
+        const string call = "LogWarning(\"";
+        int first = body.IndexOf(call, StringComparison.Ordinal);
+        if (first < 0 || body.IndexOf(call, first + call.Length, StringComparison.Ordinal) >= 0)
+            throw new InvalidOperationException("RegionLoaded's body does not hold exactly one LogWarning");
+        int open = first + call.Length;
+        int close = body.IndexOf('"', open);
+        if (close < 0 || close + 1 >= body.Length || body[close + 1] != ')')
+            throw new InvalidOperationException("the gate's LogWarning literal is not a plain quoted text");
+        return body.Substring(open, close - open);
     }
 
     static void AppendInventoryAccess(StringBuilder text, string variant, string value)

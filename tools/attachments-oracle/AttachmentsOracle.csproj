@@ -50,6 +50,13 @@
     <EmbeddedResource Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/config-include/Standalone.ini">
       <Link>Standalone.ini</Link>
     </EmbeddedResource>
+    <!-- The pin's module source, embedded so the gate's warning line is the
+         `LogWarning` literal its RegionLoaded (119) logs, read out of the
+         pin's own bytes and not typed into the program. It stays in the
+         reference tree; only its bytes enter this assembly. -->
+    <EmbeddedResource Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs">
+      <Link>AttachmentsModule.cs</Link>
+    </EmbeddedResource>
   </ItemGroup>
 
   <ItemGroup>
