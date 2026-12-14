@@ -1464,8 +1464,8 @@ mod tests {
     /// adds gets a kill of its own here — a check deleted from
     /// `post_object` answers a different text or nothing at all. The record
     /// count and the record texts report under `script.object-post-detect`;
-    /// the two caller faults — a land event whose ground position is not
-    /// finite and a `grab_update` on any event but `touch` — carry no
+    /// the two caller faults — a post whose ground position is not finite
+    /// and a `grab_update` on any event but `touch` — carry no
     /// readout, the shape the `remote_data` kind check takes. The caps' own
     /// edges prove the bounds are not off by one: a post at a cap passes
     /// the bounds and is refused only by the unheld item, so an off-by-one
@@ -1583,28 +1583,32 @@ mod tests {
             ),
             "a record at the text caps was refused on a bound instead of the held check: {error}"
         );
-        // The land event's ground position must be finite: the head's
-        // floats cross the boundary into the engine's vector push.
-        for pos in [[f32::NAN, 0.0, 0.0], [0.0, f32::INFINITY, 0.0]] {
-            let error = thread
-                .post_object(
-                    item(27208),
-                    ObjectPost {
-                        event: ObjectEvent::LandCollision,
-                        grab_update: false,
-                        pos,
-                        detect: DetectVars::empty(),
-                    },
-                )
-                .unwrap_err();
-            assert!(
-                matches!(
-                    &error,
-                    ScheduleError::Engine(text)
-                        if text.contains("the land event's ground position is not finite")
-                ),
-                "a non-finite ground position was not refused: {error}"
-            );
+        // Every post's ground position must be finite: the head carries
+        // the post's vector for all nine kinds and the floats cross the
+        // boundary into the engine's vector push, so a count kind with a
+        // non-finite position is refused too.
+        for event in [ObjectEvent::LandCollision, ObjectEvent::Collision] {
+            for pos in [[f32::NAN, 0.0, 0.0], [0.0, f32::INFINITY, 0.0]] {
+                let error = thread
+                    .post_object(
+                        item(27208),
+                        ObjectPost {
+                            event,
+                            grab_update: false,
+                            pos,
+                            detect: DetectVars::empty(),
+                        },
+                    )
+                    .unwrap_err();
+                assert!(
+                    matches!(
+                        &error,
+                        ScheduleError::Engine(text)
+                            if text.contains("the post's ground position is not finite")
+                    ),
+                    "a non-finite ground position was not refused: {error}"
+                );
+            }
         }
         // A `grab_update` is a touch event's flag.
         let error = thread

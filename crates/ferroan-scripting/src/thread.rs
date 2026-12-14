@@ -4133,13 +4133,16 @@ impl ScriptThread {
     /// record's key, owner and group at [`POST_DETECT_KEY_BYTES`] and its
     /// name at [`POST_DETECT_NAME_BYTES`], refused before the command
     /// queues and reported under `script.object-post-detect`; the readout's
-    /// observed value is the quantity that would have been copied. A land
-    /// event's ground position must be finite — the head's floats cross the
-    /// boundary into the engine's vector push — and a `grab_update` flag on
-    /// any event but `touch` is a caller fault; both refusals carry no
-    /// readout, the shape the `remote_data` kind check takes. An item the
-    /// thread does not hold is refused: the caller is the region's own
-    /// wiring, unlike the pump's posts the pin drops silently.
+    /// observed value is the quantity that tripped the bound: the record
+    /// count, or the length of the first field past its cap, walked in key,
+    /// owner, group and name order. Every post's ground position must be
+    /// finite — the head carries the post's vector for all nine kinds, and
+    /// the floats cross the boundary into the engine's vector push — and a
+    /// `grab_update` flag on any event but `touch` is a caller fault; both
+    /// refusals carry no readout, the shape the `remote_data` kind check
+    /// takes. An item the thread does not hold is refused: the caller is
+    /// the region's own wiring, unlike the pump's posts the pin drops
+    /// silently.
     pub fn post_object(&self, item: Uuid, post: ObjectPost) -> Result<(), ScheduleError> {
         let records = post.detect.len();
         if records > POST_DETECT_RECORDS {
@@ -4180,9 +4183,9 @@ impl ScriptThread {
                 }
             }
         }
-        if post.event.is_land() && !post.pos.iter().all(|component| component.is_finite()) {
+        if !post.pos.iter().all(|component| component.is_finite()) {
             return Err(ScheduleError::Engine(
-                "the land event's ground position is not finite".to_owned(),
+                "the post's ground position is not finite".to_owned(),
             ));
         }
         if post.grab_update && post.event != ObjectEvent::Touch {
