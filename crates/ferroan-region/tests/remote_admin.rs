@@ -77,9 +77,12 @@ async fn listener(admin: RemoteAdmin) -> String {
 /// Every auth case, byte for byte, through a real listener.
 ///
 /// A case whose body did not run has a complete pin reply, so the bytes must
-/// match. A case whose body did ran carries the member the fixture's body added,
-/// because no method body is ported here; what both must agree on is that no
-/// check threw, which is the absence of `accepted`.
+/// match. A case whose body did run carries the member the fixture's own
+/// handler added, because no method body is ported here, so its bytes are not
+/// the pin's and are not compared; what the recording settles for those cases
+/// is the member set the pin's passing checks leave — the fixture handler's
+/// member alone, with no `accepted` and nothing else — and the test reads that
+/// set out of `reply_members` rather than restating it.
 #[tokio::test]
 async fn the_pins_failure_is_the_answer() {
     let recorded = fixture("auth.json");
@@ -121,18 +124,32 @@ async fn the_pins_failure_is_the_answer() {
         );
         let bytes = response.bytes().await.expect("the reply body").to_vec();
         if case["body_ran"].as_bool().expect("a flag") {
+            // The pin's passing reply, read from the recording: the fixture's
+            // handler adds `body_ran` and nothing else, because neither check
+            // writes a member on the pass — `accepted` appears only where a
+            // check threw. Ferroan cannot reproduce the handler's member (no
+            // method body is ported), so the bytes are not compared; the
+            // shared invariant is the absence of `accepted`, and this reads
+            // the pin's side of it from the capture instead of restating it.
+            let expected: serde_json::Value = serde_json::json!([
+                { "name": "body_ran", "type": "Boolean", "value": 1 }
+            ]);
+            assert_eq!(
+                case["reply_members"], expected,
+                "{label}: the pin's passing reply is the fixture handler's member alone, so no check wrote one"
+            );
+            let got = members(&bytes);
             assert!(
-                !members(&bytes).iter().any(|(name, _)| name == "accepted"),
-                "{label}: no check threw, so `accepted` is absent: {:?}",
-                members(&bytes)
+                !got.iter().any(|(name, _)| name == "accepted"),
+                "{label}: no check threw, so `accepted` is absent: {got:?}"
             );
             assert_eq!(
-                members(&bytes),
+                got,
                 vec![
                     ("error".to_owned(), "string".to_owned()),
                     ("success".to_owned(), "boolean".to_owned()),
                 ],
-                "{label}: the throw shape the pin's catch at 232-239 writes"
+                "{label}: the body this build does not have, in the shape the pin's catch at 232-239 writes"
             );
         } else {
             assert_eq!(
