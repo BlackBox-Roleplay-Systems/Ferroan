@@ -678,10 +678,18 @@ static class CollisionOracle
         // unprotected presence deletes it. IsDeleted is the only observable that
         // separates the two orders here, because the plane is written at
         // 5726-5733 before the branch either way.
+        // The guard reads the case's description, not the live presence. Asking
+        // the presence whether it is protected asks the wiring to grade its own
+        // answer: a property that went missing takes no assignment, reads false,
+        // lets the walk run, and a guard built on that same property then asks
+        // for exactly the deletion that just happened, so the case stays green
+        // while testing nothing. The description cannot agree with a silent
+        // failure, which is what makes it a guard rather than an echo.
         bool anyUnprotected = false;
-        foreach (ScenePresence presence in presences.Values)
+        foreach (KeyValuePair<uint, ScenePresence> presence in presences)
         {
-            if (!presence.Invulnerable && !presence.IsViewerUIGod)
+            Actor actor = described[presence.Key];
+            if (!actor.Invulnerable && !actor.ViewerGod)
                 anyUnprotected = true;
         }
         foreach (KeyValuePair<uint, SceneObjectGroup> kv in groups)
@@ -1000,20 +1008,28 @@ static class CollisionOracle
         Set(presence, "m_lastColliders", new List<uint>());
         // UpdateSoftLink(coldata, RideOnClock()) evaluates its argument before
         // the call, and the property's initializer did not run (5564).
-        typeof(ScenePresence).GetProperty("RideOnClock")?.SetValue(presence, (Func<double>)(() => 0.0));
+        SetProperty(presence, "RideOnClock", (Func<double>)(() => 0.0));
         // The field initializer at 311 did not run either, so an uninitialized
         // presence would read (0,0,0,0) rather than unit W before the first call.
         Set(presence, "CollisionPlane", OpenMetaverse.Vector4.UnitW);
         // The early return at 5697-5702. m_inTransit defaults to false and the
         // property's setter would touch the agent-control flags, so the field is
         // set and the setter is not called.
-        typeof(ScenePresence).GetProperty("IsChildAgent")?.SetValue(presence, false);
+        SetProperty(presence, "IsChildAgent", false);
         Set(presence, "m_inTransit", false);
         // The protected-avatar branch (5738-5739). m_invulnerable's initializer
         // is true (598) and did not run, so the case says which it wants; its
         // setter would heal the presence, which the damage walk then reads.
         Set(presence, "m_invulnerable", actor.Invulnerable);
-        typeof(ScenePresence).GetProperty("IsViewerUIGod")?.SetValue(presence, actor.ViewerGod);
+        SetProperty(presence, "IsViewerUIGod", actor.ViewerGod);
+        // Read the branch back off the presence and compare it with what the case
+        // asked for. IsViewerUIGod is a plain settable property (125), so this is
+        // the one member of the branch whose absence would not throw anywhere
+        // else: unset, it reads false, the pin falls through to the damage walk,
+        // and avatar-viewer-god records the same frame as avatar-unprotected.
+        if (presence.IsViewerUIGod != actor.ViewerGod)
+            throw new InvalidOperationException(
+                $"IsViewerUIGod reads {presence.IsViewerUIGod} after being set to {actor.ViewerGod}");
         // ApplyDamage reads Health (5823) and writes it (5829). Its initializer
         // did not run, so a bare presence would start at 0 and the first entry
         // would kill it and reach ControllingClient, which this case does not
@@ -1156,6 +1172,19 @@ static class CollisionOracle
             return;
         }
         throw new InvalidOperationException(name + " is missing");
+    }
+
+    // Q152: the property form of Set, and deliberately not a `?.` chain. Every
+    // other member this oracle reaches for throws when it is gone; a null-
+    // conditional assignment swallows the miss and the case runs on without the
+    // thing it was meant to set, which is a green recording of the wrong case.
+    static void SetProperty(object target, string name, object value)
+    {
+        PropertyInfo property = target.GetType().GetProperty(
+            name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        if (property == null)
+            throw new InvalidOperationException(name + " is missing");
+        property.SetValue(target, value);
     }
 
     static string FloatBits(float value)
