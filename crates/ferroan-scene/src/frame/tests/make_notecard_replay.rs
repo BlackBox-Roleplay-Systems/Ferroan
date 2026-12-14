@@ -1202,7 +1202,7 @@ fn the_list_section_matches_the_phlox_recording() {
 /// a key. The integers spell in decimal (`iconst` boxes an `int`, so
 /// `GetLSLStringItem`'s else branch writes `ToString()`), the float at six
 /// fixed decimals, the tuples with their spaces and six decimals
-/// (`Encoding.cs` 127-134's `Fixed`), the key as its text — and the whole
+/// (`Encoding.cs` 128-133's `Fixed`), the key as its text — and the whole
 /// document's digest is the pin's, so an element spelled any other way fails.
 #[test]
 fn the_mixed_section_matches_the_phlox_recording() {

@@ -24,7 +24,7 @@
 // - mixed: the parity case's list — a string, two integers, a float, a vector,
 //   a rotation and a key — whose elements spell the way the pin's
 //   `GetLSLStringItem` spells them (LSLList.cs 437-464): the float at six
-//   fixed decimals with Halcyon's no-sign-on-zero rule (Encoding.cs 127-134),
+//   fixed decimals with Halcyon's no-sign-on-zero rule (Encoding.cs 128-133),
 //   the tuples likewise, the integers in decimal, the key as its text. An
 //   implementation that spelled a float in Rust's shortest form, or joined the
 //   tuple with a comma and no space, fails here.
