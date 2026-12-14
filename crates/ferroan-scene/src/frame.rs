@@ -11362,18 +11362,20 @@ impl Scene {
         let Some(parcel) = map.at_metres_clipped(x as f32, y as f32) else {
             return;
         };
-        // The text bound's decision runs before the copies (the self-review's
-        // check-2 finding): the charge is the parcel's own Name and
-        // Description lengths, and a refused insert builds no snapshot and
-        // no clone for the entry — the refusal's cache side allocates
-        // nothing. The pin's cache holds a reference to the live `LandData`
-        // and never gates the reply; Ferroan's refusal stands in for a cache
-        // that would retain the text, and the reply still goes out, off one
-        // snapshot read directly from the parcel through the unchanged send
-        // path — whose own land copy is the only clone the refusal makes.
+        // Both bounds' decision runs before the copies (the self-review's
+        // check-2 findings): the charge is the parcel's own Name and
+        // Description lengths, `refusal` answers in the insert's own order —
+        // the entry cap first for a new key at the cap, then the text bound
+        // — and a refused insert builds no snapshot and no clone for the
+        // entry under either bound. The pin's cache holds a reference to the
+        // live `LandData` and never gates the reply; Ferroan's refusal stands
+        // in for a cache that would retain the text, and the reply still goes
+        // out, off one snapshot read directly from the parcel through the
+        // unchanged send path — whose own land copy is the only clone the
+        // refusal makes.
         let charge = crate::parcels::info::parcel_text_charge(parcel);
-        if self.parcel_info.would_refuse_text_cap(&parcel_id, charge) {
-            self.parcel_info.note_text_refusal(&parcel_id, charge);
+        if let Some(refusal) = self.parcel_info.refusal(&parcel_id, charge) {
+            refusal.report();
             // 2348-2350 on the miss, off the parcel itself: the dwell module
             // truncates in place and the store takes the truncated value;
             // the edited clone is made only when the truncation differs.
@@ -35305,6 +35307,68 @@ mod tests {
             crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
             before + 2,
             "each refusal reports once"
+        );
+    }
+
+    /// The entry cap's handler half (the self-review's check-2 finding at
+    /// the entry cap): a cache filled to the cap with the null entries the
+    /// failed-parse and foreign-handle paths cache, and a request for a
+    /// load-path parcel whose text alone passes the bound — refused under
+    /// either bound, and the insert's order makes it the entry cap's. The
+    /// refusal answers the miss's full contract off the parcel itself, the
+    /// readout rides the entry cap's id with the text id untouched, and
+    /// nothing is stored: the decision runs before the copies, so the
+    /// refused insert's cache side allocates nothing (the temporary VmHWM
+    /// probe recorded in docs/found/Q701b.md measures the transient either
+    /// way).
+    #[test]
+    fn the_entry_cap_refusal_answers_under_its_own_id() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |parcel| {
+            parcel.description = "d".repeat(
+                usize::try_from(crate::parcels::info::PARCEL_INFO_CACHE_TEXT_CAP)
+                    .expect("the bound fits a usize"),
+            );
+        });
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let t0 = Instant::now();
+        for i in 0..crate::parcels::info::PARCEL_INFO_CACHE_CAP {
+            scene
+                .parcel_info
+                .insert(Uuid::from_u128(700_000 + i as u128), None, t0);
+        }
+        let requested = info_request(&scene, 100, 100);
+        let _limits = crate::parcels::limits_lock();
+        let entry_before = crate::parcels::limit_hits("region.parcel-info-cache", "refuse");
+        let text_before = crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse");
+        scene.apply_parcel_info_request(agent, requested, t0);
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1, "the refusal still answers");
+        assert_eq!(
+            replies[0].data.parcel_id, requested,
+            "the requested id echoes"
+        );
+        assert_eq!(
+            replies[0].data.desc.len(),
+            255,
+            "the cut description field, 254 text bytes and the NUL"
+        );
+        assert_eq!(
+            scene.parcel_info.len(),
+            crate::parcels::info::PARCEL_INFO_CACHE_CAP,
+            "the refusal stores nothing"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-cache", "refuse"),
+            entry_before + 1,
+            "the refusal reports under the entry cap's id"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
+            text_before,
+            "and not under the text id"
         );
     }
 

@@ -307,9 +307,8 @@ fn text_charge(data: Option<&ParcelInfoData>) -> u64 {
 
 /// The same charge computed off a stored parcel's own Name and Description.
 /// The handler's charge-before-copy decision asks it before any snapshot
-/// exists: [`ParcelInfoCache::would_refuse_text_cap`] and
-/// [`ParcelInfoCache::note_text_refusal`] run on the parcel the lookup
-/// found, so a refused insert's cache side allocates nothing.
+/// exists: [`ParcelInfoCache::refusal`] runs on the parcel the lookup found,
+/// so a refused insert's cache side allocates nothing.
 pub fn parcel_text_charge(parcel: &Parcel) -> u64 {
     text_charge_of(&parcel.name, &parcel.description)
 }
@@ -318,6 +317,45 @@ fn text_charge_of(name: &str, description: &str) -> u64 {
     u64::try_from(name.len())
         .unwrap_or(u64::MAX)
         .saturating_add(u64::try_from(description.len()).unwrap_or(u64::MAX))
+}
+
+/// Which bound an insert would hit, decided in [`ParcelInfoCache::insert`]'s
+/// own order: the entry cap for a new key at the cap, then the text bound's
+/// retained total. One source for the decision — the insert, the handler's
+/// pre-copy query and the refusal's readout all run through it, so the three
+/// can never disagree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParcelInfoRefusal {
+    /// The entry cap: `want` is the entry count the refused insert would
+    /// have made.
+    EntryCap { want: u64 },
+    /// The text bound: `total` is the retained bytes the refused insert
+    /// would have carried.
+    TextCap { total: u64 },
+}
+
+impl ParcelInfoRefusal {
+    /// The refusal's readout: the same [`ferroan_diag::refuse`] call
+    /// [`ParcelInfoCache::insert`] makes, under the bound's own id and the
+    /// value [`ParcelInfoCache::refusal`] decided on.
+    pub fn report(&self) {
+        match self {
+            ParcelInfoRefusal::EntryCap { want } => ferroan_diag::refuse(
+                REGION_PARCEL_INFO_CACHE,
+                Kind::Hard,
+                PARCEL_INFO_CACHE_CAP as u64,
+                *want,
+                "parcel-info",
+            ),
+            ParcelInfoRefusal::TextCap { total } => ferroan_diag::refuse(
+                REGION_PARCEL_INFO_TEXT_BYTES,
+                Kind::Hard,
+                PARCEL_INFO_CACHE_TEXT_CAP,
+                *total,
+                "parcel-info",
+            ),
+        }
+    }
 }
 
 /// The `ParcelInfoRequest` reply cache, `m_parcelInfoCache`
@@ -364,27 +402,11 @@ impl ParcelInfoCache {
     /// empty).
     pub fn insert(&mut self, id: Uuid, data: Option<ParcelInfoData>, now: Instant) {
         let charge = text_charge(data.as_ref());
-        if !self.entries.contains_key(&id) && self.entries.len() >= PARCEL_INFO_CACHE_CAP {
-            ferroan_diag::refuse(
-                REGION_PARCEL_INFO_CACHE,
-                Kind::Hard,
-                PARCEL_INFO_CACHE_CAP as u64,
-                (self.entries.len() + 1) as u64,
-                "parcel-info",
-            );
+        if let Some(refusal) = self.refusal(&id, charge) {
+            refusal.report();
             return;
         }
         let total = self.total_if_inserted(&id, charge);
-        if total > PARCEL_INFO_CACHE_TEXT_CAP {
-            ferroan_diag::refuse(
-                REGION_PARCEL_INFO_TEXT_BYTES,
-                Kind::Hard,
-                PARCEL_INFO_CACHE_TEXT_CAP,
-                total,
-                "parcel-info",
-            );
-            return;
-        }
         self.text_bytes = total;
         self.entries.insert(
             id,
@@ -400,10 +422,9 @@ impl ParcelInfoCache {
 
     /// The retained-text total the cache would hold after an insert of
     /// `charge` bytes under `id`: the stored key's own charge replaced, an
-    /// absent key's added. One source for the commit inside [`insert`], the
-    /// handler's pre-refusal query ([`would_refuse_text_cap`]) and the
-    /// refusal's readout ([`note_text_refusal`]), so the query and the
-    /// insert can never disagree.
+    /// absent key's added. One source for the commit inside [`insert`] and
+    /// the text branch of [`refusal`], so the decision and the commit can
+    /// never disagree.
     fn total_if_inserted(&self, id: &Uuid, charge: u64) -> u64 {
         match self.entries.get(id) {
             Some(old) => self
@@ -414,33 +435,23 @@ impl ParcelInfoCache {
         }
     }
 
-    /// Whether an insert of `charge` bytes under `id` the text bound would
-    /// refuse — the handler asks before it copies, so a refused insert's
-    /// cache side builds no snapshot and no clone. The entry cap is
-    /// deliberately not part of the answer: a new key at the entry cap is
-    /// refused inside [`insert`] after its copies, under the entry cap's
-    /// own readout, and here the query answers `false` so that ordering
-    /// stays the insert's.
-    pub fn would_refuse_text_cap(&self, id: &Uuid, charge: u64) -> bool {
+    /// The bound an insert of `charge` bytes under `id` would hit, or `None`
+    /// when the insert would land: the entry cap first — a new key at the
+    /// cap, which [`insert`] refuses before it looks at any text — then the
+    /// text bound's total. The handler asks before it copies, so a refused
+    /// insert's cache side builds no snapshot and no clone under either
+    /// bound, and [`ParcelInfoRefusal::report`] rides the bound's own id.
+    pub fn refusal(&self, id: &Uuid, charge: u64) -> Option<ParcelInfoRefusal> {
         if !self.entries.contains_key(id) && self.entries.len() >= PARCEL_INFO_CACHE_CAP {
-            return false;
+            return Some(ParcelInfoRefusal::EntryCap {
+                want: (self.entries.len() + 1) as u64,
+            });
         }
-        self.total_if_inserted(id, charge) > PARCEL_INFO_CACHE_TEXT_CAP
-    }
-
-    /// The refused insert's readout recorded without a value: the cache
-    /// holds nothing — not even the old entry an overwrite would have
-    /// replaced — and the handler's reply still goes out. The same
-    /// [`ferroan_diag::refuse`] call [`insert`] makes on the same total.
-    pub fn note_text_refusal(&mut self, id: &Uuid, charge: u64) {
         let total = self.total_if_inserted(id, charge);
-        ferroan_diag::refuse(
-            REGION_PARCEL_INFO_TEXT_BYTES,
-            Kind::Hard,
-            PARCEL_INFO_CACHE_TEXT_CAP,
-            total,
-            "parcel-info",
-        );
+        if total > PARCEL_INFO_CACHE_TEXT_CAP {
+            return Some(ParcelInfoRefusal::TextCap { total });
+        }
+        None
     }
 
     /// The dwell write-back the pin's in-place `data.LandData.Dwell = ...`
@@ -1148,12 +1159,13 @@ mod tests {
     }
 
     /// The handler's pre-refusal query is the insert's own decision, asked
-    /// before the copies: on both branches of the bound the query answers
-    /// what the insert would do — including an overwrite whose total lands
-    /// exactly on the cap, which the bound admits (it refuses past it, not
-    /// at it) — and the entry cap stays the insert's alone, under its own
-    /// readout. (The self-review's check-2 finding: the refused insert's
-    /// cache side must allocate nothing, which only holds if the query
+    /// before the copies: on both bounds the query answers what the insert
+    /// would do — including an overwrite whose total lands exactly on the
+    /// cap, which the bound admits (it refuses past it, not at it), and the
+    /// entry cap's turn first for a new key at the cap, under its own
+    /// readout, with an overwrite at the cap left to the text decision. (The
+    /// self-review's check-2 findings: the refused insert's cache side must
+    /// allocate nothing under either bound, which only holds if the query
     /// never misanswers.)
     #[test]
     fn the_text_cap_query_agrees_with_the_insert() {
@@ -1167,12 +1179,12 @@ mod tests {
 
         // An absent key under the cap: the query admits it and the insert
         // caches it.
-        assert!(!cache.would_refuse_text_cap(&key(0), charge));
+        assert!(cache.refusal(&key(0), charge).is_none());
         cache.insert(key(0), Some(data_with(11, 2_048)), t0);
         assert_eq!(cache.len(), 1);
         for i in 1..admitted {
             assert!(
-                !cache.would_refuse_text_cap(&key(i), charge),
+                cache.refusal(&key(i), charge).is_none(),
                 "the query admits {i} under the bound"
             );
             cache.insert(key(i), Some(data_with(11, 2_048)), t0);
@@ -1180,13 +1192,22 @@ mod tests {
         assert_eq!(cache.len(), admitted);
         assert_eq!(cache.text_bytes(), (admitted as u64) * charge);
 
-        // The 510th at the full total: the query refuses before any copy,
-        // the note reports once and caches nothing, and the insert — asked
-        // the same question with the same value — refuses identically.
+        // The 510th at the full total: the query refuses before any copy
+        // with the total it would have carried, the report reads out once
+        // and caches nothing, and the insert — asked the same question with
+        // the same value — refuses identically.
         let text_before = crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse");
-        assert!(cache.would_refuse_text_cap(&key(admitted), charge));
-        cache.note_text_refusal(&key(admitted), charge);
-        assert_eq!(cache.len(), admitted, "the note caches nothing");
+        assert_eq!(
+            cache.refusal(&key(admitted), charge),
+            Some(ParcelInfoRefusal::TextCap {
+                total: (admitted as u64 + 1) * charge
+            }),
+            "the query refuses with the total the insert would have carried"
+        );
+        if let Some(refusal) = cache.refusal(&key(admitted), charge) {
+            refusal.report();
+        }
+        assert_eq!(cache.len(), admitted, "the report caches nothing");
         assert_eq!(cache.text_bytes(), (admitted as u64) * charge);
         assert_eq!(
             crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
@@ -1211,7 +1232,7 @@ mod tests {
         let room = PARCEL_INFO_CACHE_TEXT_CAP - shrunk;
         let to_cap = room + charge;
         assert!(
-            !cache.would_refuse_text_cap(&key(1), to_cap),
+            cache.refusal(&key(1), to_cap).is_none(),
             "the cap-exact overwrite is admitted"
         );
         cache.insert(
@@ -1228,15 +1249,20 @@ mod tests {
             "the total sits exactly on the cap"
         );
         let over_cap = to_cap + 1;
-        assert!(
-            cache.would_refuse_text_cap(&key(1), over_cap),
-            "one past the cap is refused"
+        assert_eq!(
+            cache.refusal(&key(1), over_cap),
+            Some(ParcelInfoRefusal::TextCap {
+                total: PARCEL_INFO_CACHE_TEXT_CAP + 1
+            }),
+            "one past the cap is refused with the total"
         );
-        cache.note_text_refusal(&key(1), over_cap);
+        if let Some(refusal) = cache.refusal(&key(1), over_cap) {
+            refusal.report();
+        }
         assert_eq!(
             cache.text_bytes(),
             PARCEL_INFO_CACHE_TEXT_CAP,
-            "the note keeps the old entry"
+            "the report keeps the old entry"
         );
         assert_eq!(cache.len(), admitted);
         cache.insert(
@@ -1254,21 +1280,41 @@ mod tests {
         );
         assert!(cache.get(key(1), t0).is_some(), "the entry still stands");
 
-        // The entry cap answers first and only for a new key: at the cap a
-        // text query answers false even for a charge past the text bound,
-        // and the insert refuses under the entry cap's own id.
+        // The entry cap answers first and only for a new key: at the cap the
+        // combined decision answers the entry cap even for a charge past the
+        // text bound, in the insert's own order, and the insert — asked the
+        // same question — refuses under the entry cap's own id. An overwrite
+        // at the cap is not the entry cap's: the stored key's entry stands,
+        // so the text decision answers.
         let mut full = ParcelInfoCache::default();
         for i in 0..PARCEL_INFO_CACHE_CAP {
             full.insert(key(i), None, t0);
         }
         assert_eq!(full.len(), PARCEL_INFO_CACHE_CAP);
-        assert!(
-            !full
-                .would_refuse_text_cap(&key(PARCEL_INFO_CACHE_CAP), PARCEL_INFO_CACHE_TEXT_CAP * 2),
-            "the entry cap's ordering is the insert's"
-        );
         let entry_before = crate::parcels::limit_hits("region.parcel-info-cache", "refuse");
         let text_at_cap = crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse");
+        assert_eq!(
+            full.refusal(&key(PARCEL_INFO_CACHE_CAP), PARCEL_INFO_CACHE_TEXT_CAP * 2),
+            Some(ParcelInfoRefusal::EntryCap {
+                want: (PARCEL_INFO_CACHE_CAP + 1) as u64
+            }),
+            "the entry cap's ordering is the insert's"
+        );
+        if let Some(refusal) =
+            full.refusal(&key(PARCEL_INFO_CACHE_CAP), PARCEL_INFO_CACHE_TEXT_CAP * 2)
+        {
+            refusal.report();
+        }
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-cache", "refuse"),
+            entry_before + 1,
+            "the report rides the entry cap's id"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
+            text_at_cap,
+            "and not the text id"
+        );
         full.insert(key(PARCEL_INFO_CACHE_CAP), Some(data_with(11, 2_048)), t0);
         assert_eq!(
             full.len(),
@@ -1277,13 +1323,23 @@ mod tests {
         );
         assert_eq!(
             crate::parcels::limit_hits("region.parcel-info-cache", "refuse"),
-            entry_before + 1,
-            "under the entry cap's id"
+            entry_before + 2,
+            "and reports its own on the insert"
+        );
+        assert!(
+            full.refusal(&key(0), 11 + 2_048).is_none(),
+            "an overwrite at the cap is left to the text decision"
+        );
+        full.insert(key(0), Some(data_with(11, 2_048)), t0);
+        assert_eq!(
+            full.len(),
+            PARCEL_INFO_CACHE_CAP,
+            "the overwrite lands without growing the count"
         );
         assert_eq!(
-            crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
-            text_at_cap,
-            "and not under the text id"
+            full.text_bytes(),
+            11 + 2_048,
+            "the overwrite's charge stands"
         );
     }
 
