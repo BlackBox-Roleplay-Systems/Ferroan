@@ -398,6 +398,28 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // ports.
     config.resolve_experience().await?;
     let terrain = load_terrain(&config).await?;
+    // `AttachmentsModule.RegionLoaded`'s console half (Q571b): the four
+    // commands register only past the gate (111–121 returns before the
+    // registrations at 123–150), and the gate's warning is the pin's text,
+    // typo included (119). The remote console is Ferroan's only console
+    // surface, so all four land there — including the one the pin puts on the
+    // region console (`docs/found/Q571b.md` records the mapping); the console
+    // exists only with `[Network] ConsoleUser`, and
+    // `register_console_command` is a no-op without it, as the pin's
+    // `m_regionConsole?.AddCommand` is without a region console.
+    if let Some(frame) = &terrain {
+        let active = frame
+            .attachments_active()
+            .map_err(|error| RunError::Terrain(error.to_string()))?
+            .wait()
+            .await
+            .map_err(|error| RunError::Terrain(error.to_string()))?;
+        if active {
+            register_attachments_console(Arc::clone(frame), &log_guard);
+        } else if config.attachments.enabled {
+            tracing::warn!("{}", ferroan_scene::attachments::GATE_WARNING);
+        }
+    }
     // The stored region settings are read before the script walk: the
     // pin's `CreateScriptInstance` returns before starting an item when
     // `RegionSettings.DisableScripts` is on
@@ -1556,6 +1578,19 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[Attachments]` module (Q571b): the same install point, as the pin's
+    // module loader runs `AttachmentsModule.Initialise` before the first
+    // client and `AddRegion`/`RegionLoaded` — with the inventory-access gate
+    // (111–121) — before the region advertises. The gate's input is the
+    // resolved `[Modules] InventoryAccessModule` verdict; the answer, the
+    // module's active state, `serve` reads back for the console registrations
+    // and the gate's warning.
+    frame
+        .set_attachments_config(config.attachments.clone(), config.inventory_access)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame
         .set_interest(
             config.objects_culling_by_distance,
@@ -1568,6 +1603,75 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
     Ok(Some(Arc::new(frame)))
+}
+
+/// The four console commands `AttachmentsModule.RegionLoaded` (123–150)
+/// registers while the module is active (Q571b), in the pin's registration
+/// order. Ferroan's remote console is the only console surface, so the region
+/// console's `set auto_grant_attach_perms` lands here too — without the
+/// invoker UUID `RegionConsoleModule.RunCommand` (125–126) appends, the
+/// remote console having no invoker (`docs/found/Q571b.md` records the
+/// mapping). Each handler runs on the console's blocking thread and waits on
+/// the frame for the command's output; a stopped frame answers its error text
+/// as the console line.
+fn register_attachments_console(frame: Arc<TerrainFrame>, log_guard: &ferroan_log::Guard) {
+    use ferroan_scene::attachments;
+
+    log_guard.register_console_command(
+        &["set", "auto_grant_attach_perms"],
+        attachments::HELP_SET_AUTO_GRANT_ATTACH_PERMS,
+        {
+            let frame = Arc::clone(&frame);
+            move |args: &[&str]| {
+                let args: Vec<String> = args.iter().map(|word| word.to_string()).collect();
+                frame
+                    .set_auto_grant_attach_perms(args)
+                    .and_then(ferroan_scene::Pending::blocking_wait)
+                    .unwrap_or_else(|error| error.to_string())
+            }
+        },
+    );
+    log_guard.register_console_command(
+        &["debug", "attachments", "log"],
+        attachments::HELP_DEBUG_ATTACHMENTS_LOG,
+        {
+            let frame = Arc::clone(&frame);
+            move |args: &[&str]| {
+                let args: Vec<String> = args.iter().map(|word| word.to_string()).collect();
+                frame
+                    .debug_attachments_log(args)
+                    .and_then(ferroan_scene::Pending::blocking_wait)
+                    .unwrap_or_else(|error| error.to_string())
+            }
+        },
+    );
+    log_guard.register_console_command(
+        &["debug", "attachments", "status"],
+        attachments::HELP_DEBUG_ATTACHMENTS_STATUS,
+        {
+            let frame = Arc::clone(&frame);
+            move |_args: &[&str]| {
+                frame
+                    .debug_attachments_status()
+                    .and_then(ferroan_scene::Pending::blocking_wait)
+                    .unwrap_or_else(|error| error.to_string())
+            }
+        },
+    );
+    log_guard.register_console_command(
+        &["attachments", "show"],
+        attachments::HELP_SHOW_ATTACHMENTS,
+        {
+            let frame = Arc::clone(&frame);
+            move |args: &[&str]| {
+                let names: Vec<String> = args.iter().map(|word| word.to_string()).collect();
+                frame
+                    .show_attachments(names)
+                    .and_then(ferroan_scene::Pending::blocking_wait)
+                    .unwrap_or_else(|error| error.to_string())
+            }
+        },
+    );
 }
 
 /// Ferroan's lines for the cases `Scene.LoadWorldMap` logs.
