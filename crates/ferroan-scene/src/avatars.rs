@@ -129,6 +129,11 @@ pub struct AvatarFull {
     pub rotation: [f32; 4],
     /// `ParentID`: the linkset root's local id when the avatar sits on a prim,
     /// else 0 (`CreateAvatarUpdateBlock` 7537-7541).
+    /// `ParentPart.ParentGroup.LocalId`, the seat group's root local id
+    /// (`LLClientView.cs` 7537–7541, `SceneObjectGroup.cs` 2026–2029: the
+    /// group's local id is its root's), and zero when the avatar does not sit
+    /// (`AddZeros(4)`). It is the local id of the part the avatar sits on's
+    /// group root, not of the part itself: a child sit names the root.
     pub parent: u32,
 }
 
