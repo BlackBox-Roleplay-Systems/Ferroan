@@ -10467,6 +10467,24 @@ mod tests {
         );
     }
 
+    /// Wait for a spawned god-mark resolution to give its slot back, bounded.
+    ///
+    /// Ten seconds: 500 polls at 20 ms. The crate's own `scene_until` waits
+    /// three seconds for a frame round trip, and a test host under load is not
+    /// a loopback — the work being waited on is two HTTP calls that answer in
+    /// microseconds when they answer at all, so the bound is a failure bound
+    /// and not an estimate. A resolution that has not finished by then fails
+    /// the test rather than holding a slot for the next one.
+    async fn resolution_finished(marks: &AtomicUsize) -> bool {
+        for _ in 0..500 {
+            if marks.load(Ordering::Acquire) == 0 {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
     /// The god mark's success path (Q706): the two service answers decide it,
     /// and no other test in this crate reads them. The bound test presets the
     /// counter and the end-to-end test supplies both booleans by hand, so a
@@ -10576,20 +10594,20 @@ mod tests {
                 marks: Arc::clone(&marks),
             };
             god_mark_post(Arc::clone(&frame), &services, god, local_id);
-            // The resolution runs on its own task; wait for it, bounded at two
-            // seconds, then let the frame drain the post before reading.
-            for _ in 0..100 {
-                if marks.load(Ordering::Acquire) == 0 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            assert_eq!(marks.load(Ordering::Acquire), 0, "{label}");
+            // The resolution runs on its own task; wait for it, then let the
+            // frame drain the post before reading.
+            assert!(
+                resolution_finished(&marks).await,
+                "{label}: the resolution finished inside the bound; the count read {} instead of 0",
+                marks.load(Ordering::Acquire)
+            );
             round_trip(&frame, god).await;
+            let read = owners(&frame, god, members).await;
+            let wrong = read.iter().filter(|byte| **byte != expected).count();
             assert_eq!(
-                owners(&frame, god, members).await,
+                read,
                 vec![expected; 4096],
-                "{label}: the mark stored what the two services answered"
+                "{label}: the mark stored what the two services answered, so all 4096 cells should read {expected} and {wrong} disagree"
             );
         }
         service.abort();
@@ -10642,23 +10660,15 @@ mod tests {
                 expected,
                 "{label}: the slot count is what the pin's two IsNotZero tests at 2417 and 2422 allow"
             );
-            // Let the spawned task run to the end, bounded at two seconds: the
-            // guard has to give the slot back on the completing path too, not
-            // only on the one where the task never starts. Both lookups answer
-            // at once here — port 9 on loopback refuses immediately, and a
-            // disabled groups module returns false without I/O — so the bound
-            // is a thousand times the work and still a bound: a resolution that
-            // never finishes fails the test rather than holding a slot.
-            for _ in 0..100 {
-                if services.marks.load(Ordering::Acquire) == 0 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            assert_eq!(
-                services.marks.load(Ordering::Acquire),
-                0,
-                "{label}: the resolution finished and released its slot"
+            // Let the spawned task run to the end: the guard has to give the
+            // slot back on the completing path too, not only on the one where
+            // the task never starts. Both lookups answer at once here — port 9
+            // on loopback refuses immediately, and a disabled groups module
+            // returns false without I/O.
+            assert!(
+                resolution_finished(&services.marks).await,
+                "{label}: the resolution finished and released its slot inside the bound; the count read {} instead of 0",
+                services.marks.load(Ordering::Acquire)
             );
         }
     }
@@ -10698,9 +10708,10 @@ mod tests {
         god_mark_post(Arc::clone(&frame), &services, Uuid::from_u128(1), 1);
         // The count is one from the moment the call returns whichever guard is
         // in place; what the wait tells apart is whether it is still one once
-        // the spawned task has started and reached its read. Two hundred
-        // milliseconds is long enough to start a task and connect to loopback,
-        // and short enough that a test host under load still finishes it.
+        // the spawned task has started and reached its read. The 200 ms is for
+        // that start and not for the assertion: a task begins in microseconds
+        // even on a loaded host, and the lookup cannot finish before the
+        // listener is dropped, so no wait length makes this read 0 by accident.
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(
             services.marks.load(Ordering::Acquire),
@@ -10708,16 +10719,10 @@ mod tests {
             "the slot is held while the account lookup is in flight"
         );
         drop(listener);
-        for _ in 0..100 {
-            if services.marks.load(Ordering::Acquire) == 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert_eq!(
-            services.marks.load(Ordering::Acquire),
-            0,
-            "the lookup ended and gave its slot back"
+        assert!(
+            resolution_finished(&services.marks).await,
+            "the lookup ended and gave its slot back; the count read {} instead of 0",
+            services.marks.load(Ordering::Acquire)
         );
     }
 
