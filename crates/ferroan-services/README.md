@@ -322,6 +322,45 @@ These are the C# consumers at pin `40432e0`. The harness grid loads only the Rob
 
 A password reset creates a missing principal with account type `UserAccount` and the zero web key. For an existing principal, resetting the password preserves the current account type and any concurrent consumption of the web key (D79).
 
+## Profiles JSON-RPC wire layer
+
+`src/profiles/wire/` is the `POST /` JSON-RPC wire layer the profiles service runs on (P1.11d): the content-type switch `BaseHttpServer` makes before a body reaches `HandleJsonRpcRequests`, the LLSD-JSON reader and writer, the `JsonRpcResponse` reply envelope and the dispatch to a registered method. The eighteen method handlers, the `ControlPlaneAccess` authorization and the full 61-step service replay are P1.11e; this layer carries the envelope and an empty registry, so an unregistered, blank or missing method answers `-32600` `No handler defined for` exactly as the capture records.
+
+The content type is compared exactly, so `application/json-rpc; charset=utf-8` and `application/json` are both the pin's 404 with its `text/html; charset=UTF-8` default and an empty body. A request that reaches the handler is parsed by `wire/parse.rs`, which ports the same LitJson lexer and OpenMetaverse OSDJson reader — at OpenSim-NGC/libopenmetaverse `a3596616` — that `crates/ferroan-client/src/json_rpc_root.rs` ports to tell a JSON-RPC POST's status apart; that port builds no value, while this one builds the value and the envelope behind the same lexer boundaries. A LitJson `JsonException` is answered `-32604` with no `id`, while a value that is not a map, a positive integer only `ulong` holds and an empty body fail the way the pin's uncaught exceptions do and answer 500 with no body. `wire/value.rs` carries the OSD value — an ordered map and an `i64` integer, because `ferroan_llsd::Llsd` narrows an integer to an `i32` and a request number past `int` must survive the reader to reach the `(long)` cast that refuses it — and `wire/members.rs` the member forms of the six `UserProfiles` model classes, `OSD.SerializeMembers` putting every field in the map and `OSDParser.SerializeJsonString` dropping a member whose value is `false`, the integer `0`, the empty string, the zero UUID or undef.
+
+Ferroan bounds what the pin does not: a body past `profiles.rpc-bytes` (1 MiB) or nesting past `profiles.rpc-depth` (128) is refused through `ferroan-diag` and answered 500, both recorded in [LIMITS.md](../../docs/LIMITS.md). The byte cap is checked twice: the route checks before it parses and reports the refusal, and the `pub` parser refuses an over-cap body itself, with `JsonError::TooLarge`, before its first reservation is sized from the body, so the bound does not rest on the caller alone. A zero nesting cap refuses every container with `Depth`; the counter cannot overflow, its first increment from 0 being 1 and already past the cap. A Real goes out as two different texts and the layer keeps them apart.
+`Osd::as_string` — what the reply's `id` carries, `BaseHttpServer.cs` 1448
+copying it out before the version is tested — is `OSD.AsString`: a boolean is
+`"1"` or `"0"` and not Rust's word for it, and a Real is `OSDReal.AsString`,
+whose exponent letter is lowercase and whose infinities are U+221E, so it calls
+`ferroan_llsd::format_real`. `OSDParser.SerializeJsonString`
+is .NET's `double.ToString(invariant)` with `.0` appended when that text carries
+neither a decimal point nor an exponent, so `2.0` goes out as `2.0` and `NaN` as
+`NaN.0`; the two texts differ only in the exponent letter's case and what an
+infinity is, over an exponent window fixed from -4 to 16 and exponential below
+-4 and from 17 up. A UUID field the request carries as text is read through
+`UUID.TryParse` and left at the zero UUID where that refuses, which is
+`crate::dotnet::parse_uuid`'s measured rule and not Rust's `Uuid::parse_str`: the
+pin refuses the `{…}` and `urn:uuid:` forms, refuses a 36-character body whose
+hyphens are not at indexes 8, 13, 18 and 23, and accepts the space-padded ones.
+
+`OSD.DeserializeMembers` reads a field by the type the field declares, so a
+member of another OSD type is coerced and not skipped, and the coercion is
+measured cell by cell rather than assumed: an `int` field reads `" 42"` and
+`"+42"` as 42, `"42.5"` as 42 and `1.5` or `2.5` as 2, `NaN` as 0 and an
+infinity as the end of the range it saturates to; a `byte` field takes the same
+rule and then the cast, so `-1` is 255 and `300` is 44; a `bool` field reads a
+text as false only when it is empty, `"0"` or `"false"` in either case, a number
+as false only when it is zero — `NaN` included — a map or an array as false only
+when it holds nothing, and a UUID as false only when it is the zero one, so an
+array holding a single `false` is true; a `string` field takes
+whatever the value's own text is, so a boolean is `"1"` and an infinity is
+U+221E. A JSON number past an `int` is not an `OSDInteger` at all, which is
+thirty-two bits wide, but a Long, and the pin's cast truncates it: `4294967301`,
+the `expirationdate` the profiles store reads back, arrives as `5`.
+
+The envelope cases are replayed from [fixtures/profiles/service.json](../../fixtures/profiles/service.json), the member forms — including the coercion record — from [fixtures/profiles/members.json](../../fixtures/profiles/members.json) and those scalar forms from [fixtures/profiles/scalars.json](../../fixtures/profiles/scalars.json), all written by `tools/profiles-oracle` at the pin; [docs/found/Q34d.md](../../docs/found/Q34d.md) records what each settles, including the one exact-tie divergence the wire layer inherits from `ferroan_llsd`, the second reading of `UUID.TryParse` that `profiles/convert.rs` carried until the same measurement replaced it, and the wrong-type defaults the member forms answered until `coerce` measured what the pin does instead. The same array records `osd_as_string`, which is what showed `Osd::as_string` answering a boolean with Rust's word for it where the pin answers `"1"` and `"0"`; because the reply's `id` is that same call's answer, the three bodies whose `AsString` is empty (`null`, `{}`, `[]`) leave the reply with no `id` member at all, which is the shape `service.json`'s "null id" step answers. Three more arrays came after it. `string_bodies` measures the reader's escapes and the writer's, and the two are not the same rule: a high escape and the low one after it are one astral character to the reader, while the writer escapes **every** character outside `0x20..=0x7E` as a `u` escape with upper-case digits, so an accented `e` posted raw comes back escaped and an astral character comes back as the two escapes its UTF-16 units are. A lone surrogate is recorded and not matched, because a Rust `String` holds no broken half and the port reads U+FFFD where the pin keeps the unit. `malformed_bodies` records the pin's refusal texts, and ten of the fourteen caught refusals carry one the port does not send and cannot derive without the lexer's source. `decoder_bodies` records nine bodies in the four byte orders a request can arrive in, each with the bytes the pin read, and all nine read: the pinned reader honours every byte order mark, so `wire/parse.rs` switching on the mark is the pin's rule and not a tolerance the port added. The four rows carrying U+1F600 are what decided the UTF-16 decoder's surrogate rejoin — a body holds that character as two units, and decoding each unit on its own answers two replacement characters where the pin answers one.
+
 ## Presence rows
 
 The Presence service loads the configured Null, MySQL or PostgreSQL provider. `[PresenceService]` overrides `[DatabaseService]` for the provider and connection. SQL providers use `[PresenceService] Realm` (default `Presence`). In-process callers use the same configured service as the HTTP handler. Login creates a fresh row with the secure session ID and the provider's default LastSeen. `AllowDuplicatePresences` defaults to false. With duplicates disabled, Ferroan serializes replacement logins for the same user and removes every cached session for that user. Pin8 can process those logins concurrently and clears only the session named by its user cache, so a replaced session can still appear online. Session and user lookups refresh the same cached row for 300 seconds with a 60-second sweep. Evicting a session also removes any user entry pointing to it. The cache mutex covers only in-memory operations. A concurrent report can complete during a GetAgents lookup, and a lookup started before a write cannot refill the cache with stale data. The HTTP login form always answers Failure. `cargo xtask live compare presence` checks that refusal on the Null provider and, on MySQL and PostgreSQL, that a report from one side is what the other side reads from the shared table. On a SQLite grid, `--rust presence` leaves presence in the C# process. `getagents` returns at most one region for each requested user in list order, including repeated IDs.
