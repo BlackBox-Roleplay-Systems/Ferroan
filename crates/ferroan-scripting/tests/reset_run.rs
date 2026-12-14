@@ -297,6 +297,15 @@ impl Run {
                             let text = String::from_utf8_lossy(&say.message).into_owned();
                             if text.contains("too frequently") {
                                 self.warned += 1;
+                            } else {
+                                // The pin's run of these scripts shouts on the
+                                // debug channel nothing but the storm section's
+                                // warning (the recording's `warned` lines), so
+                                // any other debug say is a divergence — a script
+                                // error, an unimplemented-call notice — and
+                                // fails the section where it arrives instead of
+                                // vanishing from the comparison.
+                                panic!("the session shouted on the debug channel: {text}");
                             }
                             continue;
                         }
@@ -701,4 +710,72 @@ fn the_throttle_counts_per_second_not_cumulatively() {
         "the second second's resets did not each run a fresh state_entry"
     );
     assert_eq!(run.warned, 0, "a reset storm across two seconds warned");
+}
+
+/// A state change into a state with no `state_entry` handler: the pin posts
+/// STATE_ENTRY unconditionally at the change (`OnStateChange`,
+/// `PhloxExecutionScheduler.cs` 3102-3110), and the post's delivery drops it
+/// for want of a handler (ProcessEventQueue's FindEventHandler null,
+/// 1810-1812) with the completion firing, as it does the STATE_EXIT a
+/// departing state without the handler wants. The recording's four scripts
+/// never reach that drop — every `STATE_ENTRY` line in `reset.txt` is a ran
+/// completion — so this bound drives it: `default` carries a `state_entry`
+/// and no `state_exit`, and the state it changes into has no `state_entry`.
+/// The trace must carry both drops in the pin's order, and the session must
+/// still run afterwards: the bare state's own touch delivers.
+#[test]
+fn the_state_entry_drop_of_a_handlerless_state_is_recorded() {
+    let source = "\
+default {
+    state_entry() {
+        llSay(0, \"entry\");
+    }
+    touch_start(integer n) {
+        llSay(0, \"touch\");
+        state bare;
+    }
+}
+state bare {
+    touch_start(integer n) {
+        llSay(0, \"bare\");
+    }
+}
+";
+    let mut run = Run::start(source, 0x0245_0006);
+    assert_eq!(
+        run.events,
+        vec!["STATE_ENTRY ran".to_string()],
+        "the start's completion is not the trace's first"
+    );
+    run.touch();
+    run.pump();
+    assert_eq!(
+        run.said,
+        vec!["entry".to_string(), "touch".to_string()],
+        "the change's drive did not say the handler's line"
+    );
+    assert_eq!(
+        run.events,
+        vec![
+            "STATE_ENTRY ran".to_string(),
+            "TOUCH_START ran".to_string(),
+            "STATE_EXIT dropped".to_string(),
+            "STATE_ENTRY dropped".to_string(),
+        ],
+        "the change's drops are not the pin's completion order"
+    );
+    // The session keeps running after the drops: the bare state's own touch
+    // delivers, with its completion the trace's last.
+    run.touch();
+    run.pump();
+    assert_eq!(
+        run.said,
+        vec!["entry".to_string(), "touch".to_string(), "bare".to_string(),],
+        "the bare state's touch did not run"
+    );
+    assert_eq!(
+        run.events.last().map(String::as_str),
+        Some("TOUCH_START ran"),
+        "the bare state's touch completion is not the trace's last"
+    );
 }
