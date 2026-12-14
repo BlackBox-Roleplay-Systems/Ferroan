@@ -123,6 +123,19 @@ static class Program
         // stores the null. The second request hits the cached null and sends
         // nothing, and the hit still refreshes the entry's expiry.
         new() { Id = "unparseable-id", Steps = [new("request", "bad64"), new("request", "bad64")] },
+        // The pin's validation, one refused byte at a time. `unparseable-id`
+        // fails the byte-9 position check; these five fail the byte-0, byte-4,
+        // byte-13, byte-14 and byte-15 conditions (Util.cs 2509-2519), each
+        // with every other validation byte passing, so the recording attributes
+        // each rejection to its own byte and records `ok: false` with the out
+        // values the pin's parser read before the refusal. The parse agreement
+        // test reads all six conditions against those recorded answers: a port
+        // that dropped any one of them parses its case where the pin refused.
+        new() { Id = "bad-byte-0", Steps = [new("request", "bad-byte:0")] },
+        new() { Id = "bad-byte-4", Steps = [new("request", "bad-byte:4")] },
+        new() { Id = "bad-byte-13", Steps = [new("request", "bad-byte:13")] },
+        new() { Id = "bad-byte-14", Steps = [new("request", "bad-byte:14")] },
+        new() { Id = "bad-byte-15", Steps = [new("request", "bad-byte:15")] },
         // The maturity chain. The stored region maturity goes through
         // ConvertMaturityToAccessLevel into the captured region access (2323),
         // back through ConvertAccessLevelToMaturity into the HACK RegionInfo's
@@ -438,6 +451,7 @@ static class Program
         null or "own" => parcel.LandData.FakeID,
         "zero" => UUID.Zero,
         "bad64" => Bad64(),
+        string s when s.StartsWith("bad-byte:", StringComparison.Ordinal) => BadByte(int.Parse(s["bad-byte:".Length..])),
         "foreign" => Util.BuildFakeParcelID(ForeignHandle, 100, 100),
         string s when s.StartsWith("point:", StringComparison.Ordinal) => Point(s, scene),
         _ => throw new InvalidOperationException($"unknown request {arg}"),
@@ -462,6 +476,20 @@ static class Program
     {
         var bytes = new byte[16];
         bytes[9] = 64;
+        return new UUID(bytes, 0);
+    }
+
+    /// <summary>
+    /// An id that fails <c>ParseFakeParcelID</c>'s validation at one byte
+    /// (Util.cs 2509-2519): the all-zero base whose every other validation
+    /// byte passes, with the named byte at a value the pin refuses — 64 where
+    /// the check is <c>&lt; 64</c> (byte 13, the y position the byte-9 check
+    /// mirrors), and 1 where it is <c>== 0</c> (bytes 0, 4, 14 and 15).
+    /// </summary>
+    static UUID BadByte(int index)
+    {
+        var bytes = new byte[16];
+        bytes[index] = index == 13 ? (byte)64 : (byte)1;
         return new UUID(bytes, 0);
     }
 

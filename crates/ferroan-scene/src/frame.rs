@@ -34151,6 +34151,72 @@ mod tests {
         crate::land_id::build_fake_parcel_id(scene.region_handle, x, y)
     }
 
+    /// The install path the region's startup drives: `set_region_handle` posts
+    /// `Request::RegionHandle`, the frame's answer installs it on the scene,
+    /// and a `ParcelInfoRequest` afterwards answers — the handler compares the
+    /// parsed id's handle against what was installed (2317). Every other
+    /// parcel-info test writes `scene.region_handle` directly, so dropping the
+    /// assignment, the request variant or the setter would leave those green
+    /// while a live region cached a foreign-handle null for every request. The
+    /// handle is the fixture's own convention — `own-fakeid`'s recorded
+    /// `regionHandle`, `(1024 << 32) | 2048`, the world X in the high half
+    /// (`Util.UIntsToLong`, `Util.cs` 398-401) — and the reply's `GlobalX`
+    /// ties the installed handle to the world metres the send path derives
+    /// from it, through the frame rather than through `apply`.
+    #[test]
+    fn the_installed_region_handle_lets_the_handler_answer() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(crate::parcels::ParcelMap::test_cover(owner, 0)),
+            Arc::new(vec![]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_local_id, feed, _seeds) = attach(&frame, agent);
+        drain_feed(&feed);
+        frame
+            .set_region_handle((1024u64 << 32) | 2048)
+            .expect("the frame is running")
+            .blocking_wait()
+            .expect("the region handle did not install");
+
+        let handle = (1024u64 << 32) | 2048;
+        let requested = crate::land_id::build_fake_parcel_id(handle, 100, 100);
+        frame.parcel_info_request(agent, requested).unwrap();
+        let mut replies = parcel_info_replies(&feed);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while replies.is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the installed handle never let the handler answer"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+            replies = parcel_info_replies(&feed);
+        }
+        assert_eq!(
+            replies.len(),
+            1,
+            "the reply rides the requesting viewer's feed"
+        );
+        assert_eq!(
+            replies[0].data.parcel_id, requested,
+            "the reply echoes the requested id"
+        );
+        assert_eq!(
+            replies[0].data.global_x,
+            1024.0 + 100.0,
+            "the reply's world metres come from the installed handle"
+        );
+    }
+
     /// Q701b: the reply answers the requesting viewer with the requested id
     /// echoed — "we need to transfer the fake parcelID, not the one in
     /// landData, so the viewer can match it to the landmark" (2362-2363) —
@@ -34489,7 +34555,7 @@ mod tests {
         );
 
         // A new parcel through the real request door: the handler's `Add`
-        // (2339) is refused at the cap and the send (2370) still answers.
+        // (2339) is refused at the cap and the send (2369) still answers.
         let requested = info_request(&scene, 100, 100);
         apply(
             Inbound::ParcelInfoRequest {
@@ -34554,6 +34620,57 @@ mod tests {
             let replies = parcel_info_replies(&feed);
             assert_eq!(replies[0].data.flags, expected, "maturity {maturity}");
         }
+    }
+
+    /// The access level the miss captured stays in the entry: the pin freezes
+    /// `RegionAccess` at the miss (2323) and builds the HACK `RegionInfo` from
+    /// the cached access on every send (2368), so a maturity change between a
+    /// miss and the next request inside the window does not reach the cached
+    /// reply — the fixture's `maturity-frozen-at-miss` case records exactly
+    /// that, and the replay feeds the recorded access into `reply_packet`.
+    /// Reading `sim_access()` live at send time instead of from the entry
+    /// would answer the new maturity here while passing every other test, the
+    /// region-maturity test above included: it sets the maturity before the
+    /// request, where a live read and the frozen capture agree.
+    #[test]
+    fn the_cached_reply_keeps_the_miss_time_access_level() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |_| {});
+        scene.region_info.settings.maturity = 0;
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let requested = info_request(&scene, 100, 100);
+        let t0 = Instant::now();
+
+        // The miss at maturity 0: the base byte is 0x00 and the entry captures
+        // the access level with it.
+        scene.apply_parcel_info_request(agent, requested, t0);
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].data.flags, 0x00, "the miss-time base byte");
+
+        // The region's maturity moves to 2 inside the window: the hit serves
+        // the entry's frozen access, not the live settings.
+        scene.region_info.settings.maturity = 2;
+        scene.apply_parcel_info_request(agent, requested, t0 + Duration::from_secs(1));
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0].data.flags, 0x00,
+            "the entry's frozen access, not the live maturity"
+        );
+
+        // Past the window the fresh miss reads the new maturity: the freeze
+        // is the entry's, not a permanent one.
+        scene.parcel_info.purge(t0 + Duration::from_secs(40));
+        scene.apply_parcel_info_request(agent, requested, t0 + Duration::from_secs(41));
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0].data.flags, 0x02,
+            "the fresh miss reads the installed settings"
+        );
     }
 
     /// The clipped lookup clamps where the truncating `at_metres` refuses:

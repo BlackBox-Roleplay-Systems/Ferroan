@@ -4,7 +4,7 @@
 `LandManagementModule.ClientOnParcelInfoRequest`
 (`Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs`
 2296-2373 at Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) caches and
-answers for 33 inputs, with the reply datagram each one put on the wire.
+answers for 38 inputs, with the reply datagram each one put on the wire.
 `tools/parcel-info-oracle` produces the file: a real `Scene` over a real
 `RegionInfo`, the module installed through `Initialise`, `AddRegion` and
 `RegionLoaded`, the parcel added through the public `AddLandObject` so the
@@ -59,6 +59,18 @@ service.
   at 64 so the position check at `Util.cs` 2517 rejects it; the loop breaks with
   data null and the `Add` at 2339 stores that null, so the second request hits
   the cached null, sends nothing, and still refreshes the entry's expiry.
+- The five `bad-byte` cases complete the pin's validation record:
+  `ParseFakeParcelID` (`Util.cs` 2509-2519) tests six conditions —
+  `bytes[0] == 0`, `bytes[4] == 0`, `bytes[9] < 64`, `bytes[13] < 64`,
+  `bytes[14] == 0` and `bytes[15] == 0` — and each case puts one byte at a
+  value the pin refuses (64 where the check is `< 64`, 1 where it is `== 0`)
+  with every other validation byte passing, so the recording attributes each
+  rejection to its own byte and records `ok: false` with the out values the
+  pin's parser read before the refusal. `unparseable-id` covers byte 9; the
+  parse agreement test reads all six conditions against those recorded
+  answers, and a port that dropped any one of them parses its case where the
+  pin refused. None of the five answers a reply: like `unparseable-id` the
+  handler caches the null and sends nothing.
 - `gap-cell` records the handler's escape hatch: the clipped lookup indexes
   `m_landList[0]` on an unmarked cell and its `catch` takes only
   `IndexOutOfRangeException` (1013-1016), so the `KeyNotFoundException` escapes

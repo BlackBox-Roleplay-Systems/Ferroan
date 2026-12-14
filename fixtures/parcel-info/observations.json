@@ -731,6 +731,601 @@
     },
     {
       "input": {
+        "id": "bad-byte-0",
+        "cells": "all",
+        "forSale": false,
+        "groupOwned": false,
+        "ownerId": null,
+        "dwell": null,
+        "salePrice": null,
+        "auctionId": null,
+        "name": "First Name",
+        "desc": "",
+        "userLocation": null,
+        "aabbMin": null,
+        "aabbMax": null,
+        "area": null,
+        "snapshotId": null,
+        "maturity": 0,
+        "regionName": "Fixture Region",
+        "worldLocX": 1024,
+        "worldLocY": 2048,
+        "dwellModule": true,
+        "landService": false,
+        "steps": [
+          {
+            "kind": "request",
+            "arg": "bad-byte:0"
+          }
+        ]
+      },
+      "observed": {
+        "id": "bad-byte-0",
+        "regionHandle": "4398046513152",
+        "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+        "localId": 1,
+        "steps": [
+          {
+            "action": "request",
+            "arg": "bad-byte:0",
+            "requested": "01000000-0000-0000-0000-000000000000",
+            "parse": {
+              "ok": false,
+              "handle": "1",
+              "x": 0,
+              "y": 0
+            },
+            "datagram": null,
+            "threw": null,
+            "cache": {
+              "count": 1,
+              "hasId": true,
+              "expireAfterMs": 30000,
+              "payload": null
+            },
+            "stored": {
+              "localId": 1,
+              "globalId": "00000000-0000-4000-8000-0000000000c1",
+              "name": "First Name",
+              "description": "",
+              "ownerId": "00000000-0000-4000-8000-0000000000a1",
+              "isGroupOwned": false,
+              "flags": 671096907,
+              "area": 65536,
+              "dwell": 0,
+              "salePrice": 0,
+              "auctionId": 0,
+              "snapshotId": "00000000-0000-0000-0000-000000000000",
+              "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+              "userLocation": [
+                0,
+                0,
+                0
+              ],
+              "aabbMin": [
+                0,
+                0,
+                0
+              ],
+              "aabbMax": [
+                256,
+                256,
+                0
+              ]
+            }
+          }
+        ],
+        "stored": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "First Name",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "area": 65536,
+          "dwell": 0,
+          "salePrice": 0,
+          "auctionId": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "aabbMin": [
+            0,
+            0,
+            0
+          ],
+          "aabbMax": [
+            256,
+            256,
+            0
+          ]
+        },
+        "serviceCalls": []
+      }
+    },
+    {
+      "input": {
+        "id": "bad-byte-4",
+        "cells": "all",
+        "forSale": false,
+        "groupOwned": false,
+        "ownerId": null,
+        "dwell": null,
+        "salePrice": null,
+        "auctionId": null,
+        "name": "First Name",
+        "desc": "",
+        "userLocation": null,
+        "aabbMin": null,
+        "aabbMax": null,
+        "area": null,
+        "snapshotId": null,
+        "maturity": 0,
+        "regionName": "Fixture Region",
+        "worldLocX": 1024,
+        "worldLocY": 2048,
+        "dwellModule": true,
+        "landService": false,
+        "steps": [
+          {
+            "kind": "request",
+            "arg": "bad-byte:4"
+          }
+        ]
+      },
+      "observed": {
+        "id": "bad-byte-4",
+        "regionHandle": "4398046513152",
+        "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+        "localId": 1,
+        "steps": [
+          {
+            "action": "request",
+            "arg": "bad-byte:4",
+            "requested": "00000000-0100-0000-0000-000000000000",
+            "parse": {
+              "ok": false,
+              "handle": "4294967296",
+              "x": 0,
+              "y": 0
+            },
+            "datagram": null,
+            "threw": null,
+            "cache": {
+              "count": 1,
+              "hasId": true,
+              "expireAfterMs": 30000,
+              "payload": null
+            },
+            "stored": {
+              "localId": 1,
+              "globalId": "00000000-0000-4000-8000-0000000000c1",
+              "name": "First Name",
+              "description": "",
+              "ownerId": "00000000-0000-4000-8000-0000000000a1",
+              "isGroupOwned": false,
+              "flags": 671096907,
+              "area": 65536,
+              "dwell": 0,
+              "salePrice": 0,
+              "auctionId": 0,
+              "snapshotId": "00000000-0000-0000-0000-000000000000",
+              "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+              "userLocation": [
+                0,
+                0,
+                0
+              ],
+              "aabbMin": [
+                0,
+                0,
+                0
+              ],
+              "aabbMax": [
+                256,
+                256,
+                0
+              ]
+            }
+          }
+        ],
+        "stored": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "First Name",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "area": 65536,
+          "dwell": 0,
+          "salePrice": 0,
+          "auctionId": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "aabbMin": [
+            0,
+            0,
+            0
+          ],
+          "aabbMax": [
+            256,
+            256,
+            0
+          ]
+        },
+        "serviceCalls": []
+      }
+    },
+    {
+      "input": {
+        "id": "bad-byte-13",
+        "cells": "all",
+        "forSale": false,
+        "groupOwned": false,
+        "ownerId": null,
+        "dwell": null,
+        "salePrice": null,
+        "auctionId": null,
+        "name": "First Name",
+        "desc": "",
+        "userLocation": null,
+        "aabbMin": null,
+        "aabbMax": null,
+        "area": null,
+        "snapshotId": null,
+        "maturity": 0,
+        "regionName": "Fixture Region",
+        "worldLocX": 1024,
+        "worldLocY": 2048,
+        "dwellModule": true,
+        "landService": false,
+        "steps": [
+          {
+            "kind": "request",
+            "arg": "bad-byte:13"
+          }
+        ]
+      },
+      "observed": {
+        "id": "bad-byte-13",
+        "regionHandle": "4398046513152",
+        "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+        "localId": 1,
+        "steps": [
+          {
+            "action": "request",
+            "arg": "bad-byte:13",
+            "requested": "00000000-0000-0000-0000-000000400000",
+            "parse": {
+              "ok": false,
+              "handle": "0",
+              "x": 0,
+              "y": 16384
+            },
+            "datagram": null,
+            "threw": null,
+            "cache": {
+              "count": 1,
+              "hasId": true,
+              "expireAfterMs": 30000,
+              "payload": null
+            },
+            "stored": {
+              "localId": 1,
+              "globalId": "00000000-0000-4000-8000-0000000000c1",
+              "name": "First Name",
+              "description": "",
+              "ownerId": "00000000-0000-4000-8000-0000000000a1",
+              "isGroupOwned": false,
+              "flags": 671096907,
+              "area": 65536,
+              "dwell": 0,
+              "salePrice": 0,
+              "auctionId": 0,
+              "snapshotId": "00000000-0000-0000-0000-000000000000",
+              "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+              "userLocation": [
+                0,
+                0,
+                0
+              ],
+              "aabbMin": [
+                0,
+                0,
+                0
+              ],
+              "aabbMax": [
+                256,
+                256,
+                0
+              ]
+            }
+          }
+        ],
+        "stored": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "First Name",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "area": 65536,
+          "dwell": 0,
+          "salePrice": 0,
+          "auctionId": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "aabbMin": [
+            0,
+            0,
+            0
+          ],
+          "aabbMax": [
+            256,
+            256,
+            0
+          ]
+        },
+        "serviceCalls": []
+      }
+    },
+    {
+      "input": {
+        "id": "bad-byte-14",
+        "cells": "all",
+        "forSale": false,
+        "groupOwned": false,
+        "ownerId": null,
+        "dwell": null,
+        "salePrice": null,
+        "auctionId": null,
+        "name": "First Name",
+        "desc": "",
+        "userLocation": null,
+        "aabbMin": null,
+        "aabbMax": null,
+        "area": null,
+        "snapshotId": null,
+        "maturity": 0,
+        "regionName": "Fixture Region",
+        "worldLocX": 1024,
+        "worldLocY": 2048,
+        "dwellModule": true,
+        "landService": false,
+        "steps": [
+          {
+            "kind": "request",
+            "arg": "bad-byte:14"
+          }
+        ]
+      },
+      "observed": {
+        "id": "bad-byte-14",
+        "regionHandle": "4398046513152",
+        "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+        "localId": 1,
+        "steps": [
+          {
+            "action": "request",
+            "arg": "bad-byte:14",
+            "requested": "00000000-0000-0000-0000-000000000100",
+            "parse": {
+              "ok": false,
+              "handle": "0",
+              "x": 0,
+              "y": 0
+            },
+            "datagram": null,
+            "threw": null,
+            "cache": {
+              "count": 1,
+              "hasId": true,
+              "expireAfterMs": 30000,
+              "payload": null
+            },
+            "stored": {
+              "localId": 1,
+              "globalId": "00000000-0000-4000-8000-0000000000c1",
+              "name": "First Name",
+              "description": "",
+              "ownerId": "00000000-0000-4000-8000-0000000000a1",
+              "isGroupOwned": false,
+              "flags": 671096907,
+              "area": 65536,
+              "dwell": 0,
+              "salePrice": 0,
+              "auctionId": 0,
+              "snapshotId": "00000000-0000-0000-0000-000000000000",
+              "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+              "userLocation": [
+                0,
+                0,
+                0
+              ],
+              "aabbMin": [
+                0,
+                0,
+                0
+              ],
+              "aabbMax": [
+                256,
+                256,
+                0
+              ]
+            }
+          }
+        ],
+        "stored": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "First Name",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "area": 65536,
+          "dwell": 0,
+          "salePrice": 0,
+          "auctionId": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "aabbMin": [
+            0,
+            0,
+            0
+          ],
+          "aabbMax": [
+            256,
+            256,
+            0
+          ]
+        },
+        "serviceCalls": []
+      }
+    },
+    {
+      "input": {
+        "id": "bad-byte-15",
+        "cells": "all",
+        "forSale": false,
+        "groupOwned": false,
+        "ownerId": null,
+        "dwell": null,
+        "salePrice": null,
+        "auctionId": null,
+        "name": "First Name",
+        "desc": "",
+        "userLocation": null,
+        "aabbMin": null,
+        "aabbMax": null,
+        "area": null,
+        "snapshotId": null,
+        "maturity": 0,
+        "regionName": "Fixture Region",
+        "worldLocX": 1024,
+        "worldLocY": 2048,
+        "dwellModule": true,
+        "landService": false,
+        "steps": [
+          {
+            "kind": "request",
+            "arg": "bad-byte:15"
+          }
+        ]
+      },
+      "observed": {
+        "id": "bad-byte-15",
+        "regionHandle": "4398046513152",
+        "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+        "localId": 1,
+        "steps": [
+          {
+            "action": "request",
+            "arg": "bad-byte:15",
+            "requested": "00000000-0000-0000-0000-000000000001",
+            "parse": {
+              "ok": false,
+              "handle": "0",
+              "x": 0,
+              "y": 0
+            },
+            "datagram": null,
+            "threw": null,
+            "cache": {
+              "count": 1,
+              "hasId": true,
+              "expireAfterMs": 30000,
+              "payload": null
+            },
+            "stored": {
+              "localId": 1,
+              "globalId": "00000000-0000-4000-8000-0000000000c1",
+              "name": "First Name",
+              "description": "",
+              "ownerId": "00000000-0000-4000-8000-0000000000a1",
+              "isGroupOwned": false,
+              "flags": 671096907,
+              "area": 65536,
+              "dwell": 0,
+              "salePrice": 0,
+              "auctionId": 0,
+              "snapshotId": "00000000-0000-0000-0000-000000000000",
+              "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+              "userLocation": [
+                0,
+                0,
+                0
+              ],
+              "aabbMin": [
+                0,
+                0,
+                0
+              ],
+              "aabbMax": [
+                256,
+                256,
+                0
+              ]
+            }
+          }
+        ],
+        "stored": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "First Name",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "area": 65536,
+          "dwell": 0,
+          "salePrice": 0,
+          "auctionId": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "aabbMin": [
+            0,
+            0,
+            0
+          ],
+          "aabbMax": [
+            256,
+            256,
+            0
+          ]
+        },
+        "serviceCalls": []
+      }
+    },
+    {
+      "input": {
         "id": "maturity-0",
         "cells": "all",
         "forSale": false,

@@ -957,8 +957,8 @@ mod tests {
                 seen += 1;
             }
         }
-        // 36 recorded expiries across the 33 cases, the 2 sentinels apart.
-        assert!(seen >= 36, "only {seen} recorded expiries");
+        // 41 recorded expiries across the 38 cases, the 2 sentinels apart.
+        assert!(seen >= 41, "only {seen} recorded expiries");
     }
 
     /// `set_dwell` writes the truncated value into the entry's snapshot, the
@@ -1355,7 +1355,9 @@ mod tests {
                 }
             }
         }
-        // Every datagram the recording carries: 33 steps across the 33 cases.
+        // Every datagram the recording carries: 33 steps across the 38 cases —
+        // the five validation rejections answer nothing, as `unparseable-id`
+        // does, so no step of theirs reaches the compare.
         assert!(compared >= 33, "only {compared} datagrams compared");
     }
 
@@ -1608,7 +1610,9 @@ mod tests {
                 checked += 1;
             }
         }
-        // Every recorded parse: one per request step, 39 across the 33 cases.
-        assert!(checked >= 39, "only {checked} parses checked");
+        // Every recorded parse: one per request step, 44 across the 38 cases —
+        // the six validation conditions the pin tests each carried by a case
+        // whose id fails that byte alone.
+        assert!(checked >= 44, "only {checked} parses checked");
     }
 }
