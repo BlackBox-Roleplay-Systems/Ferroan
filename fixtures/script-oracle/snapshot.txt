@@ -1,0 +1,98 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+script 1715b9b19e2badc0c2e1ac59f387a9563a2615070062051e8170bf1356c9613a
+frames-script 250ace905be0da3467069b9cb60ddb6f6426deeaed942cd30798ef02969bcf71
+section queued
+item	00000000-0000-0000-0000-000000002791
+asset	00000000-0000-0000-0000-000000002792
+source-hash	D0D4FAD6C795FC18F02CE990D20F4231
+requested	YEngine
+held	YEngine
+state	default
+running	true
+eventcode	-1
+statecode	0
+dogblinit	false
+new-state-code	-1
+migration-version	12
+dequeued	2
+perms-granter	00000000-0000-0000-0000-000000000000
+perms-mask	0
+eh-args	null
+stackframes	0
+detect	0
+arraylen	arr	0
+arraylen	chars	0
+arraylen	floats	1
+kept	floats	0	1.5
+arraylen	integers	1
+kept	integers	0	42
+arraylen	lists	0
+arraylen	objects	0
+arraylen	rotations	0
+arraylen	strings	1
+kept	strings	0	hi
+arraylen	vectors	1
+kept	vectors	0	<1, 2, 3>
+arraylen	sdt-objects	0
+arraylen	sdt-interfaces	0
+plugins	9
+pluginentry	0	System.String	listener
+pluginentry	1	System.Int32	7
+pluginentry	2	System.Boolean	True
+pluginentry	3	System.Int32	1
+pluginentry	4	System.Int32	8
+pluginentry	5	System.String	
+pluginentry	6	OpenMetaverse.UUID	00000000-0000-0000-0000-000000000000
+pluginentry	7	System.String	
+pluginentry	8	System.Int32	0
+said	entry
+queue	2
+qevent	1	touch_start	1	1
+qparam	1	0	System.Int32	1
+qdetect	1	1	00000000-0000-0000-0000-00000000c3c3	<0, 0, 0>	0	00000000-0000-0000-0000-000000000000	testfirstname testlastname	00000000-0000-0000-0000-00000000c3c3	<12.5, 45, 23>	<0, 0, 0.021197397261857986, 0.9997752904891968>	1	<0, 0, 0>
+qevent	2	touch_start	1	1
+qparam	2	0	System.Int32	1
+qdetect	2	1	00000000-0000-0000-0000-00000000c3c3	<0, 0, 0>	0	00000000-0000-0000-0000-000000000000	testfirstname testlastname	00000000-0000-0000-0000-00000000c3c3	<12.5, 45, 23>	<0, 0, 0.021197397261857986, 0.9997752904891968>	1	<0, 0, 0>
+scrp-time	normalized
+capture	<State Engine="YEngine" UUID="00000000-0000-0000-0000-000000002791" Asset="00000000-0000-0000-0000-000000002792"><ScriptState Engine="YEngine" Asset="00000000-0000-0000-0000-000000002792" SourceHash="D0D4FAD6C795FC18F02CE990D20F4231" StateSchemaVersion="1" MigrationVersion="12" GlobalsSignature="sz=0,0,1,1,0,0,0,1,1,0,0;iarFloats:0=gRate;iarIntegers:0=gCount;iarStrings:0=gLabel;iarVectors:0=gOffset" ApiFingerprint="LS,LSL,MOD,OSSL"><Snapshot>DBAAAAAAAAD/////CQJ4YQAAAAAJAmNoAAAAAAkCZG8BAAAACgAAAAAAAPg/CQJpbgEAAAAMKgAAAAkCbGkAAAAACQJvYgAAAAAJAnJvAAAAAAkCc3QBAAAADQJoaQkCdmUBAAAACAAAAAAAAPA/AAAAAAAAAEAAAAAAAAAIQAkCc2MAAAAACQRkZVtdAAAAAAA=</Snapshot><Running>True</Running><DoGblInit>False</DoGblInit><scrpTime>0</scrpTime><Permissions granter="00000000-0000-0000-0000-000000000000" mask="0" /><EventQueue><Event Name="touch_start"><param type="System.Int32">1</param><DetectParams key="00000000-0000-0000-0000-00000000c3c3" pos="&lt;0.000000, 0.000000, 0.000000&gt;" linkNum="0" group="00000000-0000-0000-0000-000000000000" name="testfirstname testlastname" owner="00000000-0000-0000-0000-00000000c3c3" position="&lt;12.500000, 45.000000, 23.000000&gt;" rotation="&lt;0.000000, 0.000000, 0.021197, 0.999775&gt;" type="1" velocity="&lt;0.000000, 0.000000, 0.000000&gt;" /></Event><Event Name="touch_start"><param type="System.Int32">1</param><DetectParams key="00000000-0000-0000-0000-00000000c3c3" pos="&lt;0.000000, 0.000000, 0.000000&gt;" linkNum="0" group="00000000-0000-0000-0000-000000000000" name="testfirstname testlastname" owner="00000000-0000-0000-0000-00000000c3c3" position="&lt;12.500000, 45.000000, 23.000000&gt;" rotation="&lt;0.000000, 0.000000, 0.021197, 0.999775&gt;" type="1" velocity="&lt;0.000000, 0.000000, 0.000000&gt;" /></Event></EventQueue><Plugins><plugin type="System.String">listener</plugin><plugin type="System.Int32">7</plugin><plugin type="System.Boolean">True</plugin><plugin type="System.Int32">1</plugin><plugin type="System.Int32">8</plugin><plugin type="System.String"></plugin><plugin type="OpenMetaverse.UUID">00000000-0000-0000-0000-000000000000</plugin><plugin type="System.String"></plugin><plugin type="System.Int32">0</plugin></Plugins><ExperienceKey>00000000-0000-0000-0000-000000000000</ExperienceKey></ScriptState></State>
+document	a8791d9889f0c7d66bbb1225cff8167eea89bb0d40a982b61e131925fa479a09
+section frames
+item	00000000-0000-0000-0000-00000000a1a1
+asset	00000000-0000-0000-0000-00000000b2b2
+source-hash	DDE12583C6EB648A704C9153843A1536
+requested	YEngine
+held	YEngine
+state	default
+running	true
+eventcode	21
+statecode	0
+dogblinit	true
+new-state-code	-1
+migration-version	12
+dequeued	3
+perms-granter	00000000-0000-0000-0000-000000000000
+perms-mask	0
+eh-args	1
+eh-arg	0	System.Int32	1
+stackframes	1
+frame	0	default touch_start	2
+detect	1
+detectrec	0	1	00000000-0000-0000-0000-00000000d4d4	<0, 0, 0>	0	00000000-0000-0000-0000-000000000000	testfirstname testlastname	00000000-0000-0000-0000-00000000d4d4	<12.5, 55, 23>	<0, 0, 0.021197397261857986, 0.9997752904891968>	1	<0, 0, 0>
+arraylen	arr	0
+arraylen	chars	0
+arraylen	floats	0
+arraylen	integers	0
+arraylen	lists	0
+arraylen	objects	0
+arraylen	rotations	0
+arraylen	strings	0
+arraylen	vectors	0
+arraylen	sdt-objects	0
+arraylen	sdt-interfaces	0
+plugins	0
+said	entry
+said	spin start
+queue	0
+scrp-time	normalized
+capture	<State Engine="YEngine" UUID="00000000-0000-0000-0000-00000000a1a1" Asset="00000000-0000-0000-0000-00000000b2b2"><ScriptState Engine="YEngine" Asset="00000000-0000-0000-0000-00000000b2b2" SourceHash="DDE12583C6EB648A704C9153843A1536" StateSchemaVersion="1" MigrationVersion="12" GlobalsSignature="sz=0,0,0,0,0,0,0,0,0,0,0" ApiFingerprint="LS,LSL,MOD,OSSL"><Snapshot>DBAJAm9iAQAAAAwBAAAAAQAAAAAVAAAACQJ4YQAAAAAJAmNoAAAAAAkCZG8AAAAACQJpbgAAAAAJAmxpAAAAAAkCb2IAAAAACQJybwAAAAAJAnN0AAAAAAkCdmUAAAAACQJzYwAAAAAJBGRlW10AAAAAE2RlZmF1bHQgdG91Y2hfc3RhcnQCAAAACQJvYgMAAAARDAAAAAAAAA==</Snapshot><Running>True</Running><DoGblInit>True</DoGblInit><scrpTime>0</scrpTime><Permissions granter="00000000-0000-0000-0000-000000000000" mask="0" /><DetectArray><DetectParams key="00000000-0000-0000-0000-00000000d4d4" pos="&lt;0.000000, 0.000000, 0.000000&gt;" linkNum="0" group="00000000-0000-0000-0000-000000000000" name="testfirstname testlastname" owner="00000000-0000-0000-0000-00000000d4d4" position="&lt;12.500000, 55.000000, 23.000000&gt;" rotation="&lt;0.000000, 0.000000, 0.021197, 0.999775&gt;" type="1" velocity="&lt;0.000000, 0.000000, 0.000000&gt;" /></DetectArray><EventQueue /><Plugins /><ExperienceKey>00000000-0000-0000-0000-000000000000</ExperienceKey></ScriptState></State>
+document	1e1e10cb7a30ca648b70f21c3b8b4a5ff04e0bd214dadca7ddbdf90467610a25
