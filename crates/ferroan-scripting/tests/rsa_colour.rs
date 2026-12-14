@@ -45,7 +45,7 @@
 //! Four tests beyond the replay cover what no recording can, and the
 //! eighth self-review round's two findings are what they carry. The two
 //! surrogate-join tests drive the say and the print record with a pair: no
-//! fixture of any of the fifty-nine sets says one, so
+//! fixture of any of the sixty-one sets says one, so
 //! `a_said_surrogate_pair_records_the_joined_bytes` and
 //! `a_printed_surrogate_pair_records_the_joined_bytes` are the only thing
 //! standing between a dropped join branch in `strict_utf8_text` and a green
@@ -319,7 +319,7 @@ fn the_recording_covers_every_name_of_the_row() {
 /// high surrogate immediately followed by a low one in `strict_utf8_text`,
 /// the way `Encoding.UTF8.GetBytes` - the pin's encoder, at LSLSystemAPI.cs
 /// 20764's `GetBytes(data)` - joins it before hashing. No fixture of any of
-/// the fifty-nine sets says a pair over the chat path, so nothing else in
+/// the sixty-one sets says a pair over the chat path, so nothing else in
 /// the tree can fail if this branch is dropped or wrong. The lone unit is
 /// the control: it maps to U+FFFD exactly as the recording's
 /// `sign_lone_surrogate` pins the same three bytes on the hashing side, and

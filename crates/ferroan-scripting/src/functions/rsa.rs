@@ -245,7 +245,7 @@ fn hash_with<D: Digest>(data: &[u8]) -> Vec<u8> {
 /// the lone control, the pair, the pair behind a letter and two highs on
 /// .NET 10.0.15, the recording's own key under both of its PEM encodings, and
 /// the recorded case `sign_surrogate_pair` pins the pair's signature end to
-/// end; no fixture of the fifty-nine sets says a pair over the chat path, so
+/// end; no fixture of the sixty-one sets says a pair over the chat path, so
 /// the say-side mapper joins for consistency and no recorded byte moves.
 ///
 /// `ED` alone names no unit: it also leads the valid encodings of

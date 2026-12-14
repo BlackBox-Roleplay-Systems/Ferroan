@@ -621,7 +621,7 @@ struct SayRecord : HostRecord {
 // way `pin_data_bytes` in `functions/rsa.rs` joins it before hashing. The
 // conversion never grows — three bytes to three for a lone unit, six to four
 // for a joined pair — so the caps above are unchanged, and no recording of the
-// fifty-nine sets says a pair, so no recorded byte moves.
+// sixty-one sets says a pair, so no recorded byte moves.
 std::string strict_utf8_text(const char *text, size_t len) {
     std::string out;
     out.reserve(len);
