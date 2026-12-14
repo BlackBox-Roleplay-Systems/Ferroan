@@ -47,7 +47,8 @@ moves these cases with it.
 
 `cargo xtask prim-count generate` rebuilds the oracle against the scratch
 clone of the pin and rewrites this file; `cargo xtask prim-count verify`
-rebuilds and byte-compares it. The Linux live workflow runs `verify` in its
+rebuilds and compares it, line endings normalised to the LF form
+`generate` writes. The Linux live workflow runs `verify` in its
 "Verify the oracles" step. `FERROAN_REF` selects the reference root; the
 build requires the checkout to sit at the REFERENCES.md main row's revision
 and be clean. The commands do not start a region.
