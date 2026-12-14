@@ -31639,9 +31639,16 @@ mod tests {
                 scene_now_ms() < deadline,
                 "{s}: hold_wait_in_future"
             );
+            // The saturating form keeps the relation — the deadline stands
+            // more than a second in the past — at every clock reading: the
+            // scene's clock is lazy, and the warm-up above permits any reading
+            // past zero, where a plain subtraction underflows below a 1000 ms
+            // reading and panics the debug test. The pin's `TickCount64` —
+            // milliseconds since boot — never reads that low, so the oracle
+            // side of the relation is safe as written.
             assert_eq!(
                 flag(s, "hold_deadline_past"),
-                deadline < scene_now_ms() - 1000,
+                deadline.saturating_add(1000) < scene_now_ms(),
                 "{s}: hold_deadline_past"
             );
             nav_poll_once(&mut scene);
