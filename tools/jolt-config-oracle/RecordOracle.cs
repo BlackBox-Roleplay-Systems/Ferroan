@@ -100,6 +100,12 @@
 // It also writes push-box.txt: the harness push-box scenario on the backend
 // itself - an impulse push, the same push as a force, a rotation-locked box
 // and a watched step-listener attach, wake and detach (ForcesOracle.cs).
+// It also writes push-scale.txt (Q126): the prim-level force paths at Pin9 -
+// four settled wood boxes take one push each at t = 5 s on the rate-0 and
+// the rate-45 harness scenes (the scaled linear push, the ordinary linear
+// force, the angular push and the ordinary angular impulse), and a free-fall
+// box takes an ordinary angular request past LimitTorque's cut (
+// PushScaleOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -298,6 +304,7 @@ static partial class RecordOracle
         manifest.Append("fast-body").Append('\n');
         manifest.Append("shape-type").Append('\n');
         manifest.Append("push-box").Append('\n');
+        manifest.Append("push-scale").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -517,6 +524,9 @@ static partial class RecordOracle
         string pushBox = PushBoxText();
         RejectMachinePaths(pushBox, reference);
         File.WriteAllText(Path.Combine(directory, "push-box.txt"), pushBox);
+        string pushScale = PushScaleText();
+        RejectMachinePaths(pushScale, reference);
+        File.WriteAllText(Path.Combine(directory, "push-scale.txt"), pushScale);
     }
 
 
