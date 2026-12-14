@@ -1497,7 +1497,7 @@ pub fn decode(snapshot: &[u8]) -> Result<HandlerState, DecodeFailure> {
 #[allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
 mod tests {
     use super::{
-        DecodeFailure, Failure, LoadFailure, MIGRATION_VERSION, NEW_STATE_CODE_MARKER, ParamValue,
+        DecodeFailure, Failure, LoadFailure, MIGRATION_VERSION, ParamValue,
         SNAPSHOT_FRAMES_ROUTE, STATE_DETECT_RECORDS, STATE_DOC_BYTES, STATE_EVENT_PARAMS,
         STATE_PLUGIN_ENTRIES, STATE_QUEUE_EVENTS, STATE_VALUES, Value, ValueBudget, decode,
         leading_number, load_snapshot, lsl_float, lsl_integer, parse, parse_float_kind,
