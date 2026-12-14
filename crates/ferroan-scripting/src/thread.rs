@@ -4154,13 +4154,11 @@ impl ScriptThread {
                 "the post's detect records exceed the cap".to_owned(),
             ));
         }
-        for index in 0..records {
-            // The count check above bound the records: `get` answers for
-            // every index below it.
-            let record = post
-                .detect
-                .get(i32::try_from(index).unwrap_or(i32::MAX))
-                .expect("the record count bounded the detect records");
+        // The count check above bounded the array; the walk visits exactly
+        // the records it carries, with no index to bound and nothing to
+        // unwrap — the workspace's clippy refuses `expect` on an outside
+        // input whatever the proof beside it.
+        for record in post.detect.records() {
             for (text, cap) in [
                 (record.key.as_str(), POST_DETECT_KEY_BYTES),
                 (record.owner.as_str(), POST_DETECT_KEY_BYTES),

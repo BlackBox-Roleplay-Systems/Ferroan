@@ -307,6 +307,13 @@ impl DetectVars {
         usize::try_from(n).ok().and_then(|index| self.0.get(index))
     }
 
+    /// The records in order, for the bounds that walk a post's array (Q272):
+    /// the walk visits exactly the records the array carries, with no index
+    /// for a caller to bound and nothing to unwrap.
+    pub fn records(&self) -> &[DetectRecord] {
+        &self.0
+    }
+
     /// `llDetectedKey` (`LSLSystemAPI.cs` 5215): the record's key, or
     /// [`NIL_KEY`] out of range.
     pub fn key(&self, n: i32) -> &str {

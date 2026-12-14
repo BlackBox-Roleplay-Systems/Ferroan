@@ -574,8 +574,15 @@ mod tests {
     };
 
     /// The recording's digest-checked file, its five sections and its six
-    /// scripts, in the recording's order.
-    fn recording() -> (Vec<(String, Vec<String>)>, Vec<(String, String)>) {
+    /// scripts, in the recording's order. The named type stands in for the
+    /// tuple the nested returns would spell: the workspace's clippy refuses
+    /// a very complex type on a function signature.
+    struct Recording {
+        sections: Vec<(String, Vec<String>)>,
+        sources: Vec<(String, String)>,
+    }
+
+    fn recording() -> Recording {
         let text = include_str!("../../../fixtures/script-oracle/touchcollision.txt");
         let digest = include_str!("../../../fixtures/script-oracle/touchcollision.sha256");
         let lsl = include_str!("../../../fixtures/script-oracle/touchcollision.lsl");
@@ -588,7 +595,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["touch", "fold", "repeat", "no-handler", "land"]
         );
-        (sections, lsl_scripts(lsl))
+        Recording {
+            sections,
+            sources: lsl_scripts(lsl),
+        }
     }
 
     /// One of the recording's scripts by name.
@@ -1002,7 +1012,7 @@ mod tests {
     /// when the interval elapses and the window passes.
     #[test]
     fn the_touch_run_matches_the_p4_19m_recording() {
-        let (sections, sources) = recording();
+        let Recording { sections, sources } = recording();
         let source = script(&sources, "touch");
         let facts = parse_section(&sections[0].1, false);
         let setup = parse_setup(&facts.header);
@@ -1079,7 +1089,7 @@ mod tests {
     /// the 100 ms cadence the fold must not move.
     #[test]
     fn the_fold_run_matches_the_p4_19m_recording() {
-        let (sections, sources) = recording();
+        let Recording { sections, sources } = recording();
         let source = script(&sources, "fold");
         let facts = parse_section(&sections[1].1, false);
         let setup = parse_setup(&facts.header);
@@ -1180,7 +1190,7 @@ mod tests {
     /// the end and none at 400.
     #[test]
     fn the_repeat_run_matches_the_p4_19m_recording() {
-        let (sections, sources) = recording();
+        let Recording { sections, sources } = recording();
         let source = script(&sources, "repeat");
         let facts = parse_section(&sections[2].1, false);
         let setup = parse_setup(&facts.header);
@@ -1287,7 +1297,7 @@ mod tests {
     /// same record, and neither queue keeps it.
     #[test]
     fn the_no_handler_run_matches_the_p4_19m_recording() {
-        let (sections, sources) = recording();
+        let Recording { sections, sources } = recording();
         let collide_source = script(&sources, "collide");
         let idle_source = script(&sources, "idle");
         let facts = parse_section(&sections[3].1, true);
@@ -1385,7 +1395,7 @@ mod tests {
     /// the handler reads the position the section moved the prim to.
     #[test]
     fn the_land_run_matches_the_p4_19m_recording() {
-        let (sections, sources) = recording();
+        let Recording { sections, sources } = recording();
         let source = script(&sources, "land");
         let facts = parse_section(&sections[4].1, false);
         let setup = parse_setup(&facts.header);
