@@ -1500,20 +1500,51 @@ mod tests {
             recorded.push((name, value));
         }
 
-        // 1258 is the one member the clock writes, so it is checked for
-        // range and not for an exact second; everything else is the fixed
-        // field list, in the pin's ordinal order.
+        // The member list is written out by hand from the pin and not read
+        // back from the builder, so dropping, adding or reordering a member
+        // in `god_kill_fields` is red here and not only in the unit test
+        // beside it. Sixteen members are `ConvertGridInstantMessageToXMLRPC`
+        // (`InstantMessageServiceConnector.cs` 90-104, every one of them a
+        // `.ToString()` text) and `region_handle` is the seventeenth, the int
+        // `SendInstantMessage` adds at 51. The order is ordinal, which is
+        // what `XmlRpcResponseSerializer`-side readers and the fold in
+        // `god_kill_fields` both produce.
+        let nil = "00000000-0000-0000-0000-000000000000".to_string();
         let account = stores.account.clone().unwrap();
-        let expected =
-            super::super::god_kill::god_kill_fields(account.principal_id, Uuid::nil(), 0, "");
-        let mut want: Vec<(String, String)> = Vec::new();
-        for (name, value) in expected {
-            if name == "timestamp" {
-                want.push((name, timestamp.clone()));
-            } else {
-                want.push((name, value));
-            }
-        }
+        let want: Vec<(String, String)> = vec![
+            // base64 of the single zero byte the pin sends (1269).
+            ("binary_bucket".into(), "AA==".into()),
+            // `dialog = 250, // God kick` (1263), base64 of one byte.
+            ("dialog".into(), "+g==".into()),
+            // `Constants.servicesAgentIDString` (Constants.cs 88), 1257.
+            (
+                "from_agent_id".into(),
+                "6571e388-6218-4574-87db-f9379718315e".into(),
+            ),
+            ("from_agent_name".into(), "GRID".into()),
+            ("from_agent_session".into(), nil.clone()),
+            // `fromGroup = false` (1264), which the converter spells "FALSE".
+            ("from_group".into(), "FALSE".into()),
+            // `imSessionID = UUID.Zero.Guid` (1256).
+            ("im_session_id".into(), nil.clone()),
+            ("message".into(), "New login detected".into()),
+            // `offline = (byte)0` (1265).
+            ("offline".into(), "AA==".into()),
+            // `ParentEstateID = 0` (1266).
+            ("parent_estate_id".into(), "0".into()),
+            // `Position = Vector3.Zero` (1267), three `.ToString()` floats.
+            ("position_x".into(), "0".into()),
+            ("position_y".into(), "0".into()),
+            ("position_z".into(), "0".into()),
+            ("region_handle".into(), "0".into()),
+            // `RegionID = scopeID.Guid` (1268), and the login's scope is nil.
+            ("region_id".into(), nil),
+            // 1259 is the one member the clock writes, substituted below and
+            // checked for range rather than for an exact second.
+            ("timestamp".into(), timestamp.clone()),
+            ("to_agent_id".into(), account.principal_id.to_string()),
+        ];
+        assert_eq!(recorded.len(), want.len(), "the member count is the pin's");
         assert_eq!(recorded, want);
         let seconds: u32 = timestamp.parse().unwrap();
         assert!(
