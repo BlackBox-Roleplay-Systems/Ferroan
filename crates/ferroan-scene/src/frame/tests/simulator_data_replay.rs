@@ -22,6 +22,16 @@
 //! the three version texts — are recorded as tokens and normalized here the same
 //! way, with Ferroan's own version asserted behind the version token.
 //!
+//! A token only says the answer had the shape the pin's was, so the three
+//! volatile numbers are also checked against the wiring that produces them
+//! ([`sim_data_assert_wiring`]): the counter against the run loop's own, the
+//! start against the host-clock window the frame was created in, and the up
+//! time against the frozen instant minus that start. A mirror the run loop
+//! never writes and a start it never stamps both answer `0`, which is all
+//! digits and so passes the token compare on its own; each fails one of those
+//! three, and so does an up time that read a clock other than the one the
+//! frame stamped from.
+//!
 //! The two `llRequestSimulatorData` sections run the call list one drive at a
 //! time, each script in its own frame: the four `DATA_SIM_*` codes for this
 //! region plus an unknown code and a mixed-case local name (`sim-local`), and
@@ -85,6 +95,19 @@ const SIM_DATA_HYPERGRID_NAME: &str = "HypergridNeighbour";
 const SIM_DATA_WAIT: Duration = Duration::from_secs(30);
 const SIM_DATA_SETTLE: Duration = Duration::from_millis(500);
 const SIM_DATA_NO_EVENT: Duration = Duration::from_millis(2_500);
+
+/// Seconds past the pre-creation host reading the env replay freezes into the
+/// verification cell, so `region_up_time` is one exact subtraction and not a
+/// bound. An hour out keeps the up time away from zero and away from the
+/// window's own width, so an answer that dropped the subtraction or read the
+/// call's instant cannot land inside either check.
+const SIM_DATA_INJECT_SECS: i64 = 3600;
+
+/// The verification cell's nanosecond text for `SIM_DATA_INJECT_SECS` past a
+/// host reading, the shape `TerrainFrame::set_wallclock_override` takes.
+fn sim_data_inject_nanos(secs: i64) -> i64 {
+    secs.saturating_mul(1_000_000_000)
+}
 
 /// One `llRequestSimulatorData` call the run makes, in the recording's call
 /// list order: the script's name, its section family, and whether the unknown
@@ -563,10 +586,92 @@ fn sim_data_normalize(line: &str) -> String {
     }
 }
 
+/// The host's wall-clock seconds — the clock the run loop stamps its start
+/// from (`Scene::wall_now` reads [`WallNow::now`] with no verification cell
+/// installed), taken from the test side as the two ends of the window the
+/// stamp must fall inside.
+fn sim_data_now_secs() -> i64 {
+    WallNow::now().secs
+}
+
+/// One env key's raw answer from the sink's transcript, read before
+/// [`sim_data_normalize`] replaces the volatile numbers with the recording's
+/// tokens. The panic names the key, so a script that stopped saying one and a
+/// key that answered text both fail here rather than as a line mismatch.
+fn sim_data_env_number(name: &str, says: &[String], key: &str) -> i64 {
+    let prefix = format!("{key} ");
+    let line = says
+        .iter()
+        .map(String::as_str)
+        .find(|line| line.starts_with(&prefix))
+        .unwrap_or_else(|| panic!("{name}: the script never said {key}"));
+    let value = line[prefix.len()..].trim();
+    value.parse().unwrap_or_else(|error| {
+        panic!("{name}: {key} answered [{value}], not the number the wiring check reads: {error}")
+    })
+}
+
+/// The wiring the recording's tokens cannot carry: the counter the handler
+/// mirrors and the start instant the frame stamped. [`sim_data_normalize`]
+/// reduces the three volatile keys to `<frame>`, `<start>` and `<up>` after
+/// checking the text is all digits, so a handler reading a mirror the run loop
+/// never wrote — `Scene::frame_count` and `Scene::unix_start` left at their
+/// initial 0 — answers `0`, `0` and the epoch, every digit, and matches the
+/// recording line for line. Each assertion below ties one answer to the state
+/// that produces it, and each fails where one of those two writes is missing
+/// or fed from the wrong place:
+///
+/// * the frame has ticked before the script runs, so a counter the loop never
+///   mirrored answers 0 and fails `> 0`; the loop's own counter, read two
+///   ticks after the call, bounds it from above, which a mirror the loop's
+///   count does not feed fails;
+/// * the start must lie inside the host-clock window the frame was created in
+///   — the window the stamp itself reads — so a start never stamped (0) and a
+///   start taken at the call's own instant (an hour out under the frozen
+///   cell) both fail;
+/// * the up time must be exactly the frozen instant minus that start, so an
+///   answer that dropped the subtraction, or that read a clock other than the
+///   one the frame stamped from, fails.
+fn sim_data_assert_wiring(
+    name: &str,
+    says: &[String],
+    frame: &TerrainFrame,
+    window: (i64, i64),
+    frozen: i64,
+) {
+    let counter = sim_data_env_number(name, says, "frame_number");
+    let start = sim_data_env_number(name, says, "region_start_time");
+    let up = sim_data_env_number(name, says, "region_up_time");
+    assert!(
+        counter > 0,
+        "{name}: frame_number answered {counter}, but the frame had ticked before the script ran, so the handler's mirror of the loop counter was never written"
+    );
+    // Two ticks past the call, so the loop's own counter has moved on by at
+    // least as much as the mirror's reading bounds it.
+    wait_frames(frame, 2);
+    let loop_count = i64::try_from(frames(frame)).expect("the frame counter fits an i64");
+    assert!(
+        loop_count >= counter.saturating_add(2),
+        "{name}: frame_number answered {counter}, and the loop's own counter was {loop_count} two ticks later"
+    );
+    let (first, last) = window;
+    assert!(
+        (first..=last).contains(&start),
+        "{name}: region_start_time answered {start}, outside the [{first}, {last}] seconds the frame was created in, so the run loop never stamped its start"
+    );
+    assert_eq!(
+        up,
+        frozen.saturating_sub(start),
+        "{name}: region_up_time answered {up}, not the frozen instant {frozen} minus the start {start}"
+    );
+}
+
 /// The two `llGetEnv` sections: the configured harness's `[Chat]`,
 /// `[GridInfoService]` and named grid, and the shipped defaults where the grid
 /// name is the stand-in. Every key's answer is the engine's, the volatile
-/// tokens normalized, and the closing line the script's own.
+/// tokens normalized, and the closing line the script's own — and the three
+/// volatile numbers are the frame's own wired state, not merely digits
+/// ([`sim_data_assert_wiring`]).
 #[test]
 fn the_env_sections_match_the_phlox_recording() {
     let recording = sim_data_recording();
@@ -576,7 +681,17 @@ fn the_env_sections_match_the_phlox_recording() {
         ("env-standin", SIM_DATA_INI_SIM),
     ] {
         let section = recording.section(name);
+        // The host reading before the frame exists: the run loop stamps its
+        // start inside the window this and the reading after the drain bound.
+        let before = sim_data_now_secs();
         let frame = sim_data_frame(ini, false);
+        // The loop has to have ticked before the script reads its counter, or
+        // an unwired mirror and a wired one both answer 0.
+        wait_frames(&frame, 1);
+        // The verification cell's frozen instant — Q510's seam — so the up
+        // time is one exact subtraction and not a bound.
+        let frozen = before.saturating_add(SIM_DATA_INJECT_SECS);
+        frame.set_wallclock_override(Some(sim_data_inject_nanos(frozen)));
         let (outcome, rx) = sim_data_start(&frame, &source);
         match &outcome {
             RegionScriptOutcome::Started {
@@ -593,6 +708,10 @@ fn the_env_sections_match_the_phlox_recording() {
             other => panic!("{name}: the section did not start: {other:?}"),
         }
         let got = sim_data_drain(&rx, section.says.len(), SIM_DATA_SETTLE, name);
+        // The window's other end, read after the transcript landed: the call
+        // that answered the start ran inside it.
+        let last = sim_data_now_secs();
+        sim_data_assert_wiring(name, &got, &frame, (before, last), frozen);
         let normalized: Vec<String> = got
             .iter()
             .map(String::as_str)
