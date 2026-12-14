@@ -1662,14 +1662,21 @@ fn read_capped(mut reader: impl Read, cap: usize) -> Result<Vec<u8>, String> {
 // for those writes. The pin's invites carry the client's own `InviteID`, so
 // the selected invite steps are safe to compare exactly.
 //
-// Each side is a process of its own over its own copies of
-// `fixtures/db/sqlite/os_groups_Store.db` and `GridUserStore.db`: the C# side
-// is the pinned GridServer with `GroupsServiceConnector` in its
-// `[ServiceList]`, the Rust side is `ferroan-robust` with the `[Groups]`
-// section that selects the connector, and both name their `[GridUserService]`
-// so each side's members read the same seeded rows. The compare needs
-// `cargo xtask live build` (the pinned GridServer) and the grid state claim,
-// like the others.
+// Each side is a process of its own over its own copy of the two seeded
+// masters. The fixture files under `fixtures/db/sqlite` carry the migrated
+// schema and no rows — the recording's seed lived in the oracle's own
+// database — so [`seed_groups_masters`] copies the fixtures into the run
+// directory, writes `fixtures/groups/seed.json` through the Rust stores (the
+// rows the recording ran against, the way the replays seed them) and reads
+// every row back before either side starts. A side over a plain copy would
+// answer every read empty and every write a refusal, and two empty sides
+// match: a comparison that proves nothing. The C# side is the pinned
+// GridServer with `GroupsServiceConnector` in its `[ServiceList]`, the Rust
+// side is `ferroan-robust` with the `[Groups]` section that selects the
+// connector, and both name their `[GridUserService]` — the Rust side names
+// the module its grid-user service starts from — so each side's members read
+// the same seeded grid users. The compare needs `cargo xtask live build`
+// (the pinned GridServer) and the grid state claim, like the others.
 // ---------------------------------------------------------------------------
 
 pub(crate) fn compare_groups() -> ExitCode {
@@ -1698,8 +1705,9 @@ fn compare_groups_sides() -> Result<usize, String> {
     let _state = crate::grid_state::claim()?;
     live::ensure_region_built()?;
     let forms = groups_forms()?;
-    let csharp = run_groups_side("csharp", &forms)?;
-    let ferroan = run_groups_side("ferroan", &forms)?;
+    let (groups_master, griduser_master) = seed_groups_masters()?;
+    let csharp = run_groups_side("csharp", &forms, &groups_master, &griduser_master)?;
+    let ferroan = run_groups_side("ferroan", &forms, &groups_master, &griduser_master)?;
     if csharp.len() != ferroan.len() {
         return Err(format!(
             "HTTP count differs: csharp {}, ferroan {}",
@@ -1820,16 +1828,19 @@ fn groups_forms() -> Result<Vec<String>, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn run_groups_side(name: &str, forms: &[String]) -> Result<Vec<String>, String> {
+fn run_groups_side(
+    name: &str,
+    forms: &[String],
+    groups_master: &Path,
+    griduser_master: &Path,
+) -> Result<Vec<String>, String> {
     let run = live::scratch_run();
     fs::create_dir_all(&run)
         .map_err(|error| format!("could not create {}: {error}", run.display()))?;
-    let groups = require_groups_fixture("fixtures/db/sqlite/os_groups_Store.db")?;
     let groups_copy = run.join(format!("groups-{name}.db"));
-    copy_database(&groups, &groups_copy)?;
-    let griduser = require_groups_fixture("fixtures/db/sqlite/GridUserStore.db")?;
+    copy_database(groups_master, &groups_copy)?;
     let griduser_copy = run.join(format!("griduser-{name}.db"));
-    copy_database(&griduser, &griduser_copy)?;
+    copy_database(griduser_master, &griduser_copy)?;
     let port = live::allocate_port()?;
     let log = run.join(format!("groups-{name}.log"));
     let mut server = if name == "csharp" {
@@ -1877,6 +1888,324 @@ fn require_groups_fixture(relative: &str) -> Result<std::path::PathBuf, String> 
     Ok(path)
 }
 
+/// The two seeded master stores in the run directory, the fixtures copied and
+/// `fixtures/groups/seed.json` written through them.
+///
+/// The seed goes through `GroupsStoreBackend` and `GridUserStore` — the path
+/// the replay tests seed with, and whose rows the pinned plugin reads
+/// (`groups_plugins_cross_read` proves the row form both ways) — and every
+/// row is read back before either side starts, so a master that took no seed
+/// fails here with the row that is missing instead of answering an empty
+/// store on both sides of the compare. The sides then copy the masters, and
+/// the two processes open the same bytes: the comparison is between the two
+/// services' replies and nothing else.
+#[cfg(target_os = "linux")]
+fn seed_groups_masters() -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let run = live::scratch_run();
+    fs::create_dir_all(&run)
+        .map_err(|error| format!("could not create {}: {error}", run.display()))?;
+    let groups_master = run.join("groups-seed.db");
+    let griduser_master = run.join("griduser-seed.db");
+    copy_database(
+        &require_groups_fixture("fixtures/db/sqlite/os_groups_Store.db")?,
+        &groups_master,
+    )?;
+    copy_database(
+        &require_groups_fixture("fixtures/db/sqlite/GridUserStore.db")?,
+        &griduser_master,
+    )?;
+    let seed_path = require_groups_fixture("fixtures/groups/seed.json")?;
+    let text = fs::read_to_string(&seed_path)
+        .map_err(|error| format!("could not read {}: {error}", seed_path.display()))?;
+    let seed: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("could not parse {}: {error}", seed_path.display()))?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("could not build the seed runtime: {error}"))?
+        .block_on(async move {
+            let groups_pool = ferroan_db::Pool::open(
+                ferroan_db::Backend::Sqlite,
+                &format!("Data Source={};Version=3;", groups_master.display()),
+                &["os_groups_Store"],
+            )
+            .await
+            .map_err(|error| format!("could not open the groups master: {error}"))?;
+            let store =
+                ferroan_services::groups::GroupsStoreBackend::open(groups_pool, "os_groups")
+                    .map_err(|error| format!("could not open the groups store: {error}"))?;
+            let user_pool = ferroan_db::Pool::open(
+                ferroan_db::Backend::Sqlite,
+                &format!("Data Source={};Version=3;", griduser_master.display()),
+                &["GridUserStore"],
+            )
+            .await
+            .map_err(|error| format!("could not open the grid user master: {error}"))?;
+            let griduser = ferroan_services::griduser::GridUserStore::open(user_pool)
+                .map_err(|error| format!("could not open the grid user store: {error}"))?;
+            write_seed(&store, &griduser, &seed).await?;
+            verify_seed(&store, &griduser, &seed).await?;
+            store.close().await;
+            griduser.close().await;
+            Ok((groups_master, griduser_master))
+        })
+}
+
+/// Write every seed row through the two stores, the way the replay tests
+/// write `fixtures/groups/seed.json` before each replay.
+#[cfg(target_os = "linux")]
+async fn write_seed(
+    store: &ferroan_services::groups::GroupsStoreBackend,
+    griduser: &ferroan_services::griduser::GridUserStore,
+    seed: &serde_json::Value,
+) -> Result<(), String> {
+    use ferroan_services::groups::{
+        BanData, GroupData, MembershipData, NoticeData, PrincipalData, RoleData, RoleMembershipData,
+    };
+    for row in seed_array(seed, "groups")? {
+        store
+            .store_group(&GroupData {
+                group_id: seed_uuid(row, "group_id", "a groups row")?,
+                data: seed_dict(row, "data", "a groups row")?,
+            })
+            .await
+            .map_err(|error| format!("could not store a seed group: {error}"))?;
+    }
+    for row in seed_array(seed, "roles")? {
+        store
+            .store_role(&RoleData {
+                group_id: seed_uuid(row, "group_id", "a roles row")?,
+                role_id: seed_uuid(row, "role_id", "a roles row")?,
+                data: seed_dict(row, "data", "a roles row")?,
+            })
+            .await
+            .map_err(|error| format!("could not store a seed role: {error}"))?;
+    }
+    for row in seed_array(seed, "membership")? {
+        store
+            .store_member(&MembershipData {
+                group_id: seed_uuid(row, "group_id", "a membership row")?,
+                principal_id: seed_text(row, "principal_id", "a membership row")?,
+                data: seed_dict(row, "data", "a membership row")?,
+            })
+            .await
+            .map_err(|error| format!("could not store a seed member: {error}"))?;
+    }
+    for row in seed_array(seed, "rolemembership")? {
+        store
+            .store_role_member(&RoleMembershipData {
+                group_id: seed_uuid(row, "group_id", "a rolemembership row")?,
+                role_id: seed_uuid(row, "role_id", "a rolemembership row")?,
+                principal_id: seed_text(row, "principal_id", "a rolemembership row")?,
+            })
+            .await
+            .map_err(|error| format!("could not store a seed role member: {error}"))?;
+    }
+    for row in seed_array(seed, "principals")? {
+        store
+            .store_principal(&PrincipalData {
+                principal_id: seed_text(row, "principal_id", "a principals row")?,
+                active_group_id: seed_uuid(row, "active_group_id", "a principals row")?,
+            })
+            .await
+            .map_err(|error| format!("could not store a seed principal: {error}"))?;
+    }
+    for row in seed_array(seed, "notices")? {
+        store
+            .store_notice(&NoticeData {
+                group_id: seed_uuid(row, "group_id", "a notices row")?,
+                notice_id: seed_uuid(row, "notice_id", "a notices row")?,
+                data: seed_dict(row, "data", "a notices row")?,
+            })
+            .await
+            .map_err(|error| format!("could not store a seed notice: {error}"))?;
+    }
+    for row in seed_array(seed, "bans")? {
+        store
+            .store_ban(&BanData {
+                group_id: seed_uuid(row, "group_id", "a bans row")?,
+                principal_id: seed_text(row, "principal_id", "a bans row")?,
+                data: seed_dict(row, "data", "a bans row")?,
+            })
+            .await
+            .map_err(|error| format!("could not store a seed ban: {error}"))?;
+    }
+    for row in seed_array(seed, "griduser")? {
+        griduser
+            .store(&ferroan_services::griduser::GridUser {
+                user_id: seed_text(row, "user_id", "a griduser row")?,
+                data: seed_dict(row, "data", "a griduser row")?,
+            })
+            .await
+            .map_err(|error| format!("could not store a seed grid user: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Read every written row back through the stores' own reads. This is the
+/// compare's guard against the vacuous match: with an unseeded store both
+/// sides answer every read empty and every write a refusal, and two empty
+/// sides are equal. A row that does not read back names itself and fails the
+/// run before either process starts.
+#[cfg(target_os = "linux")]
+async fn verify_seed(
+    store: &ferroan_services::groups::GroupsStoreBackend,
+    griduser: &ferroan_services::griduser::GridUserStore,
+    seed: &serde_json::Value,
+) -> Result<(), String> {
+    for row in seed_array(seed, "groups")? {
+        let group_id = seed_uuid(row, "group_id", "a groups row")?;
+        if store
+            .retrieve_group(group_id)
+            .await
+            .map_err(|error| format!("could not read back a seed group: {error}"))?
+            .is_none()
+        {
+            return Err(format!("the seeded group {group_id} did not read back"));
+        }
+    }
+    for row in seed_array(seed, "roles")? {
+        let group_id = seed_uuid(row, "group_id", "a roles row")?;
+        let role_id = seed_uuid(row, "role_id", "a roles row")?;
+        if store
+            .retrieve_role(group_id, role_id)
+            .await
+            .map_err(|error| format!("could not read back a seed role: {error}"))?
+            .is_none()
+        {
+            return Err(format!("the seeded role {role_id} did not read back"));
+        }
+    }
+    for row in seed_array(seed, "membership")? {
+        let group_id = seed_uuid(row, "group_id", "a membership row")?;
+        let principal_id = seed_text(row, "principal_id", "a membership row")?;
+        if store
+            .retrieve_member(group_id, &principal_id)
+            .await
+            .map_err(|error| format!("could not read back a seed member: {error}"))?
+            .is_none()
+        {
+            return Err(format!(
+                "the seeded member {principal_id} of {group_id} did not read back"
+            ));
+        }
+    }
+    for row in seed_array(seed, "rolemembership")? {
+        let group_id = seed_uuid(row, "group_id", "a rolemembership row")?;
+        let role_id = seed_uuid(row, "role_id", "a rolemembership row")?;
+        let principal_id = seed_text(row, "principal_id", "a rolemembership row")?;
+        if store
+            .retrieve_role_member(group_id, role_id, &principal_id)
+            .await
+            .map_err(|error| format!("could not read back a seed role member: {error}"))?
+            .is_none()
+        {
+            return Err(format!(
+                "the seeded role member {principal_id} of {role_id} did not read back"
+            ));
+        }
+    }
+    for row in seed_array(seed, "principals")? {
+        let principal_id = seed_text(row, "principal_id", "a principals row")?;
+        if store
+            .retrieve_principal(&principal_id)
+            .await
+            .map_err(|error| format!("could not read back a seed principal: {error}"))?
+            .is_none()
+        {
+            return Err(format!(
+                "the seeded principal {principal_id} did not read back"
+            ));
+        }
+    }
+    for row in seed_array(seed, "notices")? {
+        let notice_id = seed_uuid(row, "notice_id", "a notices row")?;
+        if store
+            .retrieve_notice(notice_id)
+            .await
+            .map_err(|error| format!("could not read back a seed notice: {error}"))?
+            .is_none()
+        {
+            return Err(format!("the seeded notice {notice_id} did not read back"));
+        }
+    }
+    for row in seed_array(seed, "bans")? {
+        let group_id = seed_uuid(row, "group_id", "a bans row")?;
+        let principal_id = seed_text(row, "principal_id", "a bans row")?;
+        if store
+            .retrieve_ban(group_id, &principal_id)
+            .await
+            .map_err(|error| format!("could not read back a seed ban: {error}"))?
+            .is_none()
+        {
+            return Err(format!(
+                "the seeded ban on {principal_id} of {group_id} did not read back"
+            ));
+        }
+    }
+    for row in seed_array(seed, "griduser")? {
+        let user_id = seed_text(row, "user_id", "a griduser row")?;
+        if griduser
+            .get(&user_id)
+            .await
+            .map_err(|error| format!("could not read back a seed grid user: {error}"))?
+            .is_none()
+        {
+            return Err(format!("the seeded grid user {user_id} did not read back"));
+        }
+    }
+    Ok(())
+}
+
+/// One seed array, or the error that names it.
+#[cfg(target_os = "linux")]
+fn seed_array<'a>(
+    seed: &'a serde_json::Value,
+    name: &str,
+) -> Result<Vec<&'a serde_json::Value>, String> {
+    seed[name]
+        .as_array()
+        .map(|rows| rows.iter().collect())
+        .ok_or_else(|| format!("fixtures/groups/seed.json carries no {name} array"))
+}
+
+/// One seed cell's string.
+#[cfg(target_os = "linux")]
+fn seed_text(row: &serde_json::Value, key: &str, at: &str) -> Result<String, String> {
+    row[key]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("{at} carries no {key} string"))
+}
+
+/// One seed cell's uuid.
+#[cfg(target_os = "linux")]
+fn seed_uuid(row: &serde_json::Value, key: &str, at: &str) -> Result<uuid::Uuid, String> {
+    let text = seed_text(row, key, at)?;
+    uuid::Uuid::parse_str(&text).map_err(|error| format!("{at} {key} is not a uuid: {error}"))
+}
+
+/// One seed cell's string map, in the row's own order-independent form the
+/// stores keep.
+#[cfg(target_os = "linux")]
+fn seed_dict(
+    row: &serde_json::Value,
+    key: &str,
+    at: &str,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let fields = row[key]
+        .as_object()
+        .ok_or_else(|| format!("{at} carries no {key} object"))?;
+    let mut data = std::collections::BTreeMap::new();
+    for (name, value) in fields {
+        let text = value
+            .as_str()
+            .ok_or_else(|| format!("{at} {key} carries no {name} string"))?;
+        data.insert(name.clone(), text.to_string());
+    }
+    Ok(data)
+}
+
 #[cfg(target_os = "linux")]
 fn start_csharp_groups(
     port: u16,
@@ -1893,8 +2222,8 @@ fn start_csharp_groups(
     fs::create_dir_all(&empty)
         .map_err(|error| format!("could not create {}: {error}", empty.display()))?;
     let ini_path = run.join("groups-csharp.ini");
-    let groups_section = groups_storage(groups, "Groups")?;
-    let griduser_section = groups_storage(griduser, "GridUserService")?;
+    let groups_section = groups_storage(groups, "Groups", None)?;
+    let griduser_section = groups_storage(griduser, "GridUserService", None)?;
     let ini = format!(
         "[Const]\n    BaseHostname = \"127.0.0.1\"\n    PublicPort = \"{port}\"\n    \
          PrivatePort = \"{port}\"\n\n[Startup]\n    RegistryLocation = \".\"\n    \
@@ -1934,8 +2263,15 @@ fn start_robust_groups(
     fs::create_dir_all(&empty)
         .map_err(|error| format!("could not create {}: {error}", empty.display()))?;
     let ini_path = run.join("groups-rust.ini");
-    let groups_section = groups_storage(groups, "Groups")?;
-    let griduser_section = groups_storage(griduser, "GridUserService")?;
+    let groups_section = groups_storage(groups, "Groups", None)?;
+    // The Rust grid-user service refuses a `[GridUserService]` without its
+    // module (`griduser/open.rs`), the value the `--rust` asset path writes
+    // (`assets.rs`); the C# side needs no service started to read the rows.
+    let griduser_section = groups_storage(
+        griduser,
+        "GridUserService",
+        Some("OpenSim.Services.UserAccountService.dll:GridUserService"),
+    )?;
     let ini = format!(
         "[Network]\n    port = {port}\n    bind_ip_address = \"127.0.0.1\"\n\n\
          {groups_section}{griduser_section}",
@@ -1957,14 +2293,23 @@ fn start_robust_groups(
 
 /// One store section: the provider the tree carries and the copy this side
 /// opened. The realm keys stay absent, so both sides read the `os_groups` and
-/// `GridUser` defaults the recording was made under.
+/// `GridUser` defaults the recording was made under. `module` names the
+/// service `ferroan-robust` starts for the section — its grid-user store
+/// refuses a section without one — and stays `None` for the C# side, whose
+/// `GroupsServiceBase` reads the storage without starting a service of its
+/// own.
 #[cfg(target_os = "linux")]
-fn groups_storage(database: &Path, section: &str) -> Result<String, String> {
+fn groups_storage(database: &Path, section: &str, module: Option<&str>) -> Result<String, String> {
     let db = database
         .to_str()
         .ok_or_else(|| "database path is not utf-8".to_string())?;
+    let module = match module {
+        Some(module) => format!("    LocalServiceModule = \"{module}\"\n    "),
+        None => String::new(),
+    };
     Ok(format!(
         "[{section}]\n    \
+         {module}\
          StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
          ConnectionString = \"Data Source={db};Version=3;\"\n\n"
     ))
