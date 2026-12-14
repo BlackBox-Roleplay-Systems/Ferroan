@@ -53,8 +53,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use ferroan_physics::{
-    to_query_filter, AnalyticKind, FILTER_AGENT, FILTER_BACK_FACE_CULL, FILTER_LAND,
-    FILTER_NONPHYSICAL, FILTER_PHYSICAL, Physics,
+    AnalyticKind, FILTER_AGENT, FILTER_BACK_FACE_CULL, FILTER_LAND, FILTER_NONPHYSICAL,
+    FILTER_PHYSICAL, Physics, to_query_filter,
 };
 
 /// The pin-side capture (`tools/jolt-config-oracle/CastRayTerrainOracle.cs`).
@@ -119,14 +119,13 @@ fn the_terrain_hit_matches_the_pins_own_capture() {
     // no extra metre — the rez block's `dist += 1.0f` is GetNewRezLocation's,
     // not llCastRay's.
     let case_words: Vec<&str> = line("case ").split(' ').collect();
-    assert_eq!(case_words[1], "main", "the one case is the recording's main ray");
+    assert_eq!(
+        case_words[1], "main",
+        "the one case is the recording's main ray"
+    );
     let start: [f32; 3] = std::array::from_fn(|i| f32::from_bits(hex(case_words[3 + i])));
     let end: [f32; 3] = std::array::from_fn(|i| f32::from_bits(hex(case_words[7 + i])));
-    let dir = [
-        end[0] - start[0],
-        end[1] - start[1],
-        end[2] - start[2],
-    ];
+    let dir = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
     let dist = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
     let inverse = 1.0 / dist;
     let direction = [dir[0] * inverse, dir[1] * inverse, dir[2] * inverse];
@@ -147,9 +146,17 @@ fn the_terrain_hit_matches_the_pins_own_capture() {
         );
     }
     assert_eq!(cast_words[10], "len");
-    assert_eq!(bits(dist), hex(cast_words[11]), "the cast's length is the segment's");
+    assert_eq!(
+        bits(dist),
+        hex(cast_words[11]),
+        "the cast's length is the segment's"
+    );
     assert_eq!(cast_words[12], "count");
-    assert_eq!(cast_words[13], asked.to_string(), "the cast's count is the asked");
+    assert_eq!(
+        cast_words[13],
+        asked.to_string(),
+        "the cast's count is the asked"
+    );
 
     // The recorded hit: the terrain's, at the bits the pin's engine answered.
     let hit_words: Vec<&str> = line("hit ").split(' ').collect();
@@ -185,7 +192,8 @@ fn the_terrain_hit_matches_the_pins_own_capture() {
         let size = std::array::from_fn(|i| f32::from_bits(hex(words[field("size") + i])));
         let position = std::array::from_fn(|i| f32::from_bits(hex(words[field("pos") + i])));
         assert_eq!(
-            words[field("physical")], "0",
+            words[field("physical")],
+            "0",
             "the scene's one body is the static actor the harness samples"
         );
         physics

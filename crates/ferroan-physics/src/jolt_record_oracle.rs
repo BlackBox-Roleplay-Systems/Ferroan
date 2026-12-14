@@ -1727,7 +1727,10 @@ fn drop_recording_keeps_the_pinned_structure() {
         "LSLSystemAPI.cs 17584-17585 17598-17623 17631-17651 JoltScene.cs \
          2283-2284 2359 2415-2453 2461-2481 2485-2494"
     );
-    assert_eq!(value(&cast_terrain, "backend "), "JoltPhysicsBackend.RayCasts.cs 222-341");
+    assert_eq!(
+        value(&cast_terrain, "backend "),
+        "JoltPhysicsBackend.RayCasts.cs 222-341"
+    );
     // Terrain | Static | Dynamic | Avatar (1 | 2 | 4 | 8): the default-options
     // walk's layers. BackFaceCull maps to no layer, and the water has no body.
     assert_eq!(value(&cast_terrain, "filter_bits "), "15");
@@ -1735,10 +1738,15 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert_eq!(value(&cast_terrain, "terrain "), "41A00000");
     // The harness's sampled actor: the scene's one body, static, 96 m off the
     // ray's column and never cast at (Harness.Read reads r.Actor).
-    assert!(cast_terrain
-        .contains("shape 7490 size 3F800000 3F800000 3F800000 pos 42000000 42000000 41A80000 physical 0\n"));
+    assert!(cast_terrain.contains(
+        "shape 7490 size 3F800000 3F800000 3F800000 pos 42000000 42000000 41A80000 physical 0\n"
+    ));
     // The recording's main ray: (128, 128, 52) down to (128, 128, 20).
-    assert!(cast_terrain.contains("case main start 43000000 43000000 42500000 end 43000000 43000000 41A00000\n"));
+    assert!(
+        cast_terrain.contains(
+            "case main start 43000000 43000000 42500000 end 43000000 43000000 41A00000\n"
+        )
+    );
     assert!(cast_terrain.contains("cast main origin 43000000 43000000 42500000 dir 00000000 00000000 BF800000 len 42000000 count 2\n"));
     assert!(cast_terrain.contains("hit main id 0 pos "));
 }
