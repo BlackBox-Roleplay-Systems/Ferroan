@@ -4866,6 +4866,16 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The local id a stored part answers to by UUID, `None` when no live
+    /// part carries it (Q364's rez contract): the region's rez wiring names
+    /// the rezzed part in `ferroan_scripting::RezRouting`'s `object`, which
+    /// is this id — the same one a scene call's part owner answers as
+    /// `SceneOwner::Local`. A removed part is hidden and answers `None`, as
+    /// the scene call's own resolution does.
+    pub fn local_id_of_uuid(&self, uuid: Uuid) -> Option<u32> {
+        self.objects.local_id_of_uuid(uuid)
+    }
+
     /// Rez one default script on the region's script thread. Its
     /// `state_entry` runs there, and `ActiveScripts` counts `id` until
     /// [`Self::derez_script`]. The frame does not wait for the script. The
