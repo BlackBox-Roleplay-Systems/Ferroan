@@ -32,7 +32,13 @@ using OpenSim.Region.CoreModules.World.Estate;
 using OpenSim.Region.CoreModules.World.Permissions;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
-// The scene commands module, compiled from the pin by this project's csproj.
+// The scene commands module the estate debug request reaches
+// (EstateManagementModule.cs 1646-1656). The pin declares it under the
+// attachments namespace — Source/OpenSim.Region.OptionalModules/World/SceneCommands/SceneCommandsModule.cs
+// opens `namespace OpenSim.Region.OptionalModules.Avatar.Attachments` at line
+// 36, and PluginRegistration.cs 75 registers that fully-qualified name — so
+// the using below is the one that declares `SceneCommandsModule`, and the
+// path is not. The csproj references the pin's project; nothing is copied.
 using OpenSim.Region.OptionalModules.Avatar.Attachments;
 using OpenSim.Tests.Common;
 
