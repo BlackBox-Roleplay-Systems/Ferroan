@@ -314,6 +314,34 @@ impl RegionReport {
     }
 }
 
+/// The reporter's published array: [`RegionReport::viewer_stats`] with the
+/// script account's three slots filled, in [`StatsIndex`] order.
+///
+/// This is the array the pin's reporter publishes at the end of
+/// `statsHeartBeat` — `lastReportedSimStats = newvalues`
+/// (`SimStatsReporter.cs` 403 at Pin10 `7dbaf74dd6`) — and the one
+/// `llGetSimStats` indexes (`LSLSystemAPI.cs` 16966). `SendSimStats` reads the
+/// same forty-one values, so the packet and the script answer come from one
+/// array; only the packet rescales
+/// [`VIEWER_SLOT_UNACKED_BYTES`] to kilobytes.
+///
+/// The pin's array grows from [`StatsIndex::ViewerArraySize`] (41) entries
+/// before the first beat to `StatsIndex::ArraySize` (48) after it, the extra
+/// seven being the reporter's internal stats (`SimStats.cs` 150-160) no
+/// viewer stat reads. Ferroan's report carries the forty-one viewer slots
+/// alone, so a code at or past 41 answers the out-of-range zero here exactly
+/// as it answers before the pin's first beat (`docs/found/Q459.md`).
+pub fn reported_viewer_stats(
+    region: &RegionReport,
+    wire: &ScriptWire,
+) -> [f32; VIEWER_STAT_IDS.len()] {
+    let mut values = region.viewer_stats;
+    values[VIEWER_SLOT_ACTIVE_SCRIPTS as usize] = wire.active_scripts;
+    values[VIEWER_SLOT_SCRIPT_EPS as usize] = wire.script_eps;
+    values[VIEWER_SLOT_SCRIPT_MS as usize] = wire.script_ms;
+    values
+}
+
 /// The `SimStats` body `SendSimStats` writes, before the circuit stamps a sequence.
 ///
 /// Slot [`VIEWER_SLOT_UNACKED_BYTES`] goes out as kilobytes and the other forty
@@ -323,10 +351,7 @@ pub fn sim_stats_message(
     region: &RegionReport,
     wire: &ScriptWire,
 ) -> ferroan_protocol::msgs::SimStats {
-    let mut values = region.viewer_stats;
-    values[VIEWER_SLOT_ACTIVE_SCRIPTS as usize] = wire.active_scripts;
-    values[VIEWER_SLOT_SCRIPT_EPS as usize] = wire.script_eps;
-    values[VIEWER_SLOT_SCRIPT_MS as usize] = wire.script_ms;
+    let values = reported_viewer_stats(region, wire);
     let stat = VIEWER_STAT_IDS
         .iter()
         .zip(values)
@@ -466,7 +491,11 @@ impl ScriptAccount {
 
 #[cfg(test)]
 mod tests {
-    use super::ScriptAccount;
+    use super::{
+        RegionReport, ScriptAccount, ScriptWire, UNACKED_BYTES_PER_KILOBYTE,
+        VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_SCRIPT_EPS, VIEWER_SLOT_SCRIPT_MS,
+        VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS, reported_viewer_stats, sim_stats_message,
+    };
 
     #[test]
     fn two_sub_millisecond_frames_stay_at_zero_milliseconds() {
@@ -510,5 +539,80 @@ mod tests {
         let none = account.report(1.0, 1.0);
         assert_eq!(none.script_ms, 0.0);
         assert_eq!(none.script_eps, 2.0);
+    }
+
+    /// The array the publish closure leaves and the one `llGetSimStats` indexes
+    /// is the region's report with the script account's three slots filled, and
+    /// the packet is built from that same array (Q459).
+    ///
+    /// Every region slot carries a value of its own and the wire carries three
+    /// of its own, none equal to any region slot, so a dropped fill, a swapped
+    /// pair or a fill reading the wrong field of the wire all read differently
+    /// here. A real report leaves the three script slots at zero and fills the
+    /// rest from the scene, which is why this builds its own report:
+    /// `the_beat_leaves_the_array_ll_get_sim_stats_indexes` in ferroan-scene
+    /// covers the beat, and the beat cannot show a fill of a zero.
+    #[test]
+    fn the_reported_array_fills_the_script_slots_and_the_packet_reads_it() {
+        let mut viewer_stats = [0.0f32; VIEWER_STAT_IDS.len()];
+        for (slot, value) in viewer_stats.iter_mut().enumerate() {
+            *value = slot as f32 + 0.25;
+        }
+        let region = RegionReport {
+            region_x: 1000,
+            region_y: 1001,
+            region_flags: 4,
+            object_capacity: 22,
+            viewer_stats,
+        };
+        let wire = ScriptWire {
+            active_scripts: 3.0,
+            script_ms: 7.5,
+            script_eps: 11.25,
+        };
+
+        let values = reported_viewer_stats(&region, &wire);
+        assert_eq!(values.len(), VIEWER_STAT_IDS.len());
+        for slot in 0..VIEWER_STAT_IDS.len() {
+            let expected = if slot == VIEWER_SLOT_ACTIVE_SCRIPTS as usize {
+                wire.active_scripts
+            } else if slot == VIEWER_SLOT_SCRIPT_EPS as usize {
+                wire.script_eps
+            } else if slot == VIEWER_SLOT_SCRIPT_MS as usize {
+                wire.script_ms
+            } else {
+                region.viewer_stats[slot]
+            };
+            assert_eq!(
+                values[slot].to_bits(),
+                expected.to_bits(),
+                "slot {} (stat id {}) holds {}, expected {}",
+                slot,
+                VIEWER_STAT_IDS[slot],
+                values[slot],
+                expected
+            );
+        }
+
+        // One write serves both: the packet carries the same forty-one values
+        // in the same order, the unacked-byte slot alone rescaled to kilobytes.
+        let message = sim_stats_message(&region, &wire);
+        assert_eq!(message.stat.len(), VIEWER_STAT_IDS.len());
+        for (slot, stat) in message.stat.iter().enumerate() {
+            let expected = if slot == VIEWER_SLOT_UNACKED_BYTES {
+                values[slot] / UNACKED_BYTES_PER_KILOBYTE
+            } else {
+                values[slot]
+            };
+            assert_eq!(stat.stat_id, VIEWER_STAT_IDS[slot], "slot {slot}");
+            assert_eq!(
+                stat.stat_value.to_bits(),
+                expected.to_bits(),
+                "stat {} reads {}, the array holds {}",
+                stat.stat_id,
+                stat.stat_value,
+                values[slot]
+            );
+        }
     }
 }
