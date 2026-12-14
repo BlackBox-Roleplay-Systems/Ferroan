@@ -1,0 +1,576 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "sources": [
+    "Source/OpenSim.Region.CoreModules/World/WorldMap/WorldMapModule.cs",
+    "Source/OpenSim.Capabilities/LLSDMapLayerResponse.cs",
+    "Source/OpenSim.Capabilities/LLSDMapLayer.cs",
+    "Source/OpenSim.Capabilities/LLSDMapRequest.cs",
+    "Source/OpenSim.Capabilities/LLSDHelpers.cs",
+    "Source/OpenSim.Capabilities/LLSD.cs",
+    "Source/OpenSim.Framework.Servers.HttpServer/OSHttpServer/HttpResponse.cs",
+    "Source/OpenSim.Framework/Util.cs",
+    "Source/OpenSim.Services.HypergridService/GatekeeperService.cs"
+  ],
+  "map_layer": {
+    "cap_name": "MapLayer",
+    "cap_path": "OnRegisterCaps (272) registers \u0022/\u0022 \u002B UUID.Random(); the recorded shape is what a UUID path looks like.",
+    "random_path": {
+      "leading_slash": true,
+      "length": 37,
+      "tail_is_a_uuid": true,
+      "note": "Recorded as its shape only: the value is a fresh UUID per agent."
+    },
+    "verbs": [
+      {
+        "verb": "POST",
+        "status": 200,
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003EAgentData\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EFlags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003ELayerData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003ELeft\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003ERight\u003C/key\u003E\u003Cinteger\u003E30000\u003C/integer\u003E\u003Ckey\u003ETop\u003C/key\u003E\u003Cinteger\u003E30000\u003C/integer\u003E\u003Ckey\u003EBottom\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003EImageID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-1111-9999-000000000006\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "body_bytes": 354,
+        "body_sha256": "e5a68dc37eac7317f3450ec65c04f49c5cf47ddd09b29eb485393e74e19fb704",
+        "content_type_set": null,
+        "default_content_type": "text/html;charset=UTF-8",
+        "note": "The one verb the handler answers (286). The body is LLSDHelpers.SerialiseLLSDReply of the response 292-298 builds."
+      },
+      {
+        "verb": "GET",
+        "status": 404,
+        "body": null,
+        "body_bytes": 0,
+        "body_sha256": null,
+        "content_type_set": null,
+        "default_content_type": "text/html;charset=UTF-8",
+        "note": "Any other verb is the 404 with no body (286-290)."
+      },
+      {
+        "verb": "PUT",
+        "status": 404,
+        "body": null,
+        "body_bytes": 0,
+        "body_sha256": null,
+        "content_type_set": null,
+        "default_content_type": "text/html;charset=UTF-8",
+        "note": "Any other verb is the 404 with no body (286-290)."
+      },
+      {
+        "verb": "HEAD",
+        "status": 404,
+        "body": null,
+        "body_bytes": 0,
+        "body_sha256": null,
+        "content_type_set": null,
+        "default_content_type": "text/html;charset=UTF-8",
+        "note": "Any other verb is the 404 with no body (286-290)."
+      },
+      {
+        "verb": "OPTIONS",
+        "status": 404,
+        "body": null,
+        "body_bytes": 0,
+        "body_sha256": null,
+        "content_type_set": null,
+        "default_content_type": "text/html;charset=UTF-8",
+        "note": "Any other verb is the 404 with no body (286-290)."
+      },
+      {
+        "verb": "post",
+        "status": 404,
+        "body": null,
+        "body_bytes": 0,
+        "body_sha256": null,
+        "content_type_set": null,
+        "default_content_type": "text/html;charset=UTF-8",
+        "note": "The comparison at 286 is ordinal and case-sensitive, so a lower-case verb is the 404."
+      },
+      {
+        "verb": "",
+        "status": 404,
+        "body": null,
+        "body_bytes": 0,
+        "body_sha256": null,
+        "content_type_set": null,
+        "default_content_type": "text/html;charset=UTF-8",
+        "note": "An empty verb is the 404."
+      },
+      {
+        "verb": null,
+        "status": 404,
+        "body": null,
+        "body_bytes": 0,
+        "body_sha256": null,
+        "content_type_set": null,
+        "default_content_type": "text/html;charset=UTF-8",
+        "note": "A request that carries no verb at all is the 404."
+      }
+    ],
+    "layer": {
+      "left": 0,
+      "right": 30000,
+      "top": 30000,
+      "bottom": 0,
+      "image_id": "00000000-0000-1111-9999-000000000006",
+      "note": "GetOSDMapLayerResponse (301-311): right and top are the fixed 30000 and the image the fixed id; left and bottom are OSDMapLayer\u0027s field initial 0 (LLSDMapLayer.cs 35-39)."
+    },
+    "agent_data": {
+      "flags": 0,
+      "note": "LLSDMapLayerResponse.AgentData is a fresh LLSDMapRequest (LLSDMapLayerResponse.cs 33), whose only field is Flags at its initial 0 (LLSDMapRequest.cs 33)."
+    },
+    "serialiser": "LLSDHelpers.SerialiseLLSDReply (39-53): XmlTextWriter at Formatting.None, no XML declaration, \u003Cllsd\u003E around SerializeOSDType."
+  },
+  "config": [
+    {
+      "name": "no-map-section",
+      "ini": "",
+      "thrown": null,
+      "blacklist_timeout_ms": 600000,
+      "export_map_add_scale": false,
+      "export_map_add_region_name": false,
+      "local_v1_map_assets": false,
+      "note": "Neither section exists, so GetConfigVarFromSections visits nothing and every key keeps its argument default (146-153)."
+    },
+    {
+      "name": "defaults",
+      "ini": "[Map]\n",
+      "thrown": null,
+      "blacklist_timeout_ms": 600000,
+      "export_map_add_scale": false,
+      "export_map_add_region_name": false,
+      "local_v1_map_assets": false,
+      "note": "The shipped [Map] with every one of the four commented out: 600 seconds times 1000, and the three flags false."
+    },
+    {
+      "name": "map-set",
+      "ini": "[Map]\nBlacklistTimeout = 30\nExportMapAddScale = true\nExportMapAddRegionName = true\nLocalV1MapAssets = true\n",
+      "thrown": null,
+      "blacklist_timeout_ms": 30000,
+      "export_map_add_scale": true,
+      "export_map_add_region_name": true,
+      "local_v1_map_assets": true,
+      "note": "All four read from [Map]. The timeout is stored as milliseconds (147)."
+    },
+    {
+      "name": "startup-overrides-map",
+      "ini": "[Map]\nBlacklistTimeout = 30\nExportMapAddScale = false\n[Startup]\nExportMapAddScale = true\nBlacklistTimeout = 90\n",
+      "thrown": null,
+      "blacklist_timeout_ms": 90000,
+      "export_map_add_scale": true,
+      "export_map_add_region_name": false,
+      "local_v1_map_assets": false,
+      "note": "GetConfigVarFromSections visits Map then Startup and the later section overwrites the value the earlier one found (Util.cs 2154-2174)."
+    },
+    {
+      "name": "startup-alone",
+      "ini": "[Startup]\nLocalV1MapAssets = true\n",
+      "thrown": null,
+      "blacklist_timeout_ms": 600000,
+      "export_map_add_scale": false,
+      "export_map_add_region_name": false,
+      "local_v1_map_assets": true,
+      "note": "A section that carries the key reads it with no [Map] present."
+    },
+    {
+      "name": "empty-startup-value",
+      "ini": "[Map]\nExportMapAddScale = true\n[Startup]\nExportMapAddScale =\n",
+      "thrown": "ArgumentException",
+      "blacklist_timeout_ms": null,
+      "export_map_add_scale": null,
+      "export_map_add_region_name": null,
+      "local_v1_map_assets": null,
+      "note": "An explicitly empty value in the later section is a value it carries, so it overwrites Map\u0027s and Nini then refuses it."
+    },
+    {
+      "name": "yes-is-not-a-bool",
+      "ini": "[Map]\nExportMapAddScale = yes\n",
+      "thrown": "ArgumentException",
+      "blacklist_timeout_ms": null,
+      "export_map_add_scale": null,
+      "export_map_add_region_name": null,
+      "local_v1_map_assets": null,
+      "note": "Nini\u0027s GetBoolean answers only the two words and throws ArgumentException on anything else, which ends the region\u0027s startup at the pin."
+    },
+    {
+      "name": "one-is-not-a-bool",
+      "ini": "[Map]\nLocalV1MapAssets = 1\n",
+      "thrown": "ArgumentException",
+      "blacklist_timeout_ms": null,
+      "export_map_add_scale": null,
+      "export_map_add_region_name": null,
+      "local_v1_map_assets": null,
+      "note": "The same throw for a numeric spelling."
+    },
+    {
+      "name": "timeout-not-a-number",
+      "ini": "[Map]\nBlacklistTimeout = soon\n",
+      "thrown": "FormatException",
+      "blacklist_timeout_ms": null,
+      "export_map_add_scale": null,
+      "export_map_add_region_name": null,
+      "local_v1_map_assets": null,
+      "note": "Nini\u0027s GetInt throws FormatException on text Int32.Parse refuses."
+    },
+    {
+      "name": "timeout-past-the-int-range",
+      "ini": "[Map]\nBlacklistTimeout = 99999999999\n",
+      "thrown": "OverflowException",
+      "blacklist_timeout_ms": null,
+      "export_map_add_scale": null,
+      "export_map_add_region_name": null,
+      "local_v1_map_assets": null,
+      "note": "GetInt\u0027s OverflowException is the same throw out of Initialise."
+    },
+    {
+      "name": "timeout-negative",
+      "ini": "[Map]\nBlacklistTimeout = -5\n",
+      "thrown": null,
+      "blacklist_timeout_ms": -5000,
+      "export_map_add_scale": false,
+      "export_map_add_region_name": false,
+      "local_v1_map_assets": false,
+      "note": "A negative seconds value reads and then wraps at 147, which multiplies an int field by 1000 under C#\u0027s unchecked default."
+    },
+    {
+      "name": "timeout-wraps",
+      "ini": "[Map]\nBlacklistTimeout = 2147484\n",
+      "thrown": null,
+      "blacklist_timeout_ms": -2147483296,
+      "export_map_add_scale": false,
+      "export_map_add_region_name": false,
+      "local_v1_map_assets": false,
+      "note": "2147484 times 1000 is past Int32.MaxValue, so the field wraps to a negative millisecond count. The port reproduces the wrap."
+    },
+    {
+      "name": "lower-case-section",
+      "ini": "[map]\nExportMapAddScale = true\n",
+      "thrown": null,
+      "blacklist_timeout_ms": 600000,
+      "export_map_add_scale": false,
+      "export_map_add_region_name": false,
+      "local_v1_map_assets": false,
+      "note": "Nini\u0027s section names are case-sensitive, so a lower-case [map] is not the section Configs[\u0022Map\u0022] finds."
+    },
+    {
+      "name": "lower-case-key",
+      "ini": "[Map]\nexportMapAddScale = true\n",
+      "thrown": null,
+      "blacklist_timeout_ms": 600000,
+      "export_map_add_scale": false,
+      "export_map_add_region_name": false,
+      "local_v1_map_assets": false,
+      "note": "Nini\u0027s key names are case-sensitive too, so the key misses its read and the flag keeps its default."
+    },
+    {
+      "name": "upper-case-true",
+      "ini": "[Map]\nExportMapAddScale = TRUE\n",
+      "thrown": null,
+      "blacklist_timeout_ms": 600000,
+      "export_map_add_scale": true,
+      "export_map_add_region_name": false,
+      "local_v1_map_assets": false,
+      "note": "Measured: TRUE reads true, so GetBoolean\u0027s word test is case-insensitive and the port\u0027s lower-case comparison is the pin\u0027s."
+    },
+    {
+      "name": "padded-true",
+      "ini": "[Map]\nExportMapAddScale =   true  \n",
+      "thrown": null,
+      "blacklist_timeout_ms": 600000,
+      "export_map_add_scale": true,
+      "export_map_add_region_name": false,
+      "local_v1_map_assets": false,
+      "note": "Measured: the value reads true with white space either side, so GetBoolean trims and the port\u0027s trim is the pin\u0027s."
+    },
+    {
+      "name": "explicit-false-wins",
+      "ini": "[Map]\nExportMapAddScale = true\n[Startup]\nExportMapAddScale = false\n",
+      "thrown": null,
+      "blacklist_timeout_ms": 600000,
+      "export_map_add_scale": false,
+      "export_map_add_region_name": false,
+      "local_v1_map_assets": false,
+      "note": "The later section\u0027s false is a value it carries, so the flag ends false rather than keeping Map\u0027s true."
+    },
+    {
+      "name": "padded-number",
+      "ini": "[Map]\nBlacklistTimeout =   30  \n",
+      "thrown": null,
+      "blacklist_timeout_ms": 30000,
+      "export_map_add_scale": false,
+      "export_map_add_region_name": false,
+      "local_v1_map_assets": false,
+      "note": "Measured: 30 with white space either side reads as 30, so GetInt trims too."
+    },
+    {
+      "name": "plus-number",
+      "ini": "[Map]\nBlacklistTimeout = \u002B30\n",
+      "thrown": null,
+      "blacklist_timeout_ms": 30000,
+      "export_map_add_scale": false,
+      "export_map_add_region_name": false,
+      "local_v1_map_assets": false,
+      "note": "Measured: \u002B30 reads as 30, so the leading sign Int32.Parse accepts is Nini\u0027s, as the port\u0027s integer parse is."
+    },
+    {
+      "name": "grouped-number",
+      "ini": "[Map]\nBlacklistTimeout = 1,000\n",
+      "thrown": "FormatException",
+      "blacklist_timeout_ms": null,
+      "export_map_add_scale": null,
+      "export_map_add_region_name": null,
+      "local_v1_map_assets": null,
+      "note": "Measured: FormatException. A thousands separator does not read, which a locale-aware parse would accept and Int32.Parse does not."
+    },
+    {
+      "name": "hex-number",
+      "ini": "[Map]\nBlacklistTimeout = 0x10\n",
+      "thrown": "FormatException",
+      "blacklist_timeout_ms": null,
+      "export_map_add_scale": null,
+      "export_map_add_region_name": null,
+      "local_v1_map_assets": null,
+      "note": "Measured: FormatException. A hexadecimal spelling does not read either."
+    },
+    {
+      "name": "zero-timeout",
+      "ini": "[Map]\nBlacklistTimeout = 0\n",
+      "thrown": null,
+      "blacklist_timeout_ms": 0,
+      "export_map_add_scale": false,
+      "export_map_add_region_name": false,
+      "local_v1_map_assets": false,
+      "note": "Measured: 0. A zero seconds value reads as zero milliseconds, which is a blacklist entry that has already expired."
+    },
+    {
+      "name": "bad-map-good-startup",
+      "ini": "[Map]\nExportMapAddScale = yes\n[Startup]\nExportMapAddScale = true\n",
+      "thrown": "ArgumentException",
+      "blacklist_timeout_ms": null,
+      "export_map_add_scale": null,
+      "export_map_add_region_name": null,
+      "local_v1_map_assets": null,
+      "note": "Measured: ArgumentException. Map is visited first, so its throw ends Initialise before Startup\u0027s true is read."
+    },
+    {
+      "name": "bad-map-timeout-good-startup",
+      "ini": "[Map]\nBlacklistTimeout = soon\n[Startup]\nBlacklistTimeout = 30\n",
+      "thrown": "FormatException",
+      "blacklist_timeout_ms": null,
+      "export_map_add_scale": null,
+      "export_map_add_region_name": null,
+      "local_v1_map_assets": null,
+      "note": "Measured: FormatException, the same for GetInt, on the one key read before the three flags (146)."
+    }
+  ],
+  "region_image": {
+    "handler": "OnHTTPGetMapImage (1152-1237), registered by AddHandlers (235) on index.php?method=",
+    "gate": "A non-GET request or a zero TerrainImageID (1155-1159), an asset the service does not hold or one with null or empty data (1172-1176), an exception out of the fetch (1211-1216) and a decode that leaves jpeg null (1227-1231) are all the 404; the JPEG is sent as image/jpeg with status 200 (1233-1236). None of those arms runs here, because each needs the scene and the asset service.",
+    "method_names": [
+      {
+        "id": "a1b2c3d4-e5f6-0718-293a-4b5c6d7e8f90",
+        "method": "regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "note": "A region id whose hex carries letters: UUID.ToString() is lower-case, so the registered name is lower-case and a reader that upper-cases it asks for a method nobody registered."
+      },
+      {
+        "id": "a1b2c3d4-e5f6-0718-293a-4b5c6d7e8f90",
+        "method": "regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "note": "The same id parsed from an upper-case spelling, which reads back lower-case: the name does not depend on how the id was written."
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000000",
+        "method": "regionImage00000000000000000000000000000000",
+        "note": "The zero id still registers a name; OnHTTPGetMapImage answers the 404 from the zero TerrainImageID at 1155-1159, not from the name."
+      }
+    ],
+    "jpeg_gate": [
+      {
+        "bytes": "FFD8FFE000104A46494600",
+        "is_jpeg": true,
+        "note": "A JPEG start-of-image marker followed by a JFIF header: the stored bytes are sent as they are (1180-1184)."
+      },
+      {
+        "bytes": "FFD8FF",
+        "is_jpeg": false,
+        "note": "Exactly three bytes: the length test at 1244 is \u0060\u003E 3\u0060, so a bare marker is not a JPEG and the tile is decoded instead."
+      },
+      {
+        "bytes": "FFD8",
+        "is_jpeg": false,
+        "note": "Two bytes, the same refusal."
+      },
+      {
+        "bytes": "",
+        "is_jpeg": false,
+        "note": "An empty buffer, the same refusal."
+      },
+      {
+        "bytes": "89504E470D0A1A0A",
+        "is_jpeg": false,
+        "note": "A PNG signature: not a JPEG, so the pin takes the decode branch at 1185-1209 and Ferroan answers the 404. The decode\u0027s outcome is not recorded here: it needs CoreJ2K and a scene."
+      },
+      {
+        "bytes": "FF4FFF51002C",
+        "is_jpeg": false,
+        "note": "A JPEG 2000 codestream start, six bytes of it: not a JPEG, the same branch, and not a codestream the decoder can finish."
+      }
+    ],
+    "dispatch": [
+      {
+        "query": "",
+        "uri_query": "",
+        "query_string_count": 0,
+        "has_about_flag": false,
+        "query_flags": [],
+        "has_method": false,
+        "method": null,
+        "method_found_under_upper_key": false,
+        "cut_at_comma": null,
+        "note": "No query at all: Uri.Query is empty, so QueryString.Count is 0 and 2305-2309 redirects. Ferroan answers the 404."
+      },
+      {
+        "query": "?",
+        "uri_query": "?",
+        "query_string_count": 0,
+        "has_about_flag": false,
+        "query_flags": [],
+        "has_method": false,
+        "method": null,
+        "method_found_under_upper_key": false,
+        "cut_at_comma": null,
+        "note": "A query marker with nothing after it, which is the same empty query as far as the parser is concerned."
+      },
+      {
+        "query": "?about",
+        "uri_query": "?about",
+        "query_string_count": 1,
+        "has_about_flag": true,
+        "query_flags": [
+          "about"
+        ],
+        "has_method": false,
+        "method": null,
+        "method_found_under_upper_key": false,
+        "cut_at_comma": null,
+        "note": "The wiki redirect\u0027s flag. Recorded as whatever QueryFlags holds, because 2310-2314 reads the flags and not the dictionary."
+      },
+      {
+        "query": "?method=regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "uri_query": "?method=regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "query_string_count": 1,
+        "has_about_flag": false,
+        "query_flags": [],
+        "has_method": true,
+        "method": "regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "method_found_under_upper_key": false,
+        "cut_at_comma": "regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "note": "The registered name, which 2331-2336 finds in the ordinal dictionary."
+      },
+      {
+        "query": "?Method=regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "uri_query": "?Method=regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "query_string_count": 1,
+        "has_about_flag": false,
+        "query_flags": [],
+        "has_method": false,
+        "method": null,
+        "method_found_under_upper_key": true,
+        "cut_at_comma": null,
+        "note": "The same name under an upper-case key: whether the read finds it decides if Ferroan\u0027s ordinal map is the pin\u0027s."
+      },
+      {
+        "query": "?METHOD=regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "uri_query": "?METHOD=regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "query_string_count": 1,
+        "has_about_flag": false,
+        "query_flags": [],
+        "has_method": false,
+        "method": null,
+        "method_found_under_upper_key": false,
+        "cut_at_comma": null,
+        "note": "The same again, all upper case."
+      },
+      {
+        "query": "?method=REGIONIMAGEA1B2C3D4E5F60718293A4B5C6D7E8F90",
+        "uri_query": "?method=REGIONIMAGEA1B2C3D4E5F60718293A4B5C6D7E8F90",
+        "query_string_count": 1,
+        "has_about_flag": false,
+        "query_flags": [],
+        "has_method": true,
+        "method": "REGIONIMAGEA1B2C3D4E5F60718293A4B5C6D7E8F90",
+        "method_found_under_upper_key": false,
+        "cut_at_comma": "REGIONIMAGEA1B2C3D4E5F60718293A4B5C6D7E8F90",
+        "note": "A name whose value is upper case, which the ordinal dictionary does not hold."
+      },
+      {
+        "query": "?method=",
+        "uri_query": "?method=",
+        "query_string_count": 1,
+        "has_about_flag": false,
+        "query_flags": [],
+        "has_method": true,
+        "method": "",
+        "method_found_under_upper_key": false,
+        "cut_at_comma": "",
+        "note": "An empty name, which 2325-2329 refuses."
+      },
+      {
+        "query": "?method",
+        "uri_query": "?method",
+        "query_string_count": 1,
+        "has_about_flag": false,
+        "query_flags": [
+          "method"
+        ],
+        "has_method": false,
+        "method": null,
+        "method_found_under_upper_key": false,
+        "cut_at_comma": null,
+        "note": "A key with no value."
+      },
+      {
+        "query": "?method=%20",
+        "uri_query": "?method=%20",
+        "query_string_count": 1,
+        "has_about_flag": false,
+        "query_flags": [],
+        "has_method": true,
+        "method": " ",
+        "method_found_under_upper_key": false,
+        "cut_at_comma": " ",
+        "note": "A name that is only a space, which 2325-2329 refuses after the percent decode."
+      },
+      {
+        "query": "?method=regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90,extra",
+        "uri_query": "?method=regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90,extra",
+        "query_string_count": 1,
+        "has_about_flag": false,
+        "query_flags": [],
+        "has_method": true,
+        "method": "regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90,extra",
+        "method_found_under_upper_key": false,
+        "cut_at_comma": "regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "note": "A name carrying a tail, which 2321-2323 cuts."
+      },
+      {
+        "query": "?method=,regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "uri_query": "?method=,regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "query_string_count": 1,
+        "has_about_flag": false,
+        "query_flags": [],
+        "has_method": true,
+        "method": ",regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "method_found_under_upper_key": false,
+        "cut_at_comma": ",regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "note": "A comma at index 0, which the cut leaves alone and 2331-2336 then refuses."
+      },
+      {
+        "query": "?method=regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90\u0026method=other",
+        "uri_query": "?method=regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90\u0026method=other",
+        "query_string_count": 1,
+        "has_about_flag": false,
+        "query_flags": [],
+        "has_method": true,
+        "method": "regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90,other",
+        "method_found_under_upper_key": false,
+        "cut_at_comma": "regionImagea1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "note": "The key twice: which value the collection keeps."
+      }
+    ]
+  }
+}

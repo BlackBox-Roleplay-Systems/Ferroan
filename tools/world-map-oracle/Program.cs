@@ -342,8 +342,14 @@ var recording = new
 // the wire, so they are recorded beside the datagrams and not inside them.
 var queue = QueueCases.Run();
 
+// The MapLayer capability, the four configuration keys and the two pieces of
+// OnHTTPGetMapImage this recording can reach are a third recording: they are
+// the module's HTTP and configuration surface rather than its grid rows.
+var layer = LayerCases.Run(revision);
+
 if (!Write(directory, action, "blocks", recording)
-    || !Write(directory, action, "queue", queue))
+    || !Write(directory, action, "queue", queue)
+    || !Write(directory, action, "layer", layer))
     return 1;
 return 0;
 
