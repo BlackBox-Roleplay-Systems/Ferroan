@@ -341,6 +341,22 @@ async fn install_region_values(
                 tracing::warn!("ferroan-region: land resell was not installed: {error}");
             }
         }
+        // `JoinDivideAllowed` (LandManagementModule.cs 1331-1336) reads this
+        // before `Subdivide` (1230) and `Join` (1348) do anything else. A
+        // missing settings row keeps the pin's initializer, true
+        // (RegionSettings.cs 169), so only a loaded row installs.
+        match frame.set_allow_land_join_divide(settings.allow_land_join_divide) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: land join and divide was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: land join and divide was not installed: {error}");
+            }
+        }
     }
     // `LandObject.UpdateLandProperties` forces the estate's deny
     // bits onto every parcel edit (688-699), so the region reads
@@ -2259,6 +2275,12 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
             queued(frame.parcel_clean_time(agent, local_id, seconds))
         }
+        SceneCall::ParcelDivide {
+            west,
+            south,
+            east,
+            north,
+        } => queued(frame.parcel_divide(agent, west, south, east, north)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {

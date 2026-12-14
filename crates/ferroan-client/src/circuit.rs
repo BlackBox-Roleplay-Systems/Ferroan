@@ -102,7 +102,7 @@ use ferroan_protocol::msgs::{
     MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    PacketAck, ParcelDivide, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
     ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
     RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, SoundTrigger,
     StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode,
@@ -451,6 +451,15 @@ pub enum SceneCall {
     /// `ParcelSetOtherCleanTime` (Q647). One post, no answer. The general id
     /// check already covered the agent and the session.
     ParcelSetOtherCleanTime { local_id: i32, seconds: i32 },
+    /// `ParcelDivide` (Q649). The selection's four bounds as whole metres, the
+    /// way `HandleParcelDivide` (`LLClientView.cs` 10883-10890) rounds them.
+    /// One post, no answer: the pin sends nothing back on a refusal.
+    ParcelDivide {
+        west: i32,
+        south: i32,
+        east: i32,
+        north: i32,
+    },
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
@@ -2400,6 +2409,25 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == ParcelDivide::ID {
+            // HandleParcelDivide (LLClientView.cs 10883-10890) casts each bound
+            // with `(int)MathF.Round(...)`, midpoint to even and saturating,
+            // and reads no AgentData id of its own: `NeedValidateIDs` already
+            // dropped a packet whose agent or session mismatched the circuit.
+            // The packet is `Unencoded` in the template, so `decode` reads its
+            // body as it arrived.
+            if let Ok(request) = packet.decode::<ParcelDivide>() {
+                let data = &request.parcel_data;
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelDivide {
+                        west: divide_bound(data.west),
+                        south: divide_bound(data.south),
+                        east: divide_bound(data.east),
+                        north: divide_bound(data.north),
+                    },
+                );
+            }
         } else if packet.id == ParcelSetOtherCleanTime::ID {
             // HandleParcelSetOtherCleanTime reads no AgentData id;
             // NeedValidateIDs already did.
@@ -3797,6 +3825,17 @@ fn parcel_update_args(
 
 fn same_agent(agent_id: Uuid, session_id: Uuid, expect: &CircuitExpect) -> bool {
     agent_id == expect.agent_id && session_id == expect.session_id
+}
+
+/// One bound of a `ParcelDivide` or `ParcelJoin` selection, as
+/// `HandleParcelDivide` (`LLClientView.cs` 10886-10889) rounds it:
+/// `(int)MathF.Round(value)`. `MathF.Round` is midpoint to even and the cast
+/// saturates, so a NaN bound answers 0 and an infinity an `i32` limit — the
+/// same two facts `ferroan-scene`'s `round_half_to_even` records for
+/// `ParcelPropertiesRequest`. A bound past the region edge is refused at the
+/// scene, where `GetLandObject` throws in the pin.
+fn divide_bound(value: f32) -> i32 {
+    value.round_ties_even() as i32
 }
 fn valid_packet_ids(packet: &IncomingPacket, expect: &CircuitExpect) -> bool {
     // NeedValidateIDs is every template message whose AgentData block carries
@@ -5805,6 +5844,7 @@ mod tests {
                 | SceneCall::ObjectBuy { .. }
                 | SceneCall::ParcelPropertiesUpdate { .. }
                 | SceneCall::ParcelSetOtherCleanTime { .. }
+                | SceneCall::ParcelDivide { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)

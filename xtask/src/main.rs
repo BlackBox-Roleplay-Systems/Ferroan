@@ -455,6 +455,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
+       cargo xtask parcel-divide generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask sit-oracle verify
@@ -590,6 +591,12 @@ fn main() -> ExitCode {
         }
         ["parcel-props", "verify"] => {
             access_oracle::run("parcel-props", "ParcelPropsOracle", false)
+        }
+        ["parcel-divide", "generate"] => {
+            access_oracle::run("parcel-divide", "ParcelDivideOracle", true)
+        }
+        ["parcel-divide", "verify"] => {
+            access_oracle::run("parcel-divide", "ParcelDivideOracle", false)
         }
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
