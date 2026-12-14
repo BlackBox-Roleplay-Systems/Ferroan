@@ -238,7 +238,7 @@ fn write_string(text: &str, out: &mut String) {
 /// is an exact tie between two 16-digit texts, .NET rounds it half to even to
 /// `0.7068252563476562` and [`ferroan_llsd::format_real`]'s shortest form
 /// gives `0.7068252563476563`. That divergence is
-/// [the llsd crate's](../../../../../ferroan-llsd/README.md) and belongs to
+/// [the llsd crate's](../../../../ferroan-llsd/README.md) and belongs to
 /// its own item; this wire layer inherits it on both texts.
 fn format_json_real(value: f64) -> String {
     if value.is_nan() {

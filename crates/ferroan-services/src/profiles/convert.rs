@@ -276,14 +276,15 @@ pub(super) fn dotnet_int_try_parse(text: &str) -> Option<i32> {
 /// `crate::dotnet::parse_uuid`'s, measured against
 /// `UtopiaSkye.OpenMetaverse.Types` 1.2.9 — the assembly `UUID` is in.
 ///
-/// This module carried its own reading of the rule until `fixtures/profiles/
-/// scalars.json` measured it, and that reading was the pin's in none of the
-/// three places they differ: it dropped every hyphen, so it took a
-/// 36-character body whose hyphens are not at indexes 8, 13, 18 and 23; it
-/// trimmed every leading whitespace character, so it took a leading tab and a
-/// leading newline the pin refuses; and it trimmed only the front, so it
-/// refused the trailing space the pin accepts. `conv.json` carries no case that
-/// tells those apart, which is why the wrong reading stood.
+/// This module carried its own reading of the rule until
+/// `fixtures/profiles/scalars.json` measured it, and that reading was the
+/// pin's in none of the three places they differ: it dropped every hyphen, so
+/// it took a 36-character body whose hyphens are not at indexes 8, 13, 18
+/// and 23; it trimmed every leading whitespace character, so it took a
+/// leading tab and a leading newline the pin refuses; and it trimmed only the
+/// front, so it refused the trailing space the pin accepts. `conv.json`
+/// carries no case that tells those apart, which is why the wrong reading
+/// stood.
 pub(super) fn dotnet_uuid_try_parse(text: &str) -> Option<Uuid> {
     crate::dotnet::parse_uuid(text)
 }
