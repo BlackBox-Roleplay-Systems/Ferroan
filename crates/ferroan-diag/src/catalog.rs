@@ -684,6 +684,9 @@ pub const IMAGE_DIMENSION: &str = "modules.image-dimension";
 /// Bytes in the URL one image fetch is asked for.
 pub const IMAGE_URL_BYTES: &str = "modules.image-url-bytes";
 
+/// Samples in one bitmap a vector draw encodes to a JPEG 2000 codestream.
+pub const VECTOR_CODESTREAM_SAMPLES: &str = "modules.vector-codestream-samples";
+
 /// Wind volumes alive at one time in one region.
 pub const WIND_VOLUMES_REGION: &str = "wind.volumes-region";
 

@@ -22,6 +22,12 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 thiserror = "2.0.21"
 tiny-skia = { version = "0.12", default-features = false, features = ["std"] }
 pnj2k = "0.3"
+# The rasteriser [D187](../../../docs/DECISIONS.md) names for this row: ab_glyph
+# loads an OpenType font, scales and positions a glyph and calls back with the
+# coverage of each pixel of its outline, which tiny-skia 0.12 carries no text of
+# its own to do. Apache-2.0; D187 measured the 0.2.32 copy as carrying no unsafe
+# and three permissively-licensed dependencies.
+ab_glyph = "0.2"
 uuid = { version = "1.27.0", features = ["v4"] }
 
 [dev-dependencies]
