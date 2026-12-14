@@ -85,7 +85,11 @@
 //! default library carries neither the command nor the native entries, and
 //! neither does that type.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
-//! oldest first.
+//! oldest first; each [`PostedEvent`] carries the detect array it posts, and
+//! the array survives the push and the pop. [`DetectVars`] holds the detect
+//! records one posted event carries: a touch event carries one record and a
+//! link message the empty array, and an out-of-range read answers the invalid
+//! defaults, touch face −1 and touch ST and UV (−1, −1, 0) (P4.5).
 //! Refusals stand at the native boundary (Q255). A memory grow request past
 //! [`MEMORY_LIMIT_BYTES`] is carried through to the boundary operation:
 //! [`ScriptThread::memory_grow`] refuses it at the entry, before the source is
@@ -96,6 +100,11 @@
 //! bound, refuses an oversize input before dispatch, drives these refusals, and
 //! restricts its own eval case to bounded straight-line arithmetic; `cargo xtask
 //! check` compiles it.
+//! [`ListenManager`] holds the region's listens and delivers
+//! chat to them under the shipped caps (P4.7), and the P4.19c recording is
+//! its pass; [`ListenRouter`] is the region-owned unit the channel-0 object
+//! say path delivers through: the manager and the per-script event queues a
+//! delivered listen posts to, one owner on the script thread.
 //! The memory account runs on that thread. Ordinary evaluation installs the
 //! memory functions, and the mailbox copies a source only after its one slot
 //! is free. The script stats account runs there too:
@@ -113,6 +122,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod codec;
+mod detect;
 mod error;
 mod events;
 #[allow(unsafe_code)]
@@ -121,6 +131,7 @@ mod functions;
 mod json;
 mod lane;
 mod link_message;
+mod listens;
 mod mindelay;
 mod number;
 mod object;
@@ -129,6 +140,7 @@ mod permissions;
 mod routing;
 mod scene;
 mod sensors;
+mod sleeps;
 mod slots;
 mod snapshot;
 mod stats;
@@ -136,6 +148,7 @@ mod thread;
 mod throttles;
 mod timers;
 mod tokenize;
+mod touchcollision;
 mod write;
 
 // The `script.replace-chars` refusal counter is process-global, and two
@@ -156,12 +169,18 @@ fn hold_replace_refusal_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
+pub use detect::{
+    DETECT_TYPE_ACTIVE, DETECT_TYPE_AGENT, DETECT_TYPE_OS_NPC, DETECT_TYPE_PASSIVE,
+    DETECT_TYPE_SCRIPTED, DetectRecord, DetectVars, NIL_KEY, TOUCH_INVALID_FACE,
+    TOUCH_INVALID_TEXCOORD,
+};
 pub use executor::{
     ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,
     HeadOutcome, HostSay, HostScriptRun, MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost,
     MemoryPair, PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun, QUANTA_RESUMES,
     QuantaRun, RanEvent, RegionStart, SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS,
-    STATE_BYTES, admit_asset_len, admit_memory_grow, admit_source_len, admit_state_len,
+    STATE_BYTES, UrlHost, UrlRequestAnswer, admit_asset_len, admit_memory_grow, admit_source_len,
+    admit_state_len,
 };
 #[cfg(feature = "conformance")]
 pub use executor::{ConformanceCase, ConformanceRun, set_conformance_coroutine_finally};
@@ -178,14 +197,16 @@ pub use executor::{
 
 pub use error::Failure;
 pub use events::{
-    EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, ListenPost, OTHER_ANSWER_LIMIT,
-    POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedQueue, SessionPost,
+    EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, ListenPost, OTHER_ANSWER_LIMIT, POST_DATA_BYTES,
+    POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue,
+    RemoteDataPost, SessionPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
-    LslValue, iw_format_string_with, iw_list_includes_elements, iw_list_remove_duplicates,
-    iw_list_remove_elements, iw_match_list, iw_parse_string2_list, iw_reverse_list,
-    os_format_string,
+    LslValue, dotnet_long_date, dotnet_long_time, iw_format_string_with, iw_list_includes_elements,
+    iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list, iw_parse_string2_list,
+    iw_reverse_list, os_format_string, pst_wallclock_at, pst_wallclock_now,
+    try_parse_float_component, uuid_try_parse,
 };
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
@@ -196,9 +217,16 @@ pub use lane::{
     LaneOutcome, LaneRegistration, LaneStats, SERVICE_CALL_THREADS, SERVICE_CALL_TIMEOUT_MS,
     SERVICE_THREAD_IDLE_MS,
 };
+pub use listens::{
+    CHAT_DIRECT, CHAT_REGION, CHAT_SAY, CHAT_SHOUT, CHAT_WHISPER, Chat,
+    DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND, DEFAULT_MAX_LISTENS_PER_REGION,
+    DEFAULT_MAX_LISTENS_PER_SCRIPT, DEFAULT_SAY_DISTANCE, DEFAULT_SHOUT_DISTANCE,
+    DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_TEXT_BYTES, ListenEvent, ListenLimits,
+    ListenManager, ListenRouter, ListenSink,
+};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use ossl_gate::{
-    CallContext, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
+    CallContext, GateFacts, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
     OSSL_LIST_ENTRIES, OsslConfigError, OsslError, OsslGate, OsslWorld, ThreatLevel,
 };
 pub use routing::{

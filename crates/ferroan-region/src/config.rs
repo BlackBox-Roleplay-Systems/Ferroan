@@ -139,8 +139,33 @@ pub struct RegionConfig {
     /// Remote user aliases. Disabled unless `[Modules] UserAliasServices` is
     /// `RemoteUserAliasServicesConnector` and `[UserAliasService]` is present.
     pub alias: crate::alias::AliasClient,
+    /// The region's experience connector, as the shipped includes select it:
+    /// `Grid.ini` 29 and `GridHypergrid.ini` 35 load the remote connector a
+    /// grid region uses, `Standalone.ini` 26 and 134–135 the local connector
+    /// and its in-process MySQL service a standalone region uses. The field
+    /// starts [`ExperienceClient::off`](crate::experience::ExperienceClient::off);
+    /// [`resolve_experience`](Self::resolve_experience) opens it during
+    /// startup, before the terrain loads, and the opened client is held here
+    /// for the caps module Q643 ports: a selected remote connector that
+    /// cannot name its service stops startup, as the pin's constructor
+    /// throws, and a local load that fails logs and leaves the connector off,
+    /// as the pin's `Initialise` returns.
+    pub experience: crate::experience::ExperienceClient,
     pub control_plane: ControlPlaneAccess,
     pub estate_owner: Uuid,
+    /// `IgnoreEstateMinorAccessControl` under `[EstateManagement]`, as
+    /// `EstateManagementModule.Initialise` reads it (EstateManagementModule.cs
+    /// 94): true when the section is present and the key is absent, false
+    /// without the section (the field initializer, 60). `RegionLoaded`
+    /// (122-123) sets `EstateSettings.DoDenyMinors` to its negation, and
+    /// `DenyMinors` is `DoDenyMinors && m_DenyMinors` (EstateSettings.cs
+    /// 236-239), so the estate row's stored bit is enforced only when this is
+    /// false. The shipped `RegionServerDefaults.ini` 636-645 carries the
+    /// section with the key commented out, so a stock region does not enforce.
+    pub estate_ignore_minors: bool,
+    /// `IgnoreEstatePaymentAccessControl`, the same shape for
+    /// `DenyAnonymous` (EstateSettings.cs 156-159, 308).
+    pub estate_ignore_anonymous: bool,
     pub staff_permissions: StaffPermissions,
     /// The region's `Permissions.PropagatePermissions()` for a copy to
     /// inventory: the `propagate_permissions` key (code default true) under
@@ -187,6 +212,20 @@ pub struct RegionConfig {
     /// A value other than true or false stops startup. The region passes
     /// this to the frame (`TerrainFrame::set_fly_slow`) before logins.
     pub fly_slow: bool,
+    /// `[InWorldz.Phlox] AllowGodFunctions`, else `[YEngine]
+    /// AllowGodFunctions`, else false: the script engine's god-function
+    /// switch, which `llSetObjectPermMask` gates on before the
+    /// administrator rule (D222, `LSLSystemAPI.cs` 11638-11639). A value
+    /// other than true or false stops startup, as the engine's
+    /// `GetBoolean` parse does. The region passes this to the frame
+    /// (`TerrainFrame::set_allow_god_functions`) before logins.
+    pub allow_god_functions: bool,
+    /// `[Startup] LegacySitOffsets`: the seated pose lifts the seat by the
+    /// fixed 0.05 with it, or by the avatar's height times 0.02638 without.
+    /// True unless the ini says false — the pin's scene field default
+    /// (`Scene.cs` 236, read at 985). The region passes this to the frame
+    /// (`TerrainFrame::set_legacy_sit_offsets`) before logins.
+    pub legacy_sit_offsets: bool,
     /// `[Startup] UseSceneBackup`, `UpdateStorageEveryNFrames` and the two
     /// persistence windows. `PeriodicBackup` starts true. It is not an ini key.
     pub backup: ferroan_scene::BackupPolicy,
@@ -261,6 +300,17 @@ pub struct RegionConfig {
     /// stops startup, as the pin's `GetInt`/`GetFloat`/`GetBoolean` throwing
     /// out of `Initialise` does.
     pub money: ferroan_scene::money::MoneyModuleConfig,
+    /// The region's economy URL (Q709): `economy` read from `[Economy]`, then
+    /// from `[GridInfo]`, the later section overwriting the earlier one
+    /// (`Util.GetConfigVarFromSections`, `Util.cs` 2135–2173, called by
+    /// `GridInfo.cs` 507 for the `SceneGridInfo` that `Scene.cs` 948 builds
+    /// from the region's own config — never from a grid reply). `None` when
+    /// neither section carries the key; an empty value reads as `Some("")`,
+    /// which the `currency-base-uri` guard at `SampleMoneyModule.cs` 181–182
+    /// treats as no URL. The pin refuses startup when a set URL has an
+    /// invalid or unresolvable host (`GridInfo.cs` 508–516); Ferroan does not
+    /// validate the URL here, and docs/found/Q709.md records that divergence.
+    pub grid_economy_url: Option<String>,
     /// `RegionInfo.AgentCapacity` (`RegionInfo.cs` 293, 698). The region's own
     /// section reads `MaxAgents`, default 100 — the same section and the same
     /// `GetInt` as `MaxPrims`, so this is not a `[Startup]` key. The
@@ -348,6 +398,17 @@ impl RegionConfig {
 
     pub async fn resolve_control_plane(&mut self) -> Result<(), RegionConfigError> {
         self.control_plane.resolve().await?;
+        Ok(())
+    }
+
+    /// The startup open of the experience connector
+    /// ([`ExperienceClient::open`](crate::experience::ExperienceClient::open)):
+    /// the `[Modules]` gates are read and the local connector's in-process
+    /// MySQL service loads where the config selects it. A remote gate that
+    /// cannot name its service is an error and stops startup; a local load
+    /// that fails leaves the connector off, as the pin's module system does.
+    pub async fn resolve_experience(&mut self) -> Result<(), RegionConfigError> {
+        self.experience = crate::experience::ExperienceClient::open(&self.server).await?;
         Ok(())
     }
 
@@ -527,6 +588,7 @@ impl RegionConfig {
             "DefaultEstateOwnerUUID",
             Some(Uuid::nil()),
         )?;
+        let (estate_ignore_minors, estate_ignore_anonymous) = estate_access_ignores(server)?;
         let product_name = regions.get(name, "RegionType").unwrap_or("");
         if product_name.len() > 4096 {
             return Err(value(name, "RegionType", "exceeds 4096 bytes"));
@@ -569,6 +631,16 @@ impl RegionConfig {
         handshake.product_name = product_name.to_owned();
         handshake.estate_owner = estate_owner;
         let scales = scale_limits(server, regions, name)?;
+        // GridInfo.cs 507 reads `economy` from ["Economy", "GridInfo"] through
+        // Util.GetConfigVarFromSections (2135–2173): the sections are visited
+        // in order and the later overwrites values already found, including an
+        // explicitly empty one, so GridInfo's key wins and an absent key keeps
+        // the earlier section's — the same read-the-later-section-first shape
+        // the GenerateMaptiles guard above follows.
+        let grid_economy_url = server
+            .get("GridInfo", "economy")
+            .or_else(|| server.get("Economy", "economy"))
+            .map(str::to_owned);
         Ok(Self {
             id,
             name: name.to_owned(),
@@ -585,6 +657,8 @@ impl RegionConfig {
             grid_user_server_uri: grid_user_server_uri.to_owned(),
             control_plane: ControlPlaneAccess::from_config(server)?,
             estate_owner,
+            estate_ignore_minors,
+            estate_ignore_anonymous,
             staff_permissions,
             propagate_permissions,
             allow_grid_gods,
@@ -595,6 +669,7 @@ impl RegionConfig {
             user_account_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
             alias: crate::alias::AliasClient::from_config(server)?,
+            experience: crate::experience::ExperienceClient::off(),
             grid_home,
             estate_store: estate_connection(server),
             estate_kind: estate_provider(server),
@@ -603,6 +678,8 @@ impl RegionConfig {
             circuit_throttle: circuit_throttle(server)?,
             login_connect_wait: login_connect_wait(server)?,
             fly_slow: boolean(server, "Startup", "enableflyslow")?,
+            allow_god_functions: allow_god_functions(server)?,
+            legacy_sit_offsets: boolean_or(server, "Startup", "LegacySitOffsets", true)?,
             backup: backup_policy(server)?,
             channel_version: concat!("Ferroan ", env!("CARGO_PKG_VERSION")).to_owned(),
             region_secret: Uuid::new_v4(),
@@ -635,6 +712,7 @@ impl RegionConfig {
             linkset_prims: linkset_prims(server, regions, name)?,
             object_capacity: object_capacity(regions, name)?,
             money: money_config(server)?,
+            grid_economy_url,
             agent_capacity: agent_capacity(regions, name)?,
             npc: npc_config(server)?,
             object_store: object_store(server),
@@ -1325,6 +1403,41 @@ impl StaffPermissions {
     }
 }
 
+/// The two `[EstateManagement]` ignore keys, as
+/// `EstateManagementModule.Initialise` reads them (EstateManagementModule.cs
+/// 88-97): with the section present each key defaults to true, and without it
+/// the module's fields keep their initializer, false (60-61). `RegionLoaded`
+/// (118-124) sets `EstateSettings.DoDenyMinors`/`DoDenyAnonymous` to their
+/// negations, and the estate row's stored bits answer through the getters
+/// `DoDenyMinors && m_DenyMinors` (EstateSettings.cs 236-239, 156-159), so the
+/// region enforces a stored bit only when its ignore is false. The section is
+/// read under its own name only — no `[Startup]` or `[Permissions]` fallback,
+/// which `permission_flag` below models for the keys the module reads through
+/// `GetConfigVarFromSections`. Only `true` and `false` are accepted, as the
+/// other ini booleans here are.
+fn estate_access_ignores(config: &Config) -> Result<(bool, bool), RegionConfigError> {
+    if !config
+        .section_names()
+        .any(|name| name == "EstateManagement")
+    {
+        return Ok((false, false));
+    }
+    let minors = estate_ignore_key(config, "IgnoreEstateMinorAccessControl")?;
+    let anonymous = estate_ignore_key(config, "IgnoreEstatePaymentAccessControl")?;
+    Ok((minors, anonymous))
+}
+
+fn estate_ignore_key(config: &Config, key: &'static str) -> Result<bool, RegionConfigError> {
+    match nonempty(config, "EstateManagement", key) {
+        None => Ok(true),
+        Some(text) => match text.to_ascii_lowercase().as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(value("EstateManagement", key, "expected true or false")),
+        },
+    }
+}
+
 /// `[Permissions]` overwrites `[Startup]`, as `GetConfigVarFromSections` does.
 /// A missing key keeps `default`. Only `true` and `false` are accepted.
 fn permission_flag(
@@ -1673,6 +1786,23 @@ pub(crate) fn script_engines(
     ))
 }
 
+/// `[InWorldz.Phlox] AllowGodFunctions`, else `[YEngine]
+/// AllowGodFunctions`, else false (Q496, D222).
+///
+/// `PhloxEngine.cs` 294-298 reads the two sections in that order and the
+/// shipped ini carries neither key uncommented (`RegionServerDefaults.ini`
+/// 2431 and 2538-2539 under `[YEngine]` and `[InWorldz.Phlox]`, with 2171
+/// noting the key is read from `[YEngine]`), so a stock region refuses
+/// every god function. C# evaluates the fallback eagerly — the second
+/// argument of `GetBoolean` is an argument — so a malformed `[YEngine]`
+/// value stops startup even where `[InWorldz.Phlox]` answers it; this read
+/// does the same, and a value other than true or false is an error in
+/// either section as `boolean_or` makes it.
+fn allow_god_functions(server: &Config) -> Result<bool, RegionConfigError> {
+    let yengine = boolean_or(server, "YEngine", "AllowGodFunctions", false)?;
+    boolean_or(server, "InWorldz.Phlox", "AllowGodFunctions", yengine)
+}
+
 pub(crate) fn boolean_or(
     config: &Config,
     section: &str,
@@ -1787,6 +1917,54 @@ mod tests {
         server.set("Startup", "enableflyslow", "True");
         assert!(read(&server).unwrap().fly_slow);
         server.set("Startup", "enableflyslow", "maybe");
+        assert!(read(&server).is_err());
+    }
+
+    /// Q496's god-function switch (D222): false by default, the `[YEngine]`
+    /// key when `[InWorldz.Phlox]` carries none, the Phlox key winning over
+    /// it, and a malformed value in either section stopping startup — the
+    /// fallback is read eagerly, as `PhloxEngine.cs` 294-298's argument list
+    /// reads it.
+    #[test]
+    fn allow_god_functions_reads_phlox_then_yengine_and_defaults_false() {
+        let mut server = server();
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        assert!(!read(&server).unwrap().allow_god_functions);
+        server.set("YEngine", "AllowGodFunctions", "true");
+        assert!(read(&server).unwrap().allow_god_functions);
+        server.set("InWorldz.Phlox", "AllowGodFunctions", "false");
+        assert!(!read(&server).unwrap().allow_god_functions);
+        server.set("InWorldz.Phlox", "AllowGodFunctions", "true");
+        assert!(read(&server).unwrap().allow_god_functions);
+        server.set("YEngine", "AllowGodFunctions", "maybe");
+        assert!(read(&server).is_err());
+        server.set("YEngine", "AllowGodFunctions", "true");
+        server.set("InWorldz.Phlox", "AllowGodFunctions", "perhaps");
+        assert!(read(&server).is_err());
+        // The key lives in the engine's two sections and nowhere else: a
+        // read that also picked it up from an unrelated section would pass
+        // every case above and fail here, both engine sections refusing and
+        // `[Startup]` answering true. The pin reads the two sections and
+        // nothing third (`PhloxEngine.cs` 294-298).
+        server.set("YEngine", "AllowGodFunctions", "false");
+        server.set("InWorldz.Phlox", "AllowGodFunctions", "false");
+        server.set("Startup", "AllowGodFunctions", "true");
+        assert!(!read(&server).unwrap().allow_god_functions);
+    }
+
+    /// `[Startup] LegacySitOffsets` reads true unless the ini says false, the
+    /// pin's scene field default (`Scene.cs` 236, read at 985), and a value
+    /// other than true or false stops startup as the other boolean readers do.
+    #[test]
+    fn legacy_sit_offsets_is_read_from_startup_and_true_by_default() {
+        let mut server = server();
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        assert!(read(&server).unwrap().legacy_sit_offsets);
+        server.set("Startup", "LegacySitOffsets", "False");
+        assert!(!read(&server).unwrap().legacy_sit_offsets);
+        server.set("Startup", "LegacySitOffsets", "True");
+        assert!(read(&server).unwrap().legacy_sit_offsets);
+        server.set("Startup", "LegacySitOffsets", "maybe");
         assert!(read(&server).is_err());
     }
 
@@ -2120,12 +2298,19 @@ mod tests {
                 rows.insert(rest.to_owned(), HashMap::new());
                 continue;
             }
+            if line == "=== economy" {
+                block = Some("economy".to_owned());
+                continue;
+            }
             if line.starts_with("=== ") {
                 block = Some("packets".to_owned());
                 continue;
             }
             match block.as_deref() {
                 None => {}
+                // The economy block belongs to
+                // economy_url_precedence_matches_the_money_oracle.
+                Some("economy") => {}
                 Some("packets") => {
                     let mut parts = line.splitn(3, ' ');
                     if let (Some(label), Some(key), Some(value)) =
@@ -2263,6 +2448,118 @@ mod tests {
         const { assert!(<MoneyBalanceReply as Msg>::ZEROCODED) };
         const { assert!(<EconomyData as Msg>::ZEROCODED) };
         const { assert!(!<AlertMessage as Msg>::ZEROCODED) };
+    }
+
+    /// The fixture's `=== economy` block carries exactly this many cases, and
+    /// `recorded_economy_cases` below counts them from the fixture text under
+    /// a scan that shares nothing with the case parser's own reading except
+    /// the block's two boundary rules — the shape `recorded_answered_cases`
+    /// carries in `tests/currency_endpoints.rs`: the literal anchors the
+    /// scan, so a block that grows past the parser's reach, or a parser that
+    /// stops early, reddens the count instead of passing unseen.
+    const RECORDED_ECONOMY_CASES: usize = 11;
+
+    fn recorded_economy_cases(fixture: &str) -> usize {
+        let mut count = 0;
+        let mut in_block = false;
+        for line in fixture.lines() {
+            if line == "=== economy" {
+                in_block = true;
+                continue;
+            }
+            if line.starts_with("=== ") {
+                in_block = false;
+                continue;
+            }
+            if in_block && line.starts_with("case ") {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Q709's review fix: the economy URL behind the `currency-base-uri`
+    /// guard is read from the region's own ini — `economy` in `[Economy]`,
+    /// then in `[GridInfo]`, the later section overwriting
+    /// (`Util.GetConfigVarFromSections`, `Util.cs` 2135–2173, called by
+    /// `GridInfo.cs` 507 for the `SceneGridInfo` `Scene.cs` 948 builds from
+    /// the region's config) — and every verdict the money oracle measured
+    /// over the pin's own Nini and `Util` agrees with the resolver's. Each
+    /// case's ini text and verdict come from the fixture's `=== economy`
+    /// block, so a resolver that read one section only, let the earlier
+    /// section win, dropped an empty value or matched a key or section
+    /// insensitively goes red on a named case.
+    #[test]
+    fn economy_url_precedence_matches_the_money_oracle() {
+        let table = include_str!("../../../fixtures/money/config.txt");
+
+        // `=== economy`, then per case a `case <name>` line, the escaped ini
+        // on its `section` line and the pin's verdict on its `verdict` line;
+        // the next `===` block ends it.
+        let mut cases: Vec<(String, String, String)> = Vec::new();
+        let mut in_block = false;
+        let mut name = String::new();
+        let mut section = String::new();
+        let mut verdict = String::new();
+        for line in table.lines() {
+            if line == "=== economy" {
+                in_block = true;
+                continue;
+            }
+            if in_block && line.starts_with("=== ") {
+                in_block = false;
+            }
+            if !in_block {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("case ") {
+                if !name.is_empty() {
+                    cases.push((
+                        std::mem::take(&mut name),
+                        std::mem::take(&mut section),
+                        std::mem::take(&mut verdict),
+                    ));
+                }
+                name = rest.to_owned();
+            } else if let Some((key, value)) = line.split_once(' ') {
+                match key {
+                    "section" => section = unescape_oracle(value),
+                    "verdict" => verdict = value.to_owned(),
+                    other => panic!("the economy block carries no {other} row"),
+                }
+            }
+        }
+        if !name.is_empty() {
+            cases.push((name, section, verdict));
+        }
+        let recorded = recorded_economy_cases(table);
+        assert_eq!(
+            recorded, RECORDED_ECONOMY_CASES,
+            "the fixture's economy block holds {recorded} cases under the independent scan"
+        );
+        let got = cases.len();
+        assert_eq!(
+            got, recorded,
+            "the case parser read {got} of the {recorded} cases the fixture's economy block holds"
+        );
+
+        for (case, ini, expected) in &cases {
+            let mut cfg = server();
+            let parsed = Config::parse(ini).unwrap();
+            for (name, key, value) in parsed.entries() {
+                cfg.set(name, key, value);
+            }
+            let config = RegionConfig::from_configs(&cfg, &regions())
+                .unwrap_or_else(|error| panic!("{case}: {error}"));
+            match expected.as_str() {
+                "null" => assert_eq!(config.grid_economy_url, None, "{case}"),
+                value => assert_eq!(
+                    config.grid_economy_url,
+                    Some(unescape_oracle(value)),
+                    "{case}"
+                ),
+            }
+        }
     }
 
     /// Q627: every recorded variant of the NPC oracle runs through the

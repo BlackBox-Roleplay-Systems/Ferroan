@@ -217,6 +217,7 @@ fn the_game_control_run_matches_the_phlox_recording() {
             true,
             sink,
             test_routing(),
+            None,
         )
         .map(|_| ());
     assert!(

@@ -29,8 +29,8 @@ extern "C" {
 
 /* Region-start say outbox caps, per drive. Keep these equal to START_SAYS
  * and START_SAY_BYTES in src/executor.rs. */
-#define FERROAN_EXECUTOR_START_SAYS 64
-#define FERROAN_EXECUTOR_START_SAY_BYTES 65536
+#define FERROAN_EXECUTOR_START_SAYS 128
+#define FERROAN_EXECUTOR_START_SAY_BYTES 131072
 
 /* Slices one region-start drive runs before the rest of the start goes back
  * to the run queue. Keep this equal to REGION_START_SLICES in
@@ -92,11 +92,26 @@ extern "C" {
 #define FERROAN_EXECUTOR_POST_NAME_BYTES 255
 #define FERROAN_EXECUTOR_POST_MESSAGE_BYTES 1024
 
+/* Caps on a posted remote_data event's key and data bytes (Q443). Ferroan's
+ * own bounds, as the listen caps above: the pin's pump passes the channel,
+ * the message id and the data as strings with no cap (XmlRequest.cs 79-83,
+ * 101-105), and the send's failure text is the transport's exception message
+ * whole (XMLRPCModule.cs 783-788). The numbers reuse the bounds the module
+ * already charges: 64 the scene-call key cap (script.scene-key-bytes) and
+ * 8,192 the module's own member-value cap (xmlrpc.value-bytes). The Rust side
+ * refuses a longer event before the call and reports it under
+ * script.remote-data-post-bytes; the call refuses these caps too as the
+ * boundary's own bound. Keep these equal to POST_KEY_BYTES and
+ * POST_DATA_BYTES in src/events.rs. */
+#define FERROAN_EXECUTOR_POST_KEY_BYTES 64
+#define FERROAN_EXECUTOR_POST_DATA_BYTES 8192
+
 /* The posted event kinds a drive is handed (the head of the session's
- * posted queue, P4.6). */
+ * posted queue, P4.6; the remote_data kind, Q443). */
 #define FERROAN_HEAD_NONE 0
 #define FERROAN_HEAD_TIMER 1
 #define FERROAN_HEAD_LISTEN 2
+#define FERROAN_HEAD_REMOTE_DATA 3
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -108,12 +123,13 @@ extern "C" {
 #define FERROAN_HEAD_REPLACED 3
 
 /* The ran-event codes, the Phlox event names the recording's trace spells:
- * 1 STATE_ENTRY, 2 STATE_EXIT, 3 CHANGED, 4 TIMER, 5 LISTEN. */
+ * 1 STATE_ENTRY, 2 STATE_EXIT, 3 CHANGED, 4 TIMER, 5 LISTEN, 6 REMOTE_DATA. */
 #define FERROAN_RAN_STATE_ENTRY 1
 #define FERROAN_RAN_STATE_EXIT 2
 #define FERROAN_RAN_CHANGED 3
 #define FERROAN_RAN_TIMER 4
 #define FERROAN_RAN_LISTEN 5
+#define FERROAN_RAN_REMOTE_DATA 6
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -165,6 +181,48 @@ int ferroan_executor_run_script(const uint8_t *source, size_t len, int is_lsl,
 typedef struct FerroanRegion FerroanRegion;
 
 /*
+ * ── The URL host bridge (P4.F3.9, Q373) ───────────────────────────────────
+ *
+ * The region's URL module as the engine's four URL calls reach it:
+ * llGetFreeURLs, llRequestURL, llRequestSecureURL and llReleaseURL
+ * (LSLSystemAPI.cs 15393-15422, SyscallShim.cs 4397-4428). A null bridge
+ * is the missing module: the calls answer the pin's no-module returns and
+ * post nothing. Otherwise every entry must be non-null, and the owner
+ * keeps `user` alive for the whole session. Every entry runs on the script
+ * thread, inside one call, and returns 0, or 1 with the reason in err: an
+ * err refuses the call and faults the script, the pin having no failure
+ * path here. The output buffers are the caps below; an answer that does
+ * not fit is refused, never cut.
+ */
+#define FERROAN_URL_CODE_BYTES 48
+#define FERROAN_URL_STATUS_BYTES 32
+#define FERROAN_URL_BODY_BYTES 1024
+
+typedef struct FerroanUrlBridge {
+    void *user;
+    /*
+     * llRequestURL / llRequestSecureURL (secure 0 or 1): the module draws
+     * the key and answers. Writes the NUL-terminated key into code, the
+     * status word (URL_REQUEST_GRANTED or URL_REQUEST_DENIED) into status,
+     * and the event body — the URL with the legacy ending slash, or the
+     * denial reason — into body; *body_len is the body's byte length. These
+     * three are what the module's http_request post carries (UrlModule.cs
+     * 227-230, 279, 308-310) and what the call returns.
+     */
+    int (*request)(void *user, int secure, char *code, size_t code_cap, char *status,
+                   size_t status_cap, char *body, size_t body_cap, size_t *body_len, char *err,
+                   size_t err_cap);
+    /* llGetFreeURLs: the module's free count (UrlModule.cs 453-456). */
+    int (*free_urls)(void *user, int32_t *free_count, char *err, size_t err_cap);
+    /*
+     * llReleaseURL: the URL's bytes, not NUL-terminated (SyscallShim.cs
+     * 4421-4428 pops one string). A bound refusal is the module's own no-op
+     * with its readout, not an err.
+     */
+    int (*release)(void *user, const char *url, size_t url_len, char *err, size_t err_cap);
+} FerroanUrlBridge;
+
+/*
  * One fresh region start of one LSL script. Compiles the source, builds the
  * image and instantiates the script, and keeps them in the returned handle:
  * the queued events are the state_entry every fresh start posts plus changed
@@ -200,6 +258,15 @@ typedef struct FerroanRegion FerroanRegion;
  * when a service lane host call parked the script (the lane owns the session
  * until the scheduler answers the call; see
  * ferroan_executor_lane_take_request).
+ *
+ * `bridge` is the region's URL module for this session's four URL calls
+ * (P4.F3.9, Q373), or null for the missing module: the calls then answer
+ * the pin's no-module returns (LSLSystemAPI.cs 15393-15422). The struct is
+ * copied into the session; `user` and every entry run on the script thread
+ * inside one call, and the owner keeps `user` alive until the session is
+ * closed. `url_dropped` receives how many http_request posts this call
+ * dropped at the queue's depth; the caller reports them and passes the
+ * counter back drained.
  */
 FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
                                             int run, float sim_fps, float time_dilation,
@@ -211,29 +278,45 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
                                             int *killed, int *timer_requested,
                                             double *timer_seconds, int *ran_count,
                                             int *ran_kinds, int *compile_refused,
-                                            int *lane_parked, char *err, size_t err_cap);
+                                            int *lane_parked, char *err, size_t err_cap,
+                                            const FerroanUrlBridge *bridge,
+                                            uint64_t *url_dropped);
 
 /*
  * One more drive of a kept region start: clears the sleep the scheduler
  * served, resumes any handler in flight, commits a pending state change, runs
  * the pending state bits and the posted changed, and delivers the posted head
  * event when the session reaches its delivery point. The head is the front of
- * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER or
- * _LISTEN; a listen head carries its four arguments (head_channel, the name
- * bytes, the 16-byte key, the message bytes), each pointer valid for the call
- * and its length at most FERROAN_EXECUTOR_POST_NAME_BYTES /
- * FERROAN_EXECUTOR_POST_MESSAGE_BYTES. *head_outcome reports what the drive
+ * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER,
+ * _LISTEN or _REMOTE_DATA; a listen head carries its four arguments
+ * (head_channel, the name bytes, the 16-byte key, the message bytes), each
+ * pointer valid for the call and its length at most
+ * FERROAN_EXECUTOR_POST_NAME_BYTES / FERROAN_EXECUTOR_POST_MESSAGE_BYTES. A
+ * remote-data head carries the event's arguments but the sender, which every
+ * kind posts empty (head_rd_type, the channel bytes, the message-id bytes,
+ * head_rd_idata, the sdata bytes), each pointer valid for the call and its
+ * length at most FERROAN_EXECUTOR_POST_KEY_BYTES for the two keys and
+ * FERROAN_EXECUTOR_POST_DATA_BYTES for the sdata. *head_outcome reports what the drive
  * did with the head (the codes above). The other outputs have the shape of
  * ferroan_executor_region_open's. Returns 0 when the drive ran,
  * 1 on a fault or an engine refusal (text in err), 2 when the record does
  * not fit says_cap, and 3 when the script was killed by an unhandled error
- * (Q336); err then carries the engine's message.
+ * (Q336); err then carries the engine's message. `url_dropped` receives
+ * this drive's dropped http_request posts, as region_open's.
  */
 int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float time_dilation,
                                      int head_kind, int32_t head_channel,
                                      const uint8_t *head_name, size_t head_name_len,
                                      const uint8_t *head_key, const uint8_t *head_message,
                                      size_t head_message_len,
+                                     int32_t head_rd_type,
+                                     const uint8_t *head_rd_channel,
+                                     size_t head_rd_channel_len,
+                                     const uint8_t *head_rd_message,
+                                     size_t head_rd_message_len,
+                                     int32_t head_rd_idata,
+                                     const uint8_t *head_rd_sdata,
+                                     size_t head_rd_sdata_len,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,
                                      size_t *trunc_observed, int *queued_state_entry,
@@ -242,7 +325,8 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      int *head_outcome, int *timer_requested,
                                      double *timer_seconds, int *ran_count,
                                      int *ran_kinds, int *lane_parked,
-                                     char *err, size_t err_cap);
+                                     char *err, size_t err_cap,
+                                     uint64_t *url_dropped);
 
 /* Frees the kept region start. A null pointer does nothing. */
 void ferroan_executor_region_close(FerroanRegion *region);
@@ -261,6 +345,40 @@ void ferroan_executor_region_close(FerroanRegion *region);
  * FERROAN_EXECUTOR_OSSL_DENIAL_BYTES or text is null with len above 0.
  */
 int ferroan_executor_set_ossl_denial(const char *text, size_t len);
+
+/* Longest count of named OSSL verdicts the shim takes, in entries, and the
+ * longest a verdict's name is, in bytes. Keep these equal to
+ * OSSL_NAMED_MAX and OSSL_NAMED_NAME_BYTES in src/executor.rs. */
+#define FERROAN_EXECUTOR_OSSL_NAMED_MAX 8
+#define FERROAN_EXECUTOR_OSSL_NAME_BYTES 64
+
+/*
+ * One named OSSL verdict (Q345): the name the patched compiler imports a call
+ * of from, and the gate's denial text for it. A name the gate allows is not in
+ * the table at all; an entry whose denial is null or empty is allowed too, and
+ * the shim skips it. The bytes are copied.
+ */
+typedef struct FerroanOsslNamedVerdict {
+    const char *name;
+    size_t name_len;
+    const char *denial;
+    size_t denial_len;
+} FerroanOsslNamedVerdict;
+
+/*
+ * Installs the named verdicts for every script the calling thread runs from
+ * now on, replacing whatever was there (Q345). A gated body in the shim asks
+ * for its own name through `ossl_named_stop` and, when the table carries it
+ * with a denial, kills the script with exactly that text, as the pin's gate
+ * throws a VMException the tick catch stops the script on (OsslGate.cs
+ * 121-128). `count` 0 clears the table. Returns 0 on success, 1 when count is
+ * negative or above FERROAN_EXECUTOR_OSSL_NAMED_MAX, 2 when a name is longer
+ * than FERROAN_EXECUTOR_OSSL_NAME_BYTES, a denial longer than
+ * FERROAN_EXECUTOR_OSSL_DENIAL_BYTES, or either pointer null with its length
+ * above 0, and 3 when two entries carry one name; every refusal changes
+ * nothing.
+ */
+int ferroan_executor_set_ossl_named_verdicts(const FerroanOsslNamedVerdict *entries, int count);
 
 /*
  * Serializes the kept region start's thread: the engine's serializeState
@@ -541,6 +659,17 @@ int ferroan_executor_quanta_resume(FerroanQuanta *script, int *status, int *yiel
 
 /* Frees the script. A null pointer does nothing. */
 void ferroan_executor_quanta_close(FerroanQuanta *script);
+
+/*
+ * The process-wide limit reporter for the native bounds inside the shim.
+ * The shim calls it on the thread that runs a script when such a bound
+ * refuses; `configured` is the bound and `observed` the value that crossed
+ * it. Null until set; setting it again replaces the pointer. Set it before
+ * the first call that runs a script: a refusal before that is not reported.
+ * The reporter must be thread-safe and must not call back into the shim.
+ */
+typedef void (*FerroanLimitReport)(uint64_t configured, uint64_t observed);
+void ferroan_executor_set_limit_report(FerroanLimitReport report);
 
 /*
  * The conformance cases of P4.28a1 to P4.28a5, each named by its TEST_CASE in

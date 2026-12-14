@@ -769,6 +769,8 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ObjectDescription(_)
             | SceneCall::ObjectSaleInfo(_)
             | SceneCall::ObjectBuy { .. }
+            | SceneCall::ParcelPropertiesUpdate { .. }
+            | SceneCall::ParcelSetOtherCleanTime { .. }
             | SceneCall::ObjectDeselect(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
@@ -779,7 +781,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::EconomyDataRequest
             | SceneCall::MoneyBalance { .. }
             | SceneCall::RequestPayPrice { .. }
-            | SceneCall::ObjectDuplicate { .. } => Ok(SceneReply::Applied),
+            | SceneCall::SitRequest { .. }
+            | SceneCall::AgentSit
+            | SceneCall::ObjectDuplicate { .. }
+            | SceneCall::SetRegionInfo(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
@@ -1444,6 +1449,147 @@ async fn a_map_block_reply_is_queued_on_land() {
     assert!(
         message_ids(&io).contains(&ferroan_protocol::msgs::MapBlockReply::ID),
         "the land queue sends the map block"
+    );
+}
+
+/// The grid service's answer to a rectangle query: one region per cell in it.
+/// The bounds are metres, as `GetRegionRange` takes them
+/// (WorldMapModule.cs 1059-1063), so they are read as cells here.
+#[derive(Default)]
+struct CellsInRectangle(std::sync::atomic::AtomicUsize);
+
+fn cell(value: i32) -> i32 {
+    value / 256
+}
+
+impl crate::MapBlockSource for CellsInRectangle {
+    fn range(
+        &self,
+        _scope: Uuid,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<crate::MapBlockRow>> + Send + '_>>
+    {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let rows = (cell(min_x)..=cell(max_x))
+            .flat_map(move |x| (cell(min_y)..=cell(max_y)).map(move |y| (x, y)))
+            .map(|(x, y)| crate::MapBlockRow {
+                region_name: format!("{x},{y}"),
+                loc_x: x * 256,
+                loc_y: y * 256,
+                size_x: 256,
+                size_y: 256,
+                access: 13,
+                terrain_image: Uuid::from_u128(u128::from(x as u32)),
+                parcel_image: Uuid::from_u128(u128::from(y as u32)),
+            })
+            .collect();
+        Box::pin(std::future::ready(rows))
+    }
+}
+
+/// A real `MapBlockRequest` off the wire becomes real `MapBlockReply`
+/// datagrams. The circuit queues the request and sends nothing for it; the
+/// region's worker answers on its own pass and the replies join `pending_land`
+/// behind the arrival's own land packets (`LLClientView.cs` 2209 and 2238).
+#[tokio::test]
+async fn a_map_block_request_is_answered_by_the_region_worker() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let source = Arc::new(CellsInRectangle::default());
+    let world = WorldMap::start(
+        Arc::clone(&source) as Arc<dyn crate::MapBlockSource>,
+        Uuid::from_u128(3),
+    );
+    state.map_blocks = Some(CircuitWorldMap::new(world, expect.agent_id));
+
+    let mut request = ferroan_protocol::msgs::MapBlockRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.agent_data.flags = 0x10002;
+    request.position_data.min_x = 16;
+    request.position_data.max_x = 17;
+    request.position_data.min_y = 32;
+    request.position_data.max_y = 32;
+    let bytes = wire(&request, 1, &[]);
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    // `RequestMapBlocks` only enqueues (WorldMapModule.cs 911-984), so the
+    // request itself sends nothing and queues nothing.
+    assert!(io.sent.lock().unwrap().is_empty());
+    assert!(state.pending_land.is_empty());
+
+    let mut replies = 0;
+    for _ in 0..200 {
+        state.drain_map_blocks().await.unwrap();
+        replies = state.pending_land.len();
+        if replies != 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_ne!(replies, 0, "the worker never answered");
+
+    // `pending_land` holds a payload and `io.sent` a whole datagram, so both
+    // sides are taken by the message number and compared past the header.
+    let mut head = Vec::new();
+    ferroan_protocol::msgs::MapBlockReply::ID.encode(&mut head);
+    const HEADER: usize = ferroan_protocol::packet::HEADER_SIZE;
+    let queued: Vec<Vec<u8>> = state
+        .pending_land
+        .iter()
+        .map(|payload| payload.bytes.clone())
+        .filter(|bytes| bytes.starts_with(&head))
+        .collect();
+    assert_eq!(queued.len(), 1, "one reply for a two-cell rectangle");
+    release_throttled(&mut state, &io).await;
+    let sent: Vec<Vec<u8>> = io
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|bytes| {
+            bytes.len() >= HEADER + head.len() && bytes[HEADER..HEADER + head.len()] == head[..]
+        })
+        .map(|bytes| bytes[HEADER..].to_vec())
+        .collect();
+    assert_eq!(sent, queued, "the Land queue sends what was encoded");
+    let decoded: Vec<_> = sent
+        .iter()
+        .map(|bytes| ferroan_protocol::msgs::MapBlockReply::decode(&bytes[head.len()..]).unwrap())
+        .collect();
+    assert_eq!(decoded.len(), 1, "two cells make one reply");
+    assert_eq!(decoded[0].agent_data.agent_id, expect.agent_id);
+    assert_eq!(
+        decoded[0].agent_data.flags, 2,
+        "the reply carries the low 16 bits of the request's flag"
+    );
+    let names: Vec<_> = decoded[0]
+        .data
+        .iter()
+        .map(|block| {
+            // The field carries its terminator (LLClientView.cs 2167-2170).
+            assert!(
+                block.name.last() == Some(&0),
+                "the name field ends with a NUL"
+            );
+            let mut name = block.name.clone();
+            name.pop();
+            String::from_utf8_lossy(&name).into_owned()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        ["16,32", "17,32"],
+        "one block per region in the rectangle"
+    );
+    assert!(
+        decoded[0].size.is_empty(),
+        "every size is within 256, so no Size block"
     );
 }
 
@@ -3620,6 +3766,7 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 chat: None,
                 login_scene: None,
                 names: None,
+                world_map: None,
                 throttles: None,
                 seated: None,
             },
@@ -3941,6 +4088,194 @@ async fn the_link_packets_forward_to_the_scene_with_their_blocks() {
     }
 }
 
+/// Q647's two parcel packets: the update forwards every field the pin's
+/// handler reads (LLClientView.cs 10908-10930), the clean time forwards its
+/// one field, a mismatched session drops the packet at the generic check
+/// before either arm runs, the template's one-byte length truncates an
+/// oversized name on the wire, and the arm's 255-byte backstop reports
+/// `parcel.update-text` one byte over the bound.
+#[tokio::test]
+async fn the_parcel_packets_forward_and_the_update_bounds_its_text() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let update_packet = |sequence: u32, name: Vec<u8>| {
+        let mut update = ferroan_protocol::msgs::ParcelPropertiesUpdate::default();
+        update.agent_data.agent_id = expect.agent_id;
+        update.agent_data.session_id = expect.session_id;
+        update.parcel_data.local_id = 7;
+        update.parcel_data.name = name;
+        update.parcel_data.desc = b"a quiet place".to_vec();
+        update.parcel_data.music_url = b"https://example.test/music".to_vec();
+        update.parcel_data.media_url = b"https://example.test/media".to_vec();
+        update.parcel_data.parcel_flags = 0x2800_204b;
+        update.parcel_data.sale_price = 120;
+        update.parcel_data.category = 2;
+        update.parcel_data.user_location = glam::Vec3::new(8.0, 8.0, 22.0);
+        update.parcel_data.user_look_at = glam::Vec3::new(10.0, 10.0, 22.0);
+        update.parcel_data.landing_type = 2;
+        // Distinct non-default values for the seven fields the first draft
+        // left at their packet defaults on both sides: four are Uuids, so a
+        // swap among them is observable, and the three scalars catch an
+        // omission or a transposition (docs/found/Q647.md).
+        update.parcel_data.auth_buyer_id = Uuid::from_u128(0xa11ce);
+        update.parcel_data.group_id = Uuid::from_u128(0xb11ce);
+        update.parcel_data.media_id = Uuid::from_u128(0xc11ce);
+        update.parcel_data.snapshot_id = Uuid::from_u128(0xd11ce);
+        update.parcel_data.media_auto_scale = 1;
+        update.parcel_data.pass_hours = 2.5;
+        update.parcel_data.pass_price = 13;
+        wire(&update, sequence, &[])
+    };
+
+    // The matching update: every field forwards.
+    let bytes = update_packet(1, b"West Garden".to_vec());
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        match &calls[0] {
+            SceneCall::ParcelPropertiesUpdate { local_id, args } => {
+                assert_eq!(*local_id, 7);
+                assert_eq!(args.name, "West Garden");
+                assert_eq!(args.desc, "a quiet place");
+                assert_eq!(args.music_url, "https://example.test/music");
+                assert_eq!(args.media_url, "https://example.test/media");
+                assert_eq!(args.parcel_flags, 0x2800_204b);
+                assert_eq!(args.sale_price, 120);
+                assert_eq!(args.category, 2);
+                assert_eq!(args.user_location, [8.0, 8.0, 22.0]);
+                assert_eq!(args.user_look_at, [10.0, 10.0, 22.0]);
+                assert_eq!(args.landing_type, 2);
+                assert_eq!(args.auth_buyer, Uuid::from_u128(0xa11ce));
+                assert_eq!(args.group, Uuid::from_u128(0xb11ce));
+                assert_eq!(args.media_id, Uuid::from_u128(0xc11ce));
+                assert_eq!(args.snapshot, Uuid::from_u128(0xd11ce));
+                assert_eq!(args.media_auto_scale, 1);
+                assert_eq!(args.pass_hours, 2.5);
+                assert_eq!(args.pass_price, 13);
+                assert!(args.without_media_details);
+            }
+            other => panic!("expected an update post, got {other:?}"),
+        }
+    }
+
+    // A mismatched session drops at the generic check: the packet posts
+    // nothing. The arm checks the ids again, as the pin's handler reads them
+    // from the client, but the generic check runs first.
+    let mut foreign = ferroan_protocol::msgs::ParcelPropertiesUpdate::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(99);
+    foreign.parcel_data.name = b"Stolen".to_vec();
+    let bytes = wire(&foreign, 2, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the mismatch posted nothing");
+    }
+
+    // The format's bound: the template's one-byte length prefix (`Variable
+    // 1`) truncates the name on the wire, so an oversized sender still
+    // arrives at 255 bytes and posts. A current-template packet cannot
+    // reach the arm's refusal; the backstop is exercised directly below.
+    let bytes = update_packet(3, vec![b'x'; 2048]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 2, "the truncated name posts");
+        match &calls[1] {
+            SceneCall::ParcelPropertiesUpdate { args, .. } => {
+                assert_eq!(args.name.len(), 255, "the wire truncated the name");
+            }
+            other => panic!("expected an update post, got {other:?}"),
+        }
+    }
+
+    // The backstop: at the bound the check passes; one byte over it refuses
+    // and reports `parcel.update-text`, so a template move that widens a
+    // field leaves a readout instead of overflowing the parcel.
+    assert!(update_text_within_bounds(&[b'x'; 255], "Name"));
+    let before = limit_hits(ferroan_diag::PARCEL_UPDATE_TEXT, "refuse");
+    assert!(!update_text_within_bounds(&[b'x'; 256], "Name"));
+    assert_eq!(
+        limit_hits(ferroan_diag::PARCEL_UPDATE_TEXT, "refuse"),
+        before + 1
+    );
+
+    // The clean time: the one field. Its arm does not re-read the ids, so
+    // the generic check is the only gate; a mismatch posts nothing there too.
+    let mut clean = ferroan_protocol::msgs::ParcelSetOtherCleanTime::default();
+    clean.agent_data.agent_id = expect.agent_id;
+    clean.agent_data.session_id = expect.session_id;
+    clean.parcel_data.local_id = 7;
+    clean.parcel_data.other_clean_time = 45;
+    let bytes = wire(&clean, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 3);
+        match &calls[2] {
+            SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
+                assert_eq!(*local_id, 7);
+                assert_eq!(*seconds, 45);
+            }
+            other => panic!("expected a clean-time post, got {other:?}"),
+        }
+    }
+
+    let mut foreign_clean = ferroan_protocol::msgs::ParcelSetOtherCleanTime::default();
+    foreign_clean.agent_data.agent_id = expect.agent_id;
+    foreign_clean.agent_data.session_id = Uuid::from_u128(98);
+    let bytes = wire(&foreign_clean, 6, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 3, "the clean-time mismatch posted nothing");
+}
+
 fn animation_blocks(expect: &CircuitExpect, sequence: u32, blocks: &[(u128, bool)]) -> Vec<u8> {
     let mut message = ferroan_protocol::msgs::AgentAnimation::default();
     message.agent_data.agent_id = expect.agent_id;
@@ -4227,6 +4562,120 @@ async fn object_add_checks_the_session_and_a_rename_does_not() {
     let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert!(matches!(seen[0], SceneCall::ObjectAdd(_)));
     assert!(matches!(seen[1], SceneCall::ObjectName(_)));
+}
+
+/// The 260 `setregioninfo` packet posts the nine converted arguments. A
+/// packet whose AgentData does not name this circuit is dropped before the
+/// handler (the pin's `NeedValidateIDs` check, `LLUDPServer.cs`
+/// 1327–1331), and another method name posts nothing:
+/// `HandleEstateOwnerMessage` (`LLClientView.cs` 11017–11042) switches on
+/// the decoded method name and only `setregioninfo` fires the event.
+#[tokio::test]
+async fn estate_owner_message_set_region_info_posts_converted_arguments() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"setregioninfo".to_vec();
+    for parameter in ["1", "yes", "0", "Y", "100", "1.5", "20", "true", "t"] {
+        message
+            .param_list
+            .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+    }
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Another method name posts nothing, ids and all.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.method_data.method = b"getinfo".to_vec();
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Fewer than nine blocks post nothing: the pin throws
+    // `IndexOutOfRangeException` and the job queue drops it.
+    message.method_data.method = b"setregioninfo".to_vec();
+    message.param_list.pop();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+    // The ninth block goes back and the packet posts.
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"t".to_vec(),
+        });
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), 1);
+    let SceneCall::SetRegionInfo(write) = &seen[0] else {
+        panic!("not a SetRegionInfo post");
+    };
+    assert!(write.block_terraform);
+    assert!(write.no_fly);
+    assert!(!write.allow_damage);
+    // "Y" converts true and the `!` at 11034 flips it; the handler flips
+    // it back into `AllowLandResell`.
+    assert!(!write.block_land_resell);
+    assert_eq!(write.max_agents, 100);
+    assert_eq!(write.object_bonus_factor, 1.5);
+    assert_eq!(write.mature_level, 20);
+    assert!(write.restrict_push_object);
+    assert!(write.allow_parcel_changes);
 }
 
 /// `ObjectSaleInfo` posts every block in packet order, and a packet whose
@@ -5512,6 +5961,116 @@ async fn the_health_packet_leaves_the_outbox_as_the_captured_packet() {
     assert_ne!(second.bytes, first.bytes);
 }
 
+/// Q647: the outbound `SendParcelOverlay` chunk leaves as a `ParcelOverlay`
+/// packet — the `take_avatar_packets` arm the client README claims ("the
+/// chunk's sequence number and its 1,024 cell bytes"), and the row's one new
+/// encode path without a test until now.
+///
+/// The template declares `ParcelOverlay Low 196 Trusted Zerocoded`
+/// (`message_template.msg` 4400), and the pin writes the chunk through
+/// `remote_client.SendLandParcelOverlay(byteArray, sequenceID)` on the task
+/// category with `LAND_BLOCKS_PER_PACKET = 1024`
+/// (`LandManagementModule.cs` 1434-1439). The frame's `send_parcel_overlay`
+/// makes the chunks and its test covers their contents scene-side
+/// (`a_sound_local_edit_resends_the_overlay_to_every_presence`), and
+/// `crates/ferroan-protocol/tests/oracle_fixtures.rs` re-encodes the
+/// manifest's `packet/ParcelOverlay.bin` capture — whose three-cell payload
+/// cannot carry the pin's chunk size. What this covers is the half neither
+/// reaches: the arm that builds the message from the sequence number and the
+/// bytes the frame queued. An arm that drops the sequence number, copies a
+/// truncated or padded chunk, hardcodes the size, or picks the wrong payload
+/// flags fails here; the two chunks carry different sequence numbers and
+/// different patterns, so an arm that answered both from one packet fails too.
+#[tokio::test]
+async fn the_parcel_overlay_chunks_leave_the_outbox_whole() {
+    use ferroan_protocol::Msg;
+
+    // The pin's chunk size, with patterns that hold no zero byte in the data
+    // itself, so a shifted or truncated copy cannot zero-expand into place.
+    let first: Vec<u8> = (0..1024).map(|index| (index % 253 + 1) as u8).collect();
+    let second: Vec<u8> = (0..1024)
+        .map(|index| ((index * 31 + 17) % 251 + 1) as u8)
+        .collect();
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut packets = source.packets.lock().unwrap();
+        packets.push(crate::AvatarPacket::ParcelOverlay {
+            sequence_id: 2,
+            data: first.clone(),
+        });
+        packets.push(crate::AvatarPacket::ParcelOverlay {
+            sequence_id: 9,
+            data: second.clone(),
+        });
+    }
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    // Exhaust the task bucket so both chunks stay in the outbox for
+    // inspection, the way the health test holds its two packets.
+    let now = state.throttle_clock.now_secs();
+    assert!(state.throttle.try_spend(TASK, 10_000_000, now));
+    state.maintain(&io).await.unwrap();
+
+    let queued: Vec<_> = state
+        .pending_task
+        .iter()
+        .filter(|payload| {
+            ferroan_protocol::MsgId::decode(&payload.bytes).map(|(id, _)| id)
+                == Ok(ferroan_protocol::msgs::ParcelOverlay::ID)
+        })
+        .collect();
+    assert_eq!(queued.len(), 2, "both overlay chunks left the outbox");
+    for (payload, sequence, data) in [(&queued[0], 2_i32, &first), (&queued[1], 9_i32, &second)] {
+        assert!(
+            payload.reliable,
+            "`SendLandParcelOverlay` is written reliable"
+        );
+        assert!(
+            payload.coding == Coding::Zero,
+            "the template declares ParcelOverlay zerocoded"
+        );
+        let (id, id_len) = ferroan_protocol::MsgId::decode(&payload.bytes).unwrap();
+        assert_eq!(id, ferroan_protocol::msgs::ParcelOverlay::ID, "the id");
+        assert_eq!(
+            id,
+            ferroan_protocol::MsgId::Low(196),
+            "the template's number"
+        );
+        let message =
+            ferroan_protocol::msgs::ParcelOverlay::decode(&payload.bytes[id_len..]).unwrap();
+        assert_eq!(
+            message.parcel_data.sequence_id, sequence,
+            "the chunk's own sequence number"
+        );
+        assert_eq!(
+            message.parcel_data.data.len(),
+            1024,
+            "the pin's 1024-cell chunk"
+        );
+        assert_eq!(
+            message.parcel_data.data, *data,
+            "all 1024 cell bytes, in order"
+        );
+        // The framed datagram fits one UDP packet: the size the throttle
+        // charges and `MAX_DATAGRAM` bounds. `encode_payload` refuses anything
+        // over the bound, so a chunk that reached here already fit; this pins
+        // the arithmetic instead.
+        let wire = ferroan_protocol::packet::raw_len(&payload.bytes, true);
+        assert!(
+            wire <= ferroan_protocol::packet::MAX_DATAGRAM,
+            "the chunk's datagram is {wire} bytes"
+        );
+    }
+}
+
 /// `ObjectUpdateCachedHeader` is reliable and not zero-coded. Changing the
 /// queued payload to `Coding::Zero` or `reliable: false` fails this test.
 #[tokio::test]
@@ -5615,6 +6174,7 @@ async fn avatar_packets_leave_in_order_before_the_terse_blocks() {
         position: [128.0, 128.0, 25.0],
         velocity: [0.0; 3],
         rotation: [0.0, 0.0, 0.0, 1.0],
+        parent: 0,
     };
     {
         let mut packets = source.packets.lock().unwrap();
@@ -5894,6 +6454,80 @@ async fn the_create_update_reply_rides_reliable_and_zero_coded() {
         state.unacked.len(),
         1,
         "the reliable packet waits for its ack"
+    );
+}
+
+/// `SendAgentAlertMessage` (Q181, `LLClientView.cs` 3232–3243): the feed arm
+/// encodes the alert onto the task outbox behind the kill that is already
+/// there — reliable and not zero-coded, like the chat seat's alert — and the
+/// body carries the receiving viewer's own agent id with the slashed,
+/// NUL-terminated text. The agent id is the frame test's owner: the region
+/// glue stamps the viewer and this arm carries it out.
+#[tokio::test]
+async fn an_agent_alert_leaves_the_task_outbox_reliable_behind_what_is_there() {
+    let source = Arc::new(BlockFeed::default());
+    let agent = Uuid::from_u128(0x6180);
+    {
+        let mut packets = source.packets.lock().unwrap();
+        for kill in crate::kill_packets(&[77]) {
+            packets.push(crate::AvatarPacket::Kill(kill));
+        }
+        packets.push(crate::AvatarPacket::AgentAlert(crate::agent_alert(
+            agent,
+            "Object was too complex to be made physical: (4 of 3 convex hulls)",
+            false,
+        )));
+    }
+    let mut state = State::new(
+        captured_config(),
+        ArrivalConfig {
+            updates: Some(crate::EntityFeed {
+                updates: source,
+                wake: Arc::new(Notify::new()),
+            }),
+            ..ArrivalConfig::default()
+        },
+    );
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    for _ in 0..20 {
+        state.maintain(&io).await.unwrap();
+        if io.sent.lock().unwrap().len() == 2 {
+            break;
+        }
+        state.advance_throttle(Duration::from_millis(200));
+    }
+    let sent = io.sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        parse_packet(&sent[0]).unwrap().id,
+        ferroan_protocol::msgs::KillObject::ID,
+        "the alert queues behind what is already on the task outbox"
+    );
+    let packet = parse_packet(&sent[1]).unwrap();
+    assert_eq!(packet.id, ferroan_protocol::msgs::AgentAlertMessage::ID);
+    assert!(
+        packet.reliable(),
+        "the arm does not clear the reliable flag"
+    );
+    assert_eq!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "`SendAgentAlertMessage` is not zero-coded"
+    );
+    let alert = packet
+        .decode::<ferroan_protocol::msgs::AgentAlertMessage>()
+        .unwrap();
+    assert_eq!(alert.agent_data.agent_id, agent);
+    assert!(!alert.alert_data.modal);
+    assert_eq!(
+        ferroan_protocol::field_str(&alert.alert_data.message),
+        "/Object was too complex to be made physical: (4 of 3 convex hulls)"
+    );
+    assert_eq!(
+        alert.alert_data.message.last(),
+        Some(&0),
+        "the field is NUL-terminated"
     );
 }
 
@@ -7617,4 +8251,316 @@ async fn a_second_refused_set_appearance_replaces_the_first() {
     let expected = vec![entry, Vec::new(), Vec::new()];
     let got = posted.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(&*got, &expected, "only the latest post is ever retried");
+}
+
+/// Q198a: the captured sit exchange's inbound datagrams reach the scene as
+/// sit calls. `fixtures/seated-cross/rider-home.cap` keeps the real wire
+/// bytes of the seated-crossing run (Pin9 C# grid,
+/// `fixtures/seated-cross/README.md`): the rider's `AgentRequestSit` and
+/// `AgentSit`, and the `AvatarSitResponse` C# answered. The circuit reads the
+/// request's target and offset as `LLClientView.HandleAgentRequestSit`
+/// (9477-9491) does; the confirmation needs no decode, the template leaving
+/// it `Unencoded` and the authenticated context holding the agent. The
+/// extractor re-encoded every published datagram byte for byte before it was
+/// committed, so these are the bytes C# accepted.
+#[tokio::test]
+async fn the_captured_sit_requests_reach_the_scene_as_sit_calls() {
+    use ferroan_protocol::msgs::{AgentRequestSit, AgentSit, AvatarSitResponse};
+
+    let capture = ferroan_capture::read_capture(include_bytes!(
+        "../../../fixtures/seated-cross/rider-home.cap"
+    ))
+    .unwrap();
+    let request = capture
+        .iter()
+        .find(|r| {
+            r.kind == ferroan_capture::Kind::UdpIn
+                && parse_packet(&r.bytes).is_ok_and(|p| p.id == AgentRequestSit::ID)
+        })
+        .expect("the capture keeps the rider's AgentRequestSit")
+        .clone();
+    let confirm = capture
+        .iter()
+        .find(|r| {
+            r.kind == ferroan_capture::Kind::UdpIn
+                && parse_packet(&r.bytes).is_ok_and(|p| p.id == AgentSit::ID)
+        })
+        .expect("the capture keeps the rider's AgentSit")
+        .clone();
+    let response = capture
+        .iter()
+        .find(|r| {
+            r.kind == ferroan_capture::Kind::UdpOut
+                && parse_packet(&r.bytes).is_ok_and(|p| p.id == AvatarSitResponse::ID)
+        })
+        .expect("the capture keeps C#'s AvatarSitResponse");
+    let decoded = parse_packet(&request.bytes)
+        .unwrap()
+        .decode::<AgentRequestSit>()
+        .unwrap();
+    let answered = parse_packet(&response.bytes)
+        .unwrap()
+        .decode::<AvatarSitResponse>()
+        .unwrap();
+
+    // The circuit's identity is the packet's: `ValidIDs` (LLUDPServer
+    // 1327-1331) requires the captured agent and session, and the redaction
+    // kept both consistent across the capture.
+    let expect = CircuitExpect {
+        agent_id: decoded.agent_data.agent_id,
+        session_id: decoded.agent_data.session_id,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let posted: Arc<Mutex<Vec<SceneCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorder = {
+        let sink = Arc::clone(&posted);
+        Arc::new(move |_agent: Uuid, call: SceneCall| {
+            sink.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(call);
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        }) as LoginScene
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state.login_scene = Some(recorder);
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, &expect, &request.bytes).await;
+    handle_packet(&mut state, &io, &expect, &confirm.bytes).await;
+
+    let calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        calls.len(),
+        2,
+        "the request and the confirmation each post once"
+    );
+    let SceneCall::SitRequest { target, offset } = &calls[0] else {
+        panic!("expected the sit request, got {:?}", calls[0]);
+    };
+    assert_eq!(*target, decoded.target_object.target_id);
+    assert_eq!(*offset, decoded.target_object.offset.to_array());
+    // The two asserts above compare the circuit against the decoder under
+    // test, so a decoder that misreads the offset block would pass them
+    // both. Read the offset out of the raw bytes by hand from the template's
+    // layout instead (`message_template.msg` 1728-1741): AgentID, SessionID
+    // and TargetID as three UUIDs, then Offset as three little-endian f32 at
+    // body bytes 48..60 — 60 bytes in total. A decoder that reads the wrong
+    // bytes reddens this assert whatever the circuit posts. Measured at this
+    // fixture: the hand read and the C#-written response's SitPosition are
+    // both (0, 0, 0), the capture's offsets zero on both sides.
+    let body = parse_packet(&request.bytes).unwrap().body;
+    assert_eq!(
+        body.len(),
+        60,
+        "the request body is the template's 60 bytes"
+    );
+    let mut manual = [0f32; 3];
+    for (i, slot) in manual.iter_mut().enumerate() {
+        let mut bytes = [0u8; 4];
+        bytes.copy_from_slice(&body[48 + i * 4..52 + i * 4]);
+        *slot = f32::from_le_bytes(bytes);
+    }
+    assert_eq!(*offset, manual, "the posted offset is the template's field");
+    // The C# cross-check: the answered response names the linkset root the
+    // request clicked (`SendSitResponse` 3557), so the call's target and the
+    // captured response's seated object are the same uuid.
+    assert_eq!(*target, answered.sit_object.id);
+    assert!(matches!(calls[1], SceneCall::AgentSit));
+}
+
+/// Q198a: the capture's own `AgentRequestSit` carries a zero offset on both
+/// sides — the rider sat at the seat's centre — so the captured-exchange test
+/// above cannot tell a decoder that reads the template's twelve offset bytes
+/// from one that reads the wrong ones or posts the axes in another order:
+/// every such misread still answers (0, 0, 0) there, and the hand read at the
+/// fixture's own zeros agrees with it. This test rebuilds the request from the
+/// capture's own decoded fields — its agent, session and target UUIDs, and its
+/// reliability, sequence and acks — with the template's Offset field
+/// (body 48..60, `message_template.msg` 1728-1741: AgentID, SessionID and
+/// TargetID as three UUIDs, then Offset as three little-endian f32) holding
+/// three per-axis-distinct values, framed by the region's own serializer with
+/// the template's facts (`AgentRequestSit` is High 6, NotTrusted, Zerocoded,
+/// 1730) and fed through the same `handle_packet` entry the capture test
+/// uses. The circuit's posted offset is held to the literals. They are exact
+/// in f32 (1.5, -2.25 and 3.125), one of them negative, so the assertion is
+/// on bits and a sign, position or order misread reddens it. A mutant that
+/// swaps two axes at the post turns this red and leaves the capture test
+/// green — which is the gap this test exists to close.
+#[tokio::test]
+async fn a_distinct_offset_in_the_captured_sit_request_reaches_the_scene_by_axis() {
+    use ferroan_protocol::{PacketFlags, msgs::AgentRequestSit};
+
+    let capture = ferroan_capture::read_capture(include_bytes!(
+        "../../../fixtures/seated-cross/rider-home.cap"
+    ))
+    .unwrap();
+    let request = capture
+        .iter()
+        .find(|r| {
+            r.kind == ferroan_capture::Kind::UdpIn
+                && parse_packet(&r.bytes).is_ok_and(|p| p.id == AgentRequestSit::ID)
+        })
+        .expect("the capture keeps the rider's AgentRequestSit")
+        .clone();
+    let packet = parse_packet(&request.bytes).unwrap();
+    let decoded = packet.decode::<AgentRequestSit>().unwrap();
+    assert_eq!(
+        packet.body.len(),
+        60,
+        "the request body is the template's 60 bytes"
+    );
+
+    // (1.5, -2.25, 3.125): per-axis distinct, each exact in f32, one negative.
+    let distinct = [1.5f32, -2.25, 3.125];
+    let distinct_vec = glam::Vec3::new(distinct[0], distinct[1], distinct[2]);
+    let mut msg = AgentRequestSit::default();
+    msg.agent_data.agent_id = decoded.agent_data.agent_id;
+    msg.agent_data.session_id = decoded.agent_data.session_id;
+    msg.target_object.target_id = decoded.target_object.target_id;
+    msg.target_object.offset = distinct_vec;
+
+    let reliable = packet.flags & PacketFlags::RELIABLE != 0;
+    let resent = packet.flags & PacketFlags::RESENT != 0;
+    let mut bytes = Vec::new();
+    build_packet(
+        &msg,
+        packet.sequence,
+        reliable,
+        resent,
+        &packet.acks,
+        &mut bytes,
+    );
+
+    // The datagram the circuit will read: the capture's own ids and target,
+    // and the offset field carrying the three distinct values.
+    let reparsed = parse_packet(&bytes)
+        .unwrap()
+        .decode::<AgentRequestSit>()
+        .unwrap();
+    assert_eq!(reparsed.agent_data.agent_id, decoded.agent_data.agent_id);
+    assert_eq!(
+        reparsed.agent_data.session_id,
+        decoded.agent_data.session_id
+    );
+    assert_eq!(
+        reparsed.target_object.target_id,
+        decoded.target_object.target_id
+    );
+    assert_eq!(
+        reparsed.target_object.offset, distinct_vec,
+        "the rebuilt datagram carries the distinct offset"
+    );
+
+    let expect = CircuitExpect {
+        agent_id: decoded.agent_data.agent_id,
+        session_id: decoded.agent_data.session_id,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let posted: Arc<Mutex<Vec<SceneCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorder = {
+        let sink = Arc::clone(&posted);
+        Arc::new(move |_agent: Uuid, call: SceneCall| {
+            sink.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(call);
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        }) as LoginScene
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state.login_scene = Some(recorder);
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "the patched request posts once");
+    let SceneCall::SitRequest { target, offset } = &calls[0] else {
+        panic!("expected the sit request, got {:?}", calls[0]);
+    };
+    assert_eq!(
+        *offset, distinct,
+        "the posted offset carries each axis through by value"
+    );
+    assert_eq!(
+        *target, decoded.target_object.target_id,
+        "the patched request keeps the capture's target"
+    );
+}
+
+/// Q198a: the `AvatarSitResponse` the circuit encodes is the datagram C#
+/// wrote for the same response. The frame test compares decoded structs;
+/// this compares the wire. The capture's `UdpOut` record decodes to the
+/// message the frame composes field for field
+/// (`an_engine_seat_matches_the_captured_sit_exchange`), and encoding is a
+/// function of the message, so feeding that decoded message back through the
+/// real task outbox and reading the datagram off the fake socket pins the
+/// encoder's layout — widths, framing, flag bits and every non-zero field
+/// slot — against the bytes C# accepted. A width or flag difference turns
+/// this red. The camera offsets this capture carries are both zero, so the
+/// wire order of the two (eye before at, `message_template.msg` 3624-3625,
+/// the reverse of the order `LLClientView.SendSitResponse` 3498-3513 assigns
+/// them) is verified beside it: the compiled pinned C# — OpenMetaverse.dll
+/// 1.2.9, the package the pin references, serialized through the same
+/// `ToBytes` `LLUDPServer.SendPacket` 705 calls — puts the eye offsets before
+/// the at offsets (`docs/found/Q198a.md` records the probe and its result).
+#[tokio::test(start_paused = true)]
+async fn a_fed_sit_response_is_the_captured_datagram() {
+    use ferroan_protocol::PacketFlags;
+    use ferroan_protocol::msgs::AvatarSitResponse;
+
+    let capture = ferroan_capture::read_capture(include_bytes!(
+        "../../../fixtures/seated-cross/rider-home.cap"
+    ))
+    .unwrap();
+    let record = capture
+        .iter()
+        .find(|r| {
+            r.kind == ferroan_capture::Kind::UdpOut
+                && parse_packet(&r.bytes).is_ok_and(|p| p.id == AvatarSitResponse::ID)
+        })
+        .expect("the capture keeps C#'s AvatarSitResponse");
+    let captured = parse_packet(&record.bytes).unwrap();
+    let message: AvatarSitResponse = captured.clone().decode().unwrap();
+
+    let source = Arc::new(BlockFeed::default());
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::SitResponse(message));
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let sent = io.sent.lock().unwrap();
+    let found: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == AvatarSitResponse::ID)
+        .collect();
+    assert_eq!(found.len(), 1, "one AvatarSitResponse on the wire");
+    let outgoing = parse_packet(found[0]).unwrap();
+    assert_eq!(outgoing.id, captured.id, "the template's message number");
+    assert_eq!(outgoing.extra, captured.extra);
+    assert_eq!(
+        outgoing.body, captured.body,
+        "the encoded message is the captured C# bytes"
+    );
+    let bits = PacketFlags::ZEROCODED | PacketFlags::RELIABLE;
+    assert_eq!(
+        outgoing.flags & bits,
+        captured.flags & bits,
+        "the flags the capture shows are the flags the template declares"
+    );
 }

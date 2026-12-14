@@ -25,22 +25,25 @@
 //! balancing group is refused. [`replace`] applies the `$` substitutions of
 //! `Regex.Replace`. [`captures`] and [`captures_timeout`] stop each search at
 //! 250 ms, and a timeout ends the match loop. [`is_match_timeout`] stops after
-//! the first match. [`prepare_match`] parses a pattern once and [`MatchClock`]
-//! runs many subjects under one deadline, the shape a linkset key search uses,
-//! and [`prepare_match_with`] takes the [`CaseMapping`] the pin's two option
-//! sets call for: `RegexOptions.None` for the script regex calls and
-//! `RegexOptions.CultureInvariant` for the linkset pattern methods.
-//! [`replace`] and [`replace_timeout`] share one 250 ms
-//! across the whole replacement, and a timeout ends the replace loop. A
-//! replacement, the copied captures and the replacement text each
-//! stop at 65,536 UTF-16 code units before that text is stored, and a subject
-//! stops at the cap its [`MatchBound`] carries — 65,536 by default, and a
-//! caller whose subjects are bounded elsewhere raises that cap on its own
-//! bound instead of refusing them. The gathered
-//! capture records, including a successful group whose value is empty, stop
-//! at 65,536 records. Those five bounds are Ferroan's. A null pattern is not
-//! representable here; the script wrapper turns a null pattern into an empty
-//! one before it compiles.
+//! the first match, and [`first_match_timeout`] returns that one match's captures
+//! from a single search that never runs past it. [`match_count`] counts
+//! `Regex.Matches`, each match inside its own 250 ms. [`escape`] writes
+//! `Regex.Escape`: every metacharacter gains a backslash, and `\n`, `\r`, `\t`
+//! and `\f` their two-character forms. [`prepare_match`] parses a pattern once
+//! and [`MatchClock`] runs many subjects under one deadline, the shape a linkset
+//! key search uses, and [`prepare_match_with`] takes the [`CaseMapping`] the
+//! pin's two option sets call for: `RegexOptions.None` for the script regex calls
+//! and `RegexOptions.CultureInvariant` for the linkset pattern methods.
+//! [`replace`] and [`replace_timeout`] share one 250 ms across the whole
+//! replacement, and a timeout ends the replace loop. A replacement, the copied
+//! captures and the replacement text each stop at 65,536 UTF-16 code units before
+//! that text is stored, and a subject stops at the cap its [`MatchBound`] carries
+//! — 65,536 by default, and a caller whose subjects are bounded elsewhere raises
+//! that cap on its own bound instead of refusing them. The gathered capture
+//! records, including a successful group whose value is empty, stop at 65,536
+//! records. Those five bounds are Ferroan's. A null pattern is not representable
+//! here; the script wrapper turns a null pattern into an empty one before it
+//! compiles.
 
 use std::fmt;
 
@@ -57,8 +60,10 @@ use parse::Parser;
 
 pub use r#match::{
     Capture, MatchBound, MatchClock, MatchError, PreparedMatch, captures, captures_timeout,
-    is_match_bounded, is_match_timeout, prepare_match, prepare_match_with,
+    first_match_timeout, is_match_bounded, is_match_timeout, match_count, prepare_match,
+    prepare_match_with,
 };
+pub use parse::escape;
 pub use replace::{replace, replace_timeout};
 pub use tree::Node;
 
