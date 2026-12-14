@@ -149,6 +149,15 @@ impl Outcome {
 /// The struct `ConvertGridInstantMessageToXMLRPC` (84–113) writes for the
 /// god-kill, plus the `region_handle = 0` the connector adds at 51.
 ///
+/// Every member carries the XML-RPC tag the pin's serializer writes for it,
+/// which it chooses from the CLR type of the value the `Hashtable` holds:
+/// sixteen are `.ToString()` texts and the connector's own `region_handle` is
+/// an `int` (`InstantMessageServiceConnector.cs` 51, assigned after the
+/// converter returned), so it is an `<i4>` and not a `<string>`. The tags are
+/// read from `fixtures/login/flow/god-kill-request.xml`, the body the pin put
+/// on the wire for a live session, captured from a loopback listener by
+/// `cargo xtask login flow generate`.
+///
 /// `timestamp` is `(uint)Util.UnixTimeSinceEpoch()` (1258) and the caller
 /// supplies it, so a recording can fix the one member that reads the clock.
 /// `scope` is the message's `RegionID` (1265), which the pin spells with
@@ -158,34 +167,45 @@ pub fn god_kill_fields(
     scope: Uuid,
     timestamp: u32,
     message_key: &str,
-) -> Vec<(String, String)> {
+) -> Vec<(String, String, &'static str)> {
     let god = services_god_agent_id();
     let mut fields = vec![
-        ("from_agent_id".to_string(), god.to_string()),
+        ("from_agent_id".to_string(), god.to_string(), "string"),
         // "Kept for compatibility" (InstantMessageServiceConnector.cs 89).
-        ("from_agent_session".to_string(), Uuid::nil().to_string()),
-        ("to_agent_id".to_string(), agent.to_string()),
-        ("im_session_id".to_string(), Uuid::nil().to_string()),
-        ("timestamp".to_string(), timestamp.to_string()),
+        (
+            "from_agent_session".to_string(),
+            Uuid::nil().to_string(),
+            "string",
+        ),
+        ("to_agent_id".to_string(), agent.to_string(), "string"),
+        ("im_session_id".to_string(), Uuid::nil().to_string(), "string"),
+        ("timestamp".to_string(), timestamp.to_string(), "string"),
         (
             "from_agent_name".to_string(),
             GOD_KILL_FROM_NAME.to_string(),
+            "string",
         ),
-        ("message".to_string(), GOD_KILL_MESSAGE.to_string()),
-        ("from_group".to_string(), "FALSE".to_string()),
-        ("parent_estate_id".to_string(), 0_u32.to_string()),
-        ("position_x".to_string(), "0".to_string()),
-        ("position_y".to_string(), "0".to_string()),
-        ("position_z".to_string(), "0".to_string()),
-        ("region_id".to_string(), scope.to_string()),
-        ("binary_bucket".to_string(), base64_one(0)),
-        ("dialog".to_string(), base64_one(GOD_KILL_DIALOG)),
-        ("offline".to_string(), base64_one(0)),
-        ("region_handle".to_string(), "0".to_string()),
+        ("message".to_string(), GOD_KILL_MESSAGE.to_string(), "string"),
+        ("from_group".to_string(), "FALSE".to_string(), "string"),
+        ("parent_estate_id".to_string(), 0_u32.to_string(), "string"),
+        ("position_x".to_string(), "0".to_string(), "string"),
+        ("position_y".to_string(), "0".to_string(), "string"),
+        ("position_z".to_string(), "0".to_string(), "string"),
+        ("region_id".to_string(), scope.to_string(), "string"),
+        ("binary_bucket".to_string(), base64_one(0), "string"),
+        ("dialog".to_string(), base64_one(GOD_KILL_DIALOG), "string"),
+        ("offline".to_string(), base64_one(0), "string"),
+        // The one member the connector adds, and the one the serializer writes
+        // as an integer: `xmlrpcdata["region_handle"] = 0;` (51).
+        ("region_handle".to_string(), "0".to_string(), "i4"),
     ];
     // 110–111: the key is sent only when it is not empty.
     if !message_key.is_empty() {
-        fields.push(("message_key".to_string(), message_key.to_string()));
+        fields.push((
+            "message_key".to_string(),
+            message_key.to_string(),
+            "string",
+        ));
     }
     fields.sort_by(|left, right| left.0.cmp(&right.0));
     fields
@@ -200,12 +220,16 @@ pub fn god_kill_body(agent: Uuid, scope: Uuid, timestamp: u32, message_key: &str
     );
     out.extend_from_slice(METHOD.as_bytes());
     out.extend_from_slice(b"</methodName><params><param><value><struct>");
-    for (name, value) in god_kill_fields(agent, scope, timestamp, message_key) {
+    for (name, value, tag) in god_kill_fields(agent, scope, timestamp, message_key) {
         out.extend_from_slice(b"<member><name>");
         out.extend_from_slice(escape(&name).as_bytes());
-        out.extend_from_slice(b"</name><value><string>");
+        out.extend_from_slice(b"</name><value><");
+        out.extend_from_slice(tag.as_bytes());
+        out.extend_from_slice(b">");
         out.extend_from_slice(escape(&value).as_bytes());
-        out.extend_from_slice(b"</string></value></member>");
+        out.extend_from_slice(b"</");
+        out.extend_from_slice(tag.as_bytes());
+        out.extend_from_slice(b"></value></member>");
     }
     out.extend_from_slice(b"</struct></value></param></params></methodCall>");
     out
@@ -406,27 +430,39 @@ mod tests {
             1796000000,
             "",
         );
-        let names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+        let names: Vec<&str> = fields.iter().map(|(name, _, _)| name.as_str()).collect();
         // region_id is assigned twice in the pin's initializer (94 and 101)
         // and appears once here, as it does there.
         assert_eq!(names.iter().filter(|name| **name == "region_id").count(), 1);
         assert!(!names.contains(&"message_key"), "{names:?}");
-        let map: std::collections::BTreeMap<_, _> = fields.iter().cloned().collect();
-        assert_eq!(map["from_agent_id"], SERVICES_GOD_AGENT_ID);
-        assert_eq!(map["from_agent_session"], Uuid::nil().to_string());
-        assert_eq!(map["to_agent_id"], AGENT);
-        assert_eq!(map["im_session_id"], Uuid::nil().to_string());
-        assert_eq!(map["timestamp"], "1796000000");
-        assert_eq!(map["from_agent_name"], "GRID");
-        assert_eq!(map["message"], "New login detected");
-        assert_eq!(map["from_group"], "FALSE");
-        assert_eq!(map["parent_estate_id"], "0");
-        assert_eq!(map["position_x"], "0");
-        assert_eq!(map["region_id"], SCOPE);
-        assert_eq!(map["binary_bucket"], "AA==");
-        assert_eq!(map["dialog"], "+g==");
-        assert_eq!(map["offline"], "AA==");
-        assert_eq!(map["region_handle"], "0");
+        let map: std::collections::BTreeMap<&str, (&str, &str)> = fields
+            .iter()
+            .map(|(name, value, tag)| (name.as_str(), (value.as_str(), *tag)))
+            .collect();
+        // Every member the captured body writes as a text is a text, and the
+        // connector's own integer is the one that is not: a tag changed on any
+        // member reddens this, not only on region_handle.
+        for (name, entry) in &map {
+            let expected = if *name == "region_handle" { "i4" } else { "string" };
+            assert_eq!(entry.1, expected, "the tag of {name}");
+        }
+        assert_eq!(map["from_agent_id"].0, SERVICES_GOD_AGENT_ID);
+        assert_eq!(map["from_agent_session"].0, Uuid::nil().to_string());
+        assert_eq!(map["to_agent_id"].0, AGENT);
+        assert_eq!(map["im_session_id"].0, Uuid::nil().to_string());
+        assert_eq!(map["timestamp"].0, "1796000000");
+        assert_eq!(map["from_agent_name"].0, "GRID");
+        assert_eq!(map["message"].0, "New login detected");
+        assert_eq!(map["from_group"].0, "FALSE");
+        assert_eq!(map["parent_estate_id"].0, "0");
+        assert_eq!(map["position_x"].0, "0");
+        assert_eq!(map["region_id"].0, SCOPE);
+        assert_eq!(map["binary_bucket"].0, "AA==");
+        assert_eq!(map["dialog"].0, "+g==");
+        assert_eq!(map["offline"].0, "AA==");
+        // The captured body's one integer member, `<i4>0</i4>`
+        // (fixtures/login/flow/god-kill-request.xml).
+        assert_eq!(map["region_handle"], ("0", "i4"));
         // The key is sent only when it is not empty (110–111).
         let keyed = god_kill_fields(
             Uuid::parse_str(AGENT).unwrap(),
@@ -435,9 +471,14 @@ mod tests {
             "k",
         );
         assert_eq!(
-            keyed.iter().find(|(name, _)| name == "message_key"),
-            Some(&("message_key".to_string(), "k".to_string()))
+            keyed.iter().find(|(name, _, _)| name == "message_key"),
+            Some(&(
+                "message_key".to_string(),
+                "k".to_string(),
+                "string"
+            ))
         );
+        assert_eq!(keyed.len(), 18, "{:?}", keyed.iter().map(|(n, _, _)| n).collect::<Vec<_>>());
     }
 
     #[test]
@@ -459,7 +500,29 @@ mod tests {
         assert!(body.contains(
             "<member><name>message_key</name><value><string>k</string></value></member>"
         ));
+        // The captured body's one integer member. Written as a `<string>` it
+        // would still parse as text by a receiver that reads it, which is
+        // exactly why the recording — and not a reading of the serializer —
+        // is what fixes the tag.
+        assert!(body.contains(
+            "<member><name>region_handle</name><value><i4>0</i4></value></member>"
+        ));
+        assert!(!body.contains("<member><name>region_handle</name><value><string>"));
+        assert_eq!(body.matches("<member><name>").count(), 18);
         assert!(body.ends_with("</struct></value></param></params></methodCall>"));
+
+        // Without the key the body carries the seventeen members the converter
+        // and the connector write, which is what the recording's no-key case
+        // holds.
+        let unkeyed = String::from_utf8(god_kill_body(
+            Uuid::parse_str(AGENT).unwrap(),
+            Uuid::parse_str(SCOPE).unwrap(),
+            1796000000,
+            "",
+        ))
+        .unwrap();
+        assert_eq!(unkeyed.matches("<member><name>").count(), 17);
+        assert!(!unkeyed.contains("message_key"));
     }
 
     #[test]

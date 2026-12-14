@@ -1485,19 +1485,26 @@ mod tests {
             .child("struct")
             .unwrap();
         let mut recorded = Vec::new();
+        let mut tags: Vec<(String, String)> = Vec::new();
         let mut timestamp = String::new();
         for member in members.elements() {
             let name = member.child("name").unwrap().text();
-            let value = member
+            // The tag is read and not assumed: the pin's serializer picks it
+            // from the CLR type of the value the Hashtable holds, so sixteen
+            // members are `<string>` and the connector's own `region_handle`
+            // is an `<i4>`. `fixtures/login/flow/god-kill-request.xml` is the
+            // captured body the tags come from.
+            let leaf = member
                 .child("value")
                 .unwrap()
-                .child("string")
-                .unwrap()
-                .text();
+                .elements()
+                .next()
+                .unwrap_or_else(|| panic!("member {name} carries no value element"));
             if name == "timestamp" {
-                timestamp = value.clone();
+                timestamp = leaf.text();
             }
-            recorded.push((name, value));
+            tags.push((name.clone(), leaf.name.clone()));
+            recorded.push((name, leaf.text()));
         }
 
         // The member list is written out by hand from the pin and not read
@@ -1546,6 +1553,11 @@ mod tests {
         ];
         assert_eq!(recorded.len(), want.len(), "the member count is the pin's");
         assert_eq!(recorded, want);
+        // The captured body's one integer member, and every other one a text.
+        for (name, tag) in &tags {
+            let expected = if name == "region_handle" { "i4" } else { "string" };
+            assert_eq!(tag, expected, "the tag of {name}");
+        }
         let seconds: u32 = timestamp.parse().unwrap();
         assert!(
             seconds > 1_700_000_000,
