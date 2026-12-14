@@ -978,6 +978,8 @@ mod tests {
     type SettingCase = (&'static str, fn(&mut RegionInfoSettings), u32);
     /// The same table for the estate fields.
     type EstateCase = (&'static str, fn(&mut EstateInfo), u32);
+    /// The same table again, for the bools a stored row carries.
+    type StoredCase = (&'static str, fn(&mut StoredEstate), u32);
 
     /// Every bit constant in [`bit`] against the literal read off
     /// `OpenMetaverse.RegionFlags` (`OpenMetaverse/Simulator.cs` 41–111 at
@@ -1740,7 +1742,7 @@ mod tests {
     fn the_estate_half_of_from_stored_carries_the_row() {
         // (field, the bit its own value sets, the delta the `estateflags` rows
         // measured for it)
-        let cases: [(&str, fn(&mut StoredEstate), u32); 10] = [
+        let cases: [StoredCase; 10] = [
             (
                 "allow_parcel_changes",
                 |estate| estate.allow_parcel_changes = true,
