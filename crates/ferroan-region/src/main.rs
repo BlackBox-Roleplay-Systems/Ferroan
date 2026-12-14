@@ -4022,8 +4022,9 @@ mod tests {
     /// closed — and `serve`'s branch and the registration's content hold the
     /// pin's shape: the four commands register only while the module is
     /// active, the pin's warning logs only when the section is on and the
-    /// gate says no, and the four register in the pin's order with the
-    /// ported help constants. The console registry exports no enumerator, so
+    /// gate says no, and the four register in the pin's order, each with its
+    /// ported help constant and its own frame door. The console registry exports
+    /// no enumerator, so
     /// the branch and the registration are the source's, as the
     /// reprioritization test's source half is; the install is the frame's
     /// real answer.
@@ -4099,8 +4100,10 @@ mod tests {
                 < at("tracing::warn!(\"{}\", ferroan_scene::attachments::GATE_WARNING)")
         );
 
-        // The registration: four commands, the pin's words in the pin's
-        // order, each with its ported help constant.
+        // The registration: four commands, and each registration's own piece
+        // holds its own words, its own help constant and its own frame door —
+        // and none of the other three doors, so a closure's body cannot sit
+        // behind another's words.
         let reg = source
             .split_once("fn register_attachments_console(")
             .expect("register_attachments_console")
@@ -4108,29 +4111,36 @@ mod tests {
             .split_once("\n}\n")
             .expect("the registration ends at its own brace")
             .0;
-        assert_eq!(
-            reg.matches("register_console_command(").count(),
-            4,
-            "the four commands register once each"
-        );
-        let mut previous = None;
-        for needle in [
-            "&[\"set\", \"auto_grant_attach_perms\"]",
-            "attachments::HELP_SET_AUTO_GRANT_ATTACH_PERMS",
-            "&[\"debug\", \"attachments\", \"log\"]",
-            "attachments::HELP_DEBUG_ATTACHMENTS_LOG",
-            "&[\"debug\", \"attachments\", \"status\"]",
-            "attachments::HELP_DEBUG_ATTACHMENTS_STATUS",
-            "&[\"attachments\", \"show\"]",
-            "attachments::HELP_SHOW_ATTACHMENTS",
-        ] {
-            let found = reg
-                .find(needle)
-                .unwrap_or_else(|| panic!("the registration lost {needle}"));
-            if let Some(before) = previous {
-                assert!(found > before, "{needle} registers out of the pin's order");
+        let doors = [
+            ".set_auto_grant_attach_perms(",
+            ".debug_attachments_log(",
+            ".debug_attachments_status(",
+            ".show_attachments(",
+        ];
+        let pieces: Vec<&str> = reg.split("register_console_command(").skip(1).collect();
+        assert_eq!(pieces.len(), 4, "the four commands register once each");
+        for (index, piece) in pieces.iter().enumerate() {
+            let words = match index {
+                0 => "&[\"set\", \"auto_grant_attach_perms\"]",
+                1 => "&[\"debug\", \"attachments\", \"log\"]",
+                2 => "&[\"debug\", \"attachments\", \"status\"]",
+                _ => "&[\"attachments\", \"show\"]",
+            };
+            let help = match index {
+                0 => "attachments::HELP_SET_AUTO_GRANT_ATTACH_PERMS",
+                1 => "attachments::HELP_DEBUG_ATTACHMENTS_LOG",
+                2 => "attachments::HELP_DEBUG_ATTACHMENTS_STATUS",
+                _ => "attachments::HELP_SHOW_ATTACHMENTS",
+            };
+            assert!(piece.contains(words), "registration {index} lost its words");
+            assert!(piece.contains(help), "registration {index} lost its help");
+            for (door_index, door) in doors.iter().enumerate() {
+                assert_eq!(
+                    piece.contains(door),
+                    door_index == index,
+                    "registration {index} carries {door} behind the wrong words"
+                );
             }
-            previous = Some(found);
         }
     }
 
