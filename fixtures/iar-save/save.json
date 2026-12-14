@@ -4904,6 +4904,218 @@
           }
         ]
       }
+    },
+    {
+      "name": "special-chars",
+      "command": [
+        "save",
+        "iar",
+        "Percy",
+        "Shelley",
+        "/",
+        "pw-save",
+        "special.iar"
+      ],
+      "source": "00000000-0000-4000-8000-000000120000",
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000120000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw-save"
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000120001",
+            "first": "Bea",
+            "last": "Bo",
+            "password": "pw-save"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000120000",
+            "owner": "00000000-0000-4000-8000-000000120000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-000000120009",
+            "owner": "00000000-0000-4000-8000-000000120001",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ],
+        "items": [
+          {
+            "id": "33333333-4444-4555-8666-000000120000",
+            "folder": "00000000-0000-4000-8001-000000120000",
+            "owner": "00000000-0000-4000-8000-000000120000",
+            "name": "Odd \u003Ctag\u003E\u0022q\u0022\u0027s",
+            "description": "line1\u003Cline2\u003E\r\nline3 \u0022quoted\u0022 \u0027apos\u0027 caf\u00E9 \u2014 em dash",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000120000",
+            "asset_type": 1,
+            "sale_type": 1,
+            "sale_price": 100,
+            "base_permissions": 439041101,
+            "current_permissions": 1584364171,
+            "everyone_permissions": 252645135,
+            "next_permissions": 2779054080,
+            "group_permissions": 0,
+            "group_id": "44444444-4444-4444-8444-0000001200c8",
+            "group_owned": false,
+            "flags": 3735928544,
+            "creation_date": 1700000000,
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000120000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "thrown": null,
+      "logs": [
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Saving archive special.iar using inventory path / for Percy Shelley"
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Adding control file to archive."
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Creating version 0.3 IAR"
+        },
+        {
+          "level": "Debug",
+          "message": "[INVENTORY ARCHIVER]: Found folder My Inventory 00000000-0000-4000-8001-000000120000 at /"
+        },
+        {
+          "level": "Error",
+          "message": "[INVENTORY ARCHIVER Warning]: item 33333333-4444-4555-8666-000000120000 \u0027Odd \u003Ctag\u003E\u0022q\u0022\u0027s\u0027, type Sound, in \u0027inventory/\u0027, contains 1 references to  missing or damaged assets"
+        },
+        {
+          "level": "Debug",
+          "message": "[INVENTORY ARCHIVER]: The items to save reference 1 possible assets"
+        },
+        {
+          "level": "Debug",
+          "message": "[INVENTORY ARCHIVER]: 1 of these have problems or are not assets and will be ignored"
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Saved archive with 1 items for Percy Shelley"
+        }
+      ],
+      "event": {
+        "succeeded": true,
+        "save_count": 1,
+        "filter_count": 0,
+        "exception": null,
+        "exception_type": null
+      },
+      "file": "special.iar",
+      "gzip_sha256": "93433c3567da0776d4c53a33370617c04e84968a60d7503e841b87bbb73f2221",
+      "tar_sha256": "04f5021be8d3d2fe80bf499e17c18a8861580000443221ab933a18befbd1a40f",
+      "members": [
+        {
+          "path": "archive.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 138,
+          "body": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00220\u0022 minor_version=\u00223\u0022\u003E\n  \u003Cassets_included\u003ETrue\u003C/assets_included\u003E\n\u003C/archive\u003E",
+          "sha256": "ed88681f71f80b61192ebc1adb29cb4d540c8c7bcad0f5dc5ddb1c414aed373c"
+        },
+        {
+          "path": "inventory/Odd \u003Ctag\u003E\u0022q\u0022\u0027s__33333333-4444-4555-8666-000000120000.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 876,
+          "body": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003CInventoryItem\u003E\n  \u003CName\u003EOdd \u0026lt;tag\u0026gt;\u0022q\u0022\u0027s\u003C/Name\u003E\n  \u003CID\u003E33333333-4444-4555-8666-000000120000\u003C/ID\u003E\n  \u003CInvType\u003E1\u003C/InvType\u003E\n  \u003CCreatorUUID\u003Eospa:n=Percy Shelley\u003C/CreatorUUID\u003E\n  \u003CCreationDate\u003E1700000000\u003C/CreationDate\u003E\n  \u003COwner\u003E00000000-0000-4000-8000-000000120000\u003C/Owner\u003E\n  \u003CDescription\u003Eline1\u0026lt;line2\u0026gt;\r\nline3 \u0022quoted\u0022 \u0027apos\u0027 caf\u00E9 \u2014 em dash\u003C/Description\u003E\n  \u003CAssetType\u003E1\u003C/AssetType\u003E\n  \u003CAssetID\u003E44444444-4444-4444-8444-000000120000\u003C/AssetID\u003E\n  \u003CSaleType\u003E1\u003C/SaleType\u003E\n  \u003CSalePrice\u003E100\u003C/SalePrice\u003E\n  \u003CBasePermissions\u003E439041101\u003C/BasePermissions\u003E\n  \u003CCurrentPermissions\u003E1584364171\u003C/CurrentPermissions\u003E\n  \u003CEveryOnePermissions\u003E252645135\u003C/EveryOnePermissions\u003E\n  \u003CNextPermissions\u003E2779054080\u003C/NextPermissions\u003E\n  \u003CFlags\u003E3735928544\u003C/Flags\u003E\n  \u003CGroupID\u003E44444444-4444-4444-8444-0000001200c8\u003C/GroupID\u003E\n  \u003CGroupOwned\u003EFalse\u003C/GroupOwned\u003E\n\u003C/InventoryItem\u003E",
+          "sha256": "a1732b1f3a2af78e9371f0d91c6dad4beb652699efedf89cca93ce2163e751c7"
+        }
+      ],
+      "round_trip": {
+        "command": [
+          "load",
+          "iar",
+          "Bea",
+          "Bo",
+          "",
+          "pw-save",
+          "special.iar"
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive special.iar to inventory path  for Bea Bo"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element NextPermissions "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element Flags "
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 1 items from archive  for Bea Bo"
+          }
+        ],
+        "event": {
+          "succeeded": true,
+          "load_count": 1,
+          "exception": null,
+          "exception_type": null
+        },
+        "thrown": null,
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000120009",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "00000000-0000-4000-8001-000000120009",
+            "name": "Odd \u003Ctag\u003E\u0022q\u0022\u0027s",
+            "description": "line1\u003Cline2\u003E\r\nline3 \u0022quoted\u0022 \u0027apos\u0027 caf?? ??? em dash",
+            "inv_type": 1,
+            "asset_id": "44444444-4444-4444-8444-000000120000",
+            "asset_type": 1,
+            "sale_type": 1,
+            "sale_price": 100,
+            "base_permissions": 439041101,
+            "current_permissions": 1584364171,
+            "everyone_permissions": 252645135,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "44444444-4444-4444-8444-0000001200c8",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": 1700000000,
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000120000",
+            "creator_data": ""
+          }
+        ]
+      }
     }
   ],
   "grammar": [

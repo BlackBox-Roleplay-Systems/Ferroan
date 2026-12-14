@@ -1392,6 +1392,38 @@ static class Cases
             cases.Add(TreeCase(c, "home-null", ["--home-", "Percy", "Shelley", "/", Pw, "homenull.iar"]));
         }
 
+        // 19. special-chars: an item whose name and description carry the five
+        // character families the content escape set is asked about beyond the
+        // ampersand — <, >, the two quotes, a CR/LF pair and two non-ASCII
+        // characters — so the recorded member body captures what the pin's
+        // XmlTextWriter writes for each instead of the port's comment asserting
+        // it. The member name carries the same characters raw, because
+        // `EscapeArchivePath` escapes only the ampersand and the slash, so the
+        // path comparison reads the raw forms too.
+        {
+            int c = n++;
+            UUID source = Ids.Account(c, 0);
+            UUID root = Ids.Folder(c, 0);
+            UUID target = Ids.Account(c, 1);
+            cases.Add(new CaseSpec
+            {
+                Name = "special-chars",
+                Source = source,
+                Accounts = Accounts(c, source, target),
+                Folders =
+                [
+                    new FolderSpec { Id = root, Owner = source, Name = "My Inventory", Type = (short)FolderType.None },
+                ],
+                Items =
+                [
+                    Item(c, 0, root, source, "Odd <tag>\"q\"'s", "line1<line2>\r\nline3 \"quoted\" 'apos' café — em dash"),
+                ],
+                Command = ["save", "iar", "Percy", "Shelley", "/", Pw, "special.iar"],
+                Target = target,
+                TargetFolders = [new FolderSpec { Id = Ids.Folder(c, 9), Owner = target, Name = "My Inventory", Type = (short)FolderType.None }],
+            });
+        }
+
         return cases;
     }
 
@@ -1450,7 +1482,7 @@ static class Cases
         new AccountSpec { Id = target, First = "Bea", Last = "Bo", Password = Pw },
     ];
 
-    static SeedItemSpec Item(int c, int slot, UUID folder, UUID owner, string name) =>
+    static SeedItemSpec Item(int c, int slot, UUID folder, UUID owner, string name, string? description = null) =>
         new()
         {
             Id = Ids.Item(c, slot),
@@ -1461,7 +1493,7 @@ static class Cases
             AssetType = 1,
             InvType = 1,
             CreatorId = owner.ToString(),
-            Description = $"the {name} desc",
+            Description = description ?? $"the {name} desc",
             BasePermissions = 0x1A2B3C4D,
             CurrentPermissions = 0x5E6F7A8B,
             EveryOnePermissions = 0x0F0F0F0F,

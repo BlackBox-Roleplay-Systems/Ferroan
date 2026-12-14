@@ -72,8 +72,12 @@
 //! and `check_permissions` arrive parsed and unread; P5.68a (Q685) reads them,
 //! with the `--exclude` and `--excludefolders` skips at 170–186 and 278–291, the
 //! permission filter at 324–345, `--skipbadassets` and `--creators` in the item
-//! body, and the gatherer's members. `m_userUuids` (202) is not carried either:
-//! its only reader is the commented-out `SaveUsers`.
+//! body, and the gatherer's members. The assignment is the rows' own, not this
+//! comment's: P5.68a's row names `--creators` among the six options its row
+//! reproduces, and `Serialize` 280–281's `creators` branch — the item's own
+//! `CreatorData` when the key is present, ahead of the `--home` tail this row
+//! writes — belongs to that option's family. `m_userUuids` (202) is not carried
+//! either: its only reader is the commented-out `SaveUsers`.
 //!
 //! The folder walk runs on an explicit stack, as the path analysis does, so a
 //! deep tree costs heap and not the Rust stack. The member count, one member
