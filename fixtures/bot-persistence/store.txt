@@ -71,6 +71,13 @@ initialized true
 file_created true
 db_basename custom_00000632-0000-4000-8000-000000a00001.db
 db_dir_matches_resolved true
+scenario dotfile-database
+database_file .hidden
+enabled true
+initialized true
+file_created true
+db_basename _00000632-0000-4000-8000-000000a00001.hidden
+db_dir_matches_resolved true
 scenario schema-columns
 column_bot_id TEXT 0 none 1
 column_owner_id TEXT 1 none 0

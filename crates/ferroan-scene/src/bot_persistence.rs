@@ -262,6 +262,8 @@ impl BotPersistenceConfig {
 ///   `Path.Combine` answers its second argument;
 /// - a configured file with no extension keeps none, so the region's file is
 ///   `botpersistence_<region id>`;
+/// - a leading dot is the extension, not part of the name, so `DatabaseFile =
+///   ".hidden"` gives `_REGIONID.hidden` — see [`split_stem_and_extension`];
 /// - the directory is never empty. `GetDirectoryName` answers null only for a
 ///   root, and the pin's `dbDir ?? "."` (151) turns that into the working
 ///   directory.
@@ -297,14 +299,31 @@ pub fn region_database_file(
 /// `Path.GetFileNameWithoutExtension` and `Path.GetExtension` over one file
 /// name (149–150).
 ///
-/// .NET takes the extension from the last `.` and treats a leading `.` as part
-/// of the name, so `.gitignore` has no extension and `a.b.db` has `.db`. A name
-/// with no dot has an empty extension, and so has one whose only dot is first.
+/// Measured against .NET 10, not read off a comment: there is no dotfile case.
+/// The extension is everything from the last `.`, so `.hidden` has the stem
+/// empty and the extension `.hidden`, and the pin's join at 151–152 then writes
+/// `_REGIONID.hidden`. A `.` in the last position is not an extension —
+/// `trailing.` keeps the whole name as its stem and gains nothing — which is
+/// also why `..` answers the stem `.` and no extension. A name with no dot has
+/// an empty extension.
+///
+/// | name | stem | extension |
+/// | --- | --- | --- |
+/// | `botpersistence.db` | `botpersistence` | `.db` |
+/// | `a.b.db` | `a.b` | `.db` |
+/// | `noext` | `noext` | *(empty)* |
+/// | `.hidden` | *(empty)* | `.hidden` |
+/// | `trailing.` | `trailing` | *(empty)* |
+/// | `..` | `.` | *(empty)* |
+/// | `a..b` | `a.` | `.b` |
 fn split_stem_and_extension(name: &str) -> (String, String) {
-    match name.rfind('.') {
-        Some(index) if index > 0 => (name[..index].to_owned(), name[index..].to_owned()),
-        _ => (name.to_owned(), String::new()),
+    let Some(index) = name.rfind('.') else {
+        return (name.to_owned(), String::new());
+    };
+    if index + 1 == name.len() {
+        return (name[..index].to_owned(), String::new());
     }
+    (name[..index].to_owned(), name[index..].to_owned())
 }
 
 /// The table and the three indexes, `InitializeDatabase`'s command text
@@ -1071,11 +1090,36 @@ mod tests {
             region_database_file(base, "a.b.db", region()),
             PathBuf::from(format!("/opt/regionserver/a.b_{suffix}.db"))
         );
-        // A leading dot is part of the name, so there is no extension to keep.
+    }
+
+    #[test]
+    fn the_last_dot_wins_and_a_leading_one_is_an_extension() {
+        // Measured against .NET 10: `Path.GetExtension` scans back to the last
+        // `.` with no dotfile case, so `.hidden` has an empty stem and the
+        // region's file starts with the underscore (151–152). A `.` in the last
+        // position is not an extension, so `trailing.` gains none. `a..b` takes
+        // the dot at index 2 and keeps `a.` as the stem.
+        let base = Path::new("/opt/regionserver");
+        let suffix = "11111111-2222-3333-4444-555555555555";
         assert_eq!(
             region_database_file(base, ".hidden", region()),
-            PathBuf::from(format!("/opt/regionserver/.hidden_{suffix}"))
+            PathBuf::from(format!("/opt/regionserver/_{suffix}.hidden"))
         );
+        assert_eq!(
+            region_database_file(base, "trailing.", region()),
+            PathBuf::from(format!("/opt/regionserver/trailing_{suffix}"))
+        );
+        assert_eq!(
+            region_database_file(base, "a..b", region()),
+            PathBuf::from(format!("/opt/regionserver/a._{suffix}.b"))
+        );
+        // `..` has no file name at all in either runtime's own terms, so it is
+        // checked where the split happens rather than through the join.
+        assert_eq!(
+            split_stem_and_extension(".."),
+            (String::from("."), String::new())
+        );
+        assert_eq!(split_stem_and_extension(""), (String::new(), String::new()));
     }
 
     #[test]
@@ -1924,6 +1968,27 @@ mod tests {
             "botpersistence_00000632-0000-4000-8000-000000a00001.db"
         );
         assert!(recorded_bool(&table, "defaults", "db_dir_matches_resolved"));
+        // 149–152 for a configured name that is entirely extension. The fixture's
+        // `db_basename` is read off the file the pinned `Initialize` really
+        // created, so this is the pin's answer to `.hidden` and not this port's:
+        // the leading dot is the extension, the stem is empty, and the region's
+        // file therefore begins with the underscore.
+        let dotfile = recorded(&table, "dotfile-database", "db_basename");
+        assert_eq!(dotfile, "_00000632-0000-4000-8000-000000a00001.hidden");
+        assert_eq!(
+            recorded(&table, "dotfile-database", "database_file"),
+            ".hidden"
+        );
+        assert!(recorded_bool(&table, "dotfile-database", "file_created"));
+        assert!(recorded_bool(
+            &table,
+            "dotfile-database",
+            "db_dir_matches_resolved"
+        ));
+        assert_eq!(
+            region_database_file(Path::new("/oracle/run"), ".hidden", region),
+            Path::new("/oracle/run").join(&dotfile)
+        );
 
         let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-oracle");
         let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region)
@@ -2070,10 +2135,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(
-            admitted as i32, limit,
-            "the region cap admitted past its limit"
-        );
+        assert_eq!(admitted, limit, "the region cap admitted past its limit");
         assert_eq!(
             refusal,
             Some(BotPersistError::RegionCap),

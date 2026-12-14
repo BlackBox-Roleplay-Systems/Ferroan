@@ -11,10 +11,10 @@ engine; the first lines of `store.txt` record the pin, those packages, the two p
 files compiled in, the doubles and the pinned methods the run drove.
 
 `store.txt` holds one block per scenario, each a list of `key value` lines in the
-format `fixtures/npc` uses. Twelve scenarios, in this order: `error-codes`,
+format `fixtures/npc` uses. Thirteen scenarios, in this order: `error-codes`,
 `section-missing`, `enabled-false`, `enabled-key-missing`, `section-lower-miss`,
-`defaults`, `explicit-values`, `schema-columns`, `caps-defaults`,
-`caps-configured`, `ttl` and `appearance-data`.
+`defaults`, `explicit-values`, `dotfile-database`, `schema-columns`,
+`caps-defaults`, `caps-configured`, `ttl` and `appearance-data`.
 
 **Every value the run draws at runtime is recorded as a relation, never as a
 literal.** The born instants behind `created_at`, `updated_at` and `expires_at`
@@ -22,9 +22,10 @@ are inputs no scenario controls, so `ttl` records that a zero-seconds expiry is
 its creation plus the default TTL and that a stored timestamp parses back and
 re-formats identically, and never the timestamp. The database path is
 `AppDomain.CurrentDomain.BaseDirectory` plus whatever `DatabaseFile` resolves
-against, so `defaults` and `explicit-values` record the created file's *base*
-name — `botpersistence_00000632-0000-4000-8000-000000a00001.db` and
-`custom_00000632-0000-4000-8000-000000a00001.db`, the region id being a fixed
+against, so `defaults`, `explicit-values` and `dotfile-database` record the
+created file's *base* name — `botpersistence_00000632-0000-4000-8000-000000a00001.db`,
+`custom_00000632-0000-4000-8000-000000a00001.db` and
+`_00000632-0000-4000-8000-000000a00001.hidden`, the region id being a fixed
 literal this tool chooses — and record its directory only as
 `db_dir_matches_resolved true`. Every UUID in the run is likewise a fixed
 literal, so no scenario draws one.
@@ -56,6 +57,24 @@ against a field initial of 10, `DefaultTTL = 600` against 604800, `DatabaseFile 
 custom.db` against `botpersistence.db` — so a field the pin never assigned could
 not produce them. `defaults` also records `journal_mode wal`, the mode the
 `PRAGMA journal_mode=WAL` at 179 left in the file.
+
+`dotfile-database` is the reference for the 149–150 stem and extension split.
+`DatabaseFile = .hidden` is a name that is entirely extension, and
+`Path.GetExtension` scans back to the last `.` with no dotfile case, so
+`GetFileNameWithoutExtension` answers the empty string and `GetExtension` answers
+`.hidden`; the join at 151–152 then writes `_00000632-0000-4000-8000-000000a00001.hidden`
+and the pin opens it. The recorded `db_basename` is `Path.GetFileName` of the file
+that run created on disk, not a re-derivation, so a port that read the leading dot
+as part of the name would find no such file and fail `file_created`. The three
+awkward names the oracle does not cover — `trailing.`, `..` and `a..b` — are
+checked against measured .NET 10 behaviour, recorded as the table in
+`split_stem_and_extension`'s doc comment and asserted in
+`the_last_dot_wins_and_a_leading_one_is_an_extension`. The measurement itself was
+a throwaway console program and is not in this fixture. None of the three is a
+file name a region would really be configured with and still open a database. `..`
+is asserted at the split rather than through `region_database_file` because Rust's
+`Path::file_name` answers `None` for it, so the name never reaches the split on
+that route.
 
 `schema-columns` dumps the created file from SQLite itself rather than from the
 `CREATE TABLE` text at 186–221: one `column_<name> <type> <notnull>

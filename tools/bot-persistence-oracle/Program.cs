@@ -76,6 +76,15 @@ static class BotPersistenceOracle
     const string DefaultDatabaseFile = "botpersistence.db";
     const string CustomDatabaseFile = "custom.db";
 
+    /// <summary>
+    /// A configured name that is entirely extension. <c>Path.GetExtension</c>
+    /// scans back to the last `.` with no dotfile case, so the stem is empty and
+    /// the pin's join at 151-152 writes `_<RegionID>.hidden`. The section that
+    /// asks for it is the default section plus this one key.
+    /// </summary>
+    const string DotfileDatabaseFile = ".hidden";
+    const string DotfileSection = "[BotPersistence]\n    Enabled = true\n    DatabaseFile = .hidden\n";
+
     // The marker words the appearance-data scenario puts in three different looks.
     // No one is a substring of another and none shares a prefix with the OSD key
     // the double writes it under, so a match can only come from the value.
@@ -147,13 +156,32 @@ static class BotPersistenceOracle
         File.WriteAllText(Path.Combine(scratch, StoreDigestFile), Sha256Line(store));
         Publish(scratch, directory);
         Directory.Delete(scratch, true);
-        Console.WriteLine("generate: 12 scenarios over the pinned BotPersistenceManager written to " + directory);
+        Console.WriteLine("generate: " + ScenarioCount(store)
+            + " scenarios over the pinned BotPersistenceManager written to " + directory);
     }
 
     static void Verify(string directory, string revision)
     {
-        Compare(directory, StoreFile, StoreDigestFile, ReadStore(directory), Render(revision));
-        Console.WriteLine("verify: 12 scenarios over the pinned BotPersistenceManager match the pin");
+        string rendered = Render(revision);
+        Compare(directory, StoreFile, StoreDigestFile, ReadStore(directory), rendered);
+        Console.WriteLine("verify: " + ScenarioCount(rendered)
+            + " scenarios over the pinned BotPersistenceManager match the pin");
+    }
+
+    /// <summary>
+    /// How many `scenario` blocks the rendered fixture carries. Counted off the
+    /// text rather than written as a literal, so adding a scenario to `Render`
+    /// cannot leave this line reporting the number it used to write.
+    /// </summary>
+    static int ScenarioCount(string store)
+    {
+        int count = 0;
+        foreach (string line in store.Split('\n'))
+        {
+            if (line.StartsWith("scenario ", StringComparison.Ordinal))
+                count++;
+        }
+        return count;
     }
 
     /// <summary>
@@ -237,6 +265,7 @@ static class BotPersistenceOracle
         SectionLowerMiss(lines);
         DefaultsScenario(lines);
         ExplicitValues(lines);
+        DotfileDatabase(lines);
         SchemaColumns(lines);
         CapsDefaults(lines);
         CapsConfigured(lines);
@@ -374,6 +403,29 @@ static class BotPersistenceOracle
         Require(rig.Enabled && rig.Initialized, "the explicit section did not initialise the manager");
         lines.Scenario("explicit-values");
         WriteNine(lines, rig);
+        lines.Flag("enabled", rig.Enabled);
+        lines.Flag("initialized", rig.Initialized);
+        lines.Flag("file_created", rig.FileCreated);
+        lines.Value("db_basename", rig.CreatedBaseName);
+        lines.Flag("db_dir_matches_resolved", rig.DirMatchesResolved);
+    }
+
+    /// <summary>
+    /// Scenario 7b: a configured <c>DatabaseFile</c> that is entirely extension.
+    /// The join at 146-152 takes the stem from <c>GetFileNameWithoutExtension</c>
+    /// and the extension from <c>GetExtension</c>, and neither has a dotfile case,
+    /// so `.hidden` answers an empty stem and `.hidden` as the extension. The
+    /// recorded <c>db_basename</c> is read off the file the pin actually created
+    /// in the base directory, which is why this scenario exists: a port that
+    /// treated the leading dot as part of the name would write `.hidden_<id>` and
+    /// leave this scenario with nothing to find.
+    /// </summary>
+    static void DotfileDatabase(Lines lines)
+    {
+        using Rig rig = NewRig(DotfileSection, DotfileDatabaseFile);
+        Require(rig.Enabled && rig.Initialized, "the dotfile section did not initialise the manager");
+        lines.Scenario("dotfile-database");
+        lines.Value("database_file", rig.ReadString("m_databasePath"));
         lines.Flag("enabled", rig.Enabled);
         lines.Flag("initialized", rig.Initialized);
         lines.Flag("file_created", rig.FileCreated);
@@ -1083,11 +1135,18 @@ static class BotPersistenceOracle
         public bool LoggedDisabledInConfig => AnyMessage("Disabled in config.");
 
         /// <summary>The database files this run's <c>DatabaseFile</c> produced.</summary>
+        /// <remarks>
+        /// The extension comes from the configured name, not from a literal
+        /// <c>.db</c>, so a <c>DatabaseFile</c> whose own name is all extension
+        /// (`.hidden`) is found by the file the pin really created rather than
+        /// missed by a glob that assumed the default's shape.
+        /// </remarks>
         private string[] Created()
         {
             string stem = Path.GetFileNameWithoutExtension(DatabaseFile);
+            string ext = Path.GetExtension(DatabaseFile);
             return Directory.GetFiles(
-                AppDomain.CurrentDomain.BaseDirectory, $"{stem}_{RegionID}.db");
+                AppDomain.CurrentDomain.BaseDirectory, $"{stem}_{RegionID}{ext}");
         }
 
         public bool FileCreated => Created().Length > 0;

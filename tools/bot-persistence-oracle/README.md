@@ -122,7 +122,7 @@ namespace, with a note at the type about what it leaves out:
   real file, and compiling it would drag in the NPC module, the outfit store and
   the scene's rez path for members this row never reaches.
 
-## The twelve scenarios
+## The thirteen scenarios
 
 - `error-codes` — the eight `BotPersistError` constants (33–43) read out of the
   compiled pin by reflection, not transcribed.
@@ -143,6 +143,13 @@ namespace, with a note at the type about what it leaves out:
 - `explicit-values` — every key set to a distinct non-default value, which is
   what proves each of the nine reads at 136–144 is a read rather than a field the
   pin never assigns.
+- `dotfile-database` — `DatabaseFile = .hidden`, a configured name that is
+  entirely extension. `Path.GetExtension` has no dotfile case, so 149–150 answer
+  an empty stem and `.hidden`, and the join at 151–152 writes
+  `_<region id>.hidden`. The recorded `db_basename` is read off the file the pin
+  created, so this scenario is the reference for the stem/extension split rather
+  than a restatement of it; `Created()` therefore globs the configured extension
+  and not a literal `.db`.
 - `schema-columns` — the created file's real schema, dumped from SQLite. See
   "Two counts that differ from the brief" below.
 - `caps-defaults` — the three boundary pairs at the field defaults 10/15/50, each
