@@ -122,6 +122,48 @@ const SCRIPT_LINK: &[u8] = br#"default {
     dataserver(key query_id, string data) { llSay(0, "line: " + data); }
 }"#;
 
+/// The link segment reader on the root: the child's card through `LINK_SET`,
+/// line 0 from offset 2, three units — `ne ` of `line one` — the answer
+/// expected on the asker's own prim.
+const SCRIPT_LINK_SEGMENT: &[u8] = br#"default {
+    state_entry() {
+        key q = iwGetLinkNotecardSegment(-1, "card", 0, 2, 3);
+        if (q != NULL_KEY) { llSay(0, "asked"); }
+        else { llSay(0, "asked-false"); }
+    }
+    dataserver(key query_id, string data) { llSay(0, "seg: [" + data + "]"); }
+}"#;
+
+/// The link segment miss reader: link 99 names no prim of the linkset and
+/// the name names no notecard — the no-pause gate's miss (6373).
+const SCRIPT_LINK_SEGMENT_MISS: &[u8] = br#"default {
+    state_entry() {
+        key q = iwGetLinkNotecardSegment(99, "nope", 0, 2, 3);
+        if (q != NULL_KEY) { llSay(0, "asked"); }
+        else { llSay(0, "asked-false"); }
+    }
+}"#;
+
+/// The link count reader on the root: the child's card through `LINK_SET`.
+const SCRIPT_LINK_COUNT: &[u8] = br#"default {
+    state_entry() {
+        key q = iwGetLinkNumberOfNotecardLines(-1, "card");
+        if (q != NULL_KEY) { llSay(0, "asked"); }
+        else { llSay(0, "asked-false"); }
+    }
+    dataserver(key query_id, string data) { llSay(0, "count: " + data); }
+}"#;
+
+/// The link count miss reader: a name the one-prim linkset holds no notecard
+/// under — the `Take(2).Count() == 1` gate's hundred (6337).
+const SCRIPT_LINK_COUNT_MISS: &[u8] = br#"default {
+    state_entry() {
+        key q = iwGetLinkNumberOfNotecardLines(-1, "nope");
+        if (q != NULL_KEY) { llSay(0, "asked"); }
+        else { llSay(0, "asked-false"); }
+    }
+}"#;
+
 /// The segment reader: `card`'s line 0 from offset 2, three units long —
 /// `ne ` of `line one`.
 const SCRIPT_SEGMENT: &[u8] = br#"default {
@@ -825,6 +867,174 @@ fn a_link_read_fetches_the_child_card_and_answers_on_the_asker_s_prim() {
         .expect("the answer posts");
     run.step_to(T0 + 100);
     run.wait_say("line: line one");
+    run.assert_quiet();
+}
+
+/// The link segment read: the same walk as the link line read —
+/// `LinkNotecardAssets` (6387-6398) finds the child's card, the job carries
+/// it, and the answer fans out on the asker's prim — carrying the segment's
+/// substring. The review round's second finding: this is the handler's only
+/// end-to-end drive, and the one the recording's trimmed path named.
+#[test]
+fn a_link_segment_read_fetches_the_child_card_and_answers_on_the_asker_s_prim() {
+    let mut root = crate::xml::blank_part();
+    root.uuid = Uuid::from_u128(NC_ROOT_UUID);
+    root.link_num = 1;
+    root.items.push(script_row(NC_ITEM_LINK, "main"));
+    let mut child = crate::xml::blank_part();
+    child.uuid = Uuid::from_u128(NC_CHILD_UUID);
+    child.link_num = 2;
+    child
+        .items
+        .push(card_row(NC_ITEM_CARD + 100, NC_ASSET_CHILD_CARD, "card"));
+    let frame = notecard_frame(notecard_config(""), vec![root, child]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_LINK);
+    run.start(
+        &frame,
+        script_item(NC_ITEM_LINK, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_LINK_SEGMENT,
+        tx,
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = inbox.try_recv().expect("the read queued its fetch");
+    assert_eq!(
+        job.asset,
+        Uuid::from_u128(NC_ASSET_CHILD_CARD),
+        "the link segment read did not resolve the child's notecard"
+    );
+    assert_eq!(
+        job.read,
+        NotecardRead::Segment {
+            line: 0,
+            start_offset: 2,
+            max_length: 3,
+        },
+        "the segment read's numbers are not the call's"
+    );
+    frame
+        .notecard_fetched(job, NotecardFetch::Card(Arc::new(Card::new(CARD_TEXT))))
+        .expect("the answer posts");
+    run.step_to(T0 + 100);
+    run.wait_say("seg: [ne ]");
+    run.assert_quiet();
+}
+
+/// The segment handler's no-pause gate (6373): the miss shout's 15 ms follows
+/// only when the selector names at least one prim, and link 99 names none —
+/// the shout still carries the link's text and the call still answers
+/// NULL_KEY, with no pause behind either.
+#[test]
+fn a_link_segment_miss_on_a_link_of_no_prims_shouts_without_the_pause() {
+    let frame = notecard_frame(notecard_config(""), vec![notecard_part()]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
+    let outcome = run.start(
+        &frame,
+        script_item(NC_ITEM_MAIN, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_LINK_SEGMENT_MISS,
+        tx,
+    );
+    let RegionScriptOutcome::Started { sleep, .. } = &outcome else {
+        panic!("the reader did not start: {outcome:?}");
+    };
+    assert_eq!(*sleep, 0.0, "the no-prim link miss left a pause");
+    run.drain();
+    assert_eq!(
+        run.says_on(DEBUG_CHANNEL),
+        vec!["Script error: iwGetLinkNotecardSegment: Notecard 'nope' not found in link 99."],
+        "the miss's shout is not the pin's link text on the debug channel"
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    assert!(
+        inbox.try_recv().is_err(),
+        "the miss queued a fetch for a name that names no asset"
+    );
+    run.wait_say("asked-false");
+    run.assert_quiet();
+}
+
+/// The link count read: the child's card resolved through
+/// `LinkNotecardAssets` and the count's answer on the asker's prim — the
+/// review round's second finding's other unexercised handler, driven end to
+/// end against the recording's own link-count sections.
+#[test]
+fn a_link_count_read_answers_the_line_count() {
+    let mut root = crate::xml::blank_part();
+    root.uuid = Uuid::from_u128(NC_ROOT_UUID);
+    root.link_num = 1;
+    root.items.push(script_row(NC_ITEM_LINK, "main"));
+    let mut child = crate::xml::blank_part();
+    child.uuid = Uuid::from_u128(NC_CHILD_UUID);
+    child.link_num = 2;
+    child
+        .items
+        .push(card_row(NC_ITEM_CARD + 100, NC_ASSET_CHILD_CARD, "card"));
+    let frame = notecard_frame(notecard_config(""), vec![root, child]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_LINK);
+    run.start(
+        &frame,
+        script_item(NC_ITEM_LINK, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_LINK_COUNT,
+        tx,
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = inbox.try_recv().expect("the read queued its fetch");
+    assert_eq!(
+        job.asset,
+        Uuid::from_u128(NC_ASSET_CHILD_CARD),
+        "the link count read did not resolve the child's notecard"
+    );
+    assert_eq!(
+        job.read,
+        NotecardRead::Count,
+        "the count read is not a count"
+    );
+    frame
+        .notecard_fetched(job, NotecardFetch::Card(Arc::new(Card::new(CARD_TEXT))))
+        .expect("the answer posts");
+    run.step_to(T0 + 100);
+    run.wait_say("count: 2");
+    run.assert_quiet();
+}
+
+/// The count handler's `Take(2).Count() == 1` gate (6337): the miss shout's
+/// hundred ms follows only when the selector names exactly one prim — the
+/// link variant of the prim-wide hundred, on the one-prim root.
+#[test]
+fn a_link_count_miss_on_one_prim_pauses_the_full_hundred() {
+    let frame = notecard_frame(notecard_config(""), vec![notecard_part()]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
+    let outcome = run.start(
+        &frame,
+        script_item(NC_ITEM_MAIN, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_LINK_COUNT_MISS,
+        tx,
+    );
+    let RegionScriptOutcome::Started { sleep, .. } = &outcome else {
+        panic!("the reader did not start: {outcome:?}");
+    };
+    assert!(
+        (*sleep - 0.1).abs() < 1e-6,
+        "the one-prim link count miss did not leave the hundred: {sleep}"
+    );
+    run.drain();
+    assert_eq!(
+        run.says_on(DEBUG_CHANNEL),
+        vec![
+            "Script error: iwGetLinkNumberOfNotecardLines: Link number -1 does not contain notecard 'nope'."
+        ],
+        "the count miss's shout is not the pin's link text"
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    assert!(
+        inbox.try_recv().is_err(),
+        "the miss queued a fetch for a name that names no asset"
+    );
+    run.step_to(T0 + 100);
+    run.wait_say("asked-false");
     run.assert_quiet();
 }
 
