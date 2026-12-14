@@ -3922,6 +3922,117 @@ mod tests {
         assert_eq!(stored.name, current.name, "the unedited fields stay");
     }
 
+    /// A failed land write must not take the object batch with it (Q648
+    /// review round): the pin's `StoreLandObject` and the object backup are
+    /// separate calls, and the shutdown batch message now carries both. With
+    /// the land table gone the land write fails; the batch's delete still
+    /// runs, and the reopened store holds the consequence. The ack carrying
+    /// the land error alone does not tell the two implementations apart —
+    /// the deleted group does.
+    #[tokio::test]
+    async fn a_failed_land_write_still_lets_the_batch_run() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-land-failure");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000074").unwrap();
+        let owner = Uuid::parse_str("00000000-0000-0000-0000-000000000210").unwrap();
+
+        // The land write's payload and the batch's delete target, both from
+        // this store: the default parcel's row and its one object group.
+        let map = ferroan_scene::parcels::open_stored_parcels(
+            Some(&connection),
+            ferroan_scene::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            owner,
+        )
+        .await
+        .unwrap();
+        let parcel = map.default_parcel().cloned().unwrap();
+        let land = ferroan_scene::StoredLand {
+            parcel: parcel.clone(),
+            bitmap: map.stored_bitmap(parcel.local_id).map(<[u8]>::to_vec),
+        };
+        let stored = ferroan_scene::open_objects(
+            &connection,
+            region,
+            ferroan_scene::ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        let group = stored
+            .first()
+            .and_then(|g| g.parts.first())
+            .map(|part| part.uuid)
+            .expect("the fixture store holds a group");
+
+        // The land table is gone: every land write fails, the writer's
+        // startup seed included, which it logs and carries on.
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
+        )
+        .await
+        .unwrap();
+        sqlx::query("DROP TABLE land").execute(&pool).await.unwrap();
+        ferroan_db::close_sqlx_pool(&pool).await;
+
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let task = ferroan_region::objects::spawn_backup_writer(
+            rx,
+            ferroan_region::config::ObjectStore {
+                connection: connection.clone(),
+                kind: ferroan_scene::ObjectStoreKind::Sqlite,
+            },
+            region,
+            ferroan_scene::DefaultParcel {
+                id: parcel.id,
+                owner: parcel.owner,
+                claim_date: parcel.claim_date,
+                local_id: parcel.local_id,
+            },
+        );
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        tx.send(ferroan_scene::QueuedBackup {
+            batch: ferroan_scene::BackupBatch {
+                save: vec![],
+                delete: vec![group],
+            },
+            land: Some(land),
+            done: Some(done_tx),
+            finish: false,
+        })
+        .await
+        .unwrap();
+        let ack = tokio::time::timeout(Duration::from_secs(10), done_rx)
+            .await
+            .expect("the writer answered")
+            .unwrap();
+        assert!(ack.is_err(), "the failed land write is the ack: {ack:?}");
+
+        // The batch ran behind it: the group is gone from the reopened store.
+        let reopened = ferroan_scene::open_objects(
+            &connection,
+            region,
+            ferroan_scene::ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        let present: Vec<Uuid> = reopened
+            .iter()
+            .filter_map(|g| g.parts.first())
+            .map(|part| part.uuid)
+            .collect();
+        assert!(
+            !present.contains(&group),
+            "the batch's delete ran behind the failed land write"
+        );
+        drop(tx);
+        task.await.unwrap();
+    }
+
     #[tokio::test]
     async fn mysql_storage_provider_startup_does_not_open_sqlite() {
         let server = ferroan_config::Config::parse(

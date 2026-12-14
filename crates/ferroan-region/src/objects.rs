@@ -94,13 +94,20 @@ async fn run_backup_writer(
         // edit queues it alone, and at shutdown the region's batch message
         // carries whatever the frame's flush could not send (the `Backup(true)`
         // answer's land write), ahead of the finish message this loop exits on.
-        let mut result = match queued.land {
+        // The batch runs even when the land write failed: the pin's
+        // `StoreLandObject` and the object backup are separate calls and one
+        // failing never stops the other. The ack keeps the first error; a
+        // batch failure that follows a land failure joins it.
+        let land_result = match queued.land {
             Some(land) => write_land(&store, region, &land).await,
             None => Ok(()),
         };
-        if result.is_ok() {
-            result = write_batch(&store, region, &queued.batch).await;
-        }
+        let batch_result = write_batch(&store, region, &queued.batch).await;
+        let result = match (land_result, batch_result) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(first), Ok(())) | (Ok(()), Err(first)) => Err(first),
+            (Err(first), Err(second)) => Err(format!("{first}; {second}")),
+        };
         let finish = queued.finish;
         if let Some(done) = queued.done {
             let _ = done.send(result);
