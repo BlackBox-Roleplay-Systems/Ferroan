@@ -1387,8 +1387,9 @@ pub(crate) fn group_bounding_box(root: &ObjectPart, parts: &[ObjectPart]) -> ([f
 /// zeros answers `-0` when either argument carries the negative sign and
 /// `+0` only when both are `+0`; otherwise the smaller. It is not IEEE
 /// `minNum`, which answers the non-NaN operand, and not Rust's `min`,
-/// which drops the NaN and answers `+0` for the zero tie. The folds below
-/// keep the pin's own argument order regardless.
+/// which answers the non-NaN operand too — the zero-tie `-0` alone the
+/// two share (probed: Rust 1.100.0's `min` answers `-0` for both zero
+/// orders). The folds below keep the pin's own argument order regardless.
 fn net_min(a: f32, b: f32) -> f32 {
     if a.is_nan() {
         return a;
