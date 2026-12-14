@@ -43,6 +43,17 @@
 //! `Allow_` grants the shipped ini carries, which `NoWorld` refuses for every
 //! caller under D229 — the recording holds the `true` and `false` forms the
 //! gate reads without a world.
+//!
+//! The runs' end state is read back from Ferroan's own script thread, not
+//! only from the recording: every section test compares the `terminated=`
+//! stop against the outcome and kill note Ferroan answers, and the run state
+//! and leftover queue depth through the thread's observation seam — the
+//! finishing sections' held session against the recorded `state` and `queue`
+//! lines, the killing sections' released session against the `state Killed`,
+//! `on-run-queue false` and `queue 0` death lines, a kill leaving nothing
+//! held, runnable, on the run queue or queued. The `status` record's enable
+//! fields have no Ferroan read-back, so `every_recorded_run_figure_is_compared`
+//! holds every figure of every section on the recording's side.
 
 use super::*;
 use ferroan_scripting::scene_ids::{
@@ -452,6 +463,88 @@ fn assert_stop(section: &GridSection, source: &str, refusal: &str) -> String {
     terminated
 }
 
+/// Ferroan's own read-back of what the run left on its script thread: the
+/// held session's run state by name and its posted queue's depth, or `None`
+/// when the run released the session. The pin's harness reads the same facts
+/// off its own scheduler (`SchedulerHarness.RunStateOf`, the posted
+/// `EventQueue` count, `IsOnRunQueue`); Ferroan answers the run-queue and
+/// queued-events half of those with one fact — a released session is off the
+/// run queue and holds no events, and a held one is read between executes,
+/// so it rests.
+fn grid_session(frame: &TerrainFrame) -> Option<(String, usize)> {
+    let thread = frame
+        .script_thread_handle()
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the frame answered")
+        .expect("the frame's worker started no script thread");
+    thread
+        .session_state(Uuid::from_u128(GRID_ITEM))
+        .expect("the thread answers the read-back")
+        .map(|state| (state.runstate.name().to_owned(), state.queue.len()))
+}
+
+/// The finishing sections' comparison against Ferroan's own run: the held
+/// session answers the recording's `state` and `queue` lines — the run state
+/// by name, the leftover queue depth by count — as the timer replay reads
+/// its session state back (`timer_run.rs`'s closing comparison).
+fn assert_run_settled(section: &GridSection, frame: &TerrainFrame) {
+    let (runstate, queue) = grid_session(frame).unwrap_or_else(|| {
+        panic!(
+            "the {} section's Ferroan run left no held session",
+            section.name
+        )
+    });
+    assert_eq!(
+        Some(runstate.as_str()),
+        section.state.as_deref(),
+        "the {} section's Ferroan run state is not the recorded one",
+        section.name
+    );
+    assert_eq!(
+        Some(queue),
+        section.queue,
+        "the {} section's Ferroan run left a different queue depth",
+        section.name
+    );
+}
+
+/// The killing sections' comparison against Ferroan's own run: the gate's
+/// kill releases the session, so nothing stays held — Ferroan's answer to
+/// the recording's `state Killed`, `on-run-queue false` and `queue 0` death
+/// lines, a dead script leaving nothing runnable, on the run queue or
+/// queued.
+fn assert_session_released(section: &GridSection, frame: &TerrainFrame) {
+    let held = grid_session(frame);
+    assert!(
+        held.is_none(),
+        "the {} section's recording says the script died and left nothing, and Ferroan still holds it: {held:?}",
+        section.name
+    );
+}
+
+/// One `status` record's fields, in the order the pin writes them
+/// (`SchedulerHarness.StatusOf`): `Found`, `RunState`, `Enabled`,
+/// `GeneralEnable`, `LocalDisable`, `queued` and `terminated`. The terminated
+/// text carries spaces of its own, so it is split off before the rest is
+/// split on the space between fields.
+fn status_fields(status: &str) -> Vec<(&str, &str)> {
+    let (head, terminated) = status
+        .split_once(" terminated=")
+        .unwrap_or_else(|| panic!("the status record carries no terminated field: {status}"));
+    let mut fields: Vec<(&str, &str)> = head
+        .split(' ')
+        .map(|word| {
+            let (name, value) = word
+                .split_once('=')
+                .unwrap_or_else(|| panic!("the status field {word} has no ="));
+            (name, value)
+        })
+        .collect();
+    fields.push(("terminated", terminated));
+    fields
+}
+
 fn hex_decode(text: &str) -> Vec<u8> {
     assert!(
         text.len().is_multiple_of(2),
@@ -795,6 +888,105 @@ fn assert_says_text(section: &GridSection, want: &[&str]) {
     );
 }
 
+/// The whole run record of all six sections, on the recording's side: every
+/// field of the `status` line (`SchedulerHarness.StatusOf`), and the `state`,
+/// `on-run-queue` and `queue` lines beside it. The section tests compare
+/// Ferroan's own read-back — the held session's run state and queue depth,
+/// the released session — against the `state` and `queue` lines, and the
+/// outcome and kill note against `terminated=`; the `status` record's enable
+/// fields (`Found`, `Enabled`, `GeneralEnable`, `LocalDisable`) and the
+/// `on-run-queue` line have no Ferroan read-back seam, so every figure is
+/// asserted here against what the pin's run leaves, as the creation replay's
+/// `every_recorded_run_figure_is_compared` does for its seven sections — a
+/// figure the C# side recorded and neither side read would pass silently.
+#[test]
+fn every_recorded_run_figure_is_compared() {
+    let recording = grid_recording();
+
+    // The three finishing sections: a settled script, enabled, with nothing
+    // terminated and nothing queued.
+    let settled: Vec<(&str, &str)> = vec![
+        ("Found", "True"),
+        ("RunState", "Waiting"),
+        ("Enabled", "True"),
+        ("GeneralEnable", "True"),
+        ("LocalDisable", "None"),
+        ("queued", "0"),
+        ("terminated", "-"),
+    ];
+    for name in ["threat", "configured", "lowercase-key"] {
+        let section = recording.section(name);
+        let status = section
+            .status
+            .as_deref()
+            .unwrap_or_else(|| panic!("the {name} section records no status"));
+        assert_eq!(
+            status_fields(status),
+            settled,
+            "the {name} section's status record is not what a finished script leaves: {status}"
+        );
+        assert_eq!(
+            section.state.as_deref(),
+            Some("Waiting"),
+            "the {name} section's state is not the pin's"
+        );
+        assert_eq!(
+            section.on_run_queue.as_deref(),
+            Some("false"),
+            "the {name} section's run-queue line is not the pin's"
+        );
+        assert_eq!(
+            section.queue,
+            Some(0),
+            "the {name} section left events queued"
+        );
+    }
+
+    // The three killing sections: the gate's stop, disabled, nothing queued,
+    // terminated with the refusal each section's own `assert_stop` compares
+    // Ferroan's outcome against.
+    for (name, terminated) in [
+        ("shipped", GRID_SHIPPED_REFUSAL),
+        ("allow-line", GRID_CUSTOM_DISABLED),
+        ("switch-off", GRID_SWITCH_OFF_REFUSAL),
+    ] {
+        let section = recording.section(name);
+        let status = section
+            .status
+            .as_deref()
+            .unwrap_or_else(|| panic!("the {name} section records no status"));
+        let mut want: Vec<(&str, &str)> = vec![
+            ("Found", "True"),
+            ("RunState", "Killed"),
+            ("Enabled", "False"),
+            ("GeneralEnable", "False"),
+            ("LocalDisable", "None"),
+            ("queued", "0"),
+        ];
+        want.push(("terminated", terminated));
+        assert_eq!(
+            status_fields(status),
+            want,
+            "the {name} section's status record is not what the gate's stop leaves: {status}"
+        );
+        assert_eq!(
+            section.state.as_deref(),
+            Some("Killed"),
+            "the {name} section's state is not the pin's"
+        );
+        assert_eq!(
+            section.on_run_queue.as_deref(),
+            Some("false"),
+            "the {name} section's run-queue line is not the pin's"
+        );
+        assert_eq!(
+            section.queue,
+            Some(0),
+            "the {name} section left events queued"
+        );
+    }
+}
+
 // ── The replay ───────────────────────────────────────────────────────────────
 
 /// The shipped stance through the region-start path: the two names answer the
@@ -821,6 +1013,7 @@ fn the_shipped_section_matches_the_phlox_recording() {
         "the shipped stance did not stop the script with the gate's text"
     );
     assert_says("shipped", &sink_says(&notes), section);
+    assert_session_released(section, &frame);
 }
 
 /// The threat stance through the region-start path: all six calls answer —
@@ -844,7 +1037,7 @@ fn the_threat_section_matches_the_phlox_recording() {
         "the threat section did not start: {outcome:?}"
     );
     assert_says("threat", &sink_says(&notes), section);
-    assert_eq!(section.state.as_deref(), Some("Waiting"));
+    assert_run_settled(section, &frame);
 }
 
 /// The configured stance through the region-start path: the later name
@@ -864,7 +1057,7 @@ fn the_configured_section_matches_the_phlox_recording() {
         "the configured section did not start: {outcome:?}"
     );
     assert_says("configured", &sink_says(&notes), section);
-    assert_eq!(section.state.as_deref(), Some("Waiting"));
+    assert_run_settled(section, &frame);
 }
 
 /// The lowercase-key stance through the region-start path: the constructor's
@@ -883,7 +1076,7 @@ fn the_lowercase_key_section_matches_the_phlox_recording() {
         "the lowercase-key section did not start: {outcome:?}"
     );
     assert_says("lowercase-key", &sink_says(&notes), section);
-    assert_eq!(section.state.as_deref(), Some("Waiting"));
+    assert_run_settled(section, &frame);
 }
 
 /// The allow-line stance through the region-start path: `true` answers the
@@ -910,6 +1103,7 @@ fn the_allow_line_section_matches_the_phlox_recording() {
         Some(b"before".to_vec()),
         "the allowed call did not run before the refusal"
     );
+    assert_session_released(section, &frame);
 }
 
 /// The switch-off stance through the region-start path: the master switch
@@ -930,6 +1124,7 @@ fn the_switch_off_section_matches_the_phlox_recording() {
         "the switch-off stance did not stop the script with the master switch's text"
     );
     assert_says("switch-off", &sink_says(&notes), section);
+    assert_session_released(section, &frame);
 }
 
 /// The six handlers answered straight through the bridge on the configured
