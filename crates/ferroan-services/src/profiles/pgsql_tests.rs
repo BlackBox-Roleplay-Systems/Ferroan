@@ -556,12 +556,46 @@ async fn seed_profile(raw: &sqlx::postgres::PgPool, user: &str, about: &str) {
     .await;
 }
 
+/// How long one pinned-plugin call may take before this test kills it. Every
+/// call is one store or dump over the `34c00000-` id family on the local server
+/// and the whole cross-read answers in well under a minute, so the bound is far
+/// above anything a real call needs. It is here because `Child`'s drop does not
+/// reap the process it holds: a call that never answers would otherwise hang the
+/// suite rather than fail it, and an oracle abandoned mid-call would outlive the
+/// test that started it.
+const ORACLE_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+const ORACLE_POLL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Behind each call's output file names. `pin` runs from several tests in one
+/// process, and two calls sharing a name would read each other's answer.
+static ORACLE_CALL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// One pinned-plugin call. stdout is one JSON object; the connection string stays
 /// in the environment and is never printed.
+///
+/// The oracle's two streams go to files rather than pipes. A pipe nothing drains
+/// can fill and block the oracle before it exits, and a bounded wait has to poll
+/// `Child::try_wait` instead of sitting inside `wait_with_output`. Every path out
+/// of this function that has not waited for the oracle kills and reaps it first
+/// and removes both files, so no failure leaves a process or a file behind.
 fn pin(oracle: &str, op: &str, body: &Value) -> Value {
     use std::io::Write;
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
 
     let ado = ado();
+    let seq = ORACLE_CALL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let stem = std::env::temp_dir().join(format!(
+        "ferroan-profiles-oracle-{}-{seq}",
+        std::process::id()
+    ));
+    let out_path = stem.with_extension("out");
+    let err_path = stem.with_extension("err");
+    let out = std::fs::File::create(&out_path)
+        .unwrap_or_else(|e| panic!("create the oracle's stdout file: {e}"));
+    let err = std::fs::File::create(&err_path)
+        .unwrap_or_else(|e| panic!("create the oracle's stderr file: {e}"));
+
     let mut child = std::process::Command::new("dotnet")
         .arg(oracle)
         .arg(op)
@@ -571,29 +605,73 @@ fn pin(oracle: &str, op: &str, body: &Value) -> Value {
         .env("FERROAN_PROFILES_BACKEND", "postgres")
         .env("FERROAN_PROFILES_ADO", &ado)
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::from(out))
+        .stderr(std::process::Stdio::from(err))
         .spawn()
         .unwrap_or_else(|error| panic!("run the profiles oracle: {error}"));
-    child
-        .stdin
-        .take()
-        .unwrap()
+
+    // The oracle reads its request body to EOF, so the stream is closed before
+    // the wait begins.
+    let mut stdin = child.stdin.take().unwrap();
+    if let Err(error) = stdin
         .write_all(body.to_string().as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
+        .and_then(|()| stdin.flush())
+    {
+        drop(stdin);
+        abandon(&mut child, &out_path, &err_path);
+        panic!("write the profiles oracle's request body: {error}");
+    }
+    drop(stdin);
+
+    let deadline = Instant::now() + ORACLE_CALL_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    abandon(&mut child, &out_path, &err_path);
+                    panic!(
+                        "{op}: the profiles oracle did not answer within {} s and was killed",
+                        ORACLE_CALL_TIMEOUT.as_secs()
+                    );
+                }
+                std::thread::sleep(ORACLE_POLL);
+            }
+            Err(error) => {
+                abandon(&mut child, &out_path, &err_path);
+                panic!("{op}: waiting for the profiles oracle: {error}");
+            }
+        }
+    };
+    let stderr = std::fs::read(&err_path).unwrap_or_default();
+    let stdout = std::fs::read(&out_path).unwrap_or_default();
+    let _ = std::fs::remove_file(&out_path);
+    let _ = std::fs::remove_file(&err_path);
     assert!(
-        output.status.success(),
+        status.success(),
         "{op}: {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&stderr)
     );
-    let line = String::from_utf8_lossy(&output.stdout)
+    let line = String::from_utf8_lossy(&stdout)
         .lines()
         .rev()
         .find(|line| !line.trim().is_empty())
         .unwrap_or_else(|| panic!("{op} wrote nothing"))
         .to_string();
     serde_json::from_str(&line).unwrap_or_else(|error| panic!("{op} output: {error}"))
+}
+
+/// Kill and reap an oracle [`pin`] is about to leave, and remove the two files it
+/// was writing. Used on every path that has not waited for the child.
+fn abandon(
+    child: &mut std::process::Child,
+    out_path: &std::path::Path,
+    err_path: &std::path::Path,
+) {
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(out_path);
+    let _ = std::fs::remove_file(err_path);
 }
 
 /// The ids the dump scopes by: the one creator every row hangs from, plus the
@@ -1767,10 +1845,13 @@ fn cell_rendered(cell: &Value) -> String {
     }
 }
 
-/// Both deletes name a row the script never wrote, so each answers true over no
-/// row; the pick delete is also run over the row the script did write, so the
-/// delete is observed landing. That is what separates this backend from SQLite's
-/// TB312, whose statement and bind disagree and whose row survives.
+/// The two deletes name the two shapes on purpose, one run each and not two:
+/// `delete_classified` names `AD_TWO`, a row the script never wrote, so it
+/// answers true over no row and the ad the script did write is still there;
+/// `delete_pick` names `PICK_ONE`, the row the script wrote, so the delete is
+/// observed landing and no pick is left. That pair is what separates this
+/// backend from SQLite's TB312, whose statement and bind disagree and whose row
+/// survives.
 async fn the_deletes(oracle: &str, raw: &sqlx::postgres::PgPool) {
     // The cross-read's own doc: each phase cleans up first, so no phase meets a
     // row another left. `write_parity` ends over the rows its Rust side wrote,
