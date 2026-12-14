@@ -35,7 +35,7 @@
 //   Source/OpenSim.Framework.Console/ConsoleDisplayTable.cs (ToString,
 //     AddToStringBuilder, GetFormatString, AddColumn, AddRow)
 //   Source/OpenSim.Framework.Console/ConsoleDisplayUtil.cs (CoordTupleSize
-//     35, RegionNameSize 40, UuidSize 43)
+//     11, RegionNameSize 20, UuidSize 36)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a (Pin10)
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -943,8 +943,11 @@ mod tests {
 
     /// The flags text is the enum's `ToString()`: the set bits' names in
     /// declaration order, the leftover bits behind them, and `0` alone
-    /// (`region_flags_to_string` in `wire.rs`; the recording's set-flags cases
-    /// measure the known and the leftover arms).
+    /// (`region_flags_to_string` in `wire.rs`). The recording's set-flags
+    /// cases measure the named-bits arm only — every recorded render is
+    /// fully named, no capture carries an undefined bit — and the leftover
+    /// arm is pinned by the hand-derived assertions below alone (2048 and
+    /// 2049), as `wire.rs`'s own text records.
     #[test]
     fn the_flags_text_is_the_enums_to_string() {
         assert_eq!(region_flags_to_string(0), "0");
