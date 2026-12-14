@@ -173,6 +173,9 @@ const HOME_BIND: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
 const NEIGHBOUR_BIND: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 3);
 const ROBUST_BIND: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 4);
 const PROMPT: &str = "GridServer>";
+/// The remote console user of the Ferroan live run's home region (Q482c).
+/// Its password is the estate's, already on the run's redaction list.
+const CONSOLE_USER: &str = "console";
 
 pub fn run_with(spec: &crate::live_args::RunSpec) -> std::process::ExitCode {
     live::finish(run_inner(spec))
@@ -196,6 +199,10 @@ pub fn seated_cross_fixtures(directory: &Path) -> std::process::ExitCode {
 
 pub fn seeded_sit_fixtures(directory: &Path) -> std::process::ExitCode {
     live::finish(login_capture::seeded_sit::extract(directory))
+}
+
+pub fn script_teleport_fixtures(directory: &Path) -> std::process::ExitCode {
+    live::finish(login_capture::script_teleport::extract(directory))
 }
 
 pub fn login_fixtures(directory: &Path) -> std::process::ExitCode {
@@ -241,6 +248,9 @@ struct RegionIni<'a> {
     public_proxy: u16,
     private_proxy: u16,
     password: &'a str,
+    /// `[Network] ConsoleUser`/`ConsolePass` for the Ferroan region's remote
+    /// console (Q482c). The C# regions never carry it.
+    console_pass: Option<&'a str>,
     capture: Option<&'a str>,
     basic_physics: bool,
 }
@@ -248,6 +258,9 @@ struct RegionIni<'a> {
 fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
     plain(region.regions_dir, "regions directory")?;
     plain(region.password, "password")?;
+    if let Some(pass) = region.console_pass {
+        plain(pass, "console password")?;
+    }
     if let Some(capture) = region.capture {
         plain(capture, "capture path")?;
     }
@@ -258,6 +271,14 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
         "\n    physics = basicphysics"
     } else {
         ""
+    };
+    // Q482c: the Ferroan home region's remote console, which the bot's
+    // `teleport home` trigger speaks. The C# regions never carry it.
+    let console_line = match region.console_pass {
+        Some(pass) => format!(
+            "\n    ConsoleUser = \"{CONSOLE_USER}\"\n    ConsolePass = \"{pass}\""
+        ),
+        None => String::new(),
     };
     let mut ini = format!(
         r#"[Const]
@@ -274,7 +295,7 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
 [Network]
     http_listener_port = {http_port}
     bind_ip_address = "{http_bind}"
-    ControlPlaneTrustedHosts = "{advertised}"
+    ControlPlaneTrustedHosts = "{advertised}"{console_line}
 
 [Estates]
     DefaultEstateName = "Ferroan Test Estate"
@@ -294,6 +315,7 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
         http_bind = region.http_bind,
         owner = live::ESTATE_OWNER,
         password = region.password,
+        console_line = console_line,
     );
     if let Some(capture) = region.capture {
         ini.push_str(&format!(
@@ -1287,6 +1309,15 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         basic_physics: spec.basic_physics && !ferroan,
         groups_uri: groups_uri.clone(),
         objects_culling: scenario == "object-culling" || scenario == "object-culling-edge",
+        // Q482c: the C# home region's probe mirrors llTeleportAgentHome and
+        // fires the home leg on its own settle; the Ferroan home region runs
+        // the console command the bot triggers instead.
+        teleport_probe: if scenario == "script-teleport" && !ferroan {
+            Some(TeleportProbeLeg::Home)
+        } else {
+            None
+        },
+        remote_console: ferroan && scenario == "script-teleport",
     };
     if row.runner == ferroan_bot::register::Runner::Handoff {
         if docker {
@@ -1350,6 +1381,15 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             groups_uri: None,
             basic_physics: spec.basic_physics && row.name != "child-mirror",
             objects_culling: false,
+            // Q482c: the neighbour is the C# build on both sides; its probe
+            // fires the within and cross-back legs for the fixture and the
+            // Ferroan run alike, crossing back to the home handle.
+            teleport_probe: if scenario == "script-teleport" {
+                Some(TeleportProbeLeg::Away)
+            } else {
+                None
+            },
+            remote_console: false,
         },
         &grid.passwords,
         docker,
@@ -1450,6 +1490,16 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         });
         let private_uri = format!("http://{ADVERTISED}:{private_proxy}");
         let griduser_probe = griduser_uri.clone().unwrap_or_else(|| private_uri.clone());
+        // Q482c: the Ferroan home region's remote console, which the bot's
+        // `teleport home` trigger speaks. Only the Ferroan side carries it.
+        let console_url = if ferroan && scenario == "script-teleport" {
+            Some(format!("http://{HOME_BIND}:{home_port}"))
+        } else {
+            None
+        };
+        let console = console_url
+            .as_deref()
+            .map(|url| (url, CONSOLE_USER, estate.as_str()));
         run_bot(
         scenario,
         spec.basic_physics,
@@ -1462,6 +1512,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         status.as_ref().map(|(region, metrics)| (region.as_str(), metrics.as_str())),
         Some(meter.after_login()),
         stored_appearance.as_deref(),
+        console,
     ).and_then(|mut report| {
         if row.login_probe {
             let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()
@@ -1477,7 +1528,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                     }
                     report.lines.push_str("\nmetrics: root agents 0 after logout");
                 }
-                let second = run_bot(scenario, spec.basic_physics, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, true, (&private_uri, &griduser_probe, &root, true), None, Some(meter.after_login()), stored_appearance.as_deref())?;
+                let second = run_bot(scenario, spec.basic_physics, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, true, (&private_uri, &griduser_probe, &root, true), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
                 report.http.extend(second.http);
                 report.lines.push_str("\nlogout state: GridUser offline, Presence empty; second login and logout pass");
             }
@@ -1486,7 +1537,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 let owner = uuid::Uuid::parse_str(live::ESTATE_OWNER)
                     .map_err(|_| "estate owner id is not a uuid".to_string())?;
                 avatars_capture::wait_for_owner_appearance(&root.join("capture-udp.cap"), owner)?;
-                let second = run_bot(scenario, spec.basic_physics, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, false, (&private_uri, &griduser_probe, &root, false), None, Some(meter.after_login()), stored_appearance.as_deref())?;
+                let second = run_bot(scenario, spec.basic_physics, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, false, (&private_uri, &griduser_probe, &root, false), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
                 report.http.extend(second.http);
                 report.lines.push_str("\nsecond login: pass");
             }
@@ -1654,6 +1705,15 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         Ok(format!("{}\n{capture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::SeatedSit {
         let capture = login_capture::seeded_sit::extract(&root)?;
+        Ok(format!("{}\n{capture}", report.lines))
+    } else if compare == ferroan_bot::register::Compare::ScriptTeleport {
+        // Q482c: the C# run writes the fixture beside its captures; the
+        // Ferroan run compares its own legs against the same constants.
+        let capture = if ferroan {
+            login_capture::script_teleport::compare(&root)?
+        } else {
+            login_capture::script_teleport::extract(&root)?
+        };
         Ok(format!("{}\n{capture}", report.lines))
     } else if let Some(trace) = report.perm {
         let line = perm_deny_capture::finish(&root, &trace, ferroan)?;
@@ -2185,6 +2245,7 @@ fn run_bot(
     status: Option<(&str, &str)>,
     after_login: Option<ferroan_bot::scenario::AfterLogin>,
     stored_visual_params: Option<&[u8]>,
+    console: Option<(&str, &str, &str)>,
 ) -> Result<BotReport, String> {
     let (private_uri, griduser_uri, directory, ferroan) = online;
     let neighbour_id = uuid::Uuid::parse_str(NEIGHBOUR_UUID)
@@ -2201,6 +2262,13 @@ fn run_bot(
     harness.after_login = after_login;
     harness.stored_visual_params = stored_visual_params.map(|bytes| bytes.to_vec());
     harness.home_ferroan = ferroan;
+    // Q482c: the Ferroan side's home leg is triggered through the region's
+    // remote console; the C# side's probe module fires it on its own settle.
+    harness.home_console = console.map(|(url, user, pass)| ferroan_bot::scenario::RegionConsole {
+        url: url.to_owned(),
+        user: user.to_owned(),
+        pass: pass.to_owned(),
+    });
     if ferroan_bot::register::get(scenario).is_some_and(|row| row.pass_metrics) {
         harness.metrics = status.map(|(_, metrics)| metrics.to_string());
     }
@@ -3056,6 +3124,15 @@ enum RegionStore {
 }
 
 #[cfg(target_os = "linux")]
+/// Which server-initiated legs the capture patch's probe module fires in a
+/// C# region (Q482c): the home leg's `llTeleportAgentHome` mirror, or the
+/// neighbour's within and cross-back mirrors.
+#[derive(Clone, Copy)]
+enum TeleportProbeLeg {
+    Home,
+    Away,
+}
+
 struct RegionStart {
     ferroan: bool,
     login_only: bool,
@@ -3096,6 +3173,13 @@ struct RegionStart {
     /// seeded sit-target prim. Only `seeded-sit` sets this; the committed
     /// prim-updates store stays at eight parts.
     sit_store: bool,
+    /// The capture patch's `[ScriptTeleportProbe]` module (Q482c): which
+    /// server-initiated legs this C# region fires. A Ferroan region never
+    /// carries it; the Ferroan home leg comes from the console command.
+    teleport_probe: Option<TeleportProbeLeg>,
+    /// `[Network] ConsoleUser`/`ConsolePass` on this region's ini, for the
+    /// Ferroan run's console-triggered home leg (Q482c).
+    remote_console: bool,
 }
 
 /// More than one ordinary grid region needs: the memory run's store, build
@@ -3314,12 +3398,33 @@ fn start_region_with(
         public_proxy: spec.public_proxy,
         private_proxy: spec.private_proxy,
         password,
+        console_pass: if spec.remote_console {
+            Some(password)
+        } else {
+            None
+        },
         capture: capture_text.as_deref(),
         basic_physics: spec.basic_physics,
     };
     let mut ini = region_server_ini(&region)?;
     if spec.objects_culling {
         ini.push_str("\n[InterestManagement]\n    ObjectsCullingByDistance = true\n");
+    }
+    if !spec.ferroan && let Some(leg) = spec.teleport_probe {
+        // Q482c: the capture patch's probe module. The C# region fires the
+        // mirrored LSL legs once its first settled root agent appears; the
+        // away mode's cross leg targets the home region.
+        match leg {
+            TeleportProbeLeg::Home => {
+                ini.push_str("\n[ScriptTeleportProbe]\n    Mode = home\n");
+            }
+            TeleportProbeLeg::Away => {
+                let handle = ferroan_bot::scenario::region_handle(HOME_X, HOME_Y);
+                ini.push_str(&format!(
+                    "\n[ScriptTeleportProbe]\n    Mode = away\n    CrossHandle = {handle:016x}\n"
+                ));
+            }
+        }
     }
     if spec.login_only || spec.ferroan {
         // Scene.RegisterRegionWithGrid skips map generation in this supported
@@ -4220,6 +4325,7 @@ mod tests {
             public_proxy: 8002,
             private_proxy: 8003,
             password: "generated-password",
+            console_pass: None,
             capture,
             basic_physics: false,
         }

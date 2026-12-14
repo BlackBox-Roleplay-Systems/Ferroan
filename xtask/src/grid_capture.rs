@@ -20,6 +20,8 @@ pub(super) mod object_cross;
 pub(super) mod seated_cross;
 #[path = "seeded_sit_capture.rs"]
 pub(super) mod seeded_sit;
+#[path = "script_teleport_capture.rs"]
+pub(super) mod script_teleport;
 
 const MAX_CAPTURE: u64 = 64 * 1024 * 1024;
 const MAX_BODY: u64 = 1024 * 1024;

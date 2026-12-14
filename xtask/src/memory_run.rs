@@ -396,6 +396,8 @@ fn start(
             basic_physics: !ferroan,
             groups_uri: None,
             objects_culling: false,
+            teleport_probe: None,
+            remote_console: false,
         },
         step.passwords,
         false,
