@@ -87,6 +87,7 @@ use ferroan_physics::{
     Refusal, StepView, console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
+use ferroan_regex::{MatchBound, MatchClock, PreparedMatch, prepare_match};
 use ferroan_scripting::scene_ids::{
     SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL,
     SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
@@ -98,8 +99,9 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
     SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
     SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL,
-    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
-    SCENE_LOADED_CREATION_TIME, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM,
+    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LISTEN, SCENE_LISTEN_CONTROL, SCENE_LISTEN_REMOVE,
+    SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME,
+    SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_LISTEN_REGEX, SCENE_PARTICLE_SYSTEM,
     SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL,
     SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_SEND_REMOTE_DATA,
     SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
@@ -111,10 +113,11 @@ use ferroan_scripting::scene_ids::{
     SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
-    CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, NoWorld, OsslGate,
-    RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge,
-    SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow,
-    WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds,
+    CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, ListenLimits,
+    ListenManager, NoWorld, OS_LISTEN_REGEX_MESSAGE, OS_LISTEN_REGEX_NAME, OsslGate, RegionClock,
+    RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall,
+    SceneOwner, SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow, WallclockZone,
+    ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds, uuid_try_parse,
     wallclock_seconds,
 };
 use glam::Vec3;
@@ -2443,6 +2446,17 @@ struct Scene {
     /// 15555-15557 at Pin10). Nothing installs one until the transport row
     /// mounts the module and its listener (`docs/found/Q568.md`).
     remote_data: Option<Arc<dyn RemoteDataDoor>>,
+    /// The region's listens (P4.F3.3, Q366): `PhloxEngine`'s
+    /// `ListenManager`, which the pin's script API reaches as
+    /// `m_ScriptEngine.ListenManager` (`LSLSystemAPI.cs` 5326, 5355, 5357 and
+    /// 14059 at Pin10) and the scene's chat hook reaches as the delivering
+    /// side. The frame owns it because the four listen calls are scene calls
+    /// (D39) and the registration is scene state; the caps and the chat
+    /// ranges come from the region's config the way `PhloxEngine.Initialise`
+    /// reads them (`PhloxEngine.cs` 279–290). Nothing delivers chat to a
+    /// listen yet — that is P4.F3.1 (Q364), which owns the say path — so
+    /// today the manager holds registrations and answers controls and removals.
+    listens: ListenManager,
     /// Rezzed prims whose one follow-up is not yet offered. The instant is
     /// the earliest frame that may send it, so the rez's own tick does not
     /// merge it into the block still waiting.
@@ -3082,6 +3096,11 @@ impl TerrainFrame {
             allow_land_resell: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
+            // `PhloxEngine.Initialise` reads the caps and the chat ranges
+            // from the region's config before the engine runs
+            // (`PhloxEngine.cs` 279–290), and the manager takes them in its
+            // constructor (`PhloxListenManager.cs` 201–215).
+            listens: ListenManager::new(ListenLimits::from_config(&frame_physics.config)),
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
@@ -8372,6 +8391,20 @@ fn may_wait_for(caller: ThreadId, script: Option<ThreadId>) -> bool {
     script.is_none_or(|thread| caller != thread)
 }
 
+/// How [`Scene::scene_listen_pattern`] failed (Q366).
+enum ListenPattern {
+    /// The pin's bare catch took it — a pattern that does not parse, or a match
+    /// that timed out — so the call answers the caller's fixed sentence beside
+    /// its -1 and the script runs on.
+    Invalid,
+    /// A Ferroan bound the engine refused, which the pin's `ScriptRegex.Create`
+    /// has no cap for and would have compiled. The text is the stop, and the
+    /// engine already reported the bound with the observed value
+    /// (`ferroan-regex`'s `parse_with`), so it names the id alone as the
+    /// `os*` regex calls' stop does.
+    Bound(String),
+}
+
 impl Scene {
     /// `ScenePresence.checkCameraCollision` (`ScenePresence.cs` 2640–2685)
     /// for one root agent after an `AgentUpdate`. A reset goes straight to
@@ -12253,6 +12286,10 @@ impl Scene {
             SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
             SCENE_CLOSE_REMOTE_DATA_CHANNEL => self.scene_close_remote_data_channel(call),
             SCENE_REMOTE_DATA_SET_REGION => self.scene_remote_data_set_region(call),
+            SCENE_LISTEN => self.scene_listen(call),
+            SCENE_LISTEN_CONTROL => self.scene_listen_control(call),
+            SCENE_LISTEN_REMOVE => self.scene_listen_remove(call),
+            SCENE_OS_LISTEN_REGEX => self.scene_os_listen_regex(call),
             SCENE_SET_KEYFRAMED_MOTION => self.scene_set_keyframed_motion(call),
             SCENE_GET_RENDER_MATERIAL => self.scene_get_render_material(call),
             SCENE_SET_RENDER_MATERIAL => self.scene_set_render_material(call),
@@ -12332,6 +12369,239 @@ impl Scene {
             SCENE_GET_PST_WALLCLOCK => self.scene_get_pst_wallclock(),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
+    }
+
+    // ── The four listen calls (P4.F3.3, Q366) ────────────────────────────────
+    //
+    // The pin's four bodies reach the engine's listen manager as
+    // `m_ScriptEngine.ListenManager` (`LSLSystemAPI.cs` 5324-5330, 5355-5360
+    // and 14056-14064 at Pin10 `7dbaf74dd6`), and the manager is the region's:
+    // `PhloxEngine.Initialise` builds it from the scene, the three chat ranges
+    // and the two caps it reads out of the config (`PhloxEngine.cs` 279-290,
+    // 434-435). The frame owns it for the reason it owns the rest of the scene
+    // state (D39), so each handler is the pin's body over [`Self::listens`].
+    //
+    // What the pin keeps beside the manager is not here. `AddSavedListen`
+    // (5337-5353) also stores an `ActiveListen` on the script's state, and
+    // `llListenControl` and `llListenRemove` keep that record in step. Ferroan
+    // has no `RuntimeState.ActiveListens` store until P4.13c (Q249), and the
+    // plan puts the saved handles across a persist on that row
+    // (docs/plans/PHASE4-FUNCTIONS-COMMS.md 124), so the manager's own state
+    // is the whole of what a control or a removal reads here.
+    //
+    // The pin's null-manager branch has no Ferroan case: `ListenManager` is
+    // null only before `PhloxEngine.Initialise` runs (5326, 14059), and a
+    // script the region did not start is refused at `ferroan_scene_call`
+    // before any handler runs, as every other scene call is
+    // (`ferroan-scripting`'s `tests/time_no_host.rs`).
+
+    /// The prim a listen belongs to: the pin's `m_host.UUID`, which
+    /// `llListen` and `osListenRegex` hand `Add` as `hostID`
+    /// (`LSLSystemAPI.cs` 5329 and 14063 at Pin10), read back through the
+    /// stored scene from the drive's owner. `None` is the pin's null host,
+    /// which `osListenRegex` refuses at 14059 and `llListen` dereferences at
+    /// 5329, so a call that arrives without one stops the script the way the
+    /// dereference does.
+    fn scene_listen_host(&self, call: &SceneCall) -> Option<Uuid> {
+        let local = self.scene_owner_local(&call.owner)?;
+        self.objects.part_uuid(local)
+    }
+
+    /// The key filter: the pin's `UUID.TryParse` (`UUID.cs` 846-1056) over the
+    /// text the engine rendered for the key argument, normalised as
+    /// [`uuid_try_parse`] does and then read as bytes. `None` is the parse's
+    /// failure, which `llListen` answers with the zero key (5327-5328) and
+    /// `osListenRegex` refuses with -1 and no shout (14060).
+    fn scene_listen_key(text: &[u8]) -> Option<Uuid> {
+        let canonical = uuid_try_parse(&String::from_utf8_lossy(text))?;
+        Uuid::parse_str(&canonical).ok()
+    }
+
+    /// The pin's `osListenRegex` pattern check (`LSLSystemAPI.cs` 14061-14062
+    /// at Pin10): `ScriptRegex.Create(pattern).IsMatch("")` inside a bare
+    /// catch, so the compile and the empty match decide together and any throw
+    /// is the caller's fixed sentence — a timeout included, as the pin's bare
+    /// catch takes it. The bound is the engine's own: `ScriptRegex.cs` 21-26's
+    /// 250 ms and `RegexOptions.None`, which [`MatchBound::DEFAULT`] is (D131).
+    ///
+    /// A Ferroan bound is not the pin's catch. The pin's `ScriptRegex.Create`
+    /// caps no pattern, so a pattern past `regex.pattern-chars` is one it would
+    /// have compiled; the refusal carries the bound's own text and no shout, as
+    /// the `os*` regex calls give a bound they refused
+    /// (`functions/regex.rs`: "A bound the engine refused is Ferroan's own
+    /// stop, not the pin's catch").
+    fn scene_listen_pattern(pattern: &str) -> Result<PreparedMatch, ListenPattern> {
+        let prepared = match prepare_match(pattern) {
+            Ok(prepared) => prepared,
+            Err(ferroan_regex::MatchError::Limit { id }) => {
+                return Err(ListenPattern::Bound(format!("the call was refused: {id}")));
+            }
+            Err(_) => return Err(ListenPattern::Invalid),
+        };
+        let mut clock = MatchClock::new(MatchBound::DEFAULT);
+        match clock.is_match(&prepared, "") {
+            Ok(_) => Ok(prepared),
+            Err(ferroan_regex::MatchError::Limit { id }) => {
+                Err(ListenPattern::Bound(format!("the call was refused: {id}")))
+            }
+            Err(_) => Err(ListenPattern::Invalid),
+        }
+    }
+
+    /// `llListen` (Q366): the pin's body at `LSLSystemAPI.cs` 5324-5330. The
+    /// key filter is parsed here and not in the shim — the engine declares the
+    /// argument a key (`builtins.txt` 298) and the C# parameter a `string`, so
+    /// the text crosses as the engine renders it — and the bitfield is 0, so
+    /// `Add` builds no pattern (`PhloxListenManager.cs` 218-227) and both
+    /// filters stay ordinal-exact.
+    fn scene_listen(&mut self, call: &SceneCall) -> SceneAnswer {
+        let (Some(channel), Some(name), Some(id), Some(msg)) = (
+            call.args.ints.first(),
+            call.args.texts.first(),
+            call.args.texts.get(1),
+            call.args.texts.get(2),
+        ) else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its arguments is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llListen arrived without its arguments".into());
+        };
+        let (Some(item), Some(host)) = (call.item, self.scene_listen_host(call)) else {
+            return SceneAnswer::Failed("llListen arrived without its item or its part".into());
+        };
+        let key = Self::scene_listen_key(id).unwrap_or_default();
+        SceneAnswer::Value(SceneValue::Int(self.listens.add(
+            item,
+            host,
+            *channel,
+            &String::from_utf8_lossy(name),
+            key,
+            &String::from_utf8_lossy(msg),
+        )))
+    }
+
+    /// `llListenControl` (Q366): the pin's whole body is one line
+    /// (`LSLSystemAPI.cs` 5355) — `m_ScriptEngine.ListenManager?.SetActive(m_itemID,
+    /// number, active != 0)` — so the switch reads `!= 0` and every value but
+    /// zero switches on. A handle the script does not hold is a no-op, as the
+    /// pin's `TryGetValue` pair is (`PhloxListenManager.cs` 378-390).
+    fn scene_listen_control(&mut self, call: &SceneCall) -> SceneAnswer {
+        let (Some(item), Some(handle), Some(active)) =
+            (call.item, call.args.ints.first(), call.args.ints.get(1))
+        else {
+            return SceneAnswer::Failed(
+                "llListenControl arrived without its item or its handle".into(),
+            );
+        };
+        self.listens.set_active(item, *handle, *active != 0);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llListenRemove` (Q366): the pin's body at `LSLSystemAPI.cs`
+    /// 5356-5360 drops the registration and the script's saved record. The
+    /// record is P4.13c (Q249); the registration leaves the manager here, and
+    /// the handle is free for the script's next registration
+    /// (`PhloxListenManager.cs` 272-276). A handle the script does not hold is
+    /// a no-op (402-413).
+    fn scene_listen_remove(&mut self, call: &SceneCall) -> SceneAnswer {
+        let (Some(item), Some(handle)) = (call.item, call.args.ints.first()) else {
+            return SceneAnswer::Failed(
+                "llListenRemove arrived without its item or its handle".into(),
+            );
+        };
+        self.listens.remove(item, *handle);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `osListenRegex` (Q366): the pin's body at `LSLSystemAPI.cs`
+    /// 14056-14064, in its own order. The gate runs first — the marker carries
+    /// no `gate` key, so the generated arm runs the master switch in front of
+    /// the count check, and the threat test runs here as the three creation
+    /// stamps' does (`scene_gated`); a denied call stops the script with the
+    /// pin's thrown text (D181). Then the refusals: a null host answers -1
+    /// (14059), a key that does not parse answers -1 with no shout (14060),
+    /// and each pattern its bitfield names answers -1 beside the fixed sentence
+    /// when it throws (14061-14062). The registration is `Add` with the
+    /// bitfield (14063).
+    ///
+    /// [`Self::scene_gated`] takes a `&self` body and this one writes the
+    /// region's manager, so its gate test runs here and the body follows it.
+    fn scene_os_listen_regex(&mut self, call: &SceneCall) -> SceneAnswer {
+        let caller = CallContext {
+            host_owner: Uuid::nil(),
+            host_position: [0.0; 3],
+            item: None,
+        };
+        if let Err(error) =
+            self.ossl
+                .check_call(ThreatLevel::Low, "osListenRegex", &caller, &NoWorld)
+        {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        self.scene_os_listen_regex_body(call)
+    }
+
+    /// The body of `osListenRegex` behind its gate (Q366). The two shouts are
+    /// the pin's `ShoutError` beside a `return -1` (`LSLSystemAPI.cs` 658-663,
+    /// 14061-14062): [`SceneAnswer::Valued`] carries the text with the answer
+    /// and the shim speaks it through the host's chat path before the call
+    /// returns, so it lands inside the call and the script runs on either way.
+    fn scene_os_listen_regex_body(&mut self, call: &SceneCall) -> SceneAnswer {
+        let (Some(channel), Some(name), Some(id), Some(msg), Some(bits)) = (
+            call.args.ints.first(),
+            call.args.texts.first(),
+            call.args.texts.get(1),
+            call.args.texts.get(2),
+            call.args.ints.get(1),
+        ) else {
+            return SceneAnswer::Failed("osListenRegex arrived without its arguments".into());
+        };
+        let (Some(item), Some(host)) = (call.item, self.scene_listen_host(call)) else {
+            return SceneAnswer::Failed(
+                "osListenRegex arrived without its item or its part".into(),
+            );
+        };
+        // 14060: a key that does not parse answers -1 with no shout.
+        let Some(key) = Self::scene_listen_key(id) else {
+            return SceneAnswer::Value(SceneValue::Int(-1));
+        };
+        let name = String::from_utf8_lossy(name);
+        let msg = String::from_utf8_lossy(msg);
+        // 14061-14062: each pattern its bitfield names, in the body's order.
+        // The sentences carry no engine message (D131 section 10 item 10).
+        let mut name_regex = None;
+        if bits & OS_LISTEN_REGEX_NAME != 0 {
+            match Self::scene_listen_pattern(&name) {
+                Ok(prepared) => name_regex = Some(prepared),
+                Err(ListenPattern::Bound(text)) => {
+                    return SceneAnswer::Failed(text.into());
+                }
+                Err(ListenPattern::Invalid) => {
+                    return SceneAnswer::Valued {
+                        value: SceneValue::Int(-1),
+                        shout: "Name regex is invalid.".into(),
+                    };
+                }
+            }
+        }
+        let mut msg_regex = None;
+        if bits & OS_LISTEN_REGEX_MESSAGE != 0 {
+            match Self::scene_listen_pattern(&msg) {
+                Ok(prepared) => msg_regex = Some(prepared),
+                Err(ListenPattern::Bound(text)) => {
+                    return SceneAnswer::Failed(text.into());
+                }
+                Err(ListenPattern::Invalid) => {
+                    return SceneAnswer::Valued {
+                        value: SceneValue::Int(-1),
+                        shout: "Message regex is invalid.".into(),
+                    };
+                }
+            }
+        }
+        SceneAnswer::Value(SceneValue::Int(self.listens.add_regex(
+            item, host, *channel, &name, key, &msg, *bits, name_regex, msg_regex,
+        )))
     }
 
     /// One gated `os*` scene call (Q546): the pin's `OsslCheck` before the
@@ -17287,6 +17557,7 @@ mod tests {
             allow_land_resell: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
+            listens: ListenManager::new(ListenLimits::default()),
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -32745,6 +33016,7 @@ mod tests {
             allow_land_resell: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
+            listens: ListenManager::new(ListenLimits::default()),
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
