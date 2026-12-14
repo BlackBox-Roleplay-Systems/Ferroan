@@ -39737,6 +39737,110 @@ mod tests {
         assert!(frame.objects.describe(roots[1]).is_some(), "refused");
     }
 
+    /// The -1 branch decides under the box's live position, as the pin does:
+    /// `CanReturnObjects(null, …)` resolves the land under the group's
+    /// `AbsolutePosition` (`PermissionsModule.cs` 1718-1722 at Pin10), and
+    /// the resolver reads the posed override the way `return_candidates`
+    /// does — `view` merges `runtime.posed` — so a stranger's box refused
+    /// where it was stored (a third party's land, no group, 1778-1780)
+    /// leaves once its owner moves it onto the actor's land. This is the one
+    /// observation a stored-position resolver cannot match, and the test
+    /// pins the read against that regression
+    /// ([docs/found/Q657.md](../../../docs/found/Q657.md)).
+    #[test]
+    fn a_minus_one_return_decides_under_the_moved_box_s_live_position() {
+        use crate::parcels::returning::RETURN_TYPE_SPECIFIC;
+
+        let agent = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let third_party = Uuid::from_u128(R_DEEDER);
+        // The actor's band west of 128 m, a third party's east of it, so the
+        // stranger's box faces the land-owner rule at one position and the
+        // no-group refusal at the other.
+        let flags = 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29);
+        let map = crate::parcels::test_parcel_bands(&[
+            crate::parcels::ParcelBand {
+                min_x: 0,
+                max_x: 128,
+                owner: agent,
+                group: Uuid::nil(),
+                flags,
+                name: "actor west".into(),
+            },
+            crate::parcels::ParcelBand {
+                min_x: 128,
+                max_x: 256,
+                owner: third_party,
+                group: Uuid::nil(),
+                flags,
+                name: "third party east".into(),
+            },
+        ]);
+        let mut part = return_part(0x51, stranger, Uuid::nil(), stranger);
+        part.group_position = [200.0, 128.0, 25.0];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(map),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_agent_id, _agent_feed, _agent_wake) = attach(&frame, agent);
+        let (_stranger_id, _stranger_feed, _stranger_wake) = attach(&frame, stranger);
+        login(&frame, agent, pose_at([64.0, 128.0, 25.0]));
+        login(&frame, stranger, pose_at([200.0, 128.0, 25.0]));
+        let mut inbox = frame.take_inbox().unwrap();
+        let stored_id = take_local(&frame, 0x51);
+
+        // Where it was stored — the third party's land, no group — the
+        // decision refuses and the box stays (1778-1780).
+        frame
+            .parcel_return_objects(
+                agent,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x51)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(return_jobs(&mut inbox).is_empty(), "refused where stored");
+        assert!(frame.objects.describe(stored_id).is_some());
+
+        // The stranger moves their own box onto the actor's land; the
+        // decision follows the live position and the box leaves.
+        let placed = [64.0, 128.0, 25.0];
+        frame
+            .object_change(stranger, vec![prim_edit(stored_id, 1, placed)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(stored_id).unwrap().part.group_position == placed
+        });
+        frame
+            .parcel_return_objects(
+                agent,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x51)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1, "the moved box rides on the actor's land");
+        assert_eq!(job_roots(&jobs[0]), vec![stored_id]);
+        assert!(frame.objects.describe(stored_id).is_none());
+    }
+
     /// A full copy queue refuses a return's job the way it refuses a take's:
     /// the prim stays, no job rides, no viewer is told to kill it, and
     /// `region.take-jobs` reports. The return's ordering is the pin's and the
