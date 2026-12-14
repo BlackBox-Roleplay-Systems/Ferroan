@@ -762,6 +762,7 @@ mod tests {
                 PhysicsScaleLimits::default(),
                 true,
                 true,
+                String::new(),
                 Config::parse("[Startup]\nphysics = Jolt\n").unwrap(),
             )
             .unwrap(),
@@ -1168,6 +1169,7 @@ mod tests {
                 PhysicsScaleLimits::default(),
                 true,
                 true,
+                String::new(),
                 Config::parse("[Startup]\nphysics = Jolt\n").unwrap(),
             )
             .unwrap(),

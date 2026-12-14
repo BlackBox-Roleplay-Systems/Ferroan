@@ -526,6 +526,23 @@ struct Engine {
     stock_gone: bool,
 }
 
+/// The data `PhysicsActor.SetInertiaData` receives: the counterpart of
+/// `PhysicsInertiaData` (`PhysicsInertia.cs`) — the linkset's total mass, its
+/// centre of mass relative to the root part, the diagonal moments of inertia
+/// relative to the centre of mass and the principal axes, and the principal
+/// axis rotation (or the upper triangle of the inertia tensor).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InertiaData {
+    /// `TotalMass`.
+    pub mass: f32,
+    /// `CenterOfMass`, relative to the root part.
+    pub center: [f32; 3],
+    /// `Inertia`: Ixx, Iyy and Izz.
+    pub inertia: [f32; 3],
+    /// `InertiaRotation`: the principal axis rotation, XYZW.
+    pub rotation: [f32; 4],
+}
+
 /// One region's physics thread.
 ///
 /// Drop sets shutdown and detaches the thread. It does not join.
@@ -1004,10 +1021,62 @@ impl Physics {
         self.with_scene(move |scene| scene.set_character_movement(handle, desired, jump, flying))
     }
 
+    /// `SetCharacterBuoyancy` (4428): the attachment's buoyancy on the
+    /// wearer, which `StepCharacter` scales gravity by
+    /// (`Gravity.Z * (1 - buoyancy)`, 4118). C# counts a non-finite value and
+    /// leaves the stored one; the thread API refuses it and leaves the scene
+    /// unchanged.
+    pub fn set_scene_character_buoyancy(
+        &self,
+        handle: u32,
+        buoyancy: f32,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_buoyancy(handle, buoyancy))
+    }
+
     /// The drain's character readout (`BuildCharacterState`, 4079) in step
     /// order after any preceding heartbeat.
     pub fn scene_character_states(&self) -> Result<Vec<crate::SceneCharacterState>, NativeError> {
         self.with_scene(|scene| scene.character_states())
+    }
+
+    /// Test read-out: the `ExtendedUpdateSettings` the last step handed
+    /// `CharacterVirtual.ExtendedUpdate` for this character (4250-4264), or
+    /// `None` before its first step. The pin stores no copy of them, so the
+    /// avatar recordings compare their `ext_*` fields against this read-out
+    /// instead of against a second derivation of 4249 inside the test.
+    #[cfg(test)]
+    pub fn scene_character_extended_update(
+        &self,
+        handle: u32,
+    ) -> Result<Option<oxijolt_sys::JPH_ExtendedUpdateSettings>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.read_character_extended_update(handle)))
+    }
+
+    /// Test read-out: the movement intent the record holds (5550-5554) and the
+    /// jump and flying flags `SetCharacterMovement` (3954-3966) writes with it,
+    /// or `None` when the scene holds no such character. Q574's guard recording
+    /// compares the pin's stored fields against this read-out.
+    #[cfg(test)]
+    pub fn scene_character_desired(
+        &self,
+        handle: u32,
+    ) -> Result<Option<([f32; 3], bool, bool)>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.read_character_desired(handle)))
+    }
+
+    /// Test read-out: the controller's mass, the record's own `Mass` and its
+    /// `Flying` flag for one character (4260-4262), or `None` when the scene
+    /// holds no such character. The pin's mass probe reflects the same three
+    /// (`avatar-mass.txt`), so the recording's mass lines compare against
+    /// what the port carries instead of against a second derivation of 4260
+    /// inside the test.
+    #[cfg(test)]
+    pub fn scene_character_mass(
+        &self,
+        handle: u32,
+    ) -> Result<Option<(f32, f32, bool)>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.read_character_mass(handle)))
     }
 
     /// `RemoveCharacter` (3760): the query marker, the controller and the
@@ -1184,6 +1253,22 @@ impl Physics {
         self.with_scene(move |scene| Ok(locals.iter().map(|l| scene.prim_read(*l)).collect()))
     }
 
+    /// One placed part's cook for the recording replay: see
+    /// [`crate::native::RegionScene::prim_cook`]. The joltc subtype is the
+    /// mirror of `JoltPrim.ShapeKind` (`JoltPrim.cs` 178), so a recording's
+    /// `kind` lines compare against what Ferroan actually built; the hull
+    /// count reads back only where the part's own shape is the compound — a
+    /// cells part's shared unit cook sits behind a scaled wrapper whose
+    /// base no joltc accessor reaches.
+    #[cfg(test)]
+    pub(crate) fn scene_prim_cook(
+        &self,
+        locals: &[u32],
+    ) -> Result<Vec<Option<crate::native::PrimCook>>, NativeError> {
+        let locals = locals.to_vec();
+        self.with_scene(move |scene| Ok(locals.iter().map(|l| scene.prim_cook(*l)).collect()))
+    }
+
     /// One part's actor readouts: the pose, velocity and spin its `JoltPrim`
     /// cache holds, its own mass and the mass its body's record holds, and its
     /// centre of mass (`JoltPrim.cs` 1046–1075, 1228–1237, 1453–1502). None
@@ -1201,6 +1286,31 @@ impl Physics {
     /// zero. None for a local the scene does not hold.
     pub fn scene_shape_density(&self, local: u32) -> Result<Option<f32>, NativeError> {
         self.with_scene(move |scene| Ok(scene.shape_density(local)))
+    }
+
+    /// Several placed parts' actor readouts in one worker round trip, the
+    /// results in `locals` order. The computed branch of
+    /// `SceneObjectGroup.GetInertiaData` reads every part's mass and centre of
+    /// mass, so a linkset read must not cost one round trip per part. A local
+    /// the scene does not hold is `None`, as in the single read above.
+    pub fn scene_prim_states(
+        &self,
+        locals: &[u32],
+    ) -> Result<Vec<Option<crate::ScenePrimState>>, NativeError> {
+        let locals = locals.to_vec();
+        self.with_scene(move |scene| Ok(locals.iter().map(|l| scene.prim_state(*l)).collect()))
+    }
+
+    /// `PhysicsActor.SetInertiaData` (`PhysicsActor.cs` 643–645), which the
+    /// Jolt module does not override: the base virtual is empty, so the call
+    /// is accepted and writes nothing. A stored override never reaches the
+    /// body — its mass, centre of mass and inertia tensor stay the ones it was
+    /// created with. The machinery a module that applied the override would
+    /// reach for is `SetBodyMass` (`JoltPhysicsBackend.cs` 2372–2396), and
+    /// nothing on this path calls it. An unknown local is accepted the way
+    /// C#'s `pa?.SetInertiaData` skips a part with no actor.
+    pub fn set_inertia_data(&self, _local: u32, _data: &InertiaData) -> Result<(), NativeError> {
+        Ok(())
     }
 
     /// The two live counts `Run.Capacity` reports
@@ -1242,6 +1352,62 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.set_prim_angular(local, angular)))
     }
 
+    /// The speed a script's `llSetVelocity` reaches a placed part
+    /// (`SetBodyLinearVelocity`, `JoltPhysicsBackend.cs` 2380–2392, Pin9):
+    /// Jolt wakes a sleeping body whose new speed is not near zero. A speed
+    /// that is not a number is refused and leaves the last one. False for a
+    /// local the scene does not hold.
+    pub fn set_scene_prim_linear(&self, local: u32, linear: [f32; 3]) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_linear(local, linear)))
+    }
+
+    /// `RecreateBody` for one placed part (`JoltPrim.IsPhysical` 1168–1221):
+    /// the toggle from static to physical and back, re-cooking the shape and
+    /// carrying the transform and velocity over. `dynamics` is the frame's
+    /// read of the part's material for a toggle to physical, and it replaces
+    /// the actor's stored fields under the setters' own clamp and refuse
+    /// rules; the body is built from the actor either way — `None` rebuilds
+    /// at the actor's stored density, gravity modifier and buoyancy, as
+    /// `CreateBodyInternal` reads them off the part (`JoltPrim.cs` 585, 592).
+    /// A toggle to physical also runs the complexity check the pin's setter runs
+    /// after its recreate (`JoltPrim.cs` 1183–1185), so a part made physical
+    /// whose group total crosses `[Jolt] MaxPhysicalComplexity` raises its owner
+    /// alert through [`RegionScene::drain_complexity_refusals`]; a toggle to
+    /// non-physical is not checked, as the pin's `if (value)` leaves it.
+    /// Returns what the new body reports and what the recreate carried, or
+    /// `applied: false` when the part is not placed, its flag did not change,
+    /// or it is a welded root, whose compound is P3.12b.
+    pub fn set_scene_prim_physical(
+        &self,
+        local: u32,
+        physical: bool,
+        dynamics: Option<crate::PrimDynamics>,
+    ) -> Result<crate::PrimToggle, NativeError> {
+        self.with_scene(move |scene| scene.set_prim_physical(local, physical, dynamics))
+    }
+
+    /// What one placed part's body reports now, or `None` when the part is
+    /// not in the scene: its handle, layer, motion, sensor bit, pose and the
+    /// cook facts its entry stores.
+    pub fn scene_prim_body_state(
+        &self,
+        local: u32,
+    ) -> Result<Option<crate::PrimBodyState>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.prim_body_state(local)))
+    }
+
+    /// The mass one placed part's built body holds, read back from the
+    /// backend's motion properties, or `None` when the part is not placed or
+    /// its body is not dynamic. The live-body counterpart of the pin's
+    /// `JoltPrim.Mass` for a lone dynamic body (`JoltPrim.cs` 1228–1236),
+    /// which reads the backend's creation-time record (`GetBodyMass`,
+    /// `JoltPhysicsBackend.cs` 2518–2523); a test that pins the material a
+    /// recreate reads compares this against the bits the pin recorded for the
+    /// same part.
+    pub fn scene_prim_mass(&self, local: u32) -> Result<Option<f32>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.prim_mass(local)))
+    }
+
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
     pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
         self.with_scene(|scene| {
@@ -1259,6 +1425,60 @@ impl Physics {
     /// a report past its cap is counted as `physics.contacts` and not held.
     pub fn scene_contacts(&self) -> Result<Vec<crate::SceneContactReport>, NativeError> {
         self.with_scene(|scene| Ok(scene.drain_contacts()))
+    }
+
+    /// The begins the fast-body sensor sweep has raised that the engine did
+    /// not (`SensorCrossingsRaised`, `JoltPhysicsBackend.cs` 3483–3485,
+    /// Pin9): the counter the `fast-body` recording reads per beat.
+    pub fn scene_sensor_crossings(&self) -> Result<u64, NativeError> {
+        self.with_scene(|scene| Ok(scene.sensor_crossings()))
+    }
+
+    /// The complexity refusals `CheckComplexityLimit` (`JoltPrim.cs`
+    /// 318–332) has raised since the last drain: the objects whose compound
+    /// hull count crossed `[Jolt] MaxPhysicalComplexity`, each with the
+    /// count, the configured limit and the detail `RaiseComplexityError`
+    /// carries (`JoltPrim.cs` 330). The frame drains them after every sync
+    /// that can raise one. A refusal past the ring cap is counted as
+    /// `physics.complexity-refusals` and not held.
+    ///
+    /// Unlike the other scene reads, this one does not create the region
+    /// scene: a worker that holds none has raised nothing, and the frame's
+    /// first hand-off must not initialise Jolt for a region that places no
+    /// prim. The startup sync of restored groups raises refusals the dirty
+    /// sync that follows does not, so the frame cannot gate the drain on
+    /// having synced something.
+    pub fn scene_complexity_refusals(&self) -> Result<Vec<crate::ComplexityRefusal>, NativeError> {
+        let (tx, rx) = mpsc::channel();
+        self.share
+            .try_post(Job::Scene(Box::new(move |engine| {
+                let refusals = engine
+                    .scene
+                    .as_mut()
+                    .map(RegionScene::drain_complexity_refusals)
+                    .unwrap_or_default();
+                let _ = tx.send(refusals);
+            })))
+            .map_err(NativeError::Refused)?;
+        rx.recv()
+            .map_err(|_| NativeError::Refused(Refusal::Stopped))
+    }
+
+    /// Test-only: whether this worker's engine already holds a region scene.
+    ///
+    /// [`Self::scene_complexity_refusals`] must not create one while every
+    /// other scene read creates it lazily, and `Engine.scene` is private, so
+    /// this is the only observable of that contract.
+    #[cfg(test)]
+    pub(crate) fn scene_exists(&self) -> Result<bool, NativeError> {
+        let (tx, rx) = mpsc::channel();
+        self.share
+            .try_post(Job::Scene(Box::new(move |engine| {
+                let _ = tx.send(engine.scene.is_some());
+            })))
+            .map_err(NativeError::Refused)?;
+        rx.recv()
+            .map_err(|_| NativeError::Refused(Refusal::Stopped))
     }
 
     /// Create a static analytic prim with the local identifier used in query replies.
@@ -1397,6 +1617,9 @@ impl Engine {
                     settings
                         .with_two_sided_meshes(loaded.config.two_sided_mesh_collision)
                         .with_basic_forces(loaded.config.basic_forces_behaviour)
+                        // `[Jolt] MaxPhysicalComplexity` (`JoltConfig.cs`
+                        // 110–113, read by `JoltScene.cs` 92): 0 is no limit.
+                        .with_max_physical_complexity(loaded.config.max_physical_complexity)
                         .with_avatar(
                             loaded.config.avatar_enhanced_edge_removal,
                             loaded.config.avatar_push_max_speed,
