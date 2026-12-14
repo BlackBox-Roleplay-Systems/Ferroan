@@ -1,6 +1,6 @@
 # Region-info write oracle
 
-`cargo xtask region-write generate` writes [fixtures/region-write](../../fixtures/region-write/README.md). `cargo xtask region-write verify` repeats the observations and checks the digest and the pin. The runner builds the pinned `OpenSim.Framework`, `OpenSim.Services.Interfaces`, `OpenSim.Region.Framework`, `OpenSim.Region.CoreModules`, `OpenSim.Region.ClientStack.LindenUDP` and `OpenSim.Tests.Common` from a clean scratch checkout at the revision in [REFERENCES.md](../../docs/REFERENCES.md), against the `nini-core` 0.9.2.16 and `UtopiaSkye.OpenMetaverse` 1.2.9 packages Tranquillity ships. The reference checkout is not modified.
+`cargo xtask region-write generate` writes [fixtures/region-write](../../fixtures/region-write/README.md). `cargo xtask region-write verify` repeats the observations and checks the digest and the pin. The runner builds the pinned `OpenSim.Framework`, `OpenSim.Services.Interfaces`, `OpenSim.Region.Framework`, `OpenSim.Region.CoreModules`, `OpenSim.Region.ClientStack.LindenUDP`, `OpenSim.Region.OptionalModules` and `OpenSim.Tests.Common` from a clean scratch checkout at the revision in [REFERENCES.md](../../docs/REFERENCES.md), against the `nini-core` 0.9.2.16 and `UtopiaSkye.OpenMetaverse` 1.2.9 packages Tranquillity ships. The reference checkout is not modified.
 
 The observations run the pin's own code on the pin's own assemblies:
 
@@ -10,6 +10,7 @@ The observations run the pin's own code on the pin's own assemblies:
 - The cap rows run the real `EstateManagementModule.SetRegionInfobyCap` on a fresh `RegionSettings` per case, on a scene from `SceneHelpers.SetupScene`, with `RegionInfo.AgentCapacity` set to 100 and the estate owner and manager written into the estate settings.
 - The handler rows invoke the private `EstateSetRegionInfoHandler` through reflection, the same fresh-settings pattern.
 - The gate rows call the real `Scene.Permissions.CanIssueEstateCommand` behind the registered `DefaultPermissionsModule`.
+- The debug rows (Q741) invoke the private `EstateManagementModule.HandleEstateDebugRegionRequest` (1633-1656) through reflection on a `SceneHelpers.SetupScene` scene, six inputs in each of two commands-module states, recording the three stored `RegionSettings` flags and `ScriptsEnabled` and `PhysicsEnabled` before and after from a known start. The second state registers the pin's own `SceneCommandsModule` through its `AddRegion`, which the project references directly so the scene its `SetSceneDebugOptions` reads is the scene under test; the third registers a recording stand-in that captures the options dictionary, so the three keys, their order and the capitalised `(!x).ToString()` spelling are measured. Three scenes, because `SceneBase` keeps no removal for `ModuleInterfaces` and one scene cannot be both states.
 - The sniff rows call `OSDParser.Deserialize(Stream)` on hand-written forms and on the bytes the pin's own serializers produce, and record the header bytes themselves.
 
 Harness choices that keep the recording reproducible:
@@ -19,4 +20,4 @@ Harness choices that keep the recording reproducible:
 - The scene has no clients and no covenant subscriber, so the fan-out, the save event and `TriggerRegionInfoChange`'s only subscriber are the no-ops they are on a region no viewer has joined, and the snapshots record only what the write assigned.
 - A coercion that throws escapes the call; the row records the exception type and the settings as they stand, which is the half-write the pin leaves behind.
 
-`Program.cs` is new Ferroan code; no C# source is copied.
+`Program.cs` and the recording stand-in are new Ferroan code; no C# source is copied into the repository. The build reads the pin's own projects from the checked-out tree, `OpenSim.Region.OptionalModules` among them.

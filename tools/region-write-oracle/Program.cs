@@ -32,6 +32,8 @@ using OpenSim.Region.CoreModules.World.Estate;
 using OpenSim.Region.CoreModules.World.Permissions;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
+// The scene commands module, compiled from the pin by this project's csproj.
+using OpenSim.Region.OptionalModules.Avatar.Attachments;
 using OpenSim.Tests.Common;
 
 public static class Program
@@ -41,6 +43,12 @@ public static class Program
     static readonly UUID ManagerId = UUID.Parse("00000000-0000-0000-0000-00000000002b");
     static readonly UUID StrangerId = UUID.Parse("00000000-0000-0000-0000-00000000002c");
     static readonly UUID SomeUuid = UUID.Parse("00000000-0000-0000-0000-000000000001");
+    // The three scenes the estate debug request's cases run on (Q741): one per
+    // commands-module state, because a scene cannot unregister a module
+    // interface.
+    static readonly UUID DebugAbsentRegion = UUID.Parse("00000000-0000-0000-0000-000000000075");
+    static readonly UUID DebugCommandsRegion = UUID.Parse("00000000-0000-0000-0000-000000000076");
+    static readonly UUID DebugOptionsRegion = UUID.Parse("00000000-0000-0000-0000-000000000077");
 
     /// One region, the real estate module under test and the real permissions
     /// module behind the gate. The estate module registers before any case
@@ -73,6 +81,66 @@ public static class Program
             if (Scene.RequestModuleInterface<IEstateModule>() is not EstateManagementModule)
                 throw new InvalidOperationException("EstateManagementModule did not register");
             Estate = estate;
+        }
+    }
+
+    /// One scene with the real estate module and an optional
+    /// `ISceneCommandsModule`, for the estate debug request's cases (Q741).
+    /// `SceneBase` keeps no removal for `ModuleInterfaces`, so a scene that
+    /// registered a commands module keeps one: each state gets its own scene.
+    /// The pin's own module goes in through `AddRegion` (`SceneCommandsModule.cs`
+    /// 66-73), which stores the scene its `SetSceneDebugOptions` reads; the
+    /// recording stand-in registers the interface directly.
+    sealed class DebugScene
+    {
+        public Scene Scene { get; }
+        public EstateManagementModule Estate { get; }
+
+        public DebugScene(string name, UUID regionId, ISceneCommandsModule commands)
+        {
+            var helpers = new SceneHelpers();
+            Scene = helpers.SetupScene(name, regionId, 1000, 1000);
+            var estate = new EstateManagementModule();
+            estate.Initialise(new IniConfigSource());
+            estate.AddRegion(Scene);
+            if (Scene.RequestModuleInterface<IEstateModule>() is not EstateManagementModule)
+                throw new InvalidOperationException("EstateManagementModule did not register");
+            if (commands is null)
+            {
+                if (Scene.RequestModuleInterface<ISceneCommandsModule>() is not null)
+                    throw new InvalidOperationException("the scene started with a commands module");
+            }
+            else if (commands is SceneCommandsModule real)
+            {
+                // The pin's own module: AddRegion is what stores m_scene, which
+                // SetSceneDebugOptions reads, so registering the interface
+                // alone would leave it null.
+                real.AddRegion(Scene);
+                if (Scene.RequestModuleInterface<ISceneCommandsModule>() is not SceneCommandsModule)
+                    throw new InvalidOperationException("SceneCommandsModule did not register");
+            }
+            else
+            {
+                Scene.RegisterModuleInterface(commands);
+                if (!ReferenceEquals(Scene.RequestModuleInterface<ISceneCommandsModule>(), commands))
+                    throw new InvalidOperationException("the commands module did not register");
+            }
+            Estate = estate;
+        }
+    }
+
+    /// Records the options dictionary the estate handler hands the commands
+    /// module (Q741), so the keys, their order and the `(!x).ToString()`
+    /// spelling are the recording's and not a reading of the source. It moves
+    /// nothing: the effects of the pin's own `SetSceneDebugOptions` are the
+    /// `SceneCommandsModule` cases'.
+    sealed class RecordingCommands : ISceneCommandsModule
+    {
+        public List<string> Calls { get; } = new();
+
+        public void SetSceneDebugOptions(Dictionary<string, string> options)
+        {
+            Calls.Add(string.Join(",", options.Select(pair => $"{pair.Key}={pair.Value}")));
         }
     }
 
@@ -117,6 +185,7 @@ public static class Program
         CapCases(cases, world);
         HandlerCases(cases, world);
         GateCases(cases, world);
+        DebugCases(cases);
         SniffCases(cases);
 
         string text = string.Join("\n", cases) + "\n";
@@ -919,6 +988,117 @@ public static class Program
         cases.Add($"gate manager -> {world.Scene.Permissions.CanIssueEstateCommand(ManagerId, false)}");
         cases.Add($"gate stranger -> {world.Scene.Permissions.CanIssueEstateCommand(StrangerId, false)}");
         cases.Add($"gate nil -> {world.Scene.Permissions.CanIssueEstateCommand(UUID.Zero, false)}");
+    }
+
+    /// The estate debug request (Q741): the private
+    /// `HandleEstateDebugRegionRequest` (`EstateManagementModule.cs`
+    /// 1633-1656) on the pin's own scene, with the commands module absent,
+    /// present and recording. Every row carries the three stored flags and
+    /// both scene values before and after, so a request that stored one flag
+    /// under another name, moved `ScriptsEnabled` with the wrong flag, or
+    /// changed `PhysicsEnabled` without the module cannot match. The six
+    /// inputs cover each flag alone and the three together: the mapping from
+    /// parameter to field is the rows', not the source's.
+    static void DebugCases(List<string> cases)
+    {
+        MethodInfo method = typeof(EstateManagementModule).GetMethod(
+            "HandleEstateDebugRegionRequest", BindingFlags.NonPublic | BindingFlags.Instance);
+        if (method == null)
+        {
+            throw new InvalidOperationException("HandleEstateDebugRegionRequest was not found");
+        }
+
+        var absent = new DebugScene("DebugAbsent", DebugAbsentRegion, null);
+        var commands = new DebugScene("DebugCommands", DebugCommandsRegion, new SceneCommandsModule());
+        var recording = new RecordingCommands();
+        var options = new DebugScene("DebugOptions", DebugOptionsRegion, recording);
+        cases.Add(
+            $"debug module absent -> {absent.Scene.RequestModuleInterface<ISceneCommandsModule>() is null}");
+        cases.Add(
+            $"debug module present -> {commands.Scene.RequestModuleInterface<ISceneCommandsModule>() is not null}");
+
+        // The delegate's first two arguments are unused by the handler's body
+        // (1637-1656 reads neither); the client and the sender are the pin's
+        // own call site's shapes at LLClientView.cs 11211-11212.
+        void Run(
+            DebugScene world,
+            string label,
+            bool disableScripts,
+            bool disableCollisions,
+            bool disablePhysics)
+        {
+            // A known start for both scene values and the stored row, so no
+            // row depends on the case before it.
+            world.Scene.ScriptsEnabled = true;
+            world.Scene.PhysicsEnabled = true;
+            world.Scene.RegionInfo.RegionSettings = new RegionSettings();
+            bool scriptsBefore = world.Scene.ScriptsEnabled;
+            bool physicsBefore = world.Scene.PhysicsEnabled;
+            string outcome;
+            try
+            {
+                method.Invoke(world.Estate, new object[]
+                {
+                    null, UUID.Zero, OwnerId, disableScripts, disableCollisions, disablePhysics,
+                });
+                RegionSettings settings = world.Scene.RegionInfo.RegionSettings;
+                outcome =
+                    $"disable_physics={settings.DisablePhysics} " +
+                    $"disable_scripts={settings.DisableScripts} " +
+                    $"disable_collisions={settings.DisableCollisions} " +
+                    $"scripts_before={scriptsBefore} scripts_after={world.Scene.ScriptsEnabled} " +
+                    $"physics_before={physicsBefore} physics_after={world.Scene.PhysicsEnabled}";
+            }
+            catch (Exception error)
+            {
+                outcome = $"EX:{(error is TargetInvocationException inner ? inner.InnerException : error)?.GetType().Name}";
+            }
+            cases.Add($"debug {label} -> {outcome}");
+        }
+
+        void Both(string label, bool scripts, bool collisions, bool physics)
+        {
+            Run(absent, $"{label} commands-absent", scripts, collisions, physics);
+            Run(commands, $"{label} commands-present", scripts, collisions, physics);
+        }
+
+        Both("all-off", false, false, false);
+        Both("scripts-only", true, false, false);
+        Both("collisions-only", false, true, false);
+        Both("physics-only", false, false, true);
+        Both("scripts-and-physics", true, false, true);
+        Both("all-on", true, true, true);
+
+        // The options dictionary the handler builds for the module (1650-1655):
+        // the three keys in the source's order and the `(!x).ToString()`
+        // spelling, which is capitalised. The recording scene moves nothing,
+        // so this is the dictionary alone.
+        void Options(string label, bool scripts, bool collisions, bool physics)
+        {
+            options.Scene.ScriptsEnabled = true;
+            options.Scene.PhysicsEnabled = true;
+            options.Scene.RegionInfo.RegionSettings = new RegionSettings();
+            int before = recording.Calls.Count;
+            try
+            {
+                method.Invoke(options.Estate, new object[]
+                {
+                    null, UUID.Zero, OwnerId, scripts, collisions, physics,
+                });
+            }
+            catch (Exception error)
+            {
+                cases.Add($"debug options {label} -> EX:{(error is TargetInvocationException inner ? inner.InnerException : error)?.GetType().Name}");
+                return;
+            }
+            string recorded = recording.Calls.Count == before + 1
+                ? recording.Calls[^1]
+                : $"calls={recording.Calls.Count - before}";
+            cases.Add($"debug options {label} -> {recorded}");
+        }
+
+        Options("scripts-and-physics", true, false, true);
+        Options("all-off", false, false, false);
     }
 
     /// The pin's header sniff, on the forms it compares ordinally, on the
