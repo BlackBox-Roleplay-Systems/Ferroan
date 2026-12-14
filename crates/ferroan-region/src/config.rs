@@ -1694,6 +1694,10 @@ fn interest_f32(
 /// and the frame's arithmetic is NaN- and infinity-safe the way
 /// `SoundModule`'s is.
 ///
+/// The converse is measured and not matched: the comma-grouped spellings the
+/// pin answers — `1,000` reads 1000 there — are refused here and stop startup.
+/// D243 in `docs/DECISIONS.md` records the measurement and routes the fix.
+///
 /// The section's `Module` key is not read here. Whether a module whose name
 /// does not match registers at all is P5.73a; the fixture
 /// `fixtures/sound/geometry.json` records the pin's answer for both, and its
