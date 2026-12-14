@@ -164,6 +164,24 @@ const REGEX_HELD: [(&str, i32, i32, &str, &str, i32); 5] = [
     ("empty", 5, 75, "", "", 1),
 ];
 
+/// The `name-regex` and `msg-regex` marks the file's five regex `held` lines
+/// carry, in the same order as [`REGEX_HELD`] and under the same labels. They
+/// are the file's own bytes — the pin's storage rule read out of
+/// `PhloxListenManager` (`PhloxListenManager.cs` 288-289) — and not a
+/// predicate recomputed here from the bitfield the manager is handed, which
+/// would make the assertion a copy of the rule it checks. The empty name with
+/// bit 1 carries `no` and the exact pair carries `no` at bitfield 0. What the
+/// rule stores is read by the nine deliveries below and not here: dropping the
+/// rule's bit test makes `Exact` a search that matches inside `Exacta`, and
+/// the delivery on 74 from Exacta then posts where the file says it does not.
+const REGEX_MARKS: [(&str, &str, &str); 5] = [
+    ("name", "yes", "no"),
+    ("msg", "no", "yes"),
+    ("both", "yes", "yes"),
+    ("neither", "no", "no"),
+    ("empty", "no", "no"),
+];
+
 /// The nine deliveries the tool made inside the regex script's park: the
 /// channel, the speaker, the message, and whether the manager must post one.
 /// Each refusal answers a wrong implementation rather than only the right one
@@ -1134,10 +1152,16 @@ fn the_regex_replay_through_ferroan_listens() {
     // The file's five `held` lines, field for field.
     let held = listen_handles_held(&lines);
     assert_eq!(held.len(), 9);
-    for (words, (label, handle, channel, name, msg, bits)) in held.iter().skip(4).zip(REGEX_HELD) {
+    for ((words, registration), marks) in held.iter().skip(4).zip(REGEX_HELD).zip(REGEX_MARKS) {
+        let (label, handle, channel, name, msg, bits) = registration;
+        let (mark_label, name_regex, msg_regex) = marks;
         assert_eq!(
             words[0], label,
             "the held lines are not in the file's order"
+        );
+        assert_eq!(
+            mark_label, label,
+            "the mark table and the registration table are not in one order"
         );
         assert_eq!(listen_handles_field(words, "handle"), handle.to_string());
         assert_eq!(listen_handles_field(words, "channel"), channel.to_string());
@@ -1151,24 +1175,17 @@ fn the_regex_replay_through_ferroan_listens() {
         );
         assert_eq!(listen_handles_field(words, "key"), nil.to_string());
         assert_eq!(listen_handles_field(words, "bits"), bits.to_string());
-        // The pin builds a pattern only when its bit is set and the filter is
-        // not empty, so the empty name with bit 1 carries `no` and the exact
-        // pair carries `no` at bitfield 0.
+        // The two pattern marks are the file's own, held as literals in
+        // REGEX_MARKS and not recomputed here from the bitfield above.
         assert_eq!(
             listen_handles_field(words, "name-regex"),
-            if bits & 1 != 0 && !name.is_empty() {
-                "yes"
-            } else {
-                "no"
-            }
+            name_regex,
+            "the {label} line's name-regex mark is not the one the file holds"
         );
         assert_eq!(
             listen_handles_field(words, "msg-regex"),
-            if bits & 2 != 0 && !msg.is_empty() {
-                "yes"
-            } else {
-                "no"
-            }
+            msg_regex,
+            "the {label} line's msg-regex mark is not the one the file holds"
         );
     }
 
