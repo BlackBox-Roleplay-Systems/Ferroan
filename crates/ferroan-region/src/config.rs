@@ -1185,10 +1185,34 @@ fn monitoring_settings(server: &Config) -> Result<MonitoringSettings, RegionConf
 /// `7dbaf74dd6` (`RemoteAdminPlugin.cs` 98–121 and 170). A key the pin reads as
 /// a string is kept as written: only `bind_ip_address` is trimmed, because only
 /// that one is trimmed at 119.
+///
+/// 91–92 gates the whole section, and every read below sits inside that gate's
+/// `else`: a missing section or a false `enabled` takes the pin's "No config or
+/// disabled" branch, which reaches neither the password at 100 nor the port at
+/// 101 nor the address list at 103 nor the method table at 170. A section that
+/// is off is therefore not validated here either, because a typo in a port would
+/// otherwise stop a region whose listener the operator has disabled, where the
+/// pin starts. [`bind_policy`] answers `Off` before it reads any of these, so
+/// the values a disabled section is given are never used: the empty password and
+/// the empty address list are the field defaults the disabled branch leaves
+/// (`m_requiredPassword = String.Empty` at 61, `m_accessIP` never built at 62),
+/// and the port 0 and `"all"` are the defaults the reads at 101 and 170 would
+/// give.
 fn remote_admin_settings(server: &Config) -> Result<RemoteAdminSettings, RegionConfigError> {
+    let enabled = boolean(server, "RemoteAdmin", "enabled")?;
+    if !enabled {
+        return Ok(RemoteAdminSettings {
+            enabled: false,
+            port: 0,
+            bind_ip_address: String::new(),
+            access_password: String::new(),
+            access_ip_addresses: Vec::new(),
+            enabled_methods: "all".to_owned(),
+        });
+    }
     let raw = |key: &'static str| server.get("RemoteAdmin", key).unwrap_or("").to_owned();
     Ok(RemoteAdminSettings {
-        enabled: boolean(server, "RemoteAdmin", "enabled")?,
+        enabled,
         port: remote_admin_port(server)?,
         bind_ip_address: raw("bind_ip_address").trim().to_owned(),
         access_password: raw("access_password"),
@@ -3429,6 +3453,14 @@ mod tests {
         };
         let read = |key: &str, value: &str| {
             let mut server = server();
+            // 91–92 gates the section, so the pin reaches the port at 101, the
+            // address list at 103 and the method table at 170 only inside an
+            // enabled one. A probe of a key other than `enabled` has to enable
+            // the section, or the comparison is against a reader that gives up
+            // earlier than the pin does and never reaches the key.
+            if key != "enabled" {
+                server.set("RemoteAdmin", "enabled", "true");
+            }
             server.set("RemoteAdmin", key, value);
             RegionConfig::from_configs(&server, &regions()).map(|config| config.remote_admin)
         };
@@ -3479,6 +3511,27 @@ mod tests {
             }
         }
 
+        // 91–92 gates the section, and the gate is what a disabled one buys: the
+        // pin's "No config or disabled" branch reads nothing, so a port outside
+        // `u16` cannot stop a region whose listener is off. The same value in an
+        // enabled section still refuses, which is what says the gate changed the
+        // disabled case and not the validation.
+        let mut disabled = server();
+        disabled.set("RemoteAdmin", "enabled", "false");
+        disabled.set("RemoteAdmin", "port", "99999999");
+        let outcome = RegionConfig::from_configs(&disabled, &regions())
+            .map(|config| config.remote_admin)
+            .expect("a disabled section is not validated");
+        assert!(!outcome.enabled, "the section is off");
+        assert_eq!(outcome.port, 0, "the unread port is the shipped one");
+        let mut enabled = server();
+        enabled.set("RemoteAdmin", "enabled", "true");
+        enabled.set("RemoteAdmin", "port", "99999999");
+        assert!(
+            RegionConfig::from_configs(&enabled, &regions()).is_err(),
+            "an enabled section still refuses a port outside u16, as the cast at 121 would"
+        );
+
         // The string keys, as `GetString` reads them (100, 103, 119, 170).
         // `bind_ip_address` is the one the pin trims at 119, and `ferroan-config`
         // trims the end of every value, so both sides meet at the same text.
@@ -3493,7 +3546,12 @@ mod tests {
         }
 
         // The shipped section's six keys, as the fixture records Nini answering
-        // them from `RegionServerDefaults.ini`.
+        // them from `RegionServerDefaults.ini`. 91–92 gates the section, and the
+        // shipped file's `enabled = False` takes the "No config or disabled"
+        // branch, which reads none of them, so the comparison reads the file's
+        // values with the section on, as the probe loops above do. The off file
+        // itself is `the_shipped_section_is_off_and_keeps_its_word` in the
+        // integration tests, and the disabled gate is the port block above.
         let mut server = server();
         let shipped = fixture["shipped"].as_object().expect("an object");
         for (key, answer) in shipped {
@@ -3505,15 +3563,12 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key} has a value"));
             server.set("RemoteAdmin", key, value);
         }
+        server.set("RemoteAdmin", "enabled", "True");
         let loaded = RegionConfig::from_configs(&server, &regions())
             .expect("the shipped section loads")
             .remote_admin;
         let answer = |key: &str| shipped[key]["value"].as_str().expect("a value");
-        assert_eq!(
-            loaded.enabled,
-            answer("enabled") == "True",
-            "the shipped section is off"
-        );
+        assert!(loaded.enabled, "the cross-read reads the section enabled");
         assert_eq!(loaded.port, answer("port").parse::<u16>().expect("a port"));
         assert_eq!(loaded.access_password, answer("access_password"));
         assert_eq!(loaded.bind_ip_address, answer("bind_ip_address").trim());
