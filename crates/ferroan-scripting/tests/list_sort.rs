@@ -12,12 +12,26 @@
 //! expression of every said line, all three from the tool's one case list.
 //!
 //! The replay script runs here on the Ferroan engine through the
-//! default-script entry — the path a region start and a scheduled run both take
-//! — and every said line must match the recording byte for byte. That is the
-//! end-to-end compare: the list crosses the boundary as a Lua table, the shim
-//! marshals it, `functions/list_sort.rs` sorts it with .NET's introspective sort,
-//! the answer crosses back as a Lua table and the script renders it. A case
-//! whose order, element type or element text differs from the pin's fails here.
+//! default-script entry and every said line must match the recording byte for
+//! byte. That is the end-to-end compare: the list crosses the boundary as a
+//! Lua table, the shim marshals it, `functions/list_sort.rs` sorts it with
+//! .NET's introspective sort, the answer crosses back as a Lua table and the
+//! script renders it. A case whose order, element type or element text
+//! differs from the pin's fails here.
+//!
+//! The row installs the three names at three sites — `populate_say`'s,
+//! `populate_print`'s and `populate_start`'s — and this file replays all
+//! three. The default-script replay above covers `populate_say`. The quanta
+//! replay covers `populate_print`, and with it the scheduled run:
+//! `begin_script`'s open reaches the same `populate_print` callback
+//! `run_quanta` does, so one replay is that site's proof for both entries.
+//! The region-start replay at the file's end covers `populate_start`, the
+//! production path for a loaded prim's scripts, where an earlier row's
+//! review found this environment omitting a registration the other two
+//! carried and a region start faulting where the default run answered. The
+//! region start runs LSL under the compiler's builtin table, so that replay
+//! says the two names the table declares and the third key's proof stays the
+//! quanta replay, whose entry parses Luau and not LSL.
 //!
 //! Nineteen of the seventy recorded cases call `llSortListStrided`, the Phlox
 //! spelling of the strided body. The pinned SLua engine's builtin table declares
@@ -30,8 +44,8 @@
 //! script being `sort.lsl` less exactly those nineteen lines, so neither half can
 //! drift from the other.
 //!
-//! "Replayed nowhere" is a claim about this entry, and the quanta replay at the
-//! end of this file is the exception: it executes the Phlox spelling once,
+//! "Replayed nowhere" is a claim about this entry, and the quanta replay near
+//! the end of this file is the exception: it executes the Phlox spelling once,
 //! through the table key `register_list_sort` installs, and pins it to the answer
 //! the recording gives for that case. It has to be a different entry to mean
 //! anything. The refusal above is the LSL compiler's builtin table, and the
@@ -47,9 +61,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::HashMap;
+use std::sync::mpsc;
+use std::time::Duration;
 
-use ferroan_scripting::ScriptThread;
+use ferroan_scripting::{
+    CHANGED_REGION_START, EngineLayout, HostSay, RegionNote, RegionSink, ScriptThread, StartRouting,
+};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -746,4 +765,155 @@ fn a_quanta_script_sees_the_three_list_sorts() {
     );
     let printed: Vec<String> = run.printed.lines().map(str::to_owned).collect();
     assert_eq!(printed, expected, "printed: {:?}", run.printed);
+}
+
+/// The routing a region-start test hands the script thread, as the sibling
+/// recording tests' own `routing()` does (Q294's argument): no stored
+/// choice, on a region with the shipped ini's layout.
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
+
+/// The longest a test waits for the script thread's scheduler loop.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// The window the ran trace may ride in after the says, as the sibling
+/// region-start tests' own: the drive hands its says over first and its ran
+/// trace after them, and nothing else may arrive in the window.
+const SETTLE: Duration = Duration::from_millis(200);
+
+/// The two recorded cases the region-start replay runs, one per LSL name the
+/// builtin table declares and this row installs. The third key,
+/// `SortListStrided`, is reached only by the Phlox spelling the table does not
+/// declare, so no LSL entry can say it; its install proof stays the quanta
+/// replay, whose entry parses Luau and not LSL.
+const REGION_START_CASES: [&str; 2] = ["sort_ints_ascending_1", "strided_ints_by_value"];
+
+/// The region-start install. `populate_start` carries `populate_list_sort(L);`
+/// where the production region start runs a loaded prim's user LSL, and no
+/// other test in this file reaches that site: the replays above run the
+/// default-script and quanta entries, so a `populate_list_sort` call lost at
+/// the region-start site would leave every test here green while a rez'd
+/// script's `state_entry` calling `llListSort` resolved to nothing — the fault
+/// shape `populate_start`'s own comment records from an earlier row, where the
+/// environment omitted a registration the other two carried and the region
+/// start faulted where the default run answered the pin's values.
+///
+/// The script is the recording's own: `sort.lsl`'s prelude, sliced at its
+/// `default` exactly as the loader above does, then one `llSay` per selected
+/// case in the form the recording's said lines have. The expected says are the
+/// recording's recorded bytes on channel 0, byte for byte, so the comparison
+/// is against Phlox's answers and not a Ferroan round trip. The two
+/// properties the quanta replay asserts are asserted here rather than assumed:
+/// each case's expression reaches the key its name maps to, one case per
+/// declared name, and each recorded answer differs from its own input order,
+/// so a body that returned its argument unchanged fails here.
+#[test]
+fn a_region_start_sees_the_phlox_sort_values() {
+    let recording = sort_recording();
+    let by_name = recording.by_name();
+    let cases: Vec<&Case> = REGION_START_CASES
+        .iter()
+        .map(|name| {
+            *by_name
+                .get(name)
+                .unwrap_or_else(|| panic!("the recording has no case {name}"))
+        })
+        .collect();
+    // One case per declared name, and the keys the two expressions reach.
+    let keys: Vec<&str> = cases.iter().map(|case| quanta_key(&case.expr)).collect();
+    assert_eq!(
+        keys,
+        ["ListSort", "ListSortStrided"],
+        "the two cases do not reach the two declared names this row installs"
+    );
+
+    // Every case has to be one whose recorded answer is not its input's own
+    // order, as the quanta replay requires of its three.
+    let answers: Vec<Vec<String>> = cases.iter().map(|case| recorded_lines(case)).collect();
+    for (case, answer) in cases.iter().zip(&answers) {
+        assert_ne!(
+            recorded_input(&case.expr),
+            answer[1..],
+            "the case {} is recorded answering its own input order, so it does not \
+             tell a sort from a pass-through",
+            case.name
+        );
+    }
+
+    // The recording's own renderers, then the two cases in the recording's own
+    // say form.
+    let script = recording.script;
+    let prelude = &script[..script
+        .find("default\n")
+        .expect("the script has no default state")];
+    let mut source = String::from(prelude);
+    source.push_str("default\n{\n    state_entry()\n    {\n");
+    for case in &cases {
+        source.push_str(&format!(
+            "        llSay(0, \"{} \" + {});\n",
+            case.name, case.expr
+        ));
+    }
+    source.push_str("    }\n}\n");
+    let expected: Vec<HostSay> = cases
+        .iter()
+        .map(|case| HostSay {
+            channel: 0,
+            message: case.said.clone(),
+        })
+        .collect();
+
+    let mut worker = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x35701);
+    let asset = Uuid::from_u128(0x935701);
+    let (tx, rx) = mpsc::channel::<RegionNote>();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let start = worker
+        .region_start(
+            item,
+            asset,
+            source.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+        )
+        .unwrap();
+    assert!(start.finished, "the region start did not finish");
+    assert!(start.ran_state_entry, "state_entry did not run");
+    assert_eq!(start.says, expected, "the says the start recorded");
+    match rx.recv_timeout(WAIT) {
+        Ok(RegionNote::Says(says)) => {
+            assert_eq!(says, expected, "the says the sink was handed")
+        }
+        Ok(other) => panic!("the sink got {other:?}"),
+        Err(error) => panic!("no say note arrived: {error}"),
+    }
+    let mut traced = 0;
+    while let Ok(note) = rx.recv_timeout(SETTLE) {
+        match note {
+            RegionNote::Ran(events) => {
+                assert!(traced == 0, "the start handed its ran trace over twice");
+                traced = events.len();
+            }
+            other => panic!("a note arrived inside the settle window: {other:?}"),
+        }
+    }
+    assert!(
+        traced > 0,
+        "state_entry ran, so the drive hands its trace over"
+    );
+    assert!(
+        worker.region_state(item).unwrap().is_some(),
+        "the finished start stays held"
+    );
+    worker.stop().unwrap();
 }
