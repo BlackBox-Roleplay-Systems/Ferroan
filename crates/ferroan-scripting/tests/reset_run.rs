@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
     CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, RegionEvent, RegionNote, RegionSink,
-    RunState, ScriptThread, SessionState, StartRouting,
+    RunState, ScriptThread, SessionId, SessionState, StartRouting,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -1024,5 +1024,193 @@ fn the_second_storm_inside_the_hour_warns_nothing() {
     assert_eq!(
         run.warned, 1,
         "the second storm warned again inside the hour"
+    );
+}
+
+// ── The independent review's FIXes ────────────────────────────────────────
+//
+// The recording carries neither behaviour: its scripts never read the run
+// time after a reset, and never say the handle a listen after one answered
+// with, so a seam that left the run-time mark at the region start, or left
+// the listen counter running across a release, would match every recorded
+// line. The tests here are grounded on the pin's own lines instead and
+// driven through the same production path the recording's run uses — a real
+// `llListen`, `llResetScript` and `state` script on the script thread's bound
+// engine, the drives riding `post_listen` and the clock moved by hand.
+
+/// The script these tests drive: every state that arms a listen says the
+/// handle `llListen` answered with, and the `default` state's listener resets
+/// or changes state on the recording's two drive words. No global and no
+/// sleep, so a fresh `state_entry` runs in the same drain as its trigger and
+/// the read-backs see the state the drive left.
+const HANDLE_SCRIPT: &str = r#"
+default {
+    state_entry() {
+        integer h;
+        h = llListen(7, "", NULL_KEY, "");
+        llSay(0, "entry h=" + (string)h);
+    }
+    listen(integer channel, string name, key id, string message) {
+        if (message == "d:reset") llResetScript();
+        else if (message == "d:change") state other;
+    }
+}
+state other {
+    state_entry() {
+        integer h;
+        h = llListen(7, "", NULL_KEY, "");
+        llSay(0, "other h=" + (string)h);
+    }
+}
+"#;
+
+/// FIX 1 — `RuntimeState.cs` 446 and 565-569 (`Reset` ends in `ResetRuntime`,
+/// which moves `StartTimeOnSimulator` to the clock's reading now),
+/// `Interpreter.cs` 122-127 and `LSLSystemAPI.cs` 691-697, 867-890 (that runs
+/// before `OnScriptReset`'s throttle), and `RuntimeState.cs` 520-537
+/// (`StateChangePrep` never calls `ResetRuntime`). So a reset's run time
+/// starts again at the reset moment while a state change leaves the mark
+/// where the start put it. The frame answers `llGetTime` from exactly this
+/// mark — `scene_get_time` reads `SharedRuntime::runtime_s` — so the reading
+/// below is the script's own answer, and `runtime.rs`'s tests and
+/// `time_replay.rs`'s engine-read compares tie the arithmetic to the pin.
+#[test]
+fn a_reset_restarts_the_run_time_and_a_state_change_does_not() {
+    let mut run = Run::start(HANDLE_SCRIPT, 0x0245_0008);
+    let runtime = run.thread.shared_runtime();
+    let id = SessionId::Item(run.item);
+
+    // The start published the mark at the frozen reading: a fresh script's
+    // run time is exactly 0, as the pin's fresh `RuntimeState` is.
+    run.pump();
+    assert_eq!(
+        runtime.runtime_s(id),
+        Some(0.0),
+        "the fresh script's run time is not 0"
+    );
+
+    // Two engine-clock seconds: the span `TotalRuntime` reads off the start's
+    // mark, and the one a reset has to move past.
+    run.step_to(2_000);
+    assert_eq!(
+        runtime.runtime_s(id),
+        Some(2.0),
+        "the span before the reset is not the clock's move"
+    );
+
+    // The reset moves the mark to the reset moment, before any throttle
+    // sleep, so the fresh `state_entry`'s run time starts again at 0.
+    run.drive("d:reset");
+    run.pump();
+    assert_eq!(
+        runtime.runtime_s(id),
+        Some(0.0),
+        "the reset left the run time running from the region start"
+    );
+
+    // The span then measures from the reset, not from the region start.
+    run.step_to(3_500);
+    assert_eq!(
+        runtime.runtime_s(id),
+        Some(1.5),
+        "the span after the reset does not measure from the reset"
+    );
+
+    // A state change leaves the mark alone, so the same span is still the
+    // one the reset started. Restarting it here too would read 0.
+    run.drive("d:change");
+    run.pump();
+    assert_eq!(
+        runtime.runtime_s(id),
+        Some(1.5),
+        "the state change moved the run-time mark"
+    );
+}
+
+/// The fresh `state_entry` lines the handle script says, counted: every state
+/// that arms a listen says one, and a reset's or a state change's fresh state
+/// says another, so the count is how many starts the run has been through.
+fn entry_lines(run: &Run) -> usize {
+    run.said
+        .iter()
+        .filter(|said| said.starts_with("entry h="))
+        .count()
+}
+
+/// FIX 1's throttled half — the consequence the review names. The pin's
+/// `ResetRuntime` runs inside the reset and before the throttle's
+/// `ScriptSleep(5000)` (`LSLSystemAPI.cs:885`, reached from `OnScriptReset`
+/// at `691-697`), so the sleep is run time the fresh `state_entry` reads:
+/// `llGetTime` there is about 5 s, the sleep's own length. A mark left at the
+/// region start answers the clock's whole move instead — 7.0 at this wake,
+/// and 2.0 in the window the sleep opens, where the pin's readings are 5.0
+/// and 0.0.
+#[test]
+fn a_throttled_reset_reads_its_sleep_as_run_time() {
+    let mut run = Run::start(HANDLE_SCRIPT, 0x0245_0009);
+    let runtime = run.thread.shared_runtime();
+    let id = SessionId::Item(run.item);
+    run.pump();
+
+    // Two engine-clock seconds before the storm, so the mark the start
+    // published is two seconds behind and every reading below tells the two
+    // marks apart.
+    run.step_to(2_000);
+    assert_eq!(
+        runtime.runtime_s(id),
+        Some(2.0),
+        "the span before the storm is not the clock's move"
+    );
+
+    // Five resets in the frozen second, none throttled, each running a fresh
+    // `state_entry`; then the sixth, which trips the throttle's 5 s sleep.
+    for _ in 1..=5 {
+        run.drive("d:reset");
+        run.pump();
+    }
+    assert_eq!(
+        entry_lines(&run),
+        6,
+        "the five unthrottled resets did not each run a fresh state_entry"
+    );
+    run.drive("d:reset");
+    run.pump();
+    let state = run.pump();
+    assert_eq!(state.reset_sleeps, 1, "the sixth reset was not throttled");
+    assert_eq!(
+        state.runstate,
+        RunState::Sleeping,
+        "the throttled script is awake"
+    );
+
+    // The mark moved at the sixth reset, before the sleep opened: the run
+    // time in that window is 0, not the 2 s the storm started with.
+    assert_eq!(
+        runtime.runtime_s(id),
+        Some(0.0),
+        "the throttled reset did not restart the run time before its sleep"
+    );
+
+    // One millisecond short of the sleep the script is still asleep, and at
+    // the full 5 s its fresh `state_entry` runs and reads the sleep as run
+    // time — the pin's `llGetTime` after a throttled reset.
+    run.step_to(6_999);
+    run.pump();
+    assert_eq!(
+        entry_lines(&run),
+        6,
+        "state_entry ran before the 5 s were up"
+    );
+    run.step_to(7_000);
+    run.pump();
+    assert_eq!(
+        entry_lines(&run),
+        7,
+        "the script never woke from the throttle"
+    );
+    assert_eq!(
+        runtime.runtime_s(id),
+        Some(5.0),
+        "the fresh state_entry of a throttled reset does not read the sleep as run time"
     );
 }

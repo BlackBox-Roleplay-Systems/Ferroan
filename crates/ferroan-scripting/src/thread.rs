@@ -1706,9 +1706,32 @@ fn reset_warning(asset: Uuid, facts: Option<&GateFacts>) -> HostSay {
 /// to consume with nothing delivered: both leave the session parked with no
 /// event to run, and the floor itself survives in [`DelayState`], so the next
 /// post re-arms the wake. The difference is unobservable.
-fn apply_reset(held: &mut RegionHeld, host: &mut Host, now: u64) {
+///
+/// The run-time mark restarts here too, at the reset moment and before the
+/// throttle's sleep. The pin's `ResetNow` ends in `RuntimeState.Reset`, whose
+/// last statement is `ResetRuntime` — `OtherRuntime` to 0 and
+/// `StartTimeOnSimulator` to the clock's reading now (`RuntimeState.cs` 446,
+/// 565-569) — and `Interpreter.Reset` runs that before `OnScriptReset` reaches
+/// `ThrottleScriptResets` (`Interpreter.cs` 122-127, `LSLSystemAPI.cs`
+/// 691-697, 867-890). The 5 s sleep therefore runs after the mark moved, and
+/// the fresh `state_entry` of a throttled reset reads `llGetTime` about 5 s
+/// (`LSLSystemAPI.cs` 1932: `TotalRuntime` is the span from that mark). A
+/// state change leaves the mark alone — `StateChangePrep`
+/// (`RuntimeState.cs` 520-537) does not call `ResetRuntime`.
+fn apply_reset(
+    held: &mut RegionHeld,
+    host: &mut Host,
+    runtime: &SharedRuntime,
+    item: Uuid,
+    now: u64,
+) {
     host.forget(held.held_id);
     held.timer = TimerState::default();
+    // A restored session holds no mark until P4.27c wires host state into the
+    // save payload (Q510), so there is nothing to restart there and its
+    // `llGetTime` keeps the refusal it answers today; every other path holds
+    // the mark the region start's admission or the rez run published.
+    let _ = runtime.reset(SessionId::Item(item));
     let second = now / 1000;
     if held.throttle.second == second {
         held.throttle.count = held.throttle.count.saturating_add(1);
@@ -1955,7 +1978,7 @@ fn drive_held(
                 // the pin's order, and the session goes where it left it.
                 hand_ran(&mut held.sink, &state);
                 sync_delay(&mut held.delay, &state, &drive, now);
-                apply_reset(held, host, now);
+                apply_reset(held, host, runtime, item, now);
                 held.state = state;
                 return;
             }
@@ -2225,7 +2248,7 @@ fn run_delivery(
                 // back for its fresh `state_entry`, so the drain stops here.
                 hand_ran(&mut held.sink, &state);
                 sync_delay_from(&mut held.delay, &state, &drive, now, exempt);
-                apply_reset(held, host, now);
+                apply_reset(held, host, runtime, item, now);
                 held.state = state;
                 return false;
             }
@@ -4754,8 +4777,19 @@ fn script_main(
                                             // `state_entry`, as `ResetNow`'s
                                             // scheduler half does wherever the
                                             // reset ran. A paused start ran
-                                            // nothing and never resets.
-                                            apply_reset(&mut held, &mut region_host, now);
+                                            // nothing and never resets. The
+                                            // mark the start published above
+                                            // restarts here as anywhere else,
+                                            // which at this reading is the
+                                            // same reading and so moves
+                                            // nothing.
+                                            apply_reset(
+                                                &mut held,
+                                                &mut region_host,
+                                                &runtime,
+                                                item,
+                                                now,
+                                            );
                                         } else {
                                             schedule_held(
                                                 &mut region_host,
