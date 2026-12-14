@@ -746,9 +746,10 @@ mod tests {
                 false
             } else {
                 let required = required_powers(update.flags);
-                if required == 0 {
-                    false
-                } else if !can_edit_parcel_properties(&ctx, &work, required, false) {
+                // 713-714 is unreachable behind the mask gate; the pin
+                // writes it, so the replay keeps both refusals as the one
+                // false answer they are.
+                if required == 0 || !can_edit_parcel_properties(&ctx, &work, required, false) {
                     false
                 } else {
                     let entries: Vec<LandAccess> = update
