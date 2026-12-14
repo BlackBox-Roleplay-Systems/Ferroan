@@ -116,9 +116,12 @@ extern "C" {
  * this bound counts UTF-8 bytes where the module counts UTF-16 code units, so a
  * mail at the default carries at most about 12,288 bytes of the two and the
  * sender and the time fit the rest. The Rust side refuses a longer mail before
- * the post and reports it under script.email-post-bytes; this call refuses the
- * cap too as the boundary's own bound, and a mail past it is dropped rather
- * than cut. Keep this equal to EMAIL_POST_BYTES in src/service.rs. */
+ * the post and reports it under script.email-post-bytes, and a mail past it is
+ * dropped rather than cut. This count is the four texts alone: the packed
+ * head_email buffer carries twenty bytes more — four u32 lengths and one i32 —
+ * and region_continue allows exactly that many over the cap and refuses a
+ * buffer longer than that. Keep this equal to EMAIL_POST_BYTES in
+ * src/service.rs, and the twenty to kEmailWireOverhead in src/executor.cpp. */
 #define FERROAN_EXECUTOR_EMAIL_POST_BYTES 16384
 
 /* The posted event kinds a drive is handed (the head of the session's
@@ -342,8 +345,10 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * head_email_len bytes: four [u32 little-endian length][bytes] runs in the
  * event's own order — time, sender, subject, message — the same shape the
  * lane's request wire uses, so the pusher unpacks one buffer instead of
- * taking four more pointers. The total is at most
- * FERROAN_EXECUTOR_EMAIL_POST_BYTES and the call refuses a longer one.
+ * taking four more pointers. The four texts together are at most
+ * FERROAN_EXECUTOR_EMAIL_POST_BYTES; the packed buffer is that plus twenty
+ * bytes for the four lengths and the trailing integer, and the call refuses a
+ * buffer longer than that.
  * *head_outcome reports what the drive
  * did with the head (the codes above). The other outputs have the shape of
  * ferroan_executor_region_open's, including the minimum event delay
