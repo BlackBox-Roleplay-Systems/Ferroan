@@ -164,8 +164,11 @@ pub trait ChangeNotifier: Send + Sync {
 /// The body of a notice naming groups and avatars
 /// (`GroupsChangeNotice.cs` 107-115): `GroupIDs=` then the CSV encoded, and
 /// `&AgentIDs=` then the non-empty avatars' CSV encoded, in the order given.
-/// The CSV joins with `,` before the whole text is encoded, so an encoded
-/// comma inside a name stays inside one value.
+/// The CSV joins with `,` before the whole text is encoded, so a comma
+/// inside a name travels as `%2C` and does not break the field. The reader
+/// decodes the field before splitting it (the pin's `Values` does the same
+/// at 124), so once decoded that comma is a separator like any other: a
+/// name carrying one does not stay one value.
 pub fn body(groups: &[Uuid], agents: &[String]) -> String {
     let ids: Vec<String> = groups.iter().map(|g| g.to_string()).collect();
     let mut out = format!("GroupIDs={}", url_encode(&ids.join(",")));
@@ -841,6 +844,22 @@ mod tests {
         // An empty agent never reaches the body, and a trimmed one does.
         assert_eq!(agents_of("AgentIDs=a,,b"), vec!["a", "b"]);
         assert_eq!(agents_of("AgentIDs= %20a%20 "), vec!["a"]);
+    }
+
+    #[test]
+    fn an_encoded_comma_does_not_stay_one_value_once_decoded() {
+        // The pin's `Values` (124) decodes the field before splitting it, so
+        // a comma inside a name is a separator once decoded, exactly as it is
+        // at the pin. `body` encodes it as `%2C`, which keeps the field whole
+        // on the wire; the recorded decode case `a%2Cb` in
+        // `fixtures/webutil-encoding/encoding.json` covers the decode, and
+        // this covers what the decode does to the CSV.
+        let notice = body(&[], &["a,b".to_string(), "c".to_string()]);
+        assert!(notice.contains("a%2Cb%2Cc"), "{notice}");
+        assert_eq!(
+            agents_of(&notice),
+            vec!["a".to_string(), "b".to_string(), "c".to_string()]
+        );
     }
 
     #[test]
