@@ -471,6 +471,29 @@ impl Body {
         }
     }
 
+    /// `ScenePresenceAnimator.AddAnimation` for a script's call (Q476,
+    /// P4.G9.2): the object id is the calling part's UUID, the pin's
+    /// `m_host.UUID`. A child changes nothing and owes no pack — the pin's
+    /// `IsChildAgent` check runs before the add (`ScenePresenceAnimator.cs`
+    /// 81-98 at Pin10), and the frame's handler answers the pin's
+    /// granter-absent branch for a child.
+    pub(crate) fn add_scripted_animation(&mut self, animation: Uuid, object_id: Uuid) -> bool {
+        if self.is_child() {
+            return false;
+        }
+        self.animator.add_scripted(animation, object_id)
+    }
+
+    /// `ScenePresenceAnimator.RemoveAnimation(animID, false)` for a script's
+    /// call (Q476, P4.G9.2). A child changes nothing, as
+    /// [`Self::add_scripted_animation`] does.
+    pub(crate) fn remove_scripted_animation(&mut self, animation: Uuid) -> bool {
+        if self.is_child() {
+            return false;
+        }
+        self.animator.remove_scripted(animation)
+    }
+
     /// `MakeChildAgent`'s `ResetAnimations`.
     pub(crate) fn reset_animations(&mut self) {
         self.animator.reset();

@@ -1,0 +1,79 @@
+Ferroan's patch to the pinned SLua engine's strict UUID parse (D167's
+patch machinery, Q476).
+
+secondlife/slua a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1. The patched file is
+MIT: VM/src/llsl.cpp is covered by that tree's LICENSE.txt (Copyright (c) 2025
+Linden Lab, Copyright (c) 2019-2026 Roblox Corporation, Copyright (c)
+1994-2019 Lua.org, PUC-Rio), the licence NOTICE.md's SLua row names. The
+context and the removed lines below are theirs; the added lines - the dash
+check and its comment - are Ferroan's, Copyright (c) 2026 Ferroan contributors,
+SPDX-License-Identifier: MIT, and carry no other project's text.
+
+crates/ferroan-scripting/build.rs applies this to a copy of the pinned tree
+under OUT_DIR, never to a checkout, with no fuzz: every context and removed
+line must sit at its hunk's own line. PATCH_FINGERPRINT in build.rs covers
+this file beside ossl-builtins.txt, ll-builtins.txt, ossl-routing.patch,
+ll-declarations.patch and ll-entry-type-sniff.patch. To change it, edit a
+copy of the pinned file, regenerate with `git diff --no-index` (paths
+relative to the slua root), and update the fingerprint.
+
+- VM/src/llsl.cpp: `parse_uuid_str`'s strict mode skips the characters at
+  positions 8, 13, 18 and 23 without reading them, so a 36-character text
+  that is the canonical spelling with another character in one of those
+  positions compresses to the UUID the digits around it name. The engine's
+  own parser was never the pin's rule - ll-entry-type-sniff.patch records
+  the divergences the list-entry sniff carries its own port around - and
+  the dash positions are the one the key coercion needs. A string argument
+  to a key-declared builtin (`llGetAnimation` and `llGetAnimationList` at
+  builtins.txt 95-96, which the pin declares `VarType.Key` too,
+  `Source/InWorldz.Phlox/Types/Defaults.cs` 1161-1167 and 1868-1874 at
+  7dbaf74dd6d4c520d31875b7e37a31fade29323a) crosses the desugared `(key)`
+  cast (`Tailslide/tailslide/passes/desugaring.cc` 137 and 176, the
+  string-to-key row of the coercion table at `Tailslide/tailslide/types.cc`
+  11-17) into `lsl_cast_value`'s key case (llsl.cpp 410-412),
+  `luaSL_pushuuidlstring` (1231-1253) and this parser (the strict call at
+  1235). The pin's body judges the raw text instead, with the OpenMetaverse
+  `UUID.TryParse` (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 4653-4666,
+  its `using OpenMetaverse` at line 56; the grammar at
+  `OpenMetaverse.Types/UUID.cs` 846-1056, the dashed form's dashes at
+  865-885, as `crates/ferroan-scripting/src/functions/omv.rs` records it),
+  and a spelling whose dash slot holds another character is refused: the
+  animation recording's `ga5`/`ga7` lines answer `""` at the pin while
+  Ferroan's engine compressed the misplaced-dash and interior-space rows to
+  the canonical granter key and the handler answered `[STAND]`. With the
+  check, such a text fails the strict parse and crosses as the engine's
+  LSL-mode raw-text key (llsl.cpp 1250-1252), where the frame handler's
+  port of the pin's grammar
+  (`crates/ferroan-scene/src/descendents.rs`) refuses it as the pin does.
+  Strict mode only: flexible mode's broken 35-character form misses one
+  dash by design, and its caller (llsl.cpp 170, the non-LSL UUID
+  constructor) is off the LSL mode's path.
+diff --git a/VM/src/llsl.cpp b/VM/src/llsl.cpp
+index 84e7c6f..6f2d928 100644
+--- a/VM/src/llsl.cpp
++++ b/VM/src/llsl.cpp
+@@ -833,6 +833,24 @@ static bool parse_uuid_str(const char *in_string, size_t len, char *out, bool fl
+     {
+         if ((i == 4) || (i == 6) || (i == 8) || (i == 10))
+         {
++            // Ferroan (Q476): strict mode demands the dash it skips. A string
++            // argument to a key-declared call crosses through this parser (the
++            // desugared (key) cast), and the pin's body judges the raw text
++            // with the OpenMetaverse UUID.TryParse (Source/Phlox.ScriptEngine/
++            // LSLSystemAPI.cs 4653-4666, its `using OpenMetaverse` at line 56;
++            // the grammar at OpenMetaverse.Types/UUID.cs 846-1056, the dashed
++            // form's dashes at 865-885). Skipping positions 8, 13, 18 and 23
++            // without reading them let a spelling that is the canonical text
++            // with another character in a dash slot - "00000000-0000f0000-...",
++            // "00000000 0000-..." - assemble the canonical UUID and compress to
++            // it, crossing to the scene handler as a key the pin refuses (the
++            // recording's ga5/ga7 lines answer ""). Strict mode only:
++            // flexible mode's broken 35-character form misses one dash by
++            // design.
++            if (!flexible && in_string[cur_pos] != '-')
++            {
++                return false;
++            }
+             // skip by dashes
+             cur_pos++;
+             if (broken_format && (i == 10))

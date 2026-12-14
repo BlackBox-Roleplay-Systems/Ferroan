@@ -301,6 +301,21 @@ pub struct InventoryItem {
     /// that write it are a later row. A fresh region start does not start an
     /// item whose flag is off.
     pub running: bool,
+    /// `TaskInventoryItem.PermsGranter` and `PermsMask` (Q476): the grant the
+    /// script's permission-gated calls read — the pin's `GetInventorySelf`
+    /// hands the item to `StartAnimation`/`StopAnimation` and the override
+    /// trio (`LSLSystemAPI.cs` 4752-4782 and 4783-4871 at Pin10), which take
+    /// the granter's presence and the mask's bits from here. Runtime-only
+    /// like `running`: the stores never keep them (the object XML carries the
+    /// two columns and `xml_read` skips them), the pin's `PermsChange` writes
+    /// them when an answered `llRequestPermissions` grants, and Ferroan's
+    /// permissions wiring — P4.12's region half — is the row that writes
+    /// them. Until then every loaded item carries the zero granter and the
+    /// empty mask, and the gated calls answer the pin's fresh-item silence;
+    /// the scene-call replay injects a grant the way the pin's own
+    /// `ApiCallRig.Grant` writes it (`ApiCallRig.cs` 59-64).
+    pub perms_granter: Uuid,
+    pub perms_mask: i32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1385,6 +1400,8 @@ fn build_item(row: &SqliteRow) -> Option<InventoryItem> {
         flags: required_u32(row, "flags").ok()?,
         experience_id: experience_id(row)?,
         running: true,
+        perms_granter: Uuid::nil(),
+        perms_mask: 0,
     })
 }
 
@@ -2020,6 +2037,8 @@ fn mysql_item(row: &MySqlRow, prim: Uuid) -> Option<InventoryItem> {
         flags,
         experience_id: mysql_uuid(row, "experienceID").unwrap_or(Uuid::nil()),
         running: true,
+        perms_granter: Uuid::nil(),
+        perms_mask: 0,
     })
 }
 
@@ -2751,6 +2770,8 @@ fn pg_item(row: &PgRow, prim: Uuid) -> Option<InventoryItem> {
         flags,
         experience_id: pg_uuid(row, "experienceID").unwrap_or(Uuid::nil()),
         running: true,
+        perms_granter: Uuid::nil(),
+        perms_mask: 0,
     })
 }
 

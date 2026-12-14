@@ -1095,6 +1095,8 @@ mod tests {
             flags: 0,
             experience_id: uuid::Uuid::nil(),
             running: true,
+            perms_granter: uuid::Uuid::nil(),
+            perms_mask: 0,
         }
     }
 
