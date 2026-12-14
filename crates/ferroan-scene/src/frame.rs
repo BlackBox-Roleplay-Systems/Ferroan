@@ -51303,7 +51303,9 @@ mod tests {
             .unwrap()
             .blocking_wait()
             .unwrap();
-        assert_eq!(out, crate::attachments::LOG_USAGE, "the refusal");
+        // The fixture's own recorded refusal text (commands.txt), not the
+        // constant the handler answers it with.
+        assert_eq!(out, "Usage: debug attachments log [0|1]", "the refusal");
         let out = frame
             .debug_attachments_status()
             .unwrap()
@@ -51324,7 +51326,8 @@ mod tests {
             .unwrap()
             .blocking_wait()
             .unwrap();
-        assert_eq!(out, crate::attachments::PARAMETER_ERROR, "the case");
+        // The fixture's recorded refusal text, as the log refusal above.
+        assert_eq!(out, "Command parameter error", "the case");
         let out = frame
             .show_attachments(vec![])
             .unwrap()
