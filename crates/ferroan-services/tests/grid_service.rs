@@ -405,9 +405,20 @@ async fn replay(
                     // The pin's handler threw and the exception escaped the
                     // console dispatcher; Ferroan's closure cannot throw, logs
                     // the failure and answers the rows written before it — the
-                    // list compared above. The recorded type is evidence for
-                    // `docs/found/Q29e.md`, not a value the replay compares.
-                    assert!(!threw.is_empty(), "{label}: an empty throw name");
+                    // list compared above. D242 records the type names the pin
+                    // threw — the five `Convert.ToInt32` refusals of rows the
+                    // Null provider keeps and MySQL refuses
+                    // (`KeyNotFoundException`), and the MySQL run's URI-less
+                    // row (`NullReferenceException`) — and the comparison below
+                    // pins the fixture's throws to those names, so a
+                    // regeneration that changed the exception shape turns this
+                    // arm red instead of silently re-recording the decision.
+                    let expected = match backend {
+                        "null" => "KeyNotFoundException",
+                        "mysql" => "NullReferenceException",
+                        other => panic!("{label}: unknown backend {other}"),
+                    };
+                    assert_eq!(threw, expected, "{label}: the pin's throw type");
                     throws += 1;
                 }
             }
