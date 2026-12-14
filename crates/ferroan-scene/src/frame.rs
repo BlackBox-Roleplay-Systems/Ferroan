@@ -17872,8 +17872,11 @@ mod tests {
             )
             .unwrap()
             .unwrap();
+        // The equality is the pin: the cut walks back over the split
+        // character's lead byte, so the 1023 ASCII bytes survive and the
+        // character does not. (A `is_char_boundary(len)` assertion here could
+        // never fail — a Rust `String`'s length is by definition a boundary.)
         assert_eq!(split.message, "a".repeat(1023));
-        assert!(split.message.is_char_boundary(split.message.len()));
 
         // A missing part is the pin's null host: nothing spoken, `Ok(None)`.
         assert!(
@@ -18052,6 +18055,146 @@ mod tests {
             assert_eq!(chat.owner, owner);
             assert_eq!(chat.position, at);
         }
+    }
+
+    /// Q364: the `Local` arm of `scene_chat_speaker` is the path every rezzed
+    /// prim's `llWhisper` and `llShout` take: the rez drive runs under
+    /// `SceneOwner::Local(the part's local id)` — the pin's `TriggerRezScript`
+    /// posts the `LocalId` (`SceneObjectPartInventory.cs` 557-558) — and the
+    /// arm resolves that id to the part through the stored scene's
+    /// `part_uuid`. The region-start test above covers the `Part` arm; this
+    /// one covers this arm end to end through `rez_script` and the bridge and
+    /// asserts the resolved identity, plus the two silences the arm owes: an
+    /// unknown local id, and an id too large for the stored scene's `u32` —
+    /// both answer void and touch no sink, the pin's null host
+    /// (`LSLSystemAPI.cs` 670-672).
+    #[test]
+    fn a_rezzed_scripts_whisper_and_shout_resolve_their_part_through_the_local_arm() {
+        struct Collect(Arc<Mutex<Vec<ScriptChat>>>);
+        impl ScriptChatSink for Collect {
+            fn deliver(&self, chat: ScriptChat) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(chat);
+            }
+        }
+
+        let part_id = Uuid::from_u128(0x6661);
+        let owner = Uuid::from_u128(0x6662);
+        let at = [30.0, 60.0, 25.0];
+        let mut part = crate::xml::blank_part();
+        part.uuid = part_id;
+        part.name = "Speaker".to_owned();
+        part.owner_id = owner;
+        part.group_position = at;
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .unwrap();
+        let local = frame
+            .objects
+            .local_id_of_uuid(part_id)
+            .expect("the frame holds the part");
+
+        let collected = Arc::new(Mutex::new(Vec::new()));
+        frame
+            .set_chat_sink(Some(Arc::new(Collect(Arc::clone(&collected)))))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let source = b"default { state_entry() { llWhisper(7, \"whisper\"); llShout(0, \"shout\"); llSay(0, \"say\"); } }";
+        let routed = frame
+            .rez_script(
+                31,
+                source,
+                true,
+                RezRouting {
+                    object: u64::from(local),
+                    flags: 0,
+                    layout: shipped_layout(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // The rez's say is the drive's first `llSay`: the whisper and shout
+        // are scene calls and never touch the say record.
+        let say = match routed {
+            Ok(say) => say,
+            Err(error) => panic!("the rez did not run: {error:?}"),
+        };
+        assert_eq!(say.channel, 0);
+        assert_eq!(&say.message, b"say");
+
+        // The whisper and shout reached the sink with the identity the local
+        // arm resolved, in call order.
+        let chats = collected
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(
+            chats.len(),
+            2,
+            "whisper and shout, the say is not a scene call"
+        );
+        assert_eq!(chats[0].kind, ferroan_scripting::CHAT_WHISPER);
+        assert_eq!(chats[0].channel, 7);
+        assert_eq!(chats[0].message, "whisper");
+        assert_eq!(chats[1].kind, ferroan_scripting::CHAT_SHOUT);
+        assert_eq!(chats[1].channel, 0);
+        assert_eq!(chats[1].message, "shout");
+        for chat in chats.iter() {
+            assert_eq!(chat.speaker, part_id, "the part_uuid resolution");
+            assert_eq!(chat.name, "Speaker");
+            assert_eq!(chat.owner, owner);
+            assert_eq!(chat.position, at);
+        }
+        drop(chats);
+
+        // The arm's two silences through the bridge's own request shape: the
+        // unknown local id resolves to no part, and the id past `u32` does not
+        // even convert. Both answer void, and the sink keeps the two lines.
+        let void_call = |owner: ferroan_scripting::SceneOwner| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            frame
+                .request(Request::ScriptScene {
+                    call: ferroan_scripting::SceneCall {
+                        func: SCENE_WHISPER,
+                        owner,
+                        item: None,
+                        args: ferroan_scripting::SceneArgs {
+                            ints: vec![7],
+                            texts: vec![b"gone".to_vec()],
+                            ..Default::default()
+                        },
+                    },
+                    reply: tx,
+                })
+                .unwrap();
+            rx.recv_timeout(Duration::from_secs(20))
+                .expect("the frame answered")
+        };
+        assert_eq!(
+            void_call(ferroan_scripting::SceneOwner::Local(0x4242_4242)),
+            SceneAnswer::Value(SceneValue::Void)
+        );
+        assert_eq!(
+            void_call(ferroan_scripting::SceneOwner::Local(
+                u64::from(u32::MAX) + 1
+            )),
+            SceneAnswer::Value(SceneValue::Void)
+        );
+        let chats = collected
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(chats.len(), 2, "the silence cases spoke nothing");
     }
 
     fn named_group(id: u128, name: &str, owner: Uuid, position: [f32; 3]) -> crate::ObjectGroup {
