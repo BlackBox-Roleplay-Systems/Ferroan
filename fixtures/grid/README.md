@@ -51,8 +51,28 @@ fails the other file. Every registration carries the zero scope, the scope the
 seed rows are stored under, so the reservation, authenticate, `NoMove` and
 `LockedOut` refusals are recorded on both; the one non-zero-scope registration
 is the disagreement above.
+Both files also carry the region lists, the flags and the extra features as
+`post` steps, and the six console commands as `console` steps: each records
+the `Output` lines the pin wrote and, where the pin's handler threw, the
+exception's type name beside the lines written before the throw, because the
+pin's dispatcher carries no catch around a handler
+([found record](../../docs/found/Q29e.md)).
 `null_grid_service_matches_the_pin` and `mysql_grid_service_matches_the_pin` in
 `crates/ferroan-services/tests/grid_service.rs` are the replay.
+
+`gridinfo.json` is the grid info connector's surface at the same pin: the
+three REST routes on both methods and seven root XML-RPC calls — the found
+call, the unknown-method fault, the empty body, the non-XML-RPC body, the
+blank method name, the gzipped call and a non-gzip body under a gzip header —
+exchanged over raw sockets, so the status, the wire headers and the reply
+bytes are what the pin's server sent: a .NET client re-renders the content
+type with a space the server never emits. The 200 XML-RPC replies are
+canonicalized to ordinal key order, because the live member order changes
+every process, and the `normalized` flag says which a step carries. The
+surface reads config only, so both provider runs write the same bytes and
+either run's generation writes the file.
+`the_grid_info_surface_matches_the_pin` in
+`crates/ferroan-robust/tests/grid_info.rs` is the replay.
 
 `host-names.txt` is the host gate's recording: 457 `HOST` rows of
 `Uri.CheckHostName` on .NET 10.0.15, each the probe's label, the name as
