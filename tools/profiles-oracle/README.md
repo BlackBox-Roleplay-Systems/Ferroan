@@ -70,7 +70,7 @@ trips to them.
 dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll scalars
 ```
 
-`scalars` writes one JSON object with four arrays and needs no database, no
+`scalars` writes one JSON object with seven arrays and needs no database, no
 server and no stdin: every value is a literal in `ScalarCases.cs`, so the run is
 deterministic and [`fixtures/profiles/scalars.json`](../../fixtures/profiles/scalars.json)
 is its stdout byte for byte.
@@ -112,6 +112,42 @@ capture rather than assumed.
 the JSON the same value writes as, with the Real's `bits` where a decimal text
 would not round trip. The row that decides the port's Boolean arm is the first
 one: the pin answers `"1"` and `"0"`, not Rust's word for it.
+
+`string_bodies` gives 31 request bodies whose `v` member carries one escape form,
+each recorded three ways because one is not enough: `units` is what the .NET
+string holds, `utf8_hex` is what .NET puts on the wire and `serialized_hex` is
+what `SerializeJsonString` gives back — all three hex or numeric, so a lone
+surrogate cannot break the record's own encoding. It measures the reader's
+escapes and the writer's, which are not the same rule, and it is what showed the
+writer escaping less than the pin does: the pin escapes every character outside
+`0x20..=0x7E` with upper-case digits.
+
+`malformed_bodies` gives 17 bodies the handler answers for, each as the throw it
+raises: the exception's full name, its message — which is what the reply's
+`error.message` carries — and whether the type is the one the catch clause names.
+Two read, one throws a cast that escapes the catch clause, and ten of the
+fourteen caught refusals carry a message the port does not send.
+
+`decoder_bodies` gives nine bodies in the four byte orders a request can arrive
+in — a UTF-16LE, a UTF-16BE and a UTF-32LE body carrying an astral character or
+an accent or a NUL, beside the two UTF-8 ones — each recorded with `body_hex`,
+the bytes the pin actually read, so a test drives that body rather than one it
+re-encodes. All nine read: the pinned reader honours every byte order mark, and
+the rows are what shows the port's decoder is not adding a tolerance. They also
+decide the reader's surrogate rejoin, because a UTF-16 body carries U+1F600 as
+two units and the pin rejoins them into the one character.
+
+The array's first run measured nothing and concluded the opposite. `Encoding`'s
+`GetBytes` does not write the preamble — only `GetPreamble` carries the mark —
+so every "with BOM" row went out unmarked, the pin read them as UTF-8 full of
+NUL bytes and refused all six, and the record appeared to say the pin ignores
+UTF-16 and UTF-32. Each row now carries `body_hex` and the test asserts a mark
+is present, which is what makes a row a decoder row.
+
+`json_id`'s `id_json` is the reply's opening for that `id`, serialized by the
+pin's own writer from `OSD.FromString(AsString)`. It is recorded separately
+because the two texts differ: `1e400`'s `AsString` is U+221E and the wire carries
+the escape for it.
 
 ```sh
 # One IProfilesData call against a database Tranquillity already migrated.

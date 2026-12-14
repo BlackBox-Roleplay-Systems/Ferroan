@@ -117,8 +117,9 @@ long" step carries, and the capture answers it 500 with no body.
 
 `scalars.json` is `ProfilesOracle.dll scalars` at the same revision: the two
 texts a Real goes out as, the answer to a UUID text, what the pin's own JSON
-reader makes of an `id`, and what `OSD.AsString` answers for each OSD type a
-body can carry. Every value is a
+reader makes of an `id`, what `OSD.AsString` answers for each OSD type a body can
+carry, and what its reader and writer make of the request bodies a body can
+arrive in. Every value is a
 literal in `ScalarCases.cs`, so the file is that mode's stdout byte for byte and
 carries no clock, no database and no server. `reals` is
 
@@ -154,6 +155,7 @@ handler copies `val.AsString()` whatever the value turned out to be:
 | `body` | the whole request body, which is what the test posts |
 | `id_type` | the OSD type the reader boxed the `id` as |
 | `as_string` | `OSD.AsString` of that value, which is what `HandleJsonRpcRequests` copies into the reply's `id` |
+| `id_json` | `{ok, value}` of `SerializeJsonString` of a one-member map holding `OSD.FromString(as_string)`, which is the reply's opening for that `id` — the text the wire carries, not the characters above, so an infinity is an escape and not U+221E |
 | `error` / `message` | where the reader threw, in place of the three above |
 | `json_exception` | whether the throw is a `LitJson.JsonException`, the one type the catch clause names |
 
@@ -185,6 +187,65 @@ Rust's word for it, and `wire/value.rs`'s `as_string` models that call while
 The empty-string row is the other one: its `json` is the two quote characters,
 which is what `SerializeJsonString` writes for a bare empty string, the drop
 being a rule about map members and not about a value written on its own.
+
+`string_bodies` is 31 request bodies whose `v` member carries one escape form,
+each recorded three ways because one is not enough:
+
+| field | meaning |
+| --- | --- |
+| `label` | the form, as it is named in `ScalarCases.cs` |
+| `body` | the whole request body, which is what the test parses |
+| `type` | the `OSDType` the reader boxed `v` as, always `String` |
+| `units` | the UTF-16 code units the .NET string holds, which is what it can hold that a Rust `char` cannot |
+| `utf8_hex` | the bytes .NET puts on the wire for it, in upper-case hex |
+| `serialized_hex` | the bytes of `SerializeJsonString` of the whole map, hex so that a lone surrogate cannot break the record's own encoding |
+
+The array measures the reader's escapes and the writer's, and the two rules are
+not the same one. The reader turns a high escape and the low one after it into the
+one astral character, and answers U+FFFD for a broken half — which is what .NET's
+own UTF-8 encoding writes for it, so those rows matched before the rejoin existed.
+The writer escapes **every** character outside `0x20..=0x7E` as a `u` escape with
+upper-case digits; `/` and the raw run from space to tilde are the exceptions,
+measured at both ends, and an astral character goes back out as the two escapes
+its units are.
+
+One form is recorded and not matched: a lone surrogate. The pin's string keeps the
+unit and writes it back unchanged, while a Rust `String` holds no surrogate, so
+the port reads U+FFFD and writes that. The four rows whose units hold a broken
+half are asserted to *differ* rather than to match.
+
+`malformed_bodies` is 17 bodies the handler answers for, each recorded as the
+throw it raises:
+
+| field | meaning |
+| --- | --- |
+| `label` | the body, as it is named in `ScalarCases.cs` |
+| `body` | the whole request body |
+| `serialized_hex` | where the body reads, the bytes of `SerializeJsonString` of the map it produced |
+| `error` / `message` | where it threw: the exception's full name and its message, which is what the reply's `error.message` carries |
+| `json_exception` | whether the throw is a `LitJson.JsonException`, the one type the catch clause names |
+
+Two bodies read and one throws a cast that escapes the catch clause; the other
+fourteen are caught. Ten of those fourteen carry a message the port does not send,
+and the rule separating LitJson's three texts is not derivable from them —
+[docs/found/Q34d.md](../../docs/found/Q34d.md) records the table and why.
+
+`decoder_bodies` is nine bodies in the four byte orders a request can arrive in,
+each recorded as the bytes the pin read and what it made of them:
+
+| field | meaning |
+| --- | --- |
+| `label` | the body, as it is named in `ScalarCases.cs` |
+| `codec` | the encoding it was written with: 0 UTF-16LE, 1 UTF-16BE, 2 UTF-32LE, 3 UTF-8 with a mark, 4 UTF-8 without |
+| `body_hex` | the bytes the pin read, mark included, so a test drives that body rather than one it re-encodes |
+| `units` / `utf8_hex` / `serialized_hex` | where it reads, as for `string_bodies` |
+
+All nine read. The pinned reader honours every byte order mark, so the port's
+decoder switching on the mark is the pin's rule and not a tolerance it added, and
+the four rows carrying U+1F600 decide the reader's surrogate rejoin: a UTF-16
+body holds that character as two units and the pin rejoins them. The first run of
+this array measured nothing and said the opposite, because `Encoding.GetBytes`
+does not write the preamble and every "with BOM" row went out unmarked.
 
 `as_string` and `json` are **not** the same text for the same value. Over the
 thirty-two values the record shows the exponent letter's case (`1e-05` against
