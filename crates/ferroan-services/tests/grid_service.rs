@@ -462,6 +462,58 @@ async fn a_grid_body_past_the_query_limit_is_refused() {
     );
 }
 
+/// The `SuppressConsoleCommands` gate's true arm: the opener builds the
+/// service with empty extra features — the pin skips `SetExtraServiceURLs`
+/// inside the same guard that skips the six registrations (`GridService.cs`
+/// 137–138 over the block at 92–135, the one key the two share) — and the
+/// settings carry the key to the console registration gate in the robust
+/// process. No fixture sets the key, so the recorded replays only ever see
+/// the false arm. The config carries the one section the builder needs
+/// (`[LoginService]` present, or `extra_features` answers nothing and the
+/// gate would be invisible), and the unsuppressed open beside it answers the
+/// pairs the skipped call would have written, so the two arms differ only in
+/// the key. An unparsable value refuses the open the way the pin's
+/// `GetBoolean` throws on the one it cannot answer.
+#[tokio::test]
+async fn the_suppressed_console_key_empties_the_extra_features() {
+    let mut suppressed = null_config(false);
+    suppressed.set("LoginService", "SearchURL", "http://search.example.com/");
+    suppressed.set("GridService", "SuppressConsoleCommands", "true");
+    let http = GridHttp::open(&suppressed).await.unwrap();
+    assert!(
+        http.service().settings().suppress_console_commands,
+        "the key reaches the settings the registration gate reads"
+    );
+    assert!(
+        http.service().get_extra_features().is_empty(),
+        "the suppressed open answers no extra features"
+    );
+
+    // The same config without the key: the builder runs and answers the pairs
+    // the pin's `SetExtraServiceURLs` writes — SearchURL's, then ExportSupported
+    // with the pin's own default (203, the one unconditional key).
+    suppressed.set("GridService", "SuppressConsoleCommands", "false");
+    let open = GridHttp::open(&suppressed).await.unwrap();
+    assert_eq!(
+        open.service().get_extra_features(),
+        &[
+            (
+                "search-server-url".to_owned(),
+                "http://search.example.com/".to_owned()
+            ),
+            ("ExportSupported".to_owned(), "true".to_owned()),
+        ][..],
+        "the unsuppressed open answers the pairs the skipped call writes"
+    );
+
+    let mut invalid = null_config(false);
+    invalid.set("GridService", "SuppressConsoleCommands", "maybe");
+    assert!(
+        GridHttp::open(&invalid).await.is_err(),
+        "an invalid boolean refuses the open, as the pin's GetBoolean throws"
+    );
+}
+
 /// `grid.name-bytes` and `grid.search-max`, the two bounds the name lookups
 /// carry that the pin does not. The pin answers both — `MAX=1025` recorded a
 /// row in the first run of `service-generate` — so neither has a step in the
