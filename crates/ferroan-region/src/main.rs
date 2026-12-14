@@ -524,18 +524,26 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
     let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
+    // WorldMapModule.OnRegisterCaps (272) registers MapLayer on every agent's
+    // cap set. Its reply is the one layer GetOSDMapLayerResponse (301-311)
+    // names, so the service holds no state and no scene; its name is disjoint
+    // from every name below, so it is tried first.
+    let map_layer = ferroan_region::world_map::map_layer_service();
     let caps = CapsRegistry::with_grants(
         &config.server_uri,
         config.cap_grants.clone(),
         Some(ferroan_region::viewer_bakes::compose(
+            map_layer,
             ferroan_region::viewer_bakes::compose(
                 ferroan_region::viewer_bakes::compose(
-                    parcel_caps.service(),
-                    region_info_caps.service(),
+                    ferroan_region::viewer_bakes::compose(
+                        parcel_caps.service(),
+                        region_info_caps.service(),
+                    ),
+                    inventory_caps,
                 ),
-                inventory_caps,
+                media.service(),
             ),
-            media.service(),
         )),
     )?;
     fetch.bind_uploader_routes(caps.uploader_routes());
@@ -964,6 +972,31 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // (177–190) publishes `currency-base-uri`. Both are the one call, which a
     // test drives (Q709).
     app = ferroan_region::currency::attach(app, &config, &simulation);
+    // `WorldMapModule.AddHandlers` registers one handler on the default server
+    // (231–235): `regionImage` plus this region's id with its
+    // dashes removed, answered by `OnHTTPGetMapImage` (1152–1237) from the
+    // stored map tile. The tile id is the settings row's `map_tile_ID` column,
+    // which is `RegionSettings.TerrainImageID`
+    // (`PGSQLSimulationData.cs` 1129 and 1682). It is read once here because
+    // the frame publishes no live `RegionSettings`: a row P5.58 (Q674) writes,
+    // or an estate refresh replaces, after startup is not seen until the next
+    // start. [docs/found/Q646.md](../../docs/found/Q646.md) records that and
+    // the two `IndexPHPHandler` arms this does not carry.
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .ok();
+    let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+    let region_image = Arc::new(ferroan_region::world_map::RegionImage::new(
+        config.id,
+        region_settings
+            .as_deref()
+            .map(|settings| settings.map_tile_id)
+            .unwrap_or(Uuid::nil()),
+        assets,
+    ));
+    app = app.merge(region_image.routes());
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }
