@@ -1271,6 +1271,80 @@ mod tests {
         );
     }
 
+    /// Q364: the say entry on a non-zero channel — the row's "any other
+    /// channel reaches listens" for `llSay`. A say on channel 5 builds no
+    /// viewer packet (the channel-0-and-debug rule) and reaches the listener
+    /// registered on that channel; the same entry on channel 0 builds the
+    /// packet the seated viewer receives. The client tests beside this drive
+    /// `deliver_object_chat` with a hand-built line; this drives the entry a
+    /// script's say actually crosses, so reverting it to the channel-0-only
+    /// say path before it — the shape that built nothing for another channel —
+    /// reddens the listener side here.
+    #[tokio::test]
+    async fn a_non_zero_channel_say_reaches_its_listener_and_no_viewer() {
+        let source = Uuid::from_u128(0x1111);
+        let owner = Uuid::from_u128(0x2222);
+        let prim_at = [12.5, 40.0, 23.0];
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = source;
+        root.name = "Prim".to_owned();
+        root.owner_id = owner;
+        root.group_position = prim_at;
+        let frame = ferroan_scene::TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+        )
+        .unwrap();
+
+        // A viewer and a listener prim both 5 m from the prim: inside the
+        // 20 m say range, so only the channel gate can silence either.
+        let viewer = Uuid::from_u128(0x3333);
+        let listener_prim = Uuid::from_u128(0x7771);
+        let at = [12.5, 45.0, 23.0];
+        let here = places(&[(source, prim_at), (viewer, at), (listener_prim, at)]);
+        let hub = RegionChat::new();
+        let mut viewer_seat = hub.seat(viewer, "Viewer".to_owned());
+        let audience = hub.audience();
+        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
+            max_listens_per_script: 64,
+            ..Default::default()
+        });
+        let item = Uuid::from_u128(0x8801);
+        assert!(router.add(item, listener_prim, 5, "", Uuid::nil(), "") > 0);
+
+        // Channel 5: no packet, and the listener registered on it hears.
+        let packet =
+            deliver_script_say(&frame, &audience, &here, &mut router, source, 5, "s").unwrap();
+        assert!(
+            packet.is_none(),
+            "a non-zero, non-debug channel builds no viewer packet"
+        );
+        assert!(chat_of(&take(&mut viewer_seat.rx)).is_empty());
+        let event = router
+            .take(item)
+            .expect("the listener on channel 5 queued nothing");
+        assert_eq!(event.item, item);
+        assert_eq!(event.channel, 5);
+        assert_eq!(event.name, "Prim");
+        assert_eq!(event.key, source.to_string());
+        assert_eq!(event.message, "s");
+
+        // Channel 0 through the same entry: the packet the viewer receives,
+        // at the say's own type (`ChatTypeEnum.cs` 30-42: Say 1).
+        let packet = deliver_script_say(&frame, &audience, &here, &mut router, source, 0, "z")
+            .unwrap()
+            .expect("channel 0 builds a viewer packet");
+        assert_eq!(packet.chat_data.chat_type, 1);
+        assert_eq!(packet.chat_data.source_id, source);
+        assert_eq!(packet.chat_data.owner_id, owner);
+        assert_eq!(chat_of(&take(&mut viewer_seat.rx)).len(), 1);
+    }
+
     /// The shipped settings refuse the 65th registration: 64 listens per
     /// script as `RegionServerDefaults.ini` 2184 sets, and the 65th returns
     /// -1 with the readout, as the recording's fill scripts met it.
