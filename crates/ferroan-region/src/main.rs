@@ -1258,20 +1258,17 @@ fn default_parcel_identity(
     frame: &TerrainFrame,
     config: &RegionConfig,
 ) -> ferroan_scene::DefaultParcel {
-    if let Some(map) = frame.parcels() {
-        let parcel = map
-            .parcels()
-            .iter()
-            .find(|parcel| parcel.local_id == 1)
-            .or_else(|| map.parcels().first());
-        if let Some(parcel) = parcel {
-            return ferroan_scene::DefaultParcel {
-                id: parcel.id,
-                owner: parcel.owner,
-                claim_date: parcel.claim_date,
-                local_id: parcel.local_id,
-            };
-        }
+    if let Some(map) = frame.parcels()
+        // Q648: the same rule the frame's store-write gate reads, so the
+        // initial write and an edit's upsert name one parcel.
+        && let Some(parcel) = map.default_parcel()
+    {
+        return ferroan_scene::DefaultParcel {
+            id: parcel.id,
+            owner: parcel.owner,
+            claim_date: parcel.claim_date,
+            local_id: parcel.local_id,
+        };
     }
     ferroan_scene::DefaultParcel {
         id: Uuid::nil(),
@@ -1349,6 +1346,7 @@ async fn send_backup(
     live.tx
         .send(ferroan_scene::QueuedBackup {
             batch,
+            land: None,
             done: Some(done_tx),
             finish,
         })
@@ -3660,6 +3658,149 @@ mod tests {
             assert_ne!(part.pseudo_crc, Some(7401));
             assert_ne!(part.pseudo_crc, Some(7402));
         }
+    }
+
+    /// Q648 direction A, end to end through the real path: a viewer's edits
+    /// of the default parcel go through the frame's doors, the frame queues
+    /// the store write the pin's `UpdateLandObject` event chain reaches (D39:
+    /// the default parcel only; the frame never runs SQL, D6/Q74), the writer
+    /// task runs it, and the file the region reopens holds the edits. The
+    /// store is the same seeded fixture the C# evidence leg drives.
+    #[tokio::test]
+    async fn a_viewer_edit_of_the_default_parcel_is_stored_by_the_writer() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-land-edit");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000074").unwrap();
+        let owner = Uuid::parse_str("00000000-0000-0000-0000-000000000210").unwrap();
+
+        // The startup load: this store's parcels, then the frame.
+        let parcels = ferroan_scene::parcels::open_stored_parcels(
+            Some(&connection),
+            ferroan_scene::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            owner,
+        )
+        .await
+        .unwrap();
+        let current = parcels.by_local_id(1).cloned().unwrap();
+        assert_eq!(current.name, "Your Parcel", "the seeded default parcel");
+        let frame = Arc::new(TerrainFrame::start_region(None, Some(parcels)).unwrap());
+        let inbox = frame.take_backup_inbox().expect("backup inbox");
+        // The writer's identity is the parcel the frame's gate reads, which is
+        // the same rule `default_parcel_identity` applies at startup.
+        let mut backup = Some(LiveBackup {
+            tx: frame.backup_sender(),
+            task: ferroan_region::objects::spawn_backup_writer(
+                inbox,
+                ferroan_region::config::ObjectStore {
+                    connection: connection.clone(),
+                    kind: ferroan_scene::ObjectStoreKind::Sqlite,
+                },
+                region,
+                ferroan_scene::DefaultParcel {
+                    id: current.id,
+                    owner: current.owner,
+                    claim_date: current.claim_date,
+                    local_id: current.local_id,
+                },
+            ),
+        });
+
+        // The two doors the row closes on: the UDP property edit and the
+        // clean-time edit, both from the parcel's owner.
+        let mut args = ferroan_scene::parcels::edit::LandUpdateArgs {
+            name: current.name.clone(),
+            desc: current.description.clone(),
+            parcel_flags: current.flags,
+            sale_price: current.sale_price,
+            auth_buyer: current.auth_buyer,
+            group: current.group,
+            category: current.category as u8,
+            user_location: current.location,
+            user_look_at: current.look_at,
+            landing_type: current.landing_type,
+            music_url: current.music_url.clone(),
+            media_url: current.media_url.clone(),
+            media_id: current.media_id,
+            media_auto_scale: current.media_auto_scale,
+            pass_price: current.pass_price,
+            pass_hours: current.pass_hours,
+            snapshot: current.snapshot,
+            without_media_details: true,
+            ..Default::default()
+        };
+        args.name = "Stored by the writer".into();
+        frame
+            .parcel_properties_update(owner, 1, args)
+            .unwrap();
+        frame.parcel_clean_time(owner, 1, 4242).unwrap();
+
+        // The arrival overlay reads the live map after the inbound drain: the
+        // synchronous point that both edits applied.
+        let members = std::collections::BTreeSet::new();
+        let _overlay = frame
+            .arrival_overlay(owner, [128.0, 128.0, 25.0], false, &members)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        // A message behind the edits: the writer's queue is FIFO, so its
+        // answer proves both land writes ran before it.
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        backup
+            .as_ref()
+            .unwrap()
+            .tx
+            .try_send(ferroan_scene::QueuedBackup {
+                batch: ferroan_scene::BackupBatch::default(),
+                land: None,
+                done: Some(done_tx),
+                finish: false,
+            })
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), done_rx)
+            .await
+            .expect("the writer answered")
+            .unwrap()
+            .unwrap();
+
+        // Shutdown: the finish message goes out behind the writes and the
+        // writer exits on it.
+        let live = backup.take().unwrap();
+        send_backup(&live, ferroan_scene::BackupBatch::default(), true)
+            .await
+            .unwrap();
+        drop(live.tx);
+        live.task.await.unwrap();
+        drop(frame);
+
+        // The file the region reopens holds both edits and the row's own
+        // bitmap.
+        let map = ferroan_scene::parcels::open_stored_parcels_at(
+            Some(&connection),
+            ferroan_scene::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            owner,
+            1_700_000_000,
+        )
+        .await
+        .unwrap();
+        let stored = map.default_parcel().cloned().unwrap();
+        assert_eq!(stored.name, "Stored by the writer");
+        assert_eq!(stored.other_clean_time, 4242);
+        assert_eq!(stored.flags, current.flags, "the echoed flags are stored");
+        assert_eq!(
+            map.stored_bitmap(1).map(<[u8]>::to_vec),
+            Some(vec![0xff_u8; 512]),
+            "the row's own bitmap comes back"
+        );
     }
 
     #[tokio::test]

@@ -414,6 +414,7 @@ async fn queue_store_deletes(
             save: Vec::new(),
             delete: uuids,
         },
+        land: None,
         done: None,
         finish: false,
     };
@@ -1564,6 +1565,7 @@ mod tests {
                     save: groups.clone(),
                     delete: Vec::new(),
                 },
+                land: None,
                 done: Some(tx),
                 finish: false,
             })
@@ -1907,6 +1909,7 @@ mod tests {
             .backup_sender()
             .send(QueuedBackup {
                 batch,
+                land: None,
                 done: Some(tx),
                 finish: false,
             })

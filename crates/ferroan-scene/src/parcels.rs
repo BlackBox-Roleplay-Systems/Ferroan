@@ -258,6 +258,16 @@ pub struct ParcelMap {
     /// map is under construction and holds the grid alone.
     cells: Arc<[u32]>,
     parcels: Vec<Parcel>,
+    /// The `Bitmap` column bytes each loaded parcel arrived with, index-aligned
+    /// with [`Self::parcels`]. The pin's `StoreLandObject` writes `land.Bitmap`
+    /// back whatever an edit changed (`SQLiteSimulationData.cs` 2453), and an
+    /// edit never moves a parcel, so a store write returns the bytes the load
+    /// read rather than rebuilding them from the cell grid — the grid's legacy
+    /// 512-byte stride and the load's clip are not invertible past a 256 m
+    /// region. A generated parcel (`fill_unclaimed`) has no row and no entry;
+    /// [`Self::stored_bitmap`] answers `None` for it and for any map a test
+    /// builder pushed parcels onto directly.
+    bitmaps: Vec<Option<Arc<[u8]>>>,
     /// Shared so a later estate read updates every holder of this map.
     ban: Arc<Mutex<EstateBan>>,
     /// Empty element for this region plus 8192 bytes. Fixed with the map size.
@@ -353,9 +363,39 @@ impl ParcelMap {
             width,
             cells: Arc::from(vec![0; count]),
             parcels: Vec::new(),
+            bitmaps: Vec::new(),
             ban: Arc::new(Mutex::new(EstateBan::fresh(Uuid::nil()))),
             text_limit: properties::empty_text_limit(width, cells_y),
         })
+    }
+
+    /// The region's default parcel: local id 1 when the map holds it, and the
+    /// first parcel otherwise. This is the rule `default_parcel_identity` reads
+    /// at startup and D39's ordinary-path write covers — the default
+    /// whole-region parcel — so the frame's store-write gate (Q648) and the
+    /// region's initial write name the same parcel.
+    pub fn default_parcel(&self) -> Option<&Parcel> {
+        self.parcels
+            .iter()
+            .find(|parcel| parcel.local_id == 1)
+            .or_else(|| self.parcels.first())
+    }
+
+    /// [`Self::default_parcel`]'s local id.
+    pub fn default_local_id(&self) -> Option<i32> {
+        self.default_parcel().map(|parcel| parcel.local_id)
+    }
+
+    /// The `Bitmap` column bytes this parcel's land row arrived with (Q648),
+    /// or `None` for a generated parcel. A store write returns these bytes the
+    /// way the pin's `fillLandRow` returns `land.Bitmap`; the writer falls back
+    /// to the 256 m whole-region bitmap when there are none.
+    pub fn stored_bitmap(&self, local_id: i32) -> Option<&[u8]> {
+        let index = self
+            .parcels
+            .iter()
+            .position(|parcel| parcel.local_id == local_id)?;
+        self.bitmaps.get(index)?.as_deref()
     }
 
     #[cfg(test)]
@@ -496,6 +536,7 @@ impl ParcelMap {
         Some(Self {
             width: self.width,
             cells: Arc::clone(&self.cells),
+            bitmaps: self.bitmaps.clone(),
             parcels,
             ban: Arc::clone(&self.ban),
             text_limit: self.text_limit,
@@ -540,6 +581,9 @@ impl ParcelMap {
             cells[i] = data.local_id as u32;
             data.area += 16;
         }
+        // The row's bitmap bytes ride beside the parcel so a later store write
+        // returns them the way `fillLandRow` returns `land.Bitmap` (Q648).
+        self.bitmaps.push(Some(Arc::from(bitmap)));
         self.parcels.push(data);
     }
 
@@ -555,6 +599,9 @@ impl ParcelMap {
                 parcel.local_id = self.parcels.len() as i32 + 1;
                 parcel.area = (16 * unclaimed) as i32;
                 let id = parcel.local_id as u32;
+                // A generated parcel has no land row and no stored bitmap;
+                // the writer's fallback is the bytes Q74's initial write uses.
+                self.bitmaps.push(None);
                 self.parcels.push(parcel);
                 id
             };
