@@ -516,10 +516,10 @@ mod tests {
     }
 
     /// The gate warning is the pin's verbatim (the fixture records it from
-    /// `RegionLoaded` 119), and each registration's recorded words, help
-    /// strings and shared flag sit inside the help constant the region
-    /// registers that command with, XML-escaped as the console tree carries
-    /// them.
+    /// `RegionLoaded` 119), and each registration's recorded words, shared
+    /// flag and all three help strings — short, long and descriptive — equal
+    /// the elements the help constant the region registers that command with
+    /// carries, XML-escaped as the console tree carries them.
     #[test]
     fn the_warning_and_the_registrations_are_the_pins_verbatim() {
         let table = include_str!("../../../fixtures/attachments/config.txt");
@@ -563,13 +563,15 @@ mod tests {
                 )),
                 "{words}: the shared flag"
             );
-            for (key, next) in [
-                ("shorthelp=", " longhelp="),
-                ("longhelp=", " descriptivehelp="),
+            for (key, tag, next) in [
+                ("shorthelp=", "HelpText", " longhelp="),
+                ("longhelp=", "LongHelp", " descriptivehelp="),
+                ("descriptivehelp=", "Description", ""),
             ] {
                 let value = unescape_xml(&field(line, &format!(" {key}"), next));
-                assert!(
-                    help.contains(&value),
+                assert_eq!(
+                    element(help, tag),
+                    value,
                     "{words}: the {key} text is not the pin's"
                 );
             }
@@ -587,6 +589,21 @@ mod tests {
                 .map_or(rest, |(value, _)| value)
                 .to_owned()
         }
+    }
+
+    /// The text one XML element carries: between its open and close tags,
+    /// each of which every help constant holds exactly once.
+    fn element(help: &str, tag: &str) -> String {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        let rest = help
+            .split_once(&open)
+            .unwrap_or_else(|| panic!("the help lost {open}"))
+            .1;
+        rest.split_once(&close)
+            .unwrap_or_else(|| panic!("the help lost {close}"))
+            .0
+            .to_owned()
     }
 
     /// The fixture's escapes reversed — `\n`, `\r`, `\t` and `\\` — and the
