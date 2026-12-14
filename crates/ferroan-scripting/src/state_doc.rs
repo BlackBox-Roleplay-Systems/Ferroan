@@ -747,23 +747,24 @@ fn decode_base64(wrapper: &Element) -> Result<Vec<u8>, Failure> {
 
 /// `<scrpTime>`: the pin's guarded `Double.TryParse`
 /// (`XMRInstCtor.cs` 657-662) — absent or malformed is ignored, not an error.
+/// The overload is the default-style one (`NumberStyles.Float |
+/// NumberStyles.AllowThousands`), so the text goes through the same
+/// thousands-aware rule as the parameter path's [`parse_float_kind`].
 fn scrp_time(wrapper: &Element) -> Option<f64> {
     wrapper
         .child("scrpTime")
-        .and_then(|element| ferroan_llsd::parse_double(element.text().trim()))
+        .and_then(|element| parse_float_kind(&element.text(), "scrpTime").ok())
 }
 
 /// `<mEvtDly>`: the pin's `Double.Parse`
-/// (`XMRInstCtor.cs` 664-666) — present and malformed fails the load.
+/// (`XMRInstCtor.cs` 664-666) — present and malformed fails the load. Like
+/// [`scrp_time`], the default-style overload reads group separators, so the
+/// text goes through [`parse_float_kind`] too.
 fn min_event_delay(wrapper: &Element) -> Result<Option<f64>, Failure> {
     let Some(element) = wrapper.child("mEvtDly") else {
         return Ok(None);
     };
-    let text = element.text();
-    let text = text.trim();
-    ferroan_llsd::parse_double(text)
-        .map(Some)
-        .ok_or_else(|| Failure::Object("mEvtDly is not a number".to_string()))
+    parse_float_kind(&element.text(), "mEvtDly").map(Some)
 }
 
 /// `<Permissions>`: required, and both attributes parse or the load fails. The
@@ -1748,6 +1749,31 @@ mod tests {
         // ...and its Double.Parse fails the load on a malformed mEvtDly.
         let text = document(&blob, &format!("{REQUIRED_HEAD}<mEvtDly>xyz</mEvtDly>"));
         assert!(matches!(parse(text.as_bytes()), Err(Failure::Object(_))));
+    }
+
+    #[test]
+    fn parses_grouped_timer_and_delay_texts() {
+        let blob = minimal_blob();
+        // The pin reads both texts with the default-style overloads, which
+        // accept `NumberStyles.AllowThousands`: `1,234.5` is 1234.5 there.
+        let text = document(
+            &blob,
+            &format!("{REQUIRED_HEAD}<scrpTime>1,234.5</scrpTime><mEvtDly>1,234.5</mEvtDly>"),
+        );
+        let parsed = parse(text.as_bytes()).unwrap();
+        assert_eq!(parsed.scrp_time, Some(1234.5));
+        assert_eq!(parsed.min_event_delay, Some(1234.5));
+
+        // The measured rule's leading comma still fails: the load fails on the
+        // mEvtDly, and the guarded scrpTime stays `None`.
+        let text = document(&blob, &format!("{REQUIRED_HEAD}<mEvtDly>,234.5</mEvtDly>"));
+        assert!(matches!(parse(text.as_bytes()), Err(Failure::Object(_))));
+        let text = document(
+            &blob,
+            &format!("{REQUIRED_HEAD}<scrpTime>,234.5</scrpTime>"),
+        );
+        let parsed = parse(text.as_bytes()).unwrap();
+        assert_eq!(parsed.scrp_time, None);
     }
 
     #[test]

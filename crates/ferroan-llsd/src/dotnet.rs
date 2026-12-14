@@ -51,9 +51,12 @@ fn is_number_white(c: char) -> bool {
 /// infinity symbol is `∞`, so the word `Infinity` is not a number.
 ///
 /// Public since Q279: the YEngine snapshot wrapper's vector, rotation and
-/// delay texts are parsed with the same call the pin's `LSL_Types` string
-/// constructors and `Double.TryParse` use, and the rule is checked against
-/// .NET 10 here rather than copied a second time.
+/// `LSLFloat` texts are parsed with the same call the pin's `LSL_Types`
+/// string constructors and their explicit-style `Double.TryParse` calls use.
+/// The wrapper's `<scrpTime>` and `<mEvtDly>` texts take the default-style
+/// overload (`NumberStyles.Float | NumberStyles.AllowThousands`) instead,
+/// which is this rule behind the separator stripping in `ferroan-scripting`.
+/// The rule is checked against .NET 10 here rather than copied a second time.
 pub fn parse_double(text: &str) -> Option<f64> {
     let s = text.trim_matches(is_number_white);
     if is_float_syntax(s) {
