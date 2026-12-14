@@ -734,11 +734,33 @@ mod tests {
         std::future::ready(None)
     }
 
+    /// A scoped subscriber that discards everything, installed first by every
+    /// test that calls port code carrying a logging callsite.
+    ///
+    /// `tracing` caches each callsite's first `Interest` answer for the life
+    /// of the process. A first fire on a thread with no scoped default caches
+    /// `Interest::never()`: the `JustOne` rebuilder resolves through
+    /// `get_default`, which answers `Dispatch::none()` on such a thread, and
+    /// `NoSubscriber` answers `never()`. A `never()` callsite then skips
+    /// `Event::dispatch` entirely until some later `Dispatch::new` rebuilds
+    /// it, so the pin replay — which captures the same callsites under scoped
+    /// subscribers and asserts their lines — can lose an event to a parallel
+    /// unit test's unguarded fire; that race dropped the WindLight migration
+    /// line intermittently under load. A real subscriber here makes the
+    /// test's own fires register as `always()` instead.
+    fn sink_guard() -> tracing::dispatcher::DefaultGuard {
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(std::io::sink)
+            .finish();
+        tracing::dispatcher::set_default(&tracing::Dispatch::new(subscriber))
+    }
+
     /// The cap gate (76-92): an absent section, a value other than
     /// `localhost` and the absent key's empty string all leave the module
     /// disabled; only `localhost` enables it, and the comparison is ordinal.
     #[test]
     fn the_cap_gate_enables_only_on_localhost() {
+        let _sink = sink_guard();
         let mut module = EnvironmentModule::new(REGION, NAME);
         module.initialise(None);
         assert!(!module.enabled(), "no section: Initialise returns");
@@ -759,6 +781,7 @@ mod tests {
     /// row, no clock reset — and the stored row stays in the store.
     #[tokio::test]
     async fn a_disabled_module_loads_nothing() {
+        let _sink = sink_guard();
         let store = CopiedStore::new("regionstore/objects.db");
         let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
             .await
@@ -785,6 +808,7 @@ mod tests {
     /// (199-203) and the clock resets (205).
     #[tokio::test]
     async fn region_loaded_resolves_a_fresh_default_and_an_absent_row() {
+        let _sink = sink_guard();
         let mut module = module();
         module.set_framets(999.0);
         module.region_loaded(None, no_asset).await.unwrap();
@@ -806,6 +830,7 @@ mod tests {
     /// nothing back.
     #[tokio::test]
     async fn region_loaded_applies_a_stored_map_cell() {
+        let _sink = sink_guard();
         let cell = r#"{"day_length":333,"day_offset":444,"flags":7,"env_version":9,"track_altitudes":[3000.0,1000.0,2000.0]}"#;
         let store = CopiedStore::new("regionstore/objects.db");
         let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
@@ -838,6 +863,7 @@ mod tests {
     /// `WLWater` water frame and track, and the `WLDaycycle` name.
     #[tokio::test]
     async fn region_loaded_migrates_a_windlight_array_and_rewrites_the_cell() {
+        let _sink = sink_guard();
         let array = r#"[{},[[0.0,"sky0"]],{"sky0":{"sun_angle":1.0}},{"waterFogDensity":2.0}]"#;
         let store = CopiedStore::new("regionstore/objects.db");
         let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
@@ -899,6 +925,7 @@ mod tests {
     /// stays null at -1, and the default still resolves.
     #[tokio::test]
     async fn region_loaded_leaves_a_bad_cell_null_at_minus_one() {
+        let _sink = sink_guard();
         let store = CopiedStore::new("regionstore/objects.db");
         let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
             .await
@@ -923,6 +950,7 @@ mod tests {
     /// A second load with the default resolved asks nothing (151's gate).
     #[tokio::test]
     async fn the_default_asset_day_cycle_replaces_the_fresh_cycle() {
+        let _sink = sink_guard();
         let asset = r#"{"type":"daycycle","name":"AssetCycle","frames":{},"tracks":[]}"#;
         let requested = Arc::new(Mutex::new(None));
         let record = Arc::clone(&requested);
@@ -978,6 +1006,7 @@ mod tests {
     /// the null-asset branch (154).
     #[tokio::test]
     async fn the_default_asset_branches_answer_the_fresh_default() {
+        let _sink = sink_guard();
         for (name, data) in [
             ("water-map", r#"{"type":"water","name":"W"}"#.to_string()),
             ("no-type", r#"{"name":"W"}"#.to_string()),
@@ -1051,6 +1080,7 @@ mod tests {
     /// store increments again.
     #[tokio::test]
     async fn store_on_region_increments_the_counter_and_writes_the_notation_cell() {
+        let _sink = sink_guard();
         let store = CopiedStore::new("regionstore/objects.db");
         let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
             .await
@@ -1091,6 +1121,7 @@ mod tests {
     /// once the removal succeeded.
     #[tokio::test]
     async fn store_on_region_removes_the_row_for_null() {
+        let _sink = sink_guard();
         let store = CopiedStore::new("regionstore/objects.db");
         let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
             .await
@@ -1123,6 +1154,7 @@ mod tests {
     /// breaks the delta those tests measure.
     #[tokio::test]
     async fn a_failed_store_keeps_the_counter_the_clock_and_the_old_row() {
+        let _sink = sink_guard();
         let store = CopiedStore::new("regionstore/objects.db");
         let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
             .await
@@ -1167,6 +1199,7 @@ mod tests {
     /// pin's unused one — and resets the version and the clock.
     #[tokio::test]
     async fn reset_environment_settings_removes_the_row_only_when_enabled() {
+        let _sink = sink_guard();
         let store = CopiedStore::new("regionstore/objects.db");
         let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
             .await
@@ -1210,6 +1243,7 @@ mod tests {
     /// none, and the stored row is 333/444.
     #[tokio::test]
     async fn the_lookup_reads_parcel_then_region_then_default() {
+        let _sink = sink_guard();
         let store = CopiedStore::new("regionstore/objects.db");
         let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
             .await
@@ -1284,6 +1318,7 @@ mod tests {
     /// floor, and the NaN a zero day length routes to the max.
     #[test]
     fn the_day_fraction_is_the_pins_formula_with_its_clamp() {
+        let _sink = sink_guard();
         let module = module();
         let environment = ViewerEnvironment::new();
         // (3600 + 57600) % 14400 / 14400 = 3600 / 14400.
@@ -1327,6 +1362,7 @@ mod tests {
     /// for the rotations — a fresh environment's empty cycle refuses.
     #[test]
     fn the_geometry_getters_answer_the_pins_out_defaults_on_refusal() {
+        let _sink = sink_guard();
         let module = module();
         let fresh = ViewerEnvironment::new();
         assert_eq!(module.get_sun_dir(&fresh, 1000.0, 3600.0), [0.0; 3]);
@@ -1348,6 +1384,7 @@ mod tests {
     /// the water track, slot 1 the sky track (`ViewerDaycycle.cs` 227-275).
     #[tokio::test]
     async fn the_region_and_position_forms_compose_the_lookup() {
+        let _sink = sink_guard();
         let rotation = [
             0.0,
             0.0,
@@ -1967,7 +2004,11 @@ mod pin_replay {
                 initialise["enabled"].as_bool().unwrap(),
                 "{name}"
             );
-            assert_logs(&initialise_logs, &initialise["logs"], "{name}: initialise");
+            assert_logs(
+                &initialise_logs,
+                &initialise["logs"],
+                &format!("{name}: initialise"),
+            );
 
             // RegionLoaded.
             let requested_load = Arc::clone(&requested);
@@ -2018,7 +2059,7 @@ mod pin_replay {
                     "{name}: 205 reset the clock; 206 is Q5.80e's"
                 );
             }
-            assert_logs(&load_logs, &load["logs"], "{name}: region_loaded");
+            assert_logs(&load_logs, &load["logs"], &format!("{name}: region_loaded"));
 
             // The calls: the pin's slice against the port's row state.
             let pin_calls = strings(&load["service_calls"]);
@@ -2067,6 +2108,13 @@ mod pin_replay {
             // The static's sharing: the second load asks nothing, as the
             // port's resolved default also asks nothing.
             if spec["second_load"].as_bool().unwrap_or(false) {
+                // The clock goes back to its preset for this phase, as the
+                // oracle does, so the recorded boolean measures the second
+                // load's 205 on its own and the port answers the same way.
+                if preset {
+                    module.set_framets(PRESET_FRAMETS);
+                }
+                let framets_before = module.framets();
                 let requested_second = Arc::clone(&requested);
                 let (second, second_logs) =
                     capture_async(module.region_loaded(
@@ -2081,6 +2129,19 @@ mod pin_replay {
                     second["framets_end_equals_start"], load["framets_end_equals_start"],
                     "{name}: the second load resets the clock the same way"
                 );
+                if second["framets_end_equals_start"].as_bool().unwrap() {
+                    assert_eq!(
+                        module.framets(),
+                        framets_before,
+                        "{name}: the second load kept the clock"
+                    );
+                } else {
+                    assert_eq!(
+                        module.framets(),
+                        0.0,
+                        "{name}: the second load's 205 reset the clock"
+                    );
+                }
                 assert_eq!(
                     strings(&second["service_calls"]),
                     vec![format!("Load {region_text}")],
@@ -2095,7 +2156,11 @@ mod pin_replay {
                     1,
                     "{name}: the port's resolved default is not re-fetched either"
                 );
-                assert_logs(&second_logs, &second["logs"], "{name}: second_load");
+                assert_logs(
+                    &second_logs,
+                    &second["logs"],
+                    &format!("{name}: second_load"),
+                );
             }
 
             // The ops.
@@ -2140,6 +2205,13 @@ mod pin_replay {
                         "{op_name}: the catch logged the failure, got {messages:?}"
                     );
                     continue;
+                }
+                // The clock goes back to its preset before the op runs, as
+                // the oracle does, so framets_before is the preset and
+                // either recorded answer pins the port: kept means the
+                // port's 241 did not run, 0.0 means it did.
+                if preset {
+                    module.set_framets(PRESET_FRAMETS);
                 }
                 let framets_before = module.framets();
                 let op_logs = match kind {
@@ -2417,10 +2489,13 @@ mod pin_replay {
                                         }
                                     }
                                 }
-                                assert!(
-                                    found,
-                                    "{probe_name}: the recorded {recorded} is not the port's geometry at any fraction in [{first}, {second}]"
-                                );
+                                if !found {
+                                    panic!(
+                                        "{probe_name}: the recorded {recorded} is not the port's geometry at any fraction in [{first}, {second}]; the port answered {:?} at {first} and {:?} at {second}",
+                                        positions(first),
+                                        positions(second)
+                                    );
+                                }
                             }
                         }
                         "region-dayfrac" => {
@@ -2523,13 +2598,27 @@ mod pin_replay {
     /// component through `double`, and a whole component lands in the JSON as
     /// an integer while the port's value is a float — serde_json compares the
     /// two Number kinds as unequal, so the comparison goes through `as_f64`.
+    ///
+    /// The widened value then comes back down to `f32`, the domain the pin
+    /// computes in. The fixture's digits are the exact widening of the pin's
+    /// float, but serde_json 1.0.154's parser misses the correctly rounded
+    /// `f64` on some long widenings: measured on this fixture's
+    /// `-0.47797495126724243`, which it answers one `f64` ulp below the
+    /// widening — `bfde97243fffffff` against `bfde972440000000`, the bits
+    /// `str::parse` answers and the pin's `f32` widens to — and an exact `f64`
+    /// equality then fails a bit-exact answer. The cast back is exact for any
+    /// transcription within a few `f64` ulps of the widening, and an `f32`'s
+    /// rounding basin at these magnitudes (~3e-8) is orders of magnitude
+    /// wider than the miss, while a formula error moves a component by far
+    /// more than an `f32` ulp and still fails.
     fn vec_eq(recorded: &Value, got: &[f32]) -> bool {
         recorded.as_array().is_some_and(|row| {
             row.len() == got.len()
-                && row
-                    .iter()
-                    .zip(got)
-                    .all(|(value, component)| value.as_f64() == Some(f64::from(*component)))
+                && row.iter().zip(got).all(|(value, component)| {
+                    value
+                        .as_f64()
+                        .is_some_and(|widened| widened as f32 == *component)
+                })
         })
     }
 }

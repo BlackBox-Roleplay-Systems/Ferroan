@@ -37,6 +37,10 @@
 //   clock, so no fixture carries its raw value: each phase records whether
 //   the value it ended with equals the value it started with, which is the
 //   whole of what the reset observations (205, 241) and their skips prove.
+//   Every phase that observes the clock — the load, the second load, each
+//   op — first restores the preset, so the boolean is sound on its own: the
+//   reset to 0 makes the pair differ whatever 242's 2.5-second gate then
+//   does, and an untouched 1e12 is the only way to record true.
 //
 // m_DefaultEnv (60) is static in the pin, so every case resets it through
 // reflection before it runs; load-static-reuse records what the staticness
@@ -264,7 +268,7 @@ static class Program
                 new() { Kind = "store", DayLength = 111 },
                 new() { Kind = "reset", OtherRegion = true },
             ] },
-        new() { Name = "reset-disabled", CapValue = "someother", Ops =
+        new() { Name = "reset-disabled", CapValue = "someother", PresetFramets = true, Ops =
             [
                 new() { Kind = "reset" },
             ] },
@@ -435,6 +439,10 @@ static class Program
             assetMark = assetCalls.Count;
             serviceMark = serviceCalls.Count;
             thrown = null;
+            // The clock goes back to its preset for this phase, so the
+            // recorded boolean measures the second load's 205 on its own.
+            if (spec.PresetFramets)
+                SetFramets(module, PresetFramets);
             frametsStart = Framets(module);
             try
             {
@@ -455,6 +463,12 @@ static class Program
             assetMark = assetCalls.Count;
             serviceMark = serviceCalls.Count;
             thrown = null;
+            // The clock goes back to its preset before every op, so each
+            // op's boolean measures that op's 241 on its own: a start of
+            // 1e12 cannot equal an end of 0 or of the stopwatch, and 242's
+            // gate cannot move an untouched 1e12.
+            if (spec.PresetFramets)
+                SetFramets(module, PresetFramets);
             frametsStart = Framets(module);
             try
             {

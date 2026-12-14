@@ -41,10 +41,15 @@ ordinary day fraction) are checked by membership — the recorded value must equ
 the port's formula at some `f32` the port's own formula answers inside the
 window. `verify` excludes the two timestamps and the non-deterministic outputs
 from the comparison and keeps the window order. And `m_framets` is a stopwatch
-reading (`Util.GetTimeStamp()`), not reproducible across runs: every case presets
-it to 1e12 before `RegionLoaded` and the recording keeps only the
-`framets_end_equals_start` boolean, which the replay turns into the port's
-preset-or-zero rule (205 and 241 reset to 0, a failed store keeps the preset).
+reading (`Util.GetTimeStamp()`), not reproducible across runs: every case but
+the four the cap gate disables presets it to 1e12 (`preset_framets`), and the
+rig restores the preset before each phase that observes the clock — the load,
+the second load, each op — so the recording keeps only the
+`framets_end_equals_start` boolean and that boolean proves the phase's own
+reset: `false` is 205 or 241 having run, `true` is the reset having been
+skipped, whatever 242's gate then did. The replay presets the port the same
+way per phase and answers the same rule (205 and 241 reset to 0, a skipped
+reset keeps the preset).
 
 The 38 cases, in file order:
 
