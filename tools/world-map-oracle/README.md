@@ -1,6 +1,6 @@
 # World-map oracle
 
-`cargo xtask world-map generate` writes [fixtures/world-map](../../fixtures/world-map/README.md). `cargo xtask world-map verify` repeats the observations and checks both digests and the pin. The runner builds the pinned `OpenSim.Framework`, `OpenSim.Services.Interfaces`, `OpenSim.Region.Framework`, `OpenSim.Region.CoreModules`, `OpenSim.Region.ClientStack.LindenUDP`, `OpenSim.Server.Base`, `OpenSim.Capabilities`, `OpenSim.Framework.Servers.HttpServer` and `OpenSim.Tests.Common` from a clean scratch checkout at the revision in [REFERENCES.md](../../docs/REFERENCES.md). The reference checkout is not modified.
+`cargo xtask world-map generate` writes [fixtures/world-map](../../fixtures/world-map/README.md). `cargo xtask world-map verify` repeats the observations and checks all three digests and the pin. The runner builds the pinned `OpenSim.Framework`, `OpenSim.Services.Interfaces`, `OpenSim.Region.Framework`, `OpenSim.Region.CoreModules`, `OpenSim.Region.ClientStack.LindenUDP`, `OpenSim.Server.Base`, `OpenSim.Capabilities`, `OpenSim.Framework.Servers.HttpServer` and `OpenSim.Tests.Common` from a clean scratch checkout at the revision in [REFERENCES.md](../../docs/REFERENCES.md). The reference checkout is not modified.
 
 The pinned methods that run are listed here, and the grid range envelope's and the LLSD reply's shapes are rebuilt by hand around them:
 

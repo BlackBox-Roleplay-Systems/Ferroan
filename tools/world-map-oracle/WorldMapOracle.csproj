@@ -95,9 +95,13 @@
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework.Servers.HttpServer/OpenSim.Framework.Servers.HttpServer.csproj">
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
-    <!-- RequestMapBlocks takes an IClientAPI, and the queue cases need one.
-         The MapLayer cases need the pin's TestHttpRequest, which is that
-         project's double for an IHttpRequest. -->
+    <!-- RequestMapBlocks takes an IClientAPI, and the queue cases need one:
+         this project's TestClient is the pin's own double for it, and
+         RequireFerroanRef above checks that file exists. The MapLayer cases
+         do not use this project. Their request is the pin's own
+         OSHttpServer.HttpRequest, carried by the HttpServer reference above,
+         because the pin's TestHttpRequest is commented out at this revision
+         and does not compile into that assembly. -->
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj">
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>

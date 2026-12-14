@@ -33,8 +33,7 @@ use ferroan_llsd::from_xml;
 use ferroan_region::caps_policy;
 use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::world_map::{
-    INDEX_PHP_PATH, MAP_LAYER_CAP, RegionImage, map_layer_reply, map_layer_service,
-    region_image_method,
+    INDEX_PHP_PATH, MAP_LAYER_CAP, RegionImage, map_layer_service, region_image_method,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -189,20 +188,15 @@ async fn the_map_layer_cap_answers_a_post_with_the_pinned_layer() {
         .send()
         .await
         .expect("post");
-    assert_eq!(posted.status(), StatusCode::OK);
-    assert_eq!(
-        posted.headers()[CONTENT_TYPE],
-        "text/html;charset=UTF-8",
-        "the pin's writer sends the default content type beside the body"
-    );
+    let status = posted.status();
+    let content_type = posted.headers()[CONTENT_TYPE].to_owned();
     let body = posted.bytes().await.expect("body");
-    assert_eq!(
-        body.as_ref(),
-        map_layer_reply().as_slice(),
-        "the reply is not what this port builds"
-    );
 
-    // The recorded bytes, which is what the proof is.
+    // Every expected value below is read back from the recording. None is
+    // compared with what this port builds: `map_layer_reply` is what
+    // `map_layer_service` answers with, so an assertion against it could only
+    // fail if the transport mangled bytes, and the content type is read off the
+    // recording rather than typed here for the same reason.
     let recorded = fixture("layer.json");
     let verbs = recorded["map_layer"]["verbs"].as_array().expect("verbs");
     let verb = verbs
@@ -210,6 +204,15 @@ async fn the_map_layer_cap_answers_a_post_with_the_pinned_layer() {
         .find(|row| row["verb"] == Value::String("POST".to_owned()))
         .expect("no POST row");
     assert_eq!(verb["status"].as_i64(), Some(200));
+    assert_eq!(status, StatusCode::OK);
+    assert!(verb["content_type_set"].is_null());
+    assert_eq!(
+        content_type,
+        verb["default_content_type"]
+            .as_str()
+            .expect("the recorded default content type"),
+        "the pin's writer sends the default content type beside the body"
+    );
     assert_eq!(
         verb["body"].as_str().expect("body").as_bytes(),
         body.as_ref(),
@@ -220,11 +223,6 @@ async fn the_map_layer_cap_answers_a_post_with_the_pinned_layer() {
         format!("{:x}", Sha256::digest(&body)),
         "the recorded digest is not the body's"
     );
-    assert_eq!(
-        verb["default_content_type"].as_str(),
-        Some("text/html;charset=UTF-8")
-    );
-    assert!(verb["content_type_set"].is_null());
 
     // 286-290: every other verb the recording carries is the 404 with no body.
     // A verb an HTTP client cannot send — the empty one and the absent one — is
