@@ -8649,14 +8649,26 @@ int ll_set_timer_event(lua_State *L) {
     return 0;
 }
 
+// The per-script listen cap this seam's count stops at: the pin's
+// `PhloxListenManager.DefaultMaxListensPerScript` — 65 with no
+// `[LL-Functions] max_listens_per_script` (the shipped ini sets 64) — which
+// src/listens.rs carries as DEFAULT_MAX_LISTENS_PER_SCRIPT. Keep this equal
+// to it. The configured ini value reaches the ListenManager with the config
+// read; until then the manager and this seam both run the code default, and
+// the seam's count stops at the cap the way the manager's registrations do,
+// so a looping script cannot grow it past the cap (Q245's review fix).
+constexpr int32_t LISTEN_PER_SCRIPT_CAP = 65;
+
 // llListen (P4.6's seam for the recording's script): the registration, the
-// handle, and nothing else. The pin's llListen hands the registration to the
-// listen manager and returns the lowest free handle
-// (LSLSystemAPI.cs, PhloxListenManager Add); the filters, the caps, the rate
-// and the self-mute are P4.7's (Q241's manager, Q366's builtins). This
-// binding exists so `timers.lsl` runs: the recording's drives are posted to
-// the session the way the region's chat delivery would post them once the
-// wiring rows land.
+// handle and the cap. The pin's llListen hands the registration to the listen
+// manager and returns the lowest free handle, or -1 once the script already
+// holds the per-script cap (LSLSystemAPI.cs 5324-5353 returns what
+// PhloxListenManager Add answers, and Add refuses the one past
+// MaxListensPerScript with -1 and no script error, PhloxListenManager.cs
+// 255-261); the filters, the rate and the self-mute are P4.7's (Q241's
+// manager, Q366's builtins). This binding exists so `timers.lsl` runs: the
+// recording's drives are posted to the session the way the region's chat
+// delivery would post them once the wiring rows land.
 int ll_listen(lua_State *L) {
     Script *script = Script::fromLuaState(L);
     if (script == nullptr) {
@@ -8669,6 +8681,19 @@ int ll_listen(lua_State *L) {
     if (std::this_thread::get_id() != record->owner) {
         record->off_thread = true;
         return 0;
+    }
+    if (record->active_listens >= LISTEN_PER_SCRIPT_CAP) {
+        // The pin refuses the listen past the cap with -1 and no script
+        // error, and consumes no handle (the cap check precedes the handle
+        // scan, PhloxListenManager.cs 255-261); the count stays where it is,
+        // and the refusal reports under the manager's own limit id with the
+        // count the listen would have made.
+        ferroan_limit_refuse("script.listen-per-script",
+                             static_cast<unsigned long long>(LISTEN_PER_SCRIPT_CAP),
+                             static_cast<unsigned long long>(record->active_listens) + 1,
+                             "script listen");
+        luaSL_pushnativeinteger(L, -1);
+        return 1;
     }
     int32_t handle = record->listen_handles;
     if (handle < std::numeric_limits<int32_t>::max()) {
