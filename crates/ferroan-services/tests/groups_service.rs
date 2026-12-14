@@ -2518,12 +2518,67 @@ fn recorded_text(reply_hex: &str) -> String {
     String::from_utf8(bytes).expect("the recorded reply is utf-8")
 }
 
+/// The document with every numbered block's whole span removed — the opening
+/// tag's `<`, the rows and the closing tag — leaving the text outside the
+/// blocks: the part that must match byte for byte when the rows' order is the
+/// only allowed difference. The scan mirrors [`numbered_blocks`] exactly, so
+/// the two functions agree on what a numbered block is: an unnumbered
+/// `type="List"` element (`<RESULT type="List">`, `<BANS type="List">`) is
+/// outside-block text on both sides.
+fn numbered_free(text: &str) -> String {
+    const OPEN: &str = " type=\"List\">";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open_end) = rest.find(OPEN) {
+        let head = &rest[..open_end];
+        let body = open_end + OPEN.len();
+        let Some(bracket) = head.rfind('<') else {
+            out.push_str(&rest[..body]);
+            rest = &rest[body..];
+            continue;
+        };
+        let name = &head[bracket + 1..];
+        // A numbered block's name: lower-case letters, one `-`, digits.
+        let numbered = name.contains('-')
+            && name.split_once('-').is_some_and(|(head, tail)| {
+                !head.is_empty()
+                    && head.chars().all(|c| c.is_ascii_lowercase())
+                    && !tail.is_empty()
+                    && tail.chars().all(|c| c.is_ascii_digit())
+            });
+        if !numbered {
+            out.push_str(&rest[..body]);
+            rest = &rest[body..];
+            continue;
+        }
+        let close = format!("</{name}>");
+        let Some(close_at) = rest[body..].find(close.as_str()) else {
+            out.push_str(&rest[..body]);
+            rest = &rest[body..];
+            continue;
+        };
+        out.push_str(&rest[..bracket]);
+        rest = &rest[body + close_at + close.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// How an actual reply's text answers a recorded reply's text: byte for byte
-/// (`true`), or the same numbered blocks in the engine's own order (`false`).
-/// `None` is the difference the comparison exists to catch.
+/// (`true`), or the same numbered blocks in the engine's own order (`false`)
+/// — which is the whole of the accommodation the replay documents: every
+/// byte outside the blocks must match too, so a reply that differs in any
+/// single-value element or structure is refused even when its rows are the
+/// same. `None` is the difference the comparison exists to catch.
 fn compare_reply(recorded: &str, actual: &str) -> Option<bool> {
     if actual == recorded {
         return Some(true);
+    }
+    // The blocks may answer in the engine's order; nothing outside them may
+    // differ. Without this the fallback below would pass a reply whose
+    // non-block text moved while its rows happened to match.
+    if numbered_free(recorded) != numbered_free(actual) {
+        return None;
     }
     let mut got = numbered_blocks(actual);
     let mut want = numbered_blocks(recorded);
@@ -2532,7 +2587,15 @@ fn compare_reply(recorded: &str, actual: &str) -> Option<bool> {
     }
     got.sort();
     want.sort();
-    Some(got == want)
+    if got == want {
+        // The accommodation, and nothing else: the same rows, answered in
+        // the engine's own order. The caller counts this as the reordered
+        // case, so a block-content difference must not arrive here — it is
+        // the `None` below, the difference the comparison exists to catch.
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// The empty `<AccessToken>` element the SQLite recording holds, and the zero
@@ -2638,6 +2701,65 @@ async fn replay_backend(
         replayed += 1;
     }
     (replayed, reordered, token_shifted)
+}
+
+/// The comparison the two engine replays answer with, on the shape the
+/// accommodation exists for: one result element around one numbered block per
+/// row — the `<rm-N type="List">` rows a MySQL or PostgreSQL plan answers in
+/// its own order — and a single-value field outside the blocks. The first
+/// fallback this test pins is the one the review flagged: a difference
+/// outside the blocks used to pass whenever the blocks happened to match, so
+/// the skeleton comparison is what refuses it, with the rows' order still the
+/// only difference allowed through.
+#[test]
+fn the_reply_comparison_allows_only_the_rows_order_to_differ() {
+    let recorded = concat!(
+        "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\">",
+        "<rm-0 type=\"List\"><RoleID>r1</RoleID><MemberID>m1</MemberID></rm-0>",
+        "<rm-1 type=\"List\"><RoleID>r2</RoleID><MemberID>m2</MemberID></rm-1>",
+        "</RESULT><COUNT>2</COUNT></ServerResponse>"
+    );
+    // Byte for byte is the first answer.
+    assert_eq!(compare_reply(recorded, recorded), Some(true));
+    // The rows in the engine's own order: the whole of the accommodation.
+    let reordered = recorded.replace(
+        "<rm-0 type=\"List\"><RoleID>r1</RoleID><MemberID>m1</MemberID></rm-0><rm-1 type=\"List\"><RoleID>r2</RoleID><MemberID>m2</MemberID></rm-1>",
+        "<rm-1 type=\"List\"><RoleID>r2</RoleID><MemberID>m2</MemberID></rm-1><rm-0 type=\"List\"><RoleID>r1</RoleID><MemberID>m1</MemberID></rm-0>",
+    );
+    assert_ne!(reordered, recorded, "the test's own reordered document");
+    assert_eq!(compare_reply(recorded, &reordered), Some(false));
+    // The single-value field moved, the rows are the same: outside-block
+    // text must match byte for byte even when the blocks do.
+    let outside = recorded.replace("<COUNT>2</COUNT>", "<COUNT>3</COUNT>");
+    assert_eq!(
+        compare_reply(recorded, &outside),
+        None,
+        "a difference outside the blocks is refused"
+    );
+    // ... and together with reordered rows, which is the shape the old
+    // fallback would have passed as the engine's order.
+    let both = reordered.replace("<COUNT>2</COUNT>", "<COUNT>3</COUNT>");
+    assert_eq!(
+        compare_reply(recorded, &both),
+        None,
+        "reordered rows do not excuse a difference outside the blocks"
+    );
+    // A row's own content changed: not the same rows any more.
+    let row_changed = recorded.replace("<MemberID>m2</MemberID>", "<MemberID>m9</MemberID>");
+    assert_eq!(compare_reply(recorded, &row_changed), None);
+    // A block removed: the counts no longer match.
+    let dropped = recorded.replace(
+        "<rm-1 type=\"List\"><RoleID>r2</RoleID><MemberID>m2</MemberID></rm-1>",
+        "",
+    );
+    assert_eq!(compare_reply(recorded, &dropped), None);
+    // An unnumbered `type="List"` element is outside-block text on both
+    // sides, so a change inside it is refused too.
+    let unnumbered = recorded.replace(
+        "<RESULT type=\"List\">",
+        "<RESULT type=\"List\" extra=\"1\">",
+    );
+    assert_eq!(compare_reply(recorded, &unnumbered), None);
 }
 
 /// The ini the two gated replays open through: the engine's plugin names in
@@ -3488,8 +3610,9 @@ async fn notice_post_over_stub(reply: Vec<u8>) -> (u64, Result<bool, String>) {
 /// the notifier's post, and the probe that drives it: the pin's `Post`
 /// (`GroupsChangeNotice.cs` 279-284) reads the region's reply whole
 /// (`WebUtil.cs` 1280-1286, `ReadToEnd`) and answers `true` only for `OK`,
-/// while the port stops the read one byte past the cap, answers the same
-/// `false` the pin's compare would, and reports the hit. The wire test above
+/// while the port tests each chunk against the remaining allowance before
+/// copying it, stops the read at the cap, answers the same `false` the pin's
+/// compare would and reports the hit with the length that crossed. The wire test above
 /// drives the same production post, but its two-byte `OK` reply crosses no
 /// bound and the notifier steps reply through the recording poster, so this
 /// is what makes the bound's two halves red when either is dropped: with the
