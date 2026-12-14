@@ -114,7 +114,10 @@ impl RegionServices {
         self
     }
 
-    /// Whether the region holds an email module.
+    /// Whether the region holds an email module. No production path reads
+    /// this: the door reaches the module through the `email` field and
+    /// answers the pin's missing-module return on its `None` arm, so this
+    /// accessor's only reader today is the test at the bottom of this file.
     pub fn has_email(&self) -> bool {
         self.email.is_some()
     }
