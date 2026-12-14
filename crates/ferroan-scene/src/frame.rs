@@ -12455,6 +12455,56 @@ impl Scene {
     /// update, which `offer_edit` hands the viewers. The pin checks no
     /// permission here, and the decision says so; the move and entry bits
     /// do not apply to a scale-only change.
+    /// The pin's `Changed.SCALE` flag (`SceneObjectPart.cs` 47-67's enum;
+    /// the scale setter's trigger at 1273). The flags the pin's writes fire
+    /// ride this shape one caller at a time — Q507's `changed` channel is
+    /// the first to post one, and a later write adds its flag beside this.
+    const CHANGED_SCALE: i32 = 8;
+
+    /// Posts one part's `changed` mask to every LSL script of the part
+    /// (Q507's channel): the pin fires `TriggerScriptChangedEvent` from the
+    /// part's setters (`SceneObjectPart.cs` 4751-4756), and Phlox's lane
+    /// drains the post to every `LSLText` item of the prim it named
+    /// (`PhloxEngine.OnScriptChangedEvent` 1216 → the prim lane →
+    /// `DrainPrimLane`). A script whose state has no `changed()` drops the
+    /// event at delivery, as the pin's `FindEventHandler` does, and an item
+    /// the script thread does not hold — a stopped script, a prim whose
+    /// scripts never started — is dropped there too, as the pin's
+    /// `PostScriptEvent` answers false and its lane ignores the answer.
+    ///
+    /// The pin's part-level aggregate gate (`SceneObjectPart.cs` 4755's
+    /// `ScriptEvents & scriptEvents.changed`) suppresses the post when no
+    /// script of the part subscribes to `changed`; the frame does not track
+    /// the subscriptions, so it posts regardless and the deliveries drop —
+    /// the settled queue reads the same, and only a transient one differs
+    /// (`docs/DECISIONS.md` D242 records the approximation).
+    ///
+    /// The post never waits, as [`ferroan_scripting::ScriptThread::post_changed`]
+    /// documents: the scene call's answer rides the bridge reply the frame
+    /// owes, and a wait for admission would deadlock the call in flight. A
+    /// refused post is logged and dropped, as the pump's is.
+    fn post_part_changed(&self, local_id: u32, change: i32) {
+        let Some(thread) = self.script_clock.thread.as_ref() else {
+            // No script thread runs: nothing holds a session to post to.
+            return;
+        };
+        let Some(view) = self.objects.view(local_id) else {
+            // The part is gone or hidden between the caller's checks and
+            // this read; the pin's setter would not have run at all.
+            return;
+        };
+        let part = self.objects.with_edits(view.part);
+        for item in &part.items {
+            if item.inv_type == crate::region_start::INV_TYPE_LSL {
+                if let Err(error) = thread.post_changed(item.item_id, change) {
+                    log::warn!(
+                        "ferroan-scene: a changed event did not reach the script thread: {error}"
+                    );
+                }
+            }
+        }
+    }
+
     fn scene_set_scale(&self, call: &SceneCall) -> SceneAnswer {
         // The pin's answer for the null host and for the physical prim:
         // nothing runs, and the call answers as it answers everywhere.
@@ -12501,6 +12551,11 @@ impl Scene {
                 can_entry: false,
             },
         );
+        // The pin's trigger order (`SceneObjectPart.cs` 3322-3326: the Scale
+        // setter fires `Changed.SCALE`, then `Resize` schedules the update):
+        // the post rides before the viewer packet. The setter fires it even
+        // when the value did not change, and so does this.
+        self.post_part_changed(local_id, Self::CHANGED_SCALE);
         self.offer_edit(&applied.offers);
         SceneAnswer::Value(SceneValue::Void)
     }
