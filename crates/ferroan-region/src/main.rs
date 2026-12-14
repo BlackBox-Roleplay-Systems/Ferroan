@@ -3778,6 +3778,177 @@ mod tests {
         assert!(!packet.region_info.is_estate_manager);
     }
 
+    /// Q621: `TerrainSettings::default()` and `HandshakeConfig::for_region` are
+    /// one region written twice, in two crates that cannot see each other, and
+    /// both `terrain_handshake.rs`'s `Default` doc and the region README name
+    /// that. This is the only place the claim can be asserted.
+    ///
+    /// The capture behind both: `fixtures/circuit/manifest.json` records the C#
+    /// region's own `terrain_detail` as the four ids `DEFAULT_TEXTURES` carries,
+    /// and its `terrain_start_heights` and `terrain_height_ranges` as eight
+    /// values of 10 and 60, which is what `RegionSettings.cs` 286-340 declares.
+    /// `ferroan-scene`'s own test reads those eight and the four details off the
+    /// wire; this one adds the `pbr` half, which has no capture behind it because
+    /// the pin's `TerrainPBR1` to `_4` start at `UUID.Zero` (257-282) and only
+    /// `Scene`'s texture fill puts the defaults there.
+    #[test]
+    fn the_default_and_the_login_config_start_from_one_region() {
+        let default = ferroan_scene::TerrainSettings::default();
+        let config = HandshakeConfig::for_region(Uuid::from_u128(1));
+        assert_eq!(
+            default.textures, config.terrain_textures,
+            "TerrainTexture1 to _4"
+        );
+        assert_eq!(default.pbr, config.terrain_pbr, "TerrainPBR1 to _4");
+        assert_eq!(
+            default.start_heights,
+            config.terrain_start_heights.map(f64::from),
+            "Elevation1SW to _NE"
+        );
+        assert_eq!(
+            default.height_ranges,
+            config.terrain_height_ranges.map(f64::from),
+            "Elevation2SW to _NE"
+        );
+    }
+
+    /// Q621: the corner a (260) block names and the wire field the resent
+    /// handshake reports are the same corner, on the pin's own order.
+    ///
+    /// The fixture measures it. `tools/region-write-oracle/Program.cs`
+    /// 1076-1079 seeds `Elevation1SW` to `_NE` as 11, 12, 13 and 14, and
+    /// 1092-1097 reports the four in that order, so `terrain260 set
+    /// classic_null_level0` to `_level3` and `terrain260 heights corner0` to
+    /// `corner3` name corner 0 as SW, 1 as NW, 2 as SE and 3 as NE.
+    /// `SendRegionHandshake` writes Elevation1SW to `terrain_start_height00` and
+    /// the rest in that order (996-1010), and the four detail ids come from the
+    /// same four fields (975-993).
+    ///
+    /// Each corner's expected array is written out rather than indexed by the
+    /// corner, because indexing cannot fail: `apply` puts the value at the
+    /// corner's index and `terrain_handshake_for` reports that index back, so
+    /// `field[corner]` holds by construction on either side and a reversed
+    /// switch, a reversed array or a wrong index on either side is invisible to
+    /// a per-side test. Here a corner mapped wrong on either side fails.
+    #[test]
+    fn each_corner_lands_on_the_wire_field_the_pin_names() {
+        let owner = Uuid::from_u128(62);
+        let mut config = HandshakeConfig::for_region(Uuid::from_u128(1));
+        config.estate_owner = owner;
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        let plain = ferroan_scene::TerrainSettings::default();
+        let base = terrain_handshake_for(&config, &caps, owner, &plain);
+        let base_detail = [
+            base.region_info.terrain_detail0,
+            base.region_info.terrain_detail1,
+            base.region_info.terrain_detail2,
+            base.region_info.terrain_detail3,
+        ];
+        let base_low = [
+            base.region_info.terrain_start_height00,
+            base.region_info.terrain_start_height01,
+            base.region_info.terrain_start_height10,
+            base.region_info.terrain_start_height11,
+        ];
+        let base_high = [
+            base.region_info.terrain_height_range00,
+            base.region_info.terrain_height_range01,
+            base.region_info.terrain_height_range10,
+            base.region_info.terrain_height_range11,
+        ];
+
+        // The four corners' own values, each distinct from the region's starting
+        // ones, applied one corner at a time in the pin's order.
+        let texture = [
+            Uuid::from_u128(0x6210),
+            Uuid::from_u128(0x6211),
+            Uuid::from_u128(0x6212),
+            Uuid::from_u128(0x6213),
+        ];
+        let low = [11.5f32, 12.5, 13.5, 14.5];
+        let high = [61.25f32, 62.25, 63.25, 64.25];
+
+        let mut settings = plain;
+        for corner in 0..4i32 {
+            let index = usize::try_from(corner).expect("0 to 3");
+            for write in [
+                ferroan_scene::TerrainWrite::Texture {
+                    corner,
+                    texture: texture[index],
+                    pbr: false,
+                },
+                ferroan_scene::TerrainWrite::Heights {
+                    corner,
+                    low: low[index],
+                    high: high[index],
+                },
+            ] {
+                let ferroan_scene::TerrainApplied::Moved(moved) = write.apply(&mut settings) else {
+                    panic!("corner {corner} assigns");
+                };
+                settings = moved;
+            }
+
+            // The corners already written keep their own value, this one lands on
+            // the field the pin names for it, and the ones not yet written are
+            // still where the region started. Every slot is a literal rather than
+            // the loop's index, so neither side's indexing can hide a wrong one.
+            let expected_detail = match corner {
+                0 => [texture[0], base_detail[1], base_detail[2], base_detail[3]],
+                1 => [texture[0], texture[1], base_detail[2], base_detail[3]],
+                2 => [texture[0], texture[1], texture[2], base_detail[3]],
+                _ => texture,
+            };
+            let expected_low = match corner {
+                0 => [low[0], base_low[1], base_low[2], base_low[3]],
+                1 => [low[0], low[1], base_low[2], base_low[3]],
+                2 => [low[0], low[1], low[2], base_low[3]],
+                _ => low,
+            };
+            let expected_high = match corner {
+                0 => [high[0], base_high[1], base_high[2], base_high[3]],
+                1 => [high[0], high[1], base_high[2], base_high[3]],
+                2 => [high[0], high[1], high[2], base_high[3]],
+                _ => high,
+            };
+            let info = &terrain_handshake_for(&config, &caps, owner, &settings).region_info;
+            assert_eq!(
+                [
+                    info.terrain_detail0,
+                    info.terrain_detail1,
+                    info.terrain_detail2,
+                    info.terrain_detail3,
+                ],
+                expected_detail,
+                "corner {corner} moves one TerrainTexture"
+            );
+            assert_eq!(
+                [
+                    info.terrain_start_height00,
+                    info.terrain_start_height01,
+                    info.terrain_start_height10,
+                    info.terrain_start_height11,
+                ],
+                expected_low,
+                "corner {corner} moves one Elevation1"
+            );
+            assert_eq!(
+                [
+                    info.terrain_height_range00,
+                    info.terrain_height_range01,
+                    info.terrain_height_range10,
+                    info.terrain_height_range11,
+                ],
+                expected_high,
+                "corner {corner} moves one Elevation2"
+            );
+            assert_ne!(
+                expected_detail[index], base_detail[index],
+                "corner {corner} is not where the region started"
+            );
+        }
+    }
+
     /// The two (260) terrain helpers (Q621): the gate's silent return at
     /// `LLClientView.cs` 11057 and 11075, the requesting viewer's
     /// terrain-PBR flag on the texture write and not on the heights write
