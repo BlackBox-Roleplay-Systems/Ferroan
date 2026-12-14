@@ -1236,6 +1236,29 @@ mod tests {
         }
     }
 
+    /// The bit-1024 member on the parse side. The unified table carries the
+    /// pin's spelling — `RegionFlags.cs` 50, capital HG, the very
+    /// transcription the fixture caught on the output side
+    /// (docs/found/Q29e.md) — and the pin's bare arm parses case-sensitively
+    /// (`ParseFlags` 1096's `Enum.Parse` carries no ignore-case, while the
+    /// signed arms at 1090 and 1094 do), so the bare form accepts the pin's
+    /// name and refuses the old typo while the signed arms take either. No
+    /// recorded `set region flags` step names either spelling and the case
+    /// rules above are pinned through `DefaultRegion` alone, so this is the
+    /// member's own witness in both directions.
+    #[test]
+    fn the_hg_member_parses_in_the_pins_spelling_only() {
+        assert_eq!(parse_flag_name("DefaultHGRegion", false), Some(1024));
+        assert_eq!(parse_flag_name("DefaultHgRegion", false), None);
+        // The signed arms are the pin's ignore-case ones: both spellings and
+        // the all-lowercase form reach the bit, and the bare form still
+        // refuses every case that is not the pin's.
+        assert_eq!(parse_flag_name("DefaultHGRegion", true), Some(1024));
+        assert_eq!(parse_flag_name("DefaultHgRegion", true), Some(1024));
+        assert_eq!(parse_flag_name("defaulthgregion", true), Some(1024));
+        assert_eq!(parse_flag_name("defaulthgregion", false), None);
+    }
+
     #[test]
     fn the_flag_parser_mirrors_the_probed_enum_parse_edges() {
         // The round-five probes on the .NET the pin ships (the table is
