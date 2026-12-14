@@ -103,11 +103,10 @@ use ferroan_protocol::msgs::{
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
     PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelOverlay,
-    ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelSetOtherCleanTime,
-    RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
-    packet_ack, start_ping_check,
+    ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelSetOtherCleanTime, RegionHandshakeReply,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RezObject,
+    SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
+    UseCircuitCode, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{

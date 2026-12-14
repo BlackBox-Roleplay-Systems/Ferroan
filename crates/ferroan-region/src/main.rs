@@ -2041,22 +2041,17 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
             queued(frame.parcel_clean_time(agent, local_id, seconds))
         }
-        SceneCall::ParcelAccessRequest { local_id } => answered(
-            frame.parcel_access_request(agent, local_id),
-            |()| Ok(SceneReply::Applied),
-        ),
+        SceneCall::ParcelAccessRequest { local_id } => {
+            answered(frame.parcel_access_request(agent, local_id), |()| {
+                Ok(SceneReply::Applied)
+            })
+        }
         SceneCall::ParcelAccessUpdate {
             flags,
             transaction_id,
             local_id,
             entries,
-        } => queued(frame.parcel_access_update(
-            agent,
-            flags,
-            transaction_id,
-            local_id,
-            entries,
-        )),
+        } => queued(frame.parcel_access_update(agent, flags, transaction_id, local_id, entries)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {

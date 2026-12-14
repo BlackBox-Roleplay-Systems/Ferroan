@@ -4342,16 +4342,20 @@ async fn the_access_list_packets_forward_the_ids_and_the_blocks() {
     update.data.local_id = 7;
     update.data.transaction_id = transaction;
     update.data.sequence_id = 9;
-    update.list.push(ferroan_protocol::msgs::parcel_access_list_update::List {
-        id: agent_a,
-        time: 100,
-        flags: 1,
-    });
-    update.list.push(ferroan_protocol::msgs::parcel_access_list_update::List {
-        id: agent_b,
-        time: 0,
-        flags: 2,
-    });
+    update
+        .list
+        .push(ferroan_protocol::msgs::parcel_access_list_update::List {
+            id: agent_a,
+            time: 100,
+            flags: 1,
+        });
+    update
+        .list
+        .push(ferroan_protocol::msgs::parcel_access_list_update::List {
+            id: agent_b,
+            time: 0,
+            flags: 2,
+        });
     let bytes = wire(&update, 2, &[]);
     let packet = parse_packet(&bytes).unwrap();
     assert!(valid_packet_ids(&packet, &expect), "the ids match");
@@ -4395,8 +4399,7 @@ async fn the_access_list_packets_forward_the_ids_and_the_blocks() {
         .handle(&io, peer(), &expect, &packet, bytes.len())
         .await
         .unwrap();
-    let mut foreign_request =
-        ferroan_protocol::msgs::ParcelAccessListRequest::default();
+    let mut foreign_request = ferroan_protocol::msgs::ParcelAccessListRequest::default();
     foreign_request.agent_data.agent_id = expect.agent_id;
     foreign_request.agent_data.session_id = Uuid::from_u128(99);
     foreign_request.data.local_id = 7;
@@ -4428,8 +4431,7 @@ fn the_access_list_reply_bytes_match_the_pinned_packets() {
             .join("../../fixtures/access-list/observations.json"),
     )
     .expect("the fixture reads");
-    let fixture: serde_json::Value =
-        serde_json::from_str(&text).expect("the fixture parses");
+    let fixture: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
     assert_eq!(
         fixture["revision"].as_str().expect("the pin"),
         "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
@@ -4444,8 +4446,7 @@ fn the_access_list_reply_bytes_match_the_pinned_packets() {
     assert_eq!(cases.len(), 5, "the five recorded packets");
     for case in cases {
         let id = case["id"].as_str().expect("the case name");
-        let mut message =
-            ferroan_protocol::msgs::ParcelAccessListReply::default();
+        let mut message = ferroan_protocol::msgs::ParcelAccessListReply::default();
         message.data.agent_id = user(case["agent"].as_str().expect("the agent"));
         message.data.sequence_id = 0;
         message.data.flags = case["flags"].as_u64().expect("the bucket flag") as u32;

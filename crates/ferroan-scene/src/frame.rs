@@ -10902,11 +10902,13 @@ impl Scene {
             message.list = reply
                 .entries
                 .iter()
-                .map(|entry| ferroan_protocol::msgs::parcel_access_list_reply::List {
-                    id: entry.agent,
-                    time: entry.expires,
-                    flags: reply.flags,
-                })
+                .map(
+                    |entry| ferroan_protocol::msgs::parcel_access_list_reply::List {
+                        id: entry.agent,
+                        time: entry.expires,
+                        flags: reply.flags,
+                    },
+                )
                 .collect();
             self.send(&agent, AvatarPacket::AccessListReply(Box::new(message)));
         }
@@ -10940,9 +10942,7 @@ impl Scene {
             return;
         }
         let Some(current) = map.by_local_id(local_id) else {
-            log::warn!(
-                "ferroan-scene: invalid local land id {local_id} for an access list update"
-            );
+            log::warn!("ferroan-scene: invalid local land id {local_id} for an access list update");
             return;
         };
         let required = crate::parcels::access::required_powers(flags);
@@ -10984,10 +10984,7 @@ impl Scene {
                 expires: *expires,
             })
             .collect();
-        let transactions = self
-            .access_transactions
-            .entry(local_id)
-            .or_default();
+        let transactions = self.access_transactions.entry(local_id).or_default();
         let outcome = crate::parcels::access::update_access_list(
             &mut updated,
             flags,
@@ -34577,21 +34574,19 @@ mod tests {
                 .cloned()
                 .unwrap()
         };
-        let update = |scene: &mut Scene,
-                      flags: u32,
-                      transaction: Uuid,
-                      entries: Vec<(Uuid, i32)>| {
-            apply(
-                Inbound::ParcelAccessUpdate {
-                    agent: owner,
-                    flags,
-                    transaction_id: transaction,
-                    local_id,
-                    entries,
-                },
-                scene,
-            );
-        };
+        let update =
+            |scene: &mut Scene, flags: u32, transaction: Uuid, entries: Vec<(Uuid, i32)>| {
+                apply(
+                    Inbound::ParcelAccessUpdate {
+                        agent: owner,
+                        flags,
+                        transaction_id: transaction,
+                        local_id,
+                        entries,
+                    },
+                    scene,
+                );
+            };
 
         // The access update: the row stores under the packet's flags and
         // `UseAccessList` (512) turns on; the ban side stays off.
@@ -34609,10 +34604,7 @@ mod tests {
             stored.flags & crate::parcels::edit::flags::USE_ACCESS_LIST,
             0
         );
-        assert_eq!(
-            stored.flags & crate::parcels::edit::flags::USE_BAN_LIST,
-            0
-        );
+        assert_eq!(stored.flags & crate::parcels::edit::flags::USE_BAN_LIST, 0);
 
         // The same transaction id appends to the list (1155-1165).
         update(&mut scene, 1, t1, vec![(agent_b, 7)]);
@@ -34631,11 +34623,12 @@ mod tests {
         // access rows survive, and `UseBanList` (1024) turns on.
         update(&mut scene, 2, t2, vec![(agent_c, 0)]);
         let stored = read(&scene);
-        assert_eq!(stored.access.len(), 4, "the ban update keeps the access rows");
-        assert_ne!(
-            stored.flags & crate::parcels::edit::flags::USE_BAN_LIST,
-            0
+        assert_eq!(
+            stored.access.len(),
+            4,
+            "the ban update keeps the access rows"
         );
+        assert_ne!(stored.flags & crate::parcels::edit::flags::USE_BAN_LIST, 0);
 
         // A new id on the access word clears the matching rows first
         // (1130-1139) and appends the packet's own.
@@ -34675,10 +34668,7 @@ mod tests {
             0,
             "the clear turns the use flag off"
         );
-        assert_ne!(
-            stored.flags & crate::parcels::edit::flags::USE_BAN_LIST,
-            0
-        );
+        assert_ne!(stored.flags & crate::parcels::edit::flags::USE_BAN_LIST, 0);
 
         // The removed transaction entry (1149): the same clear again runs
         // the delete-all afresh instead of appending the zero row.
@@ -34691,8 +34681,14 @@ mod tests {
         let before = read(&scene);
         update(&mut scene, 4, t1, vec![(agent_a, 0)]);
         let stored = read(&scene);
-        assert_eq!(stored.access, before.access, "flags outside the mask keep the rows");
-        assert_eq!(stored.flags, before.flags, "flags outside the mask keep the flags");
+        assert_eq!(
+            stored.access, before.access,
+            "flags outside the mask keep the rows"
+        );
+        assert_eq!(
+            stored.flags, before.flags,
+            "flags outside the mask keep the flags"
+        );
 
         // The pin's update path sends no packet.
         assert!(
@@ -34805,10 +34801,9 @@ mod tests {
         scene.parcels = Some(Arc::new(next));
         let (_member_feed, _) = open_viewer_flags(&mut scene, member, true, 1 << 7);
         let mut rights = DeleteRights::default();
-        rights.groups.insert(
-            group,
-            crate::parcels::edit::powers::LAND_MANAGE_ALLOWED,
-        );
+        rights
+            .groups
+            .insert(group, crate::parcels::edit::powers::LAND_MANAGE_ALLOWED);
         apply(
             Inbound::DeleteRights {
                 agent: member,
@@ -34832,10 +34827,7 @@ mod tests {
             stored.access.iter().all(|row| row.flags & 2 == 0),
             "the allowed power does not carry the ban power"
         );
-        assert_eq!(
-            stored.flags & crate::parcels::edit::flags::USE_BAN_LIST,
-            0
-        );
+        assert_eq!(stored.flags & crate::parcels::edit::flags::USE_BAN_LIST, 0);
 
         // An unknown local id stores nothing and does not panic (726-729).
         apply(

@@ -463,8 +463,7 @@ mod tests {
         let text = users
             .get(name)
             .unwrap_or_else(|| panic!("the fixture's users carry {name}"));
-        Uuid::parse_str(text)
-            .unwrap_or_else(|error| panic!("the fixture's {name} parses: {error}"))
+        Uuid::parse_str(text).unwrap_or_else(|error| panic!("the fixture's {name} parses: {error}"))
     }
 
     /// The absolute expiry an offset stands for in the replay: the null
@@ -564,11 +563,7 @@ mod tests {
         permissions: PermissionMode,
     }
 
-    fn context_from(
-        users: &HashMap<String, String>,
-        input: &Input,
-        actor: Uuid,
-    ) -> CaseContext {
+    fn context_from(users: &HashMap<String, String>, input: &Input, actor: Uuid) -> CaseContext {
         let member = input.member;
         let powers = input.powers;
         // The groups proxy answers a membership for the parcel's own group
@@ -579,8 +574,9 @@ mod tests {
             .as_ref()
             .map(|group| Uuid::parse_str(group).expect("the case's group id parses"))
             .unwrap_or_default();
-        let memberships =
-            Box::new(move |group: Uuid| -> Option<u64> {(member && group == held).then_some(powers)});
+        let memberships = Box::new(move |group: Uuid| -> Option<u64> {
+            (member && group == held).then_some(powers)
+        });
         // IsEstateManagerOrOwner (EstateSettings.cs 376-379).
         let estate_staff = actor == uuid(users, "estateOwner")
             || (input.estate_managers && actor == uuid(users, "manager"));
@@ -589,8 +585,7 @@ mod tests {
         // settings allow grid admins.
         let grid_admin = input.user_level >= 200;
         // IsAdministrator (617-631).
-        let administrator =
-            !input.no_permissions_module && !actor.is_nil() && grid_admin;
+        let administrator = !input.no_permissions_module && !actor.is_nil() && grid_admin;
         let permissions = if input.no_permissions_module {
             PermissionMode::NoModule
         } else {
@@ -660,11 +655,10 @@ mod tests {
         // parcel up and sends what `SendAccessList` (1075-1113) buckets. A
         // missing parcel answers nothing.
         if let Some(request) = &row.input.request {
-            let observed = row
-                .observed
-                .replies
-                .as_ref()
-                .unwrap_or_else(|| panic!("{case}: the pin answered, the row carries no replies"));
+            let observed =
+                row.observed.replies.as_ref().unwrap_or_else(|| {
+                    panic!("{case}: the pin answered, the row carries no replies")
+                });
             // 1075-1077: `SendAccessList` reads neither the request's flags
             // nor its sequence — the fixture's request-flags-ignored case
             // asks with 0x1B and sequence 42, and every recorded reply still
@@ -790,11 +784,7 @@ mod tests {
                 "{case}: the updated event fires once per store"
             );
             assert_eq!(work.flags, step.flags, "{case}: stored flags");
-            assert_eq!(
-                work.access.len(),
-                step.access.len(),
-                "{case}: stored rows"
-            );
+            assert_eq!(work.access.len(), step.access.len(), "{case}: stored rows");
             for (got, want) in work.access.iter().zip(&step.access) {
                 assert_eq!(got.agent, uuid(users, &want.agent), "{case}: row agent");
                 assert_eq!(
@@ -826,11 +816,31 @@ mod tests {
                 owner_id: None,
                 seed_flags: None,
                 seed: Some(vec![
-                    Seed { agent: "agentF".into(), expires_offset: Some(60), flags: ACCESS },
-                    Seed { agent: "agentA".into(), expires_offset: Some(0), flags: ACCESS },
-                    Seed { agent: "agentB".into(), expires_offset: Some(-1), flags: ACCESS },
-                    Seed { agent: "agentC".into(), expires_offset: None, flags: ACCESS },
-                    Seed { agent: "agentD".into(), expires_offset: None, flags: 3 },
+                    Seed {
+                        agent: "agentF".into(),
+                        expires_offset: Some(60),
+                        flags: ACCESS,
+                    },
+                    Seed {
+                        agent: "agentA".into(),
+                        expires_offset: Some(0),
+                        flags: ACCESS,
+                    },
+                    Seed {
+                        agent: "agentB".into(),
+                        expires_offset: Some(-1),
+                        flags: ACCESS,
+                    },
+                    Seed {
+                        agent: "agentC".into(),
+                        expires_offset: None,
+                        flags: ACCESS,
+                    },
+                    Seed {
+                        agent: "agentD".into(),
+                        expires_offset: None,
+                        flags: 3,
+                    },
                 ]),
                 tax_free: false,
                 estate_managers: false,
