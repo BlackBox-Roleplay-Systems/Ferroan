@@ -541,6 +541,15 @@ impl TargetDrive {
         };
         let tolerance = if self.inworldz { 0.05 } else { 0.005 };
         if !pose.awake && !changed && away < tolerance {
+            // The pin returns here without writing `plan.Move` or `plan.Hover`
+            // and without clearing `plan.Angular` (`JoltPrim.Targets.cs`
+            // 302–306), and `StepTargets` arms on any of the three (186–201), so
+            // the rotation law still runs on this heartbeat
+            // (`BasicForcesStepProvider.cs` 225, 315–316). The linear flags stay
+            // false, so it runs alone; an InWorldz grab has already let the
+            // rotation target go (`JoltPrim.AngularTarget.cs` 171–175), so
+            // `plan_angular` is false there and the grab spin cut does not run.
+            self.armed = self.plan_angular;
             return write;
         }
         if !pose.awake {
@@ -1932,6 +1941,137 @@ mod tests {
             drive.ang.reset_angular,
             "and the spring starts again from the body"
         );
+    }
+
+    /// A body a move or a hover holds asleep inside its linear tolerance still
+    /// steps its rotation law. `PrepareLinearTargets` returns at
+    /// `JoltPrim.Targets.cs` 302–306 without writing `plan.Move` or
+    /// `plan.Hover` and without clearing `plan.Angular`, and `StepTargets` arms
+    /// on any of the three (186–201), so `OnStep` runs the rotation law on that
+    /// same heartbeat (`BasicForcesStepProvider.cs` 225 and 315–316). The
+    /// rotation setters mark `_apidChanged` and a script spin marks
+    /// `_apidSpunByScript`; neither is `_targetsChanged`, so a new request or a
+    /// written spin on a body asleep at its move or hover target reaches that
+    /// return with the plan set. The recording is an air box with no linear
+    /// target and no sleep, so its replay cannot see the arm, and neither can
+    /// the wake tests above, which have no move or hover.
+    #[test]
+    fn a_held_asleep_body_still_steps_its_rotation_law() {
+        // A move holds the body at (1, 2, 3), and the pose is exactly there.
+        let mut drive = super::TargetDrive::new(settings(HoverMeasure::Ground, 250.0));
+        assert!(drive.apply(super::TargetCommand::SecondLife));
+        assert!(drive.apply(super::TargetCommand::Move {
+            target: [1.0, 2.0, 3.0],
+            tau: 1.0,
+        }));
+        let held = super::TargetPose {
+            position: [1.0, 2.0, 3.0],
+            velocity: [0.0; 3],
+            angular: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            awake: false,
+        };
+        // The first heartbeat carries the move's own changed mark: the body
+        // wakes on it and the move law runs, as the pin's does.
+        let write = drive.prepare(held);
+        assert!(write.wake, "the move wakes the asleep body");
+        assert!(drive.armed(), "and that heartbeat arms");
+        // The body settles back asleep on its target and a new rotation request
+        // arrives: the goal is the identity and the body is a quarter turn away,
+        // far outside the 0.0035 rad hold.
+        let quarter = super::TargetPose {
+            rotation: [
+                0.0,
+                0.0,
+                std::f32::consts::FRAC_1_SQRT_2,
+                std::f32::consts::FRAC_1_SQRT_2,
+            ],
+            ..held
+        };
+        assert!(drive.apply(super::TargetCommand::RotActive { active: true }));
+        assert!(drive.apply(super::TargetCommand::RotStrength { strength: 0.3 }));
+        assert!(drive.apply(super::TargetCommand::RotTarget {
+            rotation: [0.0, 0.0, 0.0, 1.0]
+        }));
+        let write = drive.prepare(quarter);
+        assert!(write.wake, "the rotation request wakes the asleep body");
+        assert!(
+            !drive.flags().move_on && !drive.flags().hover,
+            "and the linear law does not run"
+        );
+        assert!(drive.plan_angular, "the rotation plan acts");
+        assert!(
+            drive.armed(),
+            "so the heartbeat arms on `plan.Angular` alone"
+        );
+        // The slice is the look-at's: a spin toward the goal, no linear write.
+        let slice = drive.on_slice(quarter, 1.0 / 45.0);
+        assert_ne!(
+            slice.angular.expect("the look-at commands a spin"),
+            [0.0; 3],
+            "and the quarter turn is not zero"
+        );
+        assert!(slice.velocity.is_none(), "the move law stays off");
+        assert!(slice.gravity.is_none(), "and no gravity is written");
+
+        // A hover holds the same way, and a spin a script wrote reaches the same
+        // return: the body is asleep 2 m over the ground, on its hover height
+        // and a quarter turn from the goal.
+        let mut hover = super::TargetDrive::new(settings(HoverMeasure::Ground, 250.0));
+        assert!(hover.apply(super::TargetCommand::SecondLife));
+        assert!(hover.apply(super::TargetCommand::Hover {
+            height: 2.0,
+            tau: 1.0,
+            repel: false,
+            water: None,
+        }));
+        assert!(hover.apply(super::TargetCommand::RotActive { active: true }));
+        assert!(hover.apply(super::TargetCommand::RotStrength { strength: 0.3 }));
+        assert!(hover.apply(super::TargetCommand::RotTarget {
+            rotation: [0.0, 0.0, 0.0, 1.0]
+        }));
+        let over_ground = super::TargetPose {
+            position: [0.0, 0.0, 12.0],
+            velocity: [0.0; 3],
+            angular: [0.0; 3],
+            rotation: quarter.rotation,
+            awake: false,
+        };
+        let write = hover.prepare(over_ground);
+        assert!(write.wake, "the hover wakes the asleep body");
+        assert!(hover.armed(), "and that heartbeat arms");
+        // The next heartbeat finds no changed mark: the spin a script wrote is
+        // what wakes the body again.
+        hover.mark_spun();
+        let write = hover.prepare(over_ground);
+        assert!(write.wake, "a written spin wakes the asleep body");
+        assert!(
+            !hover.flags().move_on && !hover.flags().hover,
+            "and the linear law does not run"
+        );
+        assert!(hover.plan_angular, "the rotation plan acts");
+        assert!(hover.armed(), "so the heartbeat arms on the plan");
+        let slice = hover.on_slice(over_ground, 1.0 / 45.0);
+        assert_ne!(
+            slice.angular.expect("the look-at commands a spin"),
+            [0.0; 3],
+            "and the spring turns the body"
+        );
+
+        // The arm is conditional on the plan: a body asleep on its move target
+        // with no rotation request plans nothing, and `StepTargets` detaches
+        // (186–201), so the heartbeat takes the plain integrate path as before.
+        let mut idle = super::TargetDrive::new(settings(HoverMeasure::Ground, 250.0));
+        assert!(idle.apply(super::TargetCommand::SecondLife));
+        assert!(idle.apply(super::TargetCommand::Move {
+            target: [1.0, 2.0, 3.0],
+            tau: 1.0,
+        }));
+        assert!(idle.prepare(held).wake, "the move wakes the asleep body");
+        let write = idle.prepare(held);
+        assert!(!write.wake, "an unchanged request leaves it asleep");
+        assert!(!idle.flags().move_on, "the linear law does not run");
+        assert!(!idle.armed(), "and with no rotation request nothing arms");
     }
 
     /// The rotation look-at on one air box, replayed from `angular-target.txt`
