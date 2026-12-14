@@ -516,6 +516,80 @@ mod tests {
         assert_eq!(runtime.runtime_s(b), None);
     }
 
+    /// The Q772 engine arithmetic against the pin's own formulas, which the
+    /// recording's verdicts cannot carry: the decaying execution time the
+    /// slice-end write folds in (`Interpreter.AddExecutionTime`,
+    /// `_execMs = (_execMs * 0.9) + (ms * 0.1)`, `Interpreter.cs` 143-150,
+    /// written at `PhloxExecutionScheduler.cs` 1467-1471), the live memory
+    /// sample the scene-call funnel publishes (`PhloxEngine.cs` 2278-2290
+    /// over `MemInfo.MemoryUsed`), and the group sum `ScriptTotal` answers
+    /// codes 9, 12 and 10001 from (`LSLSystemAPI.cs` 11402 divides the
+    /// summed milliseconds by 1000.0f). Every expected figure is the pin's
+    /// formula hand-computed from a zero mark, so a fold that accumulated
+    /// instead of decaying, a sample charged to the wrong group member, or a
+    /// sum reading the wrong field fails here even though the positive
+    /// verdicts would still hold. The faulted-drive guard is the caller's,
+    /// not this function's — `note_drive` folds whatever it is handed, and
+    /// the thread calls it only on a drive that ran (its doc comment and
+    /// `docs/found/Q772.md` record the pin's `!terminated &&
+    /// m_NextScript == currentNode` guard it mirrors).
+    #[test]
+    fn the_accounting_folds_the_pins_arithmetic_per_session() {
+        let runtime = frozen_runtime(1_000_000);
+        let item_a = Uuid::from_u128(77_200);
+        let item_b = Uuid::from_u128(77_201);
+        let item_unmarked = Uuid::from_u128(77_202);
+        let a = SessionId::Item(item_a);
+        let b = SessionId::Item(item_b);
+        let unmarked = SessionId::Item(item_unmarked);
+        runtime.mark(a, 1_000_000);
+        runtime.mark(b, 1_000_000);
+
+        // An id with no mark folds and publishes nothing: the drive's own
+        // caller published the mark, and a session retired mid-drive has no
+        // script left to account for.
+        runtime.note_drive(unmarked, 500.0);
+        runtime.note_memory(unmarked, 8192);
+
+        // Two completed drives of 100 ms each. From a zero mark the first
+        // folds 0.0 * 0.9 + 100 * 0.1 = 10.0 and the second 10.0 * 0.9 +
+        // 100 * 0.1 = 19.0 — a decay, not the 200.0 an accumulating fold
+        // leaves and not the 100.0 a non-decaying write leaves. b's drive
+        // never folded, so its figure stays zero beside a's.
+        runtime.note_drive(a, 100.0);
+        runtime.note_drive(a, 100.0);
+        // The memory sample lands on the session it was published for and
+        // only there: charged to b instead of a, the group's sum would
+        // still read positive and the recording's verdict could not tell.
+        runtime.note_memory(a, 4096);
+
+        {
+            let marks = runtime.lock_marks();
+            assert_eq!(marks[&a].exec_ms, 19.0, "the fold is not the pin's decay");
+            assert_eq!(marks[&b].exec_ms, 0.0, "b's unfelt drive folded");
+            assert_eq!(marks[&a].memory_used, 4096);
+            assert_eq!(marks[&b].memory_used, 0, "the sample left its session");
+            assert!(
+                !marks.contains_key(&unmarked),
+                "an id with no mark published a session"
+            );
+        }
+
+        // The group sum the frame answers from: a and b held, a folded and
+        // published, b neither. time_s is the summed milliseconds cast to
+        // the pin's float and divided by 1000.0f.
+        let totals = runtime.script_totals(&[item_a, item_b]);
+        assert_eq!(totals.running, 2);
+        assert_eq!(totals.memory_used, 4096);
+        assert_eq!(totals.time_s, 19.0f32 / 1000.0);
+
+        // An id with no mark contributes nothing to any of the three.
+        let none = runtime.script_totals(&[item_unmarked]);
+        assert_eq!(none.running, 0);
+        assert_eq!(none.time_s, 0.0);
+        assert_eq!(none.memory_used, 0);
+    }
+
     /// The freeze lifts with `None`: the reading falls back to the epoch
     /// basis, small and growing, where the frozen value was large.
     #[test]
