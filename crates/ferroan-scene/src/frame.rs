@@ -14070,11 +14070,6 @@ impl Scene {
         }
     }
 
-    /// `llGetWallclock` (Q510):
-    /// `WallclockZone.SecondsSinceMidnight(WallclockUtcNow(), WallclockTimeZone)`
-    /// (`LSLSystemAPI.cs` 1912): the truncated whole seconds since midnight
-    /// in the zone resolved at open, UTC when the region configured none
-    /// (`WallclockZone.cs` 45-49).
     /// `llGetEnv` (Q460): the key table of `LSLSystemAPI.cs` 16912-16954
     /// over the config-resolved environment strings, the installed geometry,
     /// the live region model, and the frame's own counter and clock — the
@@ -14097,6 +14092,11 @@ impl Scene {
         SceneAnswer::Value(SceneValue::Text(text))
     }
 
+    /// `llGetWallclock` (Q510):
+    /// `WallclockZone.SecondsSinceMidnight(WallclockUtcNow(), WallclockTimeZone)`
+    /// (`LSLSystemAPI.cs` 1912): the truncated whole seconds since midnight
+    /// in the zone resolved at open, UTC when the region configured none
+    /// (`WallclockZone.cs` 45-49).
     fn scene_get_wallclock(&self, _call: &SceneCall) -> SceneAnswer {
         SceneAnswer::Value(SceneValue::Float(wallclock_seconds(
             self.wall_now(),
