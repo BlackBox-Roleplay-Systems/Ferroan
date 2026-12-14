@@ -702,6 +702,7 @@ dependencies = [
  "flate2",
  "hyper",
  "reqwest",
+ "serde",
  "serde_json",
  "sha2",
  "sqlx",
