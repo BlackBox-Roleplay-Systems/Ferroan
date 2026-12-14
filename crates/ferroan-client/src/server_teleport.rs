@@ -140,7 +140,7 @@ impl ServerTeleportHub {
     /// or its queue is full; the full case reports the limit, and the absent
     /// case is the viewer that never opened (or one whose serve ended), which
     /// C# answers with a silent return — `GetScenePresence`'s null leg has no
-    /// packet either (`Scene.cs` 5392-5394).
+    /// packet either (`Scene.cs` 5391-5393).
     pub fn deliver(&self, agent: Uuid, spec: ferroan_scene::ServerTeleport) -> bool {
         let seats = self
             .hub

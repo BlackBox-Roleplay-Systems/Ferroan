@@ -2431,8 +2431,8 @@ struct Scene {
     /// region points it at the agent's circuit seat, as it does
     /// [`Self::parcel_out`]. A missing sink, or a seat that is absent or full,
     /// refuses the call: the pin's `GetScenePresence` null branch is a silent
-    /// return (`Scene.cs` 5392-5394) and `TeleportHome` answers `false`
-    /// (`EntityTransferModule.cs` 1700-1708), so no packet goes out for a
+    /// return (`Scene.cs` 5391-5393) and `TeleportHome` answers `false`
+    /// (`EntityTransferModule.cs` 1702-1709), so no packet goes out for a
     /// refusal.
     server_teleport_out: Option<ServerTeleportSender>,
     /// `RegionInfo.RegionSettings.RegionUUID`, which the pin's
@@ -12717,7 +12717,7 @@ impl Scene {
     ///
     /// The pin's entries answer a null presence silently:
     /// `Scene.RequestTeleportLocation` returns when `GetScenePresence` is null
-    /// or deleted (`Scene.cs` 5392-5394, 5440-5442, 5460-5462), and
+    /// or deleted (`Scene.cs` 5391-5393, 5439-5441, 5461-5463), and
     /// `EntityTransferModule.TeleportHome` answers `false` for a missing,
     /// deleted or child presence (`EntityTransferModule.cs` 1702-1709). The
     /// child and in-transit legs of those checks live on the circuit, which
@@ -49963,7 +49963,7 @@ mod tests {
 
     /// The presence leg of the rule, read straight off a stored scene: a
     /// missing presence refuses first (`GetScenePresence`'s null leg,
-    /// `Scene.cs` 5392-5394), then the sink's answer decides — its `true` is
+    /// `Scene.cs` 5391-5393), then the sink's answer decides — its `true` is
     /// the delivery, its `false` the `NotDelivered` refusal, and no sink at
     /// all is the internal mismatch. The sink sees the exact agent and spec.
     #[test]
