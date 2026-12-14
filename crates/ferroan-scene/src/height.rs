@@ -141,18 +141,19 @@ pub fn heightmap_with_pending_save(
     y: i32,
     value: f32,
 ) -> Heightmap {
-    // A test helper's contract may panic (AGENTS.md §6 lets tests and
-    // documented internal invariants use the loud forms); the assert turns a
-    // non-positive dimension into a diagnosable failure, and `checked_mul`
-    // keeps the size math honest even where `usize` is narrower than the
-    // product of two positive `i32`s.
+    // The assert is the contract and the refusal: the workspace lints deny
+    // `expect` in library code — this `#[doc(hidden)]` helper is compiled
+    // for every target, test or not — so the size math carries no loud form
+    // of its own. With both factors positive, `as usize` carries the same
+    // value, and the product of two positive `i32`s cannot wrap a 64-bit
+    // `usize`; `saturating_mul` keeps a narrower target's residual loud —
+    // the allocation-sized overflow the canary's mutation measured — rather
+    // than silent.
     assert!(
         width > 0 && height > 0,
         "the test helper needs positive dimensions, got {width}x{height}"
     );
-    let len = (width as usize)
-        .checked_mul(height as usize)
-        .expect("positive i32 dimensions fit a usize product");
+    let len = (width as usize).saturating_mul(height as usize).max(1);
     let mut map = Heightmap::from_cells(width, height, vec![DEFAULT_HEIGHT; len]);
     map.assign_cell(x, y, value);
     map.check_terrain_updates();
