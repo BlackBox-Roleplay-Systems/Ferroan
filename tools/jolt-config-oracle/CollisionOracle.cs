@@ -471,9 +471,12 @@ static class CollisionOracle
 
         // A tie. CollisionFrameTracker.TopColliders (CollisionFrameTracker.cs
         // 123-130) sorts highest first and GetTopColliders refills its
-        // dictionary in that order, so the list is not id order: 4 scores 3 and
-        // comes before 2 and 3, which score 2 and 1. The two pairs that tie keep
-        // the order _prims enumerated, which is the order the case created them.
+        // dictionary in that order, so the list is not id order: 1 and 4 both
+        // score 2 and come before 2 and 3, which each score 1. Within a tie the
+        // order is the one _prims enumerated, which is the order the case created
+        // them, because four entries are under the sort's insertion-sort threshold.
+        // Above it the pin's List.Sort is an introsort and D237 records why the
+        // order is not reproduced here.
         Run(text, "topcollider-tie", new[]
         {
             Frame.Make(0, false, false,
@@ -518,8 +521,9 @@ static class CollisionOracle
         // an insertion sort and the order is the input order; the cap itself is
         // covered by top_colliders_sort_descending_and_stop_at_the_cap in
         // collision.rs, which asserts the count and the two ids out without
-        // claiming an order among the tied. docs/found/Q152.md records the
-        // measurement and the divergence.
+        // claiming an order among the tied. D237 in docs/DECISIONS.md records the
+        // divergence as accepted, and docs/found/Q152.md the measurement and the
+        // probe's shape.
 
         return text.ToString();
     }

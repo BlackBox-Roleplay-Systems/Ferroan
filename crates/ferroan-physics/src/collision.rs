@@ -652,11 +652,14 @@ pub fn collision_sound(speed_bits: u32, started: bool) -> bool {
 /// the only thing that can observe them.
 ///
 /// `colliders` is the delivered set. The pin reads a
-/// `Dictionary<uint, ContactPoint>`, whose enumeration order is its insertion
-/// order, so two qualifying contacts at the same Z go to whichever was added
-/// first there. The recording orders a set by collider id and cannot express
-/// insertion order, and Ferroan keeps the id order; the row names no tie for
-/// the plane, only for the top-collider ordering below.
+/// `Dictionary<uint, ContactPoint>`, whose enumeration order .NET does not
+/// guarantee and which is insertion order while the set has not had a removal,
+/// so two qualifying contacts at the same Z go to whichever was reported first
+/// there. Ferroan keeps the collider-id order, and no case in the recording has
+/// two qualifying contacts at the same Z, so nothing observed observes the
+/// difference either way. [D238](../../../docs/DECISIONS.md) records that as
+/// accepted and not recorded; the row names no tie for the plane, only for the
+/// top-collider ordering below.
 pub fn collision_plane(colliders: impl Iterator<Item = KeptContact>) -> [f32; 4] {
     let mut position = [0.0f32; 3];
     let mut normal = [0.0f32; 3];
@@ -698,7 +701,9 @@ fn dot(position: [f32; 3], normal: [f32; 3]) -> f32 {
 /// fewer takes its insertion-sort path, which is stable, and every recorded set
 /// is that small. Ferroan sorts stably over the frame's actors in id order, the
 /// same order `_prims` enumerates in, so a tie keeps the order the actors came
-/// in on both sides.
+/// in on both sides. Above the threshold the pin's answer is a partition order
+/// and not a rule, which [D237](../../../docs/DECISIONS.md) records as accepted and
+/// not recorded.
 pub fn top_colliders(scored: &[(u32, i32)], cap: usize) -> Vec<(u32, i32)> {
     let mut sorted = scored.to_vec();
     sorted.sort_by_key(|entry| std::cmp::Reverse(entry.1));
@@ -1017,9 +1022,12 @@ mod tests {
             top_colliders(&scored, TOP_COLLIDER_CAP),
             vec![(1, 2), (3, 2), (2, 1), (4, 1)]
         );
-        // The chain the recording builds: twenty-seven prims, the two ends
-        // scoring one and the twenty-five in the middle scoring two, so the cap
-        // cuts exactly at the tie and the two ends are the ones out.
+        // The chain stands in for the cap probe D237 records and that no
+        // recording builds: twenty-seven prims, the two ends scoring one and the
+        // twenty-five in the middle scoring two, so the cap cuts exactly at the
+        // tie and the two ends are the ones out. The order among the tied
+        // twenty-five is not asserted, because the pin's is a partition order and
+        // not a rule.
         let chain: Vec<(u32, i32)> = (1..=27u32)
             .map(|id| (id, if id == 1 || id == 27 { 1 } else { 2 }))
             .collect();
