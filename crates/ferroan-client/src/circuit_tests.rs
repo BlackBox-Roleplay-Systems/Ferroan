@@ -2858,6 +2858,92 @@ async fn a_server_within_region_spec_lands_like_the_viewer_s() {
     assert_eq!(*shared.lock().unwrap(), [40.0, 200.0, 30.0]);
 }
 
+/// Q482c: the pair a server `WithinRegion` spec lands is the pair of
+/// datagrams C# wrote for the same leg. `fixtures/script-teleport/
+/// neighbour.cap` is the neighbour region of a pinned C# run at Pin10
+/// `7dbaf74dd6`, captured while the capture patch's probe module fired the
+/// mirrored `llTeleportAgent` empty-landmark body; its agent id is the
+/// login fixture's placeholder, so the seat expects that alias. The
+/// `TeleportStart` immediately before the captured `TeleportLocal` is the
+/// leg's own start (flags 16 = `ViaLocation`). Both datagrams are compared
+/// field for field — id, extra, body bytes and the flag bits the template
+/// declares — while the sequence numbers and acks are per-circuit and are
+/// not compared (`a_fed_sit_response_is_the_captured_datagram`).
+#[tokio::test]
+async fn a_server_within_region_spec_is_the_captured_pair() {
+    use ferroan_protocol::PacketFlags;
+    use ferroan_protocol::msgs::{TeleportLocal, TeleportStart};
+
+    let capture = ferroan_capture::read_capture(include_bytes!(
+        "../../../fixtures/script-teleport/neighbour.cap"
+    ))
+    .unwrap();
+    let local_at = capture
+        .iter()
+        .position(|r| {
+            r.kind == ferroan_capture::Kind::UdpOut
+                && parse_packet(&r.bytes).is_ok_and(|p| p.id == TeleportLocal::ID)
+        })
+        .expect("the capture keeps C#'s TeleportLocal");
+    let start_at = capture[..local_at]
+        .iter()
+        .rposition(|r| {
+            r.kind == ferroan_capture::Kind::UdpOut
+                && parse_packet(&r.bytes).is_ok_and(|p| p.id == TeleportStart::ID)
+        })
+        .expect("the capture keeps the leg's TeleportStart before the local");
+    let captured_start = parse_packet(&capture[start_at].bytes).unwrap();
+    let captured_local = parse_packet(&capture[local_at].bytes).unwrap();
+
+    // The fixture's README names the placeholder the harness owner becomes.
+    let alias = Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();
+    let expect = CircuitExpect {
+        agent_id: alias,
+        ..identity(Uuid::from_u128(1))
+    };
+    let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+    let (mut state, _, io) = seated_teleport(region);
+    state.login_scene = Some(recording_scene(Arc::new(Mutex::new(HashMap::new()))));
+    let command = ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::WithinRegion {
+        position: [40.0, 200.0, 30.0],
+        look_at: [1.0, 0.0, 0.0],
+        flags: crate::teleport::VIA_LOCATION,
+    });
+    state
+        .server_teleport_command(&io, peer(), &expect, command)
+        .await
+        .unwrap();
+    release_throttled(&mut state, &io).await;
+    assert_eq!(message_ids(&io), vec![TeleportStart::ID, TeleportLocal::ID]);
+    let sent = io.sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2, "the pair and nothing else");
+    let bits = PacketFlags::ZEROCODED | PacketFlags::RELIABLE;
+    for (outgoing, captured) in [(&sent[0], &captured_start), (&sent[1], &captured_local)] {
+        let outgoing = parse_packet(outgoing).unwrap();
+        assert_eq!(outgoing.id, captured.id, "the template's message number");
+        assert_eq!(outgoing.extra, captured.extra);
+        assert_eq!(
+            outgoing.body, captured.body,
+            "the encoded message is the captured C# bytes"
+        );
+        assert_eq!(
+            outgoing.flags & bits,
+            captured.flags & bits,
+            "the flags the capture shows are the flags the template declares"
+        );
+    }
+
+    // What the captured bytes say the leg was, read off the fixture itself.
+    let start: TeleportStart = captured_start.clone().decode().unwrap();
+    assert_eq!(start.info.teleport_flags, crate::teleport::VIA_LOCATION);
+    let local: TeleportLocal = captured_local.clone().decode().unwrap();
+    assert_eq!(local.info.agent_id, alias);
+    assert_eq!(local.info.location_id, crate::teleport::LOCATION_ID);
+    assert_eq!(local.info.position.to_array(), [40.0, 200.0, 30.0]);
+    assert_eq!(local.info.look_at.to_array(), [1.0, 0.0, 0.0]);
+    assert_eq!(local.info.teleport_flags, crate::teleport::VIA_LOCATION);
+}
+
 /// A `Region` spec to a far handle starts the source hop with the handle,
 /// the pose and the flags the caller passed — the `DoTeleportInternal` leg,
 /// flags folded with `Godlike` here as `Teleport` folds them — and the loop
