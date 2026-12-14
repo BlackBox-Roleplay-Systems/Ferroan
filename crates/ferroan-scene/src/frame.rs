@@ -15843,7 +15843,7 @@ impl Scene {
     // never priming the friend cache.
 
     /// The `llGetAgentInfo` flags (`SlConst.cs` 22-35 at Pin10, plus the
-    /// body's three inline consts, `LSLSystemAPI.cs` 4214).
+    /// body's three inline consts, `LSLSystemAPI.cs` 4215).
     const AGENT_FLYING: i32 = 1;
     const AGENT_ATTACHMENTS: i32 = 2;
     /// Never raised: Ferroan's attachment list carries no scripted flag, and
@@ -15861,7 +15861,7 @@ impl Scene {
     const AGENT_BUSY: i32 = 0x800;
     const AGENT_ALWAYS_RUN: i32 = 4096;
 
-    /// The two control bits the pin's stale literals test (4207-4210), read
+    /// The two control bits the pin's stale literals test (4208-4210), read
     /// as the pin reads them; the section comment above records the enum they
     /// disagree with.
     const CTRL_LITERAL_AWAY: u32 = 0x00400000;
@@ -15869,12 +15869,12 @@ impl Scene {
 
     /// `OpenMetaverse.AgentState.Typing`, measured at 4 against the pin's own
     /// package; the pin's `ScenePresence.State` carries the viewer's state
-    /// byte (`ScenePresence.cs` 759) and the body tests it at 4215.
+    /// byte (`ScenePresence.cs` 759) and the body tests it at 4216.
     const AGENT_STATE_TYPING: u8 = 4;
 
     /// The `llGetAgentList` scopes and the OpenSim-only flag (`SlConst.cs`
     /// 28-30; the flag's "OpenSim's flag, not an SL constant" comment is the
-    /// pin's own, `LSLSystemAPI.cs` 11681).
+    /// pin's own, `LSLSystemAPI.cs` 11682).
     const AGENT_LIST_PARCEL: i32 = 1;
     const AGENT_LIST_PARCEL_OWNER: i32 = 2;
     const AGENT_LIST_REGION: i32 = 4;
@@ -15882,7 +15882,7 @@ impl Scene {
     /// SL's maximum: the pin breaks after the add that reaches it (11668).
     const AGENT_LIST_CAP: usize = 100;
 
-    /// The fixed footprint of `llGetAgentSize` (4266); the height is the
+    /// The fixed footprint of `llGetAgentSize` (4267); the height is the
     /// look's own, defaulting to [`Self::AVATAR_HEIGHT_FALLBACK`] as the
     /// pin's `Appearance?.AvatarHeight ?? 1.8f` does.
     const AGENT_SIZE_X: f32 = 0.45;
@@ -15937,15 +15937,18 @@ impl Scene {
             flags |= Self::AGENT_TYPING;
         }
         // The pin guards the animator section on `sp.Animator != null`
-        // (4216); a Ferroan presence always carries one.
+        // (4217); a Ferroan presence always carries one.
         if let Some(busy) = get_default_animation("BUSY")
             && animator.animations().has(busy)
         {
             flags |= Self::AGENT_BUSY;
         }
-        // The pin compares the movement animation's name (4219-4221);
-        // [`Movement::name`] answers the pin's own strings, and matching the
-        // enum is the port.
+        // The pin reads the movement animation's name (4221) and compares it
+        // exactly: "CROUCH" alone raises crouching (4222), and the walking set
+        // is the pin's own `"WALK" || "CROUCHWALK" || "RUN"` (4223) — RUN is
+        // the pin's member of the set, not this port's addition.
+        // [`Movement::name`] answers the pin's strings, and matching the enum
+        // is the port.
         let movement = animator.current();
         if matches!(movement, Movement::Crouch) {
             flags |= Self::AGENT_CROUCHING;
@@ -15957,7 +15960,7 @@ impl Scene {
             flags |= Self::AGENT_WALKING;
         }
         // The ground sit: the implicit default animation is the pin's
-        // `SIT_GROUND_CONSTRAINED` (4223-4227), with the pin's own guard that
+        // `SIT_GROUND_CONSTRAINED` (4224-4226), with the pin's own guard that
         // the table holds the id.
         if let Some(ground_sit) = get_default_animation("SIT_GROUND_CONSTRAINED")
             && animator.animations().implicit_default().animation == ground_sit
@@ -16036,7 +16039,7 @@ impl Scene {
     /// with `AgentListScope` 11680-11704. A scope the pin does not know
     /// answers the one-element list holding the text `INVALID_SCOPE`;
     /// otherwise each presence the scope keeps answers its UUID text — a god
-    /// presence answering the zero UUID in its own place (11666) — child and
+    /// presence answering the zero UUID in its own place (11668) — child and
     /// deleted presences filtered (11697), NPCs filtered under the flag, the
     /// parcel scopes comparing the land under the calling part's root
     /// (11690-11694) against the land under each presence, and the list
@@ -16052,7 +16055,7 @@ impl Scene {
         let Some(scope) = call.args.ints.first() else {
             return SceneAnswer::Failed("llGetAgentList arrived without its scope".into());
         };
-        // The options list is the pin's second argument (11658), which the
+        // The options list is the pin's second argument (11657), which the
         // body never reads; the trampoline reads it so the dispatch's counts
         // match the marker's, and this handler drops it.
         let invalid = || {
@@ -16160,7 +16163,7 @@ impl Scene {
     /// `llGetVisualParams` (Q483): the pin's body `LSLSystemAPI.cs`
     /// 5048-5066 — a key that does not parse, a presence the region does not
     /// hold, or a presence whose appearance is null answers the empty list.
-    /// This body reads no child state (5052 tests presence and appearance
+    /// This body reads no child state (5053 tests presence and appearance
     /// only), so a child answers its own params where `llGetAgentInfo` and
     /// `llGetAgentSize` refuse it. Each index answers one entry: the
     /// appearance's byte at the converted index when the index lies in
