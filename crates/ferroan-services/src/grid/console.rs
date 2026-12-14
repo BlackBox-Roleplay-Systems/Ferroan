@@ -654,7 +654,14 @@ impl fmt::Display for DisplayTable {
 }
 
 /// One formatted line: the indent, then each cell left-justified in its
-/// column's width, the spacing between columns.
+/// column's width, the spacing between columns. The justification counts UTF-16
+/// code units, the way the pin's `"{0,-<width>}"` does — `ConsoleDisplayTable`
+/// formats every cell through `String.Format` with that template
+/// (`ConsoleDisplayTable.cs` 117), and .NET aligns by `String.Length`, which
+/// counts UTF-16 units. Rust's `{:<width}` pads by `chars().count()`, and the
+/// two differ for a cell carrying an astral character — one Rust char, two
+/// units — which a region name can hold. A cell at or past its width gets no
+/// padding, as .NET's alignment does not truncate.
 fn format_line(cells: &[String], columns: &[(String, usize)], indent: usize) -> String {
     let mut line = String::new();
     for _ in 0..indent {
@@ -666,7 +673,10 @@ fn format_line(cells: &[String], columns: &[(String, usize)], indent: usize) -> 
                 line.push(' ');
             }
         }
-        line.push_str(&format!("{cell:<width$}"));
+        line.push_str(cell);
+        for _ in 0..width.saturating_sub(cell.encode_utf16().count()) {
+            line.push(' ');
+        }
     }
     line.push('\n');
     line
@@ -801,6 +811,63 @@ mod tests {
                 "DefaultRegion, RegionOnline",
             ),
             "the pin's five columns over the row's five cells"
+        );
+    }
+
+    /// The name column pads by UTF-16 code units, the way the pin's
+    /// `"{0,-20}"` does (`ConsoleDisplayTable.cs` 117 formats every cell
+    /// through `String.Format`, and .NET aligns by `String.Length`):
+    /// `"Ferro\u{1F600}an"` is 8 chars and 9 units — the emoji is one char
+    /// and two — so its cell carries 11 spaces to the 20-unit column, where
+    /// a char-count pad carries 12. The expectation is the hand-counted
+    /// space run beside the name, not a second formatter. No recorded row
+    /// covers the case — every seeded and captured name is ASCII, where the
+    /// two counts agree.
+    #[tokio::test]
+    async fn the_name_column_pads_by_utf16_units_over_a_non_bmp_name() {
+        let service: GridService<dyn RegionStore, SystemClock> = GridService::new(
+            Arc::new(NullRegionData::local()),
+            Arc::new(SystemClock),
+            GridSettings::default(),
+            Vec::new(),
+        );
+        let mut data = std::collections::BTreeMap::new();
+        data.insert("flags".to_owned(), Some("5".to_owned()));
+        service
+            .store()
+            .store(Arc::new(RegionData::new(
+                Uuid::from_u128(2),
+                Uuid::nil(),
+                "Ferro\u{1F600}an".to_owned(),
+                8192,
+                8192,
+                256,
+                256,
+                data,
+            )))
+            .await
+            .unwrap();
+        let out = show_regions(&service, &[]).await;
+        assert_eq!(out.len(), 1, "the table is written once");
+        let mut want = format!(
+            "{:<20}  {:<36}  {:<11}  {:<11}  {:<60}\n",
+            "Name", "ID", "Position", "Size", "Flags"
+        );
+        // 9 units of name, 11 spaces of padding, the two-space column
+        // spacing, then the four ASCII cells at their widths.
+        want.push_str("Ferro\u{1F600}an");
+        want.push_str(&" ".repeat(11));
+        want.push_str("  ");
+        want.push_str(&format!(
+            "{:<36}  {:<11}  {:<11}  {:<60}\n",
+            "00000000-0000-0000-0000-000000000002",
+            "32,32",
+            "256x256",
+            "DefaultRegion, RegionOnline",
+        ));
+        assert_eq!(
+            out[0], want,
+            "the astral name's cell carries the pin's unit count of spaces"
         );
     }
 
