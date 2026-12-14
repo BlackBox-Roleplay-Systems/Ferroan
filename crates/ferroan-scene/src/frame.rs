@@ -88,7 +88,8 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_GET_ANIMATION,
+    SCENE_CAST_RAY, SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL,
+    SCENE_GET_ANIMATION,
     SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX,
     SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_INERTIA_DATA, SCENE_GET_LINK_GLTF_OVERRIDES,
     SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_OBJECT_ANIMATION_NAMES,
@@ -120,6 +121,7 @@ use crate::animation::{
     Anim, AnimationOverrides, AnimationTransfer, animation_name, get_default_animation,
 };
 use crate::avatars::{AvatarFull, AvatarLook, AvatarPacket, block_rotation};
+use crate::cast_ray;
 use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
@@ -12170,6 +12172,7 @@ impl Scene {
             SCENE_GET_OBJECT_PERM_MASK => self.scene_get_object_perm_mask(call),
             SCENE_SET_OBJECT_PERM_MASK => self.scene_set_object_perm_mask(call),
             SCENE_GET_OBJECT_DETAILS => self.scene_get_object_details(call),
+            SCENE_CAST_RAY => self.scene_cast_ray(call, physics),
             // The three creation stamps are gated and `osGetPSTWallclock` is
             // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
             // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
@@ -12294,6 +12297,135 @@ impl Scene {
     /// and this one resolves the first (`docs/found/Q546.md`).
     fn scene_get_pst_wallclock(&self) -> SceneAnswer {
         SceneAnswer::Value(SceneValue::Float(ferroan_scripting::pst_wallclock_now()))
+    }
+
+    /// `llCastRay` (Q471): the pin's body at `LSLSystemAPI.cs`
+    /// 17580-17741 at Pin10 `7dbaf74dd6`, with the refused-cast log at
+    /// 17743-17764. The body's own rules — the short ray, the option walk and
+    /// the count clamp, the filter the engine is asked with, the answer loop
+    /// over the sorted hits — are [`crate::cast_ray`]; this handler owns the
+    /// scene side: the owner, the host's group facts, and the cast on the
+    /// physics worker.
+    ///
+    /// Jolt answers `SupportsRaycastWorldFiltered` true (`JoltScene.cs` 2380
+    /// at Pin9 `41f18f983b`), so the body always takes the filtered five-argument
+    /// path here: the cast runs through
+    /// [`Physics::raycast_world_filtered`], charged to the simulator's budget
+    /// as `BudgetFor` charges it (`JoltScene.cs` 2356-2359), and a refused or
+    /// cut-short cast keeps no hits (`JoltScene.cs` 2283-2284) — the answer
+    /// loop then keeps the count it found, 0, exactly as the pin's does for an
+    /// engine that refused. The pin's `!engineFilters` fallback — the four-argument
+    /// cast and the post-loop type filtering — belongs to an engine that cannot
+    /// filter, and Ferroan casts through no other, so it has no counterpart here.
+    ///
+    /// The pin's null host answers -3: the body dereferences `m_host` for
+    /// `ownPrims` (17651) inside its `try`, the `NullReferenceException` is
+    /// caught, and `CountRefusedCastRay` answers
+    /// `RCERR_CAST_TIME_EXCEEDED` (17735-17740) — after the short-ray, the
+    /// count refusal and the nothing-to-hit filter, which run before any
+    /// dereference and answer [0] and the empty list alike. The worker's
+    /// refusal maps onto the same answer: the pin's catch takes any exception
+    /// the cast throws, and a worker that does not answer is Ferroan's
+    /// exception there. The pin's log line is throttled per script per 60 s
+    /// (17748); the handler's is not — the frame holds no per-script state —
+    /// and docs/found/Q471.md records the pair.
+    fn scene_cast_ray(&self, call: &SceneCall, physics: Option<&Physics>) -> SceneAnswer {
+        let list = |values: Vec<ListValue>| SceneAnswer::Value(SceneValue::List(values));
+        let refused = |reason: String| {
+            log::warn!("llCastRay refused: {reason}");
+            list(vec![ListValue::Int(cast_ray::RCERR_CAST_TIME_EXCEEDED)])
+        };
+        let Some(start) = call.args.vectors.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its vectors is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llCastRay arrived without its start".into());
+        };
+        let Some(end) = call.args.vectors.get(1) else {
+            return SceneAnswer::Failed("llCastRay arrived without its end".into());
+        };
+        let Some(options) = call.args.lists.first() else {
+            return SceneAnswer::Failed("llCastRay arrived without its options".into());
+        };
+        // 17584-17593: the ray's shape, and the short ray's [0] before the
+        // engine is asked.
+        let geo = cast_ray::geometry(*start, *end);
+        if geo.short {
+            return list(vec![ListValue::Int(0)]);
+        }
+        // 17600-17619: the option walk, the clamp and the count refusal. The
+        // refusal's DEBUG_CHANNEL shout and its 15 ms chat sleep have no
+        // counterpart in the bridge (docs/found/Q471.md), and the empty list
+        // is the answer the pin gives after them.
+        let opts = cast_ray::parse_options(options);
+        if opts.invalid_count {
+            return list(Vec::new());
+        }
+        // 17627-17645: the filter, and the nothing-to-hit [0] that never asks
+        // the engine — before any dereference of the host, as the pin's is.
+        let Some(flags) = cast_ray::filter_flags(opts.reject_types, opts.detect_phantom) else {
+            return list(vec![ListValue::Int(0)]);
+        };
+        // The pin's null host: the body reads `m_host.ParentGroup` for
+        // `ownPrims` here (17651), the gone part throws, and the catch answers
+        // -3. A gone local id resolves to no root as a gone UUID resolves to no
+        // local id, and both are the null host.
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return refused("the part the script belongs to is gone".to_string());
+        };
+        let Some(root) = self.objects.root_local(local_id) else {
+            return refused("the part the script belongs to is gone".to_string());
+        };
+        let Some(parts) = self.live_group_parts(root) else {
+            // A live part always belongs to a live group; a root that does not
+            // is the shape no pin state produces, and the call dies as the
+            // internal mismatch it is.
+            return SceneAnswer::Failed("llCastRay's host part has no live group".into());
+        };
+        let host = cast_ray::Host {
+            local_id,
+            root_local: root,
+            // `m_host.ParentGroup.PrimCount` (17651): the group's part count,
+            // which the asked count adds one place per own prim.
+            prim_count: parts.len() as i32,
+        };
+        // 17650-17654: the cast. `Math.Min(CastRayMaxHits, count + ownPrims)`
+        // is the asked count, and the direction is the body's
+        // `dir * (1.0f / dist)`, which the worker normalizes as the pin's
+        // `CastAll` normalizes it (JoltScene.cs 2424-2425).
+        let Some(physics) = physics else {
+            return refused("the region has no physics worker".to_string());
+        };
+        let cast = match physics.raycast_world_filtered(
+            *start,
+            geo.unit,
+            geo.dist,
+            cast_ray::engine_count(opts.count, host.prim_count),
+            flags,
+        ) {
+            Ok(cast) => cast,
+            Err(error) => {
+                return refused(format!("the physics worker did not answer: {error}"));
+            }
+        };
+        // 17657-17733: the answer loop over the engine's hits. The consumer id
+        // resolves against the stored scene: a live part answers its own facts,
+        // and an id that is no live part answers the zero key, as the pin's
+        // gone part and gone presence do (17706-17708). Ferroan casts no avatar
+        // body — the character plan has not landed (frame.rs's presence section,
+        // `ScenePresence.Update` 4088-4094's wait) — so the pin's presence leg
+        // has no id here to answer, and docs/found/Q471.md records it.
+        list(cast_ray::collect(&cast.hits, &host, &opts, |id| {
+            let part = self.objects.script_part(id)?;
+            let root = self.objects.root_local(id)?;
+            let root_part = self.objects.script_part(root)?;
+            Some(cast_ray::HitPart {
+                uuid: part.uuid,
+                root_uuid: root_part.uuid,
+                root_local: root,
+                link_num: part.link_num,
+            })
+        }))
     }
 
     /// `llGetScale` (Q432c): `m_host?.Scale ?? Vector3.One`
@@ -16929,6 +17061,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 mod tests {
     mod animation_replay;
     mod cache_states;
+    mod cast_ray_replay;
     mod creation_replay;
     mod gltf_replay;
     mod ground_replay;
