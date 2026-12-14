@@ -37225,19 +37225,25 @@ mod tests {
         );
     }
 
-    /// A prim that leaves takes its vehicle host with it (Q161). `remove_prim`
-    /// hands the body's providers back and destroys it (`JoltPhysicsBackend.cs`
-    /// 2239) and then drops the host — the controller, the motors on it and the
-    /// drive record — so [`RegionScene::vehicle_status`] answers `None` for the
-    /// local, a vehicle call on it is refused as it is for a prim the scene does
-    /// not hold (`JoltPrim.VehicleType`'s setter, 2303-2310), and a new prim
-    /// placed at the same local registers afresh from [`VehicleHost::new`]'s
-    /// field defaults. That last is the state the past "replacement box
-    /// inherited a 7.79 m/s controller and a departed child's hold" bug carried:
-    /// `set_prim_vehicle_type` reuses a host it finds by `local`, so a host that
-    /// outlived its prim serves the newcomer the departed controller, motors and
-    /// all. Drop the `retain` and the status read answers `Some`, the motor call
-    /// is served, and the newcomer's drive record is the departed boat's last.
+    /// A prim that leaves takes its vehicle host with it (Q161). The pin states
+    /// the contract twice: `JoltScene.RegisterVehicle` (2508-2514) adds a prim
+    /// to `_vehicles` only `if (!prim.IsRemoved)`, under the comment "checked
+    /// under the lock Destroy's removal takes, after IsRemoved is set", and
+    /// `JoltPrim.Destroy` (988-993) sets `IsRemoved = true` before it destroys
+    /// anything. `remove_prim` does the same on this side: it hands the body's
+    /// providers back and destroys it (`JoltPhysicsBackend.cs` 2239) and then
+    /// drops the host — the controller, the motors on it and the drive record —
+    /// so [`RegionScene::vehicle_status`] answers `None` for the local, a
+    /// vehicle call on it is refused (the vector setter runs through the host's
+    /// controller, which is gone, and the type setter refuses a local the scene
+    /// does not hold), and a new prim placed at the same local registers afresh
+    /// from [`VehicleHost::new`]'s field defaults. That last is the state the
+    /// past "replacement box inherited a 7.79 m/s controller and a departed
+    /// child's hold" bug carried: `set_prim_vehicle_type` reuses a host it finds
+    /// by `local`, so a host that outlived its prim serves the newcomer the
+    /// departed controller, motors and all. Drop the `retain` and the status
+    /// read answers `Some`, the motor call is served, and the newcomer's drive
+    /// record is the departed boat's last.
     #[test]
     fn a_departed_vehicle_takes_its_host_and_a_newcomer_starts_fresh() {
         let _hold = hold_jolt();
