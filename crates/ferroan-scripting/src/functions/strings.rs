@@ -1730,6 +1730,95 @@ pub(crate) fn bytes(units: &[u16]) -> Vec<u8> {
     out
 }
 
+/// `Utils.StringToBytesNoTerm(source, maxlen)` — the pin's `osUTF8(string,
+/// maxlen)` conversion (`OpenMetaverse.Types/UtilsConversions.cs` 2017-2031
+/// at libopenmetaverse a3596616, its byte-count walk at 2448-2500 and its
+/// encode walk at 2033-2099; `OSSL_Api.cs` 2276 and `LSLSystemAPI.cs` 12244
+/// at Pin10 build the notecard text through it). The walk runs over the
+/// engine's bytes decoded to UTF-16 units by [`units`], exactly as the pin's
+/// runs over its .NET string's units, and keeps the pin's four rules:
+///
+/// - the string stops at its first NUL unit, in the count and in the encode;
+/// - a unit past the remaining budget stops the walk whole: a two-byte unit
+///   needs two free bytes, a three-byte unit three, a surrogate pair four,
+///   and a unit that does not fit is left out rather than cut mid-character;
+/// - a lone low surrogate is skipped, and a lone high surrogate consumes the
+///   unit after it and writes nothing for either — the pair is the only
+///   surrogate shape that writes bytes;
+/// - everything else writes its standard UTF-8 form, a valid pair its four
+///   bytes.
+///
+/// The result is at most `maxlen` bytes and never ends mid-character. The
+/// scene side reaches it for the notecard text (`osMakeNotecard`'s
+/// `OsslSaveNotecard`), the one ported body that cuts text to a byte cap.
+pub fn string_to_bytes_no_term(src: &[u8], maxlen: usize) -> Vec<u8> {
+    let units = units(src);
+    let mut out = Vec::with_capacity(src.len().min(maxlen));
+    let mut nbytes = 0usize;
+    let mut i = 0usize;
+    while i < units.len() && nbytes < maxlen {
+        let unit = units[i];
+        i += 1;
+        if unit == 0 {
+            break;
+        }
+        if unit <= 0x7f {
+            out.push(unit as u8);
+            nbytes += 1;
+            continue;
+        }
+        if unit < 0x800 {
+            if nbytes.saturating_add(2) > maxlen {
+                break;
+            }
+            out.push(0xc0 | ((unit >> 6) as u8 & 0x1f));
+            out.push(0x80 | (unit as u8 & 0x3f));
+            nbytes += 2;
+            continue;
+        }
+        if (0xd800..0xe000).contains(&unit) {
+            if unit >= 0xdc00 {
+                // A lone low surrogate: the pin's walk skips it.
+                continue;
+            }
+            if i == units.len() {
+                // A lone high surrogate at the string's end.
+                break;
+            }
+            let next = units[i];
+            i += 1;
+            if !(0xdc00..=0xdfff).contains(&next) {
+                // The unit after a lone high surrogate is consumed unread,
+                // the pair's only other shape the pin writes.
+                continue;
+            }
+            if nbytes.saturating_add(4) > maxlen {
+                break;
+            }
+            let value = 0x10000
+                + (((unit as u32) - 0xd800) << 10)
+                + ((next as u32) - 0xdc00);
+            // The pin's own four-byte form of the pair (UtilsConversions.cs
+            // 2085-2090), which is UTF-8's; a pair of in-range halves is
+            // always a valid scalar value, so no conversion can fail here.
+            out.push(0xf0 | ((value >> 18) as u8 & 0x07));
+            out.push(0x80 | ((value >> 12) as u8 & 0x3f));
+            out.push(0x80 | ((value >> 6) as u8 & 0x3f));
+            out.push(0x80 | (value as u8 & 0x3f));
+            nbytes += 4;
+            continue;
+        }
+        if nbytes.saturating_add(3) > maxlen {
+            break;
+        }
+        out.push(0xe0 | ((unit >> 12) as u8 & 0x0f));
+        out.push(0x80 | ((unit >> 6) as u8 & 0x3f));
+        out.push(0x80 | (unit as u8 & 0x3f));
+        nbytes += 3;
+    }
+    out
+}
+
 fn char_bytes(c: char) -> Vec<u8> {
     let mut buf = [0u8; 4];
     c.encode_utf8(&mut buf).as_bytes().to_vec()
