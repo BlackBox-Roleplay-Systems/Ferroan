@@ -290,6 +290,23 @@ impl EntryRefusal {
     }
 }
 
+/// The bound refusal of a document past [`DOCUMENT_BYTES`], in one place so
+/// the reader ([`plan_document`]) and the scheduler's over-limit marker
+/// (`thread.rs`, which hands the worker the observed length instead of
+/// copying the bytes at all) report the readout identically.
+pub(crate) fn refuse_document_bytes(len: u64) -> DocumentError {
+    refuse(
+        SCRIPT_DOCUMENT_BYTES,
+        Kind::Hard,
+        DOCUMENT_BYTES,
+        len,
+        "script.document",
+    );
+    DocumentError::Bound {
+        id: SCRIPT_DOCUMENT_BYTES,
+    }
+}
+
 /// Read `document` the way the pin's reader reads it, against the script's
 /// slot map and state-name table.
 ///
@@ -311,16 +328,7 @@ pub fn plan_document(
 ) -> Result<Plan, DocumentError> {
     let len = u64::try_from(document.len()).unwrap_or(u64::MAX);
     if len > DOCUMENT_BYTES {
-        refuse(
-            SCRIPT_DOCUMENT_BYTES,
-            Kind::Hard,
-            DOCUMENT_BYTES,
-            len,
-            "script.document",
-        );
-        return Err(DocumentError::Bound {
-            id: SCRIPT_DOCUMENT_BYTES,
-        });
+        return Err(refuse_document_bytes(len));
     }
     // The pin's reader is handed a .NET string; the byte boundary is
     // Ferroan's own, and a document that is not UTF-8 never reaches LoadXml.
@@ -905,8 +913,22 @@ fn plain_int(text: &str) -> Option<i32> {
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let value: i32 = digits.parse().ok()?;
-    Some(if neg { -value } else { value })
+    // The magnitude parses in i128 and the sign applies after the range
+    // check: `int.MinValue`'s magnitude ("2147483648") does not fit an i32
+    // parse, while the pin's `int.Parse("-2147483648")` is the minimum, not
+    // a refusal. A digit run past i128 answers no parse here and an
+    // `OverflowException` there — the same refusal either way.
+    let mag: i128 = digits.parse().ok()?;
+    if neg {
+        if mag > i32::MIN.unsigned_abs() as i128 {
+            return None;
+        }
+        Some((-mag) as i32)
+    } else if mag <= i32::MAX as i128 {
+        Some(mag as i32)
+    } else {
+        None
+    }
 }
 
 /// `long.Parse` under the same styles.
@@ -919,8 +941,20 @@ fn plain_long(text: &str) -> Option<i64> {
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let value: i64 = digits.parse().ok()?;
-    Some(if neg { -value } else { value })
+    // The same magnitude-then-sign shape as `plain_int`: `long.MinValue`'s
+    // magnitude ("9223372036854775808") does not fit an i64 parse, while the
+    // pin's `long.Parse("-9223372036854775808")` is the minimum.
+    let mag: i128 = digits.parse().ok()?;
+    if neg {
+        if mag > i64::MIN.unsigned_abs() as i128 {
+            return None;
+        }
+        Some((-mag) as i64)
+    } else if mag <= i64::MAX as i128 {
+        Some(mag as i64)
+    } else {
+        None
+    }
 }
 
 /// `bool.Parse` (`XMRInstCtor.cs` 880 and the CLR arms): the trimmed text,
@@ -937,10 +971,15 @@ fn parse_bool(text: &str) -> Option<bool> {
 }
 
 /// `double.TryParse` under `NumberStyles.Float` — and, for the CLR double
-/// conversion, `AllowThousands` too — in `Utils.EnUsCulture`. The probes
-/// `functions/net.rs` records answer: en-US accepts the `NaN` word and the
-/// `∞` symbol under these styles, rejects the word "infinity", groups by
-/// threes under `AllowThousands`, and an overflow answers no parse at all.
+/// conversion, `AllowThousands` too — in `Utils.EnUsCulture`. The grammar is
+/// `functions/net.rs`'s `parse_float`, which the recorded probes verified:
+/// en-US accepts the `NaN` word and the `∞` symbol under these styles,
+/// rejects the word "infinity", the integer part's grouping commas carry no
+/// value and are not validated (probe2: "1,234.5" 1234.5, "1,,2" 12, "1," 1,
+/// ",1" no parse), a leading '.' opens the fraction directly, the fraction
+/// is digits only (probe2: "1.234,56e7" no parse), an exponent needs at
+/// least one digit (probe1: "1e" no parse), and an overflow answers no parse
+/// at all.
 fn dotnet_float(text: &str, allow_thousands: bool) -> Option<f64> {
     let t = text.trim();
     let bytes = t.as_bytes();
@@ -965,45 +1004,36 @@ fn dotnet_float(text: &str, allow_thousands: bool) -> Option<f64> {
     if rb.is_empty() {
         return None;
     }
-    // The grammar: an integer part, an optional fraction, an optional
-    // exponent — and with AllowThousands the grouping commas, validated by
-    // the threes en-US groups by.
+    // The grammar, `functions/net.rs`'s `parse_float` shape exactly — the
+    // recorded probe answers verified it: a leading '.' opens the fraction
+    // directly, otherwise the integer part is digits and grouping commas
+    // (which carry no value and are not validated — the probe answers
+    // "1,,2" as 12 and ",1" as no parse), then a '.' opens the digits-only
+    // fraction, then the optional exponent.
     let mut j = 0;
-    while j < rb.len() {
-        if rb[j].is_ascii_digit() {
-            j += 1;
-        } else if rb[j] == b',' {
-            if !allow_thousands {
-                return None;
-            }
-            if j + 4 > rb.len() || !rb[j + 1..j + 4].iter().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            if rb.get(j + 4).is_some_and(|b| *b == b',' || *b == b'.') {
-                return None;
-            }
-            j += 4;
-        } else {
-            break;
-        }
-    }
-    if j == 0
-        || !rb[..j.min(rb.len())]
-            .iter()
-            .all(|b| b.is_ascii_digit() || b == &b',')
-    {
-        // The integer part carries digits and grouping commas only.
-        return None;
-    }
-    if j < rb.len() && rb[j] == b'.' {
+    if rb[0] == b'.' {
         j += 1;
         let frac = j;
         while j < rb.len() && rb[j].is_ascii_digit() {
             j += 1;
         }
-        if j == frac && frac == 1 {
-            // ".e5" and "." carry no digit at all; "5." carries one.
+        if j == frac {
+            // "." and ".e5" carry no digit at all.
             return None;
+        }
+    } else {
+        if !rb[0].is_ascii_digit() {
+            return None;
+        }
+        j += 1;
+        while j < rb.len() && (rb[j].is_ascii_digit() || (allow_thousands && rb[j] == b',')) {
+            j += 1;
+        }
+        if j < rb.len() && rb[j] == b'.' {
+            j += 1;
+            while j < rb.len() && rb[j].is_ascii_digit() {
+                j += 1;
+            }
         }
     }
     if j < rb.len() && (rb[j] == b'e' || rb[j] == b'E') {
@@ -1537,4 +1567,167 @@ fn blob_append(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), DocumentError> {
     }
     out.extend_from_slice(bytes);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The refusal readouts of one limit id, counted from the diag metrics —
+    /// the same reader `tests/snapshot_globals.rs` uses.
+    fn refuse_hits(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .and_then(|count| count.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn plain_int_answers_the_minimum_and_refuses_past_the_range() {
+        // The pin's `int.Parse` answers `int.MinValue` for the magnitude an
+        // i32 parse cannot hold; the old magnitude-in-i32 parse refused it and
+        // failed the whole document.
+        assert_eq!(plain_int("-2147483648"), Some(i32::MIN));
+        assert_eq!(plain_int("2147483647"), Some(i32::MAX));
+        assert_eq!(plain_int("+2147483647"), Some(i32::MAX));
+        assert_eq!(plain_int("-0"), Some(0));
+        assert_eq!(plain_int("0007"), Some(7));
+        assert_eq!(plain_int(" 42 "), Some(42));
+        assert_eq!(plain_int("2147483648"), None);
+        assert_eq!(plain_int("-2147483649"), None);
+        assert_eq!(plain_int("18446744073709551616"), None);
+        assert_eq!(plain_int(""), None);
+        assert_eq!(plain_int("42x"), None);
+        assert_eq!(plain_int("--1"), None);
+    }
+
+    #[test]
+    fn plain_long_answers_the_minimum_and_refuses_past_the_range() {
+        assert_eq!(plain_long("-9223372036854775808"), Some(i64::MIN));
+        assert_eq!(plain_long("9223372036854775807"), Some(i64::MAX));
+        assert_eq!(plain_long("-9223372036854775809"), None);
+        assert_eq!(plain_long("9223372036854775808"), None);
+        assert_eq!(plain_long("-99999999999999999999"), None);
+        assert_eq!(plain_long(" 7 "), Some(7));
+    }
+
+    #[test]
+    fn dotnet_float_answers_the_recorded_probe_rows() {
+        // The probe rows `functions/net.rs` records from the pin (probe2 and
+        // probe1), in the f64 shape: the grouping commas carry no value.
+        assert_eq!(dotnet_float("1,234.5", true), Some(1234.5));
+        assert_eq!(dotnet_float("1,,2", true), Some(12.0));
+        assert_eq!(dotnet_float("1,", true), Some(1.0));
+        assert_eq!(dotnet_float(",1", true), None);
+        assert_eq!(dotnet_float("1.234,56e7", true), None);
+        assert_eq!(dotnet_float("1e", true), None);
+        // The grouped forms a strict-threes validation refused although the
+        // pin converts them (the review's two cases).
+        assert_eq!(dotnet_float("12,345", true), Some(12345.0));
+        assert_eq!(dotnet_float("12,345.678", true), Some(12345.678));
+        assert_eq!(dotnet_float("1,234,567", true), Some(1234567.0));
+        assert_eq!(dotnet_float("1,234,567,890", true), Some(1234567890.0));
+        // The leading-dot form the old grammar refused; .NET and the pin's
+        // `double.TryParse` both answer it.
+        assert_eq!(dotnet_float(".5", true), Some(0.5));
+        assert_eq!(dotnet_float("-.5", true), Some(-0.5));
+        assert_eq!(dotnet_float("5.", true), Some(5.0));
+        assert_eq!(dotnet_float(".", true), None);
+        assert_eq!(dotnet_float(".e5", true), None);
+        assert_eq!(dotnet_float("1,234.5.6", true), None);
+        // The symbols and the overflow the pin answers no parse for.
+        assert!(dotnet_float("NaN", true).is_some_and(|v| v.is_nan()));
+        assert_eq!(dotnet_float("\u{221e}", true), Some(f64::INFINITY));
+        assert_eq!(dotnet_float("-\u{221e}", true), Some(f64::NEG_INFINITY));
+        assert_eq!(dotnet_float("infinity", true), None);
+        assert_eq!(dotnet_float("1e999", true), None);
+        // Without AllowThousands a comma answers no parse, as before.
+        assert_eq!(dotnet_float("1,234.5", false), None);
+        assert_eq!(dotnet_float("1,234.5,6", false), None);
+    }
+
+    #[test]
+    fn lsl_float_reads_the_leading_dot_the_old_grammar_refused() {
+        // LSL_Types.cs 2968-2979: the full parse first — the pin's
+        // `double.TryParse` answers ".5" as 0.5, so the constructor never
+        // reaches its leading-number fallback for it.
+        assert_eq!(lsl_float(".5"), 0.5);
+        assert_eq!(lsl_float("1ef"), 1.0);
+        assert_eq!(lsl_float("e10"), 0.0);
+    }
+
+    #[test]
+    fn clr_convert_answers_the_minima_the_pin_converts() {
+        // Convert.ChangeType reaches int.Parse / long.Parse, which answer the
+        // two minima; the old magnitude parse refused them and failed the
+        // whole document where the pin places the value.
+        let converted = clr_convert("System.Int32", "-2147483648").unwrap();
+        assert!(
+            matches!(converted, Some(Clr::Int(i32::MIN))),
+            "{converted:?}"
+        );
+        let converted = clr_convert("System.Int64", "-9223372036854775808").unwrap();
+        assert!(
+            matches!(converted, Some(Clr::Long(i64::MIN))),
+            "{converted:?}"
+        );
+    }
+
+    #[test]
+    fn plan_document_refuses_past_its_byte_bound_with_a_readout() {
+        let before = refuse_hits(ferroan_diag::SCRIPT_DOCUMENT_BYTES);
+        let oversize = vec![b'x'; usize::try_from(DOCUMENT_BYTES + 1).expect("the size fits")];
+        let error = plan_document(&oversize, &[], &[]).expect_err("the bound refuses");
+        let DocumentError::Bound { id } = error else {
+            panic!("the byte bound should refuse with its id, got {error:?}");
+        };
+        assert_eq!(id, ferroan_diag::SCRIPT_DOCUMENT_BYTES);
+        assert_eq!(
+            refuse_hits(ferroan_diag::SCRIPT_DOCUMENT_BYTES),
+            before + 1,
+            "the refusal leaves the script.document-bytes readout"
+        );
+    }
+
+    #[test]
+    fn plan_document_refuses_past_its_depth_bound_and_allows_the_bound() {
+        // One level past the 64-element bound refuses at the 65th start
+        // element, before any form gate, with its readout.
+        let before = refuse_hits(ferroan_diag::SCRIPT_DOCUMENT_DEPTH);
+        let mut deep = String::new();
+        for _ in 0..65 {
+            deep.push_str("<a>");
+        }
+        for _ in 0..65 {
+            deep.push_str("</a>");
+        }
+        let error = plan_document(deep.as_bytes(), &[], &[]).expect_err("the bound refuses");
+        let DocumentError::Bound { id } = error else {
+            panic!("the depth bound should refuse with its id, got {error:?}");
+        };
+        assert_eq!(id, ferroan_diag::SCRIPT_DOCUMENT_DEPTH);
+        assert_eq!(
+            refuse_hits(ferroan_diag::SCRIPT_DOCUMENT_DEPTH),
+            before + 1,
+            "the refusal leaves the script.document-depth readout"
+        );
+
+        // Exactly the bound passes the DOM builder and reaches the first form
+        // gate: the bound is 64 levels, not 63.
+        let mut at_bound = String::new();
+        for _ in 0..64 {
+            at_bound.push_str("<a>");
+        }
+        for _ in 0..64 {
+            at_bound.push_str("</a>");
+        }
+        let error = plan_document(at_bound.as_bytes(), &[], &[])
+            .expect_err("the <a> root is not the <State> root");
+        assert!(
+            matches!(error, DocumentError::Form(_)),
+            "64 levels should reach the form gate, got {error:?}"
+        );
+    }
 }

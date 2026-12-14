@@ -154,7 +154,7 @@ use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 use crate::throttles::EngineThrottles;
 use crate::tokenize::tokenize;
-use crate::xstate::{DocumentError, Plan, plan_document};
+use crate::xstate::{DOCUMENT_BYTES, DocumentError, Plan, plan_document, refuse_document_bytes};
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
@@ -690,13 +690,15 @@ enum Command {
     },
     /// One fresh region start of a loaded prim's LSL item that carries an
     /// imported state document (Q247). `body` carries the source and the
-    /// document together, after the queue admits them, as `Snapshot`'s does.
-    /// Everything else is `RegionStart`'s, and the completion carries the
-    /// [`DocumentStart`] the plan and the engine's readouts produce.
+    /// document together, after the queue admits them, as `Snapshot`'s does;
+    /// a document past its bound rides as the observed length, never as the
+    /// bytes ([`DocumentBody`]). Everything else is `RegionStart`'s, and the
+    /// completion carries the [`DocumentStart`] the plan and the engine's
+    /// readouts produce.
     RegionStartDocument {
         item: Uuid,
         asset: Uuid,
-        body: Receiver<(Vec<u8>, Vec<u8>)>,
+        body: Receiver<(Vec<u8>, DocumentBody)>,
         change: i32,
         run: bool,
         sink: RegionSink,
@@ -3564,8 +3566,9 @@ impl ScriptThread {
     /// admission itself comes back as the `Err` of this call and `done` does
     /// not run; once the command is queued, `done` runs whichever way the
     /// start goes. A document too large for its bound is not an admission
-    /// refusal: the plan refuses it, and the start runs fresh with the
-    /// failure recorded.
+    /// refusal either: its bytes are never copied — the worker takes the
+    /// observed length, answers the reader's own bound refusal, and the
+    /// start runs fresh with the failure recorded.
     #[allow(clippy::too_many_arguments)]
     pub fn region_start_document_async(
         &self,
@@ -3592,6 +3595,16 @@ impl ScriptThread {
             );
             return Err(ScheduleError::Chunk);
         }
+        // The over-bound document is never copied: the bound's purpose is
+        // keeping the oversized bytes out of the queue, so the worker takes
+        // the observed length and answers the reader's own bound refusal —
+        // the start still runs fresh, as every document failure does.
+        let doc_len = u64::try_from(document.len()).unwrap_or(u64::MAX);
+        let body = if doc_len > DOCUMENT_BYTES {
+            DocumentBody::Oversize(doc_len)
+        } else {
+            DocumentBody::Within(document.to_vec())
+        };
         let (body_tx, body_rx) = mpsc::channel();
         self.submit(Command::RegionStartDocument {
             item,
@@ -3609,10 +3622,7 @@ impl ScriptThread {
         // queued command — has been dropped, so the command and its `done`
         // are gone and no worker ever answers it, as in
         // `region_start_async`.
-        if body_tx
-            .send((owned_source(source), document.to_vec()))
-            .is_err()
-        {
+        if body_tx.send((owned_source(source), body)).is_err() {
             return Err(ScheduleError::Closed);
         }
         Ok(())
@@ -4281,6 +4291,19 @@ fn owned_source(source: &[u8]) -> Vec<u8> {
 }
 
 /// What the document read of a region start answered (Q247).
+/// The state document a [`Command::RegionStartDocument`] carries: the bytes
+/// inside [`DOCUMENT_BYTES`], or the observed length of a document past the
+/// bound, which the admission wrapper never copies. The worker answers the
+/// marker with the reader's own bound refusal, so the record is the one a
+/// planned read of the same document would carry and the start still runs
+/// fresh — a document failure never refuses the start, and the bound's
+/// purpose is keeping the oversized bytes out of the queue in the first
+/// place.
+enum DocumentBody {
+    Within(Vec<u8>),
+    Oversize(u64),
+}
+
 enum DocumentRead {
     /// The document read to a plan against the script's own tables: the
     /// globals the blob places, the state the import names and whether the
@@ -4822,8 +4845,17 @@ fn script_main(
                             // plan names the state the import sets and carries
                             // the blob the shim places, and a refusal or an
                             // unreadable source decides the open's shape before
-                            // the engine runs.
-                            let read = read_start_document(&source, &document);
+                            // the engine runs. An over-bound document rode as
+                            // the observed length — the admission wrapper never
+                            // copied it — and answers the reader's own bound
+                            // refusal, the same record a planned read would
+                            // carry.
+                            let read = match document {
+                                DocumentBody::Within(doc) => read_start_document(&source, &doc),
+                                DocumentBody::Oversize(len) => {
+                                    DocumentRead::Refused(refuse_document_bytes(len))
+                                }
+                            };
                             // The fresh default start every document failure
                             // falls back to: the pin deletes the state file and
                             // re-runs the default state

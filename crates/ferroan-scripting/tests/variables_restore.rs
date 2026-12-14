@@ -515,3 +515,72 @@ fn a_refused_document_falls_back_to_the_fresh_default_start() {
         "the fallback must not import state two: {says:?}"
     );
 }
+
+/// The refusal readouts of one limit id, counted from the diag metrics — the
+/// same reader `tests/snapshot_globals.rs` uses.
+fn refuse_hits(id: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// A document past its bound is not copied at all: the admission wrapper
+/// hands the worker the observed length, the worker answers the reader's own
+/// bound refusal (`script.document-bytes`, the `docs/LIMITS.md` row), and the
+/// start runs fresh — the same record shape a refused document's is, and the
+/// 8 MiB copy the bound exists to keep out of the queue never happens. The
+/// type makes the copy impossible: `DocumentBody::Oversize` carries the
+/// length, not the bytes.
+#[test]
+fn an_oversize_document_falls_back_without_being_copied() {
+    let item = Uuid::parse_str(&section_fact("restore", "item")).expect("the recording's item");
+    let asset = Uuid::parse_str(&section_fact("restore", "asset")).expect("the recording's asset");
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let (sink, notes) = channel_sink();
+    // One byte past `xstate::DOCUMENT_BYTES` (8 MiB): the bound refuses on
+    // the length before a byte is read, so the content is all filler.
+    let oversize = vec![b'x'; 8 * 1024 * 1024 + 1];
+    let before = refuse_hits(ferroan_diag::SCRIPT_DOCUMENT_BYTES);
+    let start = thread
+        .region_start_document(
+            item,
+            asset,
+            SCRIPT.as_bytes(),
+            &oversize,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+            None,
+        )
+        .expect("the oversize document still starts");
+    // The bound failure rides the record; nothing was imported.
+    assert!(start.plan.is_none());
+    match &start.failure {
+        Some(DocumentError::Bound { id }) => {
+            assert_eq!(*id, ferroan_diag::SCRIPT_DOCUMENT_BYTES);
+        }
+        other => panic!("the bound failure should ride the record, got {other:?}"),
+    }
+    assert_eq!(start.current_state, 0);
+    // The readout fired exactly once — the worker's marker answer, not a
+    // second refusal from a reader the bytes never reached.
+    assert_eq!(
+        refuse_hits(ferroan_diag::SCRIPT_DOCUMENT_BYTES),
+        before + 1,
+        "the refusal leaves the script.document-bytes readout once"
+    );
+    // The fresh start posts and runs state_entry, as the refused document's.
+    assert!(start.start.queued_state_entry);
+    assert!(start.start.ran_state_entry);
+    let says: Vec<String> = start_says(&notes).iter().map(say_text).collect();
+    assert!(says.iter().any(|s| s == "entry"), "{says:?}");
+    assert!(
+        !says.iter().any(|s| s.starts_with("two ")),
+        "the fallback must not import state two: {says:?}"
+    );
+}
