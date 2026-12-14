@@ -4508,9 +4508,12 @@ async fn an_oversized_access_list_reply_does_not_close_the_circuit() {
         .lock()
         .unwrap()
         .push(crate::AvatarPacket::AccessListReply(reply(170)));
+    // The feed's own slot is the trait object; the concrete `source` stays
+    // reachable for the second push, and both name one allocation.
+    let shared: Arc<dyn crate::entity_feed::EntityUpdates> = source.clone();
     let arrival = ArrivalConfig {
         updates: Some(crate::EntityFeed {
-            updates: source,
+            updates: shared,
             wake: Arc::new(Notify::new()),
         }),
         ..ArrivalConfig::default()
