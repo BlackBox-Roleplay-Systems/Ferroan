@@ -510,6 +510,16 @@ pub const SCRIPT_RSA_KEY_BYTES: &str = "script.rsa-key-bytes";
 pub const SCRIPT_RSA_KEY_BITS: &str = "script.rsa-key-bits";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
 pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
+/// The bytes `llInstantMessage`'s message may carry (Q369): the pin's
+/// `MaxInstantMessageBytes`, which `CapInstantMessage` cuts to and drops a split
+/// multibyte character whole (`LSLSystemAPI.cs` 1713-1723 at Pin10). Ferroan
+/// reports the truncate; the pin cuts silently.
+pub const SCRIPT_INSTANT_MESSAGE_BYTES: &str = "script.instant-message-bytes";
+/// The bytes `llInstantMessage`'s binary bucket may carry (Q369):
+/// `Util.StringToBytes256` of the body's `Region/x/y/z` text, terminator
+/// included (`Util.cs` 2880-2883 at Pin10). Ferroan reports the truncate; the
+/// pin's conversion is silent.
+pub const SCRIPT_INSTANT_MESSAGE_BUCKET: &str = "script.instant-message-bucket";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
 pub const SCRIPT_EVENT_RETAIN: &str = "script.event-retain";
 pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";

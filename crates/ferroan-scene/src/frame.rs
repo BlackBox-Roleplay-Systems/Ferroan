@@ -99,17 +99,18 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GET_SIM_STATS,
     SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME,
     SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL,
-    SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL, SCENE_LINK_PARTICLE_SYSTEM,
-    SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME,
-    SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
-    SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
-    SCENE_RESET_TIME, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE,
-    SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
-    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
-    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
-    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT,
-    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION,
-    SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
+    SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
+    SCENE_LOADED_CREATION_TIME, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM,
+    SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL,
+    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA,
+    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
+    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
+    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
+    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_RENDER_MATERIAL,
+    SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
+    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
+    SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
     CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, NoWorld, OsslGate,
@@ -136,6 +137,11 @@ use crate::error::TerrainError;
 use crate::gltf;
 use crate::health::{AvatarHealth, DamageBatch, DamageListener, DamageOutcome};
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z, normal_to_slope};
+// The instant-message door's own error shares the remote-data door's name, and
+// the remote-data handler above matches its own, so this one is aliased.
+use crate::instant_message::{
+    DoorError as InstantMessageDoorError, InstantMessageDoor, OutboundMessage, bucket, cap_message,
+};
 use crate::inventory_rez;
 use crate::inventory_transfer;
 use crate::link;
@@ -1568,6 +1574,11 @@ enum Request {
         door: Option<Arc<dyn RemoteDataDoor>>,
         reply: oneshot::Sender<()>,
     },
+    /// Install the instant-message door (Q369), or remove it with `None`.
+    InstantMessageDoor {
+        door: Option<Arc<dyn InstantMessageDoor>>,
+        reply: oneshot::Sender<()>,
+    },
     /// `ScenePresence.Invulnerable` (598–609) for one presence. The pin's writer
     /// is `LandObject.cs` 492–495 and 1018–1045, which reads the region flag and
     /// the parcel's `AllowDamage`; Ferroan has no land module, so the region
@@ -2587,6 +2598,14 @@ struct Scene {
     /// 15555-15557 at Pin10). Nothing installs one until the transport row
     /// mounts the module and its listener (`docs/found/Q568.md`).
     remote_data: Option<Arc<dyn RemoteDataDoor>>,
+    /// The instant-message door `llInstantMessage`'s scene-call handler reaches
+    /// the region's transfer module through (Q369). `None` is the pin's
+    /// null-module case — `RequestModuleInterface<IMessageTransferModule>`
+    /// answers null and the body returns (`LSLSystemAPI.cs` 1684-1685 at Pin10)
+    /// — and nothing installs one until a row mounts the module and the transport
+    /// that puts its message on the wire (P4.30 leaves both pending, and
+    /// `docs/found/Q369.md` records the deferral).
+    instant_message: Option<Arc<dyn InstantMessageDoor>>,
     /// Rezzed prims whose one follow-up is not yet offered. The instant is
     /// the earliest frame that may send it, so the rez's own tick does not
     /// merge it into the block still waiting.
@@ -3264,6 +3283,7 @@ impl TerrainFrame {
             allow_land_resell: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
+            instant_message: None,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
@@ -3770,6 +3790,22 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::RemoteDataDoor { door, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the instant-message door `llInstantMessage`'s scene-call handler
+    /// reaches the region's transfer module through (Q369). `None` removes it.
+    /// Nothing installs one until a row mounts the module and the transport that
+    /// puts its message on the wire — P4.30 (Q331) ports the in-memory decision
+    /// core and leaves both pending — and the scene then runs the pin's
+    /// null-module case on every call (`LSLSystemAPI.cs` 1684-1685 at Pin10),
+    /// which is the shipped region's behavior.
+    pub fn set_instant_message_door(
+        &self,
+        door: Option<Arc<dyn InstantMessageDoor>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::InstantMessageDoor { door, reply })?;
         Ok(answer)
     }
 
@@ -6760,6 +6796,10 @@ fn answer(
         }
         Request::RemoteDataDoor { door, reply } => {
             scene.remote_data = door;
+            let _ = reply.send(());
+        }
+        Request::InstantMessageDoor { door, reply } => {
+            scene.instant_message = door;
             let _ = reply.send(());
         }
         Request::Invulnerable {
@@ -12680,6 +12720,7 @@ impl Scene {
             SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
             SCENE_CLOSE_REMOTE_DATA_CHANNEL => self.scene_close_remote_data_channel(call),
             SCENE_REMOTE_DATA_SET_REGION => self.scene_remote_data_set_region(call),
+            SCENE_INSTANT_MESSAGE => self.scene_instant_message(call),
             SCENE_SET_KEYFRAMED_MOTION => self.scene_set_keyframed_motion(call),
             SCENE_GET_RENDER_MATERIAL => self.scene_get_render_material(call),
             SCENE_SET_RENDER_MATERIAL => self.scene_set_render_material(call),
@@ -13453,6 +13494,98 @@ impl Scene {
     /// to hold a context-less run to the convention Q432c set.
     fn scene_remote_data_set_region(&self, _call: &SceneCall) -> SceneAnswer {
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llInstantMessage` (Q369): the pin's body at `LSLSystemAPI.cs`
+    /// 1678-1711. Its first statement is `ScriptSleep(2000)` (1680), before the
+    /// key parse and before the module lookup, so the trampoline adds the two
+    /// seconds on every path and this handler runs what the body does after it:
+    /// a key `UUID.TryParse` refuses, and the zero key, return with no shout
+    /// (1681-1682); a missing transfer module returns the same way (1684-1686);
+    /// otherwise the message is cut to 1023 UTF-8 bytes (`CapInstantMessage`,
+    /// 1723, an empty message staying empty and still sent) and the body's
+    /// grid message goes to `SendInstantMessage` with its empty callback
+    /// (1688-1710).
+    ///
+    /// Every field the body reads is the scene's own, and each is a different
+    /// value from the ones beside it, so a field read from the wrong place reads
+    /// differently on the recording: the part's owner and not its creator or the
+    /// script's item, the part's name, the part's UUID and not the item's, the
+    /// part's absolute position, the region's id and name, and the estate's
+    /// parent id from the loaded estate row rather than the give flow's installed
+    /// constant ([`Self::im_parent_estate_id`], which nothing on the region side
+    /// changes and which [`crate::region_info::EstateInfo::parent_estate_id`]
+    /// carries from the store — the pin reads `RegionInfo.EstateSettings`, and a
+    /// per-region value comes from the loaded settings). The timestamp is the
+    /// run's own unix seconds, truncated as C#'s `(int)` is and cast to the
+    /// wire's `uint`.
+    ///
+    /// The null host is the frame's established answer for a part gone before its
+    /// script runs (Q432c): the pin's body would dereference a null `m_host`, and
+    /// this sends nothing. The recording carries no such section, because the
+    /// pin's harness cannot rez a script into a part that is not there.
+    fn scene_instant_message(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let (Some(target), Some(message)) = (call.args.texts.first(), call.args.texts.get(1))
+        else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its two texts is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llInstantMessage arrived without its key and text".into());
+        };
+        // UUID.TryParse (1681), the pin's own shape — leading and trailing
+        // spaces, hyphenated or not — which `try_parse_uuid` carries. Text it
+        // refuses returns with no shout.
+        let Some(to) = try_parse_uuid(&String::from_utf8_lossy(target)) else {
+            return gone;
+        };
+        // The zero key returns the same way (1681-1682).
+        if to.is_nil() {
+            return gone;
+        }
+        // The pin's null module (1684-1685): `RequestModuleInterface` answers
+        // null and the body returns, the sleep already added by the trampoline.
+        let Some(door) = self.instant_message.as_ref() else {
+            return gone;
+        };
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            // The null host: the part is gone or hidden.
+            return gone;
+        };
+        let Some(part) = self.objects.script_part(local_id) else {
+            return gone;
+        };
+        let Some((position, _)) = self.objects.part_positions(local_id) else {
+            return gone;
+        };
+        let message = OutboundMessage {
+            from_agent_id: part.owner_id,
+            from_agent_name: part.name.clone(),
+            to_agent_id: to,
+            dialog: crate::instant_message::DIALOG_MESSAGE_FROM_OBJECT,
+            from_group: false,
+            // The cut, with its own bound's readout; the pin cuts silently.
+            message: cap_message(&String::from_utf8_lossy(message)).to_owned(),
+            im_session_id: part.uuid,
+            offline: 1,
+            position,
+            binary_bucket: bucket(&self.region_info.sim_name, position),
+            parent_estate_id: self.region_info.estate.parent_estate_id,
+            region_id: self.im_region_id,
+            timestamp: unix_seconds(self.wall_now()) as u32,
+        };
+        match door.send(&message) {
+            Ok(()) => gone,
+            Err(InstantMessageDoorError::Bound) => {
+                // The pin's module bounds nothing
+                // (`MessageTransferModule.cs` 140-184), so the refusal is
+                // Ferroan's own bound reporting through the frame's established
+                // shape: the script stops. Nothing the body builds reaches it —
+                // the message is cut before the door runs and the bucket is at
+                // most `script.instant-message-bucket`.
+                SceneAnswer::Failed("llInstantMessage was refused by a module bound".into())
+            }
+        }
     }
 
     /// The open event the pin's body posts (15502-15503): type 1, the
@@ -17889,6 +18022,7 @@ mod tests {
     mod ground_replay;
     mod health_damage;
     mod inertia_replay;
+    mod instant_message_replay;
     mod keyframed_replay;
     mod object_animation_replay;
     mod object_details_replay;
@@ -17986,6 +18120,7 @@ mod tests {
             allow_land_resell: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
+            instant_message: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -33540,6 +33675,7 @@ mod tests {
             allow_land_resell: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
+            instant_message: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
