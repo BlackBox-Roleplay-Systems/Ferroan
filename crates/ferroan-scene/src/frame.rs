@@ -32954,6 +32954,197 @@ mod tests {
         );
     }
 
+    /// One rezzed runtime prim — the box the stored sight scenarios stand,
+    /// inserted into the scene's runtime layer the way `rez_inventory`
+    /// inserts one (Q71). `part_flags` rides the part as PrimFlags.
+    fn runtime_sight_part(
+        scene: &mut Scene,
+        uuid: u128,
+        local_id: u32,
+        position: [f32; 3],
+        part_flags: u32,
+    ) {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(uuid);
+        part.local_id = local_id;
+        part.group_position = position;
+        part.shape.scale = [0.8, 0.8, 2.0];
+        part.flags = part_flags;
+        let linkset = LinksetPermissions::from_parts(&part, &[]);
+        let update = StoredPrimUpdate::from_rez(&part, &linkset, local_id, false);
+        let update_flags = crate::stored_scene::rezzed_update_flags(&part);
+        scene
+            .objects
+            .insert_runtime(part, update, update_flags, false);
+    }
+
+    /// The follow step's sight verdict: `needsSight` on (key 5, the pin's
+    /// `BOT_REQUIRES_LINE_OF_SIGHT`, 1136), the start running the first step
+    /// inline and one poll stepping again, and the answer the stored move
+    /// paired with the lost flag the step leaves.
+    fn sight_follow(
+        scene: &mut Scene,
+        owner: Uuid,
+        bot: Uuid,
+        target: Uuid,
+    ) -> (Option<[f32; 3]>, bool) {
+        assert_eq!(
+            start_following(
+                scene,
+                bot,
+                target,
+                opts(&[(5, crate::bot::BotOptionValue::Int(1))]),
+                owner
+            ),
+            crate::bot::BotMovementResult::Success
+        );
+        nav_poll_once(scene);
+        (
+            nav_move_target(scene, bot),
+            nav_record(scene, bot).expect("the record").follow_lost,
+        )
+    }
+
+    /// Q634: the sight walk reads the runtime layer — rezzed prims, runtime
+    /// linkset members and admitted parts whose live state moved into the
+    /// runtime set — not only the admitted groups. Every fixture sight case
+    /// stands an admitted group, and the oracle's doubled region carries no
+    /// rez or link door for the bot's line to pass through, so the runtime
+    /// pass of `sight_groups` had no verdict to defend: emptying its parts
+    /// loop or its `posed`/`shadowed` collections, or misreading `link_of`,
+    /// would leave the suite green. Each phase stands one runtime state on
+    /// the bot's sight line — the create seats the bot at (128, 128, 25) and
+    /// the avatar 12 m down +X — through the production doors themselves,
+    /// and reads the step's verdict: a part crossing the line with
+    /// `scale[2] > 0` ends the step with no move and raises the lost flag
+    /// (1195–1207, the pin's `outOfSight` at 1195), and a part that does not
+    /// cross it — a phantom root, or an admitted part shadowed at a position
+    /// off the line — lets the move go. The pin's range guard compares the
+    /// hit point's distance to the part's centre, not the distance along the
+    /// ray (1257), so the shadowed live part stands to the side of the line
+    /// rather than beyond its end — docs/found/Q634.md records the reading.
+    /// A moved admitted part's overlay is the one runtime state no door
+    /// reaches with a geometry change: every `posed` writer is an edit the
+    /// sight test cannot see, so the four reachable states carry the pass.
+    #[test]
+    fn the_sight_walk_reads_the_runtime_layer() {
+        let owner = Uuid::from_u128(63470);
+        let target = Uuid::from_u128(63471);
+
+        // The rezzed solo prim on the line blocks: the runtime pass groups
+        // the solo under its own root and the hit lands 1.6 m from the bot.
+        {
+            let mut scene = bare_scene();
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            nav_target(&mut scene, target, [140.0, 128.0, 25.0]);
+            runtime_sight_part(&mut scene, 6340_0201, 301, [130.0, 128.0, 25.0], 0);
+            let (move_target, lost) = sight_follow(&mut scene, owner, bot, target);
+            assert_eq!(move_target, None, "the rezzed prim ends the step");
+            assert!(lost, "and raises the lost flag");
+        }
+
+        // The same prim phantom: the group-level flag skips it whole (the
+        // pin's `IsPhantom`, 1253–1259), and the move goes.
+        {
+            let mut scene = bare_scene();
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            nav_target(&mut scene, target, [140.0, 128.0, 25.0]);
+            runtime_sight_part(
+                &mut scene,
+                6340_0202,
+                302,
+                [130.0, 128.0, 25.0],
+                crate::prim_flags::PHANTOM,
+            );
+            let (move_target, lost) = sight_follow(&mut scene, owner, bot, target);
+            assert_eq!(
+                move_target,
+                Some([140.0, 128.0, 25.0]),
+                "the phantom prim does not end the step"
+            );
+            assert!(!lost, "and the lost flag stays down");
+        }
+
+        // A runtime linkset member: the child resolves against the live root
+        // through `link_of` (Q71's `ObjectLink`), its 30 m offset landing it
+        // on the line while the root at (100, 128, 25) stands behind the bot.
+        {
+            let mut scene = bare_scene();
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            nav_target(&mut scene, target, [140.0, 128.0, 25.0]);
+            let mut root = crate::xml::blank_part();
+            root.uuid = Uuid::from_u128(6340_0203);
+            root.local_id = 303;
+            root.group_position = [100.0, 128.0, 25.0];
+            root.shape.scale = [0.5, 0.5, 0.5];
+            let mut child = crate::xml::blank_part();
+            child.uuid = Uuid::from_u128(6340_0204);
+            child.local_id = 304;
+            child.parent_id = 303;
+            child.offset = [30.0, 0.0, 0.0];
+            child.shape.scale = [0.8, 0.8, 2.0];
+            let member = |part: ObjectPart| crate::stored_scene::LinkMember {
+                update: std::sync::Arc::new(StoredPrimUpdate::from_rez(
+                    &part,
+                    &LinksetPermissions::from_parts(&part, &[]),
+                    part.local_id,
+                    false,
+                )),
+                flags: crate::stored_scene::rezzed_update_flags(&part),
+                part,
+            };
+            assert!(
+                scene
+                    .objects
+                    .commit_link(vec![member(root), member(child)], (Uuid::nil(), None))
+            );
+            let (move_target, lost) = sight_follow(&mut scene, owner, bot, target);
+            assert_eq!(
+                move_target, None,
+                "the linkset member on the line ends the step"
+            );
+            assert!(lost, "and raises the lost flag");
+        }
+
+        // An admitted part shadowed by the runtime set: the stored box sits
+        // on the line, the live part at the same local id stands twelve
+        // metres to the side of it, and the walk reads the live one — the
+        // ray reaches no face of it, so the line is clear and the move goes.
+        // The shadow is what the verdict turns on: the pin's range guard
+        // compares the hit point's distance to the part's centre, not the
+        // distance along the ray (1257, docs/found/Q634.md), so a live part
+        // beyond the segment's end would still block the line.
+        {
+            let mut scene = scene_with_group(vec![sight_part(
+                6340_0205,
+                [130.0, 128.0, 25.0],
+                [0.8, 0.8, 2.0],
+            )]);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            nav_target(&mut scene, target, [140.0, 128.0, 25.0]);
+            let local = scene
+                .objects
+                .local_id_of_uuid(Uuid::from_u128(6340_0205))
+                .expect("the admitted part's local id");
+            runtime_sight_part(&mut scene, 6340_0205, local, [130.0, 140.0, 25.0], 0);
+            let (move_target, lost) = sight_follow(&mut scene, owner, bot, target);
+            assert_eq!(
+                move_target,
+                Some([140.0, 128.0, 25.0]),
+                "the shadowed live part leaves the line clear"
+            );
+            assert!(!lost, "and the lost flag stays down");
+        }
+    }
+
     /// Q634: the sight test's height comparison is strict — `Scale.Z >
     /// minHeight` (`BotManager.cs` 1257), and the climb reads the bot's look
     /// height as its minimum (1219). The fixture's boxes stand clear of the
