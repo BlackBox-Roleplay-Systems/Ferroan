@@ -1,0 +1,511 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+// Records what Q610 (P5.72) compares against, from the pinned Tranquillity
+// sources: the sound geometry `SoundModule.TriggerSound` and
+// `SoundModule.TriggerSoundLimited` decide with, the gain `TriggerSoundLimited`
+// scales, the `[Sounds]` values `SoundModule.Initialise` reads, and the
+// `SoundTrigger` datagram `LLClientView.SendTriggeredSound` writes.
+//
+//   Source/OpenSim.Region.CoreModules/World/Sound/SoundModule.cs
+//     (Initialise 64-80, TriggerSound 163-209, TriggerSoundLimited 427-454,
+//      gain scale 447 and 452)
+//   Source/OpenSim.Framework/Util.cs (GetDistanceTo 281-284, IsInsideBox 1622-1626)
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//     (SendTriggeredSound 3327-3339, HandleSoundTrigger 9516-9525)
+//   OpenMetaverse/_Packets_.cs (SoundTriggerPacket 82746, its two
+//     ToBytes overloads 82799 and 82863)
+//   OpenMetaverse.Types/Vector3.cs (Distance 717, DistanceSquared 723)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
+//
+//   cargo xtask sound generate   writes fixtures/sound/geometry.json
+//   cargo xtask sound verify     rebuilds it and requires the same bytes
+
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Nini.Config;
+using OpenMetaverse;
+using OpenMetaverse.Packets;
+using OpenSim.Framework;
+using OpenSim.Region.CoreModules.World.Sound;
+
+namespace Ferroan.SoundOracle;
+
+static class Program
+{
+    static int Main(string[] args)
+    {
+        if (args.Length != 4 || args[0] is not ("generate" or "verify") || args[2] != "--revision"
+            || args[3].Length != 40 || !args[3].All(Uri.IsHexDigit))
+        {
+            Console.Error.WriteLine("usage: SoundOracle generate|verify <directory> --revision <40 hex>");
+            return 2;
+        }
+        string directory = Path.GetFullPath(args[1]);
+        Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+        TextWriter report = Console.Out;
+        try
+        {
+            Console.SetOut(TextWriter.Null);
+            JsonObject document = Capture();
+            Console.SetOut(report);
+            document["revision"] = args[3];
+            string json = document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n";
+            Directory.CreateDirectory(directory);
+            Publish(Path.Combine(directory, "geometry.json"), json, args[0]);
+            Console.WriteLine("sound oracle: " + args[0] + " passed");
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Console.SetOut(report);
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "oracle-error.log"), error.ToString());
+            Console.Error.WriteLine("sound oracle failed: " + error.GetType().Name + "; details in scratch oracle-error.log");
+            return 1;
+        }
+    }
+
+    static void Publish(string path, string text, string action)
+    {
+        if (action == "generate")
+            File.WriteAllText(path, text, new UTF8Encoding(false));
+        else if (!File.Exists(path) || File.ReadAllText(path) != text)
+            throw new InvalidOperationException(Path.GetFileName(path) + " differs from the C# observation");
+    }
+
+    /// <summary>One vector pair and the pinned answer, as f32 bits.</summary>
+    static JsonObject Pair(string name, double[] a, double[] b, float value) => new()
+    {
+        ["name"] = name,
+        ["a"] = Vector(a),
+        ["b"] = Vector(b),
+        ["bits"] = Bits(value),
+    };
+
+    static JsonArray Vector(double[] v)
+    {
+        var array = new JsonArray();
+        foreach (double item in v)
+            array.Add(item);
+        return array;
+    }
+
+    /// <summary>
+    /// The IEEE-754 single-precision bits, as eight lowercase hex digits. A
+    /// decimal would not say whether the pin narrowed once or twice.
+    /// </summary>
+    static string Bits(float value) =>
+        BitConverter.SingleToUInt32Bits(value).ToString("x8", CultureInfo.InvariantCulture);
+
+    static JsonObject Capture()
+    {
+        var document = new JsonObject();
+        document["geometry"] = Geometry();
+        document["gain_scale"] = GainScale();
+        document["max_distance"] = MaxDistance();
+        document["sound_trigger_packet"] = Packets();
+        return document;
+    }
+
+    // -----------------------------------------------------------------------
+    // Geometry
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// The four expressions the two sound methods decide with. Every case is a
+    /// boundary the row names or a value where the pin's precision choice
+    /// shows: <c>DistanceSquared</c> is all <c>float</c>, <c>Distance</c> is
+    /// <c>(float)Math.Sqrt</c> of that, and <c>GetDistanceTo</c> widens the
+    /// result to a <c>double</c> that only ever holds a <c>float</c>.
+    /// </summary>
+    static JsonObject Geometry()
+    {
+        // (name, a, b) triples. The first four are the delivery boundary at
+        // MaxDistance 100: exactly at it, one ulp inside, one ulp outside, and
+        // the same distance spread over three axes.
+        var pairs = new (string Name, double[] A, double[] B)[]
+        {
+            ("at-the-radius", [0, 0, 0], [100, 0, 0]),
+            ("just-inside", [0, 0, 0], [99.99999, 0, 0]),
+            ("just-outside", [0, 0, 0], [100.00001, 0, 0]),
+            ("diagonal-100", [0, 0, 0], [50, 86.60254, 0]),
+            ("zero", [12.5, -3.25, 7], [12.5, -3.25, 7]),
+            ("axis-y", [1, 2, 3], [1, 42.5, 3]),
+            ("axis-z", [1, 2, 3], [1, 2, -9.75]),
+            ("all-axes", [-4.5, 6.25, -0.125], [4.5, -6.25, 0.125]),
+            ("mixed-sign", [-100, 0, 0], [0, 0, 100]),
+            ("float-square-differs", [0, 0, 0], [33.3, 0, 0]),
+            ("small-square-differs", [0, 0, 0], [0.1, 0, 0]),
+            ("large-square", [0, 0, 0], [16777216, 0, 0]),
+            ("beyond-float-precision", [0, 0, 0], [1e7, 0, 0]),
+            ("sqrt-boundary", [0, 0, 0], [3, 4, 0]),
+            ("sqrt-not-exact", [0, 0, 0], [2, 0, 0]),
+            ("sqrt-cube-root", [0, 0, 0], [7, 7, 7]),
+            ("tiny", [0, 0, 0], [1e-7f, 0, 0]),
+            ("region-scale", [128, 256, 30], [128.5, 256.5, 30.25]),
+            ("negative-radius-side", [-100, -100, -100], [0, 0, 0]),
+            // Two pairs whose float answers a double port does not give.
+            // `float-difference` subtracts two floats and keeps a difference the
+            // float cannot hold exactly, so widening the subtraction moves the
+            // sum; `double-rounded-square` subtracts in float and then squares
+            // and sums in double, which double-rounds. A port that widens either
+            // step lands on the other number here.
+            ("float-difference",
+                [32.4142951965332, 134.27330017089844, -143.88449096679688],
+                [-86.89260864257812, -175.3514862060547, 180.71063232421875]),
+            ("double-rounded-square",
+                [72.98295593261719, 142.63467407226562, -140.15687561035156],
+                [137.8548126220703, 123.4599838256836, -88.55558013916016]),
+        };
+
+        var squared = new JsonArray();
+        var distance = new JsonArray();
+        var widened = new JsonArray();
+        foreach ((string name, double[] a, double[] b) in pairs)
+        {
+            Vector3 va = new((float)a[0], (float)a[1], (float)a[2]);
+            Vector3 vb = new((float)b[0], (float)b[1], (float)b[2]);
+            float d2 = Vector3.DistanceSquared(va, vb);
+            float d = Vector3.Distance(va, vb);
+            double widenedValue = Util.GetDistanceTo(va, vb);
+            squared.Add(Pair(name, a, b, d2));
+            distance.Add(Pair(name, a, b, d));
+            widened.Add(Pair(name, a, b, (float)widenedValue));
+            if (widenedValue != d)
+                throw new InvalidOperationException(name + ": GetDistanceTo is not Distance widened");
+        }
+
+        // IsInsideBox is inclusive on all six faces, so each face is probed
+        // from inside, on, and one float step outside.
+        var boxes = new JsonArray();
+        double[] min = [-10, -20.5, -0.5];
+        double[] max = [10, 20.5, 0.5];
+        var insides = new (string Name, double[] V)[]
+        {
+            ("centre", [0, 0, 0]),
+            ("on-min-x", [-10, 0, 0]),
+            ("on-min-y", [0, -20.5, 0]),
+            ("on-min-z", [0, 0, -0.5]),
+            ("on-max-x", [10, 0, 0]),
+            ("on-max-y", [0, 20.5, 0]),
+            ("on-max-z", [0, 0, 0.5]),
+            ("on-every-min", [-10, -20.5, -0.5]),
+            ("on-every-max", [10, 20.5, 0.5]),
+            ("inside", [9.999999, 20.499999, 0.499999]),
+        };
+        foreach ((string name, double[] v) in insides)
+        {
+            boxes.Add(BoxCase(name, v, min, max));
+        }
+        var step = 1e-6;
+        var outsides = new (string Name, double[] V)[]
+        {
+            ("below-min-x", [-10 - step, 0, 0]),
+            ("below-min-y", [0, -20.5 - step, 0]),
+            ("below-min-z", [0, 0, -0.5 - step]),
+            ("above-max-x", [10 + step, 0, 0]),
+            ("above-max-y", [0, 20.5 + step, 0]),
+            ("above-max-z", [0, 0, 0.5 + step]),
+            ("far-outside", [1000, -1000, 1000]),
+        };
+        foreach ((string name, double[] v) in outsides)
+        {
+            boxes.Add(BoxCase(name, v, min, max));
+        }
+        // A degenerate box is a point: only that exact position is inside.
+        boxes.Add(BoxCase("degenerate-point", [5, 5, 5], [5, 5, 5], [5, 5, 5]));
+        boxes.Add(BoxCase("degenerate-near", [5, 5, 5 + 1e-7], [5, 5, 5], [5, 5, 5]));
+        // Reversed limits contain nothing, the pin included.
+        boxes.Add(BoxCase("reversed", [0, 0, 0], [10, 10, 10], [-10, -10, -10]));
+
+        var geometry = new JsonObject
+        {
+            ["distance_squared"] = squared,
+            ["distance"] = distance,
+            ["get_distance_to"] = widened,
+            ["is_inside_box"] = boxes,
+        };
+        return geometry;
+    }
+
+    static JsonObject BoxCase(string name, double[] v, double[] min, double[] max) => new()
+    {
+        ["name"] = name,
+        ["v"] = Vector(v),
+        ["min"] = Vector(min),
+        ["max"] = Vector(max),
+        ["value"] = Util.IsInsideBox(new((float)v[0], (float)v[1], (float)v[2]),
+            new((float)min[0], (float)min[1], (float)min[2]),
+            new((float)max[0], (float)max[1], (float)max[2])),
+    };
+
+    // -----------------------------------------------------------------------
+    // [Sounds]
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// <c>SoundModule.Initialise</c> run on six ini shapes. The first is the
+    /// no-section case, where the module is on and <c>MaxDistance</c> is 100;
+    /// the others read the section the way the pin does, including the module
+    /// name it compares against the assembly file name, and the last is the one
+    /// P5.73a ports: another module's name leaves the module off while its own
+    /// <c>MaxDistance</c> still reads. The fifteen value shapes after them are
+    /// the non-finite and junk spellings the round's review measured
+    /// (<c>docs/found/Q610.md</c> F8), each recording the value its ini
+    /// carried so the region's reader replays the whole table from this
+    /// fixture.
+    /// </summary>
+    static JsonObject MaxDistance()
+    {
+        string module = Path.GetFileName(typeof(SoundModule).Assembly.Location) + ":SoundModule";
+        var document = new JsonObject { ["module_name"] = module };
+        string scratch = Path.Combine(AppContext.BaseDirectory, "sound-ini");
+        Directory.CreateDirectory(scratch);
+
+        document["no_section"] = Initialise(scratch, "no-section.ini", "", module);
+        document["shipped_shape"] = Initialise(scratch, "shipped.ini",
+            "[Sounds]\n    Module = " + module + "\n    MaxDistance = 100.0\n", module);
+        document["custom_distance"] = Initialise(scratch, "custom.ini",
+            "[Sounds]\n    Module = " + module + "\n    MaxDistance = 42.5\n", module);
+        document["no_max_distance_key"] = Initialise(scratch, "no-key.ini",
+            "[Sounds]\n    Module = " + module + "\n", module);
+        document["other_module"] = Initialise(scratch, "other.ini",
+            "[Sounds]\n    Module = OpenSim.Region.CoreModules.dll:OtherModule\n    MaxDistance = 25.0\n",
+            module);
+        document["default_module_name"] = Initialise(scratch, "default.ini",
+            "[Sounds]\n    MaxDistance = 100.0\n", module);
+
+        // What Nini's GetFloat answers versus what it throws on, measured on
+        // the pin's own Initialise: the Infinity family, NaN and the
+        // overflowing literal run as the non-finite floats they spell, while
+        // the bare inf family, garbage, an empty value, whitespace and a
+        // double-formatted literal throw FormatException. The case and sign
+        // variants of the thrown tokens are recorded beside the spellings the
+        // probe ran, so the reader's refusals rest on recorded answers.
+        (string name, string value)[] values =
+        {
+            ("garbage", "abc"),
+            ("infinity", "Infinity"),
+            ("negative_infinity", "-Infinity"),
+            ("nan", "NaN"),
+            ("lowercase_nan", "nan"),
+            ("out_of_range", "1E+40"),
+            ("lowercase_exponent", "1e40"),
+            ("lowercase_infinity", "infinity"),
+            ("bare_inf", "inf"),
+            ("plus_inf", "+inf"),
+            ("minus_inf", "-inf"),
+            ("upper_inf", "INF"),
+            ("empty", ""),
+            ("whitespace", "   "),
+            ("double_formatted", "100.0d"),
+        };
+        foreach (var (name, value) in values)
+        {
+            var answer = Initialise(scratch, name + ".ini",
+                "[Sounds]\n    Module = " + module + "\n    MaxDistance = " + value + "\n",
+                module);
+            answer["value"] = value;
+            document[name] = answer;
+        }
+        return document;
+    }
+
+    static JsonObject Initialise(string directory, string file, string text, string module)
+    {
+        string path = Path.Combine(directory, file);
+        File.WriteAllText(path, text, new UTF8Encoding(false));
+        var answer = new JsonObject { ["threw"] = false };
+        try
+        {
+            IConfigSource source = new IniConfigSource(path);
+            var sound = new SoundModule();
+            sound.Initialise(source);
+            answer["enabled"] = sound.Enabled;
+            answer["max_distance"] = sound.MaxDistance.ToString("R", CultureInfo.InvariantCulture);
+            answer["max_distance_bits"] = Bits(sound.MaxDistance);
+        }
+        catch (Exception exception)
+        {
+            // Nini's GetFloat throws FormatException on the shapes the region's
+            // reader must refuse with it; the type and the message are recorded
+            // so the refusal table is the pin's own answer and not a guess.
+            answer["threw"] = true;
+            answer["exception"] = exception.GetType().FullName;
+            answer["message"] = exception.Message;
+        }
+        // What the pin compares the key against. Recorded so a reader can
+        // see why `other_module` and `default_module_name` answer as they do.
+        answer["compared_with"] = module;
+        return answer;
+    }
+
+    // -----------------------------------------------------------------------
+    // The limited sound's gain
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// <c>TriggerSoundLimited</c> 447 and 452: the gain the packet carries is
+    /// <c>(float)(volume * ((MaxDistance - dis) / MaxDistance))</c>. <c>volume</c>
+    /// and <c>dis</c> are <c>double</c>s (428, 438) and <c>MaxDistance</c> is a
+    /// <c>float</c> property (60), so C# promotes the limit and does the
+    /// subtraction, the division and the product in double, narrowing once at the
+    /// packet. <c>all_float_bits</c> records the same line ported in single
+    /// precision throughout, which is what a reader of 447 is most likely to
+    /// write; the section throws unless at least one case tells the two apart, so
+    /// the recording cannot go vacuous. Every case is one the 440 guard lets
+    /// through, that is <c>0 &lt;= dis &lt;= MaxDistance</c>.
+    /// </summary>
+    static JsonArray GainScale()
+    {
+        // (name, volume, dis, MaxDistance). The first five walk one volume out
+        // from the centre of a region to its limit, the next four are volumes a
+        // script can send, and the last four are limits and distances where the
+        // promotion shows.
+        var cases = new (string Name, double Volume, double Dis, float Max)[]
+        {
+            ("none-of-the-limit", 0.8, 0.0, 100.0f),
+            ("a-fifth-of-the-limit", 0.8, 20.0, 100.0f),
+            ("half-the-limit", 0.8, 50.0, 100.0f),
+            ("at-the-limit", 0.8, 100.0, 100.0f),
+            ("just-inside-the-limit", 0.8, 99.99999, 100.0f),
+            ("volume-of-one", 1.0, 0.1, 100.0f),
+            ("volume-of-zero", 0.0, 10.0, 100.0f),
+            ("shipped-default", 0.5, 33.3, 100.0f),
+            ("distance-a-float-cannot-hold", 0.6, 72.98295593261719, 100.0f),
+            ("custom-ini-limit", 0.9, 10.0, 42.5f),
+            ("fractional-limit", 0.85, 180.71063232421875, 200.0f),
+            ("wide-limit", 0.75, 182.6251625737574, 256.0f),
+            ("tiny-distance", 0.33, 1e-7, 200.0f),
+        };
+
+        var recorded = new JsonArray();
+        bool anyDiffer = false;
+        foreach ((string name, double volume, double dis, float max) in cases)
+        {
+            if (dis < 0 || dis > max)
+                throw new InvalidOperationException(name + ": the 440 guard refuses this case");
+
+            // 447 with the pin's own types: the float limit promotes, so all
+            // three steps are double, and 452 narrows the product once.
+            double thisSpGain = volume * ((max - dis) / max);
+            float gain = (float)thisSpGain;
+
+            // The same line with every step single precision.
+            float allFloat = (float)volume * ((max - (float)dis) / max);
+
+            if (gain != allFloat)
+                anyDiffer = true;
+            recorded.Add(new JsonObject
+            {
+                ["name"] = name,
+                ["volume"] = volume.ToString("R", CultureInfo.InvariantCulture),
+                ["dis"] = dis.ToString("R", CultureInfo.InvariantCulture),
+                ["max_distance"] = max.ToString("R", CultureInfo.InvariantCulture),
+                ["max_distance_bits"] = Bits(max),
+                ["gain"] = thisSpGain.ToString("R", CultureInfo.InvariantCulture),
+                ["gain_bits"] = Bits(gain),
+                ["all_float_bits"] = Bits(allFloat),
+            });
+        }
+        if (!anyDiffer)
+            throw new InvalidOperationException(
+                "gain_scale: no case tells a float port from the pin's double one");
+        return recorded;
+    }
+
+    // -----------------------------------------------------------------------
+    // The SoundTrigger datagram
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// The packet <c>LLClientView.SendTriggeredSound</c> builds, filled with
+    /// field values that all differ, so a sender that swaps two of them lands
+    /// on different bytes. <c>payload_hex</c> is everything <c>ToBytes</c>
+    /// writes after the six-byte header: the message number and the block.
+    /// </summary>
+    static JsonArray Packets()
+    {
+        var cases = new JsonArray();
+        cases.Add(PacketCase(
+            "trigger-sound",
+            new UUID("11111111-2222-3333-4444-555555555555"),
+            new UUID("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            new UUID("12345678-9abc-def0-1234-56789abcdeff"),
+            new UUID("ffffffff-eeee-dddd-cccc-bbbbbbbbbbbb"),
+            0x0000_0102_0000_0003UL,
+            new Vector3(1.25f, -2.5f, 130.0625f),
+            0.75f));
+        cases.Add(PacketCase(
+            "limited-sound",
+            UUID.Zero,
+            UUID.Zero,
+            new UUID("00000000-0000-0000-0000-000000000001"),
+            new UUID("00000000-0000-0000-0000-000000000002"),
+            256000UL << 32 | 256256UL,
+            new Vector3(-0.0f, 0.0f, -0.0f),
+            0.0f));
+        cases.Add(PacketCase(
+            "gain-one",
+            new UUID("deadbeef-dead-beef-dead-beefdeadbeef"),
+            new UUID("cafe0000-0000-0000-0000-000000000000"),
+            new UUID("00000000-0000-0000-0000-000000000003"),
+            new UUID("00000000-0000-0000-0000-000000000004"),
+            ulong.MaxValue,
+            new Vector3(float.MaxValue, float.MinValue, 3.4e38f),
+            1.0f));
+        return cases;
+    }
+
+    static JsonObject PacketCase(
+        string name,
+        UUID soundId,
+        UUID ownerId,
+        UUID objectId,
+        UUID parentId,
+        ulong handle,
+        Vector3 position,
+        float gain)
+    {
+        var packet = new SoundTriggerPacket();
+        packet.Header.Sequence = 1;
+        packet.SoundData.SoundID = soundId;
+        packet.SoundData.OwnerID = ownerId;
+        packet.SoundData.ObjectID = objectId;
+        packet.SoundData.ParentID = parentId;
+        packet.SoundData.Handle = handle;
+        packet.SoundData.Position = position;
+        packet.SoundData.Gain = gain;
+
+        byte[] bytes = packet.ToBytes();
+        // The header is six bytes — flags, the big-endian sequence and the
+        // extra length (docs/PROTOCOL.md) — and the message number and the
+        // block follow it. The committed fixture is 6 + 1 + 88 = 95 bytes.
+        const int header = 6;
+        var payload = new byte[bytes.Length - header];
+        Array.Copy(bytes, header, payload, 0, payload.Length);
+        if (bytes.Length != header + 1 + packet.SoundData.Length)
+            throw new InvalidOperationException(name + ": unexpected datagram length");
+
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["sound_id"] = soundId.ToString(),
+            ["owner_id"] = ownerId.ToString(),
+            ["object_id"] = objectId.ToString(),
+            ["parent_id"] = parentId.ToString(),
+            ["handle"] = handle.ToString(CultureInfo.InvariantCulture),
+            ["position"] = Vector([position.X, position.Y, position.Z]),
+            ["gain"] = gain.ToString("R", CultureInfo.InvariantCulture),
+            ["gain_bits"] = Bits(gain),
+            ["length"] = bytes.Length,
+            ["flags"] = bytes[0],
+            ["reliable"] = packet.Header.Reliable,
+            ["zerocoded"] = packet.Header.Zerocoded,
+            ["payload_hex"] = Convert.ToHexString(payload).ToLowerInvariant(),
+        };
+    }
+}
