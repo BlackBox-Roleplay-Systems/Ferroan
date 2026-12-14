@@ -510,6 +510,7 @@ pub const SCRIPT_PERMS_SAYS: &str = "script.perms-says";
 pub const SCRIPT_PERMS_EVENTS: &str = "script.perms-events";
 pub const SCRIPT_PERMS_KEY: &str = "script.perms-key";
 pub const SCRIPT_PERMS_SLICES: &str = "script.perms-slices";
+pub const SCRIPT_MIN_DELAY_EVENTS: &str = "script.min-delay-events";
 pub const SCRIPT_MEMORY_GROW: &str = "script.memory-grow";
 pub const SCRIPT_CLOCK_FINITE: &str = "script.clock-finite";
 /// `http_request` posts the URL calls queue for a region-start session
