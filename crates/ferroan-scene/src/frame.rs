@@ -34623,8 +34623,9 @@ mod tests {
 
     /// The overlay chunks and the alerts one feed holds, in arrival order, from
     /// a single drain. `take_avatar_packets` empties the feed, so a test that
-    /// reads both kinds through [`overlays`] and [`alerts`] gives the second an
-    /// empty one and its assertions pass without proving anything.
+    /// reads both kinds through two helpers — [`overlays`] for the chunks and a
+    /// second read for the alerts — gives the second an empty feed and its
+    /// assertions pass without proving anything.
     fn drain(feed: &ViewerFeed) -> (Vec<(i32, [u8; 1024])>, Vec<String>) {
         let mut chunks = Vec::new();
         let mut texts = Vec::new();
