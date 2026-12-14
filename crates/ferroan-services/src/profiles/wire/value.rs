@@ -106,11 +106,16 @@ impl Osd {
     /// the `id` and the `jsonrpc` version. A compound value has no string form
     /// the envelope reads, so it answers the empty string, which the writer
     /// drops.
+    ///
+    /// A `Real` goes out as `OSDReal.AsString`, which is **not** the text
+    /// [`serialize_json_string`] writes for the same value: the two differ in
+    /// the exponent letter's case and in what an infinity is. See
+    /// [`format_json_real`], which names both.
     pub fn as_string(&self) -> String {
         match self {
             Osd::String(text) => text.clone(),
             Osd::Integer(value) => value.to_string(),
-            Osd::Real(value) => format_real(*value),
+            Osd::Real(value) => ferroan_llsd::format_real(*value),
             Osd::Boolean(value) => value.to_string(),
             Osd::Uuid(value) => value.to_string(),
             _ => String::new(),
@@ -177,7 +182,7 @@ fn write_value(value: &Osd, out: &mut String) {
         }
         Osd::Real(value) => {
             use std::fmt::Write;
-            let _ = write!(out, "{}", format_real(*value));
+            let _ = write!(out, "{}", format_json_real(*value));
         }
         Osd::Boolean(value) => out.push_str(if *value { "true" } else { "false" }),
         // The envelope never serialises a bare undef: `Serialize` adds `result`
@@ -213,14 +218,52 @@ fn write_string(text: &str, out: &mut String) {
     out.push('"');
 }
 
-/// A `Real` as C# `double.ToString(invariant)` writes it for the JSON number:
-/// whole values lose the fraction, so the version `2.0` reads back as `2` and
-/// never compares equal to the string `"2.0"`.
-fn format_real(value: f64) -> String {
-    if value.is_finite() && value == value.trunc() && value.abs() < 1e15 {
-        format!("{}", value as i64)
+/// A `Real` as `OSDParser.SerializeJsonString` writes it: .NET's
+/// `double.ToString(invariant)`, with `.0` appended when that text carries
+/// neither a decimal point nor an exponent. The suffix is what makes a whole
+/// real a JSON number rather than a string — `2.0` goes out as `2.0` — and
+/// leaves an exponential one alone, `1e-5` as `1E-05`.
+///
+/// .NET's general format and `OSDReal.AsString` — [`Osd::as_string`]'s text,
+/// which is [`ferroan_llsd::format_real`] — are the same shortest round-trip
+/// digits in the same exponent window, fixed from -4 to 16 and exponential
+/// below -4 and from 17 up. `fixtures/profiles/scalars.json` records both
+/// texts for the same thirty-two values at the pin, and the only two
+/// differences it measures are the exponent letter's case and what an infinity
+/// is: `E` and the word here, `e` and U+221E there. So this is that text with
+/// those two put back, and the version `2.0` reads back as `2` there while it
+/// reads back as `2.0` here.
+///
+/// One value diverges and is recorded rather than fixed: `0.70682525634765625`
+/// is an exact tie between two 16-digit texts, .NET rounds it half to even to
+/// `0.7068252563476562` and [`ferroan_llsd::format_real`]'s shortest form
+/// gives `0.7068252563476563`. That divergence is
+/// [the llsd crate's](../../../../../ferroan-llsd/README.md) and belongs to
+/// its own item; this wire layer inherits it on both texts.
+fn format_json_real(value: f64) -> String {
+    if value.is_nan() {
+        return json_number("NaN");
+    }
+    if value.is_infinite() {
+        return json_number(if value.is_sign_negative() {
+            "-Infinity"
+        } else {
+            "Infinity"
+        });
+    }
+    // A finite value's text carries a lowercase `e` only as its exponent
+    // marker and no U+221E, so those two substitutions are the whole of the
+    // measured difference.
+    json_number(&ferroan_llsd::format_real(value).replace('e', "E"))
+}
+
+/// The writer's rule: `.0` unless the text already carries a decimal point or
+/// an exponent.
+fn json_number(text: &str) -> String {
+    if text.contains('.') || text.contains('E') {
+        text.to_owned()
     } else {
-        format!("{value}")
+        format!("{text}.0")
     }
 }
 

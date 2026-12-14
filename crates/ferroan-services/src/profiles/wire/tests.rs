@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 //! The wire layer against the capture: the envelope steps of
-//! `fixtures/profiles/service.json` and the member forms of
-//! `fixtures/profiles/members.json`, both recorded by the pinned connector and
-//! `OSD.SerializeMembers` on a real `BaseHttpServer`. The expectations are the
-//! recorded output of `tools/profiles-oracle` at OpenSim-NGC/OpenSim-Tranquillity
+//! `fixtures/profiles/service.json`, the member forms of
+//! `fixtures/profiles/members.json` and the scalar forms of
+//! `fixtures/profiles/scalars.json`, recorded by the pinned connector,
+//! `OSD.SerializeMembers` on a real `BaseHttpServer`, and the pinned runtime's
+//! own answer for a Real and for a UUID text. The expectations are the recorded
+//! output of `tools/profiles-oracle` at OpenSim-NGC/OpenSim-Tranquillity
 //! 7dbaf74dd6d4c520d31875b7e37a31fade29323a, not a reading of the source.
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -33,6 +35,24 @@ fn local() -> IpAddr {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// `fixtures/profiles/scalars.json`, compiled in so a fixture that is missing or
+/// moved fails the build rather than skipping the comparison.
+fn scalars() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../../../../fixtures/profiles/scalars.json"))
+        .expect("scalars.json parses")
+}
+
+/// One answer the pin gave, which is `{ok, value}` or the `{ok, error,
+/// message}` a throw became; a throw is a failure here, not an expectation.
+fn recorded(row: &serde_json::Value, key: &str, context: &str) -> String {
+    let answer = &row[key];
+    assert!(
+        answer["ok"].as_bool().unwrap_or(false),
+        "{context}{key} threw: {answer}"
+    );
+    answer["value"].as_str().unwrap_or_else(|| panic!("{context}{key}")).to_owned()
 }
 
 fn refuse_count(id: &str) -> u64 {
@@ -198,6 +218,172 @@ fn the_member_forms_round_trip_through_the_capture() {
         "members.json carries the six classes at their set values and their defaults"
     );
 }
+
+/// The two texts a Real goes out as, both recorded at the pin: `OSD.AsString`,
+/// which is what the reply's `id` carries when the request sent a number, and
+/// `OSDParser.SerializeJsonString`, which is what the writer emits. They are
+/// not one text — the exponent letter's case and the infinity words differ —
+/// and the record covers both ends of the exponent window, a negative zero,
+/// the subnormal, the two extremes, NaN and both infinities.
+///
+/// One value diverges and the test says so rather than passing over it: an
+/// exact tie between two 16-digit texts, which .NET rounds half to even and
+/// [`ferroan_llsd`]'s shortest form does not. That divergence is recorded in
+/// `crates/ferroan-llsd/README.md` and left to its own item; this asserts the
+/// pin's text and ours both, so it cannot widen silently or be read as a match.
+#[test]
+fn the_real_forms_match_the_pinned_runtime() {
+    let fixture = scalars();
+    let reals = fixture["reals"].as_array().expect("reals is an array");
+    let mut checked = 0;
+    let mut diverged = 0;
+    for row in reals {
+        let label = row["label"].as_str().expect("label");
+        let context = format!("{label}: ");
+        let bits =
+            u64::from_str_radix(row["bits"].as_str().expect("bits"), 16).expect("bits are hex");
+        let value = f64::from_bits(bits);
+        let pin_as_string = recorded(row, "as_string", &context);
+        let pin_json = recorded(row, "json", &context);
+        let ours_as_string = Osd::Real(value).as_string();
+        let ours_json = serialize_json_string(&Osd::Real(value));
+        if ours_as_string == pin_as_string && ours_json == pin_json {
+            checked += 1;
+            continue;
+        }
+        assert_eq!(
+            pin_as_string, PIN_TIE_TEXT,
+            "{context}an unrecorded divergence: the pin answered {pin_as_string}"
+        );
+        assert_eq!(pin_json, PIN_TIE_TEXT, "{context}the writer's text for the tie");
+        assert_eq!(
+            ours_as_string, OUR_TIE_TEXT,
+            "{context}the tie this crate inherits, recorded not fixed"
+        );
+        assert_eq!(
+            ours_json, OUR_TIE_TEXT,
+            "{context}the writer's text for the tie"
+        );
+        diverged += 1;
+    }
+    assert_eq!(
+        diverged, 1,
+        "the one recorded divergence is the one exact tie"
+    );
+    assert_eq!(checked + diverged, reals.len(), "every recorded real is compared");
+    assert!(
+        reals.len() >= 26,
+        "scalars.json carries the exponent window's edges, the subnormal, the \
+         extremes, NaN and both infinities"
+    );
+}
+
+/// A request body carries a UUID field as a JSON string, and the pin reads that
+/// text through `UUID.TryParse`, leaving `UUID.Zero` where it is not a UUID.
+/// Rust's `Uuid::parse_str` is not that grammar: it takes the braced and
+/// `urn:uuid:` texts the pin refuses and refuses the space-padded ones the pin
+/// accepts, so each of those spellings is in the record, along with the
+/// 36-character bodies whose hyphens are not at indexes 8, 13, 18 and 23 and
+/// the tab, newline and NUL forms at either end.
+#[test]
+fn the_uuid_texts_match_what_deserialize_members_answers() {
+    let fixture = scalars();
+    let rows = fixture["uuid_text"]
+        .as_array()
+        .expect("uuid_text is an array");
+    let zero = "00000000-0000-0000-0000-000000000000";
+    let mut checked = 0;
+    for row in rows {
+        let input = row["input"].as_str().expect("input");
+        let context = format!("{input:?}: ");
+        let expected = recorded(row, "field", &context);
+
+        // The rule the wire layer relies on: the field is what `UUID.TryParse`
+        // answers, and the zero UUID where it refuses.
+        let try_parse = &row["try_parse"];
+        if try_parse["ok"].as_bool().unwrap_or(false) {
+            assert_eq!(
+                try_parse["value"].as_str(),
+                Some(expected.as_str()),
+                "{context}the field is TryParse's answer"
+            );
+        } else {
+            assert_eq!(expected, zero, "{context}a refused text leaves the zero UUID");
+        }
+
+        // And the path the wire layer actually runs: the string on the request
+        // map, read into a fresh instance by `DeserializeMembers`.
+        let mut map = Osd::map();
+        map.insert("ClassifiedId", Osd::String(input.to_owned()));
+        let classified = deserialize_members::<UserClassifiedAdd>(&map);
+        assert_eq!(
+            classified.classified_id.to_string(),
+            expected,
+            "{context}ClassifiedId"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, rows.len(), "every recorded text is read");
+    assert!(
+        rows.len() >= 15,
+        "scalars.json carries the braced, urn, simple, padded, tab, newline and \
+         NUL spellings"
+    );
+}
+
+/// The `id` is copied out before the version is tested
+/// (`BaseHttpServer.cs` 1449), so a number the request sends as its `id`
+/// reaches the reply through `OSD.AsString`. This drives the real `POST /`
+/// function over those numbers and compares the reply with the record, which
+/// is what keeps the unit test above from being the whole of the evidence.
+#[test]
+fn a_real_id_reaches_the_reply_as_the_pin_writes_it() {
+    let fixture = scalars();
+    let reals = fixture["reals"].as_array().expect("reals is an array");
+    let registry = JsonRpcRegistry::new();
+    // Bodies a viewer or another server can send: the version, whole values
+    // either side of the exponent window, an exponential one, a negative zero
+    // and a number past `double`'s range, which .NET's `double.Parse`
+    // saturates to an infinity and Rust's parse does too.
+    let bodies = ["2.0", "1e15", "1e16", "1e17", "1e-5", "0.5", "-0.0", "1e400"];
+    for body in bodies {
+        let text = format!("{{\"jsonrpc\":\"2.0\",\"id\":{body},\"method\":\"no_such\"}}");
+        let request = deserialize_json(text.as_bytes(), MAX_RPC_DEPTH)
+            .unwrap_or_else(|error| panic!("{body} parses: {error:?}"));
+        let bits = match request.get("id") {
+            Osd::Real(value) => format!("{:016x}", f64::to_bits(*value)),
+            other => panic!("{body} is not read as a real: {other:?}"),
+        };
+        let row = reals
+            .iter()
+            .find(|row| row["bits"].as_str() == Some(bits.as_str()))
+            .unwrap_or_else(|| panic!("{body} is not among the recorded reals"));
+        let expected = recorded(row, "as_string", &format!("{body}: "));
+
+        let reply = handle_post_root(
+            "application/json-rpc",
+            text.as_bytes(),
+            local(),
+            false,
+            &registry,
+        );
+        assert_eq!(reply.status, 200, "{body} is answered 200");
+        let sent = String::from_utf8_lossy(&reply.body);
+        assert!(
+            sent.starts_with(&format!("{{\"id\":\"{expected}\"")),
+            "{body}: the reply's id is not the recorded AsString: {sent}"
+        );
+        assert!(
+            sent.ends_with("\"message\":\"No handler defined for no_such\"}}"),
+            "{body}: the rest of the envelope is the pin's: {sent}"
+        );
+    }
+}
+
+/// The exact tie `crates/ferroan-llsd/README.md` records: the pin rounds half
+/// to even, `format_real`'s shortest form does not.
+const PIN_TIE_TEXT: &str = "0.7068252563476562";
+const OUR_TIE_TEXT: &str = "0.7068252563476563";
 
 /// A default model answers only the members the writer does not drop, which is
 /// the rule the capture's defaults rows record and what makes a wrong drop rule

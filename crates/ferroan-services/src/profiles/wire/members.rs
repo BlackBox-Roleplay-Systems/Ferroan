@@ -46,11 +46,15 @@
 //!
 //! `DeserializeMembers` sets the fields the map carries and leaves the rest at
 //! the fresh instance's values, which is what the round trip in the fixture
-//! records. A UUID field reads an `Osd::Uuid` or the dashed text a parsed request
-//! body carries it as; `UUID.TryParse` leaves the zero UUID where the text is not
-//! a UUID, so a bad text field reads as the zero UUID rather than failing.
+//! records. A UUID field reads an `Osd::Uuid`, or the text a parsed request body
+//! carries it as through `UUID.TryParse`, which leaves the zero UUID where the
+//! text is not a UUID — so a bad text field reads as the zero UUID rather than
+//! failing. `fixtures/profiles/scalars.json` records what the pinned runtime
+//! answers for each of the twenty-eight spellings, the braced and `urn:uuid:`
+//! ones the pin refuses among them.
 
 use super::value::Osd;
+use crate::dotnet::parse_uuid;
 use crate::profiles::model::{
     UserAppData, UserClassifiedAdd, UserPreferences, UserProfileNotes, UserProfilePick,
     UserProfileProperties,
@@ -88,7 +92,16 @@ fn get<'a>(value: &'a Osd, key: &str) -> Option<&'a Osd> {
 fn uuid_of(osd: &Osd) -> Uuid {
     match osd {
         Osd::Uuid(uuid) => *uuid,
-        Osd::String(text) => Uuid::parse_str(text).unwrap_or_else(|_| Uuid::nil()),
+        // A request body carries a UUID field as a JSON string, and the pin
+        // reads that text through `UUID.TryParse`, leaving `UUID.Zero` where
+        // the text is not a UUID. [`parse_uuid`] is that rule, measured against
+        // the pinned `UtopiaSkye.OpenMetaverse.Types` 1.2.9, and
+        // `fixtures/profiles/scalars.json` records what `DeserializeMembers`
+        // answers for each of its twenty-eight spellings. Rust's
+        // `Uuid::parse_str` is not the same rule: it also takes the braced and
+        // `urn:uuid:` texts the pin refuses, and refuses the space-padded ones
+        // the pin accepts.
+        Osd::String(text) => parse_uuid(text).unwrap_or(Uuid::nil()),
         _ => Uuid::nil(),
     }
 }
