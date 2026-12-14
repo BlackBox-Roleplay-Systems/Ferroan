@@ -391,11 +391,11 @@ async fn the_shared_server_answers_only_its_root() {
 /// `root_with` reads the caller from the connect-info extension and refuses
 /// without it: a listener that cannot know the caller's address cannot satisfy
 /// the address list, and refusing is the only answer that is not a guess. The
-/// region's production server carries the extension
-/// (`crates/ferroan-region/src/main.rs` 1007–1010), so the branch is one the
-/// shipped wiring never enters — and this test is what makes a wiring change
-/// that drops the extension fail here instead of 404ing every admin call in
-/// production.
+/// test pins that refusal branch. The production carry is a citation and not a
+/// test: the region's serve setup is inline in startup
+/// (`crates/ferroan-region/src/main.rs` 1007–1010) and cannot be mounted
+/// without starting a whole region, so a wiring change that drops the
+/// extension fails nothing here and 404s every admin call in production.
 #[tokio::test]
 async fn a_root_request_with_no_connect_info_is_refused() {
     let admin = Arc::new(RemoteAdmin::new(&settings("s3cret-pass", &[])).expect("a listener"));
