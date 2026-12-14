@@ -51,14 +51,17 @@
 // points for these shapes, so the two sides compute the same floats without
 // either copying the other. The terrain entry is the one value no C#
 // arithmetic can produce: Jolt's heightfield answers its hit at 20.0000095
-// with a normal of (0, 5.96e-8, 1) and a depth of 31.9999905 for the flat 20 m
-// map under this ray — probe bits, stable across heartbeats, flags and cast
-// sequences on the Ferroan side, and the same normal the Pin9 jolt-record
-// fixtures carry for their terrain hits (rez-ray.txt, ray-budgets.txt), so
-// the engine's bits have independent C# evidence there while the body's
-// handling of them is what this section records. Hits answer nearest-first up
-// to the asked count, as Jolt's RayCastLimited does (probe: closest N in
-// depth order), and the filter bits drop the kinds the cast rejects, mapped
+// with a normal of (0, 5.96e-8, 1) and a depth of 31.9999905 for the flat
+// 20 m map under this ray — bits stable across heartbeats, flags and cast
+// sequences on the Ferroan side, re-measured from the committed native link
+// by crates/ferroan-physics/tests/cast_terrain_bits.rs, and the same normal
+// the Pin9 jolt-record fixtures carry for their terrain hits (rez-ray.txt,
+// ray-budgets.txt) off the same deterministic joltc commit this crate's
+// native link carries, so the engine's bits have a committed re-measurement
+// and pin-side corroboration while the body's handling of them is what this
+// section records. Hits answer nearest-first up to the asked count, as Jolt's
+// RayCastLimited does (probe: closest N in depth order), and the filter bits
+// drop the kinds the cast rejects, mapped
 // as JoltScene's ToQueryFilter maps them to layers and the probe confirmed
 // per kind (a physical+phantom and a volume-detect box answer only the
 // LSLPhantom ask; rejecting nonphysical drops the static boxes and the
@@ -137,10 +140,12 @@ internal static partial class Program
     /// gone-part-gone-presence leg answers the zero key for it.</summary>
     private const uint UnresolvableId = 999999;
 
-    // The terrain's hit bits, as the Ferroan-side probe measured them for the
-    // flat 20 m map under this ray: the hit point, the normal's odd y, and the
-    // depth. Jolt's heightfield arithmetic, not C#-computable; the same normal
-    // the Pin9 jolt-record fixtures carry (rez-ray.txt, ray-budgets.txt).
+    // The terrain's hit bits, first measured by the Ferroan-side probe and
+    // re-measured from the committed native link by
+    // crates/ferroan-physics/tests/cast_terrain_bits.rs, for the flat 20 m
+    // map under this ray: the hit point, the normal's odd y, and the depth.
+    // Jolt's heightfield arithmetic, not C#-computable; the same normal the
+    // Pin9 jolt-record fixtures carry (rez-ray.txt, ray-budgets.txt).
     private const uint TerrainZBits = 0x41A00005;
     private const uint TerrainNormalYBits = 0x33800001;
 
@@ -347,8 +352,9 @@ internal static partial class Program
     /// body reads and the five-argument entry overridden to answer the
     /// scripted scene. The boxes are the stand-in's own slab arithmetic —
     /// exact for these shapes, as the Ferroan-side probe showed Jolt's hits
-    /// are — the terrain the probe's bits and the rest scripted; the hits
-    /// answer nearest-first up to the asked count, as RayCastLimited does. The
+    /// are — the terrain carries the committed test's bits and the rest is
+    /// scripted; the hits answer nearest-first up to the asked count, as
+    /// RayCastLimited does. The
     /// refuse mode answers no hits, as the refused five-argument cast does;
     /// the throw mode throws, as the four-argument entry's exception does.</summary>
     private sealed class CastRayStandIn : OpenSim.Region.PhysicsModules.BasicPhysics.BasicScene

@@ -27,8 +27,9 @@
 //! centres on the (128, 128) vertical, 2 m cubes as the analytic box the
 //! uncut-shape recipe cooks (the Ferroan-side probe showed Jolt's box hits
 //! are exactly the stand-in's slab arithmetic for these shapes), and the
-//! same flat 20 m terrain whose hit bits the probe measured and the Pin9
-//! jolt-record fixtures carry independently. The physical and the
+//! same flat 20 m terrain whose hit bits the committed test re-measures
+//! exactly (`crates/ferroan-physics/tests/cast_terrain_bits.rs`) and the
+//! Pin9 jolt-record fixtures corroborate in the normal. The physical and the
 //! physical+phantom prims are dynamics at zero gravity modifier, so a
 //! stepped frame holds them at the placed pose; the volume-detect prim is
 //! the sensor the phantom ask alone answers; the rest are statics.
@@ -106,8 +107,8 @@ const FLAG_VOLUME_DETECT: u32 = 0x4000;
 const CAST_RAY_START: [f32; 3] = [128.0, 128.0, 52.0];
 const CAST_RAY_END: [f32; 3] = [128.0, 128.0, 20.0];
 
-/// The flat 20 m heightmap the probe measured its terrain bits on, and the
-/// one every section of the recording runs over.
+/// The flat 20 m heightmap the committed test re-measures its terrain bits
+/// on, and the one every section of the recording runs over.
 fn cast_terrain() -> Heightmap {
     Heightmap::from_cells(256, 256, vec![20.0; 256 * 256])
 }
