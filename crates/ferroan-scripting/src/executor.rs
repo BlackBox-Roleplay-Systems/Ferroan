@@ -4981,12 +4981,15 @@ unsafe extern "C" {
 // ---------------------------------------------------------------------------
 
 /// The argument block, mirroring `FerroanPureArgs` in `executor.cpp`. Up to
-/// three string arguments and up to two integer arguments, in call order
-/// within each kind. The ids know the layout.
+/// four string arguments and up to two integer arguments, in call order
+/// within each kind. The ids know the layout, and `checked` refuses a call
+/// whose counts do not match the id's own, so a slot past the count is never
+/// read. Q344 raised the string count from three to four for `llVerifyRSA`,
+/// which takes `(data, signature, publicKeyPem, algorithm)`.
 #[repr(C)]
 pub(crate) struct FerroanPureArgs {
-    pub(crate) str_ptr: [*const u8; 3],
-    pub(crate) str_len: [usize; 3],
+    pub(crate) str_ptr: [*const u8; 4],
+    pub(crate) str_len: [usize; 4],
     pub(crate) str_count: c_int,
     pub(crate) ints: [c_int; 2],
     pub(crate) int_count: c_int,
@@ -8480,8 +8483,13 @@ seen = 1
     /// the text written into `err` up to its first NUL.
     fn drive_regex_kill(subject: &[u8], pattern: &[u8], match_type: c_int) -> (c_int, Vec<u8>) {
         let args = FerroanPureArgs {
-            str_ptr: [subject.as_ptr(), pattern.as_ptr(), std::ptr::null()],
-            str_len: [subject.len(), pattern.len(), 0],
+            str_ptr: [
+                subject.as_ptr(),
+                pattern.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+            ],
+            str_len: [subject.len(), pattern.len(), 0, 0],
             str_count: 2,
             ints: [match_type, 0],
             int_count: 1,

@@ -194,6 +194,10 @@ pub fn seated_cross_fixtures(directory: &Path) -> std::process::ExitCode {
     live::finish(login_capture::seated_cross::extract(directory))
 }
 
+pub fn seeded_sit_fixtures(directory: &Path) -> std::process::ExitCode {
+    live::finish(login_capture::seeded_sit::extract(directory))
+}
+
 pub fn login_fixtures(directory: &Path) -> std::process::ExitCode {
     live::finish(login_capture::generate(directory))
 }
@@ -1279,6 +1283,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         patch_materials: row.patch_materials,
         viewer_cache: row.viewer_cache,
         probe_parts: scenario == "prim-probes",
+        sit_store: scenario == "seeded-sit",
         basic_physics: spec.basic_physics && !ferroan,
         groups_uri: groups_uri.clone(),
         objects_culling: scenario == "object-culling" || scenario == "object-culling-edge",
@@ -1340,6 +1345,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             patch_materials: false,
             viewer_cache: false,
             probe_parts: false,
+            sit_store: false,
             parcel_seed: None,
             groups_uri: None,
             basic_physics: spec.basic_physics && row.name != "child-mirror",
@@ -1645,6 +1651,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         Ok(format!("{}\n{capture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::SeatedCross {
         let capture = login_capture::seated_cross::extract(&root)?;
+        Ok(format!("{}\n{capture}", report.lines))
+    } else if compare == ferroan_bot::register::Compare::SeatedSit {
+        let capture = login_capture::seeded_sit::extract(&root)?;
         Ok(format!("{}\n{capture}", report.lines))
     } else if let Some(trace) = report.perm {
         let line = perm_deny_capture::finish(&root, &trace, ferroan)?;
@@ -3083,6 +3092,10 @@ struct RegionStart {
     /// Apply `fixtures/prim-probes/physical.sql` after the compressed extension.
     /// Only the probe scenario sets this. The compressed capture stays at eleven parts.
     probe_parts: bool,
+    /// Apply `fixtures/seeded-sit/sit.sql` to the prim store, adding the
+    /// seeded sit-target prim. Only `seeded-sit` sets this; the committed
+    /// prim-updates store stays at eight parts.
+    sit_store: bool,
 }
 
 /// More than one ordinary grid region needs: the memory run's store, build
@@ -3220,6 +3233,18 @@ fn start_region_with(
                     if !status.success() {
                         return Err("could not add the probe physical root".into());
                     }
+                }
+            }
+            if spec.sit_store {
+                let sql = fs::File::open(crate::repo_root().join("fixtures/seeded-sit/sit.sql"))
+                    .map_err(|error| format!("open seeded sit store extension: {error}"))?;
+                let status = std::process::Command::new("sqlite3")
+                    .arg(cwd.join("OpenSim.db"))
+                    .stdin(sql)
+                    .status()
+                    .map_err(|error| format!("add the seeded sit target: {error}"))?;
+                if !status.success() {
+                    return Err("could not add the seeded sit target".into());
                 }
             }
         } else if let Some(seed) = spec.parcel_seed {
