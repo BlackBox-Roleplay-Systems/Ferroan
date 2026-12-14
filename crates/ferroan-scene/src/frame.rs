@@ -113,9 +113,9 @@ use ferroan_scripting::scene_ids::{
 use ferroan_scripting::{
     CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, NoWorld, OsslGate,
     RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge,
-    SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow,
-    WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds,
-    wallclock_seconds,
+    SceneCall, SceneOwner, SceneValue, ScriptThread, SessionId, SharedRuntime, ThreatLevel,
+    WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text,
+    unix_seconds, wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -2551,6 +2551,30 @@ struct Scene {
     /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
     /// region ini at open and ticked with the frame. The frame thread owns it.
     wind: crate::wind::WindModule,
+    /// The cast-refusal log's throttle state, by the session that made the
+    /// call (Q471): the pin's `CountRefusedCastRay` counters
+    /// (`LSLSystemAPI.cs` 17743-17764 at Pin10), which bound the log a
+    /// script casting in a loop can force to one line per script per
+    /// `CastRayRefusedLineIntervalMs`. One entry per session the frame has
+    /// refused a cast for — the region's scripts bound the entries, and only
+    /// refused ones enter.
+    cast_refused_logs: Mutex<HashMap<SessionId, CastRefusedLog>>,
+}
+
+/// One script's cast-refusal log throttle: the pin's
+/// `m_castRayRefusedLineWritten`, `m_castRayRefusedLineDueOn` and
+/// `m_castRayRefusedSinceLine` (`LSLSystemAPI.cs` 17749-17751 at Pin10),
+/// the pin holding them on its per-script API object and the frame on the
+/// map's session key.
+struct CastRefusedLog {
+    /// Whether a line has been written for this session yet: the pin's first
+    /// refused cast writes at once, and only a written line's window shuts
+    /// the later ones.
+    written: bool,
+    /// The earliest instant the next line may be written.
+    due_on: Instant,
+    /// The refusals since the line before, counted while the window is shut.
+    since_line: u64,
 }
 
 /// One agent's deferred appearance broadcast and row write
@@ -3122,6 +3146,7 @@ impl TerrainFrame {
             wallclock_zone,
             wall_override: Arc::clone(&wall_override),
             wind,
+            cast_refused_logs: Mutex::new(HashMap::new()),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -12456,12 +12481,14 @@ impl Scene {
     /// refusal maps onto the same answer: the pin's catch takes any exception
     /// the cast throws, and a worker that does not answer is Ferroan's
     /// exception there. The pin's log line is throttled per script per 60 s
-    /// (17748); the handler's is not — the frame holds no per-script state —
-    /// and docs/found/Q471.md records the pair.
+    /// (17743-17764), and [`Scene::log_cast_refused`] carries the same bound
+    /// here, so a script casting in a loop cannot force one log record per
+    /// call; docs/found/Q471.md records what the bridge still carries no
+    /// counterpart for.
     fn scene_cast_ray(&self, call: &SceneCall, physics: Option<&Physics>) -> SceneAnswer {
         let list = |values: Vec<ListValue>| SceneAnswer::Value(SceneValue::List(values));
         let refused = |reason: String| {
-            log::warn!("llCastRay refused: {reason}");
+            self.log_cast_refused(call.session, reason);
             list(vec![ListValue::Int(cast_ray::RCERR_CAST_TIME_EXCEEDED)])
         };
         let Some(start) = call.args.vectors.first() else {
@@ -12555,6 +12582,44 @@ impl Scene {
                 link_num: part.link_num,
             })
         }))
+    }
+
+    /// The pin's `CountRefusedCastRay` (`LSLSystemAPI.cs` 17743-17764 at
+    /// Pin10), on the frame's side of the bridge: at most one refused-cast
+    /// log line per script per 60 s — the first refusal writes one at once,
+    /// and the first refusal once the interval has passed writes the next,
+    /// carrying the refusals since the line before — because a script
+    /// casting in a tight loop can be refused thousands of times a second.
+    /// The pin keys the counters on its per-script API object and reads the
+    /// engine clock; the frame keys them on the call's session and reads a
+    /// monotonic instant, the same bound on the same script-controlled
+    /// input. Returns the count the written line carries, and `None` while
+    /// the script's window is shut.
+    fn log_cast_refused(&self, session: SessionId, reason: String) -> Option<u64> {
+        const LINE_INTERVAL: Duration = Duration::from_secs(60);
+        let now = Instant::now();
+        let mut logs = self
+            .cast_refused_logs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = logs.entry(session).or_insert(CastRefusedLog {
+            written: false,
+            due_on: now,
+            since_line: 0,
+        });
+        entry.since_line = entry.since_line.saturating_add(1);
+        if entry.written && now < entry.due_on {
+            return None;
+        }
+        let refused = entry.since_line;
+        entry.since_line = 0;
+        entry.written = true;
+        entry.due_on = now + LINE_INTERVAL;
+        log::warn!(
+            "llCastRay refused for script {session:?}; \
+             refused casts since its last warning: {refused}; reason: {reason}"
+        );
+        Some(refused)
     }
 
     /// `llGetScale` (Q432c): `m_host?.Scale ?? Vector3.One`
@@ -17457,6 +17522,7 @@ mod tests {
             // An empty ini leaves the module inert: no `[Wind]` section, as
             // the pin's `Initialise` leaves `m_enabled` false.
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
+            cast_refused_logs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -32692,6 +32758,7 @@ mod tests {
             // An empty ini leaves the module inert: no `[Wind]` section, as
             // the pin's `Initialise` leaves `m_enabled` false.
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
+            cast_refused_logs: Mutex::new(HashMap::new()),
         }
     }
 

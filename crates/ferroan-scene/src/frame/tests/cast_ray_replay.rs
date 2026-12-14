@@ -748,6 +748,43 @@ fn the_answers_before_the_host_need_no_live_part() {
     assert_int_list(&answer, &[0]);
 }
 
+#[test]
+fn the_refused_cast_log_is_throttled_per_script() {
+    // The pin's CountRefusedCastRay (17743-17764): one refused-cast line per
+    // script per 60 s, the first refusal writing at once and each later line
+    // carrying the refusals since the line before, because a script casting
+    // in a tight loop can be refused thousands of times a second. The
+    // recording cannot show the throttle — the log is not a script-visible
+    // answer — so the rule is pinned here on the frame's own counters.
+    let scene = object_scene(vec![], crate::culling::settings(true, true, 5000.0, 32.0));
+    let session = SessionId::Item(Uuid::from_u128(CAST_HOST));
+    let other = SessionId::Item(Uuid::from_u128(CAST_TARGET_CHILD));
+    assert_eq!(
+        scene.log_cast_refused(session, "first".to_string()),
+        Some(1)
+    );
+    assert_eq!(scene.log_cast_refused(session, "second".to_string()), None);
+    assert_eq!(scene.log_cast_refused(session, "third".to_string()), None);
+    // Another script's refusal is not this script's window.
+    assert_eq!(scene.log_cast_refused(other, "first".to_string()), Some(1));
+    // Open this script's window by hand — the pin's window rides its engine
+    // clock and no test waits a minute — and the next line carries the
+    // refusals since the line before, with the count reset after it.
+    {
+        let mut logs = scene
+            .cast_refused_logs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = logs.get_mut(&session).expect("the entry exists");
+        entry.due_on = Instant::now() - Duration::from_secs(1);
+    }
+    assert_eq!(
+        scene.log_cast_refused(session, "fourth".to_string()),
+        Some(3)
+    );
+    assert_eq!(scene.log_cast_refused(session, "fifth".to_string()), None);
+}
+
 fn hex_decode(text: &str) -> Vec<u8> {
     assert!(
         text.len().is_multiple_of(2),
