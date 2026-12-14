@@ -32872,6 +32872,88 @@ mod tests {
         );
     }
 
+    /// Q634: the follow step reads the extent off the loaded map, not off the
+    /// default — 1175–1176's `RegionSizeX/Y` are the frame's map cell count,
+    /// the same read `the_move_clamps_to_the_loaded_maps_own_extent` pins at
+    /// the move door. Every other clamp anchor this row carries sits at 256:
+    /// the oracle's doubles hold `Constants.RegionSize`, and each Q634 helper
+    /// passes `map: None`, so a step that took the default extent on the
+    /// `Some` branch too would keep all of them green while measuring the
+    /// stop distance to an unclamped point outside the region. Two bots on
+    /// one 64 by 32 map, one seat at (60, 30) and one offset (10, 10, 0):
+    /// the stopper's target is (70, 40), past the map's corner, and the
+    /// module's clamp draws it to (64, 32) — 1.41 m from the bot at (63, 31),
+    /// inside the 2 m stop distance, so the step ends the move (1184); a step
+    /// clamping at 256 measures 11.4 m and walks. The walker at (10, 10)
+    /// stands far past the stop distance, and its stored target is the
+    /// literal both clamps produce on the map's own extent: (63.5, 31.5), the
+    /// door's half-metre inset (3244–3251), with the offset's 25 Z left above
+    /// the zero-cell terrain lift's 1.125.
+    #[test]
+    fn the_follow_step_clamps_to_the_loaded_maps_own_extent() {
+        let map = Heightmap::from_cells(64, 32, vec![0.0; 64 * 32]);
+        let mut scene = bare_scene();
+        let owner = Uuid::from_u128(63467);
+        seat_owner(&mut scene, owner, 1);
+
+        // The stopper: the inline first step (1103) runs on the helper's
+        // `None` map and stores a move toward the raw (70, 40); the poll with
+        // the map clamps the target to (64, 32), lands inside the stop
+        // distance and ends the move.
+        let stopper =
+            create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the stopper");
+        let stopper_seat = Uuid::from_u128(63468);
+        nav_target(&mut scene, stopper_seat, [60.0, 30.0, 25.0]);
+        set_pose(&mut scene, stopper, [63.0, 31.0, 25.0]);
+        assert_eq!(
+            start_following(
+                &mut scene,
+                stopper,
+                stopper_seat,
+                opts(&[(4, crate::bot::BotOptionValue::Vector([10.0, 10.0, 0.0]))]),
+                owner
+            ),
+            crate::bot::BotMovementResult::Success
+        );
+        scene.nav_poll(Some(&map));
+        assert_eq!(
+            nav_move_target(&scene, stopper),
+            None,
+            "the clamped target is inside the 2 m stop distance, so the step ends the move"
+        );
+        assert!(
+            nav_record(&scene, stopper)
+                .expect("the record")
+                .follow_at_avatar,
+            "the stopper stands beside the avatar"
+        );
+
+        // The walker: the same seat and offset, a bot at (10, 10) far past
+        // the stop distance. The module's clamp holds the target at (64, 32)
+        // and the move door sets it half a metre inside each wall.
+        let walker =
+            create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the walker");
+        let walker_seat = Uuid::from_u128(63469);
+        nav_target(&mut scene, walker_seat, [60.0, 30.0, 25.0]);
+        set_pose(&mut scene, walker, [10.0, 10.0, 25.0]);
+        assert_eq!(
+            start_following(
+                &mut scene,
+                walker,
+                walker_seat,
+                opts(&[(4, crate::bot::BotOptionValue::Vector([10.0, 10.0, 0.0]))]),
+                owner
+            ),
+            crate::bot::BotMovementResult::Success
+        );
+        scene.nav_poll(Some(&map));
+        assert_eq!(
+            nav_move_target(&scene, walker),
+            Some([63.5, 31.5, 25.0]),
+            "both clamps read the map's own extent, as 3244–3251 reads the pin's"
+        );
+    }
+
     /// Q634: the sight test's height comparison is strict — `Scale.Z >
     /// minHeight` (`BotManager.cs` 1257), and the climb reads the bot's look
     /// height as its minimum (1219). The fixture's boxes stand clear of the

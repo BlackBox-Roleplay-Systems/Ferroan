@@ -200,9 +200,9 @@ and `service_asks` and `service_asked_for_the_owner`, which sit in
 `navigation_verdicts_match_the_navigation_oracle` in `crates/ferroan-scene/src/frame.rs`
 does the same for `navigation.txt`, its skip list on the test naming the counts,
 the raw flight arguments, the impulses, the deadlines, the dictionaries and the
-one stage the clamp removes; four dedicated tests beside it cover the waypoint
-bound at the door, the frame tick's poll hook, the strict sight height and the
-extreme hold's wrapped deadline. The
+one stage the clamp removes; five dedicated tests beside it cover the waypoint
+bound at the door, the frame tick's poll hook, the strict sight height, the
+extreme hold's wrapped deadline and the follow step's map extent. The
 findings
 these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md),
 [docs/found/Q628.md](../../docs/found/Q628.md), [docs/found/Q629.md](../../docs/found/Q629.md),
