@@ -149,7 +149,7 @@ const STAND_VISUAL: [u8; 5] = [10, 20, 30, 40, 50];
 
 /// The viewer state byte's typing bit, `OpenMetaverse.AgentState.Typing` as
 /// measured against the pin's own package (docs/found/Q483.md), which the
-/// pin's body tests at `LSLSystemAPI.cs` 4215.
+/// pin's body tests at `LSLSystemAPI.cs` 4216.
 const AGENT_STATE_TYPING: u8 = 4;
 
 /// One recorded section: its name, its said bytes in case order and the queue
@@ -389,7 +389,7 @@ fn seat_the_recording(frame: &TerrainFrame, busy_animation: &Uuid) {
         .unwrap();
 
     // The ground sitter: the sit control bit — which is also the bit the pin's
-    // stale mouselook literal reads (LSLSystemAPI.cs 4207-4210) — sets the
+    // stale mouselook literal reads (LSLSystemAPI.cs 4208-4210) — sets the
     // motion state, the SIT_GROUND_CONSTRAINED implicit default and the
     // retained control flags, the three halves the pin's harness sets by seam.
     let sit = Uuid::from_u128(SIT);

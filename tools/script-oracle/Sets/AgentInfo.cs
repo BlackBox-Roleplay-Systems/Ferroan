@@ -210,7 +210,7 @@ internal static partial class Program
     private static readonly byte[] StandVisualParams = { 10, 20, 30, 40, 50 };
 
     // The scope constants (SlConst.cs 28-30) and the OpenSim EXCLUDENPC flag
-    // (LSLSystemAPI.cs 11683): REGION 4, PARCEL 1, PARCEL_OWNER 2, and
+    // (LSLSystemAPI.cs 11682): REGION 4, PARCEL 1, PARCEL_OWNER 2, and
     // 0x4000000 stripped before the scope is matched. An invalid scope is 3.
     private const int ScopeRegion = 4;
     private const int ScopeParcel = 1;
@@ -219,7 +219,7 @@ internal static partial class Program
     private const int ExcludeNpc = 0x4000000;
 
     // The ground-sit control bit: the pin's stale literal it tests as
-    // mouselook (LSLSystemAPI.cs 4207-4210), and the enum's SIT_ON_GROUND,
+    // mouselook (LSLSystemAPI.cs 4208-4210), and the enum's SIT_ON_GROUND,
     // which is what a real ground-sit control word carries.
     private const uint SitOnGroundControl = 0x00020000;
 
@@ -478,8 +478,8 @@ internal static partial class Program
 
         ScenePresence sit = AddPresence(h, Sit, SitAt);
         // The ground sit's two halves, the state the real flow arrives at: the
-        // implicit default the body compares (LSLSystemAPI.cs 4222-4227), and
-        // the control bit its stale literal tests as mouselook (4207-4210) —
+        // implicit default the body compares (LSLSystemAPI.cs 4224-4226), and
+        // the control bit its stale literal tests as mouselook (4208-4210) —
         // the bit a real ground-sit control word carries.
         UUID groundSit = DefaultAvatarAnimations.GetDefaultAnimation("SIT_GROUND_CONSTRAINED");
         Require(groundSit != UUID.Zero, "the pin holds no SIT_GROUND_CONSTRAINED animation");
@@ -589,7 +589,7 @@ internal static partial class Program
     /// `ScenePresenceAnimator.cs` 53), the seam the pin's own
     /// `AgentInfoQueryTests` use via `ApiCallRig.SetPrivate(sp.Animator, ...)`
     /// for CROUCH/WALK/CROUCHWALK: the body compares `CurrentMovementAnimation`'s
-    /// name (LSLSystemAPI.cs 4219-4221), and the harness runs no animator
+    /// name (LSLSystemAPI.cs 4221-4223), and the harness runs no animator
     /// heartbeat that would set one from control flags.
     /// </summary>
     private static void SetMovementAnimation(ScenePresence sp, string movement)
