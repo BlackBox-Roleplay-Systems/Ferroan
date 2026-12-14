@@ -120,6 +120,11 @@ use ferroan_scripting::{
     ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds, uuid_try_parse,
     wallclock_seconds,
 };
+// The four the test-only delivery names. `PostedCounter` and its request are
+// gated together, so an ungated import of any of them would be unused in every
+// non-test build and the workspace's `-D warnings` would refuse it there.
+#[cfg(test)]
+use ferroan_scripting::{CHAT_REGION, Chat, ListenEvent, ListenSink};
 use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -1787,6 +1792,34 @@ enum Request {
     ScheduleRezFollow {
         reply: oneshot::Sender<()>,
     },
+    /// One region chat delivered through the region's listens, and the script
+    /// each post it made named. Tests only: the frame's manager is the one the
+    /// four listen calls register in and nothing else on the frame's thread
+    /// reads it, so the request channel cannot show what `llListenControl` did
+    /// to a registration without this. The delivery is the region-chat kind,
+    /// whose unlimited range skips the distance test and the speaker's position
+    /// lookup, as the manager's own cases deliver it.
+    #[cfg(test)]
+    ListenDeliver {
+        channel: i32,
+        message: String,
+        reply: Sender<Vec<Uuid>>,
+    },
+}
+
+/// What one test-only delivery posted: the item of every event it matched, in
+/// post order. The length is the whole of what the flag a control sets decides,
+/// and the item beside it is the script `SetActive`'s own `m_itemID` argument
+/// scopes by, so a post to another script cannot pass for this one's.
+#[cfg(test)]
+#[derive(Default)]
+struct PostedCounter(Vec<Uuid>);
+
+#[cfg(test)]
+impl ListenSink for PostedCounter {
+    fn post(&mut self, event: ListenEvent) {
+        self.0.push(event.item);
+    }
 }
 
 /// One part's render-material state as the recording's state lines carry it
@@ -2458,10 +2491,12 @@ struct Scene {
     /// delivers through a `ListenRouter` (`ferroan-client`'s
     /// `deliver_script_say`), which carries a manager of its own and which the
     /// region start builds fresh on every start
-    /// (`ferroan-region`'s `region_scripts`), so nothing reads these
-    /// registrations yet. Unifying the two is P4.F3.1 (Q364), which owns the
-    /// say path; until then the manager holds registrations and answers
-    /// controls and removals.
+    /// (`ferroan-region`'s `region_scripts`), so no production path reads these
+    /// registrations yet. The one read is `Request::ListenDeliver`, gated with
+    /// tests, which delivers a chat through this manager so that a case can see
+    /// what `llListenControl` did to a registration. Unifying the two is
+    /// P4.F3.1 (Q364), which owns the say path; until then the manager holds
+    /// registrations and answers controls and removals.
     listens: ListenManager,
     /// Rezzed prims whose one follow-up is not yet offered. The instant is
     /// the earliest frame that may send it, so the rez's own tick does not
@@ -5833,6 +5868,30 @@ fn answer(
         #[cfg(test)]
         Request::PendingRays { reply } => {
             let _ = reply.send(scene.pending_rays);
+        }
+        #[cfg(test)]
+        Request::ListenDeliver {
+            channel,
+            message,
+            reply,
+        } => {
+            let mut posted = PostedCounter::default();
+            scene.listens.deliver_chat(
+                &Chat {
+                    kind: CHAT_REGION,
+                    channel,
+                    speaker_name: "Speaker",
+                    // A speaker that is no part in the scene, so the chain's
+                    // own-prim rule does not skip the registration and the
+                    // position lookup has nothing to answer for either.
+                    speaker_key: Uuid::nil(),
+                    message: &message,
+                    speaker_position: [0.0; 3],
+                },
+                &|_| None,
+                &mut posted,
+            );
+            let _ = reply.send(posted.0);
         }
         #[cfg(test)]
         Request::HeldAnsweredPose { reply } => {

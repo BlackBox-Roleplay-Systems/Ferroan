@@ -742,6 +742,205 @@ fn the_frame_refuses_at_the_cap_the_file_sets() {
     );
 }
 
+/// `llListenControl`'s effect on the registration the frame holds, read through
+/// a delivery.
+///
+/// The run's three marks prove the call reached the handler, and the script says
+/// them whatever the control did, so the one line between them had no case
+/// behind it: making `Scene::scene_listen_control` a no-op was measured to leave
+/// every case in this module green, at the eleven it then held. This closes it.
+/// It delivers a region chat through the frame's own manager between the
+/// controls, which is what the flag decides, and the answer is the item of every
+/// event the delivery posted, so a post to another script cannot pass for this
+/// one's. Both wrong shapes are measured to die here and nowhere else: the
+/// no-op, and `active > 0` in place of the pin's `active != 0`
+/// (`LSLSystemAPI.cs` 5355), each run the module at 12 passed and 1 failed.
+#[test]
+fn the_control_stops_a_delivery_through_the_frame() {
+    let frame = listen_handles_frame(LISTEN_HANDLES_INI, HANDLES_PART);
+    let listen = listen_handles_scene_call(
+        &frame,
+        listen_handles_call(
+            SCENE_LISTEN,
+            HANDLES_PART,
+            vec![Vec::new(), NIL_KEY.as_bytes().to_vec(), Vec::new()],
+            vec![81],
+        ),
+    );
+    // A delivery through the frame's own manager, made as the manager's own
+    // cases make it: the region-chat kind, so no distance and no speaker prim.
+    // The answer names the script every post went to, so the count and the
+    // owner of the registration are both read and a post to another script
+    // cannot pass for this one's.
+    let heard = |frame: &TerrainFrame| -> usize {
+        let (tx, rx) = mpsc::channel();
+        frame
+            .request(Request::ListenDeliver {
+                channel: 81,
+                message: "heard".to_owned(),
+                reply: tx,
+            })
+            .expect("the frame is running");
+        let posted = rx
+            .recv_timeout(LISTEN_HANDLES_WAIT)
+            .expect("the frame answered the delivery");
+        assert!(
+            posted.iter().all(|item| *item == Uuid::from_u128(ITEM)),
+            "a delivery posted to a script holding no registration: {posted:?}"
+        );
+        posted.len()
+    };
+    let control = |active: i32| {
+        listen_handles_scene_call(
+            &frame,
+            listen_handles_call(
+                SCENE_LISTEN_CONTROL,
+                HANDLES_PART,
+                Vec::new(),
+                vec![1, active],
+            ),
+        )
+    };
+
+    assert_eq!(
+        listen,
+        SceneAnswer::Value(SceneValue::Int(1)),
+        "the registration did not take handle 1"
+    );
+    assert_eq!(heard(&frame), 1, "a fresh registration heard nothing");
+
+    // The switch at 0 is off, as `active != 0` reads it, and the file's
+    // `control-off disabled` line is that switch.
+    assert_eq!(control(0), SceneAnswer::Value(SceneValue::Void));
+    assert_eq!(heard(&frame), 0, "a listen turned off still heard");
+
+    // Every value but zero switches on, which is the pin's own reading:
+    // `llListenControl`'s whole body is `SetActive(m_itemID, number, active != 0)`
+    // (`LSLSystemAPI.cs` 5355), so a negative switch enables. A handler that
+    // tested `active > 0` would answer the same three `Void`s and leave this
+    // delivery hearing nothing, which is the second wrong shape the count reads.
+    assert_eq!(control(-7), SceneAnswer::Value(SceneValue::Void));
+    assert_eq!(
+        heard(&frame),
+        1,
+        "a negative switch did not turn the listen on"
+    );
+    assert_eq!(control(0), SceneAnswer::Value(SceneValue::Void));
+    assert_eq!(heard(&frame), 0, "the switch at 0 turned it off again");
+    assert_eq!(control(1), SceneAnswer::Value(SceneValue::Void));
+    assert_eq!(heard(&frame), 1, "a listen turned back on heard nothing");
+
+    // The removal drops the registration, so the delivery finds nothing to post
+    // to, and a control on the handle the script no longer holds is the pin's
+    // no-op and does not bring it back.
+    assert_eq!(
+        listen_handles_scene_call(
+            &frame,
+            listen_handles_call(SCENE_LISTEN_REMOVE, HANDLES_PART, Vec::new(), vec![1]),
+        ),
+        SceneAnswer::Value(SceneValue::Void)
+    );
+    assert_eq!(heard(&frame), 0, "a removed listen still heard");
+    assert_eq!(control(1), SceneAnswer::Value(SceneValue::Void));
+    assert_eq!(
+        heard(&frame),
+        0,
+        "a control on a removed handle brought it back"
+    );
+}
+
+/// A pattern past `regex.pattern-chars`: Ferroan's own stop, not the pin's
+/// catch.
+///
+/// The pin's `ScriptRegex.Create` caps no pattern, so a pattern this long is one
+/// the pin would have compiled and the refusal is the row's own divergence,
+/// recorded in `docs/found/Q366.md` under the bound's own name, along with the
+/// fact that no fixture line carries it. `Scene::scene_listen_pattern` separates
+/// the two - a `MatchError::Limit` stops the script with the bound's own text and
+/// no shout, and every other engine error takes the pin's catch - and the first
+/// half had no case behind it: folding the limit into `Invalid` would have
+/// answered the invalid-regex shout and -1 with the script running, and every
+/// case in this module stayed green, because every pattern the recording carries
+/// is a few characters.
+///
+/// The length is a literal and not `PATTERN_CHAR_LIMIT + 1`: a bound test derived
+/// from the constant it checks cannot move with it. The figure both
+/// `docs/LIMITS.md`'s `regex.pattern-chars` row and that bullet carry is 65,536
+/// UTF-16 code units, and a pattern at the cap still parses.
+#[test]
+fn a_pattern_past_the_bound_stops_the_call_with_the_limit_id() {
+    let frame = listen_handles_frame(LISTEN_HANDLES_INI, REGEX_PART);
+    let name = ferroan_scripting::OS_LISTEN_REGEX_NAME;
+    let message = ferroan_scripting::OS_LISTEN_REGEX_MESSAGE;
+    // 65,537 ASCII characters are 65,537 UTF-16 code units, one past the bound,
+    // which `parse` counts and refuses before it reads a character.
+    let over = "a".repeat(65_537);
+    let regex = |name_pattern: &str, key: &str, msg_pattern: &str, bits: i32| {
+        listen_handles_scene_call(
+            &frame,
+            listen_handles_call(
+                SCENE_OS_LISTEN_REGEX,
+                REGEX_PART,
+                vec![
+                    name_pattern.as_bytes().to_vec(),
+                    key.as_bytes().to_vec(),
+                    msg_pattern.as_bytes().to_vec(),
+                ],
+                vec![91, bits],
+            ),
+        )
+    };
+    // The bound's own text and no shout. `Failed` carries no shout by
+    // construction, which is the difference from the two `Invalid` shouts
+    // `oslistenregex_answers_through_the_frame` reads beside their -1.
+    let stopped = |call: SceneAnswer| -> String {
+        match call {
+            SceneAnswer::Failed(text) => text.into_owned(),
+            SceneAnswer::Valued { shout, .. } => {
+                panic!("a bound answered the shout {shout}, not the stop")
+            }
+            other => panic!("osListenRegex answered {other:?}, not the stop"),
+        }
+    };
+
+    assert_eq!(
+        stopped(regex(&over, NIL_KEY, "", name)),
+        "the call was refused: regex.pattern-chars",
+        "an over-cap name pattern did not stop with the bound's id"
+    );
+    assert_eq!(
+        stopped(regex("", NIL_KEY, &over, message)),
+        "the call was refused: regex.pattern-chars",
+        "an over-cap message pattern did not stop with the bound's id"
+    );
+    // Both bits at once: the body checks the name first, so the stop is the same
+    // bound and the message's pattern never runs.
+    assert_eq!(
+        stopped(regex(&over, NIL_KEY, &over, 3)),
+        "the call was refused: regex.pattern-chars"
+    );
+    // The check runs only for the bit that names the filter, so an invalid
+    // pattern under a bitfield that names neither registers. The three refusals
+    // above registered nothing, so this is the frame's first handle.
+    assert_eq!(
+        regex("(unclosed", NIL_KEY, "(unclosed", 0),
+        SceneAnswer::Value(SceneValue::Int(1)),
+        "a pattern the bitfield does not name was checked anyway"
+    );
+    // The same over-cap pattern under that bitfield is refused by the manager's
+    // own filter bound and not by the check, which never ran:
+    // `script.listen-filter-bytes` is 1,024 UTF-8 bytes, far below
+    // `regex.pattern-chars`'s 65,536 units, so the two refusals are told apart by
+    // their answer and not by their text - -1 from the manager, `Failed` from the
+    // check. A handler that ran the pattern check for every filter would answer
+    // the stop here and not the -1.
+    assert_eq!(
+        regex(&over, NIL_KEY, &over, 0),
+        SceneAnswer::Value(SceneValue::Int(-1)),
+        "an over-cap pattern under a bitfield that names neither was stopped by the check"
+    );
+}
+
 /// `osListenRegex` over the frame's own scene-call channel: the four
 /// bitfields and the empty name, the two pattern shouts beside their -1, the
 /// bad key's -1 with no shout, and the gate's two stances.
