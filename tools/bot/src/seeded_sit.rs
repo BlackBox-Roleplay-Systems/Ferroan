@@ -74,9 +74,6 @@ async fn arrive(
     account: &super::Account,
 ) -> Result<Session, String> {
     let (mut session, _) = enter(http, h, account, START).await?;
-    if session.region_id() != Some(h.region_id) {
-        return Err("the seeded sit viewer arrived on the wrong region".into());
-    }
     let camera = Vec3::new(140.0, SEAT_Y, 35.0);
     session
         .send(
@@ -174,10 +171,17 @@ async fn exchange(rider: &mut Session, prim_local: u32) -> Result<(), String> {
 
 pub(super) async fn run(http: &reqwest::Client, h: &Harness) -> Result<String, String> {
     let mut rider = arrive(http, h, &h.owner).await?;
-    let prim = wait_for_prim(&mut rider).await;
-    let result = match prim {
-        Ok((prim_local, _)) => exchange(&mut rider, prim_local).await,
-        Err(error) => Err(error),
+    // The region check and the exchange both land in `result`, so the logout
+    // below releases the rider even when the arrival came up on the wrong
+    // region — an early return here would drop the session without logging
+    // out, the very leak the shared logout exists to prevent.
+    let result = if rider.region_id() != Some(h.region_id) {
+        Err("the seeded sit viewer arrived on the wrong region".to_string())
+    } else {
+        match wait_for_prim(&mut rider).await {
+            Ok((prim_local, _)) => exchange(&mut rider, prim_local).await,
+            Err(error) => Err(error),
+        }
     };
     // Log out even when the exchange failed, so an interrupted run still
     // releases the account for the next one.
