@@ -392,6 +392,7 @@ fn start(
             patch_materials: false,
             viewer_cache: false,
             probe_parts: false,
+            sit_store: false,
             basic_physics: !ferroan,
             groups_uri: None,
             objects_culling: false,
