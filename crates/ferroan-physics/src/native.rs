@@ -84,11 +84,6 @@ pub use shapes::{CompoundChild, ShapeId, ShapeStore};
 
 pub use avatar::SceneCharacterState;
 
-// The step-up gate's read-out is test-only plumbing for the loose-gate
-// probe's replay; it never crosses the crate's boundary outside tests.
-#[cfg(test)]
-pub use avatar::GateReadout;
-
 use std::cell::Cell;
 use std::error::Error;
 use std::fmt;
@@ -27295,7 +27290,7 @@ mod tests {
                     .set_scene_character_movement(handle, [0.0, 0.0, 0.0], false, true)
                     .expect("movement");
             }
-            let read = physics
+            let (verdict, position, ground_state, ground, supported) = physics
                 .scene_character_step_up_gate(
                     handle,
                     case.velocity.map(f32::from_bits),
@@ -27303,21 +27298,21 @@ mod tests {
                 )
                 .expect("the read-out reaches the scene thread")
                 .expect("the scene holds the character");
-            assert_eq!(read.verdict, case.verdict, "{} verdict", case.name);
+            assert_eq!(verdict, case.verdict, "{} verdict", case.name);
             near_floats(
                 "loose-gate",
                 &format!("{} character position", case.name),
-                read.position,
+                position,
                 case.char_pos,
             );
             assert_eq!(
-                ground_state_name(read.ground_state),
+                ground_state_name(ground_state),
                 case.char_gstate,
                 "{} ground state",
                 case.name
             );
-            assert_eq!(read.ground, case.char_ground, "{} ground body", case.name);
-            assert_eq!(read.supported, case.char_supported, "{} support", case.name);
+            assert_eq!(ground, case.char_ground, "{} ground body", case.name);
+            assert_eq!(supported, case.char_supported, "{} support", case.name);
             assert_eq!(
                 physics
                     .sync_scene_prims(vec![3002], Vec::new())
