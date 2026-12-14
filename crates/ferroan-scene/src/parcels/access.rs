@@ -95,13 +95,11 @@ pub struct ListReply {
     /// stamps this value on every block of the packet, including the one zero
     /// entry an empty bucket sends (6907-6917).
     pub flags: u32,
-    /// The parcel's local id, the packet's `LocalID` (6899).
-    ///
-    /// The entries in stored order, for the packet's `LocalID` the frame reads
-    /// off the parcel. An empty bucket arrives as the single zero entry
-    /// `new LandAccessEntry()` (1100, 1108): a nil agent, expiry 0 and the
-    /// unnamed flags value 0; the wire block's flags are the bucket's, not the
-    /// entry's.
+    /// The entries in stored order. The parcel's local id is not part of the
+    /// bucket: the frame reads the packet's `LocalID` (6899) off the parcel.
+    /// An empty bucket arrives as the single zero entry `new LandAccessEntry()`
+    /// (1100, 1108): a nil agent, expiry 0 and the unnamed flags value 0; the
+    /// wire block's flags are the bucket's, not the entry's.
     pub entries: Vec<LandAccess>,
 }
 
