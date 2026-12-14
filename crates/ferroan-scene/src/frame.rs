@@ -35944,15 +35944,26 @@ mod tests {
         ))
     }
 
-    /// The `ForceObjectSelect` local ids a feed holds, in arrival order.
-    fn force_selects(feed: &ViewerFeed) -> Vec<u32> {
+    /// The `ForceObjectSelect` packets a feed holds, in arrival order: each
+    /// packet's `ResetList` flag and its local ids.
+    fn force_select_packets(feed: &ViewerFeed) -> Vec<(bool, Vec<u32>)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
             .filter_map(|packet| match packet {
-                AvatarPacket::ForceObjectSelect { local_ids, .. } => Some(local_ids),
+                AvatarPacket::ForceObjectSelect {
+                    reset_list,
+                    local_ids,
+                } => Some((reset_list, local_ids)),
                 _ => None,
             })
-            .flatten()
+            .collect()
+    }
+
+    /// The `ForceObjectSelect` local ids a feed holds, in arrival order.
+    fn force_selects(feed: &ViewerFeed) -> Vec<u32> {
+        force_select_packets(feed)
+            .into_iter()
+            .flat_map(|(_, local_ids)| local_ids)
             .collect()
     }
 
@@ -36039,6 +36050,52 @@ mod tests {
         // (LLClientView.cs 6925) never runs on an empty list. A LIST naming an
         // owner with no prim over the parcel matches nothing.
         assert!(select(&mut scene, LIST, vec![Uuid::from_u128(88)]).is_empty());
+    }
+
+    /// `SendForceClientSelectObjects` (LLClientView.cs 6920-6962) splits the
+    /// forced ids at `MAX_OBJECTS_PER_PACKET` (251) and sets `ResetList` on the
+    /// first packet only: a selection over 251 roots leaves two packets, the
+    /// first 251 ids with the flag and the second the remainder without it, the
+    /// local ids ascending across both.
+    #[tokio::test]
+    async fn a_selection_past_251_prims_splits_and_resets_once() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let owner = default_parcel_owner();
+        // 260 roots over the parcel, all the requester's own, so an OWNER
+        // selection (LandChannel 2) forces all 260 and the send splits at 251.
+        let roots: Vec<([f32; 3], Uuid, Uuid)> = (0..260)
+            .map(|_| ([128.0, 128.0, 25.0], owner, Uuid::nil()))
+            .collect();
+        scene.objects = seed_objects(&roots);
+        scene.groups = Arc::clone(&scene.objects.groups);
+        let (feed, _open) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        apply(
+            Inbound::ParcelSelectObjects {
+                agent: owner,
+                local_id,
+                request_type: 2,
+                return_ids: Vec::new(),
+            },
+            &mut scene,
+        );
+        let packets = force_select_packets(&feed);
+        assert_eq!(packets.len(), 2, "260 ids split at 251 per packet");
+        assert!(packets[0].0, "the first packet resets the viewer's list");
+        assert_eq!(packets[0].1.len(), 251);
+        assert!(!packets[1].0, "a later packet does not reset");
+        assert_eq!(packets[1].1.len(), 9);
+        let all: Vec<u32> = packets
+            .iter()
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect();
+        assert_eq!(all.len(), 260);
+        assert!(
+            all.windows(2).all(|pair| pair[0] < pair[1]),
+            "the local ids ascend across both packets"
+        );
+        assert_eq!((all.first(), all.last()), (Some(&100), Some(&359)));
     }
 
     /// An unknown local id stores and sends nothing, as

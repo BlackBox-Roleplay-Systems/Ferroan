@@ -4460,6 +4460,69 @@ fn posted_animations(seen: &[SceneCall]) -> Vec<(u128, bool)> {
 /// A full `region.scene-inbound` keeps every start and stop, oldest first,
 /// and a later maintenance pass posts them in that order. One free slot
 /// takes only the oldest.
+/// `ParcelSelectObjects` (Q705) posts the parcel's local id, the request type
+/// and the returned owner list as `SceneCall::ParcelSelectObjects`, the owner
+/// list in packet order, as `HandleParcelSelectObjects` (LLClientView.cs
+/// 10935-10949) reads them.
+#[tokio::test]
+async fn the_parcel_select_objects_packet_posts_its_ids_and_type() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut select = ferroan_protocol::msgs::ParcelSelectObjects::default();
+    select.agent_data.agent_id = expect.agent_id;
+    select.agent_data.session_id = expect.session_id;
+    select.parcel_data.local_id = 7;
+    select.parcel_data.return_type = 16;
+    select
+        .return_i_ds
+        .push(ferroan_protocol::msgs::parcel_select_objects::ReturnIDs {
+            return_id: Uuid::from_u128(0xa11ce),
+        });
+    select
+        .return_i_ds
+        .push(ferroan_protocol::msgs::parcel_select_objects::ReturnIDs {
+            return_id: Uuid::from_u128(0xb11ce),
+        });
+    let bytes = wire(&select, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1);
+    match &calls[0] {
+        SceneCall::ParcelSelectObjects {
+            local_id,
+            request_type,
+            return_ids,
+        } => {
+            assert_eq!(*local_id, 7);
+            assert_eq!(*request_type, 16);
+            assert_eq!(
+                return_ids,
+                &vec![Uuid::from_u128(0xa11ce), Uuid::from_u128(0xb11ce)],
+                "the owner list travels in packet order"
+            );
+        }
+        other => panic!("expected a select post, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn a_full_inbound_queue_keeps_a_start_and_a_stop_in_order() {
     let expect = identity(Uuid::from_u128(1));
@@ -6222,6 +6285,67 @@ async fn the_parcel_overlay_chunks_leave_the_outbox_whole() {
             "the chunk's datagram is {wire} bytes"
         );
     }
+}
+
+/// The scene's `ForceObjectSelect` (Q705) leaves the circuit zero-coded on the
+/// task outbox with the pin's header: `ResetList` on the packet and the local
+/// ids as data blocks, as `SendForceClientSelectObjects` (LLClientView.cs
+/// 6920-6962) writes it with the runtime `Header.Zerocoded = true` the template's
+/// "Unencoded" does not carry.
+#[tokio::test]
+async fn the_force_object_select_packet_leaves_the_outbox_zero_coded() {
+    use ferroan_protocol::Msg;
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut packets = source.packets.lock().unwrap();
+        packets.push(crate::AvatarPacket::ForceObjectSelect {
+            reset_list: true,
+            local_ids: vec![100, 101, 250],
+        });
+    }
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    // Exhaust the task bucket so the packet stays in the outbox for inspection.
+    let now = state.throttle_clock.now_secs();
+    assert!(state.throttle.try_spend(TASK, 10_000_000, now));
+    state.maintain(&io).await.unwrap();
+
+    let queued: Vec<_> = state
+        .pending_task
+        .iter()
+        .filter(|payload| {
+            ferroan_protocol::MsgId::decode(&payload.bytes).map(|(id, _)| id)
+                == Ok(ferroan_protocol::msgs::ForceObjectSelect::ID)
+        })
+        .collect();
+    assert_eq!(queued.len(), 1, "the select packet left the outbox");
+    let payload = queued[0];
+    assert!(
+        payload.coding == Coding::Zero,
+        "the circuit zero-codes it as the pin's runtime header does"
+    );
+    let (id, id_len) = ferroan_protocol::MsgId::decode(&payload.bytes).unwrap();
+    assert_eq!(id, ferroan_protocol::msgs::ForceObjectSelect::ID);
+    let message =
+        ferroan_protocol::msgs::ForceObjectSelect::decode(&payload.bytes[id_len..]).unwrap();
+    assert!(
+        message.header.reset_list,
+        "the packet resets the viewer's list"
+    );
+    let ids: Vec<u32> = message.data.iter().map(|block| block.local_id).collect();
+    assert_eq!(
+        ids,
+        vec![100, 101, 250],
+        "the local ids leave as data blocks"
+    );
 }
 
 /// `ObjectUpdateCachedHeader` is reliable and not zero-coded. Changing the

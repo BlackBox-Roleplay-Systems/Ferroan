@@ -376,6 +376,15 @@ pub(crate) struct SelectRoot {
 /// as `EventManagerOnParcelPrimCountAdd` (1136-1144) adds it to the land object
 /// under `obj.AbsolutePosition`.
 ///
+/// Each root's position is the one `prim_counts` reads for the same category, so
+/// selection and the parcel tally agree on which parcel a root sits on. An
+/// admitted group is an immutable startup snapshot, so it is placed by its
+/// physics-posed position (`posed`, falling back to the stored `group_position`).
+/// A rezzed prim is a live runtime part, not a snapshot, and `count_inputs`
+/// reads its current `group_position` directly; `posed_root_positions` excludes
+/// the runtime parts, so the two sources never overlap and a rezzed prim that
+/// has moved is placed by where it is now.
+///
 /// The request-type filter and the `obj.LocalId > 0` test
 /// (`SendForceObjectSelect` 1755) are the caller's: this hands back every root
 /// on the parcel, in walk order. The pin's `primsOverMe` is an insertion-ordered
