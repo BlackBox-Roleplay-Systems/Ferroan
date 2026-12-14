@@ -550,11 +550,14 @@ static class BotPersistenceOracle
 
     /// <summary>
     /// Scenario 7d: every column of one row, dumped from the row the pinned
-    /// `SetPersistent` wrote. The insert at 322-364 binds nineteen values in a
-    /// fixed order, and nine of them — the two creator keys, the two names, the
-    /// three position components and the four rotation components — are read from
-    /// the presence and written to columns no other scenario here reads back. A
-    /// transposed bind keeps every one of those scenarios green while writing rows
+    /// `SetPersistent` wrote. The insert at 318-364 names 22 of the table's 23
+    /// columns — it omits `deactivation_reason` — and binds 21 parameters in a
+    /// fixed order, the 22nd column it writes being the literal `1` for `active`
+    /// at 336. Nine of those binds are read from the presence, the two names, the
+    /// three position components and the four rotation components, and are written
+    /// to columns no other scenario here reads back; the two creator keys come
+    /// from the method's arguments. A transposed bind keeps every one of those
+    /// scenarios green while writing rows
     /// the cleanup pass and Q633's respawn read, so this scenario gives each of
     /// them a value this tool chose and distinct from every other, and records
     /// which column each landed in.

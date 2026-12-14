@@ -2204,15 +2204,17 @@ mod tests {
 
     /// The row the pinned `SetPersistent` wrote, column by column.
     ///
-    /// The insert at 322–364 binds nineteen values in a fixed order, and nine of
-    /// them — the two creator keys, the two names, the three position components
-    /// and the four rotation components — are read from the presence and written
-    /// to columns no other test in this file reads back. A transposed bind would
-    /// leave every one of those tests green while writing rows the cleanup pass
-    /// and Q633's respawn read.
+    /// The insert at 318–364 names 22 of the table's 23 columns — it omits
+    /// `deactivation_reason` — and binds 21 parameters in a fixed order, the
+    /// 22nd column it writes being the literal `1` for `active` at 336. Nine of
+    /// those binds are read from the presence, the two names, the three position
+    /// components and the four rotation components, and are written to columns no
+    /// other test in this file reads back; the two creator keys come from the
+    /// method's arguments. A transposed bind would leave every one of those tests
+    /// green while writing rows the cleanup pass and Q633's respawn read.
     ///
-    /// Both columns come from the fixture: `schema-columns` says what type each is
-    /// and `row-columns` says what the pin put in it, for a bot the oracle placed
+    /// Both scenarios feed this test: `schema-columns` says what type each column
+    /// is and `row-columns` says what the pin put in it, for a bot the oracle placed
     /// at an explicit position under explicit names. This test writes those same
     /// values and asserts each column holds the one the pin held, so the comparison
     /// is position by position and not a count. The store is built over the
