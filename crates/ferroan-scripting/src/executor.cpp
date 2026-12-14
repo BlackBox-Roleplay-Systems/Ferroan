@@ -1480,6 +1480,362 @@ void populate_json(lua_State *L) {
     register_json(L, "llcompat");
 }
 
+// ── The list sort (P4.F2.4, Q357) ───────────────────────────────────────────
+//
+// llListSort, llSortListStrided and llListSortStrided on the ll and llcompat
+// tables. The logic is Rust, in crates/ferroan-scripting/src/functions/list_sort.rs
+// with .NET's introspective sort in functions/dotnet_sort.rs; the declarations
+// and the trampolines below are the D123 boundary that marshals the Lua values,
+// the same split the JSON functions of P4.F2.6 and P4.F2.7 use. The engine has
+// no builtin of its own for any of the three: lll.cpp's own table names Fabs,
+// Sin, GetListLength, DumpList2String, Log, Log10, Atan2, Acos, Asin, Tan, Cos,
+// Pow, Floor, Ceil, Sqrt, Abs, ToLower, ToUpper and GetTime, and its
+// compat-eligible table the list accessors, and no sort.
+//
+// The bodies follow Phlox's LSLSystemAPI.cs at the OpenSim-Tranquillity pin in
+// REFERENCES.md (7dbaf74dd6d4c520d31875b7e37a31fade29323a): llListSort at
+// 16159-16188, llSortListStrided at 16323-16362 and the llListSortStrided
+// forward at 21554-21555. The C# sources are not copied.
+//
+// A list is read the way the engine's own list functions read one (lll.cpp):
+// lua_objlen is the public form of the luaH_getn that GetListLength uses, and
+// lua_rawgeti moves array elements without touching the rest of the table.
+// luaSL_lsl_type names the element kind: an integer is read with lua_tointegerx
+// (the LSL VM stores one as LUA_TINTEGER, llsl.cpp 202-233), a string with
+// lua_tolstring, a float with lua_tonumberx narrowed to f32, a vector with
+// luaL_checkvector and a rotation with luaSL_checkquaternion. A key reads as its
+// cast text under the STRING tag, as the llList2Json boundary does: the pin's
+// lists hold a key as a string (LSLSystemAPI.cs 16128-16129), so its comparator
+// sees the text and not the engine's UUID object.
+//
+// A kind the pin's lists cannot hold — a null, a nested list, an error element —
+// is FERROAN_LIST_OTHER, and the call is refused rather than handed a value the
+// port cannot compare. Phlox would compare the element's own ToString(): both
+// comparators read `a[0]?.ToString() ?? string.Empty` (LSLSystemAPI.cs
+// 16175-16176) and `va?.ToString() ?? ""` (16355), so a null answers the empty
+// string and anything else answers its own type's override. That is not
+// GetLSLStringItem (LSLList.cs 437-464), the cast reader the llList2* family
+// uses; the two part company on a float, which the cast writes at six fractional
+// digits and ToString writes shortest-round-trip. No LSL script can build such
+// an element, so the recording carries none and docs/found/Q357.md records the
+// divergence rather than reproducing it.
+//
+// A raise unwinds with longjmp, which does not run a C++ destructor, so a
+// vector or a deque still holding its buffers when one is raised leaks them.
+// `sort_call` scopes its two and runs every raise this row's own code makes
+// after the scope closes — the trailing `luaL_error`, and `push_list_block`,
+// which raises on the index cap, on `luaL_checkstack` and on an allocation
+// inside `lua_createtable` — so neither leaves a buffer behind. What that
+// cannot cover is the marshalling itself: `marshal_sort_list` calls
+// `luaL_checktype`, `luaL_checkstack` and the element readers, all of which can
+// raise while the two are alive, and a raise there leaks whatever it had
+// copied. Those need a stack exhaustion or an allocation failure. The complete
+// fix is a protected call around the marshalling, so a Lua error returns instead
+// of unwinding through C++ frames, and that is a change to every boundary in
+// this file rather than to this one; docs/found/Q357.md records it.
+
+/// The integer argument reader the pure-function entries below share, defined
+/// with the other readers further down. Declared here because the sort
+/// trampolines read their arguments before they marshal the list.
+int32_t pure_int(lua_State *L, int idx);
+
+/// The element kinds a list carries across the boundary, matching `LIST_*` in
+/// executor.rs.
+enum : int32_t {
+    FERROAN_LIST_INT = 0,
+    FERROAN_LIST_FLOAT = 1,
+    FERROAN_LIST_STR = 2,
+    FERROAN_LIST_VECTOR = 3,
+    FERROAN_LIST_ROTATION = 4,
+    FERROAN_LIST_OTHER = 5,
+};
+
+/// The statuses the sort entries return, matching `LIST_SORT_*` in executor.rs.
+enum : int32_t {
+    FERROAN_LIST_SORT_OK = 0,
+    FERROAN_LIST_SORT_THROW = 1,
+    FERROAN_LIST_SORT_INTERNAL = 2,
+};
+
+/// One element of an LSL list, mirroring `FerroanListElement` in executor.rs.
+struct FerroanListElement {
+    int32_t tag;
+    int32_t int_value;
+    float float_value;
+    float components[4];
+    const uint8_t *str;
+    size_t str_len;
+};
+
+/// The list block a sort entry returns, mirroring `FerroanListBlock` in
+/// executor.rs. The shim reads the elements, pushes them and frees the whole
+/// block with `ferroan_list_block_free`.
+struct FerroanListBlock {
+    const FerroanListElement *elements;
+    size_t element_count;
+    size_t element_cap;
+    const uint8_t *strings;
+    size_t strings_len;
+    size_t strings_cap;
+};
+
+extern "C" {
+/// Whether a list's entry count is inside the port's bound
+/// (`script.sort-items`), reporting the refusal in Rust when it is not. The
+/// shim charges the length before it resizes its block.
+///
+/// The Rust side answers `c_int`, 0 or 1, and not `bool`: this declaration is
+/// `int32_t` and the call below tests it with `!`, and a Rust `bool` across
+/// `extern "C"` carries no guarantee about the upper bits of EAX — measured, the
+/// `bool` form emits `setae %al` with nothing zeroing EAX first, so read as
+/// `int32_t` it is non-zero either way and the gate would never refuse. The same
+/// pairing `ferroan_json_entries_ok` uses.
+int32_t ferroan_list_items_ok(uint64_t entries);
+/// `llListSort`. The result block is a heap block the shim reads, pushes and
+/// frees with `ferroan_list_block_free`. A refusal carries its text in `err`.
+int32_t ferroan_list_sort(const FerroanListElement *src, size_t src_len, int32_t stride,
+                          int32_t ascending, FerroanListBlock **out, char *err, size_t err_cap);
+/// `llSortListStrided`, which `llListSortStrided` forwards to (21554-21555).
+int32_t ferroan_list_sort_strided(const FerroanListElement *src, size_t src_len, int32_t stride,
+                                  int32_t stride_index, int32_t ascending,
+                                  FerroanListBlock **out, char *err, size_t err_cap);
+/// Frees the block a sort entry wrote. A null pointer does nothing.
+void ferroan_list_block_free(FerroanListBlock *block);
+}
+
+// Read one LSL list into the flat block the Rust call takes. Returns false when
+// the entries bound refused it, in which case the refusal is already reported
+// in Rust and `out` stays ignored.
+bool marshal_sort_list(lua_State *L, int index, std::vector<FerroanListElement> &out,
+                       std::deque<std::string> &texts) {
+    out.clear();
+    texts.clear();
+    luaL_checktype(L, index, LUA_TTABLE);
+    int len = lua_objlen(L, index);
+    if (len <= 0) {
+        return true;
+    }
+    // The charge bounds the resize before it happens: the block is one element
+    // per entry and the port's bound is the count, so a length past it must not
+    // reach the resize at all.
+    if (!ferroan_list_items_ok(static_cast<uint64_t>(len))) {
+        return false;
+    }
+    out.resize(static_cast<size_t>(len));
+    luaL_checkstack(L, 4, "list sort");
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, index, i + 1);
+        uint8_t type = luaSL_lsl_type(L, -1);
+        FerroanListElement slot = {};
+        switch (type) {
+        case static_cast<uint8_t>(LSLIType::LST_INTEGER): {
+            lua_Integer value = lua_tointegerx(L, -1, nullptr);
+            slot.tag = FERROAN_LIST_INT;
+            slot.int_value = static_cast<int32_t>(value);
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT): {
+            // The VM stores an LSL float as one f32 widened to a lua_Number;
+            // narrowing back is exact.
+            double value = lua_tonumberx(L, -1, nullptr);
+            slot.tag = FERROAN_LIST_FLOAT;
+            slot.float_value = static_cast<float>(value);
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_STRING): {
+            size_t str_len = 0;
+            const char *str = lua_tolstring(L, -1, &str_len);
+            slot.tag = FERROAN_LIST_STR;
+            // The bytes belong to the Lua string the source table still holds,
+            // so they are valid for the call; the pop below only drops this
+            // stack reference to it.
+            slot.str = reinterpret_cast<const uint8_t *>(str);
+            slot.str_len = str_len;
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_KEY): {
+            // The pin holds a key as its dashed text, so the comparator sees
+            // that text; the engine holds the UUID object and its own cast
+            // renders it (lsl_cast_list_elem, the call _list_accessor_helper in
+            // lll.cpp 176-181 makes). The deque keeps the copy alive for the
+            // call, as the llList2Json boundary's does.
+            size_t str_len = 0;
+            const char *str = cast_to_string(L, &str_len);
+            if (str != nullptr) {
+                texts.emplace_back(str, str_len);
+                const std::string &kept = texts.back();
+                slot.tag = FERROAN_LIST_STR;
+                slot.str = reinterpret_cast<const uint8_t *>(kept.data());
+                slot.str_len = kept.size();
+            } else {
+                // A failed cast answers nil and the engine's helper defaults it
+                // to "" (lll.cpp 187-190), as this does.
+                slot.tag = FERROAN_LIST_STR;
+            }
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_VECTOR): {
+            const float *vector = luaL_checkvector(L, -1);
+            slot.tag = FERROAN_LIST_VECTOR;
+            for (int k = 0; k < 3; k++) {
+                slot.components[k] = vector[k];
+            }
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_QUATERNION): {
+            const float *quaternion = luaSL_checkquaternion(L, -1);
+            slot.tag = FERROAN_LIST_ROTATION;
+            for (int k = 0; k < 4; k++) {
+                slot.components[k] = quaternion[k];
+            }
+            break;
+        }
+        default:
+            // LST_NULL, LST_LIST, LST_ERROR, and any kind the switch cannot
+            // name: the pin's lists hold an int, a float, a string, a Vector3
+            // or a Quaternion, and no LSL script builds another, so the caller
+            // refuses the call rather than compare a value it cannot render.
+            slot.tag = FERROAN_LIST_OTHER;
+            break;
+        }
+        lua_pop(L, 1);
+        out[static_cast<size_t>(i)] = slot;
+    }
+    return true;
+}
+
+// Push the block the Rust call answered as an LSL list, the way llJson2List
+// pushes one: an int the way the engine's own list builders push one
+// (luaSL_pushnativeinteger, llsl.cpp 1374-1385), a float narrowed through
+// luaSL_pushfloat, a string keeping its bytes, a vector through lua_pushvector
+// and a rotation through luaSL_pushquaternion. The caller frees the block.
+void push_list_block(lua_State *L, const FerroanListBlock *block) {
+    int64_t count = static_cast<int64_t>(block->element_count);
+    // One element per byte of the source at most, and the source is inside the
+    // entries bound, so the count fits an int; the guard is here because
+    // lua_rawseti takes one.
+    if (count > INT32_MAX) {
+        luaL_error(L, "%s", "list sort: the result is past the index cap");
+    }
+    luaL_checkstack(L, 3, "list sort result");
+    lua_createtable(L, static_cast<int>(count), 0);
+    for (int64_t i = 0; i < count; i++) {
+        const FerroanListElement &element = block->elements[static_cast<size_t>(i)];
+        switch (element.tag) {
+        case FERROAN_LIST_INT:
+            luaSL_pushnativeinteger(L, element.int_value);
+            break;
+        case FERROAN_LIST_FLOAT:
+            luaSL_pushfloat(L, element.float_value);
+            break;
+        case FERROAN_LIST_VECTOR:
+#if LUA_VECTOR_SIZE == 4
+            lua_pushvector(L, element.components[0], element.components[1], element.components[2],
+                           0.0f);
+#else
+            lua_pushvector(L, element.components[0], element.components[1], element.components[2]);
+#endif
+            break;
+        case FERROAN_LIST_ROTATION:
+            luaSL_pushquaternion(L, element.components[0], element.components[1],
+                                 element.components[2], element.components[3]);
+            break;
+        default:
+            lua_pushlstring(L,
+                            element.str_len == 0 ? ""
+                                                 : reinterpret_cast<const char *>(element.str),
+                            element.str_len);
+            break;
+        }
+        lua_rawseti(L, -2, static_cast<int32_t>(i + 1));
+    }
+}
+
+// One sort call: read the list, run the Rust body, push the answer. `stride`,
+// `stride_index` and `ascending` are read before the marshalling moves the
+// stack, and `which` names the call in the errors. `strided` selects the
+// four-argument entry.
+int sort_call(lua_State *L, const char *which, int stride_index, bool strided) {
+    int32_t stride = pure_int(L, 2);
+    int32_t ascending = pure_int(L, strided ? 4 : 3);
+    int32_t index = strided ? pure_int(L, 3) : 0;
+    char err[512];
+    err[0] = '\0';
+    int32_t status = FERROAN_LIST_SORT_INTERNAL;
+    // The block is declared out here so the push can run after the scope closes.
+    // `push_list_block` raises three ways — the index cap, `luaL_checkstack`, an
+    // allocation inside `lua_createtable` — and a raise longjmps past every C++
+    // destructor, so it must not run while `values` and `texts` are alive. The
+    // block itself is heap storage the Rust side owns and frees, not a
+    // destructor, so declaring it out loses nothing.
+    FerroanListBlock *block = nullptr;
+    {
+        std::vector<FerroanListElement> values;
+        std::deque<std::string> texts;
+        if (!marshal_sort_list(L, 1, values, texts)) {
+            // The entries bound refused the list and reported it in Rust.
+            std::snprintf(err, sizeof(err), "%s: the list is past the entry bound", which);
+        } else {
+            status = strided
+                           ? ferroan_list_sort_strided(
+                                 values.empty() ? nullptr : values.data(), values.size(), stride,
+                                 index, ascending, &block, err, sizeof(err))
+                           : ferroan_list_sort(values.empty() ? nullptr : values.data(),
+                                               values.size(), stride, ascending, &block, err,
+                                               sizeof(err));
+            if (err[0] == '\0' && !(status == FERROAN_LIST_SORT_OK && block != nullptr)) {
+                std::snprintf(err, sizeof(err), "%s failed", which);
+            }
+        }
+        // The scope closes here, so the two containers are destroyed before
+        // anything below raises past them.
+    }
+    if (status == FERROAN_LIST_SORT_OK && block != nullptr) {
+        push_list_block(L, block);
+        // A raise inside `push_list_block` skips this free, which is the one
+        // buffer the scoping above cannot reach; the block is bounded by the
+        // entry count the same bound charged, and the script has stopped.
+        ferroan_list_block_free(block);
+        return 1;
+    }
+    // Null does nothing, so the refused-at-the-bound path needs no guard.
+    ferroan_list_block_free(block);
+    luaL_error(L, "%s", err);
+    return 0;
+}
+
+int ll_list_sort(lua_State *L) { return sort_call(L, "llListSort", 0, false); }
+
+int ll_sort_list_strided(lua_State *L) { return sort_call(L, "llSortListStrided", 0, true); }
+
+void register_list_sort(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        // The names the LSL compiler imports the builtin calls under: the "ll"
+        // prefix chopped (LSLCompiler.cpp, the same rule builtins.txt 252 and
+        // 281 record for llList2Json).
+        lua_pushcfunction(L, ll_list_sort, "ListSort");
+        lua_rawsetfield(L, -2, "ListSort");
+        lua_pushcfunction(L, ll_sort_list_strided, "SortListStrided");
+        lua_rawsetfield(L, -2, "SortListStrided");
+        // llListSortStrided is llSortListStrided under the SL name
+        // (LSLSystemAPI.cs 21554-21555), one body at the pin, so both keys
+        // reach the same trampoline.
+        lua_pushcfunction(L, ll_sort_list_strided, "ListSortStrided");
+        lua_rawsetfield(L, -2, "ListSortStrided");
+    }
+    lua_pop(L, 1);
+}
+
+// The list sort of P4.F2.4 (Q357) on both builtin tables. Every environment
+// that runs a user script installs them from `populate_say`, so a function
+// resolves the same way in the default-script run, in the scheduled and quanta
+// runs and in the region start.
+void populate_list_sort(lua_State *L) {
+    register_list_sort(L, "ll");
+    register_list_sort(L, "llcompat");
+}
+
 void register_say(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
@@ -8105,18 +8461,20 @@ void register_list_text(lua_State *L, const char *table) {
 }
 
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7, the F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and structural list and search families, the five
-// JSON functions of P4.F2.6 and P4.F2.7 (Q360, Q361), the list statistics and
-// randomize of P4.F2.4b (Q358) and the list text of P4.F2.5 (Q359) too, so LSL `llGetMemoryLimit` and SLua
+// P4.F1.7, the F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and structural list and
+// search families, the five JSON functions of P4.F2.6 and P4.F2.7 (Q360,
+// Q361), the list statistics and randomize of P4.F2.4b (Q358), the three
+// list sorts of P4.F2.4 (Q357), the list text of P4.F2.5 (Q359) and the
+// hashes, so LSL `llGetMemoryLimit` and SLua
 // `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
-// `GetRegionTimeDilation`, and every JSON function and the hashes work beside
-// them all. `DumpList2String` replaces the engine's
-// own, which the pin's body and the row's recording govern. The pure string
-// functions join on `ll` for the LSL scripts and on
-// `iw` for the SLua ones. The scene-call bindings join on `ll` in all three
-// environments (Q432c): a script the region did not start on a part is
-// refused by the Rust entry with its own text, so the registration is the
-// same everywhere and the refusal is where the difference reads.
+// `GetRegionTimeDilation`, and every JSON function, every list sort and the
+// hashes work beside them all. `DumpList2String` replaces the engine's own,
+// which the pin's body and the row's recording govern. The pure string
+// functions join on `ll` for the LSL scripts and on `iw` for the SLua ones.
+// The scene-call bindings join on `ll` in all three environments (Q432c): a
+// script the region did not start on a part is refused by the Rust entry with
+// its own text, so the registration is the same everywhere and the refusal is
+// where the difference reads.
 void populate_say(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_say(L, "ll");
@@ -8137,6 +8495,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     populate_random(environment, L);
     register_list_stats(L, "ll");
     register_list_stats(L, "llcompat");
+    populate_list_sort(L);
     register_list_text(L, "ll");
     register_list_text(L, "llcompat");
     register_ossl(L);
@@ -9708,6 +10067,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_random(environment, L);
     register_list_stats(L, "ll");
     register_list_stats(L, "llcompat");
+    populate_list_sort(L);
     register_list_text(L, "ll");
     register_list_text(L, "llcompat");
     register_ossl(L);
@@ -13268,14 +13628,14 @@ int capture_print(lua_State *L) {
 
 // A quanta script sees the memory functions, the F1.2, F1.3, F1.5, F1.6, F1.9, F1.11 and
 // structural list and search families, the P4.F1.7 pure string bindings, the nine base64 and URL
-// functions of P4.F1.8 and the five JSON functions of P4.F2.6 and
-// P4.F2.7 (Q360, Q361), and the scene-call bindings of Q432c too: the
+// functions of P4.F1.8, the three list sorts of P4.F2.4 (Q357) and the five JSON functions of
+// P4.F2.6 and P4.F2.7 (Q360, Q361), and the scene-call bindings of Q432c too: the
 // scheduled scripts run the same pure functions on `ll` and the `iw` names
 // the default script's environment carries (populate_say) — the nine of
 // P4.F1.8 installed by the generated `register_pure` below like the rest —
 // resolve `ll.Floor`, `ll.VecMag`, `ll.Rot2Axis` and the rest the same way
-// (Q336, Q337, Q339), and resolve every JSON getter and setter the same way.
-// Both quanta entries (`ferroan_executor_run_quanta` and
+// (Q336, Q337, Q339), and resolve every JSON getter, setter and list sort the
+// same way. Both quanta entries (`ferroan_executor_run_quanta` and
 // `ferroan_executor_quanta_open`, which the scheduled `begin_script`/
 // `resume_script` sessions build on) cover the scheduled entry from this one
 // install. The say functions stay out: the quanta host context is the print
@@ -13307,6 +13667,7 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     populate_json(L);
     populate_colour(environment, L);
     register_formatstrings(L);
+    populate_list_sort(L);
     register_ossl(L);
     register_regex(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
