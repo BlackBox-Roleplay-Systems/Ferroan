@@ -923,7 +923,12 @@ mod tests {
         actor_is_estate_manager: bool,
         #[serde(default)]
         actor_is_estate_owner: bool,
+        /// The account level the oracle's user-account service answers, which
+        /// the pin's presence folds into `IsGod`; the replay feeds the
+        /// presence's own recorded god flag instead of re-deriving that rule,
+        /// so the mirror key stays unread here.
         #[serde(default)]
+        #[allow(dead_code)]
         user_level: u32,
         #[serde(default)]
         no_permissions_module: bool,
@@ -1075,7 +1080,7 @@ mod tests {
     fn observe(input: &Input, expected: &Expected) -> Vec<Vec<String>> {
         let agent = fixture_identity("agent");
         let group = fixture_identity("group");
-        let mut map = crate::parcels::test_parcel_cover(fixture_identity("landOwner"), 0);
+        let map = crate::parcels::test_parcel_cover(fixture_identity("landOwner"), 0);
         let mut parcel = map.parcels()[0].clone();
         parcel.owner = if input.land_group_owned {
             group
