@@ -145,6 +145,7 @@ mod service;
 mod sleeps;
 mod slots;
 mod snapshot;
+mod state_doc;
 mod stats;
 mod thread;
 mod throttles;
@@ -255,6 +256,15 @@ pub mod scene_ids {
 pub use service::{EMAIL_POST_BYTES, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail};
 pub use slots::{GlobalArray, assign_global_slots};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
+// P4.24c (Q279): the YEngine state document — the XML wrapper around the
+// snapshot blob and the refusal of a snapshot that carries stack frames.
+pub use state_doc::{
+    DecodeFailure, DetectParam, FrameRefusal, HandlerState, LoadFailure, LoadedState,
+    MIGRATION_VERSION, ParamValue, QueuedEvent, SNAPSHOT_FRAMES_ROUTE, STATE_DETECT_RECORDS,
+    STATE_DOC_BYTES, STATE_EVENT_PARAMS, STATE_PLUGIN_ENTRIES, STATE_QUEUE_EVENTS, STATE_VALUES,
+    StateDocument, StatePermissions, decode as decode_snapshot, load_snapshot,
+    parse as parse_state_doc,
+};
 pub use stats::{
     FrameTicks, PHYSICS_STEP_MS, REGION_OBJECT_CAPACITY, RegionClock, RegionInputs, RegionReport,
     STATS_ID_ACTIVE_SCRIPTS, STATS_ID_SCRIPT_EPS, STATS_ID_SCRIPT_MS, ScriptInputs, ScriptWire,
