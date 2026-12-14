@@ -54,8 +54,7 @@ fn recording(name: &str) -> serde_json::Value {
     let path = flow_root().join(name);
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("{} cannot be read: {error}", path.display()));
-    serde_json::from_str(&text)
-        .unwrap_or_else(|error| panic!("{name} is not JSON: {error}"))
+    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{name} is not JSON: {error}"))
 }
 
 fn cases(name: &str) -> Vec<serde_json::Value> {
@@ -64,8 +63,7 @@ fn cases(name: &str) -> Vec<serde_json::Value> {
         .as_str()
         .unwrap_or_else(|| panic!("{name} carries no revision"));
     assert_eq!(
-        revision,
-        "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        revision, "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
         "{name} was recorded at another pin"
     );
     document["cases"]
@@ -201,7 +199,10 @@ impl Store {
     }
 
     fn note(&self, line: String) {
-        self.calls.lock().unwrap_or_else(|e| e.into_inner()).push(line);
+        self.calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(line);
     }
 }
 
@@ -270,11 +271,11 @@ impl LoginStores for Store {
         &self,
         users: &[String],
     ) -> LoginFuture<'_, Result<Option<Vec<Session>>, Failure>> {
-        let listed: Vec<String> = users
-            .iter()
-            .map(|user| format!("\"{user}\""))
-            .collect();
-        self.note(format!("IPresenceService.GetAgents([{}])", listed.join(", ")));
+        let listed: Vec<String> = users.iter().map(|user| format!("\"{user}\"")).collect();
+        self.note(format!(
+            "IPresenceService.GetAgents([{}])",
+            listed.join(", ")
+        ));
         Box::pin(std::future::ready(Ok(Some(self.sessions.clone()))))
     }
 
@@ -324,12 +325,7 @@ impl GodKillSender for Sender {
 }
 
 /// The service one recorded case built, through the production constructor.
-async fn service_for(
-    case: &serde_json::Value,
-    config_text: &str,
-    store: Arc<Store>,
-    sender: Arc<Sender>,
-) -> LLLoginService {
+async fn service_for(config_text: &str, store: Arc<Store>, sender: Arc<Sender>) -> LLLoginService {
     let config = Config::parse(config_text)
         .unwrap_or_else(|error| panic!("the recorded config does not parse: {error}"));
     let http = reqwest::Client::new();
@@ -344,22 +340,25 @@ async fn service_for(
 /// The pin's protected field that carries what [`Startup`] holds. The three
 /// the recording reports as a compiled pattern or a plugin slot are not
 /// [`Startup`]'s and are compared by their own tests below.
-const FIELD_TO_FIELD: [(&str, fn(&startup::Startup) -> String); 21] = [
+/// One of the twenty-one reads, as a function of what [`startup::reads`]
+/// answered. An alias because the array's own type is past clippy's
+/// complexity threshold and the alias names what it holds.
+type FieldRead = fn(&startup::Startup) -> String;
+
+const FIELD_TO_FIELD: [(&str, FieldRead); 21] = [
     ("m_RequireInventory", |s| s.require_inventory.to_string()),
     ("m_MinLoginLevel", |s| s.min_login_level.to_string()),
     ("m_GatekeeperURL", |s| s.gatekeeper_url.clone()),
-    (
-        "m_AllowRemoteSetLoginLevel",
-        |s| s.allow_remote_set_login_level.to_string(),
-    ),
+    ("m_AllowRemoteSetLoginLevel", |s| {
+        s.allow_remote_set_login_level.to_string()
+    }),
     ("m_MapTileURL", |s| s.map_tile_url.clone()),
     ("m_ProfileURL", |s| s.profile_url.clone()),
     ("m_OpenIDURL", |s| s.open_id_url.clone()),
     ("m_SearchURL", |s| s.search_url.clone()),
-    (
-        "m_AgentAppearanceServiceURL",
-        |s| s.agent_appearance_service_url.clone(),
-    ),
+    ("m_AgentAppearanceServiceURL", |s| {
+        s.agent_appearance_service_url.clone()
+    }),
     ("m_Currency", |s| s.currency.clone()),
     ("m_ClassifiedFee", |s| s.classified_fee.clone()),
     ("m_MaxAgentGroups", |s| s.max_agent_groups.to_string()),
@@ -369,15 +368,13 @@ const FIELD_TO_FIELD: [(&str, fn(&startup::Startup) -> String); 21] = [
     ("m_DeniedID0s", |s| s.denied_id0s.clone()),
     ("m_MessageUrl", |s| s.message_url.clone()),
     ("m_DSTZone", |s| s.dst_zone.clone()),
-    (
-        "m_allowDuplicatePresences",
-        |s| s.allow_duplicate_presences.to_string(),
-    ),
+    ("m_allowDuplicatePresences", |s| {
+        s.allow_duplicate_presences.to_string()
+    }),
     ("m_messageKey", |s| s.message_key.clone()),
-    (
-        "m_allowLoginFallbackToAnyRegion",
-        |s| s.allow_login_fallback_to_any_region.to_string(),
-    ),
+    ("m_allowLoginFallbackToAnyRegion", |s| {
+        s.allow_login_fallback_to_any_region.to_string()
+    }),
 ];
 
 #[tokio::test]
@@ -501,7 +498,10 @@ async fn welcome_server() -> (u16, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("the loopback listener");
-    let port = listener.local_addr().expect("the listener's address").port();
+    let port = listener
+        .local_addr()
+        .expect("the listener's address")
+        .port();
     let handle = tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
@@ -629,11 +629,16 @@ async fn download_cases(port: u16, dead: u16) {
         );
 
         let recorded = text_of(&case, "welcome_text");
-        assert_eq!(opened.welcome_message, recorded, "{id}: the message differs");
+        assert_eq!(
+            opened.welcome_message, recorded,
+            "{id}: the message differs"
+        );
         let head = case["welcome_head"]
             .as_str()
             .expect("the recording carries a head");
-        let tail = case["welcome_tail"].as_str().expect("the recording carries a tail");
+        let tail = case["welcome_tail"]
+            .as_str()
+            .expect("the recording carries a tail");
         assert!(recorded.starts_with(head), "{id}: the head does not match");
         assert!(recorded.ends_with(tail), "{id}: the tail does not match");
     }
@@ -646,9 +651,16 @@ async fn download_cases(port: u16, dead: u16) {
 /// whose recorded reply is one of them and whose sequence reaches the
 /// inventory service is one Ferroan answers with [`Admitted`].
 fn named_reply(name: &str) -> Option<fn() -> FailedLoginResponse> {
-    let statics: [(&str, fn() -> FailedLoginResponse); 8] = [
-        ("LLFailedLoginResponse.UserProblem", FailedLoginResponse::user_problem),
-        ("LLFailedLoginResponse.GridProblem", FailedLoginResponse::grid_problem),
+    type Constructor = fn() -> FailedLoginResponse;
+    let statics: [(&str, Constructor); 8] = [
+        (
+            "LLFailedLoginResponse.UserProblem",
+            FailedLoginResponse::user_problem,
+        ),
+        (
+            "LLFailedLoginResponse.GridProblem",
+            FailedLoginResponse::grid_problem,
+        ),
         (
             "LLFailedLoginResponse.InventoryProblem",
             FailedLoginResponse::inventory_problem,
@@ -682,7 +694,10 @@ fn named_reply(name: &str) -> Option<fn() -> FailedLoginResponse> {
 
 /// The POST count the recording carries for one case, and why.
 fn recorded_posts(case: &serde_json::Value) -> usize {
-    case["http"].as_array().map(|posts| posts.len()).unwrap_or(0)
+    case["http"]
+        .as_array()
+        .map(|posts| posts.len())
+        .unwrap_or(0)
 }
 
 #[tokio::test]
@@ -715,16 +730,12 @@ async fn the_admission_matches_the_recording() {
         let server_uri = "http://127.0.0.1:9/".to_string();
         let store = Arc::new(Store::from_case(&case, server_uri.clone()));
         let sender = Sender::new(Outcome::Delivered);
-        let service = service_for(&case, &text_of(&case, "config"), store.clone(), sender.clone())
-            .await;
+        let service = service_for(&text_of(&case, "config"), store.clone(), sender.clone()).await;
         let admission = service.admit(&request_of(&case)).await;
 
         // The call sequence, against the recording's prefix.
         let expected: Vec<String> = match boundary {
-            Some(at) => recorded[..at]
-                .iter()
-                .map(|call| comparable(call))
-                .collect(),
+            Some(at) => recorded[..at].iter().map(|call| comparable(call)).collect(),
             None => recorded.iter().map(|call| comparable(call)).collect(),
         };
         assert_eq!(
@@ -878,7 +889,10 @@ fn the_god_kill_body_matches_the_capture() {
         .bytes()
         .filter(|byte| !matches!(byte, b'\r' | b'\n'))
         .collect();
-    assert!(!wrote.contains(&b'\r') && !wrote.contains(&b'\n'), "Ferroan's body carries a line break the pin's does not");
+    assert!(
+        !wrote.contains(&b'\r') && !wrote.contains(&b'\n'),
+        "Ferroan's body carries a line break the pin's does not"
+    );
     assert_eq!(wrote, flat, "Ferroan's body is not the body the pin posted");
     let keyed = cases("admission.json")
         .into_iter()
@@ -955,8 +969,7 @@ async fn set_level_matches_the_recording() {
             .collect();
         let store = Arc::new(Store::from_case(&case, "http://127.0.0.1:9/".to_string()));
         let sender = Sender::new(Outcome::Delivered);
-        let service =
-            service_for(&case, &text_of(&case, "config"), store.clone(), sender).await;
+        let service = service_for(&text_of(&case, "config"), store.clone(), sender).await;
         let request = request_of(&case);
         let level = 137;
         let answered = service
@@ -965,7 +978,10 @@ async fn set_level_matches_the_recording() {
 
         assert_eq!(
             store.log(),
-            recorded.iter().map(|call| comparable(call)).collect::<Vec<_>>(),
+            recorded
+                .iter()
+                .map(|call| comparable(call))
+                .collect::<Vec<_>>(),
             "{id}: SetLevel did not make the calls the pin made"
         );
         // The three-argument overload at 333 carries no `out realID`, and the
@@ -991,7 +1007,10 @@ async fn set_level_matches_the_recording() {
         let (key, value) = members
             .first()
             .unwrap_or_else(|| panic!("{id}: SetLevel answered no members"));
-        assert_eq!(key, "success", "{id}: SetLevel's only member is not success");
+        assert_eq!(
+            key, "success",
+            "{id}: SetLevel's only member is not success"
+        );
         let want = recorded_success(&case);
         if want {
             assert!(
@@ -1025,7 +1044,11 @@ async fn the_console_commands_match_the_recording() {
         .iter()
         .map(|line| line.as_str().expect("a command is a string").to_string())
         .collect();
-    assert_eq!(registered.len(), 3, "{id}: the pin registered other commands");
+    assert_eq!(
+        registered.len(),
+        3,
+        "{id}: the pin registered other commands"
+    );
     for wanted in ["login level", "login reset", "login text"] {
         assert!(
             registered.iter().any(|line| line.contains(wanted)),
@@ -1035,7 +1058,7 @@ async fn the_console_commands_match_the_recording() {
 
     let store = Arc::new(Store::from_case(&case, "http://127.0.0.1:9/".to_string()));
     let sender = Sender::new(Outcome::Delivered);
-    let service = service_for(&case, &text_of(&case, "config"), store, sender).await;
+    let service = service_for(&text_of(&case, "config"), store, sender).await;
 
     // The oracle echoes each command it dispatches and captures what the
     // pin wrote to its console beside it.
@@ -1044,13 +1067,20 @@ async fn the_console_commands_match_the_recording() {
         .cloned()
         .unwrap_or_default()
         .iter()
-        .map(|line| line.as_str().expect("a console line is a string").to_string())
+        .map(|line| {
+            line.as_str()
+                .expect("a console line is a string")
+                .to_string()
+        })
         .collect();
     let mut index = 0;
     let mut dispatched = 0;
     while index < console.len() {
         if !console[index].starts_with("--- ") {
-            panic!("{id}: the console transcript lost its order at {:?}", console[index]);
+            panic!(
+                "{id}: the console transcript lost its order at {:?}",
+                console[index]
+            );
         }
         let argv: Vec<&str> = console[index]["--- ".len()..]
             .split(' ')
@@ -1126,32 +1156,69 @@ async fn the_ferroan_side_bounds_refuse_what_the_pin_stores_whole() {
 
     // The access-control bound is per key, so one long list does not crowd
     // out three short ones (D245); the recording's four texts are all short.
+    // The row names all four keys, and the bound is per key and not summed,
+    // so each is measured on its own beside three short ones.
     let mut long = String::new();
     for _ in 0..(64 * 1024 / 4) {
         long.push_str("aaaa:");
     }
-    let bounded = format!(
-        "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nDeniedMacs = {long}\n"
-    );
-    let config = Config::parse(&bounded).expect("the config parses");
-    let error = startup::reads(&config)
-        .err()
-        .expect("a 64 Ki+1 access-control text must be refused");
-    let report = error.to_string();
     assert!(
-        report.contains("65536-byte bound"),
-        "the refusal does not name the bound it breached: {report}"
+        long.len() > 64 * 1024,
+        "the test text is not past the bound"
     );
+    for key in [
+        "AllowedClients",
+        "DeniedClients",
+        "DeniedMacs",
+        "DeniedID0s",
+    ] {
+        // The other three are short, so one long text does not crowd them
+        // out; the key under test is not also written short, because Nini
+        // keeps the first of a repeated key and the long one would never be
+        // read at all.
+        let short = [
+            ("AllowedClients", "viewer"),
+            ("DeniedClients", "viewer"),
+            ("DeniedMacs", "02:00:00:00:00:aa"),
+            ("DeniedID0s", "id0-01"),
+        ]
+        .into_iter()
+        .filter(|(name, _)| *name != key)
+        .map(|(name, value)| format!("{name} = {value}\n"))
+        .collect::<String>();
+        let bounded = format!(
+            "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n{short}{key} = {long}\n"
+        );
+        let config = Config::parse(&bounded)
+            .unwrap_or_else(|error| panic!("{key}: the config does not parse: {error}"));
+        let error = startup::reads(&config)
+            .err()
+            .unwrap_or_else(|| panic!("{key}: a 64 Ki+1 access-control text must be refused"));
+        let report = error.to_string();
+        assert!(
+            report.contains("65536-byte bound"),
+            "{key}: the refusal does not name the bound it breached: {report}"
+        );
+        assert!(
+            report.contains(key),
+            "{key}: the refusal does not name the key: {report}"
+        );
+    }
+
+    // And all four short together are not refused, which is what "per key
+    // and not summed" means: their total is past 64 KiB only if one is.
+    let summed = "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nAllowedClients = viewer\nDeniedClients = viewer\nDeniedMacs = 02:00:00:00:00:aa\nDeniedID0s = id0-01\n";
+    let config = Config::parse(summed).expect("the config parses");
+    let opened =
+        startup::reads(&config).expect("four short texts must not be refused for their total");
+    assert!(opened.allowed_clients.is_some() && opened.denied_clients.is_some());
     // The report goes out under the id docs/LIMITS.md's row names, and the
     // constant the code reports is the one the catalog carries.
     assert_eq!(
         ferroan_diag::LOGIN_ACCESS_CONTROL_BYTES,
         "login.access-control-bytes"
     );
-    assert_eq!(
-        ferroan_diag::LOGIN_WELCOME_BYTES,
-        "login.welcome-bytes"
-    );
+    assert_eq!(ferroan_diag::LOGIN_WELCOME_BYTES, "login.welcome-bytes");
     assert_eq!(startup::WELCOME_BYTE_CAP, 1024 * 1024);
 }
 
@@ -1194,7 +1261,6 @@ fn members_of_text(text: &str) -> Vec<String> {
         rest = &rest[name.1..];
         let tag = between(rest, ">");
         let value = &rest[tag.1..];
-        let close = format!("</{}/>", tag.0.replace('>', ""));
         let close = format!("</{}>", tag.0);
         let end = value
             .find(&close)

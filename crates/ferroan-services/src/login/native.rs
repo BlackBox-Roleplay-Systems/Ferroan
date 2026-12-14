@@ -1555,7 +1555,11 @@ mod tests {
         assert_eq!(recorded, want);
         // The captured body's one integer member, and every other one a text.
         for (name, tag) in &tags {
-            let expected = if name == "region_handle" { "i4" } else { "string" };
+            let expected = if name == "region_handle" {
+                "i4"
+            } else {
+                "string"
+            };
             assert_eq!(tag, expected, "the tag of {name}");
         }
         let seconds: u32 = timestamp.parse().unwrap();

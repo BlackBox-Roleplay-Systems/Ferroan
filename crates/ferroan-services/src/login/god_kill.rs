@@ -178,14 +178,22 @@ pub fn god_kill_fields(
             "string",
         ),
         ("to_agent_id".to_string(), agent.to_string(), "string"),
-        ("im_session_id".to_string(), Uuid::nil().to_string(), "string"),
+        (
+            "im_session_id".to_string(),
+            Uuid::nil().to_string(),
+            "string",
+        ),
         ("timestamp".to_string(), timestamp.to_string(), "string"),
         (
             "from_agent_name".to_string(),
             GOD_KILL_FROM_NAME.to_string(),
             "string",
         ),
-        ("message".to_string(), GOD_KILL_MESSAGE.to_string(), "string"),
+        (
+            "message".to_string(),
+            GOD_KILL_MESSAGE.to_string(),
+            "string",
+        ),
         ("from_group".to_string(), "FALSE".to_string(), "string"),
         ("parent_estate_id".to_string(), 0_u32.to_string(), "string"),
         ("position_x".to_string(), "0".to_string(), "string"),
@@ -201,11 +209,7 @@ pub fn god_kill_fields(
     ];
     // 110–111: the key is sent only when it is not empty.
     if !message_key.is_empty() {
-        fields.push((
-            "message_key".to_string(),
-            message_key.to_string(),
-            "string",
-        ));
+        fields.push(("message_key".to_string(), message_key.to_string(), "string"));
     }
     fields.sort_by(|left, right| left.0.cmp(&right.0));
     fields
@@ -447,7 +451,11 @@ mod tests {
         // connector's own integer is the one that is not: a tag changed on any
         // member reddens this, not only on region_handle.
         for (name, entry) in &map {
-            let expected = if *name == "region_handle" { "i4" } else { "string" };
+            let expected = if *name == "region_handle" {
+                "i4"
+            } else {
+                "string"
+            };
             assert_eq!(entry.1, expected, "the tag of {name}");
         }
         assert_eq!(map["from_agent_id"].0, SERVICES_GOD_AGENT_ID);
@@ -476,13 +484,14 @@ mod tests {
         );
         assert_eq!(
             keyed.iter().find(|(name, _, _)| name == "message_key"),
-            Some(&(
-                "message_key".to_string(),
-                "k".to_string(),
-                "string"
-            ))
+            Some(&("message_key".to_string(), "k".to_string(), "string"))
         );
-        assert_eq!(keyed.len(), 18, "{:?}", keyed.iter().map(|(n, _, _)| n).collect::<Vec<_>>());
+        assert_eq!(
+            keyed.len(),
+            18,
+            "{:?}",
+            keyed.iter().map(|(n, _, _)| n).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -515,9 +524,9 @@ mod tests {
         // would still parse as text by a receiver that reads it, which is
         // exactly why the recording — and not a reading of the serializer —
         // is what fixes the tag.
-        assert!(body.contains(
-            "<member><name>region_handle</name><value><i4>0</i4></value></member>"
-        ));
+        assert!(
+            body.contains("<member><name>region_handle</name><value><i4>0</i4></value></member>")
+        );
         assert!(!body.contains("<member><name>region_handle</name><value><string>"));
         assert_eq!(body.matches("<member><name>").count(), 18);
         assert!(body.ends_with("</struct></value></param></params></methodCall>"));
@@ -606,5 +615,85 @@ mod tests {
         assert_eq!(base64_one(250), "+g==");
         assert_eq!(base64_one(0), "AA==");
         assert_eq!(base64_one(19), "Ew==");
+    }
+
+    /// A loopback region answering `/big` with a body one byte past
+    /// `login.god-kill-reply-bytes` and any other path with the reply that
+    /// delivers. The task is aborted when the test ends, so nothing is left
+    /// listening behind it.
+    async fn region() -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the loopback listener");
+        let port = listener.local_addr().expect("its address").port();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut head = Vec::new();
+                let mut buffer = [0u8; 1024];
+                // The request head only: the bound is over the reply, and a
+                // client that stopped reading would hang the test.
+                while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match tokio::io::AsyncReadExt::read(&mut socket, &mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    head.extend_from_slice(&buffer);
+                    if head.len() > 8192 {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&head).to_string();
+                let body: Vec<u8> = if request.contains("POST /big ") {
+                    vec![b'x'; GOD_KILL_REPLY_BYTE_CAP + 1]
+                } else {
+                    b"<?xml version=\"1.0\"?><methodResponse><params><param><value><struct><member><name>success</name><value><string>TRUE</string></value></member></struct></value></param></params></methodResponse>"
+                        .to_vec()
+                };
+                let mut response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                response.extend_from_slice(&body);
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, &response).await;
+                let _ = tokio::io::AsyncWriteExt::shutdown(&mut socket).await;
+            }
+        });
+        (port, handle)
+    }
+
+    /// `login.god-kill-reply-bytes`, measured over the reply's bytes and not
+    /// over a count: the bound is what stops the wait, and the answer the
+    /// login sees does not change, because the connector discards the send's
+    /// result at `LLLoginService.cs` 1270.
+    #[tokio::test]
+    async fn a_reply_past_the_bound_refuses_and_one_under_it_parses() {
+        let (port, handle) = region().await;
+        let client = reqwest::Client::new();
+        // A reference, because the closure runs twice and each run's future
+        // would otherwise move the client out of its environment.
+        let http = &client;
+        let post = |path: &'static str| {
+            let url = format!("http://127.0.0.1:{port}{path}");
+            async move { send(http, &url, b"<methodCall/>").await }
+        };
+        // One byte past the bound is the refusal, and the buffer stops there
+        // rather than growing to the body's length.
+        assert_eq!(post("/big").await, Outcome::ReplyPastBound);
+        // The reply under the bound parses, so a cap of one byte — or of the
+        // body's own length — would not answer this pair.
+        assert_eq!(post("/ok").await, Outcome::Delivered);
+        handle.abort();
+
+        // The bound and the id docs/LIMITS.md's row names are the same pair,
+        // so neither can be dropped without the other.
+        assert_eq!(GOD_KILL_REPLY_BYTE_CAP, 64 * 1024);
+        assert_eq!(
+            ferroan_diag::LOGIN_GOD_KILL_REPLY_BYTES,
+            "login.god-kill-reply-bytes"
+        );
     }
 }
