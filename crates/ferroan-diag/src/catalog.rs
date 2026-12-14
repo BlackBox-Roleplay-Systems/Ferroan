@@ -491,6 +491,14 @@ pub const SCRIPT_LISTEN_TEXT_BYTES: &str = "script.listen-text-bytes";
 /// data under the module's own member-value cap. Ferroan's own bound — the
 /// pin's pump passes all three uncapped — refused before the copy.
 pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
+/// The bytes a posted `dataserver` event's answer text may carry (Q375).
+/// Ferroan's own bound — the pin's fan-out posts the answer's text whole
+/// (`PhloxEngine.cs` 2137-2163 at Pin10) — refused before the command
+/// queues: 1 MiB, above sixteen times the largest line a region's notecard
+/// reader answers (`NotecardLineReadCharsMax`'s 65,535 cap) and every
+/// count answer and EOF marker, so only a segment of a card whose single
+/// line runs past the bound is refused where the pin would carry it whole.
+pub const SCRIPT_DATASERVER_POST: &str = "script.dataserver-post-bytes";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";

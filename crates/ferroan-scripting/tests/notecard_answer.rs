@@ -12,19 +12,21 @@
 //! The control answers the same call with a plain `Value`: no shout, no
 //! sleep — the pause fields are the answer's, not the call's.
 //!
-//! The answer's key rides the KEY push the scene boundary already pins
-//! (Q496's exact canonical text on the argument side, the encoder's unit
-//! tests on the answer side). The sleep suspends the handler where the
-//! pin's does — `Sleeps.cs`'s notecard section ends each handler in the
-//! pause and reads the script suspended — and the handler's rest runs when
-//! the sleep is served: what this test reads is that the call returned a
-//! non-nil key to the resumed handler, and that a plain answer suspends
-//! nothing.
+//! The answer's key rides the KEY answer's own representation: the frame
+//! answers the reader's key as its canonical text — the shape Q443's send
+//! answer carries — the push interns it as the engine's compact key, and
+//! the script's `(string)` renders it back to the same text, which the
+//! script says and this test compares byte for byte. The sleep suspends the
+//! handler where the pin's does — `Sleeps.cs`'s notecard section ends each
+//! handler in the pause and reads the script suspended — and the handler's
+//! rest runs when the sleep is served: what this test reads is that the
+//! call returned the key to the resumed handler, and that a plain answer
+//! suspends nothing.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
 
 use ferroan_scripting::scene_ids::SCENE_GET_NOTECARD_LINE;
 use ferroan_scripting::{
@@ -37,9 +39,9 @@ use uuid::Uuid;
 /// run's is, so every absolute reading proves itself against the offset.
 const T0: u64 = 5_000;
 
-/// The key the bridge answers with: sixteen raw bytes, as a KEY scene
-/// value holds them, non-nil.
-const QUERY_KEY: &[u8] = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03\x75";
+/// The key the bridge answers with: its canonical text, the representation
+/// the scene's KEY answers carry (Q443's send answer), non-nil.
+const QUERY_KEY: &str = "00000000-0000-0000-0000-000000000375";
 
 /// The shout text the frame handler answers for the pin's failed fetch —
 /// already cut and prefixed as the pin's `ShoutError` cuts and prefixes
@@ -50,19 +52,19 @@ const SHOUT: &str = "Script error: Notecard 'card' could not be found.";
 /// `NotecardCountSleep` leaves (`LSLSystemAPI.cs` 337-352 at Pin10).
 const SLEEP_MS: u32 = 100;
 
-/// The script: asks for one line and reports whether the answer was a
-/// key. The call ends the handler's work for the pause's length: the pin's
-/// harness ends each of its notecard handlers in the pause and reads the
-/// script "suspended" (`Sleeps.cs` RunNotecardSection), the statements
-/// after the call running when the sleep is served — the say below arrives
-/// at the wake, not at the call.
+/// The script: asks for one line and reports the key the answer carried,
+/// rendered back to its canonical text. The call ends the handler's work
+/// for the pause's length: the pin's harness ends each of its notecard
+/// handlers in the pause and reads the script "suspended" (`Sleeps.cs`
+/// RunNotecardSection), the statements after the call running when the
+/// sleep is served — the say below arrives at the wake, not at the call.
 const SCRIPT: &str = r#"default
 {
     state_entry()
     {
         key q = llGetNotecardLine("card", 0);
         if (q != NULL_KEY) {
-            llSay(0, "asked true");
+            llSay(0, "asked " + (string)q);
         } else {
             llSay(0, "asked false");
         }
@@ -71,7 +73,7 @@ const SCRIPT: &str = r#"default
 "#;
 
 /// The routing these starts carry: no stored choice, on a region with the
-/// shipped ini's layout, as [`timer_run.rs`]'s start carries.
+/// shipped ini's layout, as the timer recording run's start carries.
 fn routing() -> StartRouting {
     StartRouting {
         object: Uuid::nil(),
@@ -89,7 +91,7 @@ impl SceneBridge for NotecardBridge {
     fn call(&self, call: SceneCall) -> SceneAnswer {
         if call.func == SCENE_GET_NOTECARD_LINE {
             SceneAnswer::ValueDelayed {
-                value: SceneValue::Key(QUERY_KEY.to_vec()),
+                value: SceneValue::Key(QUERY_KEY.as_bytes().to_vec()),
                 sleep_ms: SLEEP_MS,
                 shout: Some(SHOUT.to_string()),
             }
@@ -106,7 +108,7 @@ struct PlainBridge;
 impl SceneBridge for PlainBridge {
     fn call(&self, call: SceneCall) -> SceneAnswer {
         if call.func == SCENE_GET_NOTECARD_LINE {
-            SceneAnswer::Value(SceneValue::Key(QUERY_KEY.to_vec()))
+            SceneAnswer::Value(SceneValue::Key(QUERY_KEY.as_bytes().to_vec()))
         } else {
             SceneAnswer::Value(SceneValue::Int(0))
         }
@@ -132,8 +134,12 @@ impl Run {
     /// state_entry running inside the call.
     fn start(tag: u128, bridge: Arc<dyn SceneBridge>) -> Run {
         let thread = ScriptThread::start().expect("the script thread starts");
-        thread.set_scene_bridge(bridge).expect("the bridge installs");
-        thread.set_region_clock(Some(T0)).expect("the clock freezes");
+        thread
+            .set_scene_bridge(bridge)
+            .expect("the bridge installs");
+        thread
+            .set_region_clock(Some(T0))
+            .expect("the clock freezes");
         let (tx, rx) = mpsc::channel::<RegionNote>();
         let sink: RegionSink = Box::new(move |note| {
             let _ = tx.send(note);
@@ -251,7 +257,8 @@ fn a_delayed_answer_speaks_its_shout_and_leaves_the_sleep_it_names() {
     assert!(
         run.says.len() == 1 && run.ran.is_empty(),
         "the suspended handler ran before its wake: {:?} {:?}",
-        run.says, run.ran
+        run.says,
+        run.ran
     );
 
     let state = run.step_to(T0 + u64::from(SLEEP_MS));
@@ -269,7 +276,7 @@ fn a_delayed_answer_speaks_its_shout_and_leaves_the_sleep_it_names() {
         run.says,
         vec![
             (DEBUG_CHANNEL, SHOUT.to_string()),
-            (0, "asked true".to_string()),
+            (0, format!("asked {QUERY_KEY}")),
         ],
         "the resumed handler did not report the key the answer carried"
     );
@@ -291,7 +298,7 @@ fn a_plain_value_answer_carries_no_pause() {
     run.drain();
     assert_eq!(
         run.says,
-        vec![(0, "asked true".to_string())],
+        vec![(0, format!("asked {QUERY_KEY}"))],
         "the plain answer spoke a shout only the delayed answer's field carries"
     );
     assert_eq!(
@@ -309,20 +316,14 @@ fn a_plain_value_answer_carries_no_pause() {
         RunState::Waiting,
         "the plain answer left the session asleep"
     );
-    assert_eq!(
-        state.wake, None,
-        "the plain answer left a wake on the heap"
-    );
+    assert_eq!(state.wake, None, "the plain answer left a wake on the heap");
     let state = run.step_to(T0 + u64::from(SLEEP_MS));
     assert_eq!(
         state.runstate,
         RunState::Waiting,
         "the session slept past where a misapplied sleep would have woken it"
     );
-    assert_eq!(
-        state.wake, None,
-        "the session left a wake on the heap"
-    );
+    assert_eq!(state.wake, None, "the session left a wake on the heap");
     run.drain();
     assert_eq!(
         run.says.len(),

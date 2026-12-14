@@ -7697,6 +7697,9 @@ int ran_code(int event) {
     case Luau::LSLEvent::Timer: return FERROAN_RAN_TIMER;
     case Luau::LSLEvent::Listen: return FERROAN_RAN_LISTEN;
     case Luau::LSLEvent::RemoteData: return FERROAN_RAN_REMOTE_DATA;
+    // Q375: the lane's own dataserver events report this code too — the
+    // code having been 0, unreported, until the row.
+    case Luau::LSLEvent::Dataserver: return FERROAN_RAN_DATASERVER;
     default: return 0;
     }
 }
@@ -8523,6 +8526,12 @@ struct HeadEvent {
     int32_t rd_idata = 0;
     const uint8_t *rd_sdata = nullptr;
     size_t rd_sdata_len = 0;
+    // The `dataserver` event's values (Q375): the query key's 16 bytes and
+    // the answer's text, as the region's notecard fan-out posts them once a
+    // fetch answer lands (PhloxEngine.cs 2137-2163 at Pin10).
+    const uint8_t *ds_key = nullptr; // 16 bytes
+    const uint8_t *ds_data = nullptr;
+    size_t ds_data_len = 0;
 };
 
 // The `listen()` handler's four arguments (integer channel, string name, key
@@ -8572,6 +8581,25 @@ void push_remote_data_args(lua_State *handler, void *ctx) {
     lua_pushliteral(handler, "");
     luaSL_pushnativeinteger(handler, head->rd_idata);
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->rd_sdata), head->rd_sdata_len);
+}
+
+// The `dataserver()` handler's two arguments — the query key, then the
+// answer's text (LSLBuiltins.h 83 and builtins.txt 1639: event dataserver(
+// key queryid, string data )) — pushed from the head the drive was handed
+// (Q375). The key crosses as the engine holds a key: its 16 bytes pushed
+// compactly, the same push the listen head's speaker key rides
+// (llsl.cpp luaSL_pushuuidbytes), and the same representation the pin's
+// fan-out lands — it passes the queryId's text and the engine's
+// string-to-key cast interns it (luaSL_pushuuidlstring parses the text to
+// these same 16 bytes), which is also what the scene's KEY answer rides:
+// the frame answers the reader's key as its canonical text, and the push
+// interns it. The script's `query_id == gQuery` therefore compares one
+// representation on both sides of the exchange. The bound is the cap
+// ferroan_executor_region_continue refuses a longer event at.
+void push_dataserver_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushuuidbytes(handler, head->ds_key);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->ds_data), head->ds_data_len);
 }
 
 // Why a drive stopped.
@@ -8654,6 +8682,10 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             return 0;
         }
         int event = Luau::LSLEvent::None;
+        // This slice's dataserver event comes from the posted head (Q375),
+        // not from the lane's answer queue: the dispatch below tells the two
+        // apart by this flag alone, reset every slice.
+        bool head_dataserver = false;
         if (!script->isHandlerActive()) {
             // The engine only pends state_exit when the departing state
             // handles it. The commit runs the change into the new state's
@@ -8672,9 +8704,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 event = Luau::LSLEvent::Changed;
             } else if (head.kind != FERROAN_HEAD_NONE) {
                 // The posted event: the fired timer's TIMER, the region's
-                // LISTEN (P4.6) or the module's REMOTE_DATA (Q443) — the
+                // LISTEN (P4.6), the module's REMOTE_DATA (Q443) — the
                 // drained inbound request and send answer, and the open's
-                // own channel. A timer request recorded during this drive
+                // own channel — or the fetch answer's DATASERVER (Q375),
+                // the query key and the answer's text the region's notecard
+                // fan-out posted. A timer request recorded during this drive
                 // already removed a TIMER — SetTimer's RemovePendingTimerEvent
                 // (PhloxExecutionScheduler.cs 1248) runs while the handler
                 // is in flight, before this delivery point — and a state
@@ -8691,7 +8725,9 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                                          ? Luau::LSLEventBit::Timer
                                          : (head.kind == FERROAN_HEAD_LISTEN
                                                     ? Luau::LSLEventBit::Listen
-                                                    : Luau::LSLEventBit::RemoteData);
+                                                    : (head.kind == FERROAN_HEAD_REMOTE_DATA
+                                                               ? Luau::LSLEventBit::RemoteData
+                                                               : Luau::LSLEventBit::Dataserver));
                 if ((script->getEventHandlers() & bit) == 0) {
                     out.head_outcome = FERROAN_HEAD_DROPPED;
                     out.finished = session.record.lane_events.empty();
@@ -8701,8 +8737,14 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                             ? Luau::LSLEvent::Timer
                             : (head.kind == FERROAN_HEAD_LISTEN
                                        ? Luau::LSLEvent::Listen
-                                       : Luau::LSLEvent::RemoteData);
+                                       : (head.kind == FERROAN_HEAD_REMOTE_DATA
+                                                  ? Luau::LSLEvent::RemoteData
+                                                  : Luau::LSLEvent::Dataserver));
                 out.head_outcome = FERROAN_HEAD_DELIVERED;
+                // This slice delivers the head's dataserver, not a lane
+                // answer's: the dispatch below reads the head's payload for
+                // it and the lane queue's for the other.
+                head_dataserver = head.kind == FERROAN_HEAD_DATASERVER;
                 head.kind = FERROAN_HEAD_NONE;
             } else if (!session.record.lane_events.empty()) {
                 // A dataserver event the lane call's body posted (P4.21): the
@@ -8770,13 +8812,24 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
         } else if (event == Luau::LSLEvent::RemoteData) {
             result = script->callEventHandler(event, push_remote_data_args, &head);
         } else if (event == Luau::LSLEvent::Dataserver) {
-            // The lane's dataserver event: the query key and the data the
-            // call's body posted (the pin's PostDataserverEvent shape). The
-            // event is consumed here, as the pin's scheduler pops it off the
-            // delivery queue when it dispatches: the push closure reads the
-            // queue's front during the call, so the entry is erased after.
-            result = script->callEventHandler(event, push_lane_event, &session.record);
-            session.record.lane_event_pop_front();
+            if (head_dataserver) {
+                // The fetch answer the region's notecard fan-out posted
+                // (Q375): the head the drive was handed, its query key and
+                // the answer's text read from the posted queue's payload,
+                // which stays for the call's duration as the listen and
+                // remote_data payloads do. The host pops the head on the
+                // reported outcome, as it does every kind.
+                result = script->callEventHandler(event, push_dataserver_args, &head);
+            } else {
+                // The lane's dataserver event: the query key and the data
+                // the call's body posted (the pin's PostDataserverEvent
+                // shape). The event is consumed here, as the pin's scheduler
+                // pops it off the delivery queue when it dispatches: the push
+                // closure reads the queue's front during the call, so the
+                // entry is erased after.
+                result = script->callEventHandler(event, push_lane_event, &session.record);
+                session.record.lane_event_pop_front();
+            }
         } else if (event != Luau::LSLEvent::None) {
             result = script->callEventHandler(event, nullptr);
         } else {
@@ -10348,6 +10401,9 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 size_t head_rd_message_len, int32_t head_rd_idata,
                                                 const uint8_t *head_rd_sdata,
                                                 size_t head_rd_sdata_len,
+                                                const uint8_t *head_ds_key,
+                                                const uint8_t *head_ds_data,
+                                                size_t head_ds_data_len,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
@@ -10406,8 +10462,12 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.rd_idata = head_rd_idata;
     head.rd_sdata = head_rd_sdata;
     head.rd_sdata_len = head_rd_sdata_len;
+    head.ds_key = head_ds_key;
+    head.ds_data = head_ds_data;
+    head.ds_data_len = head_ds_data_len;
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
-        head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA) {
+        head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
+        head_kind != FERROAN_HEAD_DATASERVER) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -10424,6 +10484,12 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
          head_rd_message_len > FERROAN_EXECUTOR_POST_KEY_BYTES ||
          head_rd_sdata_len > FERROAN_EXECUTOR_POST_DATA_BYTES)) {
         write_cstr(err, err_cap, "posted remote_data event is not valid");
+        return 1;
+    }
+    if (head_kind == FERROAN_HEAD_DATASERVER &&
+        (head_ds_key == nullptr || head_ds_data == nullptr ||
+         head_ds_data_len > FERROAN_EXECUTOR_POST_DATASERVER_BYTES)) {
+        write_cstr(err, err_cap, "posted dataserver event is not valid");
         return 1;
     }
     *lane_parked = 0;

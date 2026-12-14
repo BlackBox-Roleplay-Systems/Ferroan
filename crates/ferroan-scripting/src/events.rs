@@ -363,9 +363,45 @@ pub const POST_KEY_BYTES: usize = 64;
 /// `script.remote-data-post-bytes` before the copy.
 pub const POST_DATA_BYTES: usize = 8192;
 
+/// The two values one posted `dataserver` event carries: the query key and
+/// the answer's text, as the region's notecard fan-out posts them to every
+/// script of the prim once a fetch answer lands (`PostDataserverToPrim`,
+/// `PhloxEngine.cs` 2137-2163 at Pin10): the key the reader's call drew, and
+/// the answer's text — the line, the count, the segment or the EOF marker
+/// the notecard readers answer (`LSLSystemAPI.cs` 498-527, 5775-5845).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataserverPost {
+    /// Whether the answer belongs to another script of the prim. The pin
+    /// marks the post once, as it posts it: `answersOtherScript:
+    /// item.ItemID != asker` (`PhloxEngine.cs` 2160), and the asker's own
+    /// copy never carries the mark. The mark is what the scheduler's
+    /// pre-check acts on — a marked event drops once the queue holds
+    /// [`OTHER_ANSWER_LIMIT`] (`PhloxExecutionScheduler.cs` 1787, 1822) —
+    /// and [`SessionPost::posted`] turns it into [`Posted::OtherAnswer`].
+    pub other_script: bool,
+    /// The query key, 16 bytes: the key the asking reader's call drew.
+    pub key: [u8; 16],
+    /// The answer's text, at most [`POST_DATASERVER_BYTES`] bytes.
+    pub data: Vec<u8>,
+}
+
+/// The cap on a posted `dataserver` event's answer text. Ferroan's own
+/// bound, not the pin's: the fan-out posts the text whole
+/// (`PhloxEngine.cs` 2155-2163), and the text's own bound is the notecard
+/// the answer came from — a line answer cut to the region's
+/// `NotecardLineReadCharsMax` (65,535 at the most,
+/// `crates/ferroan-scene/src/notecard.rs`), a count, an EOF marker.
+/// 1 MiB is above sixteen times the largest line answer, so every line,
+/// count and EOF answer rides through, and only a segment of a card whose
+/// single line runs past the bound is refused where the pin would carry it
+/// whole; the refusal reports `script.dataserver-post-bytes` before the
+/// copy.
+pub const POST_DATASERVER_BYTES: usize = 1024 * 1024;
+
 /// One event posted to a held session's queue: a fired timer's `TIMER`, a
-/// listen event with its four arguments, or a `remote_data` event with the
-/// module's five (Q443).
+/// listen event with its four arguments, a `remote_data` event with the
+/// module's five (Q443), or a `dataserver` event with the query key and the
+/// answer's text (Q375).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -377,15 +413,31 @@ pub enum SessionPost {
     /// reads (Q443): the module's pump posts the drained requests and answers,
     /// and the open's own body posts the opened channel.
     RemoteData(RemoteDataPost),
+    /// A `dataserver` event, with the values its `dataserver()` handler
+    /// reads (Q375): the region's notecard fan-out posts the fetch answer to
+    /// every script of the prim, the asker's copy ordinary and the others'
+    /// marked, as the pin's `PostDataserverToPrim` posts them
+    /// (`PhloxEngine.cs` 2137-2163).
+    Dataserver(DataserverPost),
 }
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
-    /// overflow kind, a listen event and a `remote_data` event ordinary ones.
+    /// overflow kind, a listen event, a `remote_data` event and the asker's
+    /// own `dataserver` copy ordinary ones, and a `dataserver` copy marked
+    /// as another script's answer the other-answer kind the half-depth
+    /// pre-check drops (`PhloxExecutionScheduler.cs` 1787, 1822).
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
             Self::Listen(_) | Self::RemoteData(_) => Posted::Ordinary,
+            Self::Dataserver(post) => {
+                if post.other_script {
+                    Posted::OtherAnswer
+                } else {
+                    Posted::Ordinary
+                }
+            }
         }
     }
 }
@@ -398,6 +450,8 @@ enum PostPayload {
     Listen(ListenPost),
     /// A `remote_data` event's five values (Q443).
     Remote(RemoteDataPost),
+    /// A `dataserver` event's two values (Q375).
+    Dataserver(DataserverPost),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -410,6 +464,8 @@ pub enum PostRef<'a> {
     Listen(&'a ListenPost),
     /// A `remote_data` event, with its five values (Q443).
     RemoteData(&'a RemoteDataPost),
+    /// A `dataserver` event, with its two values (Q375).
+    Dataserver(&'a DataserverPost),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -418,12 +474,14 @@ pub enum PostRef<'a> {
 /// `script.event-retain` readouts), and a posted event's arguments ride a
 /// parallel deque kept in lockstep, so every operation moves both or neither:
 /// a `Timer` kind's slot holds no payload, a `Listen` kind's holds the
-/// listen's arguments and a `RemoteData` kind's holds the event's values.
+/// listen's arguments, a `RemoteData` kind's holds the event's values and a
+/// `Dataserver` kind's holds the query key and the answer's text (Q375).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
-/// and a listen event waits in while its script is busy (P4.6), and the queue
-/// a `remote_data` event waits in the same way (Q443). Delivery takes the
-/// front, as that queue runs.
+/// and a listen event waits in while its script is busy (P4.6), the queue a
+/// `remote_data` event waits in the same way (Q443), and the queue a
+/// `dataserver` answer waits in while its script sleeps on the reader's own
+/// pause (Q375). Delivery takes the front, as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
@@ -455,6 +513,7 @@ impl PostedQueue {
             Some(None) => Some(PostRef::Timer),
             Some(Some(PostPayload::Listen(listen))) => Some(PostRef::Listen(listen)),
             Some(Some(PostPayload::Remote(remote))) => Some(PostRef::RemoteData(remote)),
+            Some(Some(PostPayload::Dataserver(ds))) => Some(PostRef::Dataserver(ds)),
             None => None,
         }
     }
@@ -469,6 +528,7 @@ impl PostedQueue {
             SessionPost::Timer => None,
             SessionPost::Listen(listen) => Some(PostPayload::Listen(listen)),
             SessionPost::RemoteData(remote) => Some(PostPayload::Remote(remote)),
+            SessionPost::Dataserver(ds) => Some(PostPayload::Dataserver(ds)),
         };
         self.payloads.push_back(payload);
         true
@@ -482,6 +542,7 @@ impl PostedQueue {
             None => Some(SessionPost::Timer),
             Some(PostPayload::Listen(listen)) => Some(SessionPost::Listen(listen)),
             Some(PostPayload::Remote(remote)) => Some(SessionPost::RemoteData(remote)),
+            Some(PostPayload::Dataserver(ds)) => Some(SessionPost::Dataserver(ds)),
         }
     }
 
@@ -498,14 +559,17 @@ impl PostedQueue {
     }
 
     /// The waiting kinds' names, front first, for the recorded queue phrase:
-    /// `TIMER` for a fired timer's event, `LISTEN` for a listen event and
-    /// `REMOTE_DATA` for a remote-data event (Q443), as the harness's
-    /// `QueueText` spells the event types.
+    /// `TIMER` for a fired timer's event, `LISTEN` for a listen event,
+    /// `REMOTE_DATA` for a remote-data event (Q443) and `DATASERVER` for a
+    /// dataserver event (Q375), as the harness's `QueueText` spells the
+    /// event types (`SupportedEventList.cs`'s `DATASERVER`, the pin's enum
+    /// member at 32).
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
             Some(PostPayload::Listen(_)) => "LISTEN",
             Some(PostPayload::Remote(_)) => "REMOTE_DATA",
+            Some(PostPayload::Dataserver(_)) => "DATASERVER",
         })
     }
 }
@@ -1965,6 +2029,16 @@ mod tests {
         })
     }
 
+    /// One posted dataserver event (Q375): the query key every post in the
+    /// tests shares, and the answer's text carrying the tag byte.
+    fn dataserver(other_script: bool, tag: u8) -> SessionPost {
+        SessionPost::Dataserver(DataserverPost {
+            other_script,
+            key: [0x71; 16],
+            data: vec![tag],
+        })
+    }
+
     /// The posted queue keeps arrival order with its arguments, takes the
     /// front, and reports the recorded phrase.
     #[test]
@@ -2103,5 +2177,86 @@ mod tests {
         );
         assert!(queue.pop().is_some());
         assert!(queue.push(SessionPost::Timer));
+    }
+
+    /// The `dataserver` events join the posted queue with their two values,
+    /// as the region's notecard fan-out posts them once a fetch answer
+    /// lands (`PhloxEngine.cs` 2137-2163 at Pin10), report the recorded
+    /// phrase beside the timer's and the listen's, and the front ref names
+    /// the payload the drive reads (Q375).
+    #[test]
+    fn the_posted_queue_keeps_dataserver_events() {
+        let mut queue = PostedQueue::new();
+        assert!(queue.push(SessionPost::Timer));
+        assert!(queue.push(listen(b'a')));
+        assert!(queue.push(dataserver(false, 1)));
+        assert!(queue.push(dataserver(true, 2)));
+        assert_eq!(queue.len(), 4);
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            ["TIMER", "LISTEN", "DATASERVER", "DATASERVER"],
+            "the recorded phrase is not the waiting kinds in order"
+        );
+        assert_eq!(queue.pop(), Some(SessionPost::Timer));
+        assert_eq!(queue.pop(), Some(listen(b'a')));
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::Dataserver(&DataserverPost {
+                other_script: false,
+                key: [0x71; 16],
+                data: vec![1],
+            })),
+            "the front does not name the dataserver payload the drive reads"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(dataserver(false, 1)),
+            "the dataserver event lost its values"
+        );
+        assert_eq!(queue.pop(), Some(dataserver(true, 2)));
+        assert_eq!(queue.pop(), None);
+    }
+
+    /// A `dataserver` post's own admission (Q375): the asker's copy is an
+    /// ordinary event and the marked copy another script's answer, so the
+    /// marked ones drop at the half-depth pre-check while ordinary events
+    /// still fit the depth, as the pin's scheduler admits them
+    /// (`PhloxExecutionScheduler.cs` 1787, 1822 at Pin10).
+    #[test]
+    fn the_dataserver_posts_admit_under_their_own_marks() {
+        let mut marked = PostedQueue::new();
+        for at in 0..OTHER_ANSWER_LIMIT {
+            assert!(
+                marked.push(dataserver(true, at as u8)),
+                "marked post {at} was refused"
+            );
+        }
+        assert!(
+            !marked.push(dataserver(true, OTHER_ANSWER_LIMIT as u8)),
+            "a marked post past the half-depth was admitted"
+        );
+        assert_eq!(marked.len(), OTHER_ANSWER_LIMIT);
+        // The depth still holds room, and the asker's own copy is ordinary:
+        // it joins the marked ones past the half-depth.
+        assert!(marked.push(dataserver(false, 99)));
+        assert_eq!(marked.len(), OTHER_ANSWER_LIMIT + 1);
+        assert_eq!(
+            marked.kind_names().collect::<Vec<_>>(),
+            vec!["DATASERVER"; OTHER_ANSWER_LIMIT + 1]
+        );
+
+        let mut ordinary = PostedQueue::new();
+        for at in 0..EVENT_QUEUE_DEPTH {
+            assert!(ordinary.push(listen(at as u8)), "listen {at} was refused");
+        }
+        // The asker's copy queues as an ordinary event: the depth is full,
+        // so it drops on the depth like any ordinary event, and the room
+        // one pop makes admits the next.
+        assert!(!ordinary.push(dataserver(false, 7)));
+        assert!(ordinary.pop().is_some());
+        assert!(
+            ordinary.push(dataserver(false, 7)),
+            "the asker's copy was not admitted as an ordinary event"
+        );
     }
 }

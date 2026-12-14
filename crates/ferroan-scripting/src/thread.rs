@@ -120,15 +120,16 @@ use std::time::{Duration, Instant};
 
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES,
-    SCRIPT_COMMAND_QUEUE, SCRIPT_PERMS_SESSIONS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES,
-    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED,
-    SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, hit, refuse,
+    SCRIPT_COMMAND_QUEUE, SCRIPT_DATASERVER_POST, SCRIPT_PERMS_SESSIONS, SCRIPT_REGION_HELD,
+    SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES,
+    SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP,
+    SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, hit, refuse,
 };
 use uuid::Uuid;
 
 use crate::events::{
-    ListenPost, POST_DATA_BYTES, POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef,
-    PostedQueue, RemoteDataPost, SessionPost,
+    DataserverPost, ListenPost, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_KEY_BYTES,
+    POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, PostedQueue, RemoteDataPost, SessionPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
@@ -521,6 +522,17 @@ enum Command {
     PostRemoteData {
         item: Uuid,
         post: RemoteDataPost,
+    },
+    /// Post one `dataserver` event to the held region-start session `item`
+    /// (Q375's fetch-answer seam: the region's notecard fan-out posts the
+    /// answer to every script of the prim once its fetch lands). Like
+    /// `PostRemoteData` this carries no reply and is never blocked on, and
+    /// an item the thread does not hold is dropped, as the pin's
+    /// `PostScriptEvent` answers false when the item is not registered and
+    /// the fan-out moves on (`PhloxEngine.cs` 2155-2163).
+    PostDataserver {
+        item: Uuid,
+        post: DataserverPost,
     },
     /// The timer state of the held region-start session `item`, if it is
     /// held (P4.6's observation seam: the recording's engine read-backs).
@@ -2874,6 +2886,44 @@ impl ScriptThread {
         self.submit(Command::PostRemoteData { item, post })
     }
 
+    /// Post one `dataserver` event to the held region-start session `item`
+    /// (Q375's fetch-answer seam): the region's notecard fan-out posts the
+    /// answer to every script of the prim once its fetch lands, the asker's
+    /// copy and the marked others' alike, through here.
+    ///
+    /// As [`ScriptThread::post_remote_data`] this never waits, for the
+    /// reason it states: the frame posts while the script thread may sit
+    /// inside a scene call whose answer the frame owes, so a wait for
+    /// admission would deadlock the call in flight; the send is the queue's
+    /// own `try_send`, and a full queue is [`ScheduleError::Backlog`] the
+    /// caller can log. An item the thread does not hold is dropped on the
+    /// command loop, as the pin's `PostScriptEvent` answers false when the
+    /// item is not registered and the fan-out moves on
+    /// (`PhloxEngine.cs` 2155-2163 at Pin10).
+    ///
+    /// The cap is Ferroan's own bound, not the pin's: the fan-out posts the
+    /// answer's text whole, and the text's own bound is the notecard the
+    /// answer came from. [`POST_DATASERVER_BYTES`] refuses a longer one
+    /// before the command queues, reported under
+    /// `script.dataserver-post-bytes`; the readout's observed value is the
+    /// byte length that would have been copied.
+    pub fn post_dataserver(&self, item: Uuid, post: DataserverPost) -> Result<(), ScheduleError> {
+        let data_len = u64::try_from(post.data.len()).unwrap_or(u64::MAX);
+        if data_len > count(POST_DATASERVER_BYTES) {
+            refuse(
+                SCRIPT_DATASERVER_POST,
+                Kind::Hard,
+                count(POST_DATASERVER_BYTES),
+                data_len,
+                "dataserver-post",
+            );
+            return Err(ScheduleError::Engine(
+                "dataserver data exceeds the cap".to_owned(),
+            ));
+        }
+        self.submit(Command::PostDataserver { item, post })
+    }
+
     /// Save every held script's thread, the region stop's save half.
     ///
     /// The command runs on the script thread's command loop, and that loop
@@ -3968,6 +4018,27 @@ fn script_main(
                 if let Some(held) = started.get_mut(&item) {
                     let queued = held.posted.push(SessionPost::RemoteData(post));
                     if queued {
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
+            }
+            Command::PostDataserver { item, post } => {
+                // The pin's fan-out posts through `PostScriptEvent`, which
+                // answers false when the item is not registered and moves
+                // on (`PhloxEngine.cs` 2155-2163): a script removed between
+                // the fetch answer and the post loses the event with no
+                // readout, and this does the same. The asker's copy queues
+                // ordinary and the marked others' under the half-depth
+                // pre-check, as the pin's scheduler admits them
+                // (`PhloxExecutionScheduler.cs` 1787, 1822), and a queued
+                // event makes the session runnable for its next drive —
+                // except one the lane holds, which waits in its posted
+                // queue until the answer resumes it, as the listen post's
+                // does (`PhloxExecutionScheduler.cs` 1846-1868: the pin
+                // starts an event only for a `Waiting` script).
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::Dataserver(post));
+                    if queued && !held.state.lane_parked {
                         let _ = region_host.enqueue(held.held_id);
                     }
                 }
@@ -6919,6 +6990,199 @@ print(ll.UnescapeURL(\"%FF%41\"))
             .unwrap();
         let state = thread
             .session_state(item(244))
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "the dropped event stayed in the posted queue"
+        );
+        assert_eq!(state.runstate, RunState::Waiting);
+        if let Ok(note) = notes.try_recv() {
+            panic!("the dropped event handed a note over: {note:?}");
+        }
+        thread.stop().unwrap();
+    }
+
+    /// The dataserver post's cap (Q375): the answer's text is refused
+    /// before the command queues, on `script.dataserver-post-bytes`. The
+    /// pin's fan-out posts the text whole (`PhloxEngine.cs` 2137-2163 at
+    /// Pin10) and the bound is Ferroan's own — above sixteen times the
+    /// largest line a notecard reader answers — so only a segment of an
+    /// over-bound card's line is refused.
+    #[test]
+    fn an_oversize_dataserver_post_is_refused_before_it_is_queued() {
+        let mut thread = ScriptThread::start().unwrap();
+        let long_data = vec![b'a'; POST_DATASERVER_BYTES + 1];
+        let error = thread
+            .post_dataserver(
+                item(248),
+                DataserverPost {
+                    other_script: false,
+                    key: [0x71; 16],
+                    data: long_data,
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("dataserver data exceeds the cap")),
+            "the over-long answer was not refused by the cap: {error}"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The posted `dataserver` event reaches its handler with both of its
+    /// arguments (Q375): the query key as the engine's compact key — the
+    /// script's `(string)` renders it back to its canonical text — and the
+    /// answer's text, as the pin's fan-out posts them (`PhloxEngine.cs`
+    /// 2137-2163: the event's arguments are the queryId and the data).
+    #[test]
+    fn a_posted_dataserver_event_reaches_its_handler() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"entered\"); }\
+            dataserver(key query_id, string data) {\
+                llSay(0, (string)query_id + \"|\" + data);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(248),
+                asset(248),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished);
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        thread
+            .post_dataserver(
+                item(248),
+                DataserverPost {
+                    other_script: false,
+                    // The key renders as the canonical text below: fourteen
+                    // zero bytes and 03 75, the tail of the test's UUID.
+                    key: {
+                        let mut key = [0u8; 16];
+                        key[14] = 0x03;
+                        key[15] = 0x75;
+                        key
+                    },
+                    data: b"line one".to_vec(),
+                },
+            )
+            .unwrap();
+        // The start's say already left the channel, so this collects the
+        // handler's alone.
+        assert_eq!(
+            collect_says(&notes, 1),
+            vec![say(0, b"00000000-0000-0000-0000-000000000375|line one")],
+            "the posted event did not reach its handler with its arguments"
+        );
+        assert_quiet(&notes);
+        let state = thread
+            .session_state(item(248))
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "the delivered event stayed in the posted queue"
+        );
+        assert_eq!(state.runstate, RunState::Waiting);
+        thread.stop().unwrap();
+    }
+
+    /// A dataserver post to an item the thread does not hold is dropped,
+    /// not refused: the pin's fan-out posts through `PostScriptEvent`,
+    /// which answers false when the item is not registered and the fan-out
+    /// moves on (`PhloxEngine.cs` 2155-2163 at Pin10), so a script removed
+    /// between the fetch answer and the post loses the event with no
+    /// readout (Q375).
+    #[test]
+    fn a_dataserver_post_to_a_gone_item_is_dropped() {
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .post_dataserver(
+                item(249),
+                DataserverPost {
+                    other_script: true,
+                    key: [0x71; 16],
+                    data: b"answer".to_vec(),
+                },
+            )
+            .unwrap();
+        // The drop is silent: no session was made, and the thread still
+        // serves the next command.
+        assert!(thread.region_state(item(249)).unwrap().is_none());
+        thread
+            .region_start(
+                item(249),
+                asset(249),
+                REGION_START_ENTRY_ONLY,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(thread.region_state(item(249)).unwrap().is_some());
+        thread.stop().unwrap();
+    }
+
+    /// A dataserver post the current state has no handler for is dropped,
+    /// not run, and the queue moves on the outcome (Q375): the pin's
+    /// delivery drops an event `FindEventHandler` finds no handler for
+    /// (`PhloxExecutionScheduler.cs` 1811), as the drive's head branch
+    /// does for the new kind.
+    #[test]
+    fn a_dataserver_post_without_a_handler_is_dropped() {
+        let mut thread = ScriptThread::start().unwrap();
+        // The state has no dataserver handler: nothing answers the post.
+        let source = b"default { state_entry() { llSay(0, \"entered\"); } }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(250),
+                asset(250),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished);
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        // The start's own trace may ride in between; the channel holds
+        // nothing else once the start settles.
+        while let Ok(note) = notes.try_recv() {
+            assert!(
+                matches!(note, RegionNote::Ran(_)),
+                "the start handed over {note:?}"
+            );
+        }
+        // The posted event joins the queue and makes the session runnable;
+        // the scheduler drives it before the next command, so the read-back
+        // below is the post-drop state.
+        thread
+            .post_dataserver(
+                item(250),
+                DataserverPost {
+                    other_script: false,
+                    key: [0x71; 16],
+                    data: b"answer".to_vec(),
+                },
+            )
+            .unwrap();
+        let state = thread
+            .session_state(item(250))
             .unwrap()
             .expect("the session is held");
         assert!(
