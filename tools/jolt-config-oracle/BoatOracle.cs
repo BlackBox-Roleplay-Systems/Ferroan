@@ -270,13 +270,13 @@ static partial class RecordOracle
         public float Buoyancy;
 
         /// <summary>Reads the run while it is live. `JoltScene.VehicleSettings`
-        /// is what `JoltConfig.ToVehicleSettings` (JoltConfig.cs 331-333) handed
+        /// is what `JoltConfig.ToVehicleSettings` (JoltConfig.cs 330-333) handed
         /// the controllers when the loaded section built it (JoltScene.cs 97 and
         /// 406), `CollisionSteps` the solver's count for the step rate the scene
         /// runs at (JoltScene.cs 158 and 473, from `CollisionStepsAt`,
         /// JoltConfig.cs 409-412), and the type code the one `MakeVehicle` put
         /// on the actor (Harness.cs 639-646, through SceneObjectPart's
-        /// `PhysActor.VehicleType = type` at 3891). The first two are internal
+        /// `PhysActor.VehicleType = type` at 3892). The first two are internal
         /// to the module and the last is internal to the harness's record, so
         /// they are read by reflection, as the other harness recordings read the
         /// scene's own settings.</summary>
