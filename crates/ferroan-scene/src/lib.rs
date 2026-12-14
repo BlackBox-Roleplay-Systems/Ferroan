@@ -117,6 +117,7 @@ pub mod media_write;
 mod merge;
 pub mod money;
 mod motion;
+pub mod notecard;
 pub mod npc;
 pub mod oar;
 pub mod oar_owners;
