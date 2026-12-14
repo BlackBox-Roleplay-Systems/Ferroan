@@ -1476,7 +1476,16 @@ impl State {
                 // the packet class defaults the reliable flag (probed from
                 // UtopiaSkye.OpenMetaverse 1.2.9), which is the default
                 // `encode_payload` gives, and the template marks 216 zerocoded.
-                AvatarPacket::AccessListReply(packet) => encode_payload(packet)?,
+                // This is the one avatar packet whose size depends on stored
+                // state: a bucket past the bound refuses here with the
+                // `udp.datagram` readout and the circuit stays up, as the
+                // pin's own send layer drops what its buffer will not hold
+                // (TB123, D93) and every other oversized reply does.
+                AvatarPacket::AccessListReply(packet) => match encode_payload(packet) {
+                    Err(CircuitError::TooLarge) => continue,
+                    Ok(payload) => payload,
+                    Err(error) => return Err(error),
+                },
             };
             self.pending_task.push_back(payload);
         }

@@ -4477,6 +4477,90 @@ fn the_access_list_reply_bytes_match_the_pinned_packets() {
     }
 }
 
+/// Q651's reply is the one avatar packet whose size depends on stored state:
+/// a bucket past `udp.datagram` refuses with the readout and the circuit
+/// stays up — the pin's own send layer drops what its buffer will not hold
+/// (TB123, D93) — while a bucket that still fits leaves as the framed 216.
+/// The boundary is the raw payload plus the header: 169 blocks give 4095
+/// bytes and 170 give 4119.
+#[tokio::test]
+async fn an_oversized_access_list_reply_does_not_close_the_circuit() {
+    let expect = identity(Uuid::from_u128(1));
+    let reply = |count: usize| {
+        let mut message = ferroan_protocol::msgs::ParcelAccessListReply::default();
+        message.data.agent_id = expect.agent_id;
+        message.data.flags = 1;
+        message.data.local_id = 7;
+        for index in 0..count {
+            message
+                .list
+                .push(ferroan_protocol::msgs::parcel_access_list_reply::List {
+                    id: Uuid::from_u128(index as u128),
+                    time: 0,
+                    flags: 1,
+                });
+        }
+        message
+    };
+    let source = Arc::new(BlockFeed::default());
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::AccessListReply(reply(170)));
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+
+    // The oversized reply refuses and the circuit stays up: `maintain`
+    // answers Ok, the readout counts, and nothing queues or leaves.
+    let before = limit_hits(UDP_DATAGRAM, "refuse");
+    state.maintain(&io).await.unwrap();
+    assert!(
+        limit_hits(UDP_DATAGRAM, "refuse") > before,
+        "the oversized reply reported udp.datagram"
+    );
+    assert!(state.pending_task.is_empty(), "nothing queued");
+    assert!(io.sent.lock().unwrap().is_empty(), "nothing sent");
+
+    // The bucket that still fits leaves as one 216 datagram with all 169
+    // blocks, the stored order kept to the last.
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::AccessListReply(reply(169)));
+    state.maintain(&io).await.unwrap();
+    let sent = io.sent.lock().unwrap();
+    let replies: Vec<Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| {
+            parse_packet(bytes)
+                .is_ok_and(|packet| packet.id == ferroan_protocol::MsgId::Low(216))
+        })
+        .cloned()
+        .collect();
+    assert_eq!(replies.len(), 1, "exactly one 216 datagram left");
+    let packet = parse_packet(&replies[0]).unwrap();
+    let message = packet
+        .decode::<ferroan_protocol::msgs::ParcelAccessListReply>()
+        .unwrap();
+    assert_eq!(message.data.agent_id, expect.agent_id);
+    assert_eq!(message.data.local_id, 7);
+    assert_eq!(message.list.len(), 169, "all the blocks that fit");
+    assert_eq!(message.list[168].id, Uuid::from_u128(168));
+    assert_eq!(message.list[168].flags, 1);
+}
+
 fn animation_blocks(expect: &CircuitExpect, sequence: u32, blocks: &[(u128, bool)]) -> Vec<u8> {
     let mut message = ferroan_protocol::msgs::AgentAnimation::default();
     message.agent_data.agent_id = expect.agent_id;
