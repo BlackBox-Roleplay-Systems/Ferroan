@@ -327,7 +327,9 @@ pub fn process_parcel_buy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parcels::test_parcel_cover;
+    use crate::parcels::{test_parcel_cover, LandAccess};
+    use serde::Deserialize;
+    use std::path::Path;
 
     fn buyer() -> Uuid {
         Uuid::from_u128(0xb1)
@@ -675,5 +677,616 @@ mod tests {
             "the money alone does not admit: landValidated stayed false"
         );
         assert!(outcome.stored.is_none(), "the lookup finds nothing");
+    }
+
+    // The pin's recorded callbacks: every case in
+    // fixtures/land-buy/observations.json, recorded by `cargo xtask
+    // land-buy generate` at the row's pin. The money half enters as the
+    // recording carries it — the row's "the callback's flags are the
+    // inputs" — and the port's land half, gate and stored parcel are
+    // compared against the recorded phases and the stored `LandData`.
+
+    /// `fixtures/land-buy/observations.json`, relative to this crate.
+    fn fixture_path() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/land-buy/observations.json")
+    }
+
+    fn fixture() -> Fixture {
+        let text = std::fs::read_to_string(fixture_path()).expect("the fixture reads");
+        serde_json::from_str(&text).expect("the fixture parses")
+    }
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        users: Users,
+        cases: Vec<Row>,
+    }
+
+    #[derive(Deserialize)]
+    struct Users {
+        #[serde(rename = "estateOwner")]
+        estate_owner: String,
+        manager: String,
+        #[serde(rename = "parcelOwner")]
+        parcel_owner: String,
+        buyer: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Row {
+        input: Input,
+        observed: Observed,
+    }
+
+    /// The case fields the replay reads. The seeded parcel (the flags, the
+    /// sale price, the authorised buyer, the group) reaches the run through
+    /// `observed.before`, which the oracle recorded before the buy, so the
+    /// reconstruction starts from the record.
+    #[derive(Deserialize)]
+    struct Input {
+        id: String,
+        #[serde(rename = "ownerId")]
+        owner_id: Option<String>,
+        #[serde(rename = "ownerUserLevel")]
+        owner_user_level: i32,
+        #[serde(rename = "buyGroupId")]
+        buy_group_id: Option<String>,
+        #[serde(rename = "final")]
+        final_: bool,
+        #[serde(rename = "buyGroupOwned")]
+        buy_group_owned: bool,
+        #[serde(rename = "removeContribution")]
+        remove_contribution: bool,
+        #[serde(rename = "unknownParcel")]
+        unknown_parcel: bool,
+        area: i32,
+        price: i32,
+        #[serde(rename = "allowLandResell")]
+        allow_land_resell: bool,
+        #[serde(rename = "estateManagers")]
+        estate_managers: bool,
+        member: bool,
+        powers: u64,
+        #[serde(rename = "preValidated")]
+        pre_validated: bool,
+        #[serde(rename = "noPermissionsModule")]
+        no_permissions_module: bool,
+        settings: Option<Settings>,
+    }
+
+    /// The `[Startup]` keys the fold reads, with the oracle's `Settings`
+    /// record defaults. The record writes eight keys; the other three do not
+    /// move the fold.
+    #[derive(Deserialize, Clone)]
+    struct Settings {
+        #[serde(rename = "serverside_object_permissions")]
+        serverside_object_permissions: bool,
+        #[serde(rename = "allow_grid_gods")]
+        allow_grid_gods: bool,
+        #[serde(rename = "region_owner_is_god")]
+        region_owner_is_god: bool,
+        #[serde(rename = "region_manager_is_god")]
+        region_manager_is_god: bool,
+        #[serde(rename = "force_grid_gods_only")]
+        force_grid_gods_only: bool,
+    }
+
+    impl Default for Settings {
+        fn default() -> Self {
+            Self {
+                serverside_object_permissions: true,
+                allow_grid_gods: true,
+                region_owner_is_god: false,
+                region_manager_is_god: false,
+                force_grid_gods_only: false,
+            }
+        }
+    }
+
+    /// The five mutable `LandBuyArgs` fields at one recorded phase.
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Phase {
+        #[serde(rename = "landValidated")]
+        land_validated: bool,
+        #[serde(rename = "parcelOwnerId")]
+        parcel_owner_id: String,
+        #[serde(rename = "economyValidated")]
+        economy_validated: bool,
+        #[serde(rename = "amountDebited")]
+        amount_debited: i32,
+        #[serde(rename = "transactionId")]
+        transaction_id: i32,
+    }
+
+    #[derive(Deserialize)]
+    struct Observed {
+        #[serde(rename = "afterValidate")]
+        after_validate: Phase,
+        #[serde(rename = "afterBuy")]
+        after_buy: Phase,
+        #[serde(rename = "afterTransfer")]
+        after_transfer: Phase,
+        #[serde(rename = "storedLocalId")]
+        stored_local_id: i32,
+        #[serde(rename = "claimDateUpdated")]
+        claim_date_updated: bool,
+        before: LandRecord,
+        after: Option<LandRecord>,
+    }
+
+    /// One `LandData` as the oracle's `Record` wrote it, before and after.
+    #[derive(Deserialize)]
+    struct LandRecord {
+        #[serde(rename = "localId")]
+        local_id: i32,
+        #[serde(rename = "globalId")]
+        global_id: String,
+        name: String,
+        description: String,
+        #[serde(rename = "ownerId")]
+        owner_id: String,
+        #[serde(rename = "groupId")]
+        group_id: String,
+        #[serde(rename = "isGroupOwned")]
+        is_group_owned: bool,
+        flags: u32,
+        category: i32,
+        status: i32,
+        #[serde(rename = "salePrice")]
+        sale_price: i32,
+        #[serde(rename = "authBuyerId")]
+        auth_buyer_id: String,
+        #[serde(rename = "claimPrice")]
+        claim_price: i32,
+        #[serde(rename = "landingType")]
+        landing_type: u8,
+        #[serde(rename = "userLocation")]
+        user_location: [f32; 3],
+        #[serde(rename = "userLookAt")]
+        user_look_at: [f32; 3],
+        #[serde(rename = "musicUrl")]
+        music_url: String,
+        #[serde(rename = "mediaUrl")]
+        media_url: String,
+        #[serde(rename = "mediaId")]
+        media_id: String,
+        #[serde(rename = "mediaAutoScale")]
+        media_auto_scale: u8,
+        #[serde(rename = "mediaType")]
+        media_type: String,
+        #[serde(rename = "mediaDescription")]
+        media_description: String,
+        #[serde(rename = "mediaWidth")]
+        media_width: i32,
+        #[serde(rename = "mediaHeight")]
+        media_height: i32,
+        #[serde(rename = "mediaLoop")]
+        media_loop: bool,
+        #[serde(rename = "obscureMedia")]
+        obscure_media: bool,
+        #[serde(rename = "obscureMusic")]
+        obscure_music: bool,
+        #[serde(rename = "passPrice")]
+        pass_price: i32,
+        #[serde(rename = "passHours")]
+        pass_hours: f32,
+        dwell: f32,
+        #[serde(rename = "snapshotId")]
+        snapshot_id: String,
+        #[serde(rename = "auctionId")]
+        auction_id: u32,
+        #[serde(rename = "otherCleanTime")]
+        other_clean_time: i32,
+        #[serde(rename = "seeAvs")]
+        see_avs: bool,
+        #[serde(rename = "anyAvSounds")]
+        any_av_sounds: bool,
+        #[serde(rename = "groupAvSounds")]
+        group_av_sounds: bool,
+        area: i32,
+        #[serde(rename = "simwideArea")]
+        simwide_area: i32,
+        access: Vec<AccessRecord>,
+    }
+
+    #[derive(Deserialize)]
+    struct AccessRecord {
+        #[serde(rename = "agentId")]
+        agent_id: String,
+        flags: u32,
+        expires: i32,
+    }
+
+    fn uuid(text: &str) -> Uuid {
+        text.parse()
+            .unwrap_or_else(|error| panic!("the fixture's {text} parses: {error}"))
+    }
+
+    /// The seeded parcel, rebuilt from the record the oracle took before the
+    /// buy. The claim date is the one field the record omits — the pin stamps
+    /// the epoch at the transfer (756) and no fixture may pin a wall clock —
+    /// so it takes the zero the oracle seeded; the environment and the
+    /// bounding box the buy reads and writes none of are neutral.
+    fn parcel_from(record: &LandRecord) -> Parcel {
+        Parcel {
+            id: uuid(&record.global_id),
+            local_id: record.local_id,
+            owner: uuid(&record.owner_id),
+            group: uuid(&record.group_id),
+            group_owned: record.is_group_owned,
+            name: record.name.clone(),
+            description: record.description.clone(),
+            area: record.area,
+            simwide_area: record.simwide_area,
+            auction: record.auction_id,
+            category: record.category,
+            claim_date: 0,
+            claim_price: record.claim_price,
+            sale_price: record.sale_price,
+            status: record.status,
+            flags: record.flags,
+            landing_type: record.landing_type,
+            media_auto_scale: record.media_auto_scale,
+            media_id: uuid(&record.media_id),
+            media_url: record.media_url.clone(),
+            music_url: record.music_url.clone(),
+            pass_hours: record.pass_hours,
+            pass_price: record.pass_price,
+            snapshot: uuid(&record.snapshot_id),
+            dwell: record.dwell,
+            media_type: record.media_type.clone(),
+            media_description: record.media_description.clone(),
+            media_size: [record.media_width, record.media_height],
+            media_loop: record.media_loop,
+            obscure_media: record.obscure_media,
+            obscure_music: record.obscure_music,
+            see_avs: record.see_avs,
+            any_av_sounds: record.any_av_sounds,
+            group_av_sounds: record.group_av_sounds,
+            location: record.user_location,
+            look_at: record.user_look_at,
+            aabb_min: [0.0; 3],
+            aabb_max: [0.0; 3],
+            auth_buyer: uuid(&record.auth_buyer_id),
+            other_clean_time: record.other_clean_time,
+            environment: None,
+            environment_version: 0,
+            access: record
+                .access
+                .iter()
+                .map(|entry| LandAccess {
+                    agent: uuid(&entry.agent_id),
+                    flags: entry.flags,
+                    expires: entry.expires,
+                })
+                .collect(),
+        }
+    }
+
+    /// The region's answers for one case, derived the way the pin's module
+    /// derives them. `CanResell` asks about the parcel's owner, so the fold
+    /// folds the owner, under the region's mode: the module's rules under
+    /// enforcement, the bypass value (`PermissionsModule.cs` 641-643) under
+    /// `serverside_object_permissions = false`, and the handler-less
+    /// `Scene.Permissions` (911-923) with no module registered — the fold
+    /// `frame.rs`'s `apply_parcel_buy` makes.
+    struct CaseContext {
+        memberships: Box<dyn Fn(Uuid) -> Option<u64>>,
+        administrator: bool,
+        estate_staff: bool,
+    }
+
+    fn context_from(users: &Users, input: &Input, owner: Uuid) -> CaseContext {
+        let member = input.member;
+        let powers = input.powers;
+        // The groups proxy answers the membership for the group the packet
+        // buys for, and that group only: `HasGroupPowers` (1878-1882) asks
+        // the buy's `groupId`.
+        let buy_group = input.buy_group_id.as_deref().map(uuid).unwrap_or_default();
+        let memberships = Box::new(move |group: Uuid| -> Option<u64> {
+            (member && group == buy_group).then_some(powers)
+        });
+
+        let settings = input.settings.clone().unwrap_or_default();
+        // Initialise (PermissionsModule.cs 157-168): forced grid gods only
+        // also forces grid admins on and drops the two region flags.
+        let allow_grid_admins = settings.force_grid_gods_only || settings.allow_grid_gods;
+        let region_owner_is_admin = !settings.force_grid_gods_only && settings.region_owner_is_god;
+        let region_manager_is_admin =
+            !settings.force_grid_gods_only && settings.region_manager_is_god;
+        // IsEstateManagerOrOwner (EstateSettings.cs 376-379): CanResell
+        // (1873) asks about the parcel's owner.
+        let estate_staff = owner == uuid(&users.estate_owner)
+            || (input.estate_managers && owner == uuid(&users.manager));
+        // IsGridAdministrator (641-660): the oracle scene holds no presence,
+        // so the account service answers the owner's level.
+        let grid_admin = allow_grid_admins && input.owner_user_level >= 200;
+        // IsAdministrator (617-631), asked about the owner.
+        let administrator = if input.no_permissions_module {
+            true
+        } else if settings.serverside_object_permissions {
+            !owner.is_nil()
+                && ((region_owner_is_admin && owner == uuid(&users.estate_owner))
+                    || (region_manager_is_admin && estate_staff)
+                    || grid_admin)
+        } else {
+            !owner.is_nil()
+        };
+
+        CaseContext {
+            memberships,
+            administrator,
+            estate_staff,
+        }
+    }
+
+    /// The `OnLandBuy` listener the recording stands in for: the money
+    /// module's `processLandBuy` debit, as the recorded buy phase carries
+    /// it. P5.38 subscribes the module; the production list is empty until
+    /// then.
+    fn debiting_listener(debit: i32) -> LandBuyListener {
+        Box::new(move |args: &mut LandBuyArgs| {
+            args.amount_debited = debit;
+        })
+    }
+
+    /// Every fixture case: the port's three phase snapshots, its stored
+    /// parcel and its claim-date move are the pin's recorded ones.
+    #[test]
+    fn every_recorded_case_matches_the_pin() {
+        let fixture = fixture();
+        assert!(
+            fixture.cases.len() >= 28,
+            "the fixture carries {} cases",
+            fixture.cases.len()
+        );
+        for row in &fixture.cases {
+            check_case(&fixture.users, row);
+        }
+    }
+
+    fn check_case(users: &Users, row: &Row) {
+        let case = &row.input.id;
+        let owner = row
+            .input
+            .owner_id
+            .as_deref()
+            .map(uuid)
+            .unwrap_or_else(|| uuid(&users.parcel_owner));
+        let current = parcel_from(&row.observed.before);
+
+        // The fixture's own phase order, which the port's phases mirror: the
+        // validate phase debits nothing (the money module's charge runs in
+        // OnLandBuy, 1802-1804), and the transfer handler writes no flag
+        // (1806-1821 reads the three and stores).
+        assert_eq!(
+            row.observed.after_validate.amount_debited, 0,
+            "{case}: the validate phase debits nothing"
+        );
+        assert_eq!(
+            row.observed.after_buy, row.observed.after_transfer,
+            "{case}: the transfer handler writes no flag"
+        );
+
+        // The args the packet handler builds (LLClientView.cs 8958-8966,
+        // Scene.PacketHandlers.cs 301-313): the nine inputs and the five the
+        // `LandBuyArgs` constructor leaves at their defaults. The money
+        // half's validate-phase answer and the pre-validated stand-in's mark
+        // enter as the recording carries them.
+        let args = LandBuyArgs {
+            agent_id: uuid(&users.buyer),
+            group_id: row
+                .input
+                .buy_group_id
+                .as_deref()
+                .map(uuid)
+                .unwrap_or_default(),
+            final_: row.input.final_,
+            group_owned: row.input.buy_group_owned,
+            remove_contribution: row.input.remove_contribution,
+            parcel_local_id: if row.input.unknown_parcel {
+                99
+            } else {
+                current.local_id
+            },
+            parcel_area: row.input.area,
+            parcel_price: row.input.price,
+            authenticated: false,
+            economy_validated: row.observed.after_validate.economy_validated,
+            land_validated: row.input.pre_validated,
+            ..Default::default()
+        };
+
+        let derived = context_from(users, &row.input, owner);
+        let ctx = BuyContext {
+            allow_land_resell: row.input.allow_land_resell,
+            estate_staff: derived.estate_staff,
+            administrator: derived.administrator,
+            memberships: derived.memberships.as_ref(),
+        };
+
+        let listeners = vec![debiting_listener(row.observed.after_buy.amount_debited)];
+        let now = 1_700_000_000;
+        let found = current.clone();
+        let find = move |local_id: i32| -> Option<Parcel> {
+            (local_id == found.local_id).then(|| found.clone())
+        };
+        let outcome = process_parcel_buy(&find, args, &ctx, &listeners, now);
+
+        assert_phase(
+            &outcome.after_validate,
+            &row.observed.after_validate,
+            case,
+            "after validate",
+        );
+        assert_phase(
+            &outcome.after_buy,
+            &row.observed.after_buy,
+            case,
+            "after buy",
+        );
+        assert_phase(
+            &outcome.after_transfer,
+            &row.observed.after_transfer,
+            case,
+            "after transfer",
+        );
+
+        // The transfer stored what the pin stored, and the claim date moved
+        // exactly when it did: the pin stamps the epoch at the transfer
+        // (756) and the record proves it moved; the port stamps the run's
+        // own clock.
+        assert_eq!(
+            outcome.stored.is_some(),
+            row.observed.stored_local_id != -1,
+            "{case}: stored"
+        );
+        assert_eq!(
+            outcome.stored.is_some(),
+            row.observed.claim_date_updated,
+            "{case}: the claim date moved with the store"
+        );
+        match (&row.observed.after, &outcome.stored) {
+            (Some(expected), Some(parcel)) => {
+                assert_eq!(
+                    parcel.local_id, row.observed.stored_local_id,
+                    "{case}: stored local id"
+                );
+                assert_eq!(parcel.claim_date, now, "{case}: claim date stamped");
+                assert_record(expected, parcel, case);
+            }
+            (None, None) => {}
+            (Some(_), None) => panic!("{case}: the pin stored a parcel, the port did not"),
+            (None, Some(_)) => panic!("{case}: the port stored a parcel, the pin did not"),
+        }
+    }
+
+    fn assert_phase(got: &LandBuyArgs, expected: &Phase, case: &str, phase: &str) {
+        assert_eq!(
+            got.land_validated, expected.land_validated,
+            "{case}: {phase} land validated"
+        );
+        assert_eq!(
+            got.parcel_owner_id,
+            uuid(&expected.parcel_owner_id),
+            "{case}: {phase} parcel owner"
+        );
+        assert_eq!(
+            got.economy_validated, expected.economy_validated,
+            "{case}: {phase} economy validated"
+        );
+        assert_eq!(
+            got.amount_debited, expected.amount_debited,
+            "{case}: {phase} amount debited"
+        );
+        assert_eq!(
+            got.transaction_id, expected.transaction_id,
+            "{case}: {phase} transaction id"
+        );
+    }
+
+    /// Every field the record covers, compared against the stored parcel.
+    fn assert_record(record: &LandRecord, parcel: &Parcel, case: &str) {
+        assert_eq!(parcel.id, uuid(&record.global_id), "{case}: id");
+        assert_eq!(parcel.local_id, record.local_id, "{case}: local id");
+        assert_eq!(parcel.owner, uuid(&record.owner_id), "{case}: owner");
+        assert_eq!(parcel.group, uuid(&record.group_id), "{case}: group");
+        assert_eq!(
+            parcel.group_owned, record.is_group_owned,
+            "{case}: group owned"
+        );
+        assert_eq!(&parcel.name, &record.name, "{case}: name");
+        assert_eq!(
+            &parcel.description, &record.description,
+            "{case}: description"
+        );
+        assert_eq!(parcel.area, record.area, "{case}: area");
+        assert_eq!(
+            parcel.simwide_area, record.simwide_area,
+            "{case}: simwide area"
+        );
+        assert_eq!(parcel.auction, record.auction_id, "{case}: auction id");
+        assert_eq!(parcel.category, record.category, "{case}: category");
+        assert_eq!(parcel.status, record.status, "{case}: status");
+        assert_eq!(parcel.sale_price, record.sale_price, "{case}: sale price");
+        assert_eq!(
+            parcel.auth_buyer,
+            uuid(&record.auth_buyer_id),
+            "{case}: auth buyer"
+        );
+        assert_eq!(
+            parcel.claim_price, record.claim_price,
+            "{case}: claim price"
+        );
+        assert_eq!(parcel.flags, record.flags, "{case}: flags");
+        assert_eq!(
+            parcel.landing_type, record.landing_type,
+            "{case}: landing type"
+        );
+        assert_eq!(
+            parcel.location, record.user_location,
+            "{case}: landing point"
+        );
+        assert_eq!(parcel.look_at, record.user_look_at, "{case}: look at");
+        assert_eq!(&parcel.music_url, &record.music_url, "{case}: music url");
+        assert_eq!(&parcel.media_url, &record.media_url, "{case}: media url");
+        assert_eq!(parcel.media_id, uuid(&record.media_id), "{case}: media id");
+        assert_eq!(
+            parcel.media_auto_scale, record.media_auto_scale,
+            "{case}: media auto scale"
+        );
+        assert_eq!(
+            &parcel.media_type, &record.media_type,
+            "{case}: media type"
+        );
+        assert_eq!(
+            &parcel.media_description, &record.media_description,
+            "{case}: media description"
+        );
+        assert_eq!(
+            parcel.media_size,
+            [record.media_width, record.media_height],
+            "{case}: media size"
+        );
+        assert_eq!(parcel.media_loop, record.media_loop, "{case}: media loop");
+        assert_eq!(
+            parcel.obscure_media, record.obscure_media,
+            "{case}: obscure media"
+        );
+        assert_eq!(
+            parcel.obscure_music, record.obscure_music,
+            "{case}: obscure music"
+        );
+        assert_eq!(parcel.pass_price, record.pass_price, "{case}: pass price");
+        assert_eq!(parcel.pass_hours, record.pass_hours, "{case}: pass hours");
+        assert_eq!(parcel.dwell, record.dwell, "{case}: dwell");
+        assert_eq!(
+            parcel.snapshot,
+            uuid(&record.snapshot_id),
+            "{case}: snapshot"
+        );
+        assert_eq!(
+            parcel.other_clean_time, record.other_clean_time,
+            "{case}: other clean time"
+        );
+        assert_eq!(parcel.see_avs, record.see_avs, "{case}: see avs");
+        assert_eq!(
+            parcel.any_av_sounds, record.any_av_sounds,
+            "{case}: any av sounds"
+        );
+        assert_eq!(
+            parcel.group_av_sounds, record.group_av_sounds,
+            "{case}: group av sounds"
+        );
+        assert_eq!(
+            parcel.access.len(),
+            record.access.len(),
+            "{case}: access count"
+        );
+        for (got, expected) in parcel.access.iter().zip(&record.access) {
+            assert_eq!(got.agent, uuid(&expected.agent_id), "{case}: access agent");
+            assert_eq!(got.flags, expected.flags, "{case}: access flags");
+            assert_eq!(got.expires, expected.expires, "{case}: access expires");
+        }
     }
 }
