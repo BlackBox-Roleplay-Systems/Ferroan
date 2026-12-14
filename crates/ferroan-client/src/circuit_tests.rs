@@ -785,7 +785,8 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::AgentSit
             | SceneCall::ObjectDuplicate { .. }
             | SceneCall::SetRegionInfo(_)
-            | SceneCall::SetRegionDebug(_) => Ok(SceneReply::Applied),
+            | SceneCall::SetRegionDebug(_)
+            | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
@@ -8497,6 +8498,184 @@ async fn a_second_refused_set_appearance_replaces_the_first() {
     let expected = vec![entry, Vec::new(), Vec::new()];
     let got = posted.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(&*got, &expected, "only the latest post is ever retried");
+}
+
+/// Every `SoundTriggerPacket` the sound oracle recorded, each with all seven
+/// fields set to a different value. See `fixtures/sound/README.md`.
+fn sound_cases() -> Vec<serde_json::Value> {
+    let document: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/sound/geometry.json"))
+            .expect("sound fixture");
+    let cases = document["sound_trigger_packet"].as_array().expect("array");
+    assert!(!cases.is_empty(), "the fixture recorded a case");
+    cases.clone()
+}
+
+fn hex_bytes(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+        .collect()
+}
+
+/// `LLClientView.SendTriggeredSound` (3327–3339) is the only sender of a
+/// `SoundTrigger`. The oracle builds the pinned library's own
+/// `SoundTriggerPacket` and calls `ToBytes`; the recorded `payload_hex` is
+/// everything after the packet header — the message number and the body — which
+/// is exactly what `encode_payload` writes, so this compares the whole thing the
+/// send path puts on the wire.
+#[test]
+fn the_triggered_sound_packet_is_the_pinned_bytes() {
+    let mut seen = 0;
+    for case in sound_cases() {
+        let name = case["name"].as_str().unwrap_or("?");
+        let uuid = |key: &str| {
+            Uuid::parse_str(case[key].as_str().expect("uuid"))
+                .unwrap_or_else(|err| panic!("{name}: {key}: {err}"))
+        };
+        let sound = ferroan_scene::avatars::TriggeredSound {
+            sound_id: uuid("sound_id"),
+            owner_id: uuid("owner_id"),
+            object_id: uuid("object_id"),
+            parent_id: uuid("parent_id"),
+            handle: case["handle"]
+                .as_str()
+                .expect("number")
+                .parse()
+                .expect("number"),
+            position: [
+                case["position"][0].as_f64().expect("number") as f32,
+                case["position"][1].as_f64().expect("number") as f32,
+                case["position"][2].as_f64().expect("number") as f32,
+            ],
+            // The gain's recorded pattern, not its decimal: `SoundDataBlock`
+            // writes four bytes, and a port that kept the gain a `double` and
+            // narrowed it once too late lands on the other pattern here.
+            gain: f32::from_bits(
+                u32::from_str_radix(case["gain_bits"].as_str().expect("hex"), 16).expect("hex"),
+            ),
+        };
+        let payload = encode_payload(&crate::entity_feed::triggered_sound(&sound))
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        // `SoundTriggerPacket.Header.Reliable = true` and the class is not
+        // zero-coded, so both flags the pin sets have to be the ones we set.
+        assert!(payload.reliable, "{name}: the packet is reliable");
+        assert_eq!(payload.coding, Coding::Plain, "{name}: not zero-coded");
+        // The flag byte the pin's own `Header` writes, compared against the one
+        // these two fields produce: 64 is `SoundTriggerPacket`'s reliable and
+        // not zero-coded, and the template's `High 29 NotTrusted Unencoded`
+        // says the same.
+        let mut flags = 0u8;
+        if payload.reliable {
+            flags |= ferroan_protocol::PacketFlags::RELIABLE;
+        }
+        if payload.coding == Coding::Zero {
+            flags |= ferroan_protocol::PacketFlags::ZEROCODED;
+        }
+        assert_eq!(
+            flags as i64,
+            case["flags"].as_i64().expect("number"),
+            "{name}: the flag byte differs from the pin's"
+        );
+        assert!(
+            !case["zerocoded"].as_bool().expect("boolean"),
+            "{name}: the recording says zero-coded"
+        );
+        assert_eq!(
+            payload.bytes,
+            hex_bytes(case["payload_hex"].as_str().expect("hex")),
+            "{name}: the payload differs"
+        );
+        assert_eq!(
+            payload.bytes.len() + packet::HEADER_SIZE,
+            case["length"].as_i64().expect("number") as usize,
+            "{name}: the whole packet is as long as the pin's"
+        );
+        seen += 1;
+    }
+    assert_eq!(seen, 3, "every recorded case was read");
+}
+
+/// The recorded `trigger-sound` payload put on the wire and read back by the
+/// circuit. `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) reads the sound,
+/// the gain, the position and the handle, and substitutes the circuit's own agent
+/// id for the packet's owner, object and parent, so those three never reach the
+/// frame — `SceneCall::SoundTrigger` does not carry them at all. The recording
+/// sets all three to distinct non-zero values, so a handler that read one of
+/// them in place of the sound would land on a different uuid. The template marks
+/// the message `NotTrusted` with `NeedValidateIDs` false, so no id check runs
+/// before the handler.
+#[tokio::test]
+async fn a_recorded_sound_trigger_packet_decodes_to_the_frame_post() {
+    let case = sound_cases()
+        .into_iter()
+        .find(|case| case["name"].as_str() == Some("trigger-sound"))
+        .expect("the recorded trigger-sound case");
+    let expect = identity(Uuid::from_u128(9));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut bytes = Vec::new();
+    packet::build_raw(
+        &hex_bytes(case["payload_hex"].as_str().expect("hex")),
+        false,
+        4,
+        true,
+        false,
+        &[],
+        &mut bytes,
+    );
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(
+        valid_packet_ids(&packet, &expect),
+        "SoundTrigger is not an id-checked message"
+    );
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), 1, "one post: {seen:?}");
+    let SceneCall::SoundTrigger {
+        sound_id,
+        gain,
+        position,
+        handle,
+    } = &seen[0]
+    else {
+        panic!("expected a sound trigger post, got {:?}", seen[0]);
+    };
+    let recorded: Uuid = Uuid::parse_str(case["sound_id"].as_str().expect("uuid")).expect("uuid");
+    let recorded_gain: f32 = case["gain"]
+        .as_str()
+        .expect("number")
+        .parse()
+        .expect("number");
+    let recorded_position = [
+        case["position"][0].as_f64().expect("number") as f32,
+        case["position"][1].as_f64().expect("number") as f32,
+        case["position"][2].as_f64().expect("number") as f32,
+    ];
+    let recorded_handle: u64 = case["handle"]
+        .as_str()
+        .expect("number")
+        .parse()
+        .expect("number");
+    assert_eq!(*sound_id, recorded);
+    assert_eq!(*gain, recorded_gain);
+    assert_eq!(*position, recorded_position);
+    assert_eq!(*handle, recorded_handle);
 }
 
 /// Q198a: the captured sit exchange's inbound datagrams reach the scene as
