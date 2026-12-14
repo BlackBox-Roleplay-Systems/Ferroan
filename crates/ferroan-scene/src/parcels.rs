@@ -1847,6 +1847,18 @@ mod tests {
             (rest.name.as_str(), rest.area),
             ("Your Parcel", 4096 * 4096 - 513 * 16)
         );
+        // The region-sized column comes back whole (Q648 review round): the
+        // load clip is the region grid's byte count, so a column the pin's
+        // own writers produce is never truncated — at 4096 m as at 256 m.
+        let first = map.at_cell(0, 0).unwrap();
+        let expected_len: usize = bitmap_bytes.try_into().unwrap();
+        let mut expected = vec![0u8; expected_len];
+        expected[0] = 0x01;
+        assert_eq!(
+            map.stored_bitmap(first.local_id),
+            Some(expected.as_slice()),
+            "the region-sized column rides back whole"
+        );
     }
 
     #[tokio::test]
