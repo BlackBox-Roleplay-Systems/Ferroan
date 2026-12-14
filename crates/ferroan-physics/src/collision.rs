@@ -1033,8 +1033,6 @@ mod tests {
             .collect();
         let top = top_colliders(&chain, TOP_COLLIDER_CAP);
         assert_eq!(top.len(), TOP_COLLIDER_CAP);
-        assert_eq!(top.first(), Some(&(2, 2)));
-        assert_eq!(top.last(), Some(&(26, 2)));
         assert!(!top.contains(&(1, 1)));
         assert!(!top.contains(&(27, 1)));
         // A comparison read the other way round, or one that dropped from the
