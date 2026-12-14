@@ -207,7 +207,7 @@ pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
     LslValue, dotnet_long_date, dotnet_long_time, iw_format_string_with, iw_list_includes_elements,
     iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list, iw_parse_string2_list,
-    iw_reverse_list, os_format_string, pst_wallclock_at, pst_wallclock_now,
+    iw_reverse_list, os_format_string, pst_wallclock_at, pst_wallclock_now, single_text,
     try_parse_float_component, uuid_try_parse,
 };
 pub use json::{
