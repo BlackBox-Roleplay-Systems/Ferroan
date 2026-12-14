@@ -259,6 +259,17 @@ pub enum AvatarPacket {
     /// `SoundTrigger`. `SoundModule.TriggerSound` and
     /// `TriggerSoundLimited` send one per root presence they serve.
     TriggeredSound(TriggeredSound),
+    /// `ClientSendDetailedEstateData` (Q715): one packet of the estate
+    /// floater's reply — the `estateupdateinfo` packet or one `setaccess`
+    /// list — built by [`crate::estate_floater::estate_floater`] for the one
+    /// client that opened the floater. C# writes both through
+    /// `LLClientView.OutPacket` on the `Task` category (`LLClientView.cs`
+    /// 6563 and 6724), so this rides the task outbox reliable and zero-coded
+    /// as the template marks 260. On the `setaccess` packets the frame stamps
+    /// `AgentID` and `TransactionID` and leaves `SessionID` nil; the
+    /// `estateupdateinfo` packet leaves both ids nil (6698-6701), so the
+    /// circuit stamps a session into neither.
+    EstateOwnerMessage(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
 }
 
 /// The seven fields `SendTriggeredSound` writes into `SoundData`, in the
