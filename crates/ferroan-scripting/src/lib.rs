@@ -262,10 +262,11 @@ pub use stats::{
     script_stats, sim_stats_message,
 };
 pub use thread::{
-    DEBUG_CHANNEL, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, REGION_HELD, REGION_PUMP_DRIVES,
-    REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionNote, RegionPump, RegionSink, RezError, RunState,
-    SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread, SessionState, Sleeping,
-    StatsError, THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
+    DEBUG_CHANNEL, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, REGION_HELD,
+    REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionDelay, RegionEvent,
+    RegionNote, RegionPump, RegionSink, RezError, RunState, SLEEP_HEAP, SavedScript, Schedule,
+    ScheduleError, ScriptThread, SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
+    ThreadError, Wake,
 };
 pub use throttles::{EngineThrottleError, EngineThrottles};
 pub use tokenize::{
