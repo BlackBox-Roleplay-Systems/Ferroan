@@ -113,11 +113,11 @@ use ferroan_scripting::scene_ids::{
     SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
-    CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, NoWorld, OsslError,
-    OsslGate, RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer,
-    SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime, ThreatLevel,
-    WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text,
-    unix_seconds, wallclock_seconds,
+    CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ItemFacts, ListValue, NoWorld,
+    OsslError, OsslGate, RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting,
+    SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime,
+    ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone,
+    timestamp_text, unix_seconds, wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -14121,6 +14121,21 @@ impl Scene {
         }
     }
 
+    /// The OSSL gate's item facts for one scene call (Q533's review round):
+    /// the row the pin's `OsslItem` names — `m_host?.Inventory?
+    /// .GetInventoryItem(m_itemID)` (`LSLSystemAPI.cs` 11746 at Pin10), read
+    /// at the call — resolved off the calling part's live inventory under the
+    /// item the drive's context carries (Q476), by
+    /// [`crate::stored_scene::StoredScene::script_item_facts`]. `None` for
+    /// the drive without an item (a rezzed script's, the documented
+    /// [`SceneCall::item`] shape) and for a part or row the store no longer
+    /// holds: the pin's null item, whose branches the gate refuses.
+    fn scene_item_facts(&self, call: &SceneCall) -> Option<ItemFacts> {
+        let local_id = self.scene_owner_local(&call.owner)?;
+        let item_id = call.item?;
+        self.objects.script_item_facts(local_id, item_id)
+    }
+
     // ── The Q459 region identity and flags bindings ───────────────────────
     //
     // The pin's bodies are `LSLSystemAPI.cs` 1851, 1854-1861, 1862,
@@ -15898,9 +15913,12 @@ impl Scene {
     /// the parcel tokens fail closed whatever the position holds, and a
     /// later scene-backed world line supplies the part's `AbsolutePosition`
     /// with the scene's own facts (Q418's stance, as the gate row in
-    /// `ossl_gate.rs` records). The script's inventory item is not plumbed
-    /// through the scene bridge, so a `Creators_` grant fails closed where
-    /// the pin's `OsslItem` would read it.
+    /// `ossl_gate.rs` records). The script's item rides the call as the
+    /// pin's `OsslItem` reads it (Q533's review round):
+    /// [`Self::scene_item_facts`] resolves it off the calling part's live
+    /// inventory, so a `Creators_` grant reads the row's creator where the
+    /// pin's `Test` reads `item.CreatorID`, and the item-less drives read
+    /// the pin's null item.
     fn scene_get_physics_engine_type(&self, call: &SceneCall) -> SceneAnswer {
         if !self.ossl.enabled() {
             return SceneAnswer::Value(SceneValue::Text(Vec::new()));
@@ -15909,10 +15927,11 @@ impl Scene {
             .scene_owner_local(&call.owner)
             .and_then(|local_id| self.with_target(local_id, |target| target.part.owner_id))
             .unwrap_or_else(Uuid::nil);
+        let item = self.scene_item_facts(call);
         let caller = CallContext {
             host_owner,
             host_position: [0.0; 3],
-            item: None,
+            item: item.as_ref(),
         };
         if self
             .ossl
@@ -16028,12 +16047,16 @@ impl Scene {
     /// through an `OWNERUUID` grant line (Q531's engine-type stance); a part
     /// the region no longer holds reads the nil owner, and the gate still
     /// runs, as the pin's body opens with the check before it touches the
-    /// host. The position is `[0.0; 3]` and the world [`NoWorld`], so the
-    /// parcel and estate tokens fail closed whatever the position holds, and
-    /// the script's inventory item is not plumbed through the scene bridge,
-    /// so a `Creators_` grant fails closed where the pin's `OsslItem` would
-    /// read it — Q418's and Q546's stances, as the gate row in
-    /// `ossl_gate.rs` records.
+    /// host. It carries the script's item as the pin's `OsslItem` reads it
+    /// (Q533's review round): [`Self::scene_item_facts`] resolves the call's
+    /// item off the calling part's live inventory at the call, so a
+    /// `Creators_` grant reads the row's creator, owner and permissions
+    /// where the pin's `OsslGate.Test` reads them (`OsslGate.cs` 216,
+    /// 224-245), and the item-less drives — a rezzed script's, the documented
+    /// [`SceneCall::item`] shape — read the pin's null item. The position is
+    /// `[0.0; 3]` and the world [`NoWorld`], so the parcel and estate tokens
+    /// fail closed whatever the position holds — Q418's and Q546's stances,
+    /// as the gate row in `ossl_gate.rs` records.
     fn scene_ossl_check(
         &self,
         level: ThreatLevel,
@@ -16044,10 +16067,11 @@ impl Scene {
             .scene_owner_local(&call.owner)
             .and_then(|local_id| self.with_target(local_id, |target| target.part.owner_id))
             .unwrap_or_else(Uuid::nil);
+        let item = self.scene_item_facts(call);
         let caller = CallContext {
             host_owner,
             host_position: [0.0; 3],
-            item: None,
+            item: item.as_ref(),
         };
         self.ossl.check_call(level, function, &caller, &NoWorld)
     }

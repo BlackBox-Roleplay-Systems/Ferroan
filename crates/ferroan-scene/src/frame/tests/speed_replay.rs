@@ -80,6 +80,10 @@ const SPEED_UNSEATED: u128 = 0x533_0006;
 const SPEED_ROOT: u128 = 0x533_0008;
 const SPEED_CHILD: u128 = 0x533_0009;
 const SPEED_ITEM: u128 = 0x533_0010;
+/// The creators the gate's item tests carry (Q533's review round): the
+/// script item row's own creator, and the uuid a grant names beside it.
+const SPEED_CREATOR: u128 = 0x533_0011;
+const SPEED_GRANT_OTHER: u128 = 0x533_0012;
 
 /// The seated avatars' look, as the object-details replay's seat gives them.
 const SPEED_AVATAR_HEIGHT: f32 = 1.93;
@@ -729,6 +733,38 @@ fn speed_part(uuid: Uuid, owner: Uuid, flags: u32, item: Option<u128>) -> Object
         row.running = true;
         part.items.push(row);
     }
+    part
+}
+
+/// One stored part holding the script item row the OSSL gate's item facts
+/// come off (Q533's review round): the row the pin's `OsslItem` names —
+/// `m_host?.Inventory?.GetInventoryItem(m_itemID)`, `LSLSystemAPI.cs` 11746
+/// at Pin10 — with its `CreatorIdentification` text, owner and current
+/// permissions set as the pin's `TaskInventoryItem` carries them
+/// (`OsslGate.cs` 216, 224-245), and the part's own creator a decoy uuid
+/// beside the row's, so a read of the part instead of the row fails the
+/// tests.
+fn speed_gated_part(
+    uuid: Uuid,
+    part_owner: Uuid,
+    part_creator: Uuid,
+    item_id: Uuid,
+    item_creator: Uuid,
+    item_owner: Uuid,
+    current_permissions: u32,
+) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = uuid;
+    part.owner_id = part_owner;
+    part.creator_id = part_creator.to_string();
+    let mut row = crate::xml::blank_item(1);
+    row.item_id = item_id;
+    row.inv_type = INV_TYPE_LSL;
+    row.creator_id = item_creator.to_string();
+    row.owner_id = item_owner;
+    row.current_permissions = current_permissions;
+    row.running = true;
+    part.items.push(row);
     part
 }
 
@@ -1474,6 +1510,225 @@ fn the_owner_uuid_grant_reads_the_calling_part() {
         refused.speed_bits(avatar).unwrap().blocking_wait().unwrap(),
         Some(1.0f32.to_bits()),
         "the refused call wrote the avatar"
+    );
+}
+
+/// The pin's `OsslItem` read on the gate (Q533's review round):
+/// `m_host?.Inventory?.GetInventoryItem(m_itemID)` (`LSLSystemAPI.cs` 11746
+/// at Pin10) — a `Creators_` grant reads the script's own inventory row's
+/// creator, owner and permissions at the call (`OsslGate.cs` 216, 224-245),
+/// off the row the drive's item names. The grant naming the row's creator
+/// lets the Moderate call run with no ceiling line at all — the creator
+/// control stands the threat test aside, as the pin's does — and the write
+/// lands; a grant naming another refuses with the pin's list text; the row's
+/// creator past the prim's owner and holding Modify refuses with the pin's
+/// second text, and the same creator without the bit runs — the oracle's
+/// `creator-not-prim-owner` and `creator-not-owner-no-modify` cases driven
+/// through the frame. The call without its item — the rezzed drive's shape —
+/// and the call naming a row the part does not hold both read the pin's null
+/// item and refuse with the list text. A handler that kept `item: None`
+/// fails the first, one that read the part's own creator fails it too, and
+/// one that dropped the permissions field fails the third.
+#[test]
+fn the_creators_grant_reads_the_calling_parts_item_row() {
+    let creator = Uuid::from_u128(SPEED_CREATOR);
+    let other = Uuid::from_u128(SPEED_GRANT_OTHER);
+    let owner = Uuid::from_u128(SPEED_OWNER);
+    let item_owner = Uuid::from_u128(SPEED_UNSEATED);
+    let root = Uuid::from_u128(SPEED_PART);
+    let avatar = Uuid::from_u128(SPEED_AVATAR_A);
+    let item = Uuid::from_u128(SPEED_ITEM);
+
+    let call = |frame: &TerrainFrame, item_id: Option<Uuid>| {
+        speed_scene_call(
+            frame,
+            SceneCall {
+                func: SCENE_SET_SPEED,
+                session: ferroan_scripting::SessionId::Item(Uuid::nil()),
+                owner: SceneOwner::Part(root),
+                item: item_id,
+                args: SceneArgs {
+                    texts: vec![avatar.to_string().into_bytes()],
+                    floats: vec![2.5],
+                    ..SceneArgs::default()
+                },
+            },
+        )
+    };
+    // The pin's list text, verbatim (`OsslGate.cs` 242-243; the gate
+    // oracle's `creator-not-in-list` and `creators-no-item` cases).
+    let not_in_list = concat!(
+        "osSetSpeed permission denied. Script creator is not in the list of users ",
+        "allowed to execute this function and prim owner also has no permission",
+    );
+    let frame = |line: Uuid, row_creator: Uuid, row_owner: Uuid, perms: u32| {
+        let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nCreators_osSetSpeed = {line}\n");
+        let frame = speed_frame(
+            &ini,
+            vec![speed_group(vec![speed_gated_part(
+                root,
+                owner,
+                other,
+                item,
+                row_creator,
+                row_owner,
+                perms,
+            )])],
+        );
+        speed_seat(&frame, avatar, pose_at([12.5, 46.0, 23.0]));
+        frame
+    };
+    let refused_with = |answer: SceneAnswer, want: &str, what: &str| match answer {
+        SceneAnswer::Failed(message) => assert!(
+            message.contains(want),
+            "the {what} refusal is not the pin's text: {message}"
+        ),
+        other => panic!("the {what} call did not refuse: {other:?}"),
+    };
+
+    // The grant names the row's creator, the row's owner its creator: the
+    // call runs and the write lands.
+    let granted = frame(creator, creator, creator, 0);
+    assert_eq!(
+        call(&granted, Some(item)),
+        SceneAnswer::Value(SceneValue::Void),
+        "the granted call did not run"
+    );
+    assert_eq!(
+        granted.speed_bits(avatar).unwrap().blocking_wait().unwrap(),
+        Some(2.5f32.to_bits()),
+        "the granted call's write did not land"
+    );
+
+    // The grant names another uuid: the row's creator fails the list.
+    let refused = frame(other, creator, creator, 0);
+    refused_with(
+        call(&refused, Some(item)),
+        not_in_list,
+        "creator-not-in-list",
+    );
+    assert_eq!(
+        refused.speed_bits(avatar).unwrap().blocking_wait().unwrap(),
+        Some(1.0f32.to_bits()),
+        "the refused call wrote the avatar"
+    );
+
+    // The row's creator past the prim's owner and holding Modify: the pin's
+    // second refusal (16384 is `PermissionMask.Modify`, the oracle's
+    // `creator-not-prim-owner` row).
+    let not_owner = frame(creator, creator, item_owner, 1 << 14);
+    refused_with(
+        call(&not_owner, Some(item)),
+        "osSetSpeed permission denied. Script creator is not prim owner",
+        "creator-not-prim-owner",
+    );
+    assert_eq!(
+        not_owner
+            .speed_bits(avatar)
+            .unwrap()
+            .blocking_wait()
+            .unwrap(),
+        Some(1.0f32.to_bits()),
+        "the refused call wrote the avatar"
+    );
+
+    // The same row without the Modify bit: the call runs (the oracle's
+    // `creator-not-owner-no-modify` row).
+    let no_modify = frame(creator, creator, item_owner, 0);
+    assert_eq!(
+        call(&no_modify, Some(item)),
+        SceneAnswer::Value(SceneValue::Void),
+        "the no-modify grant did not run"
+    );
+    assert_eq!(
+        no_modify
+            .speed_bits(avatar)
+            .unwrap()
+            .blocking_wait()
+            .unwrap(),
+        Some(2.5f32.to_bits()),
+        "the no-modify grant's write did not land"
+    );
+
+    // The rezzed drive's shape — the call without its item — and a row the
+    // part does not hold: the pin's null item, the list text's refusal.
+    let itemless = frame(creator, creator, creator, 0);
+    refused_with(call(&itemless, None), not_in_list, "item-less");
+    refused_with(
+        call(&itemless, Some(Uuid::from_u128(0x533_0099))),
+        not_in_list,
+        "unknown-row",
+    );
+    assert_eq!(
+        itemless
+            .speed_bits(avatar)
+            .unwrap()
+            .blocking_wait()
+            .unwrap(),
+        Some(1.0f32.to_bits()),
+        "a refused call wrote the avatar"
+    );
+}
+
+/// The pin's `OsslItem` end to end (Q533's review round): the region start
+/// — the production path, the drive's context carrying the item (Q476) —
+/// under a `Creators_` line naming the stored row's creator. The kill
+/// section's script runs to its end instead of stopping: both says land, the
+/// avatar takes the value and no kill note rides the sink, where the same
+/// script under the shipped ceiling is stopped (the recording's
+/// `speed-default` section, replayed above). A handler that kept `item:
+/// None` fails this: the null item refuses the creator grant exactly as the
+/// pin's null item does, and the script stops with the gate's text.
+#[test]
+fn the_creators_grant_runs_the_kills_script_end_to_end() {
+    let creator = Uuid::from_u128(SPEED_CREATOR);
+    let owner = Uuid::from_u128(SPEED_OWNER);
+    let root = Uuid::from_u128(SPEED_PART);
+    let avatar = Uuid::from_u128(SPEED_AVATAR_A);
+    let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nCreators_osSetSpeed = {creator}\n");
+    let frame = speed_frame(
+        &ini,
+        vec![speed_group(vec![speed_gated_part(
+            root,
+            owner,
+            Uuid::nil(),
+            Uuid::from_u128(SPEED_ITEM),
+            creator,
+            creator,
+            0,
+        )])],
+    );
+    speed_seat(&frame, avatar, pose_at([12.5, 46.0, 23.0]));
+
+    let (outcome, notes) = speed_start(&frame, root, Uuid::nil(), speed_script("speed-default"));
+    match &outcome {
+        RegionScriptOutcome::Started {
+            ran_state_entry,
+            finished,
+            says,
+            ..
+        } => {
+            assert!(ran_state_entry, "state_entry did not run");
+            assert!(finished, "the region start did not finish");
+            assert_eq!(
+                says.len(),
+                2,
+                "the granted run said {} lines, not the script's two",
+                says.len()
+            );
+        }
+        other => panic!("the granted script did not run: {other:?}"),
+    }
+    assert!(
+        !notes
+            .iter()
+            .any(|note| matches!(note, RegionNote::Killed { .. } | RegionNote::Fault(_))),
+        "the granted script was stopped: {notes:?}"
+    );
+    assert_eq!(
+        frame.speed_bits(avatar).unwrap().blocking_wait().unwrap(),
+        Some(2.5f32.to_bits()),
+        "the granted call's write did not land"
     );
 }
 
