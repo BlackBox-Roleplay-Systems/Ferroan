@@ -996,6 +996,35 @@ mod tests {
         0
     }
 
+    /// How many error lines the diagnostic ring carries for one route. The ring
+    /// is process-global and bounded, so the count of occurrences is read across
+    /// it rather than a single `contains`, which another test's line for the same
+    /// route could satisfy. A test takes the count before the call it is about to
+    /// make and compares against `before + 1`.
+    fn route_errors(route: &str) -> usize {
+        let needle = format!("error route={route} ");
+        ferroan_diag::render()
+            .lines()
+            .filter(|line| line.contains(&needle))
+            .count()
+    }
+
+    /// Breaks the store's own file through a second connection, the way a full
+    /// disk, a locked file or a hand-edited schema would. The store's pool is
+    /// left alone, so the failure comes from the statement the store is about to
+    /// make and not from a connection this test closed.
+    async fn break_the_file(store: &BotPersistenceStore, sql: &str) {
+        let path = store.database_file().expect("an open store").to_path_buf();
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", path.display()))
+            .await
+            .expect("the file is open for a second connection");
+        sqlx::query(sql)
+            .execute(&pool)
+            .await
+            .expect("the statement is valid SQLite");
+        ferroan_db::close_sqlx_pool(&pool).await;
+    }
+
     #[test]
     fn the_eight_error_codes_are_the_pins_literals() {
         // BotPersistError 33–43. The eight literals are the pin's own and the
@@ -1113,13 +1142,64 @@ mod tests {
             region_database_file(base, "a..b", region()),
             PathBuf::from(format!("/opt/regionserver/a._{suffix}.b"))
         );
-        // `..` has no file name at all in either runtime's own terms, so it is
-        // checked where the split happens rather than through the join.
+        // `..` has no file name in Rust's own terms, so it is checked where the
+        // split happens here and where the two runtimes part company below.
         assert_eq!(
             split_stem_and_extension(".."),
             (String::from("."), String::new())
         );
         assert_eq!(split_stem_and_extension(""), (String::new(), String::new()));
+    }
+
+    /// Three configured `DatabaseFile` values where this port builds a different
+    /// path from the pin, recorded rather than chased. Both columns are measured
+    /// against .NET 10, running the pin's own 147–152 join over the base
+    /// directory `/opt/regionserver`:
+    ///
+    /// | `DatabaseFile` | the pin builds | this port builds |
+    /// | --- | --- | --- |
+    /// | `..` | `/opt/regionserver/._REGION` | `/opt/regionserver/_REGION` |
+    /// | *(empty)* | `/opt/_REGION` | `/opt/regionserver_REGION` |
+    /// | `data/` | `/opt/regionserver/data/_REGION` | `/opt/regionserver/data_REGION` |
+    ///
+    /// The other nine names the measurement covers agree, `.hidden`,
+    /// `trailing.`, `a..b`, `data/bot.db`, `/var/db/bot.db` and `/` among them,
+    /// and the oracle covers `.hidden` from the file the pin created. The
+    /// difference is where each side reads the name from: 149–150 take the stem
+    /// and the extension off the *configured string* and 147–148 take the
+    /// directory off the combined path's last separator, while this port takes
+    /// all three off Rust's `Path` decomposition of the combined path. The two
+    /// rules coincide for every name that is not a parent reference, an empty
+    /// string or a trailing separator.
+    ///
+    /// Mirroring .NET would mean hand-rolling `Path.Combine` (its absolute and
+    /// empty second-argument cases), `GetDirectoryName` (the text before the last
+    /// separator, null when that is empty) and the file-name rule (the text after
+    /// the last separator, with no trimming), which is a new surface for three
+    /// names no operator sets and two of which produce an unusable file either
+    /// way. The decision is to record it here and in
+    /// [docs/found/Q632.md](../../../docs/found/Q632.md). This test is the
+    /// record: a fix to either column makes it fail, and whoever makes it has to
+    /// update the table, the found entry and the oracle together.
+    #[test]
+    fn three_configured_names_build_a_different_file_than_the_pin() {
+        let base = Path::new("/opt/regionserver");
+        let suffix = "11111111-2222-3333-4444-555555555555";
+        // This port's column. The pin's is in the table above, and neither is
+        // derived from the other.
+        assert_eq!(
+            (
+                region_database_file(base, "..", region()),
+                region_database_file(base, "", region()),
+                region_database_file(base, "data/", region()),
+            ),
+            (
+                PathBuf::from(format!("/opt/regionserver/_{suffix}")),
+                PathBuf::from(format!("/opt/regionserver_{suffix}")),
+                PathBuf::from(format!("/opt/regionserver/data_{suffix}")),
+            ),
+            "the three recorded divergences from the pin's 147–152 join"
+        );
     }
 
     #[test]
@@ -1923,6 +2003,168 @@ mod tests {
             .and_then(|rest| rest.strip_suffix(".db"))
             .unwrap_or_else(|| panic!("{basename:?} is not botpersistence_<id>.db"));
         Uuid::parse_str(stem).unwrap_or_else(|error| panic!("{stem:?}: {error}"))
+    }
+
+    /// The three database-failure paths this module documents and the pin has:
+    /// a capacity query that throws, an insert that throws and a delete that
+    /// throws. Nothing else in this file reaches them, so a change that answered
+    /// `Ok`, or propagated the driver's error instead of the pin's code, would
+    /// stay green without these.
+    #[tokio::test]
+    async fn a_broken_database_refuses_rather_than_admitting() {
+        // 642–646: the pin's catch logs and answers REGION_CAP, a fail-safe
+        // deny. The region count is the first of the three queries (604–610), so
+        // the answer is the region's code and not the parcel's, and
+        // `SetPersistent` reaches the capacity test at 282–285 before its insert,
+        // so the same broken file answers there too and never reaches 374–379.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-broken");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        break_the_file(&store, "DROP TABLE persistent_bots").await;
+        let before = route_errors(CAPACITY_ROUTE);
+        assert_eq!(
+            store.capacity(id(2), id(3)).await,
+            BotPersistError::RegionCap
+        );
+        assert_eq!(
+            route_errors(CAPACITY_ROUTE),
+            before + 1,
+            "the failing query leaves a readout the pin's log line alone does not"
+        );
+        assert_eq!(
+            store.set_persistent(&write(id(1), id(2), id(3))).await,
+            BotPersistError::RegionCap
+        );
+        assert!(
+            !store.is_persistent(id(1)),
+            "a refused write stays out of the set"
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn an_insert_that_throws_answers_not_found() {
+        // 374–379: the pin logs and answers NOT_FOUND, the same code it answers
+        // for a bot that does not exist. A trigger is the only way to reach this
+        // catch from a test, because the three count queries at 604–640 have to
+        // keep succeeding for the capacity test at 282–285 to let the insert run;
+        // dropping the table answers REGION_CAP first, as the test above holds.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-insert");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        break_the_file(
+            &store,
+            "CREATE TRIGGER q632_block_insert BEFORE INSERT ON persistent_bots \
+             BEGIN SELECT RAISE(ABORT, 'q632 blocked'); END",
+        )
+        .await;
+        let bot = id(1);
+        let before = route_errors(STORE_ROUTE);
+        assert_eq!(
+            store.set_persistent(&write(bot, id(2), id(3))).await,
+            BotPersistError::NotFound
+        );
+        assert_eq!(
+            route_errors(STORE_ROUTE),
+            before + 1,
+            "the insert's failure leaves a readout under bot.persistence"
+        );
+        assert!(
+            !store.is_persistent(bot),
+            "366–367 is not reached when the insert throws"
+        );
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM persistent_bots")
+            .fetch_one(store.pool.as_ref().expect("open"))
+            .await
+            .expect("count");
+        assert_eq!(count, 0, "the refused row is not in the table");
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn a_delete_that_throws_answers_not_found() {
+        // 416–421: the same shape on the other door. The row goes in first, so
+        // `is_persistent` is true at 392–396 and the delete is the statement that
+        // throws. A refused delete leaves the key in the set, as 407–411 is after
+        // the catch, so a later removal is attempted again rather than answered
+        // NOT_FOUND for a key the store has forgotten.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-delete");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        let bot = id(1);
+        assert_eq!(
+            store.set_persistent(&write(bot, id(2), id(3))).await,
+            BotPersistError::Ok
+        );
+        break_the_file(
+            &store,
+            "CREATE TRIGGER q632_block_delete BEFORE DELETE ON persistent_bots \
+             BEGIN SELECT RAISE(ABORT, 'q632 blocked'); END",
+        )
+        .await;
+        let before = route_errors(REMOVE_ROUTE);
+        assert_eq!(
+            store.remove_persistent(bot).await,
+            BotPersistError::NotFound
+        );
+        assert_eq!(
+            route_errors(REMOVE_ROUTE),
+            before + 1,
+            "the delete's failure leaves a readout under bot.remove-persistent"
+        );
+        assert!(
+            store.is_persistent(bot),
+            "407–411 is not reached when the delete throws"
+        );
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM persistent_bots")
+            .fetch_one(store.pool.as_ref().expect("open"))
+            .await
+            .expect("count");
+        assert_eq!(count, 1, "the row survives a delete that threw");
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_carry_the_schema_answers_err() {
+        // 162–166: an enabled configuration whose file cannot be opened answers
+        // Err. The two branches fail in different places and both are covered:
+        // a base directory that does not exist fails at the connect (533–540),
+        // and a file that is not a database opens and then fails the WAL pragma
+        // or the CREATE TABLE, which is the branch that closes the pool at 551
+        // before it returns.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-unwritable");
+        let built = "botpersistence_11111111-2222-3333-4444-555555555555.db";
+        let missing = dir.path().join("no-such-directory");
+        let error = BotPersistenceStore::initialize(&enabled(), &missing, region())
+            .await
+            .expect_err("a directory that does not exist cannot hold the file");
+        match &error {
+            BotPersistenceError::Database { path, .. } => assert_eq!(
+                path,
+                &missing.join(built),
+                "the error names the file the pin would have built (146–152)"
+            ),
+            other => panic!("{other:?} is not a Database error"),
+        }
+
+        std::fs::write(dir.path().join(built), b"this is not a SQLite file")
+            .expect("the scratch folder is writable");
+        let error = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect_err("a file that is not a database cannot carry the schema");
+        match &error {
+            BotPersistenceError::Database { path, .. } => {
+                assert_eq!(path, &dir.path().join(built))
+            }
+            other => panic!("{other:?} is not a Database error"),
+        }
+        dir.assert_removed();
     }
 
     /// Q632's closing comparison, part one: the eight codes, the file name, the

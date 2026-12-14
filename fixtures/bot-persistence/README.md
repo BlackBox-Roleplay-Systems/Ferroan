@@ -71,10 +71,16 @@ checked against measured .NET 10 behaviour, recorded as the table in
 `split_stem_and_extension`'s doc comment and asserted in
 `the_last_dot_wins_and_a_leading_one_is_an_extension`. The measurement itself was
 a throwaway console program and is not in this fixture. None of the three is a
-file name a region would really be configured with and still open a database. `..`
-is asserted at the split rather than through `region_database_file` because Rust's
-`Path::file_name` answers `None` for it, so the name never reaches the split on
-that route.
+file name a region would really be configured with and still open a database.
+
+The same measurement answers three names where the pin and Ferroan build
+*different* paths — `..`, an empty value and `data/` — because the pin reads the
+name parts off the configured string (149–150) while Ferroan reads them off Rust's
+`Path` decomposition of the combined path. Those three are not in this fixture and
+are not proposed for it: `three_configured_names_build_a_different_file_than_the_pin`
+holds Ferroan's column, the table in its doc comment holds the pin's, and
+[docs/found/Q632.md](../../docs/found/Q632.md) records the decision and the
+migration consequence of the empty-value case.
 
 `schema-columns` dumps the created file from SQLite itself rather than from the
 `CREATE TABLE` text at 186–221: one `column_<name> <type> <notnull>
