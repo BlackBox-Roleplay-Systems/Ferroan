@@ -1186,6 +1186,218 @@
       "error": "System.InvalidCastException",
       "message": "Unable to cast object of type \u0027System.UInt64\u0027 to type \u0027System.Int64\u0027.",
       "json_exception": false
+    },
+    {
+      "literal": "true",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:true,\u0022method\u0022:\u0022no_such\u0022}",
+      "ok": true,
+      "id_type": "Boolean",
+      "as_string": "1"
+    },
+    {
+      "literal": "false",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:false,\u0022method\u0022:\u0022no_such\u0022}",
+      "ok": true,
+      "id_type": "Boolean",
+      "as_string": "0"
+    },
+    {
+      "literal": "7",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:7,\u0022method\u0022:\u0022no_such\u0022}",
+      "ok": true,
+      "id_type": "Integer",
+      "as_string": "7"
+    },
+    {
+      "literal": "\u00222.0\u0022",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u00222.0\u0022,\u0022method\u0022:\u0022no_such\u0022}",
+      "ok": true,
+      "id_type": "String",
+      "as_string": "2.0"
+    },
+    {
+      "literal": "null",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:null,\u0022method\u0022:\u0022no_such\u0022}",
+      "ok": true,
+      "id_type": "Unknown",
+      "as_string": ""
+    },
+    {
+      "literal": "{}",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:{},\u0022method\u0022:\u0022no_such\u0022}",
+      "ok": true,
+      "id_type": "Map",
+      "as_string": ""
+    },
+    {
+      "literal": "[]",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:[],\u0022method\u0022:\u0022no_such\u0022}",
+      "ok": true,
+      "id_type": "Array",
+      "as_string": ""
+    }
+  ],
+  "osd_as_string": [
+    {
+      "label": "true",
+      "type": "Boolean",
+      "as_string": {
+        "ok": true,
+        "value": "1"
+      },
+      "json": {
+        "ok": true,
+        "value": "true"
+      }
+    },
+    {
+      "label": "false",
+      "type": "Boolean",
+      "as_string": {
+        "ok": true,
+        "value": "0"
+      },
+      "json": {
+        "ok": true,
+        "value": "false"
+      }
+    },
+    {
+      "label": "1",
+      "type": "Integer",
+      "as_string": {
+        "ok": true,
+        "value": "1"
+      },
+      "json": {
+        "ok": true,
+        "value": "1"
+      }
+    },
+    {
+      "label": "-1",
+      "type": "Integer",
+      "as_string": {
+        "ok": true,
+        "value": "-1"
+      },
+      "json": {
+        "ok": true,
+        "value": "-1"
+      }
+    },
+    {
+      "label": "2147483647",
+      "type": "Integer",
+      "as_string": {
+        "ok": true,
+        "value": "2147483647"
+      },
+      "json": {
+        "ok": true,
+        "value": "2147483647"
+      }
+    },
+    {
+      "label": "-2147483648",
+      "type": "Integer",
+      "as_string": {
+        "ok": true,
+        "value": "-2147483648"
+      },
+      "json": {
+        "ok": true,
+        "value": "-2147483648"
+      }
+    },
+    {
+      "label": "2.0",
+      "type": "Real",
+      "as_string": {
+        "ok": true,
+        "value": "2"
+      },
+      "json": {
+        "ok": true,
+        "value": "2.0"
+      },
+      "bits": "4000000000000000"
+    },
+    {
+      "label": "0.0",
+      "type": "Real",
+      "as_string": {
+        "ok": true,
+        "value": "0"
+      },
+      "json": {
+        "ok": true,
+        "value": "0.0"
+      },
+      "bits": "0000000000000000"
+    },
+    {
+      "label": "1e30",
+      "type": "Real",
+      "as_string": {
+        "ok": true,
+        "value": "1e\u002B30"
+      },
+      "json": {
+        "ok": true,
+        "value": "1E\u002B30"
+      },
+      "bits": "46293e5939a08cea"
+    },
+    {
+      "label": "NaN",
+      "type": "Real",
+      "as_string": {
+        "ok": true,
+        "value": "NaN"
+      },
+      "json": {
+        "ok": true,
+        "value": "NaN.0"
+      },
+      "bits": "fff8000000000000"
+    },
+    {
+      "label": "Infinity",
+      "type": "Real",
+      "as_string": {
+        "ok": true,
+        "value": "\u221E"
+      },
+      "json": {
+        "ok": true,
+        "value": "Infinity.0"
+      },
+      "bits": "7ff0000000000000"
+    },
+    {
+      "label": "text",
+      "type": "String",
+      "as_string": {
+        "ok": true,
+        "value": "text"
+      },
+      "json": {
+        "ok": true,
+        "value": "\u0022text\u0022"
+      }
+    },
+    {
+      "label": "",
+      "type": "String",
+      "as_string": {
+        "ok": true,
+        "value": ""
+      },
+      "json": {
+        "ok": true,
+        "value": "\u0022\u0022"
+      }
     }
   ]
 }

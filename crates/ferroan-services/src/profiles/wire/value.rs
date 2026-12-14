@@ -102,10 +102,15 @@ impl Osd {
         }
     }
 
-    /// `OSD.AsString`. Only the scalar forms the wire layer reads are exact:
-    /// the `id` and the `jsonrpc` version. A compound value has no string form
-    /// the envelope reads, so it answers the empty string, which the writer
-    /// drops.
+    /// `OSD.AsString`, measured form by form in
+    /// `fixtures/profiles/scalars.json`'s `osd_as_string` array: a string is
+    /// itself, an integer its decimal text, a Real [`ferroan_llsd`]'s text, and a
+    /// null, a map or an array the empty string, which is what the writer drops.
+    /// A boolean is **`"1"` or `"0"`**, not Rust's word for it, and
+    /// `json_id` records a boolean `id` beside the numbers because the reply
+    /// carries whatever this answers. The `Uuid` arm is the one the record does
+    /// not carry: a body carries a UUID as a string, so the arm is reached only
+    /// from a map this crate wrote itself.
     ///
     /// A `Real` goes out as `OSDReal.AsString`, which is **not** the text
     /// [`serialize_json_string`] writes for the same value: the two differ in
@@ -116,7 +121,7 @@ impl Osd {
             Osd::String(text) => text.clone(),
             Osd::Integer(value) => value.to_string(),
             Osd::Real(value) => ferroan_llsd::format_real(*value),
-            Osd::Boolean(value) => value.to_string(),
+            Osd::Boolean(value) => if *value { "1" } else { "0" }.to_owned(),
             Osd::Uuid(value) => value.to_string(),
             _ => String::new(),
         }

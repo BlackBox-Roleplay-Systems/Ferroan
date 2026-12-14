@@ -203,16 +203,14 @@ fn bool_of(osd: &Osd) -> bool {
     }
 }
 
+/// A `string` field is read through the same call the reply's `id` goes out
+/// through, so there is one model of `OSD.AsString` in the crate and not two:
+/// [`Osd::as_string`]. This module carried its own match until the record showed
+/// the two disagreeing — a boolean is `"1"` and `"0"` to the pin in both places,
+/// and a null, a map or an array is the empty string in both — and a second model
+/// of one call is how one of them came to be wrong.
 fn text_of(osd: &Osd) -> String {
-    match osd {
-        Osd::String(text) => text.clone(),
-        Osd::Integer(value) => value.to_string(),
-        // The Real's own text, `OSDReal.AsString`: the record answers `1e+30`,
-        // `NaN`, `∞` and `-∞`, which are not Rust's `Display`.
-        Osd::Real(value) => ferroan_llsd::format_real(*value),
-        Osd::Boolean(value) => if *value { "1" } else { "0" }.to_owned(),
-        _ => String::new(),
-    }
+    osd.as_string()
 }
 
 impl OsdMembers for UserClassifiedAdd {

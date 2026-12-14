@@ -69,9 +69,10 @@ fn recorded(row: &serde_json::Value, key: &str, context: &str) -> String {
         .to_owned()
 }
 
-/// The input one `coerce` row records. A Real arrives by its bits, because
-/// `NaN` and the two infinities have no JSON number that round trips to them;
-/// every other form is the JSON text the pin's own writer gave it.
+/// The input one recorded row carries. A Real arrives by its bits, because `NaN`
+/// and the two infinities have no JSON number that round trips to them; every
+/// other form is the JSON text the pin's own writer gave it, which `coerce`
+/// records as `text` and `osd_as_string` as `json`.
 fn recorded_input(row: &serde_json::Value, context: &str) -> Osd {
     if let Some(bits) = row["bits"].as_str() {
         let value = u64::from_str_radix(bits, 16)
@@ -80,7 +81,11 @@ fn recorded_input(row: &serde_json::Value, context: &str) -> Osd {
     }
     let text = row["text"]
         .as_str()
-        .unwrap_or_else(|| panic!("{context}the row carries no text"));
+        .or_else(|| row["json"].as_str())
+        // `osd_as_string` wraps every answer in the oracle's `Guard`, so its
+        // `json` column is `{ok, value}` and not the text itself.
+        .or_else(|| row["json"]["value"].as_str())
+        .unwrap_or_else(|| panic!("{context}the row carries no text: {row}"));
     osd_of_text(text, context)
 }
 
@@ -495,7 +500,7 @@ fn the_uuid_texts_match_what_deserialize_members_answers() {
 }
 
 /// The `id` is copied out before the version is tested
-/// (`BaseHttpServer.cs` 1449), so a number the request sends as its `id`
+/// (`BaseHttpServer.cs` 1448), so a number the request sends as its `id`
 /// reaches the reply through `OSD.AsString`. This drives the real `POST /`
 /// function over the bodies `scalars.json`'s `json_id` array records and
 /// compares the reply with what the pin's own reader answered for each, which
@@ -503,7 +508,7 @@ fn the_uuid_texts_match_what_deserialize_members_answers() {
 ///
 /// The array also decides the status of a body the reader refuses. The pin
 /// calls `OSDParser.DeserializeJson` inside a `try` that catches only
-/// `LitJson.JsonException` (1433-1441), so a recorded `json_exception` of false
+/// `LitJson.JsonException` (1431-1439), so a recorded `json_exception` of false
 /// means the throw escapes to the 500 with no body — which is the shape
 /// `service.json`'s "number past long" step carries, and the reason that step's
 /// own literal is in the array: it is the cell that says the mapping is the
@@ -516,6 +521,7 @@ fn a_real_id_reaches_the_reply_as_the_pin_writes_it() {
     let registry = JsonRpcRegistry::new();
     let mut checked = 0;
     let mut refused = 0;
+    let mut dropped = 0;
     for row in rows {
         let literal = row["literal"].as_str().expect("literal");
         let text = row["body"].as_str().expect("body");
@@ -555,40 +561,118 @@ fn a_real_id_reaches_the_reply_as_the_pin_writes_it() {
         let expected = row["as_string"].as_str().expect("as_string");
         assert_eq!(reply.status, 200, "{context}the pin answers 200");
         let sent = String::from_utf8_lossy(&reply.body);
-        assert!(
-            sent.starts_with(&format!("{{\"id\":\"{expected}\"")),
-            "{context}the reply's id is not the recorded AsString: {sent}"
-        );
+        // The handler sets `jsonRpcResponse.Id = val.AsString()`
+        // (`BaseHttpServer.cs` 1448), whose setter is
+        // `Reply["id"] = OSD.FromString(value)` (`JsonRpcResponse.cs` 105), and
+        // `Serialize()` ends in `OSDParser.SerializeJsonString(Reply)` (139),
+        // which drops a member whose value is the empty string. So an empty
+        // `AsString` means the reply carries no `id` at all rather than an empty
+        // one — which is the shape `service.json`'s "null id" step answers.
+        if expected.is_empty() {
+            dropped += 1;
+            assert!(
+                !sent.contains("\"id\":"),
+                "{context}an empty AsString is dropped, not written empty: {sent}"
+            );
+            assert!(
+                sent.starts_with("{\"jsonrpc\":"),
+                "{context}the envelope opens with what it does carry: {sent}"
+            );
+        } else {
+            assert!(
+                sent.starts_with(&format!("{{\"id\":\"{expected}\"")),
+                "{context}the reply's id is not the recorded AsString: {sent}"
+            );
+        }
         assert!(
             sent.ends_with("\"message\":\"No handler defined for no_such\"}}"),
             "{context}the rest of the envelope is the pin's: {sent}"
         );
 
-        // And the reader's own answer, against the record of the value itself:
-        // the id text above is `AsString` of what `DeserializeJson` boxed, so
-        // both records have to agree on the bits.
+        // And the reader's own answer: the id text above is `AsString` of what
+        // `DeserializeJson` boxed, so the type has to be the recorded one and,
+        // for a Real, the bits have to be one of the recorded reals.
         let request = deserialize_json(text.as_bytes(), MAX_RPC_DEPTH)
             .unwrap_or_else(|error| panic!("{context}{literal} parses: {error:?}"));
-        let bits = match request.get("id") {
-            Osd::Real(value) => format!("{:016x}", f64::to_bits(*value)),
-            other => panic!("{context}{literal} is not read as a real: {other:?}"),
+        let boxed = match request.get("id") {
+            Osd::Real(_) => "Real",
+            Osd::Integer(_) => "Integer",
+            Osd::Boolean(_) => "Boolean",
+            Osd::String(_) => "String",
+            Osd::Map(_) => "Map",
+            Osd::Array(_) => "Array",
+            _ => "Unknown",
         };
-        let value_row = reals
-            .iter()
-            .find(|row| row["bits"].as_str() == Some(bits.as_str()))
-            .unwrap_or_else(|| panic!("{context}{literal} is not among the recorded reals"));
         assert_eq!(
-            recorded(value_row, "as_string", &context),
-            expected,
-            "{context}the reply's id is the recorded AsString of the recorded value"
+            boxed,
+            row["id_type"].as_str().expect("id_type"),
+            "{context}the OSD type the pin boxed the id as"
         );
+        if boxed == "Real" {
+            if let Osd::Real(value) = request.get("id") {
+                let bits = format!("{:016x}", f64::to_bits(*value));
+                let value_row = reals
+                    .iter()
+                    .find(|row| row["bits"].as_str() == Some(bits.as_str()))
+                    .unwrap_or_else(|| {
+                        panic!("{context}{literal} is not among the recorded reals")
+                    });
+                assert_eq!(
+                    recorded(value_row, "as_string", &context),
+                    expected,
+                    "{context}the reply's id is the recorded AsString of the recorded value"
+                );
+            }
+        }
         checked += 1;
     }
     assert_eq!(checked, rows.len(), "every recorded body is driven");
     assert!(
-        rows.len() >= 8 && refused >= 1,
+        rows.len() >= 12 && refused >= 1 && dropped >= 1,
         "the array carries the exponent window's edges, a negative zero, a \
-         number past `double`'s range and the capture's own past-long literal"
+         number past `double`'s range, the capture's own past-long literal, a \
+         boolean, an integer, a string, a null, a map and an array, and at \
+         least one body whose AsString is empty and so drops the member"
+    );
+}
+
+/// `OSD.AsString` of every OSD type a body can carry, which is the text the
+/// reply's `id` carries and the text a `string` field is read through. The
+/// boolean is the cell that matters: the pin writes `"1"` and `"0"`, and this
+/// crate answered Rust's own words for it until the record said otherwise.
+#[test]
+fn the_as_string_forms_match_the_pinned_runtime() {
+    let fixture = scalars();
+    let rows = fixture["osd_as_string"]
+        .as_array()
+        .expect("osd_as_string is an array");
+    let mut checked = 0;
+    for row in rows {
+        let label = row["label"].as_str().expect("label");
+        let context = format!("{label}: ");
+        let expected = recorded(row, "as_string", &context);
+        let osd = recorded_input(row, &context);
+        assert_eq!(
+            osd.as_string(),
+            expected,
+            "{context}OSD.AsString of the recorded value"
+        );
+        // And the same value written out, which is the other text the wire layer
+        // produces and the one whose differences `format_json_real` names: a
+        // whole real carries `.0`, an infinity is `Infinity.0` and an exponent
+        // letter is uppercase.
+        assert_eq!(
+            serialize_json_string(&osd),
+            recorded(row, "json", &context),
+            "{context}SerializeJsonString of the recorded value"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, rows.len(), "every recorded form is read");
+    assert!(
+        rows.len() >= 12,
+        "the record carries a boolean both ways, four integers, five reals \
+         including `NaN` and an infinity, and a string both ways"
     );
 }
 

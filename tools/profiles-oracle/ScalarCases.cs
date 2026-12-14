@@ -127,7 +127,7 @@ static class ScalarCases
     /// The `id` literals the wire layer's end-to-end test sends, and the one
     /// `fixtures/profiles/service.json` already records: its "number past long"
     /// step is `9223372036854775808` inside `params`, answered 500 with no body.
-    /// `HandleJsonRpcRequests` (BaseHttpServer.cs 1433-1441) calls
+    /// `HandleJsonRpcRequests` (BaseHttpServer.cs 1431-1439) calls
     /// `OSDParser.DeserializeJson` inside a `try` that catches only
     /// `LitJson.JsonException`, so that step says the reader's throw there was
     /// some other type and escaped to the 500. Recording the same question for
@@ -144,6 +144,42 @@ static class ScalarCases
         "-0.0",
         "1e400",
         "9223372036854775808",
+        // The `id` forms that are not a number, because `HandleJsonRpcRequests`
+        // copies `val.AsString()` whatever the value turned out to be: a
+        // boolean, an integer and a string all reach the reply through that one
+        // call, and the port's model of it is per OSD type.
+        "true",
+        "false",
+        "7",
+        "\"2.0\"",
+        // The three forms `Osd::as_string` answers with its catch-all arm, which
+        // is a reading rather than a measurement until this array says otherwise.
+        "null",
+        "{}",
+        "[]",
+    };
+
+    /// `OSD.AsString` of each OSD type a body can carry, recorded beside the
+    /// text `DeserializeMembers` coerces it into for a `string` field. The two
+    /// are different calls — one is the value's own string form, the other is
+    /// what a field assignment ends up holding — and `wire/value.rs`'s `as_string`
+    /// models the first while `wire/members.rs`'s `text_of` models the second, so
+    /// the record has to say both.
+    static readonly (string Label, OSD Value)[] AsStringForms = new[]
+    {
+        ("true", OSD.FromBoolean(true)),
+        ("false", OSD.FromBoolean(false)),
+        ("1", OSD.FromInteger(1)),
+        ("-1", OSD.FromInteger(-1)),
+        ("2147483647", OSD.FromInteger(int.MaxValue)),
+        ("-2147483648", OSD.FromInteger(int.MinValue)),
+        ("2.0", OSD.FromReal(2.0)),
+        ("0.0", OSD.FromReal(0.0)),
+        ("1e30", OSD.FromReal(1e30)),
+        ("NaN", OSD.FromReal(double.NaN)),
+        ("Infinity", OSD.FromReal(double.PositiveInfinity)),
+        ("text", OSD.FromString("text")),
+        ("", OSD.FromString("")),
     };
 
     public static int Run()
@@ -153,9 +189,34 @@ static class ScalarCases
             ["reals"] = RealRows(),
             ["uuid_text"] = UuidText(),
             ["json_id"] = JsonId(),
+            ["osd_as_string"] = AsStringRows(),
         };
         Console.WriteLine(json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         return 0;
+    }
+
+    /// `OSD.AsString` of each form, and the JSON the same value writes as.
+    static JsonArray AsStringRows()
+    {
+        var rows = new JsonArray();
+        foreach ((string label, OSD value) in AsStringForms)
+        {
+            var row = new JsonObject
+            {
+                ["label"] = label,
+                ["type"] = value.Type.ToString(),
+                ["as_string"] = Guard(() => value.AsString()),
+                ["json"] = Guard(() => OSDParser.SerializeJsonString(value)),
+            };
+            if (value.Type == OSDType.Real)
+            {
+                // `NaN` and the infinities have no JSON number that round trips
+                // to them, so the value is carried by its bits.
+                row["bits"] = BitConverter.DoubleToInt64Bits(value.AsReal()).ToString("x16");
+            }
+            rows.Add(row);
+        }
+        return rows;
     }
 
     /// What the pin's own reader makes of each body, and whether the throw it
