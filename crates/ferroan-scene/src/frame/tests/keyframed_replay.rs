@@ -836,6 +836,7 @@ fn keyframed_call(frame: &TerrainFrame, local: u32) -> SceneAnswer {
     let call = SceneCall {
         func: ferroan_scripting::scene_ids::SCENE_SET_KEYFRAMED_MOTION,
         owner: ferroan_scripting::SceneOwner::Local(local as u64),
+        session: ferroan_scripting::SessionId::Item(Uuid::nil()),
         item: None,
         args: ferroan_scripting::SceneArgs {
             lists: vec![
@@ -935,6 +936,7 @@ fn keyframed_command_call(frame: &TerrainFrame, local: u32, command: i32) -> Sce
     let call = SceneCall {
         func: ferroan_scripting::scene_ids::SCENE_SET_KEYFRAMED_MOTION,
         owner: ferroan_scripting::SceneOwner::Local(local as u64),
+        session: ferroan_scripting::SessionId::Item(Uuid::nil()),
         item: None,
         args: ferroan_scripting::SceneArgs {
             lists: vec![

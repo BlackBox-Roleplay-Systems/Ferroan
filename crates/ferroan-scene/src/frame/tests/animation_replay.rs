@@ -58,7 +58,7 @@
 //! `AvatarAnimation` pack path with the part as its object id.
 
 use super::*;
-use ferroan_scripting::{RanEvent, RegionNote, SceneArgs};
+use ferroan_scripting::{RanEvent, RegionNote, SceneArgs, SessionId};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const ANIM_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -782,6 +782,7 @@ fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
 fn gated_call(func: i32, part: Uuid, item: Option<Uuid>, texts: Vec<Vec<u8>>) -> SceneCall {
     SceneCall {
         func,
+        session: SessionId::Item(Uuid::nil()),
         owner: SceneOwner::Part(part),
         item,
         args: SceneArgs {
@@ -1038,6 +1039,7 @@ fn a_gone_part_a_null_item_and_a_zero_granter_answer_the_pins_silence() {
         // The other owner shape: a local id no live part carries.
         SceneCall {
             func: SCENE_START_ANIMATION,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Local(4242),
             item: None,
             args: SceneArgs {
@@ -1070,6 +1072,7 @@ fn a_gone_part_a_null_item_and_a_zero_granter_answer_the_pins_silence() {
     // owner shape's resolution answers the null item's "" as well.
     refusals.push(SceneCall {
         func: SCENE_GET_ANIMATION_OVERRIDE,
+        session: SessionId::Item(Uuid::nil()),
         owner: SceneOwner::Local(4243),
         item: Some(item),
         args: SceneArgs {
