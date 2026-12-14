@@ -145,7 +145,8 @@ use crate::lane::{
 };
 use crate::ossl_gate::{CallContext, GateFacts, NoWorld, OsslError, OsslGate, ThreatLevel};
 use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
-use crate::scene::{SceneBridge, SceneOwner, drive_context};
+use crate::runtime::SharedRuntime;
+use crate::scene::{SceneBridge, SceneOwner, SessionId, drive_context};
 use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 use crate::throttles::EngineThrottles;
@@ -1222,13 +1223,6 @@ fn report_pump_drives(drives: u64) {
     });
 }
 
-/// The scheduler clock's reading now: the frozen clock when
-/// [`ScriptThread::set_region_clock`] froze one, else the thread's
-/// monotonic milliseconds since its epoch.
-fn current_clock(clock_override: Option<u64>, epoch: Instant) -> u64 {
-    clock_override.unwrap_or_else(|| region_clock(epoch))
-}
-
 /// Hand a drive's ran events to the session's sink, once. A drive with no
 /// completed event hands nothing.
 fn hand_ran(sink: &mut RegionSink, state: &RegionStart) {
@@ -1314,6 +1308,10 @@ fn sleep_ms(sleep: f32) -> u64 {
 }
 
 /// Milliseconds on the script thread's own monotonic clock since `epoch`.
+/// The scheduler's readings now come from [`SharedRuntime`]'s clock — the
+/// same basis with the frozen verification cell folded in (Q510) — so this
+/// survives for the lane-clock tests that build their own epoch.
+#[cfg(test)]
 fn region_clock(epoch: Instant) -> u64 {
     u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
@@ -1432,9 +1430,8 @@ fn drive_held(
     host: &mut Host,
     account: &ScriptAccount,
     bridge: Option<&Arc<dyn SceneBridge>>,
+    runtime: &SharedRuntime,
     held_id: u64,
-    epoch: Instant,
-    clock_override: Option<u64>,
 ) {
     let Some(item) = started
         .iter()
@@ -1467,7 +1464,7 @@ fn drive_held(
     // that called (Q443). A restored session has no owner yet and runs
     // without one.
     let continued = {
-        let _context = drive_context(bridge, held.owner, Some(item));
+        let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
         executor::region_continue(&mut held.session, clock, held.facts, held.posted.front())
     };
     match continued {
@@ -1490,7 +1487,7 @@ fn drive_held(
             // fills as events complete, so the says hand over first.
             hand_says(&mut held.sink, &state);
             hand_ran(&mut held.sink, &state);
-            let now = current_clock(clock_override, epoch);
+            let now = runtime.now_ms();
             let mut lane_fault: Option<String> = None;
             let mut handed = false;
             if state.lane_parked {
@@ -1529,6 +1526,10 @@ fn drive_held(
                 if let Some(mut gone) = started.remove(&item) {
                     (gone.sink)(RegionNote::Fault(message));
                 }
+                // The session is gone, so its run-time mark is retired
+                // with it (Q510): the frame answers no call for a mark
+                // that outlived its session.
+                runtime.forget(SessionId::Item(item));
                 lane.forget(item);
                 return;
             }
@@ -1563,6 +1564,10 @@ fn drive_held(
         }
         Err(fault) => {
             host.forget(held_id);
+            // The killed or faulted session is gone, so its run-time mark
+            // is retired with it (Q510), as the pin's stopped script keeps
+            // no run time to answer.
+            runtime.forget(SessionId::Item(item));
             if let Some(mut gone) = started.remove(&item) {
                 if !fault.says.is_empty() {
                     (gone.sink)(RegionNote::Says(fault.says));
@@ -1602,12 +1607,11 @@ fn region_work(
     host: &mut Host,
     account: &ScriptAccount,
     bridge: Option<&Arc<dyn SceneBridge>>,
-    epoch: Instant,
-    clock_override: Option<u64>,
+    runtime: &SharedRuntime,
 ) -> usize {
     // The lists hold at most `REGION_HELD`, so a full run queue is not
     // reachable; a refusal is reported by the list and retried next pass.
-    let (_, fired, _) = host.tick(current_clock(clock_override, epoch));
+    let (_, fired, _) = host.tick(runtime.now_ms());
     // A fired timer wake posts its TIMER event and makes the session
     // runnable, as CheckSleepingScripts posts when the script is enabled
     // (PhloxExecutionScheduler.cs 1577-1596); the handle is consumed with
@@ -1629,16 +1633,7 @@ fn region_work(
     let runnable = std::mem::take(&mut host.running);
     let drives = runnable.len();
     for held_id in runnable {
-        drive_held(
-            lane,
-            started,
-            host,
-            account,
-            bridge,
-            held_id,
-            epoch,
-            clock_override,
-        );
+        drive_held(lane, started, host, account, bridge, runtime, held_id);
     }
     drives
 }
@@ -1671,8 +1666,7 @@ fn lane_step(
     lane: &mut Lane,
     started: &mut HashMap<Uuid, RegionHeld>,
     host: &mut Host,
-    epoch: Instant,
-    clock_override: Option<u64>,
+    runtime: &SharedRuntime,
 ) {
     lane.sweep(lane.now());
     while let Some(ret) = lane.core().dequeue_return() {
@@ -1715,10 +1709,13 @@ fn lane_step(
                 if let Some(mut gone) = started.remove(&item) {
                     (gone.sink)(RegionNote::Fault(fault.message));
                 }
+                // The faulted session is gone, so its run-time mark is
+                // retired with it (Q510).
+                runtime.forget(SessionId::Item(item));
                 lane.forget(item);
             }
             None => {
-                let now = current_clock(clock_override, epoch);
+                let now = runtime.now_ms();
                 if ret.delay_ms == 0 {
                     let _ = host.enqueue(held_id);
                 } else {
@@ -1800,6 +1797,11 @@ pub struct ScriptThread {
     waiting: Arc<Mutex<Waiting>>,
     ran: Arc<Mutex<ThreadId>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// The run-time state the thread publishes its session marks to and the
+    /// region frame answers the Time row's scene calls from (Q510). The
+    /// thread keeps it for its whole life; the frame holds a clone after
+    /// the thread ends, so [`Self::stop`] retires every mark.
+    runtime: Arc<SharedRuntime>,
 }
 
 impl ScriptThread {
@@ -1836,9 +1838,27 @@ impl ScriptThread {
             command: 0,
         }));
         let worker_waiting = Arc::clone(&waiting);
+        // The run-time state is built here rather than inside the worker
+        // because the caller keeps an `Arc` of it to hand the region frame
+        // (Q510). Its epoch is the instant every reading counts from, taken
+        // just before the spawn instead of inside `script_main` as it was
+        // before the split; readings are relative to it, so no number the
+        // thread reports moves, and the lane's monotonic clock shares it in
+        // `script_main`'s `Lane::new` exactly as it shared the worker's own.
+        let runtime = SharedRuntime::new(Instant::now());
+        let worker_runtime = Arc::clone(&runtime);
         let thread = std::thread::Builder::new()
             .name(THREAD_NAME.to_owned())
-            .spawn(move || script_main(ready_tx, rx, worker_waiting, core, lane_clock))
+            .spawn(move || {
+                script_main(
+                    ready_tx,
+                    rx,
+                    worker_waiting,
+                    core,
+                    lane_clock,
+                    worker_runtime,
+                )
+            })
             .map_err(|_| ThreadError::Spawn)?;
         let ready = match ready_rx.recv() {
             Ok(ready) => ready,
@@ -1855,7 +1875,15 @@ impl ScriptThread {
             waiting,
             ran: ready.ran,
             thread: Mutex::new(Some(thread)),
+            runtime,
         })
+    }
+
+    /// The run-time state the region frame answers the Time row's scene
+    /// calls from (Q510): the shared clock the frozen verification cell
+    /// writes and the per-session run-time marks the thread publishes.
+    pub fn shared_runtime(&self) -> Arc<SharedRuntime> {
+        Arc::clone(&self.runtime)
     }
 
     /// The id of the script thread.
@@ -3357,6 +3385,7 @@ fn script_main(
     waiting: Arc<Mutex<Waiting>>,
     core: Arc<LaneCore>,
     lane_clock: Option<LaneClock>,
+    runtime: Arc<SharedRuntime>,
 ) {
     let name = std::thread::current()
         .name()
@@ -3390,7 +3419,6 @@ fn script_main(
         sleeping: Vec::new(),
         waiting: Vec::new(),
     };
-    let epoch = Instant::now();
     // The service-call lane's script-thread side (P4.21): the outstanding
     // service calls, the parked map, the registrations, the mode and the
     // clock. The mode is the code default `auto`, the pin's configuration
@@ -3398,13 +3426,11 @@ fn script_main(
     let mut lane = Lane::new(
         core,
         LaneMode::Auto,
-        lane_clock.unwrap_or(LaneClock::Monotonic { epoch }),
+        lane_clock.unwrap_or(LaneClock::Monotonic {
+            epoch: runtime.clock().epoch(),
+        }),
     );
     let mut account = ScriptAccount::new();
-    // P4.6's verification seam: the frozen clock
-    // [`ScriptThread::set_region_clock`] set, or `None` for the thread's
-    // own monotonic clock.
-    let mut clock_override: Option<u64> = None;
     loop {
         // The pin's master scheduler loop (`PhloxMasterScheduler.cs`
         // `WorkLoop`): the lane step first — the deadline sweep and the
@@ -3414,21 +3440,14 @@ fn script_main(
         // is runnable, otherwise wait for a command or the earliest wake. A
         // command is taken between passes, so a busy script does not shut
         // the thread's callers out.
-        lane_step(
-            &mut lane,
-            &mut started,
-            &mut region_host,
-            epoch,
-            clock_override,
-        );
+        lane_step(&mut lane, &mut started, &mut region_host, &runtime);
         region_work(
             &mut lane,
             &mut started,
             &mut region_host,
             &account,
             scene_bridge.as_ref(),
-            epoch,
-            clock_override,
+            &runtime,
         );
         // The pin waits at most the earliest of the next sleep wake and the
         // earliest service deadline (`PhloxMasterScheduler.cs` 1377,
@@ -3436,7 +3455,7 @@ fn script_main(
         // the lane clock shares the sessions' clock basis; the
         // test-injected clock is moved by hand and stepped with `LaneStep`.
         let deadline_wake = if lane.clock_is_monotonic() {
-            let now = current_clock(clock_override, epoch);
+            let now = runtime.now_ms();
             lane.earliest_deadline_delta(now)
                 .map(|delta| now.saturating_add(delta))
         } else {
@@ -3455,7 +3474,7 @@ fn script_main(
                 Err(TryRecvError::Disconnected) => break,
             }
         } else if let Some(wake) = wake {
-            let wait = Duration::from_millis(wake.saturating_sub(region_clock(epoch)));
+            let wait = Duration::from_millis(wake.saturating_sub(runtime.now_ms()));
             match rx.recv_timeout(wait) {
                 Ok(command) => Some(command),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -3474,7 +3493,13 @@ fn script_main(
             release_slot(&waiting, is_mailbox(&command));
         }
         match command {
-            Command::Stop => break,
+            Command::Stop => {
+                // The thread is ending: retire every run-time mark, so a
+                // frame still holding the runtime reads no session that no
+                // longer exists (Q510).
+                runtime.clear();
+                break;
+            }
             Command::Eval { chunk, reply } => {
                 let id = std::thread::current().id();
                 let result = match chunk.recv() {
@@ -3551,9 +3576,20 @@ fn script_main(
                             // hang off, and the target the pin's remote-data
                             // bodies name for the event.
                             let owner = SceneOwner::Part(routing.object);
+                            // The run-time mark goes in before the first
+                            // drive, as the pin's fresh `RuntimeState` is
+                            // built with its start reading before
+                            // `state_entry` runs (`RuntimeState.cs` 403):
+                            // a `state_entry` that reads `llGetTime` is
+                            // answered 0 on a still clock (Q510).
+                            runtime.mark(SessionId::Item(item), runtime.now_ms());
                             let opened = {
-                                let _context =
-                                    drive_context(scene_bridge.as_ref(), Some(owner), Some(item));
+                                let _context = drive_context(
+                                    scene_bridge.as_ref(),
+                                    Some(owner),
+                                    SessionId::Item(item),
+                                    Some(item),
+                                );
                                 executor::region_open(&source, change, run, clock, facts, url)
                             };
                             match opened {
@@ -3601,6 +3637,10 @@ fn script_main(
                                         }
                                     }
                                     if let Some(message) = lane_fault {
+                                        // The start faulted before the
+                                        // session was kept: retire the
+                                        // mark published above (Q510).
+                                        runtime.forget(SessionId::Item(item));
                                         sink(RegionNote::Fault(message.clone()));
                                         Err(ScheduleError::Engine(message))
                                     } else {
@@ -3609,7 +3649,7 @@ fn script_main(
                                         // its timer state is the default.
                                         let mut posted = PostedQueue::new();
                                         let mut timer = TimerState::default();
-                                        let now = current_clock(clock_override, epoch);
+                                        let now = runtime.now_ms();
                                         // The first drive's request applies here,
                                         // as the pin's SetTimer runs inside the
                                         // call during state_entry
@@ -3664,6 +3704,10 @@ fn script_main(
                                     }
                                 }
                                 Err(fault) => {
+                                    // The first drive faulted: nothing is
+                                    // held, so the mark published before it
+                                    // is retired here (Q510).
+                                    runtime.forget(SessionId::Item(item));
                                     // The says the first drive made before
                                     // the fault are handed on once, then
                                     // the fault is the start's answer. A
@@ -3792,7 +3836,7 @@ fn script_main(
                                         held_id,
                                         false,
                                         &state,
-                                        region_clock(epoch),
+                                        runtime.now_ms(),
                                         false,
                                     );
                                     started.insert(
@@ -3806,7 +3850,11 @@ fn script_main(
                                             // owner until P4.27c wires the
                                             // routing a fresh start does
                                             // (Q294): its scene calls are
-                                            // refused until then (Q432c).
+                                            // refused until then (Q432c),
+                                            // run-time marks included
+                                            // (Q510) — the save payload
+                                            // carries no host state for a
+                                            // mark to restore from yet.
                                             owner: None,
                                             sink,
                                             state: state.clone(),
@@ -3915,7 +3963,7 @@ fn script_main(
             }
             Command::SessionState { item, reply } => {
                 let state = started.get(&item).map(|held| SessionState {
-                    now: current_clock(clock_override, epoch),
+                    now: runtime.now_ms(),
                     interval_ms: held.timer.interval_ms,
                     handles: u64::from(held.timer.armed),
                     armed_at: held.timer.armed_at,
@@ -3930,7 +3978,11 @@ fn script_main(
                 let _ = reply.send(state);
             }
             Command::SetRegionClock { now, reply } => {
-                clock_override = now;
+                // The verification seam's freeze, in the cell the shared
+                // clock reads (Q510): every reading on this thread — the
+                // scheduler's, the marks' and the frame's answers — takes
+                // this value until `None` lifts it.
+                runtime.clock().freeze(now);
                 // The drain: run the scheduler's passes at the reading
                 // until nothing is runnable or a cap stops it, as the
                 // recording's harness pumps the master loop until its
@@ -3951,8 +4003,7 @@ fn script_main(
                         &mut region_host,
                         &account,
                         scene_bridge.as_ref(),
-                        epoch,
-                        clock_override,
+                        &runtime,
                     ) as u64;
                     passes += 1;
                     if region_host.running.is_empty() {
@@ -4014,14 +4065,23 @@ fn script_main(
                 // so a scene call that reads the item finds none — the pin's
                 // null item, whose branches answer silent, and a remote-data
                 // call refuses the ways the pin's bodies need an item id for.
+                // The run-time mark goes in before the run, as the pin's
+                // rezzed script gets a fresh `RuntimeState` before its
+                // `state_entry` (`RuntimeState.cs` 403); the run is the
+                // whole life this thread keeps of the script — a rez'd
+                // default script is not held — so the mark retires as soon
+                // as the run returns, whatever it returned (Q510).
+                runtime.mark(SessionId::Rez(id), runtime.now_ms());
                 let ran_result = {
                     let _context = drive_context(
                         scene_bridge.as_ref(),
                         Some(SceneOwner::Local(routing.object)),
+                        SessionId::Rez(id),
                         None,
                     );
                     timed_run(&mut account, &source, lsl)
                 };
+                runtime.forget(SessionId::Rez(id));
                 match ran_result {
                     Ok(say) => {
                         rezzed.insert(id);
@@ -4127,13 +4187,7 @@ fn script_main(
                 let _ = reply.send(());
             }
             Command::LaneStep { reply } => {
-                lane_step(
-                    &mut lane,
-                    &mut started,
-                    &mut region_host,
-                    epoch,
-                    clock_override,
-                );
+                lane_step(&mut lane, &mut started, &mut region_host, &runtime);
                 let _ = reply.send(lane.stats());
             }
             Command::LaneStats { reply } => {
@@ -4367,6 +4421,14 @@ fn script_main(
             }
         }
     }
+    // Every route the loop leaves by breaking retires the marks, not only
+    // `Command::Stop`'s own above: the command channel ending ends the thread
+    // the same way, at the three breaks in the command select, and the frame
+    // holds an `Arc` of this runtime after the thread is gone. A panic
+    // unwinding through a drive skips this line; what such a thread leaves is
+    // bounded by the session bounds, and the frame reads a runtime only for a
+    // session that runtime's own thread published.
+    runtime.clear();
     // Stop the lane's workers and join them, as the pin's scheduler
     // teardown waits for its service threads. A worker blocked in a body
     // is the caller's to release first: the join waits for it.
@@ -7537,16 +7599,11 @@ print(ll.UnescapeURL(\"%FF%41\"))
             LaneMode::Auto,
             LaneClock::Monotonic { epoch },
         );
+        // The runtime shares the lane's epoch, so the readings `region_work`
+        // takes sit on the same basis `region_clock` bounds them with (Q510).
+        let runtime = SharedRuntime::new(epoch);
         let pass_start = region_clock(epoch);
-        region_work(
-            &mut lane,
-            &mut started,
-            &mut host,
-            &account,
-            None,
-            epoch,
-            None,
-        );
+        region_work(&mut lane, &mut started, &mut host, &account, None, &runtime);
         let pass_end = region_clock(epoch);
         assert_eq!(collect_says(&notes, 1), vec![say(0, b"a")]);
         let ready = host.next_wake().expect("the second session slept");

@@ -962,6 +962,7 @@ fn a_gone_part_runs_no_write() {
         &frame,
         SceneCall {
             func: SCENE_VOLUME_DETECT,
+            session: ferroan_scripting::SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(gone),
             item: None,
             args: SceneArgs {
@@ -980,6 +981,7 @@ fn a_gone_part_runs_no_write() {
         &frame,
         SceneCall {
             func: SCENE_VOLUME_DETECT,
+            session: ferroan_scripting::SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Local(4242),
             item: None,
             args: SceneArgs {
@@ -1024,6 +1026,7 @@ fn a_call_without_its_integer_is_refused() {
         &frame,
         SceneCall {
             func: SCENE_VOLUME_DETECT,
+            session: ferroan_scripting::SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(live),
             item: None,
             args: SceneArgs::default(),
