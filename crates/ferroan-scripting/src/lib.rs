@@ -138,6 +138,7 @@ mod object;
 mod ossl_gate;
 mod permissions;
 mod routing;
+mod runtime;
 mod scene;
 mod sensors;
 mod sleeps;
@@ -149,6 +150,7 @@ mod throttles;
 mod timers;
 mod tokenize;
 mod touchcollision;
+mod wallclock;
 mod write;
 
 // The `script.replace-chars` refusal counter is process-global, and two
@@ -234,8 +236,9 @@ pub use routing::{
     YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
     refuse_yengine_only_if, resolve_engine, yengine_only,
 };
+pub use runtime::SharedRuntime;
 pub use scene::{
-    ListValue, SceneAnswer, SceneArgs, SceneBridge, SceneCall, SceneOwner, SceneValue,
+    ListValue, SceneAnswer, SceneArgs, SceneBridge, SceneCall, SceneOwner, SceneValue, SessionId,
 };
 /// The scene-call function ids (Q432c), generated from the binding markers
 /// by build.rs from the one scan the pure ids and the shim's enums come
@@ -258,13 +261,18 @@ pub use stats::{
     script_stat_blocks, script_stats, sim_stats_message,
 };
 pub use thread::{
-    DEBUG_CHANNEL, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, REGION_HELD, REGION_PUMP_DRIVES,
-    REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionNote, RegionPump, RegionSink, RezError, RunState,
-    SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread, SessionState, Sleeping,
-    StatsError, THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
+    DEBUG_CHANNEL, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, REGION_HELD,
+    REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionDelay, RegionEvent,
+    RegionNote, RegionPump, RegionSink, RezError, RunState, SLEEP_HEAP, SavedScript, Schedule,
+    ScheduleError, ScriptThread, SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
+    ThreadError, Wake,
 };
 pub use throttles::{EngineThrottleError, EngineThrottles};
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,
+};
+pub use wallclock::{
+    WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text,
+    unix_seconds, wallclock_seconds,
 };
 pub use write::{ArrayData, Encode, ListData, MigrateWriter, write_migrate_arrays};

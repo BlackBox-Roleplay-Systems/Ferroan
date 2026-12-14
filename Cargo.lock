@@ -772,6 +772,7 @@ dependencies = [
  "aes",
  "cbc",
  "chrono",
+ "chrono-tz",
  "ferroan-config",
  "ferroan-diag",
  "ferroan-format",

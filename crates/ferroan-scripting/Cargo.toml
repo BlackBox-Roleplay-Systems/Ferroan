@@ -34,6 +34,13 @@ ferroan-format = { path = "../ferroan-format" }
 ferroan-protocol = { path = "../ferroan-protocol" }
 ferroan-regex = { path = "../ferroan-regex" }
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+# The IANA database behind `llGetWallclock`'s `GetWallclockTimeZone` (Q510):
+# the pin resolves the configured zone id with `TimeZoneInfo.FindSystemTimeZoneById`
+# (`WallclockZone.cs` at Pin10), which on a server reads the system's zone
+# database; chrono-tz carries the same database as data, so a region resolves
+# the id the same way on every host. MIT OR Apache-2.0, the chrono project's
+# own zone tables, no native code.
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 getrandom = "0.4"
 md-5 = "0.10.6"
 sha2 = "0.10.9"
