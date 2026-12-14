@@ -159,6 +159,31 @@ fn recording() -> Recording {
     Recording { cases: out }
 }
 
+/// The value part of one recorded case: its said text minus the case name and
+/// the single space after it, because a case says its name and then the
+/// expression's string.
+fn recorded_answer(rec: &Recording, name: &str) -> Vec<u8> {
+    let (_, _, bytes) = rec
+        .cases
+        .iter()
+        .find(|(case, _, _)| *case == name)
+        .unwrap_or_else(|| panic!("the recording holds no case {name}"));
+    let head = format!("{name} ").into_bytes();
+    assert!(
+        bytes.starts_with(&head),
+        "the case {name} does not say its own name first"
+    );
+    bytes[head.len()..].to_vec()
+}
+
+/// One expected say line: the prefix the script under test says, followed by
+/// the value the recording's named case gave for the same expression.
+fn recorded_say(rec: &Recording, prefix: &[u8], name: &str) -> (i32, Vec<u8>) {
+    let mut bytes = prefix.to_vec();
+    bytes.extend_from_slice(&recorded_answer(rec, name));
+    (0, bytes)
+}
+
 /// The whole recorded script, run on the Ferroan engine: every case says the
 /// bytes the pin said, in order, and nothing faults on the way.
 ///
@@ -429,17 +454,18 @@ print(tostring(e.x == 1 and e.y == 1 and e.z == 1))
 
 /// The region-start environment - the `populate_start` site - sees the
 /// family through the LSL names the recording's own script uses, and the
-/// answers are the recording's: `llLinear2sRGB(<1.0,1.0,1.0>)` formats as
-/// `linear2srgb_one`'s `<+16777215p-24,+16777215p-24,+16777215p-24>`,
-/// `iwNameToColor("Transparent")` as `name_transparent`'s
-/// `<+8388608p-23,+8388608p-23,+8388608p-23>`, and
-/// `osTemperature2sRGB(6600.0)` as `temp_6600`'s. The F and V helpers are
+/// answers are the recording's, decoded from it rather than transcribed: the
+/// three expressions are the pin's `linear2srgb_one`, `name_transparent` and
+/// `temp_6600` cases, and each expected byte string is that case's recorded
+/// value behind the prefix the script under test says. The F and V helpers are
 /// sliced verbatim from the committed recording's script, so the formatting
-/// under test is the pin's own and not a reconstruction of it. A site that
-/// drops `populate_colour` refuses to compile the script - the LSL compiler
-/// knows no `llLinear2sRGB` - and the start answers an error, which fails
-/// here; a site that reorders it after `register_ossl` finds the placeholder
-/// and a formatted zero fails the text.
+/// under test is the pin's own and not a reconstruction of it, and a copy of
+/// an answer drifting from `rsa-colour.txt` cannot leave this test green: the
+/// bytes it compares against come from the file the digest check covers. A
+/// site that drops `populate_colour` refuses to compile the script - the LSL
+/// compiler knows no `llLinear2sRGB` - and the start answers an error, which
+/// fails here; a site that reorders it after `register_ossl` finds the
+/// placeholder and a formatted zero fails the text.
 #[test]
 fn the_region_start_environment_sees_the_colour_family() {
     let recorded = include_str!("../../../fixtures/script-oracle/rsa-colour.lsl");
@@ -508,15 +534,13 @@ default
         }
         wait = settle;
     }
+    let rec = recording();
     assert_eq!(
         says,
         [
-            (
-                0,
-                b"lin <+16777215p-24,+16777215p-24,+16777215p-24>".to_vec()
-            ),
-            (0, b"name <+8388608p-23,+8388608p-23,+8388608p-23>".to_vec()),
-            (0, b"temp <+8388608p-23,+8388608p-23,+8388608p-23>".to_vec()),
+            recorded_say(&rec, b"lin ", "linear2srgb_one"),
+            recorded_say(&rec, b"name ", "name_transparent"),
+            recorded_say(&rec, b"temp ", "temp_6600"),
         ],
         "the says are not the recording's own answers ({note_count} notes)"
     );
