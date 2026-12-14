@@ -478,7 +478,7 @@ static class CollisionOracle
         // score 2 and come before 2 and 3, which each score 1. Within a tie the
         // order is the one _prims enumerated, which is the order the case created
         // them, because four entries are under the sort's insertion-sort threshold.
-        // Above it the pin's List.Sort is an introsort and D237 records why the
+        // Above it the pin's List.Sort is an introsort and D238 records why the
         // order is not reproduced here.
         Run(text, "topcollider-tie", new[]
         {
@@ -524,7 +524,7 @@ static class CollisionOracle
         // an insertion sort and the order is the input order; the cap itself is
         // covered by top_colliders_sort_descending_and_stop_at_the_cap in
         // collision.rs, which asserts the count and the two ids out without
-        // claiming an order among the tied. D237 in docs/DECISIONS.md records the
+        // claiming an order among the tied. D238 in docs/DECISIONS.md records the
         // divergence as accepted, and docs/found/Q152.md the measurement and the
         // probe's shape.
 
