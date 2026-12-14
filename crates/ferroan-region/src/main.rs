@@ -10467,6 +10467,134 @@ mod tests {
         );
     }
 
+    /// The god mark's success path (Q706): the two service answers decide it,
+    /// and no other test in this crate reads them. The bound test presets the
+    /// counter and the end-to-end test supplies both booleans by hand, so a
+    /// resolution that answered false for either — or that inverted the
+    /// `IsNotZero()` half of 2417 or 2422 — would keep every other test green
+    /// and turn a configured region's passing mark into the ini alert. This one
+    /// runs the real resolution against two stubs on one port (`get_account`
+    /// posts to `/accounts` and wants a `result` map, `remote_group_exists`
+    /// posts to `/groups` and wants a `RESULT` map) and reads the parcel back
+    /// through the arrival overlay. Both stubs answer with `type="List"`, which
+    /// is what `crates/ferroan-http/src/xml.rs` 539-551 reads as a map: an
+    /// element without it is text, so a `type="Map"` stub answers a string and
+    /// the group branch stays false while every assertion here still passes.
+    ///
+    /// Each case gets its own frame, because a mark writes the parcel the next
+    /// case would start from. The expectations are the pin's ownership at
+    /// 2470-2478: a valid configured owner takes the parcel and clears the
+    /// group ownership, otherwise the configured group owns it.
+    #[tokio::test]
+    async fn a_configured_god_mark_stores_what_the_services_answered() {
+        let god = Uuid::from_u128(61);
+        let owner = Uuid::from_u128(0xc0);
+        let group = Uuid::from_u128(0xd0);
+        let app = axum::Router::new()
+            .route(
+                "/accounts",
+                axum::routing::post(|| async {
+                    "<ServerResponse><result type=\"List\"><UserLevel>200</UserLevel></result></ServerResponse>"
+                }),
+            )
+            .route(
+                "/groups",
+                axum::routing::post(move || async move {
+                    format!(
+                        "<ServerResponse><RESULT type=\"List\"><GroupID>{group}</GroupID></RESULT></ServerResponse>"
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let service = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let groups = GroupsClient::from_config(
+            &ferroan_config::Config::parse(&format!(
+                "[Groups]\nEnabled=true\nModule=Groups Module V2\n\
+                 ServicesConnectorModule=Groups Remote Service Connector\nGroupsServerURI={base}\n"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            groups.registered(),
+            "the stub groups connector must be live"
+        );
+
+        let mut members = std::collections::BTreeSet::new();
+        members.insert(group);
+        let none = std::collections::BTreeSet::new();
+        let cases = [
+            // label, configured owner, configured group, members, overlay byte
+            ("owner only", owner, Uuid::nil(), &none, 1u8),
+            ("group only", Uuid::nil(), group, &members, 2u8),
+            ("both ids", owner, group, &none, 1u8),
+        ];
+        for (label, god_parcel_owner, god_parcel_group, members, expected) in cases {
+            let frame = Arc::new(
+                TerrainFrame::start_region(
+                    None,
+                    Some(ferroan_scene::parcels::test_parcel_cover(
+                        god,
+                        ferroan_scene::parcels::god::SALE_AND_DIRECTORY
+                            | ferroan_scene::parcels::edit::flags::CREATE_OBJECTS,
+                    )),
+                )
+                .unwrap(),
+            );
+            frame
+                .parcels()
+                .unwrap()
+                .set_administrator(Arc::new(move |agent| agent == god));
+            let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
+            scene_call(
+                &frame,
+                god,
+                SceneCall::Arrive(login_pose(), [1.0, 0.0, 0.0]),
+            )
+            .reply()
+            .await
+            .unwrap();
+            assert_eq!(
+                owners(&frame, god, members).await,
+                vec![3; 4096],
+                "{label}: the parcel is the god's before the mark"
+            );
+
+            let marks = Arc::new(AtomicUsize::new(0));
+            let services = GodMarkServices {
+                staff: god_gate(god),
+                land: ferroan_scene::parcels::god::LandManagementConfig {
+                    god_parcel_owner,
+                    god_parcel_group,
+                    god_parcel_name: "Admin Parcel".into(),
+                    ..Default::default()
+                },
+                account_uri: base.clone(),
+                scope: Uuid::nil(),
+                groups: groups.clone(),
+                marks: Arc::clone(&marks),
+            };
+            god_mark_post(Arc::clone(&frame), &services, god, local_id);
+            // The resolution runs on its own task; wait for it, bounded at two
+            // seconds, then let the frame drain the post before reading.
+            for _ in 0..100 {
+                if marks.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(marks.load(Ordering::Acquire), 0, "{label}");
+            round_trip(&frame, god).await;
+            assert_eq!(
+                owners(&frame, god, members).await,
+                vec![expected; 4096],
+                "{label}: the mark stored what the two services answered"
+            );
+        }
+        service.abort();
+    }
+
     /// Which of the two paths a god mark takes (Q706). `god_mark_post` is
     /// synchronous and `#[tokio::test]` runs on the current thread, so a task
     /// `tokio::spawn`ed from it cannot have run by the time the call returns:
